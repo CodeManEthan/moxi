@@ -6,6 +6,9 @@
   3:1 against all four page backgrounds. The plain theme now distinguishes raised
   surfaces from the page, and the new quiet `track` token keeps meter and chart grounds
   at their former colour.
+- The shell treats `/m/ui/box/<state>/<id>` as Home. `resume`, `name` and `project` are
+  the states, and the id is one encoded segment. The band shows Home current and the
+  page is Home's. A state the box has no name for, or an id missing, is not Home.
 - The list keys are quiet while a `<moxi-ui-popover>` shows, wherever the page placed it:
   Escape then sends the popover's `moxi-popover-close` alone and leaves the pane open,
   and `j` and `k` no longer walk the list behind it. A `hidden` popover takes no key.

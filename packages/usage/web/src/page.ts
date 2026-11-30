@@ -371,9 +371,7 @@ const STYLES = css`
   svg.ch .bar.now { fill-opacity: 1; }
   /* A stacked bar's parts: the theme's series colours 1 to 4, then lines of series 5 and
      6 at two angles (the plain theme's series 4 to 6 are near one grey, and the angle
-     tells them apart), then the border's shade; today's at full weight and the other
-     periods' at about half. */
-  svg .seg { fill-opacity: 0.55; } svg .seg.now { fill-opacity: 1; }
+     tells them apart), then the border's shade. */
   svg .seg.s1 { fill: var(--moxi-series-1); } svg .seg.s2 { fill: var(--moxi-series-2); }
   svg .seg.s3 { fill: var(--moxi-series-3); } svg .seg.s4 { fill: var(--moxi-series-4); }
   svg .seg.s5 { fill: url(#seg-lines-a); } svg .seg.s6 { fill: url(#seg-lines-b); }

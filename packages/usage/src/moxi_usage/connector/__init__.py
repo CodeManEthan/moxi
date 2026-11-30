@@ -70,6 +70,9 @@ INPUT = {"type": "object", "properties": {}, "additionalProperties": False}
 ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
                "openWorldHint": False}
 
+#: Each tool's structured-value render, for the connector contract's provider tests.
+RENDERS = {NAME: answer.text}
+
 NOT_STARTED = "usage's tool hasn't started yet; try again in a moment."
 CONFIG_OFF = ("usage's settings can't be read, so nothing was read. moxi doctor usage "
               "says why.")
@@ -251,4 +254,5 @@ def build(api=None, **kw):
 USAGE, PROVIDER = build()
 
 __all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",
-           "PASS_CUT_S", "PROVIDER", "TITLE", "USAGE", "Usage", "build", "index_row", "limits_row"]
+           "PASS_CUT_S", "PROVIDER", "RENDERS", "TITLE", "USAGE", "Usage", "build",
+           "index_row", "limits_row"]

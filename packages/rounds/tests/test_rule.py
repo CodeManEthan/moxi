@@ -30,19 +30,21 @@ def rounds(tmp_path, add_project, capsys):
 def run(target, *argv, text=SAID, record="comms:12"):
     """Run `moxi rounds rule` on `target`, with a sentence and a pointer unless one is
     None."""
-    said = [] if text is None else ["--text", text]
+    said = [] if text is None else ["--text", text, "--said", "the operator's words"]
     pointer = [] if record is None else ["--record", record]
     return main(["rule", target, *said, *pointer, *argv])
 
 
-def printed(ruling_id, said, holder="proj-a/a-round", *, question=None):
-    """What `rule` prints for one ruling: the sentence as recorded, the question it
-    answers, and how whoever recorded it says the operator was shown it."""
-    answers = "" if question is None else f"in answer to {question[0]}: {question[1]}\n"
-    return (f"Recorded as {ruling_id}: {said}\n{answers}"
-            'show the operator this under "Recorded as" in your next message, then:\n'
-            f"  moxi rounds mark {holder} {ruling_id} --shown --record "
-            "<pointer to that message>\n")
+def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
+            question=None, chose=None):
+    """What `rule` prints for one ruling: the sentence as recorded, the operator's
+     `words` kept with it (None for none), the question it answers with the option
+    `chose`, `(key, line)`, it chose."""
+    kept = "" if words is None else f"said: {words}\n"
+    answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
+    if chose is not None:
+        answers += f"chose {chose[0]}: {chose[1]}\n"
+    return f"Recorded as {ruling_id}: {said}\n{kept}{answers}"
 
 
 def round_log(rounds, slug="a-round"):
@@ -65,12 +67,30 @@ def test_a_plain_ruling_is_recorded_in_the_rounds_log(rounds, capsys):
     assert run("proj-a/a-round", "--as", "planner") == 0
 
     [event] = rulings(round_log(rounds))
-    assert {key: event[key] for key in event if key not in ("v", "n", "at")} == {
+    assert {key: event[key] for key in event if key not in ("v", "n", "at", "said")} == {
         "actor": "planner", "type": "ruling.recorded", "id": "C1", "text": SAID,
         "record": "comms:12", "kind": "substance", "stages": "all"}
+    assert event["said"] == "the operator's words"
     assert not log.exists(log.project_log(rounds))
     out, err = capsys.readouterr()
     assert out == printed("C1", SAID) and err == ""
+
+
+def test_a_readback_item_is_no_longer_a_ruling_form(rounds, capsys):
+    assert main(["rule", "proj-a", f"readback={AT}", "--record", "comms:12"]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"'readback={AT}' is nothing a ruling can be on" in captured.err
+    assert not log.exists(log.project_log(rounds))
+
+
+def test_mark_has_no_shown_form(rounds, capsys):
+    assert main(["mark", "proj-a/a-round", "C1", "--shown", "--record",
+                 "comms:20"]) == 2
+
+    assert "--shown" not in capsys.readouterr().err
+    assert rulings(round_log(rounds)) == []
 
 
 def declare(rounds, *stages):
@@ -83,17 +103,17 @@ def declare(rounds, *stages):
 
 def test_a_rounds_state_holds_its_rulings(rounds):
     declare(rounds, "B2", "B3")
-    ruling.rule("proj-a/a-round", text=SAID, record="comms:12", by="planner",
+    ruling.rule("proj-a/a-round", text=SAID, said="the operator's words", record="comms:12", by="planner",
                 reason="it is not ours to work out", stages="B2,B3", at=AT)
 
     assert state.fold(log.read(round_log(rounds))).rulings == [state.Ruling(
         id="C1", text=SAID, record="comms:12", reason="it is not ours to work out",
         kind=ruling.SUBSTANCE, rules=None, stages=("B2", "B3"), scope=(),
-        actor="planner", at=AT)]
+        actor="planner", at=AT, said="the operator's words")]
 
 
 def test_the_real_command_records_a_ruling(rounds, capsys):
-    assert cli.main(["rounds", "rule", "proj-a/a-round", "--text", SAID, "--record",
+    assert cli.main(["rounds", "rule", "proj-a/a-round", "--text", SAID, "--said", "the operator's words", "--record",
                      "comms:12"]) == 0
 
     assert capsys.readouterr().out == printed("C1", SAID)
@@ -138,7 +158,7 @@ def test_help_says_what_rule_does(capsys):
 
     out = " ".join(capsys.readouterr().out.split())
     for word in ("ROUND|PROJECT", "[ITEM]", "--record PTR", "--text TEXT",
-                 "--chose K", "--reason TEXT", "--standing", "--scope SPEC",
+                 "--said SAID", "--chose K", "--reason TEXT", "--standing", "--scope SPEC",
                  "--stages LIST",
                  "--until WHAT", "--as NAME", "comms:<digits>", "park:Q<n>",
                  "narrow:Q<n>=LIST", "withdraw:Q<n>", "--supersedes C<n>|S<n>",
@@ -154,9 +174,10 @@ def test_a_standing_ruling_from_a_round_goes_in_the_projects_register(rounds, ca
     assert run("proj-a/a-round", "--standing", "--as", "planner") == 0
 
     [event] = rulings(log.project_log(rounds))
-    assert {key: event[key] for key in event if key not in ("v", "n", "at")} == {
+    assert {key: event[key] for key in event if key not in ("v", "n", "at", "said")} == {
         "actor": "planner", "type": "ruling.recorded", "id": "S1", "text": SAID,
         "record": "comms:12", "kind": "substance"}
+    assert event["said"] == "the operator's words"
     assert round_log(rounds).read_bytes() == before
     assert capsys.readouterr().out == printed("S1", SAID, "proj-a")
 
@@ -174,14 +195,14 @@ def test_a_ruling_on_a_project_is_standing_with_no_round(rounds, capsys):
 
 
 def test_a_projects_state_holds_the_register(rounds):
-    ruling.rule("proj-a", text=SAID, record="https://example.com/pages/7",
+    ruling.rule("proj-a", text=SAID, said="the operator's words", record="https://example.com/pages/7",
                 by="planner", scope="proj-a:packages/ui/**,proj-b", at=AT)
 
     assert state.fold(log.read(log.project_log(rounds))).rulings == [state.Ruling(
         id="S1", text=SAID, record="https://example.com/pages/7", reason=None,
         kind=ruling.SUBSTANCE, rules=None, stages=None,
         scope=({"repo": "proj-a", "path": "packages/ui/**"}, {"repo": "proj-b"}),
-        actor="planner", at=AT)]
+        actor="planner", at=AT, said="the operator's words")]
 
 
 def test_a_project_with_no_rounds_dir_yet_gets_its_register(
@@ -275,7 +296,7 @@ def test_a_pointer_of_no_known_shape_is_refused_and_the_logs_are_untouched(
     assert out == "" and "refused, with nothing written" in err
     assert repr(pointer) in err and "comms:<digits>" in err
     standing = " --standing" if "--standing" in target else ""
-    assert f"run: moxi rounds rule {target[0]} --text TEXT --record PTR{standing}" in err
+    assert f"run: moxi rounds rule {target[0]} --text TEXT --said SAID --record PTR{standing}" in err
     assert logs(rounds) == before
 
 
@@ -292,7 +313,7 @@ def test_a_ruling_with_no_pointer_is_refused_and_the_logs_are_untouched(
     assert "--record PTR" in err
     assert logs(rounds) == before
     with pytest.raises(Refused):
-        ruling.rule(target[0], text=SAID, by="planner")
+        ruling.rule(target[0], text=SAID, said="the operator's words", by="planner")
 
 
 def test_rule_takes_no_by_and_one_pointer(rounds, capsys):
@@ -327,7 +348,7 @@ def test_a_stage_the_round_does_not_have_is_refused(rounds, capsys):
 
     err = capsys.readouterr().err
     assert "B9 is not a stage of proj-a/a-round: its stages are B1, B2, B3" in err
-    assert ("run: moxi rounds rule proj-a/a-round --text TEXT --record PTR "
+    assert ("run: moxi rounds rule proj-a/a-round --text TEXT --said SAID --record PTR "
             "[--stages LIST]") in err
     assert logs(rounds) == before
 
@@ -381,7 +402,8 @@ def test_an_answer_is_a_ruling_of_substance_on_the_stages_the_question_held_up(
     assert last(round_log(staged)) == {
         "actor": "planner", "type": "ruling.recorded", "id": "C1", "text": ANSWER,
         "question": "Q1", "state": "ruled", "stages": stages, "record": "comms:12",
-        "kind": "substance", "rules": "Q1"}
+        "kind": "substance", "rules": "Q1",
+        "said": "the operator's words"}
     found = question(round_log(staged))
     assert (found.state, found.ruling) == ("ruled", "C1")
     assert found.blocks == ("all" if blocks is None else questions.parse_blocks(blocks))
@@ -395,7 +417,7 @@ def test_an_answer_needs_its_sentence_and_the_operators_pointer(staged, capsys):
     assert run("proj-a/a-round", "Q1", text=None) == 2
     assert "an answer needs its sentence" in capsys.readouterr().err
     assert run("proj-a/a-round", "Q1", text=ANSWER, record=None) == 3
-    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT --record PTR"
+    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR"
             in capsys.readouterr().err)
     assert run("proj-a/a-round", "Q1", text=ANSWER, record="the operator said so") == 3
     assert logs(staged) == before
@@ -422,7 +444,7 @@ def test_a_second_answer_is_refused_and_names_the_first(staged, capsys):
 
     out, err = capsys.readouterr()
     assert out == "" and "Q1 is already ruled, by C1" in err
-    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT --record PTR "
+    assert ("run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR "
             "--supersedes C1") in err
     assert logs(staged) == before
 
@@ -456,7 +478,7 @@ def test_a_parking_is_an_act_on_the_process_and_needs_no_sentence(staged, capsys
         "state": "parked", "record": "comms:12", "kind": "process", "rules": "park:Q1"}
     found = question(round_log(staged))
     assert (found.state, found.until, found.blocks) == ("parked", None, ("B1",))
-    assert capsys.readouterr().out == printed("C1", "park:Q1")
+    assert capsys.readouterr().out == printed("C1", "park:Q1", words=None)
 
 
 def test_a_sentence_given_with_an_act_is_kept(staged, capsys):
@@ -658,7 +680,7 @@ def test_a_refusal_of_a_question_names_everything_that_stopped_it(staged, capsys
 def test_a_ruled_question_leaves_the_index_and_a_parked_one_stays(staged):
     ask()
     ask()
-    ruling.rule("proj-a/a-round", item="Q1", text=ANSWER, record="comms:12",
+    ruling.rule("proj-a/a-round", item="Q1", text=ANSWER, said="the operator's words", record="comms:12",
                 by="planner")
     ruling.rule("proj-a/a-round", item="park:Q2", until="B2", record="comms:12",
                 by="planner")
@@ -679,7 +701,8 @@ def test_an_answer_to_a_projects_question_goes_in_the_projects_log(staged, capsy
     assert last(log.project_log(staged)) == {
         "actor": "planner", "type": "ruling.recorded", "id": "S1", "text": ANSWER,
         "question": "P1", "state": "ruled", "record": "comms:12", "kind": "substance",
-        "rules": "P1"}
+        "rules": "P1",
+        "said": "the operator's words"}
     assert round_log(staged).read_bytes() == before
     assert question(log.project_log(staged), "P1").state == "ruled"
     assert capsys.readouterr().out == printed("S1", ANSWER, "proj-a",
@@ -745,7 +768,7 @@ def test_a_standing_ruling_from_a_round_is_written_under_both_locks(rounds, hold
     held = holder(write.project_lock("proj-a"))
 
     with pytest.raises(Locked) as stopped:
-        ruling.rule("proj-a/a-round", text=SAID, record="comms:12", by="planner",
+        ruling.rule("proj-a/a-round", text=SAID, said="the operator's words", record="comms:12", by="planner",
                     standing=True, wait_s=0.2)
 
     assert stopped.value.file == write.project_lock("proj-a")
@@ -760,7 +783,7 @@ def test_a_standing_ruling_from_a_round_waits_for_the_rounds_lock_too(rounds, ho
     held = holder(write.round_lock("proj-a", "a-round"))
 
     with pytest.raises(Locked) as stopped:
-        ruling.rule("proj-a/a-round", text=SAID, record="comms:12", by="planner",
+        ruling.rule("proj-a/a-round", text=SAID, said="the operator's words", record="comms:12", by="planner",
                     standing=True, wait_s=0.2)
 
     assert stopped.value.file == write.round_lock("proj-a", "a-round")
@@ -811,6 +834,8 @@ def stopped_after_its_append(monkeypatch, target, **ruled):
 
     with monkeypatch.context() as patched:
         patched.setattr(write, "ON_APPEND", (stop,))
+        if ruled.get("text") is not None:
+            ruled.setdefault("said", "the operator's words")
         with pytest.raises(KeyboardInterrupt):
             ruling.rule(target, record="comms:12", by="planner", **ruled)
 
@@ -829,7 +854,7 @@ def test_a_ruling_stopped_after_its_append_is_whole_and_is_refused_when_run_agai
     stopped_after_its_append(monkeypatch, target, item=item, text=said)
 
     with pytest.raises(Refused, match=f"{question_id} is already {became}, by {by}"):
-        ruling.rule(target, item=item, text=said, record="comms:12", by="planner")
+        ruling.rule(target, item=item, text=said, said="the operator's words", record="comms:12", by="planner")
     after = log.read(path)
     assert len(after) == events_before + 1
     assert [(event["id"], event["question"]) for event in rulings(path)] == [
@@ -864,7 +889,7 @@ def test_no_ruling_of_a_question_writes_a_second_event(staged):
 
     for item, said in (("Q1", ANSWER), ("park:Q2", None), ("narrow:Q3=none", None),
                        ("withdraw:Q4", None)):
-        ruling.rule("proj-a/a-round", item=item, text=said, record="comms:12",
+        ruling.rule("proj-a/a-round", item=item, text=said, said="the operator's words", record="comms:12",
                     by="planner")
 
     added = log.read(round_log(staged))[events_before:]
@@ -890,7 +915,7 @@ def test_an_answer_names_the_key_the_operator_chose(staged, capsys):
     assert run("proj-a/a-round", "Q1", "--chose", "b", "--as", "planner",
                text=ANSWER) == 0
 
-    assert last(round_log(staged)) == {
+    assert last(round_log(staged)) == {"said": "the operator's words"} | {
         "actor": "planner", "type": "ruling.recorded", "id": "C1", "text": ANSWER,
         "chose": "b", "question": "Q1", "state": "ruled", "stages": "all",
         "record": "comms:12", "kind": "substance", "rules": "Q1"}
@@ -898,7 +923,8 @@ def test_an_answer_names_the_key_the_operator_chose(staged, capsys):
     assert (found.state, found.ruling, found.chose) == ("ruled", "C1", "b")
     [recorded] = state.fold(log.read(round_log(staged))).rulings
     assert (recorded.chose, recorded.text) == ("b", ANSWER)
-    assert capsys.readouterr().out == printed("C1", ANSWER, question=("Q1", ASKED))
+    assert capsys.readouterr().out == printed("C1", ANSWER, question=("Q1", ASKED),
+                                              chose=("b", "everything"))
 
 
 def test_an_answer_that_only_names_a_key_records_the_options_line(staged, capsys):
@@ -910,7 +936,8 @@ def test_an_answer_that_only_names_a_key_records_the_options_line(staged, capsys
     assert (recorded["text"], recorded["chose"]) == ("prose yes, parsed rows no", "a")
     assert question(round_log(staged)).chose == "a"
     assert capsys.readouterr().out == printed("C1", "prose yes, parsed rows no",
-                                              question=("Q1", ASKED))
+                                              words=None, question=("Q1", ASKED),
+                                              chose=("a", "prose yes, parsed rows no"))
 
 
 def test_an_answer_with_no_key_leaves_none_chosen(staged):
@@ -961,7 +988,7 @@ def test_a_key_chosen_of_a_question_with_no_options_is_refused(staged, capsys):
 
     err = capsys.readouterr().err
     assert "Q1 has no options, so there is no 'a' to choose" in err
-    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT --record PTR" in err
+    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR" in err
     assert logs(staged) == before
 
 
@@ -1016,3 +1043,107 @@ def test_a_second_answer_with_a_key_is_refused_as_any_second_answer(staged, caps
     assert "Q1 is already ruled, by C1" in capsys.readouterr().err
     assert logs(staged) == before
     assert question(round_log(staged)).chose == "a"
+
+
+# -- the operator's words ----------------------------------------------------------------
+
+WORDS = 'Asked: "Do times follow the settings?" Said: "prose yes, parsed rows no"'
+
+
+def test_words_over_two_lines_print_their_second_indented_under_their_label(rounds, capsys):
+    assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", "prose yes,\nparsed rows no",
+                 "--record", "comms:12"]) == 0
+
+    assert capsys.readouterr().out == printed("C1", SAID, words="prose yes,\n  parsed rows no")
+    [event] = rulings(round_log(rounds))
+    assert event["said"] == "prose yes,\nparsed rows no"
+
+
+def test_the_operators_words_are_kept_with_the_ruling_as_given(rounds, capsys):
+    assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", WORDS,
+                 "--record", "comms:12"]) == 0
+
+    [event] = rulings(round_log(rounds))
+    assert event["said"] == WORDS
+    assert state.fold(log.read(round_log(rounds))).rulings[0].said == WORDS
+
+
+@pytest.mark.parametrize("target, argv", [
+    ("proj-a/a-round", []),
+    ("proj-a", []),
+    ("proj-a/a-round", ["Q1"]),
+    ("proj-a/a-round", ["Q1", "--chose", "a"]),
+])
+def test_a_ruling_given_with_a_sentence_and_none_of_the_operators_words_is_refused(
+        staged, capsys, target, argv):
+    offer()
+    before = logs(staged)
+
+    assert main(["rule", target, *argv, "--text", SAID, "--record", "comms:12"]) == 2
+
+    err = capsys.readouterr().err
+    assert "a ruling given with --text is worded by whoever records it" in err
+    assert "add --said SAID" in err
+    assert logs(staged) == before
+
+
+def test_a_correction_given_with_a_sentence_needs_the_operators_words_too(rounds, capsys):
+    assert run("proj-a/a-round") == 0
+    before = logs(rounds)
+
+    assert main(["rule", "proj-a/a-round", "--text", "Said better.", "--supersedes", "C1",
+                 "--record", "comms:13"]) == 2
+
+    assert "add --said SAID" in capsys.readouterr().err
+    assert logs(rounds) == before
+
+
+def test_a_pick_keeps_its_ask_and_answer_in_its_record_and_needs_no_words(staged):
+    offer()
+
+    assert main(["rule", "proj-a/a-round", "Q1", "--chose", "a", "--record",
+                 "comms:12"]) == 0
+
+    assert "said" not in last(round_log(staged))
+
+
+def test_an_act_on_the_process_takes_the_words_and_is_recorded_without_them(staged):
+    ask()
+    ask()
+
+    assert main(["rule", "proj-a/a-round", "park:Q1", "--record", "comms:12"]) == 0
+    assert "said" not in last(round_log(staged))
+    assert main(["rule", "proj-a/a-round", "withdraw:Q2", "--said", WORDS,
+                 "--record", "comms:13"]) == 0
+    assert last(round_log(staged))["said"] == WORDS
+
+
+def test_the_words_are_kept_up_to_their_limit_and_refused_past_it(rounds, capsys):
+    most = "x" * ruling.SAID_MAX_CHARS
+    assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", most,
+                 "--record", "comms:12"]) == 0
+    before = logs(rounds)
+
+    assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", most + "x",
+                 "--record", "comms:13"]) == 2
+
+    err = capsys.readouterr().err
+    assert f"--said is {ruling.SAID_MAX_CHARS + 1} characters" in err
+    assert "quote only the ask and what the operator said to it" in err
+    assert logs(rounds) == before
+
+
+def test_words_that_say_nothing_are_refused(rounds, capsys):
+    before = logs(rounds)
+
+    assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", "  ",
+                 "--record", "comms:12"]) == 2
+
+    assert "--said says nothing" in capsys.readouterr().err
+    assert logs(rounds) == before
+
+
+def test_the_help_gives_the_limit_the_code_holds(capsys):
+    assert main(["rule", "--help"]) == 0
+
+    assert f"{ruling.SAID_MAX_CHARS:,} characters" in " ".join(capsys.readouterr().out.split())
