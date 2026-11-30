@@ -5,8 +5,11 @@
 - `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
   deleting the queue log. Queue output ignores refusals before the lander's last
   successful send and notices held for a cold session.
-- Check-lock waiters now use the check's effective `timeout_s`; a place or lane that
-  never answers ends with a refusal naming what it waited for and how to retry.
+- A check-line waiter is refused after six hours with no ticket, holder or run progress,
+  naming the place or lane it waited for and how to retry. Progress restarts the clock,
+  so a moving line has no total wait limit. This bounds the check line here and on a
+  lane's machine; the near side's wait for lane frames and the far side's wait for its
+  `shared_lock` remain unbounded.
 - `moxi rounds line --first ROUND STAGE` raises a waiting ticket's priority, records who
   set it, orders higher priorities first and keeps equal priorities FIFO. Waiters
   already running older code keep their old order until they end.

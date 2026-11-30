@@ -1653,10 +1653,14 @@ others only when its command's table and every running one declare `memory_mib`,
 free memory, read then as psutil's available memory, is at least `check_lock.need_mib`,
 or, with 0, the sum of its `memory_mib` and theirs. It takes the lowest free place;
 otherwise it stays first in line and reads again every half second. A waiter ends when
-the check's effective `timeout_s` expires, with a refusal naming the lock or lane it
-waited for and a way to run the check again. Every held place
-counts, whatever `at_once` says now, so lowering it starts nothing beside a running
-check: setting it back to 1 is the way back, and nothing running is stopped.
+the line shows no progress for six hours, with a refusal naming the lock or lane it
+waited for and a way to run the check again. Removing a ticket ahead or changing a
+holder or its run restarts the six hours, so a moving line has no total wait limit.
+This limit applies to check-line waits here and on a lane's machine. The near side's
+wait for a lane's frames and a lane run's wait for `shared_lock` have no deadline.
+Every held place counts, whatever `at_once` says now, so lowering it starts nothing
+beside a running check: setting it back to 1 is the way back, and nothing running is
+stopped.
 
 ```toml
 [check_lock]
