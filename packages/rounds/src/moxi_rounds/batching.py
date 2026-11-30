@@ -1791,11 +1791,9 @@ class _Pass:
         """End the batch, naming the groups of its members to build as batches of their
         own (`regroups`), and remove its ref and branch. Each member still in it waits
         again, and its round's log says so."""
-        with queue_file.appending(self.repo, self.env) as (queue, add):
-            back = [one for one in queue.members.values()
-                    if one.state == queue_file.IN_BATCH and one.batch == batch.id]
-            add({"event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
-                 "why": why, **({"regroups": regroups} if regroups else {})})
+        queue = queue_file.read(self.repo, self.env)
+        back = [one for one in queue.members.values()
+                if one.state == queue_file.IN_BATCH and one.batch == batch.id]
         for member in back:
             self.mirror(member.name, member.stage, queue_log.REQUEUED,
                         {"tip": member.tip, "batch": batch.id, "why": why})
@@ -1804,6 +1802,9 @@ class _Pass:
         self.drop_branch(batch.branch, ref if any(
             one.get("kind") == PUSHED for one in batch.runs) else None)
         self.drop_branch(f"{batch.branch}-carry", None)
+        queue_file.append(self.repo, {
+            "event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
+            "why": why, **({"regroups": regroups} if regroups else {})}, self.env)
 
     def pause(self, reason: str, batch: queue_file.Batch | None) -> None:
         paused = queue_file.append(self.repo, {"event": queue_file.PAUSED,

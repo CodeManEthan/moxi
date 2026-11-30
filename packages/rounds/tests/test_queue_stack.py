@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    OTHER, ROUND, configure, fake, lander_pass, queue, ready, repo)
+    OTHER, ROUND, Killed, back_from, configure, fake, lander_pass, queue, ready, repo)
 from test_queue_carry import install_reach, set_answers
 
 from moxi_rounds import batching, ci, queue_ci, queue_file, queue_view
@@ -146,6 +146,43 @@ def test_a_kill_after_the_lower_batch_ends_is_cascaded_on_the_next_pass(
     assert queue().member(OTHER, "B1").state == queue_file.QUEUED
     assert upper.branch in fake.removed
     assert repo.git("branch", "--list", upper.branch) == ""
+
+
+def test_a_kill_during_a_middle_cascade_finishes_it_and_its_descendant(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    configure_cap(configure, 3)
+    lower, middle = make_stack(ready, fake, lander_pass)
+    ready(THIRD, branch="third", file="third.txt")
+    lander_pass()
+    top = queue().running_batches()[-1]
+    assert top.on == middle.id
+    pass_obj(fake).end_batch(lower, batching.RED_WHY)
+
+    lander = pass_obj(fake)
+
+    def killed(*_args):
+        raise Killed
+
+    lander.mirror = killed
+    with pytest.raises(Killed):
+        lander.batches(queue())
+    assert queue().batch(middle.id).ended is False
+
+    lander_pass()
+
+    middle_ended = queue().batch(middle.id)
+    top_ended = queue().batch(top.id)
+    assert middle_ended.ended and middle_ended.why == \
+        f"the batch below, {lower.id}, ended: {batching.RED_WHY}"
+    assert top_ended.ended and top_ended.why == \
+        f"the batch below, {middle.id}, ended: {middle_ended.why}"
+    assert queue().member(OTHER, "B1").state == queue_file.QUEUED
+    assert queue().member(THIRD, "B1").state == queue_file.QUEUED
+    assert f"back from batch {middle.id}" in back_from(tmp_path, OTHER, middle.id)
+    assert f"back from batch {top.id}" in back_from(tmp_path, THIRD, top.id)
+    assert middle.branch in fake.removed and top.branch in fake.removed
+    assert repo.git("branch", "--list", middle.branch) == ""
+    assert repo.git("branch", "--list", top.branch) == ""
 
 
 def test_split_halves_run_alone_and_never_take_a_stacked_batch(
