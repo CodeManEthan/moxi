@@ -417,11 +417,16 @@ test("a round's card prints each newest ruling with the operator's words and wha
     { id: "C1", text: "Exports keep a header row.", at: "2026-11-21T07:00:00Z", said: null, answers: null },
   ] }, ctx);
   const rulings = card.sections.find((one) => one.head === "Newest rulings");
-  assert.deepEqual(rulings.rows.map((row) => row.map((one) => one.text).join("")), [
-    "C3 Times follow the settings in prose. 09:00", "Said: prose yes,\nparsed rows no",
-    "Answers Q2: Do times follow the settings?",
-    "C2 new 08:00", "Answers Q1: Which name?", "Chose new: the new name",
-    "C1 Exports keep a header row. 07:00",
+  assert.deepEqual(rulings.rows.map((row) => row.map((one) => one.text)), [
+    ["C3", "Times follow the settings in prose.", " 09:00"],
+    ["Said: prose yes,\nparsed rows no"], ["Answers Q2: Do times follow the settings?"],
+    ["C2", "new", " 08:00"], ["Answers Q1: Which name?"], ["Chose new: the new name"],
+    ["C1", "Exports keep a header row.", " 07:00"],
+  ]);
+  assert.deepEqual([rulings.rows[0][0].open, rulings.rows[3][0].open, rulings.rows[6][0].open], [
+    { kind: "ruling", holder: "kestrel/a", id: "C3" },
+    { kind: "ruling", holder: "kestrel/a", id: "C2" },
+    { kind: "ruling", holder: "kestrel/a", id: "C1" },
   ]);
   assert.deepEqual(rulings.rows[1], [{ text: "Said: prose yes,\nparsed rows no", tone: "dim", keepsBreaks: true }]);
 });
