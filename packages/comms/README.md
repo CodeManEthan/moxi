@@ -168,6 +168,8 @@ meets.
 | `moxi comms help [term]` | explain a comms word |
 | `moxi comms whois <name>` | the card an identity wrote about itself |
 | `moxi comms explain <name> [id]` | why a message did or didn't land |
+| `moxi comms notices [--json]` | message copies that expired undelivered and still need explicit resolution, newest first |
+| `moxi comms notices --resolve <message-id> <recipient> --as <name>` | mark one expiry obligation resolved, keeping its history |
 | `moxi comms cache` | how cold each agent's prompt cache is (for the callers `[policy] cache_callers` names) |
 | `moxi comms doctor` | what this machine resolved, and whether the daemon answers |
 | `moxi comms whoami` | which comms identity this session holds |
@@ -239,6 +241,20 @@ and its outcome after, and tries a send again for an hour (`bound_s`) while comm
 can't be reached. The module's next call of `retry_told` carries on what is still owed,
 `told_records` reads the record back, and `moxi doctor` shows a `told:` row for each
 module that has one.
+
+Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
+qualified standing comms identity; its shipped default is empty, so Moxi builds in no
+agent name. A teller call with `to_queue_owner=True` always includes the configured
+owner, keeps any named copies, de-duplicates an identity in both roles, and gives the
+owner's copy no expiry. `moxi comms doctor` says whether the setting is empty, invalid,
+not provisioned or ready.
+
+When one recipient's copy of a message expires undelivered, comms keeps a durable
+obligation for that copy and tries a non-expiring, owner-only notice under
+`comms-notices`. An empty owner leaves it pending; an owner attempt records `pending`,
+`queued`, `delivered` or `refused`. `moxi comms notices` and the Comms page show the same
+unresolved list newest first. Resolving one with `moxi comms notices --resolve
+<message-id> <recipient> --as <name>` timestamps its record rather than deleting it.
 
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a
 reply to it is refused), `optional` (a reply only if the recipient has something to add;
@@ -382,6 +398,10 @@ bottom:
   Show` adds thirty more of today; `Before today · N messages, back to <day> · Show`
   adds the day it names under its own label, and the line moves below it to count the
   days before that (`Before yesterday`, `Before <date>`).
+- **Expiry notices**, when any remain unresolved: one row per recipient copy, newest
+  first, with the source message, expired recipient, queue owner, delivery state and any
+  refusal reason. `moxi comms notices` shows the same list and is where a row is
+  explicitly resolved.
 - **`Other names · <names> · Show`**: the standing names with no session, mail or ask;
   a scoped address with neither mail nor a session, by its full address; and the
   send-only names, `sent by <module>` for a module's and `sent by a program` for one a
@@ -465,15 +485,15 @@ border and background colours, with the accent on `Send` alone. A time is the ho
 minute; a day is worded against the page server's date: `yesterday`, the weekday within
 six days, else the date.
 
-**Its reads.** The roster follows comms' `roster` topic. The mail state, today's messages
-and an opened address's queue are read when the page opens, when the roster's waiting
+**Its reads.** The roster follows comms' `roster` topic. The mail state, expiry notices,
+today's messages and an opened address's queue are read when the page opens, when the roster's waiting
 mail or running names change, after a send or a take-back, when the tab shows again, and
 every 30 s while it is shown. Each refresh reads every message the page shows again, so
 `not read yet` clears once its reader has it. An opened thread is read again with them,
 above the newest message it holds and with the read state of the messages from the oldest
 it holds, so a refresh costs what the page shows, not what comms has stored. The message
-reads open comms' store on connections that can't write and ask the daemon nothing, so
-they go on while the daemon is down.
+and expiry-notice reads open comms' store on connections that can't write and ask the
+daemon nothing, so they go on while the daemon is down.
 
 **Its addresses**, after `/m/comms/`. Opening or closing something rewrites the address
 in place, so Back leaves the page; a page placed anew (Back from another page) opens what

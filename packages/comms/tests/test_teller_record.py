@@ -26,7 +26,8 @@ def clock(monkeypatch):
 
 def key_line(key=KEY, **over):
     fields = {"name": "usage", "text": "five-hour limit near", "named": ["lead"],
-              "to_live_agents": False, "to_directors": False, "split": False,
+              "to_live_agents": False, "to_directors": False,
+              "to_queue_owner": False, "split": False,
               "expires": None, "interrupt": False, "bound_s": 3600.0, "keep_days": 30,
               "retry_reserved": False, "fields": {"window": "5h"}, "why_nobody": ""}
     fields.update(over)

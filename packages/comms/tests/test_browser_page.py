@@ -272,6 +272,38 @@ def address(page) -> str:
     return urllib.parse.unquote(page.evaluate("() => location.pathname").removeprefix(PAGE))
 
 
+# --- the durable expiry list ---------------------------------------------------------------
+
+
+def test_expiry_notices_are_visible_newest_first(page_shell, rig, ui_contexts):
+    conn = store.open_write()
+    try:
+        with transaction(conn):
+            conn.executemany(
+                "INSERT INTO expiry_notices(message_id, expired_recipient, source_author, "
+                "source_sent_at, expired_at, state, owner, attempted_at, delivery, reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [("101", P, R, "2027-01-14T08:00:00Z", "2027-01-15T08:00:00Z",
+                  "queued", "fleet-lead", "2027-01-15T08:01:00Z", "unbound", None),
+                 ("102", R, P, "2027-01-15T08:00:00Z", "2027-01-16T08:00:00Z",
+                  "refused", "fleet-lead", "2027-01-16T08:01:00Z", None,
+                  "credential missing")])
+    finally:
+        conn.close()
+
+    shell = page_shell()
+    page, root, _ = open_page(shell, ui_contexts, [])
+    expect(page).to_have_url(PAGE)
+    rows = root.locator('[data-group="expiry-notices"] moxi-ui-row')
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_have_attribute("name", R)
+    expect(rows.first).to_have_attribute("where", f"message 102 · from {P}")
+    expect(rows.first).to_have_attribute("fact", "refused · fleet-lead")
+    expect(rows.first).to_have_attribute(
+        "lead", "Expired 2027-01-16T08:00:00Z · credential missing")
+    expect(rows.nth(1)).to_have_attribute("fact", "queued · fleet-lead · unbound")
+
+
 # --- M1: who can I message, and in which session ------------------------------------------------
 
 @needs_launcher
