@@ -14,6 +14,11 @@
   keychain. Keychain entries carry no home in their key, so the opted-in home shares
   entries with the account's default home; use `[credentials] keychain_home` only when
   that home is the comms home in use.
+- With launcher installed, a closed row whose top case is mail and that no session holds
+  links `Launch`, which opens Home's box on that name and applies no preset, or on the
+  seat whose identity that name is, with its preset. Without
+  launcher, and on the phone, where Home seats no box, the link is absent. `Message`
+  stays.
 - Rings. With the connector 0.1.2, when a verified agent's mail reaches comms' name in the
   Claude apps and a chat has passed its session id to `startup`, comms starts a turn in
   that chat with the mail: one `claude -p --cloud` run, at most one a minute per chat,

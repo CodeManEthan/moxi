@@ -135,8 +135,10 @@ isn't answering yet.
   no end was seen, or the run ended within 120 s before the server did, and it didn't
   end by itself with status 0 and a trusted status. `moxi slots list` shows it in the
   state column, as `missing, crashed`. slots never acts on it; `settle(slot, why)` ends
-  the reading without a run. The reading needs Linux's boot id
-  (`/proc/sys/kernel/random/boot_id`), so on macOS no slot reads crashed. A run end the
+  the reading without a run. The reading needs the boot's id:
+  `/proc/sys/kernel/random/boot_id` on Linux, `sysctl kern.bootsessionuuid` on macOS.
+  macOS keeps no journal of an earlier boot's end, so there only a run with no end
+  recorded reads crashed after a reboot. A run end the
   `pane-died` hook fails to write, or could not write because the hook did not start or
   a signal ended it, is logged to `hooks.log` in the state directory, and `moxi doctor` warns of it: that run
   reads crashed after the next server start.

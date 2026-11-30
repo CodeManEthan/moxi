@@ -3,7 +3,8 @@ import { randomBytes } from "node:crypto";
 import test from "node:test";
 
 import {
-  isConfirmed, KEY_BYTES, KEY_PATTERN, MAY_HAVE_ACTED, mintKey, NOT_SENT, outcomeOf, pagePath, SIGNED_OUT,
+  DESK_RUN, isConfirmed, isSheetLines, KEY_BYTES, KEY_PATTERN, LINE_MARKS, MARK_SIGN, MAY_HAVE_ACTED, mintKey,
+  NOT_SENT, outcomeOf, pagePath, sheetBlocks, SIGNED_OUT,
 } from "../src/confirm-model.ts";
 
 test("a key is 32 random bytes in base64url without padding, 43 characters", () => {
@@ -82,4 +83,32 @@ test("a confirmed act is matched by its page path, whatever its query", () => {
   assert.equal(isConfirmed(confirmed, "fixture", "/m/fixture/api/add"), false);
   assert.equal(isConfirmed(confirmed, "fixture", "/m/fixture/api/confirm/more"), false);
   assert.equal(isConfirmed([], "fixture", "/m/fixture/api/confirm"), false);
+});
+
+test("sheet lines are strings or text with a known mark", () => {
+  assert.deepEqual([...LINE_MARKS], ["added", "removed", "same"]);
+  assert.equal(isSheetLines([]), true);
+  assert.equal(isSheetLines(["One.", { text: "a = 1", mark: "added" }, { text: "b", mark: "same" }]), true);
+  assert.equal(isSheetLines([{ text: "a", mark: "moved" }]), false);
+  assert.equal(isSheetLines([{ mark: "added" }]), false);
+  assert.equal(isSheetLines([3]), false);
+  assert.equal(isSheetLines([null]), false);
+  assert.equal(isSheetLines("One."), false);
+});
+
+test("plain lines are paragraphs and each run of marked lines is one change block", () => {
+  const lines = ["Replace the file?", { text: "a", mark: "removed" }, { text: "b", mark: "same" },
+                 { text: "c", mark: "added" }, "Between.", { text: "d", mark: "added" }];
+  assert.deepEqual(sheetBlocks(lines), [
+    { kind: "line", text: "Replace the file?" },
+    { kind: "change", lines: [{ text: "a", mark: "removed" }, { text: "b", mark: "same" }, { text: "c", mark: "added" }] },
+    { kind: "line", text: "Between." },
+    { kind: "change", lines: [{ text: "d", mark: "added" }] },
+  ]);
+  assert.deepEqual(sheetBlocks([]), []);
+});
+
+test("each mark has a sign that reads without colour", () => {
+  assert.deepEqual(MARK_SIGN, { added: "+", removed: "−", same: " " });
+  assert.match(DESK_RUN, /at the desk/);
 });

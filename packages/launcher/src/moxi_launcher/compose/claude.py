@@ -125,7 +125,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
-                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched)
+                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
+                             handoff_to=values.get("handoff_to") or None)
     on_argv = mode_ == "print" or not turns
     prompt, first = (text, None) if on_argv else (None, text)
     if mode_ == "print" and prompt is None:

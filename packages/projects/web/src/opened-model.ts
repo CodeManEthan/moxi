@@ -44,6 +44,12 @@ export interface OpenedFacts {
   installed: ReadonlySet<string>;
 }
 
+/** The route that opens Home's box on `key`. Launcher owns the address; this is the path
+ * the page asks the shell to open. No preset goes with it. */
+export function sessionRoute(key: string): string {
+  return `box/project/${encodeURIComponent(key)}`;
+}
+
 /** The `Folder` row's words for a root that is not a directory. */
 export const MISSING_SAYS =
   "Moxi keeps the project's name and settings. Point it at where the folder went, or remove the project.";

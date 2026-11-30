@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi-dev check`'s touched pick ignores a page's generated `build-stamp.txt`.
+  `--with-dependents`, `--full` and the build-stamp check keep their wider coverage.
+- The touched pick limits `tools/web/client.d.ts` to `ui` and `moxi-dev`, while
+  `--with-dependents` continues to pick every package for it.
 - The contract check counts the core's `times` among the core modules another module
   may import, so a module shows its times through `moxi.times`.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
