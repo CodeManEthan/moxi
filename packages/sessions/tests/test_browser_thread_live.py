@@ -78,6 +78,7 @@ def has(name: str) -> bool:
 
 def seed_long(env: dict[str, str]) -> None:
     """A second session of eight turns, more than the page reads at first."""
+    LONG.clear()
     root = Path(env["CLAUDE_CONFIG_DIR"]) / "projects"
     t = ClaudeTranscript(root, session_id=sid(2), cwd=f"{env['HOME']}/code/proj-b", project="-home-code-proj-b",
                          start=time.time() - 1800, step=20)
