@@ -2,6 +2,23 @@
 
 ## 0.1.12 (unreleased)
 
+- The core refuses a write into a real place while a pytest run is active: an audit
+  hook, installed only in a process that can be under pytest, raises
+  `moxi.paths.UnfencedTest` (a `RuntimeError`; exit 1 in a CLI) before anything is
+  written to the operator's own Moxi folders, or, from Moxi code, to a harness home or a
+  supervisor unit folder. Reads, folder creation, resolution and writes anywhere a test
+  placed go through, and `MOXI_TEST_REAL_SUPERVISOR=1` lifts it for the unit folders. The
+  places are what Moxi's resolvers give from the account's own inputs (its home in the
+  user database, logind's runtime folder, the shell's folders on Windows) and, in a
+  process no test could have chosen, from its environment, which it hands to every
+  process it starts in `MOXI_REAL_PLACES` (`moxi.paths.REAL_PLACES_ENV`). The
+  `moxi.paths` docstring says what it refuses and what it can't see.
+- `moxi.paths.running_under_pytest()` says why a pytest run is active, or None: a pytest
+  variable, `MOXI_TEST_RUN_PID` naming a live pytest run, or pytest's own frame on a
+  stack. An imported pytest alone is no run. `moxi.paths.register_fence(is_active)` has
+  the guard stand aside while a test kit's fence is active in the process.
+- The units fence refuses a real supervisor call where the core sees a pytest run, or
+  where pytest is imported: a child a test names in `MOXI_TEST_RUN_PID` is refused too.
 - New public module `moxi.writes`: which audit events can write a path (`EVENTS`), and
   what one would write (`from_event(event, args)`, a `Write` with the call's name and
   each path it writes, resolved as the call follows it, or None for an event that writes

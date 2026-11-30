@@ -212,6 +212,23 @@ def agent(view=None, run: Run | None = None) -> str | None:
     return _Walk(view, run, is_windows=windows).harness_above()
 
 
+def pytest_run_named(value: str | None, view=None) -> int | None:
+    """The pid `value` names (a `MOXI_TEST_RUN_PID` value) when a process at that pid
+    runs and its command line is a pytest run, read as the agent test reads it; else
+    None: no value, no digits, no such process, or one that is no pytest run."""
+    pid = _pid(value)
+    if pid is None:
+        return None
+    view = _view.default_view() if view is None else view
+    try:
+        found = view.read(pid)
+    except (Gone, Unread):
+        return None
+    windows = bool(getattr(view, "windows", False))
+    return pid if _Walk(view, Run.here(), is_windows=windows).pytest_run(found.argv) \
+        else None
+
+
 class _Walk:
     def __init__(self, view, run: Run, *, is_windows: bool):
         self.view, self.run, self.windows = view, run, is_windows

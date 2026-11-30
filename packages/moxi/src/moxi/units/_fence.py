@@ -27,7 +27,9 @@ Every call has a 30 s limit. A runner is injectable (`runner(argv, *, env, timeo
 returning an object with `returncode`, `stdout` and `stderr` as text), so tests never
 reach a real supervisor. The default runner refuses to run under pytest unless
 `MOXI_TEST_REAL_SUPERVISOR=1` is set, so a test that forgot its fake fails loudly
-instead of acting on the user's own units.
+instead of acting on the user's own units. Under pytest means the core's detector sees a
+run (`moxi.paths.running_under_pytest`: a pytest variable, `MOXI_TEST_RUN_PID` naming a
+live run, or pytest's own frame on the stack) or pytest is imported in this process.
 """
 
 from __future__ import annotations
@@ -183,7 +185,12 @@ class Fence:
 
 
 def under_pytest() -> bool:
-    return "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ
+    """Whether a real supervisor call here would be made under a test: the core's
+    detector sees a pytest run (`moxi.paths.running_under_pytest`), or pytest is imported
+    in this process."""
+    from .. import paths
+
+    return paths.running_under_pytest() is not None or "pytest" in sys.modules
 
 
 def default_runner() -> Runner:

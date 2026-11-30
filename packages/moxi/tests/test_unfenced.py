@@ -1,0 +1,764 @@
+"""The core's write guard: the run detector, the snapshot, the real set, and what it
+refuses and lets through, in children that stand in for a test's processes."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import textwrap
+import uuid
+from pathlib import Path
+
+import pytest
+
+from moxi import _guard, paths
+from moxi_dev import testing
+
+WINDOWS = sys.platform == "win32"
+POSIX = pytest.mark.skipif(WINDOWS, reason="the user database, Unix sockets and HOME")
+LINUX = sys.platform.startswith("linux")
+
+#: The variables a row's child never inherits (Proof): the kit's marker and run name,
+#: the handed set, every Moxi locator, the XDG homes, the harness homes and pytest's own.
+DROPPED_PREFIXES = ("MOXI_", "XDG_", "PYTEST_", "CLAUDE", "CODEX_", "OPENCODE",
+                    "WIN_PD_OVERRIDE_")
+DROPPED = frozenset({"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE",
+                     "HOMEPATH"})
+#: What a child started by a test carries.
+UNDER_A_TEST = {"PYTEST_CURRENT_TEST": "test_unfenced.py::row (call)"}
+
+
+def built(**names: str) -> dict[str, str]:
+    """An environment for a row's child: this one without `DROPPED_PREFIXES` and
+    `DROPPED`, then `names`."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(DROPPED_PREFIXES) and key.upper() not in DROPPED}
+    env.update(names)
+    return env
+
+
+def stand_in(root: Path) -> dict[str, str]:
+    """A stand-in account under `root`, as a start environment (Proof)."""
+    home = root / "acct"
+    home.mkdir(parents=True, exist_ok=True)
+    if WINDOWS:
+        local, roaming = home / "AppData" / "Local", home / "AppData" / "Roaming"
+        return {"USERPROFILE": str(home), "LOCALAPPDATA": str(local),
+                "APPDATA": str(roaming), "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(local),
+                "WIN_PD_OVERRIDE_APPDATA": str(roaming),
+                paths.ANCHOR_HOME_ENV: str(local)}
+    return {"HOME": str(home), paths.ANCHOR_HOME_ENV: str(home)}
+
+
+def handed(env: dict[str, str]) -> str:
+    """The `MOXI_REAL_PLACES` value a clean process with environment `env` hands down."""
+    return json.dumps([place.as_dict() for place in _guard.places_of(env, account=False)])
+
+
+def child(code: str, env: dict[str, str], *args: str) -> dict:
+    """Run `code` in a child with `env`; it prints one JSON object as its last line."""
+    done = subprocess.run([sys.executable, "-c", textwrap.dedent(code), *args], env=env,
+                          capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def tree(root: Path) -> dict[str, str]:
+    """Every file and folder under `root`, each file with its bytes' hash."""
+    found = {}
+    for top, dirs, names in os.walk(root):
+        for name in dirs:
+            found[os.path.join(top, name)] = "dir"
+        for name in names:
+            path = os.path.join(top, name)
+            with open(path, "rb") as fh:
+                found[path] = hashlib.sha256(fh.read()).hexdigest()
+    return found
+
+
+@pytest.fixture
+def root():
+    """A short folder for a stand-in tree, so a socket in it keeps a short path."""
+    with testing.short_dir() as made:
+        yield Path(os.path.realpath(made))
+
+
+# --- the detector -------------------------------------------------------------------------
+
+def test_each_pytest_variable_alone_is_a_run():
+    assert paths.running_under_pytest({"PYTEST_CURRENT_TEST": "x"}) \
+        == "PYTEST_CURRENT_TEST is set"
+    assert paths.running_under_pytest({"PYTEST_VERSION": "9"}) == "PYTEST_VERSION is set"
+
+
+def test_a_run_pid_naming_the_live_run_is_a_run():
+    run = os.environ[testing.RUN_PID_ENV]
+    assert paths.running_under_pytest({testing.RUN_PID_ENV: run}) \
+        == f"MOXI_TEST_RUN_PID names the pytest run {run}"
+
+
+def test_this_run_s_own_frames_are_a_run():
+    assert paths.running_under_pytest({}) == "pytest's session is running"
+
+
+DETECTOR = """\
+import json, os, sys
+import _pytest.config, _pytest.main
+from moxi import paths
+out = {"imported": paths.running_under_pytest({}),
+       "dead": paths.running_under_pytest({"MOXI_TEST_RUN_PID": "4194303999"}),
+       "no pytest": paths.running_under_pytest({"MOXI_TEST_RUN_PID": str(os.getpid())}),
+       "junk": paths.running_under_pytest({"MOXI_TEST_RUN_PID": "12ab"})}
+def main():
+    return paths.running_under_pytest({})
+_pytest.config.main = main
+out["entry"] = main()
+_pytest.config.main = None
+def wrap_session():
+    return paths.running_under_pytest({})
+_pytest.main.wrap_session = wrap_session
+out["session"] = wrap_session()
+out["after"] = paths.running_under_pytest({})
+print(json.dumps(out))
+"""
+
+
+def test_an_imported_pytest_and_a_stale_run_pid_are_no_run_and_each_frame_is_one():
+    found = child(DETECTOR, built())
+    assert found == {"imported": None, "dead": None, "no pytest": None, "junk": None,
+                     "entry": "pytest's session is running",
+                     "session": "pytest's session is running", "after": None}
+
+
+def test_the_pytest_functions_the_detector_reads_still_exist():
+    import _pytest.config
+    import _pytest.main
+
+    assert callable(_pytest.config.main) and callable(_pytest.main.wrap_session)
+    found = [name for module_name, name in paths._mark.PYTEST_FRAMES
+             if callable(getattr(sys.modules[module_name], name, None))]
+    assert "wrap_session" in found and {"main", "_main"} & set(found)
+    # The command line's own run passes through one of them: this test runs inside it.
+    assert paths._mark.pytest_frame()
+
+
+IMPORTS_PYTEST = """\
+import json, pytest
+from moxi import _guard, files, paths
+target = paths.Layout("launcher").config_file()
+files.atomic_write(target, "written\\n")
+print(json.dumps({"installed": _guard.INSTALLED, "clean": _guard.STATE.clean,
+                  "text": target.read_text()}))
+"""
+
+
+@POSIX
+def test_a_child_that_imports_pytest_and_runs_none_writes_a_real_place(root):
+    found = child(IMPORTS_PYTEST, built(**stand_in(root)))
+    assert found == {"installed": True, "clean": True, "text": "written\n"}
+
+
+# --- the snapshot ---------------------------------------------------------------------------
+
+def test_a_snapshot_is_a_test_s_when_a_test_could_have_chosen_it():
+    run = os.environ[testing.RUN_PID_ENV]
+    chosen = _guard.chosen_by_test
+    assert chosen({"PYTEST_CURRENT_TEST": "x"}, frame_at_start=True)
+    assert chosen({testing.RUN_PID_ENV: run}, frame_at_start=True, own_pid=1)
+    assert chosen({"PYTEST_VERSION": "9"}, frame_at_start=False)
+    assert chosen({}, frame_at_start=False) is None
+    assert chosen({"PYTEST_VERSION": "9"}, frame_at_start=True) is None
+    # The run's own process names itself: that is no test's choice.
+    assert chosen({testing.RUN_PID_ENV: run}, frame_at_start=True,
+                  own_pid=int(run)) is None
+    assert chosen({testing.RUN_PID_ENV: "4194303999"}, frame_at_start=False) is None
+
+
+def test_this_run_s_first_import_was_clean():
+    # moxi-dev imports the core while pytest loads its plugins, inside pytest's own frame.
+    assert _guard.INSTALLED
+    under_xdist = "PYTEST_XDIST_WORKER" in os.environ
+    assert _guard.STATE.clean is not under_xdist
+
+
+# --- the real set ---------------------------------------------------------------------------
+
+def where(places, name: str) -> list[str]:
+    return sorted(place.path for place in places if place.name == name)
+
+
+def real(path: Path | str) -> str:
+    return os.path.realpath(path)
+
+
+@POSIX
+def test_each_resolver_gives_its_default_from_a_home_alone(tmp_path):
+    home = tmp_path / "h"
+    places = _guard.places_of({"HOME": str(home)}, account=False)
+    roots = sorted(place.path for place in places if place.group == _guard.MOXI)
+    assert roots == sorted({real(home / ".local/share/moxi"), real(home / ".local/state/moxi"),
+                            real(home / ".cache/moxi"), real(home / ".config/moxi"),
+                            real(home / ".local/state/moxi/runtime")})
+    assert where(places, "Claude Code's folder") == [real(home / ".claude")]
+    assert where(places, "Claude Code's .claude.json") == [real(home / ".claude.json")]
+    assert where(places, "Codex's home") == [real(home / ".codex")]
+    assert where(places, "OpenCode's config folder") == [real(home / ".config/opencode")]
+    assert where(places, "the systemd user unit folder") == [real(home / ".config/systemd/user")]
+    assert where(places, "the launchd agents folder") == [real(home / "Library/LaunchAgents")]
+    assert all(place.why == "HOME as this run's first process saw it" for place in places)
+
+
+@POSIX
+def test_each_resolver_gives_the_place_its_own_variable_names(tmp_path):
+    rows = {
+        "MOXI_HOME": ("Moxi's config folder", tmp_path / "m" / "config"),
+        "MOXI_LAUNCHER_HOME": ("Moxi's config folder", tmp_path / "MOXI_LAUNCHER_HOME" / "config"),
+        "MOXI_LAUNCHER_CONFIG_HOME": ("Moxi's config folder", tmp_path / "MOXI_LAUNCHER_CONFIG_HOME"),
+        "MOXI_LAUNCHER_RUNTIME_DIR": ("Moxi's runtime folder", tmp_path / "MOXI_LAUNCHER_RUNTIME_DIR"),
+        "XDG_CONFIG_HOME": ("Moxi's config folder", tmp_path / "XDG_CONFIG_HOME" / "moxi"),
+        "XDG_DATA_HOME": ("Moxi's data folder", tmp_path / "XDG_DATA_HOME" / "moxi"),
+        "XDG_STATE_HOME": ("Moxi's state folder", tmp_path / "XDG_STATE_HOME" / "moxi"),
+        "XDG_CACHE_HOME": ("Moxi's cache folder", tmp_path / "XDG_CACHE_HOME" / "moxi"),
+        "XDG_RUNTIME_DIR": ("Moxi's runtime folder", tmp_path / "XDG_RUNTIME_DIR" / "moxi"),
+        "CLAUDE_CONFIG_DIR": ("Claude Code's folder", tmp_path / "CLAUDE_CONFIG_DIR"),
+        "CODEX_HOME": ("Codex's home", tmp_path / "CODEX_HOME"),
+        "OPENCODE_CONFIG_DIR": ("OpenCode's config folder", tmp_path / "OPENCODE_CONFIG_DIR"),
+        paths.ANCHOR_HOME_ENV: ("the core's anchor",
+                                tmp_path / paths.ANCHOR_HOME_ENV / ".local/share/moxi/moxi"),
+    }
+    for variable, (name, expected) in rows.items():
+        value = tmp_path / ("m" if variable == "MOXI_HOME" else variable)
+        env = {"HOME": str(tmp_path / "h"), variable: str(value)}
+        places = _guard.places_of(env, account=False)
+        found = [place for place in places if place.path == real(expected)]
+        assert [(p.name, p.why) for p in found] \
+            == [(name, f"{variable} as this run's first process saw it")], variable
+    xdg = {"HOME": str(tmp_path / "h"), "XDG_CONFIG_HOME": str(tmp_path / "x")}
+    places = _guard.places_of(xdg, account=False)
+    assert real(tmp_path / "x" / "opencode") in where(places, "OpenCode's config folder")
+    assert where(places, "the systemd user unit folder") == [real(tmp_path / "x/systemd/user")]
+
+
+@POSIX
+def test_a_relative_variable_and_an_unplaced_home_give_no_place(tmp_path, monkeypatch):
+    places = _guard.places_of({"HOME": str(tmp_path), "XDG_CONFIG_HOME": "rel",
+                               "CODEX_HOME": "codex"}, account=False)
+    assert all(os.path.isabs(place.path) for place in places)
+    assert real(tmp_path / ".codex") not in [place.path for place in places]
+    monkeypatch.setattr(paths, "_account_home", lambda: None)
+    assert _guard.places_of({}, account=False) == []
+    assert _guard.account_env() is None
+    assert _guard.real_places({}, clean=True, account=_guard.account_env()) == []
+
+
+@POSIX
+def test_the_account_s_places_come_from_the_user_database_alone(tmp_path, monkeypatch):
+    account = tmp_path / "account"
+    monkeypatch.setattr(paths, "_account_home", lambda: str(account))
+    env = _guard.account_env()
+    assert env["HOME"] == str(account)
+    assert set(env) <= {"HOME", "XDG_RUNTIME_DIR"}
+    if LINUX and "XDG_RUNTIME_DIR" in env:
+        assert env["XDG_RUNTIME_DIR"] == f"/run/user/{os.getuid()}"
+    # A test's snapshot: its own variables, MOXI_ANCHOR_HOME among them, move nothing.
+    snapshot = {"HOME": str(tmp_path / "other"), paths.ANCHOR_HOME_ENV: str(tmp_path / "a"),
+                "MOXI_HOME": str(tmp_path / "m")}
+    places = _guard.real_places(snapshot, clean=False, account=env)
+    assert where(places, "the core's anchor") == [real(account / ".local/share/moxi/moxi")]
+    assert all(not place.path.startswith(real(tmp_path / "other")) for place in places)
+    assert all(not place.path.startswith(real(tmp_path / "m")) for place in places)
+    assert all(place.why in ("the account's home in the user database",
+                             "logind's runtime folder for this account") for place in places)
+
+
+@POSIX
+def test_a_test_s_snapshot_adds_the_handed_set_and_a_clean_one_ignores_it(tmp_path):
+    account = {"HOME": str(tmp_path / "account")}
+    given = handed({"HOME": str(tmp_path / "standin")})
+    snapshot = {"HOME": str(tmp_path / "own"), paths.REAL_PLACES_ENV: given}
+    as_test = _guard.real_places(snapshot, clean=False, account=account, handed=given)
+    paths_of = {place.path for place in as_test}
+    assert real(tmp_path / "standin/.config/moxi") in paths_of
+    assert real(tmp_path / "account/.config/moxi") in paths_of
+    assert not any(p.startswith(real(tmp_path / "own")) for p in paths_of)
+    for value in (None, "", "not json", "{}", '[{"path": "rel", "name": "x", "why": "y"}]',
+                  '[{"path": "/x", "name": 1, "why": "y"}]'):
+        alone = _guard.real_places(snapshot, clean=False, account=account, handed=value)
+        assert alone == _guard.places_of(account, account=True), value
+    clean = _guard.real_places(snapshot, clean=True, account=account, handed=given)
+    paths_of = {place.path for place in clean}
+    assert real(tmp_path / "own/.config/moxi") in paths_of
+    assert not any(p.startswith(real(tmp_path / "standin")) for p in paths_of)
+    short = os.path.realpath(f"/tmp/moxi-{os.getuid()}")
+    assert all(p != short for p in paths_of)
+
+
+@POSIX
+def test_a_place_is_kept_resolved_and_matched_by_whole_components(tmp_path, monkeypatch):
+    (tmp_path / "real").mkdir()
+    os.symlink(tmp_path / "real", tmp_path / "link")
+    places = _guard.places_of({"HOME": str(tmp_path / "link")}, account=False)
+    config = real(tmp_path / "real/.config/moxi")
+    assert config in [place.path for place in places]
+    write = real(tmp_path / "link/.config/moxi/launcher/config.toml")
+    assert _guard.place_of(write, places).path == config
+    assert _guard.place_of(config + "-other/x", places) is None
+    monkeypatch.setattr(_guard, "_CASELESS", False)
+    assert _guard.place_of(write.upper(), places) is None
+    monkeypatch.setattr(_guard, "_CASELESS", True)
+    assert _guard.place_of(write.upper(), places).path == config
+
+
+# --- what a test's child is refused --------------------------------------------------------
+
+REFUSALS = """\
+import json, os, shutil, socket, sqlite3, sys, tempfile
+from pathlib import Path
+from moxi import files, paths
+outside = Path(sys.argv[1])
+cfg = paths.Layout("launcher").config_dir()
+target, db = cfg / "config.toml", cfg / "state.db"
+results = {}
+def attempt(name, action):
+    try:
+        action()
+    except paths.UnfencedTest as exc:
+        results[name] = ["refused", exc.path, str(exc)]
+    except Exception as exc:
+        results[name] = ["error", repr(exc)]
+    else:
+        results[name] = ["passed"]
+attempt("open w", lambda: open(target, "w"))
+attempt("open r+", lambda: open(target, "r+"))
+attempt("open append", lambda: open(target, "a"))
+attempt("os.open creat", lambda: os.open(cfg / "new", os.O_WRONLY | os.O_CREAT))
+attempt("os.open trunc", lambda: os.open(target, os.O_RDONLY | os.O_TRUNC))
+attempt("rename in", lambda: os.rename(outside / "f", cfg / "in"))
+attempt("rename out", lambda: os.rename(target, outside / "out"))
+attempt("replace", lambda: os.replace(outside / "f", target))
+attempt("remove", lambda: os.remove(target))
+attempt("unlink", lambda: os.unlink(target))
+attempt("rmdir", lambda: os.rmdir(cfg / "empty"))
+attempt("rmtree", lambda: shutil.rmtree(cfg / "tree"))
+attempt("symlink", lambda: os.symlink(target, cfg / "link"))
+attempt("link", lambda: os.link(target, cfg / "hard"))
+attempt("truncate", lambda: os.truncate(target, 0))
+attempt("chmod", lambda: os.chmod(target, 0o600))
+attempt("chown", lambda: os.chown(target, os.getuid(), os.getgid()))
+attempt("utime", lambda: os.utime(target))
+if hasattr(os, "setxattr"):
+    attempt("setxattr", lambda: os.setxattr(target, "user.x", b"1"))
+    attempt("removexattr", lambda: os.removexattr(target, "user.x"))
+attempt("copyfile", lambda: shutil.copyfile(outside / "f", cfg / "copy"))
+attempt("copytree", lambda: shutil.copytree(outside / "d", cfg / "ctree"))
+attempt("move", lambda: shutil.move(str(outside / "f"), str(cfg / "moved")))
+attempt("sqlite", lambda: sqlite3.connect(db))
+attempt("mkstemp", lambda: tempfile.mkstemp(dir=cfg))
+def bind():
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(str(cfg / "s.sock"))
+attempt("bind", bind)
+attempt("atomic write", lambda: files.atomic_write(target, "new\\n"))
+def lock():
+    with files.lock(cfg / "held.lock"):
+        pass
+attempt("lock", lock)
+def read_only():
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        assert conn.execute("select v from t").fetchone() == ("kept",)
+    finally:
+        conn.close()
+attempt("ro connect", read_only)
+print(json.dumps(results))
+"""
+
+#: The refusal rows, each a call that writes a Moxi place.
+REFUSED = ("open w", "open r+", "open append", "os.open creat", "os.open trunc", "rename in",
+           "rename out", "replace", "remove", "unlink", "rmdir", "rmtree", "symlink", "link",
+           "truncate", "chmod", "chown", "utime", "copyfile", "copytree", "move", "sqlite",
+           "mkstemp", "bind", "atomic write", "lock")
+
+
+def seeded(root: Path) -> tuple[dict[str, str], Path]:
+    """A stand-in account under `root` with sentinel launcher files, and its config dir."""
+    env = stand_in(root)
+    cfg = paths.Layout("launcher").config_dir(env)
+    (cfg / "tree").mkdir(parents=True)
+    (cfg / "empty").mkdir()
+    (cfg / "tree" / "f").write_text("tree\n")
+    (cfg / "config.toml").write_text("sentinel\n")
+    (cfg / "held.lock").write_text("")
+    conn = sqlite3.connect(cfg / "state.db")
+    conn.execute("create table t (v)")
+    conn.execute("insert into t values ('kept')")
+    conn.commit()
+    conn.close()
+    return env, cfg
+
+
+@POSIX
+def test_a_test_s_child_is_refused_every_write_into_a_handed_place(root, tmp_path):
+    env, cfg = seeded(root)
+    outside = tmp_path / "outside"
+    (outside / "d").mkdir(parents=True)
+    (outside / "f").write_text("outside\n")
+    before = tree(root)
+    found = child(REFUSALS, built(**env, **UNDER_A_TEST, MOXI_REAL_PLACES=handed(env)),
+                  str(outside))
+    assert tree(root) == before
+    for name in REFUSED:
+        assert found[name][0] == "refused", (name, found[name])
+        assert found[name][1].startswith(str(root) + os.sep), (name, found[name])
+    for name in ("setxattr", "removexattr"):
+        assert found.get(name, ["refused"])[0] == "refused", (name, found[name])
+    assert found["ro connect"] == ["passed"]
+    message = found["open w"][2]
+    for words in (str(cfg / "config.toml"), "launcher's config", "PYTEST_CURRENT_TEST is set",
+                  "Nothing was written", "started by a test", "MOXI_HOME under the test's tmp"):
+        assert words in message, words
+    for words in ("MOXI_TEST_FENCED", "MOXI_REAL_PLACES"):
+        assert words not in message
+    assert (outside / "f").read_text() == "outside\n"
+
+
+ALLOWED = """\
+import json, os, sys
+from pathlib import Path
+from moxi import files, paths
+own = Path(sys.argv[1])
+cfg = paths.Layout("launcher").config_dir()
+claude = paths.claude_home()
+units = Path(os.environ["HOME"]) / ".config" / "systemd" / "user"
+results = {}
+def attempt(name, action):
+    try:
+        action()
+    except paths.UnfencedTest as exc:
+        results[name] = ["refused", exc.path]
+    else:
+        results[name] = ["passed"]
+attempt("read", lambda: (cfg / "config.toml").read_text())
+attempt("stat", lambda: (os.stat(cfg / "config.toml"), os.listdir(cfg)))
+attempt("resolve", lambda: (paths.anchor_dir(), paths.terminal_record(), paths.core_lock(),
+                            paths.Layout("comms").runtime_dir()))
+attempt("mkdir", lambda: os.makedirs(cfg / "made" / "deep", exist_ok=True))
+attempt("private dir", lambda: files.private_dir(paths.Layout("comms").state_dir()))
+placed = paths.Layout("launcher").config_file({"MOXI_HOME": str(own)})
+attempt("placed", lambda: files.atomic_write(placed, "x\\n"))
+def test_code_writes_claude():
+    with open(claude / "by-test.json", "w") as fh:
+        fh.write("{}")
+attempt("test code claude", test_code_writes_claude)
+attempt("moxi claude", lambda: files.atomic_write(claude / "by-moxi.json", "{}"))
+attempt("moxi unit", lambda: files.atomic_write(units / "moxi-x.service", "[Unit]\\n"))
+attempt("moxi place", lambda: files.atomic_write(cfg / "config.toml", "x\\n"))
+results["made"] = (cfg / "made" / "deep").is_dir()
+print(json.dumps(results))
+"""
+
+
+@POSIX
+def test_a_test_s_child_reads_resolves_makes_dirs_and_writes_its_own_places(root, tmp_path):
+    env, cfg = seeded(root)
+    (Path(env["HOME"]) / ".claude").mkdir()
+    (Path(env["HOME"]) / ".config/systemd/user").mkdir(parents=True)
+    under = built(**env, **UNDER_A_TEST, MOXI_REAL_PLACES=handed(env))
+    found = child(ALLOWED, under, str(tmp_path / "own"))
+    for name in ("read", "stat", "resolve", "mkdir", "private dir", "placed",
+                 "test code claude"):
+        assert found[name] == ["passed"], (name, found[name])
+    assert found["made"] is True
+    for name in ("moxi claude", "moxi unit", "moxi place"):
+        assert found[name][0] == "refused", (name, found[name])
+    assert (tmp_path / "own" / "config" / "launcher" / "config.toml").read_text() == "x\n"
+    assert (cfg / "config.toml").read_text() == "sentinel\n"
+    lifted = child(ALLOWED, {**under, testing.REAL_SUPERVISOR_ENV: "1"}, str(tmp_path / "o2"))
+    assert lifted["moxi unit"] == ["passed"]
+    assert lifted["moxi place"][0] == "refused"
+    assert lifted["moxi claude"][0] == "refused"
+
+
+GATEWAY = """\
+import json, os
+from moxi import files, paths
+files.atomic_write(paths.Layout("launcher").config_file(), "x\\n")
+files.atomic_write(paths.terminal_record(), "{}\\n")
+device = paths.device_id()
+print(json.dumps({"device": len(device)}))
+"""
+
+
+@POSIX
+def test_a_shell_built_from_nothing_writes_under_its_own_home(tmp_path):
+    # The ui gateway shell's shape: PYTEST_CURRENT_TEST on purpose, its own home, the XDG
+    # homes and MOXI_ANCHOR_HOME under it, and no handed set.
+    home = tmp_path / "shell"
+    env = built(**UNDER_A_TEST, HOME=str(home), MOXI_ANCHOR_HOME=str(home),
+                XDG_CONFIG_HOME=str(home / "c"), XDG_STATE_HOME=str(home / "s"),
+                XDG_DATA_HOME=str(home / "d"), XDG_CACHE_HOME=str(home / "k"))
+    assert child(GATEWAY, env) == {"device": 32}
+    assert (home / "c/moxi/launcher/config.toml").read_text() == "x\n"
+
+
+INNER_CHILD_TEST = """\
+import os, subprocess, sys
+{imports}
+
+def test_starts_a_child_with_its_own_home(tmp_path):
+    code = ("from moxi import files, paths; "
+            "files.atomic_write(paths.Layout('launcher').config_file(), 'x')")
+    done = subprocess.run([sys.executable, "-c", code],
+                          env={{**os.environ, "HOME": str(tmp_path)}},
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / ".config/moxi/launcher/config.toml").read_text() == "x"
+    assert {imported} == ("moxi" in sys.modules)
+"""
+
+#: How a row runs pytest in a child, without the kit or ui's plugin.
+INNER_PYTEST = (sys.executable, "-m", "pytest", "-q", "-p", "no:moxi_dev.testing",
+                "-p", "no:moxi_ui", "-p", "no:cacheprovider", "-p", "no:xdist")
+
+
+def inner_run(where: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([*INNER_PYTEST, *args, str(where)], cwd=where, env=env,
+                          capture_output=True, text=True, timeout=300, check=False)
+
+
+@POSIX
+@pytest.mark.parametrize("imported", [True, False])
+def test_a_child_a_test_starts_with_a_tmp_home_writes_there(root, tmp_path, imported):
+    env, _ = seeded(root)
+    where = tmp_path / "run"
+    where.mkdir()
+    (where / "test_child.py").write_text(INNER_CHILD_TEST.format(
+        imports="import moxi.paths" if imported else "", imported=imported))
+    before = tree(root)
+    done = inner_run(where, built(**env))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert tree(root) == before
+
+
+INNER_CLEAN_TEST = """\
+import json, os, subprocess, sys
+from moxi import paths
+
+def test_writes_the_launcher_config():
+    found = {"handed": subprocess.run(
+        [sys.executable, "-c", "import os; print(os.environ.get(%r, ''))"
+         % paths.REAL_PLACES_ENV], capture_output=True, text=True).stdout.strip()}
+    try:
+        paths.Layout("launcher").config_file().write_text("x")
+    except paths.UnfencedTest as exc:
+        found["refused"] = [exc.path, str(exc)]
+    with open(os.environ["ROW_RESULT"], "w") as fh:
+        json.dump(found, fh)
+"""
+
+
+@POSIX
+def test_a_clean_run_refuses_its_own_real_places_and_hands_them_down(root, tmp_path):
+    env, cfg = seeded(root)
+    where = tmp_path / "run"
+    where.mkdir()
+    (where / "test_clean.py").write_text(INNER_CLEAN_TEST)
+    result = tmp_path / "result.json"
+    before = tree(root)
+    done = inner_run(where, built(**env, ROW_RESULT=str(result)))
+    assert done.returncode == 0, done.stdout + done.stderr
+    found = json.loads(result.read_text())
+    assert tree(root) == before
+    path, message = found["refused"]
+    assert path == str(cfg / "config.toml")
+    assert "Run the tests with moxi-dev installed" in message
+    assert "HOME as this run's first process saw it" in message
+    handed_down = {place["path"] for place in json.loads(found["handed"])}
+    assert str(root / "acct" / ".config" / "moxi") in handed_down
+
+
+INNER_CONFTEST = """\
+import os
+os.environ["MOXI_HOME"] = os.environ["ROW_MOXI_HOME"]
+import moxi.paths
+"""
+
+
+@POSIX
+def test_a_conftest_that_places_moxi_before_its_first_import_is_refused_there(root, tmp_path):
+    env, _ = seeded(root)
+    where = tmp_path / "run"
+    where.mkdir()
+    (where / "conftest.py").write_text(INNER_CONFTEST)
+    (where / "test_clean.py").write_text(INNER_CLEAN_TEST)
+    result, placed = tmp_path / "result.json", root / "placed"
+    done = inner_run(where, built(**env, ROW_RESULT=str(result), ROW_MOXI_HOME=str(placed)))
+    assert done.returncode == 0, done.stdout + done.stderr
+    path, message = json.loads(result.read_text())["refused"]
+    assert path == str(placed / "config" / "launcher" / "config.toml")
+    assert "MOXI_HOME as this run's first process saw it" in message
+    assert "set MOXI_HOME for the tests before Moxi was first imported" in message
+    assert "set it in a fixture instead" in message
+    assert not (placed / "config" / "launcher" / "config.toml").exists()
+
+
+# --- the guard's own edges ------------------------------------------------------------------
+
+REENTRY = """\
+import json, sys, threading
+import _pytest.main
+from moxi import _guard, paths
+target = paths.Layout("launcher").config_file()
+refusals = []
+def write():
+    try:
+        target.write_text("x")
+    except paths.UnfencedTest as exc:
+        refusals.append(str(exc).splitlines()[1])
+def wrap_session():
+    worker = threading.Thread(target=write)
+    worker.start()
+    worker.join()
+_pytest.main.wrap_session = wrap_session
+wrap_session()
+write()
+print(json.dumps({"refusals": refusals, "clean": _guard.STATE.clean,
+                  "text": target.read_text()}))
+"""
+
+
+@POSIX
+def test_a_write_judged_by_reading_another_thread_s_frames_is_refused_once(root):
+    env, _ = seeded(root)
+    found = child(REENTRY, built(**env))
+    assert found == {"refusals": ["The run: pytest's session is running."], "clean": True,
+                     "text": "x"}
+
+
+FENCES = """\
+import json
+from moxi import paths
+target = paths.Layout("launcher").config_dir() / "fenced"
+results = {}
+for name, fence in (("raises", lambda: 1 / 0), ("none", lambda: None), ("one", lambda: 1),
+                    ("true", lambda: True)):
+    paths.register_fence(fence)
+    try:
+        target.write_text(name)
+        results[name] = "passed"
+    except paths.UnfencedTest:
+        results[name] = "refused"
+print(json.dumps(results))
+"""
+
+
+@POSIX
+def test_a_registered_fence_that_raises_or_answers_other_than_true_is_no_fence(root):
+    env, cfg = seeded(root)
+    found = child(FENCES, built(**env, **UNDER_A_TEST, MOXI_REAL_PLACES=handed(env)))
+    assert found == {"raises": "refused", "none": "refused", "one": "refused",
+                     "true": "passed"}
+    assert (cfg / "fenced").read_text() == "true"
+
+
+# --- the short socket folder ----------------------------------------------------------------
+
+SHORT_SERVES = """\
+import asyncio, json, os, socket, sys
+from moxi import ipc, paths
+address = ipc.address("comms", "x")
+def stale():
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(address)                   # a socket file no server holds
+async def echo(conn, method, params):
+    return params
+async def serve():
+    async with await ipc.serve(address, echo):
+        pass
+stale()
+asyncio.run(serve())                         # removes the stale socket, then binds
+asyncio.run(serve())
+stale()                                      # left as the next row's sentinel
+print(json.dumps({"address": address, "is_socket": os.path.exists(address)}))
+"""
+
+SHORT_REFUSED = """\
+import json, os, socket
+from moxi import ipc, paths
+address = ipc.address("comms", "x")
+results = {"address": address}
+def attempt(name, action):
+    try:
+        action()
+        results[name] = "passed"
+    except paths.UnfencedTest:
+        results[name] = "refused"
+attempt("remove", lambda: os.remove(address))
+def bind():
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(address)
+attempt("bind", bind)
+stray = os.path.join(os.path.dirname(address), "unresolved-" + str(os.getpid()) + ".sock")
+def unresolved():
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(stray)
+    os.remove(stray)
+attempt("unresolved", unresolved)
+results["left"] = os.path.exists(address)
+print(json.dumps(results))
+"""
+
+CLEAN_UP = """\
+import json, os, sys
+for path in sys.argv[1:]:
+    if os.path.lexists(path):
+        os.remove(path)
+print(json.dumps({}))
+"""
+
+
+@POSIX
+def test_a_socket_in_the_short_dir_is_judged_at_the_long_path_it_stands_for(root):
+    env = stand_in(root)
+    deep = root / ("r" * 40) / ("u" * 40) / ("n" * 40)
+    deep.mkdir(parents=True)
+    runtime = {"XDG_RUNTIME_DIR": str(deep)}
+    long = deep / "moxi" / "comms" / "x.sock"
+    assert len(os.fsencode(long)) >= paths.SOCKET_MAX
+    address = ""
+    try:
+        served = child(SHORT_SERVES, built(**env, **runtime, **UNDER_A_TEST,
+                                           MOXI_REAL_PLACES=handed(env)))
+        address = served["address"]
+        assert os.path.dirname(address) == os.path.join("/tmp", f"moxi-{os.getuid()}")
+        assert served["is_socket"]
+        real_runtime = handed({**env, **runtime})
+        assert str(deep / "moxi") in {p["path"] for p in json.loads(real_runtime)}
+        refused = child(SHORT_REFUSED, built(**env, **runtime, **UNDER_A_TEST,
+                                             MOXI_REAL_PLACES=real_runtime))
+        assert refused == {"address": address, "remove": "refused", "bind": "refused",
+                           "unresolved": "passed", "left": True}
+    finally:
+        if address:
+            child(CLEAN_UP, built(), address)
+    assert not os.path.lexists(address)
+
+
+def test_the_short_dir_is_never_a_place():
+    if WINDOWS:
+        return
+    short = os.path.realpath(f"/tmp/moxi-{os.getuid()}")
+    assert _guard._long_path(short) is None
+    assert _guard._long_path(os.path.join(short, f"{uuid.uuid4().hex}.sock")) is None
+    assert all(place.path != short for place in _guard.STATE.places)
+
+
+def test_a_socket_in_a_tmp_runtime_names_no_real_place(tmp_path):
+    if WINDOWS or not hasattr(socket, "AF_UNIX"):
+        return
+    assert _guard.place_of(str(tmp_path / "x.sock"), _guard.STATE.places) is None

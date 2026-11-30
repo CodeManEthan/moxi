@@ -59,6 +59,81 @@ a module that writes the path of its own entry point into a hook, a unit file or
 launcher's argv: neither is ever looked up on PATH, where another program of the same
 name may stand first.
 
+The write guard. While a pytest run is active, the core refuses a write that would land
+in a real place: the operator's own Moxi config or state, or, with Moxi code on the
+writing thread's stack, a harness home or a supervisor unit folder. It judges writes, at
+the call, through an audit hook (`sys.addaudithook`), never path resolution: every
+resolver here returns its path as it would outside a test. A read is never refused.
+
+- A run is active when `running_under_pytest()` names a signal: `PYTEST_CURRENT_TEST` or
+  `PYTEST_VERSION` set, `MOXI_TEST_RUN_PID` naming a live process whose command line is a
+  pytest run, or a frame of pytest's entry function or session wrapper on any thread's
+  stack. An imported pytest alone is no run.
+- The hook is installed once, in a process that can be under pytest: when this module is
+  imported, or at the first root resolution after, with a pytest variable or
+  `MOXI_TEST_RUN_PID` set or pytest's own package imported. A process with none of those
+  signs gets no hook.
+- A write is what `moxi.writes` reads as one. The guard lets through making a folder and
+  setting a folder's mode, owner or times; it refuses, in a real place, `open` for
+  writing, creating, appending or truncating, a rename or replace with either end real, a
+  removal, a link, a truncate, a file's mode, owner, times or extended attributes, a
+  copy or move's destination, a SQLite connect that isn't `mode=ro`, `tempfile.mkstemp`,
+  and a bind of a filesystem `AF_UNIX` socket. So a lock file opened to create it, a log
+  opened for append, a read-write SQLite connect and an atomic replace's temp file are
+  refused there, even for a read.
+- The refusal raises `UnfencedTest`, a `RuntimeError`, before anything is written. Its
+  message names the call and the path, the place and why it is real, the run signal,
+  that nothing was written, and the fix.
+- What counts as real: what Moxi's resolvers (the five roots of the core and of each
+  module a locator names, the anchor, `claude_home` and `.claude.json`, Codex's home,
+  OpenCode's config folders, systemd's user unit folder and launchd's agents folder)
+  give from the operator's own inputs. The account's inputs every process reads itself:
+  the account's home in the user database (never `HOME`) and, on Linux, logind's
+  `/run/user/<uid>`; on Windows the folders the shell gives. The operator's environment
+  is read only by a process no test could have chosen: at the core's first import the
+  process keeps its environment (`moxi._mark`), and it is a test's when
+  `PYTEST_CURRENT_TEST` was set, `MOXI_TEST_RUN_PID` named another live pytest run, or
+  `PYTEST_VERSION` was set with no pytest frame on the stack. A clean process adds the
+  places its environment gives and hands its whole set to every process it starts, in
+  `MOXI_REAL_PLACES` (`REAL_PLACES_ENV`); a test's process adds only the set it was
+  handed. A relative result names no place. The short socket folder `/tmp/moxi-<uid>` is
+  no place: a write at an entry `socket_path` returned in this process is judged at the
+  long path it stands for. Places and write paths compare resolved, by whole
+  components, without case on Windows and macOS.
+- Inside a fenced test the fence's own hook refuses and records: a test kit registers
+  its fence (`register_fence`), and while it answers that it is active the core stands
+  aside. `MOXI_TEST_REAL_SUPERVISOR=1` lifts the guard for the unit folders only.
+
+What the guard can't see:
+
+- A process with no run signal: a child whose environment a test builds from nothing,
+  with no pytest variable and no `MOXI_TEST_RUN_PID`, or a process detached from the run
+  (a double-forked daemon, a unit the supervisor starts). Pass `MOXI_TEST_RUN_PID` on to
+  a child built from nothing.
+- A run started without a pytest command line (an IDE or a script calling
+  `pytest.main()`) is a run in its own process, but a child that carries only the run pid
+  has no run signal under it.
+- A program that isn't Python running the core: git, a harness's own CLI, any other
+  tool a test or Moxi starts.
+- Writes no audit event reports: SQLite's `ATTACH DATABASE` and `VACUUM INTO`, a write
+  through a descriptor opened earlier or inherited, `os.mkfifo`, `os.mknod`, and a C
+  extension's own writes.
+- The operator's own placements where no set was handed down: a test's process that was
+  handed no `MOXI_REAL_PLACES` guards the account's places only.
+- A placement made before the core's first import without moxi-dev (a conftest that sets
+  `MOXI_HOME` at import, an ini setting, a plugin's early hook) looks like the
+  operator's, so the guard refuses the tests' writes there; the message names both fixes.
+- An account the system doesn't give (a uid with no user-database entry, no folder from
+  the shell) has no account places; the guard installs without raising.
+- A short socket path the process didn't resolve itself stands for nothing it knows, and
+  a write there goes through.
+- A hand-set `MOXI_REAL_PLACES` in a test's process is trusted as the run's; it can add
+  places, never remove the account's.
+- Code in the run that registers a fence: `register_fence` checks no caller, so code in
+  the process can switch the core's guard off in that process alone. It fences mistakes,
+  not a test written to get past it. One function per process, the last registered; one
+  that raises or answers anything but `True` counts as no fence.
+
 This module is imported on hook paths, so it imports nothing heavy at module level.
 """
 
@@ -66,10 +141,10 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from . import names
+from . import _mark, names
 
 _WINDOWS = sys.platform == "win32"
 
@@ -92,6 +167,9 @@ SOCKET_MAX = 100
 # Where a socket path too long for its runtime directory goes instead, as
 # `<_SHORT_ROOT>/moxi-<uid>/`: `/tmp`, not `$TMPDIR`, which on macOS is long itself.
 _SHORT_ROOT = "/tmp"
+# Each short socket path `socket_path` has returned in this process, resolved, with the
+# resolved long path it stands for.
+_SHORT_SOCKETS: dict[str, str] = {}
 
 # The XDG variable and its default for each root kind but runtime.
 _XDG = {
@@ -140,6 +218,7 @@ class Layout:
         return env.get(f"{self.prefix}{suffix}") or None if self.prefix else None
 
     def _root(self, kind: str, env: Mapping[str, str] | None) -> Path:
+        _arm()
         effective_env = _env(env)
         if per_root := self._own(effective_env, "RUNTIME_DIR" if kind == "runtime"
                                  else f"{kind.upper()}_HOME"):
@@ -335,7 +414,8 @@ def socket_path(module: str, name: str) -> str:
     with `h` the first 16 hex digits of the long path's SHA-256; `/tmp/moxi-<uid>` is made
     private and refused when another user owns it. Not `$TMPDIR`, which on macOS is long
     itself. The runtime directory is not created here. `socket_path(module, "page")` is a
-    page server's socket. Windows has no such sockets (its endpoints are named pipes), so
+    page server's socket. This process keeps each short path it has returned with the long
+    path it stands for, so the write guard judges a write there as one at the long path. Windows has no such sockets (its endpoints are named pipes), so
     there it raises `NotImplementedError`.
     """
     if _WINDOWS:
@@ -352,7 +432,11 @@ def socket_path(module: str, name: str) -> str:
     from . import files
 
     short = files.private_dir(os.path.join(_SHORT_ROOT, f"moxi-{os.getuid()}"))
-    return os.path.join(short, f"{hashlib.sha256(encoded).hexdigest()[:16]}.sock")
+    found = os.path.join(short, f"{hashlib.sha256(encoded).hexdigest()[:16]}.sock")
+    # The write guard judges a write at this short path as one at the long path.
+    _SHORT_SOCKETS[os.path.join(os.path.realpath(short), os.path.basename(found))] = \
+        os.path.realpath(path)
+    return found
 
 
 def script(name: str) -> Path:
@@ -464,6 +548,7 @@ def claude_home(env: Mapping[str, str] | None = None) -> Path:
     the expanded one is what a shell gives for an unquoted `CLAUDE_CONFIG_DIR=~/x`.
     Raises `LookupError`, as `home` does, when the home is needed and nothing places one.
     """
+    _arm()
     effective_env = _env(env)
     given = effective_env.get("CLAUDE_CONFIG_DIR")
     if not given:
@@ -614,6 +699,7 @@ def anchor_dir(env: Mapping[str, str] | None = None) -> Path:
     the user database, or no local folder from the shell. It never falls back to `HOME`.
     A `MOXI_ANCHOR_HOME` that isn't a full path raises `NoAnchor` too.
     """
+    _arm()
     effective_env = _env(env)
     if given := effective_env.get(ANCHOR_HOME_ENV):
         if not os.path.isabs(given):
@@ -645,7 +731,97 @@ def terminal_record(env: Mapping[str, str] | None = None) -> Path:
     return anchor_dir(env) / TERMINAL_RECORD
 
 
+# -- the write guard ----------------------------------------------------------------------
+
+#: The real places a process whose environment is the operator's hands down to every
+#: process it starts: a JSON array of objects, each a resolved `path`, the place's `name`,
+#: `why` it is real, its `group` (`moxi`, `harness` or `units`) and, for a Moxi root, its
+#: `kind`. The core sets it; nothing else should.
+REAL_PLACES_ENV = "MOXI_REAL_PLACES"
+
+#: The variables pytest sets for a run, each a run signal while it is set.
+_RUN_VARIABLES = ("PYTEST_CURRENT_TEST", "PYTEST_VERSION")
+
+
+class UnfencedTest(RuntimeError):
+    """A write the core's write guard refused: it would have landed in a real place while
+    a pytest run is active (module doc, The write guard). Nothing was written.
+
+    `call` and `path` are the call and the path it would have written, `place` names the
+    real place, `why` says why it is real, and `signal` is the run signal, from
+    `running_under_pytest`. A CLI that renders it exits 1."""
+
+    def __init__(self, message: str, *, call: str = "", path: str = "", place: str = "",
+                 why: str = "", signal: str = ""):
+        super().__init__(message)
+        self.call = call
+        self.path = path
+        self.place = place
+        self.why = why
+        self.signal = signal
+
+
+def running_under_pytest(env: Mapping[str, str] | None = None) -> str | None:
+    """Why a pytest run is active in this process, in words, or None when none is.
+
+    A run is active when `PYTEST_CURRENT_TEST` or `PYTEST_VERSION` is set in `env`
+    (`os.environ` without one), when `MOXI_TEST_RUN_PID` there names a live process whose
+    command line is a pytest run (read as the core's agent test reads it), or when a frame
+    of pytest's entry function or session wrapper is on any thread's stack. An imported
+    pytest alone is no run.
+    """
+    effective_env = _env(env)
+    for name in _RUN_VARIABLES:
+        if name in effective_env:
+            return f"{name} is set"
+    if (value := effective_env.get(_mark.TEST_RUN_PID_ENV)) is not None:
+        from . import _guard
+
+        if (pid := _guard.pytest_run_named(value)) is not None:
+            return f"{_mark.TEST_RUN_PID_ENV} names the pytest run {pid}"
+    if _mark.pytest_frame():
+        return "pytest's session is running"
+    return None
+
+
+def register_fence(is_active: Callable[[], object]) -> None:
+    """Have the core's write guard stand aside while a test fence is active in this
+    process: `is_active()`, called with no arguments, answers whether one is now.
+
+    One function per process; registering again replaces it. A function that raises, or
+    answers anything but `True`, counts as no fence, so the core judges the write itself.
+    Only this process's guard reads it, and no child inherits it."""
+    from . import _guard
+
+    _guard.FENCE[:] = [is_active]
+
+
+_ARMED = False
+
+
+def _arm() -> None:
+    """Install the write guard once, in a process that can be under pytest: a run
+    variable or `MOXI_TEST_RUN_PID` is set, or pytest's own package is imported."""
+    global _ARMED
+    if _ARMED:
+        return
+    env = os.environ
+    if ("PYTEST_CURRENT_TEST" in env or "PYTEST_VERSION" in env
+            or _mark.TEST_RUN_PID_ENV in env or "_pytest" in sys.modules):
+        _ARMED = True
+        from . import _guard
+
+        install = getattr(_guard, "install", None)
+        if install is None:             # `_guard` is being imported: it arms at its end
+            _ARMED = False
+            return
+        install()
+
+
 __all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",
            "ANCHOR_HOME_ENV", "TERMINAL_RECORD", "Layout", "NoAnchor", "core", "core_lock",
            "device_id", "device_label", "socket_path", "script", "python", "home",
-           "claude_home", "which", "anchor_dir", "terminal_record"]
+           "claude_home", "which", "anchor_dir", "terminal_record", "REAL_PLACES_ENV",
+           "UnfencedTest", "running_under_pytest", "register_fence"]
+
+_arm()
