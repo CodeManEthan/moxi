@@ -230,8 +230,11 @@ def _run(event: str, args: tuple, stdin: bytes, chosen: list, *, refusing: bool)
         if error is not None:
             closed = fail_policy(section) == "closed"
             root = quote_arg(where.load().root or ".")
-            fix = (f"moxi repo git-hooks disable {root} {piece_id} "
-                   f"(or: moxi repo git-hooks remove {root} {piece_id})")
+            fix_piece = ("repo/commit-proof" if piece_id in
+                         ("repo/commit-proof-replay", "repo/commit-proof-record")
+                         else piece_id)
+            fix = (f"moxi repo git-hooks disable {root} {fix_piece} "
+                   f"(or: moxi repo git-hooks remove {root} {fix_piece})")
             if refusing and closed:
                 broke = True
                 say(f"{event} refused: {piece_id} broke ({error}); fix it or run: "
@@ -252,9 +255,12 @@ def _run(event: str, args: tuple, stdin: bytes, chosen: list, *, refusing: bool)
             say(f"{event}, {piece_id}: {outcome.lines[0]}")
         elif outcome.kind == "record":
             root = quote_arg(where.load().root or ".")
+            fix_piece = ("repo/commit-proof" if piece_id in
+                         ("repo/commit-proof-replay", "repo/commit-proof-record")
+                         else piece_id)
             _record(where, piece_id, f"{event} git hook: {piece_id}: {outcome.lines[0]}",
-                    f"moxi repo git-hooks disable {root} {piece_id} "
-                    f"(or: moxi repo git-hooks remove {root} {piece_id})", flagged=flagged)
+                    f"moxi repo git-hooks disable {root} {fix_piece} "
+                    f"(or: moxi repo git-hooks remove {root} {fix_piece})", flagged=flagged)
             continue
         if flagged:
             _clear(where, piece_id)

@@ -2,6 +2,15 @@
 
 ## 0.1.3 (unreleased)
 
+- During a replay, `repo/commit-proof` recognizes a matching line for the resolved tree;
+  other replay messages continue to pass, and every line it reads is dropped.
+- The commit-proof replay piece keeps a local record when amend or rebase preserves
+  the proved change, shared by all linked work trees.
+- New `moxi repo proof RANGE [PATH] [--json]` reports local proof for each commit and
+  prints the amend or interactive-rebase steps for an unproved commit.
+- Commits accepted by a matching line or repo's committer are added after commit to the
+  local proof record; a failed pending write refuses before the commit is made.
+
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git
   hooks` row, linking to the page at `project/<key>`. A refused commit is not counted
@@ -55,7 +64,6 @@
   when in a local clock time (`since 14:05`, `since Nov 17 14:05` on an earlier day),
   not a UTC stamp. A refused pass's record no longer counts the passes: the spec's
   `refused_passes` does.
-
 - Every setting carries page fields, which `moxi config repo show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, and
   words for each git hook mode. repo needs moxi 0.1.9 or later.

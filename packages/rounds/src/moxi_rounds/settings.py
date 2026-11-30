@@ -10,7 +10,9 @@ what a flow and a project table may hold is checked here.
 
 A setting is read for a round or for a build. `round_setting` reads one of `ROUND_KEYS`
 for the round's home project; `build_setting` reads one of `BUILD_KEYS` for the build's
-repo. Each takes the project's own table first, then `defaults`.
+repo. Each takes the project's own table first, then `defaults`, except `brief`, whose
+`defaults` lines come first and the project's own after them: a project's brief adds
+to the lines every build carries, it doesn't replace them.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
@@ -176,7 +178,7 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None, "ci": None, "finish": DEFAULT_FINISH,
                  "shared_paths": (), "drift_ignore": (), "keep_branch": False, "lock_ref": None,
-                 "brief": (), "private_files": (), "generated_files": None}
+                 "private_files": (), "generated_files": None}
 
 #: The keys of a project's `generated_files` table: the globs of the paths its commands
 #: write, the command lines that remake them, and how long all of them together may run.
@@ -197,9 +199,12 @@ def round_setting(settings, project: str, key: str):
 def build_setting(settings, repo: str, key: str):
     """The value of `key`, one of `BUILD_KEYS`, for a build in the project `repo`: the
     project's own, else the `defaults` value, else what the key reads when unset.
-    `finish` is the list of actions with each one's `id` filled in."""
+    `finish` is the list of actions with each one's `id` filled in. `brief` is the
+    `defaults` lines, then the project's own."""
     if key not in BUILD_KEYS:
         raise KeyError(f"{key!r} is not a setting read for a build")
+    if key == "brief":
+        return [*settings["defaults.brief"], *project_table(settings, repo).get(key, ())]
     value = _setting(settings, repo, key)
     return finish_actions(value) if key == "finish" else value
 
@@ -1177,7 +1182,7 @@ _PROJECT_CHECKS = {
     "shared_paths": _check_strings, "drift_ignore": _check_drift_ignore,
     "keep_branch": _check_bool,
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
-    "brief": _check_strings, "private_files": _check_private_files,
+    "private_files": _check_private_files,
     "generated_files": _check_generated_files,
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}

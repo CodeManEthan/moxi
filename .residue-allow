@@ -60,3 +60,6 @@ packages/rounds/tests/test_repairs.py	L2	data: a finding id the rounds module re
 packages/rounds/tests/test_scripted_round.py	L1	data: a finding id the rounds module records, as test data
 packages/rounds/tests/test_step_reports.py	L1	data: a finding id the rounds module records, as test data
 packages/rounds/tests/test_waits.py	L1	data: a finding id the rounds module records, as test data
+packages/repo/README.md	companion	product term for the two commit-proof pieces that accompany the main piece
+packages/repo/src/moxi_repo/api.py	companion	product term for a commit-proof piece that accompanies the main piece
+packages/repo/src/moxi_repo/commit_proof.py	companion	product term for the post-commit piece that accompanies the main piece

@@ -177,7 +177,7 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
         "the session may write to; may be given more than once. Grok: Another directory "
         "the session's tools may reach; may be given more than once.")
     assert listed["model"]["line"].startswith(
-        defaults.read_by(["claude", "codex", "grok"]) + " Claude: The model: ")
+        defaults.read_by(["claude", "codex", "grok", "muse"]) + " Claude: The model: ")
     # A name only Claude and Codex have keeps the line both read.
     assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
 
