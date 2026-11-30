@@ -340,6 +340,14 @@ def opencode_cli(monkeypatch):
             if report["outcome"] == "transport":
                 return subprocess.CompletedProcess(
                     argv, 1, "", loading + "\x1b[91mError: \x1b[0mTransport: ECONNRESET\n")
+            if report["outcome"] == "transport-zero":
+                return subprocess.CompletedProcess(
+                    argv, 0, "", loading + "\x1b[91mError: \x1b[0mTransport: ECONNRESET\n")
+            if report["outcome"] == "prefix":
+                alternate = Path(f"{target}.alternate") / "other.js"
+                loading = (f'timestamp=x level=INFO msg="loading plugin" id={alternate} '
+                           f'entrypoint={alternate.as_uri()}\n')
+                return subprocess.CompletedProcess(argv, 0, "models\n", loading + shutdown)
             if report["outcome"] == "early":
                 return subprocess.CompletedProcess(argv, 0, "", loading)
             if report["outcome"] == "unavailable":
@@ -812,6 +820,26 @@ def test_the_row_fails_when_opencodes_dry_run_ends_abnormally(
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be loaded" in row.detail
     assert "Transport: ECONNRESET" in row.detail and "unguarded" in row.detail
+    assert row.fix == "moxi install turns"
+
+
+def test_the_row_fails_on_a_transport_error_with_exit_zero(
+        some_opencode, opencode_cli, monkeypatch):
+    opencode_plugin.place()
+    opencode_cli["outcome"] = "transport-zero"
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "Transport: ECONNRESET" in row.detail
+    assert row.fix == "moxi install turns"
+
+
+def test_the_row_requires_the_loaded_path_to_match_exactly(
+        some_opencode, opencode_cli, monkeypatch):
+    opencode_plugin.place()
+    opencode_cli["outcome"] = "prefix"
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "did not report this plugin loading" in row.detail
     assert row.fix == "moxi install turns"
 
 

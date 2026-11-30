@@ -41,6 +41,8 @@ import shutil
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 #: The plugin's file name, in this package's `opencode-plugin` directory.
 PLUGIN_FILE = "moxi-turns-guards.js"
@@ -207,6 +209,27 @@ def _opencode_run_failure(lines: list[str], returncode: int) -> str:
     return f"OpenCode's dry run exited {returncode}"
 
 
+def _normalised_opencode_path(value: str | Path) -> str | None:
+    """Return OpenCode's path spelling in the OS's resolved, case-folded form."""
+    value = str(value).strip("\"'")
+    parsed = urlparse(value)
+    if parsed.scheme == "file":
+        value = url2pathname(unquote(parsed.path))
+        if parsed.netloc and parsed.netloc != "localhost":
+            value = f"//{parsed.netloc}{value}"
+    try:
+        return os.path.normcase(str(Path(value).resolve()))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _opencode_loading_paths(line: str) -> list[str]:
+    """Extract normalized paths from a loading report's path-bearing fields."""
+    values = re.findall(r'(?:^|\s)(?:id|entrypoint|path|target)=("[^"]+"|\S+)', line)
+    paths = [_normalised_opencode_path(value) for value in values]
+    return [path for path in paths if path is not None]
+
+
 def _opencode_activation(binary: str, target: Path,
                          env: Mapping[str, str]) -> tuple[bool | None, str]:
     """Whether OpenCode reports the guard plugin active, and why when it can't answer.
@@ -236,13 +259,16 @@ def _opencode_activation(binary: str, target: Path,
         failed = next((line for line in lines if "failed to load plugin" in line), None)
         if failed is not None:
             return False, _opencode_failure(failed)
+        if any("Transport:" in re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines):
+            return False, _opencode_run_failure(lines, done.returncode)
         if done.returncode != 0:
             return False, _opencode_run_failure(lines, done.returncode)
         if not any('message="shutdown started"' in line for line in lines):
             return False, "OpenCode's dry run ended without its shutdown report"
-        named = [line for line in lines
-                 if str(target) in line or target.as_uri() in line]
-        if not any("loading plugin" in line for line in named):
+        expected = _normalised_opencode_path(target)
+        if expected is None or not any(
+                "loading plugin" in line and expected in _opencode_loading_paths(line)
+                for line in lines):
             return False, "OpenCode's dry run did not report this plugin loading"
         return True, ""
 
