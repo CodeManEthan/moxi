@@ -1651,13 +1651,16 @@ def _slots_here(harness: str | None) -> str | None:
 
 def _profile_dir(harness: str | None) -> str | None:
     """Why `harness` cannot take a private profile directory, or None when its core row
-    publishes the environment name that moves its own directory."""
+    publishes the environment name that moves its own directory. With no harness named,
+    the general catalog offers the row; the selected harness checks it at resolution."""
     from moxi import harnesses
 
-    facts = harnesses.built_in().get(str(harness or ""))
+    if harness is None:
+        return None
+    facts = harnesses.built_in().get(str(harness))
     if facts is not None and facts.own_dir_env:
         return None
-    return f"needs {harness or 'the selected harness'} to publish a profile variable"
+    return f"needs {harness} to publish a profile variable"
 
 
 #: The conditions a row or a value may name, each giving the words for why it does not

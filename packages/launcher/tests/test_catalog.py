@@ -158,6 +158,7 @@ def test_a_row_reads_as_a_config_key():
 
 def test_the_profile_row_is_offered_only_for_a_harness_that_publishes_its_variable():
     row = catalog.launcher()["profile_dir"]
+    assert row.offered(everything)
     assert row.offered(everything, "claude")
     why = row.unoffered(everything, "muse")
     assert why is not None and "muse" in why[0] and "profile variable" in why[0]
