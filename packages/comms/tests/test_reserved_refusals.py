@@ -340,7 +340,7 @@ def test_the_psutil_reader_needs_both_zombie_fields_to_call_it_gone(
 
 @pytest.mark.parametrize(("kill_exc", "gone"),
                          [(ProcessLookupError(), True), (PermissionError(), False)])
-def test_the_proc_reader_confirms_a_missing_real_proc_directory(monkeypatch, kill_exc, gone):
+def test_the_proc_reader_confirms_a_missing_real_pid_dir(monkeypatch, kill_exc, gone):
     def missing(_path):
         raise FileNotFoundError
 
