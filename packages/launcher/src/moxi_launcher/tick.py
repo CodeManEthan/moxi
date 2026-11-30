@@ -364,7 +364,7 @@ class _Tick:
             events=[queue_store.NewEvent("ended", {"state": "failed", "cause": code,
                                                    "words": words}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
-                             behind=True)])
+                             behind=True, end=True)])
         if new is not None:
             _chain_done(self.conn, new)
         self._settled(new)
@@ -380,7 +380,8 @@ class _Tick:
             events=[queue_store.NewEvent("ended", {"state": "failed", "cause": code,
                                                    "words": words,
                                                    "request_id": request_id}),
-                    *notices(self.conn, job, text, f"failed:{job.seq}", behind=True)])
+                    *notices(self.conn, job, text, f"failed:{job.seq}",
+                             behind=True, end=True)])
         self._settled(new)
 
     # -- pick ----------------------------------------------------------------------------
@@ -1204,7 +1205,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         if state == "failed" and not job.is_command:
             text += log_words
         events += notices(conn, job, text, f"{outcome}:{job.seq}:{request_id}",
-                          behind=behind)
+                          behind=behind, end=state != "continuing")
     changes: dict[str, Any] = {"state": state, "reason": reason, "runs": runs}
     if state == "continuing":
         changes["settings"] = {k: v for k, v in job.settings.items()
@@ -1343,10 +1344,12 @@ def _held_behind_words(conn, job: queue_store.Job) -> str:
 
 
 def notices(conn, job: queue_store.Job, text: str, key: str, *,
-            behind: bool = False) -> list[queue_store.NewEvent]:
+            behind: bool = False, end: bool = False) -> list[queue_store.NewEvent]:
     """The notice event `text` makes, kept once by `key`: to `job`'s notify name and,
     with `behind`, to the notify name of every chain with a job held behind it. With
     nobody to tell, its names are empty and the event keeps the text."""
+    if end and len(_chain_members(conn, job.chain)) == 1:
+        key = f"chain-done:{job.chain}:{key}"
     names: list[str] = []
     if job.notify:
         names.append(job.notify)
@@ -1355,6 +1358,11 @@ def notices(conn, job: queue_store.Job, text: str, key: str, *,
             if other.notify and other.notify not in names:
                 names.append(other.notify)
     return [queue_store.NewEvent("notice", {"to": names, "text": text}, once_key=key)]
+
+
+def _chain_members(conn, chain: str) -> list[queue_store.Job]:
+    """All rows ever added under the exact chain name."""
+    return [candidate for candidate in queue_store.jobs(conn) if candidate.chain == chain]
 
 
 def _add_notices(conn, job: queue_store.Job, text: str, key: str) -> None:
@@ -1368,9 +1376,12 @@ def _chain_done(conn, job: queue_store.Job) -> None:
     job reuses its id; every job's end, success or failure, is told to that job's notify
     name, and no other job's outcome gates or suppresses it; the chain's own done
     announcement is sent exactly once, when its last member ends, whatever the mix of
-    outcomes, naming each member's result."""
+    outcomes, naming each member's result. A chain with one member uses that member's
+    end notice as its announcement and sends no separate summary."""
     jobs = queue_store.jobs(conn)
-    chain = [candidate for candidate in jobs if candidate.chain == job.chain]
+    chain = _chain_members(conn, job.chain)
+    if len(chain) == 1:
+        return
     if any(not candidate.ended for candidate in chain):
         return
 

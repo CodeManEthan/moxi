@@ -605,8 +605,7 @@ def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
     job = find("j")
     assert (job.state, job.reason) == ("failed", "bad-value")
     texts = [e.detail["text"] for e in queue_store_events(job.seq) if e.kind == "notice"]
-    assert texts and "j failed (bad-value: no such model)" in texts[0]
-    assert texts[-1] == "queue: j done: 1 job(s): j failed."
+    assert len(texts) == 1 and "j failed (bad-value: no such model)" in texts[0]
 
 
 def test_pre_merge_runs_before_the_first_launch_only(usage, brief, tmp_path):
@@ -657,8 +656,7 @@ def test_a_pre_merge_failure_ends_the_job_without_launching(usage, brief, tmp_pa
     assert (job.state, job.reason) == ("failed", "pre-merge-failed")
     assert any("pre-merge-failed" in text and "missing-ref" in text
                for _, _, text in comms.sent)
-    assert comms.sent[-1][1:] == (["lead"],
-                                  "queue: j done: 1 job(s): j failed.")
+    assert len(comms.sent) == 1 and comms.sent[0][1] == ["lead"]
 
 
 def test_a_pre_merge_conflict_is_left_for_the_run(usage, brief, tmp_path):
@@ -722,12 +720,8 @@ def test_a_run_ending_zero_is_done_and_its_chain_told(usage, brief, tmp_path):
     run_tick(usage, comms=comms)
     job = find("j")
     assert (job.state, job.runs[0]["end"]["outcome"]) == ("done", "done")
-    assert [t for _, _, t in comms.sent] == [
-        "queue: j: j ended done.",
-        "queue: j done: 1 job(s): j done.",
-    ]
-    assert [sent[:2] for sent in comms.sent] == [
-        ("console", ["lead"]), ("console", ["lead"])]
+    assert [t for _, _, t in comms.sent] == ["queue: j: j ended done."]
+    assert [sent[:2] for sent in comms.sent] == [("console", ["lead"])]
 
 
 @pytest.mark.parametrize(("again", "new_id"), [
@@ -756,12 +750,13 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
 
     job = find(new_id)
     assert job.state == "done"
-    assert [(to[0], text) for _, to, text in teller.sent] == [
+    expected = [
         ("old-lead", "queue: j: j ended removed."),
-        ("old-lead", "queue: j done: 1 job(s): j removed."),
         ("new-lead", f"queue: {new_id}: {new_id} ended done."),
-        ("new-lead", f"queue: {new_id} done: 1 job(s): {new_id} done."),
     ]
+    if new_id == "j":
+        expected.append(("new-lead", f"queue: j done: 1 job(s): {new_id} done."))
+    assert [(to[0], text) for _, to, text in teller.sent] == expected
     conn = store.connect()
     try:
         assert queue_store.get(conn, removed.seq).state == "removed"
@@ -774,9 +769,10 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
         conn.close()
     assert "launch" in [event.kind for event in events]
     assert "ended" in [event.kind for event in events]
-    assert len(removed_notices) == 2
+    assert len(removed_notices) == 1
     assert all(event.told["state"] == "sent" for event in removed_notices)
-    assert len(notices) == 2 and all(event.told["state"] == "sent" for event in notices)
+    assert len(notices) == (2 if new_id == "j" else 1)
+    assert all(event.told["state"] == "sent" for event in notices)
     assert queue.show(new_id).data["job"]["seq"] == job.seq
     ended_seqs = {row["seq"] for row in tick.listing().data["ended"]}
     assert {removed.seq, job.seq} <= ended_seqs
@@ -851,7 +847,6 @@ def test_readded_members_keep_independent_end_notices_until_the_chain_ends(
     run_tick(usage, comms=teller)
     assert [(to[0], text) for _, to, text in teller.sent] == [
         ("old-lead", "queue: shared: A ended removed."),
-        ("old-lead", "queue: shared done: 1 job(s): A removed."),
     ]
     first_cycle_sends = len(teller.sent)
 
@@ -978,10 +973,9 @@ def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_pat
     run_tick(usage, comms=comms)
     job = find("j")
     assert (job.state, job.reason) == ("failed", "exit 3")
-    [(_, to, text), (_, chain_to, chain_text)] = comms.sent
+    [(_, to, text)] = comms.sent
     assert to == ["lead"] and "j failed (exit 3). Held behind it: 0 job(s)." in text
     assert "Run log:" in text
-    assert chain_to == ["lead"] and chain_text == "queue: j done: 1 job(s): j failed."
     comms2 = Comms()
     run_tick(usage, comms=comms2)
     assert comms2.sent == []
@@ -1003,13 +997,12 @@ def test_a_running_job_removed_by_hand_has_its_end_and_chain_told(
     assert find("j").state == "removed"
     assert [(to[0], text) for _, to, text in teller.sent] == [
         ("lead", "queue: j: j ended removed."),
-        ("lead", "queue: j done: 1 job(s): j removed."),
     ]
     events = queue_store_events(job.seq)
     removed = [event for event in events if event.kind == "ended"]
     notices = [event for event in events if event.kind == "notice"]
-    assert len(removed) == 1 and len(notices) == 2
-    assert removed[0].id < notices[0].id < notices[1].id
+    assert len(removed) == 1 and len(notices) == 1
+    assert removed[0].id < notices[0].id
 
 
 def test_a_blocked_hand_off_fails_before_other_outcomes(usage, brief, tmp_path):
@@ -1358,7 +1351,7 @@ def test_each_notice_is_told_once_through_the_teller_keyed_by_its_event(usage, b
     teller = Teller()
     run_tick(usage, comms=teller)
     notices = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
-    assert len(teller.calls) == len(notices) == 2
+    assert len(teller.calls) == len(notices) == 1
     for call, notice in zip(teller.calls, notices, strict=True):
         assert call == {"module": "launcher",
                         "key": ("queue", str(notice.id), notice.at),
@@ -1367,7 +1360,7 @@ def test_each_notice_is_told_once_through_the_teller_keyed_by_its_event(usage, b
             "key": ["queue", str(notice.id), notice.at], "state": "sent"}
     assert teller.retried == [("launcher", ("queue",))]
     run_tick(usage, comms=teller)
-    assert len(teller.calls) == 2 and len(teller.retried) == 2
+    assert len(teller.calls) == 1 and len(teller.retried) == 2
 
 
 def test_a_send_ended_without_a_post_is_logged_and_counts_as_told(usage, brief,
@@ -1380,7 +1373,7 @@ def test_a_send_ended_without_a_post_is_logged_and_counts_as_told(usage, brief,
     events = queue_store_events(job.seq)
     refused = [event for event in events if event.kind == "notice-refused"]
     notices = [event for event in events if event.kind == "notice"]
-    assert len(refused) == len(notices) == 2
+    assert len(refused) == len(notices) == 1
     assert {event.detail["event"] for event in refused} == {
         event.id for event in notices}
     assert all(event.detail["to"] == ["lead"] and
@@ -1389,7 +1382,7 @@ def test_a_send_ended_without_a_post_is_logged_and_counts_as_told(usage, brief,
                event.detail["words"] == "no such name" for event in refused)
     assert all(event.told["state"] == "incomplete" for event in notices)
     run_tick(usage, comms=teller)
-    assert len(teller.calls) == 2
+    assert len(teller.calls) == 1
 
 
 def test_a_tell_that_raises_before_its_key_is_told_at_the_next_tick(usage, brief,
@@ -1400,11 +1393,10 @@ def test_a_tell_that_raises_before_its_key_is_told_at_the_next_tick(usage, brief
     teller.raise_with = OSError("record not writable")
     run_tick(usage, comms=teller)
     notices = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
-    assert len(notices) == 2 and all(event.told is None for event in notices)
+    assert len(notices) == 1 and all(event.told is None for event in notices)
     teller.raise_with = None
     run_tick(usage, comms=teller)
-    assert len(teller.calls) == 2 and [sent[1] for sent in teller.sent] == [
-        ["lead"], ["lead"]]
+    assert len(teller.calls) == 1 and [sent[1] for sent in teller.sent] == [["lead"]]
 
 
 def test_a_name_the_teller_refuses_outright_counts_as_told(usage, brief, tmp_path):
@@ -1415,9 +1407,9 @@ def test_a_name_the_teller_refuses_outright_counts_as_told(usage, brief, tmp_pat
     run_tick(usage, comms=teller)
     events = queue_store_events(job.seq)
     assert [event.detail["words"] for event in events
-            if event.kind == "notice-refused"] == ["bad name", "bad name"]
+            if event.kind == "notice-refused"] == ["bad name"]
     assert [event.told["state"] for event in events if event.kind == "notice"] == [
-        "refused", "refused"]
+        "refused"]
 
 
 def test_without_a_teller_notices_are_kept_not_sent(usage, brief, tmp_path):
@@ -1425,10 +1417,9 @@ def test_without_a_teller_notices_are_kept_not_sent(usage, brief, tmp_path):
     end_row(job.request_id, 3)
     run_tick(usage, comms=None)
     notices = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
-    assert len(notices) == 2
+    assert len(notices) == 1
     assert all(event.told["state"] == "not-sent" for event in notices)
     assert "failed (exit 3)" in notices[0].detail["text"]
-    assert notices[1].detail["text"] == "queue: j done: 1 job(s): j failed."
     teller = Teller()
     run_tick(usage, comms=teller)
     assert teller.calls == []
@@ -1535,7 +1526,7 @@ def test_a_send_still_trying_is_read_again_from_the_teller(usage, brief, tmp_pat
     teller = Slow()
     run_tick(usage, comms=teller)
     notices = [event for event in queue_store_events(job.seq) if event.kind == "notice"]
-    assert len(notices) == 2 and all(event.told["state"] == "trying"
+    assert len(notices) == 1 and all(event.told["state"] == "trying"
                                      for event in notices)
     teller.ended = True
     run_tick(usage, comms=teller)
@@ -1543,8 +1534,8 @@ def test_a_send_still_trying_is_read_again_from_the_teller(usage, brief, tmp_pat
     notices = [event for event in events if event.kind == "notice"]
     assert all(event.told["state"] == "incomplete" for event in notices)
     assert [event.detail["state"] for event in events
-            if event.kind == "notice-refused"] == ["unsent", "unsent"]
-    assert len(teller.calls) == 2
+            if event.kind == "notice-refused"] == ["unsent"]
+    assert len(teller.calls) == 1
 
 
 def test_with_the_switch_off_held_sends_are_still_tried(usage, brief, tmp_path,
