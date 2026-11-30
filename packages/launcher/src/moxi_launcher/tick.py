@@ -1175,7 +1175,7 @@ def _chain_done(conn, job: queue_store.Job) -> None:
     if any(not candidate.ended for candidate in chain):
         return
 
-    last = queue_store.last_once(conn, f"chain-done:{job.chain}:")
+    last = queue_store.last_chain_done(conn, job.chain)
     boundary_event_id = last.id if last is not None else 0
     members: list[queue_store.Job] = []
     end_event_ids: dict[int, int] = {}

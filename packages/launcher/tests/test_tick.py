@@ -915,6 +915,62 @@ def test_readded_members_keep_independent_end_notices_until_the_chain_ends(
     assert teller.sent == sent
 
 
+@pytest.mark.parametrize("chains", [("a", "A"), ("a", "a:b")],
+                         ids=("case", "colon"))
+def test_chain_boundaries_match_names_exactly_when_episodes_interleave(
+        usage, brief, tmp_path, chains):
+    write_rotation(("a1", HARNESS_A, 2))
+    failure_jobs = []
+    removal_jobs = []
+    for index, chain in enumerate(chains):
+        old_id = f"old-{index}"
+        add(brief, tmp_path, "--id", old_id, "--chain", chain,
+            "--notify", f"old-{index}-lead")
+        queue.remove(old_id)
+        failure_id = f"failure-{index}"
+        queue.add(queue.Asked(again=old_id, job_id=failure_id, chain=chain,
+                              notify=f"failure-{index}-lead", caller_cwd=str(tmp_path)))
+        failure_jobs.append(failure_id)
+
+    for index, chain in enumerate(chains):
+        removal_id = f"remove-{index}"
+        add(brief, tmp_path, "--id", removal_id, "--chain", chain,
+            "--notify", f"remove-{index}-lead")
+        queue.hold(removal_id)
+        removal_jobs.append(removal_id)
+
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    failures = [find(job_id) for job_id in failure_jobs]
+    assert all(job.state == "running" for job in failures), [
+        (job.job_id, job.state, job.reason) for job in failures]
+    assert all(find(job_id).state == "held" for job_id in removal_jobs)
+    baseline = len(teller.sent)
+
+    for job in failures:
+        end_row(job.request_id, 3)
+        run_tick(usage, comms=teller)
+    other = 1
+    queue.remove(removal_jobs[other])
+    run_tick(usage, comms=teller)
+    queue.remove(removal_jobs[0])
+    run_tick(usage, comms=teller)
+
+    sends = teller.sent[baseline:]
+    for index, chain in enumerate(chains):
+        expected = (f"queue: {chain} done: 2 job(s): failure-{index} failed; "
+                    f"remove-{index} removed.")
+        chain_sends = [(to[0], text) for _, to, text in sends if f"queue: {chain} done:" in text]
+        assert chain_sends == [
+            (f"failure-{index}-lead", expected),
+            (f"remove-{index}-lead", expected),
+        ]
+        end_sends = [(to[0], text) for _, to, text in sends
+                     if text.startswith(f"queue: {chain}: failure-{index} ") or
+                     text.startswith(f"queue: {chain}: remove-{index} ")]
+        assert len(end_sends) == 2
+
+
 def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 3)
