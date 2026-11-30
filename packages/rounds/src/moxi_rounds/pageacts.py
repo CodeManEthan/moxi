@@ -6,14 +6,15 @@ drop's confirm says (`drop_facts`), and the receipts each act is answered with.
 the operator sends it, through rounds' own calls, each under the round's lock with a
 wait of `WAIT_S`, `actors.default()` as who recorded it and a page pointer of its own,
 `page:rounds/<act id>@<UTC second>`: an option picked (`PICK`), a decision accepted or
-rejected (`ACCEPT`, `REJECT`), a ruling read back (`READ_BACK`), a job marked done
-(`DONE`), a question parked with nothing to wait for (`PARK`), and a parking taken back
+rejected (`ACCEPT`, `REJECT`), a job marked done (`DONE`), a question parked with
+nothing to wait for (`PARK`), and a parking taken back
 (`UNPARK`, a ruling of `revoke:` the parking that stands). An answer in the operator's
 own words (`WORDS`), a correction of a ruling (`CORRECT`) and a request to explain
 (`EXPLAIN`) are recorded by nobody here: they go, quoted, in the message to the agent,
 who words and records them with that message as the pointer. The operator's words are
 quoted once, line by line, and never put in a command: the command the agent runs takes
-its own wording in place of `TEXT`, so no shell it is pasted into reads the words.
+its own wording in place of `TEXT` and the quoted words, copied unchanged, in place of
+`SAID`, so no shell it is pasted into reads the words.
 
 **Who is told.** One message per recipient, sent under rounds' send-only name with
 comms' `send_as`. A draft's recipient is its round's lead (its own, else its project's),
@@ -55,7 +56,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import (actors, builds, checking, ci_refs, corrections, dropping, folders, leads, log,
-               pointers, questions, removal, ruling, shown, telling, waits, write)
+               pointers, questions, removal, ruling, telling, waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadName, Locked, NoLog, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -73,11 +74,11 @@ ACT_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 EACH = "each"
 
 # The kinds of draft.
-PICK, ACCEPT, REJECT, READ_BACK, DONE, PARK, UNPARK = (
-    "pick", "accept", "reject", "read-back", "done", "park", "unpark")
+PICK, ACCEPT, REJECT, DONE, PARK, UNPARK = (
+    "pick", "accept", "reject", "done", "park", "unpark")
 WORDS, CORRECT, EXPLAIN = "words", "correct", "explain"
 #: The kinds the page records on Send.
-PAGE_KINDS = (PICK, ACCEPT, REJECT, READ_BACK, DONE, PARK, UNPARK)
+PAGE_KINDS = (PICK, ACCEPT, REJECT, DONE, PARK, UNPARK)
 #: The kinds the chosen agent words and records, or that need no record.
 AGENT_KINDS = (WORDS, CORRECT, EXPLAIN)
 KINDS = PAGE_KINDS + AGENT_KINDS
@@ -92,6 +93,8 @@ _KEPT_ANSWERS = (RECORDED, NOT_TOLD, SENT)
 THIS_MESSAGE = "comms:<this message>"
 #: Where the command an agent runs takes the agent's wording of the operator's words.
 TEXT = "TEXT"
+#: Where the command an agent runs takes the operator's words themselves, as quoted.
+SAID = "SAID"
 #: The lines a message ends with when it holds nothing for the agent to record.
 NOTHING_TO_RECORD = "Nothing for you to record."
 
@@ -292,8 +295,6 @@ def _facts(event: Mapping, draft: Draft) -> dict:
     kind = event.get("type")
     if kind == "ruling.recorded":
         made["ruling"] = {"id": event.get("id"), "text": event.get("text") or event.get("rules")}
-    elif kind == "ruling.shown":
-        made["marked"] = [str(one) for one in event.get("ids") or [draft.item]]
     elif kind == "wait.marked":
         made["done"] = draft.item
     elif kind == "build.dropped":
@@ -324,10 +325,6 @@ def _record(draft: Draft, held: _Held, at: str, *, by: str, settings) -> dict:
             ruled = ruling.rule(draft.holder, item=f"revoke:{parking}", **common)
         return {"record": ptr, "at": ruled.event.get("at"),
                 "ruling": {"id": ruled.id, "text": ruled.text or ruled.event.get("rules")}}
-    if draft.kind == READ_BACK:
-        marked = shown.mark(draft.holder, draft.item, **common)
-        return {"record": ptr, "at": at, "marked": list(marked.marked or marked.already),
-                "already": not marked.marked}
     with write.watching() as writes:
         done = waits.done(draft.holder, draft.item, **common)
     return {"record": ptr, "at": at, "done": draft.item,
@@ -376,15 +373,16 @@ def quoted(text: str | None, indent: str = "    ") -> str:
 
 def command(draft: Draft, held: _Held | None, record: str) -> str | None:
     """The command that records an own-words answer or a correction, with `record` the
-    pointer and `TEXT` where the agent's wording of the operator's words goes; None for
-    any other kind. It holds only names and ids rounds checks, so it reads the same in
+    pointer, `TEXT` where the agent's wording of the operator's words goes and `SAID`
+    where the words themselves go; None for any other kind. It holds only names and ids rounds checks, so it reads the same in
     every shell."""
     if draft.kind == WORDS:
-        return f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT} --record {record}"
+        return (f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT} "
+                f"--said {SAID} --record {record}")
     if draft.kind == CORRECT:
         ruled = None if held is None else corrections.find(held.state, draft.item)
         rules = f" {ruled.rules}" if ruled is not None and ruled.rules else ""
-        return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT} "
+        return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT} --said {SAID} "
                 f"--supersedes {draft.item} --record {record}")
     return None
 
@@ -401,8 +399,6 @@ def _recorded_line(done: _Done) -> str:
     if draft.kind == UNPARK:
         return (f"- {where}: unparked, open again, as {(receipt.get('ruling') or {}).get('id')} "
                 f"({receipt.get('record')})")
-    if draft.kind == READ_BACK:
-        return f"- {where}: marked as read back ({receipt.get('record')})"
     note = f"\n  The operator's note:\n{quoted(draft.text)}" if draft.text else ""
     closed = " The round closed." if receipt.get("closed") else ""
     return f"- {where}: marked done ({receipt.get('record')}).{closed}{note}"
@@ -411,7 +407,8 @@ def _recorded_line(done: _Done) -> str:
 def message_text(done: Sequence[_Done], helds: Mapping[str, _Held]) -> str:
     """The one message to a recipient: what the page recorded, each by id; each answer
     in the operator's own words and each correction, quoted line by line, with the
-    command that records the agent's wording of it with this message as the pointer;
+    command that records the agent's wording of it, and the words, with this message as
+    the pointer;
     then each request to explain, with the operator's words quoted the same way."""
     recorded = [one for one in done if one.recorded]
     words = [one for one in done if one.draft.kind in (WORDS, CORRECT)]
@@ -422,7 +419,8 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held]) -> str:
     if words:
         lines += ["", "In the operator's own words, for you to word and record, with this "
                       f"message as the pointer; {TEXT} in each command is your wording of "
-                      "the words quoted above it:"]
+                      f"the words quoted above it, and {SAID} is those words, copied "
+                      "unchanged:"]
         for one in words:
             draft = one.draft
             if draft.kind == WORDS:
@@ -769,10 +767,10 @@ def agents(comms: Any) -> dict:
     return {"agents": names, "reason": None, "comms": True}
 
 
-__all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT", "READ_BACK",
+__all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT",
            "DONE", "PARK", "UNPARK", "WORDS", "CORRECT", "EXPLAIN", "PAGE_KINDS",
            "AGENT_KINDS", "KINDS", "RECORDED", "NOT_TOLD", "SENT", "REFUSED", "KEPT",
-           "THIS_MESSAGE", "TEXT", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",
+           "THIS_MESSAGE", "TEXT", "SAID", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",
            "pointer", "quoted", "command", "message_text", "tell", "send", "drop_facts",
            "kept_why", "drop",
            "drafts_of", "comms_loaded", "agents"]

@@ -32,6 +32,7 @@ from typing import Any
 
 from moxi_sessions.api import UNKNOWN
 
+from . import harnesses
 from . import mark as listener
 
 #: Where the marks in force were read from.
@@ -303,7 +304,7 @@ def _live_marks(session_id: str) -> dict[str, str | None] | None:
 def _record(session_id: str, harness: str | None,
             env: Mapping[str, str] | None) -> tuple[dict | None, str | None, str | None]:
     """The session's fired-purposes file: (document, path, harness)."""
-    for name in ((harness,) if harness else ("claude", "codex", "opencode")):
+    for name in ((harness,) if harness else harnesses.SESSIONS):
         path = listener.state_file(name, session_id, env)
         if path is None:
             continue

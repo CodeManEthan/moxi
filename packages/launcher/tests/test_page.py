@@ -38,7 +38,7 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
           "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
           "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-          "/api/keep-warm", "/api/running", "/api/events"]
+          "/api/running", "/api/queue", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
@@ -147,19 +147,26 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
     routes = {route["path"]: route for route in exported["routes"]}
     assert list(routes) == ROUTES
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
-        "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-        "/api/keep-warm"}
+        "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove"}
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
-    assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running"]
+    assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running",
+                                                       "queue"]
     assert routes["/api/launches"]["query"]["request"]["type"] == "string"
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
 
 
+def test_the_removed_keep_warm_route_is_not_found():
+    status, _ = asyncio.run(_send(served(), "POST", "/api/keep-warm", b"",
+                                  b'{"request_id":"r1"}'))
+    assert status == 404
+
+
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
-    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js", "project-facts.js",
-                                  "prompt.js", "running.js", "sessions.js", "state.js"]
+    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js",
+                                  "project-facts.js", "prompt.js", "queue.js", "running.js",
+                                  "sessions.js", "state.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
@@ -177,7 +184,8 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"), catalog.load("grok"))
+                                           catalog.load("codex"), catalog.load("grok"),
+                                           catalog.load("muse"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
@@ -198,7 +206,7 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex", "grok"]
+    assert list(answer) == ["claude", "codex", "grok", "muse"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
@@ -209,7 +217,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
-    assert claude["harness"]["values"] == ["claude", "codex", "grok"]
+    assert claude["harness"]["values"] == ["claude", "codex", "grok", "muse"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -509,9 +517,12 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
     said = form("seat=coder&harness=claude")
     assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print"}
     # Every mode named is one some row of that harness composes into.
+    # None where no mode composes the target: a Muse slot launch is refused no-mode.
     for harness in catalog.HARNESSES:
         known = {mode for row in catalog.load(harness) for mode in row.modes}
-        assert set(form_modes(f"harness={harness}").values()) <= known
+        assert set(form_modes(f"harness={harness}").values()) - {None} <= known
+    assert form_modes("harness=muse") == {
+        "terminal": "interactive", "headless": "exec", "slot": None}
 
 
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
@@ -752,7 +763,8 @@ def test_places_are_the_actors_own_newest_first_with_the_actor_named(log):
         "places": [
             {"project_key": None, "cwd": "/work/one", "at": "2026-01-01T11:00:00.000000Z"},
             {"project_key": "proj-a", "cwd": "/src/proj-a/docs",
-             "at": "2026-01-01T10:00:00.000000Z"}]})
+             "at": "2026-01-01T10:00:00.000000Z"}],
+        "unread": None})
     assert said["actor"] != "alice"
 
 
@@ -797,7 +809,8 @@ def test_no_launch_log_reads_no_place_and_makes_none():
     status, said, _ = get("/api/places")
     assert (status, said) == (200, {"state": "up", "detail": None, "projects": False,
                                     "actor": first.actor(),
-                                    "home": os.path.expanduser("~"), "places": []})
+                                    "home": os.path.expanduser("~"), "places": [],
+                                    "unread": None})
     assert not store.path().exists()
 
 
@@ -817,6 +830,111 @@ def test_a_failed_places_read_says_only_the_class(log, monkeypatch):
 def test_places_name_the_home_dir_the_page_server_sees(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
     assert get("/api/places")[1]["home"] == str(tmp_path / "elsewhere")
+
+
+class StoreBroken(Exception):
+    """projects' refusal of an unreadable store, with its reason."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def project_row(key: str, kind: str, root: str) -> SimpleNamespace:
+    return SimpleNamespace(key=key, kind=kind, root=root)
+
+
+@pytest.fixture
+def modules_there(monkeypatch):
+    """projects and notes installed, each answering what `there` holds: projects' rows, or
+    an exception its read raises; notes' one-offs, or None for a notes that does not load."""
+    there = {"projects": [], "notes": [], "installed": {"projects", "notes"}}
+
+    def list_projects(kind=None):
+        if isinstance(there["projects"], BaseException):
+            raise there["projects"]
+        return [row for row in there["projects"] if kind is None or row.kind == kind]
+
+    def inbox_list():
+        return there["notes"]
+
+    real = modules.load
+
+    def load(name, interface=None):
+        if name not in ("projects", "notes"):
+            return real(name, interface=interface)
+        if name == "projects":
+            return SimpleNamespace(ok=True, state=modules.PRESENT, reason="",
+                                   api=SimpleNamespace(list_projects=list_projects))
+        if name == "notes" and there["notes"] is not None:
+            return SimpleNamespace(ok=True, state=modules.PRESENT, reason="",
+                                   api=SimpleNamespace(inbox_list=inbox_list))
+        return SimpleNamespace(ok=False, state="broken", reason="its import failed", api=None)
+
+    monkeypatch.setattr(pagehandlers, "_available",
+                        lambda: lambda name: name in there["installed"])
+    monkeypatch.setattr(slots, "links", lambda name: name in there["installed"])
+    monkeypatch.setattr(modules, "load", load)
+    return there
+
+
+def test_places_list_every_projects_row_with_its_kind_and_root(modules_there):
+    modules_there["projects"] = [project_row("atlas", "project", "/src/atlas"),
+                                 project_row("career", "agent", "/home/you/agents/career"),
+                                 project_row("gardening", "topic", "/notes/topics/gardening")]
+    said = get("/api/places")[1]
+    assert said["listed"] == [
+        {"key": "atlas", "kind": "project", "root": "/src/atlas"},
+        {"key": "career", "kind": "agent", "root": "/home/you/agents/career"},
+        {"key": "gardening", "kind": "topic", "root": "/notes/topics/gardening"}]
+    assert said["unread"] is None
+
+
+@pytest.fixture
+def notes_inbox():
+    """notes' own `Inbox`, loaded before `modules_there` stands in for notes; the test
+    skips without notes."""
+    found = modules.load("notes", interface=1)
+    if found.state != modules.PRESENT:
+        pytest.skip(f"notes is not installed: {found.reason}")
+    return found.api.Inbox
+
+
+def test_places_list_notes_inbox_one_offs(notes_inbox, modules_there):
+    modules_there["notes"] = [notes_inbox("2026-11-26-tax-forms",
+                                          Path("/notes/inbox/2026-11-26-tax-forms"),
+                                          "2026-11-26T10:00:00Z")]
+    said = get("/api/places")[1]
+    assert said["inbox"] == [{"slug": "2026-11-26-tax-forms",
+                              "path": "/notes/inbox/2026-11-26-tax-forms",
+                              "modified": "2026-11-26T10:00:00Z"}]
+
+
+def test_without_projects_or_notes_places_carry_neither_list(modules_there):
+    modules_there["installed"] = set()
+    said = get("/api/places")[1]
+    assert "listed" not in said and "inbox" not in said and said["unread"] is None
+
+
+def test_with_projects_and_no_notes_places_list_rows_and_no_inbox(modules_there):
+    modules_there["installed"] = {"projects"}
+    said = get("/api/places")[1]
+    assert said["listed"] == [] and "inbox" not in said
+
+
+def test_projects_that_cant_be_read_list_nothing_and_say_why(modules_there):
+    modules_there["projects"] = StoreBroken("the projects store is locked")
+    said = get("/api/places")[1]
+    assert said["state"] == "up"
+    assert said["listed"] == []
+    assert said["unread"] == "projects can't be read: the projects store is locked"
+
+
+def test_notes_that_does_not_load_lists_no_inbox_and_says_why(modules_there):
+    modules_there["notes"] = None
+    said = get("/api/places")[1]
+    assert said["inbox"] == []
+    assert said["unread"] == "notes can't be read: its import failed"
 
 
 # --- /api/targets -------------------------------------------------------------------------
@@ -1063,11 +1181,12 @@ def test_the_announcement_names_the_page_and_the_ui_link():
 def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_state():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "sessions",
-                                      "state", "project-facts"}
+    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "queue",
+                                      "sessions", "state", "project-facts"}
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
         "page": "page", "prompt": "block", "running": "block", "launches": "block",
-        "sessions": "block", "state": "inline", "project-facts": "inline"}
+        "queue": "block", "sessions": "block", "state": "inline",
+        "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1084,6 +1203,10 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
     assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (
         "Launches", True, "row", 999)
     assert launches["attributes"]["open"]["type"] == "bool"
+    queued = module.COMPONENTS["queue"]
+    assert (queued["title"], queued["home"]) == ("Queue", True)
+    assert "home_as" not in queued and "order" not in queued
+    assert queued["attributes"]["open"]["type"] == "bool"
     assert module.OPTIONAL["sessions"].startswith("The latest thing said in each running")
     assert module.COMPONENTS["state"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "a session id"}}
@@ -1092,7 +1215,8 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
     assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",
-                                                  "sessions", "state", "project-facts"}
+                                                  "queue", "sessions", "state",
+                                                  "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():

@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GONE, rowView } from "../src/list.ts";
+import { boxRoute } from "../../../launcher/web/src/address-model.ts";
 import {
-  COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain, saidText,
-  sessionLine, spanWords, subagentView,
+  boxResumeRoute, COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain,
+  RESUME, RESUME_COMMAND, saidText, sessionLine, spanWords, subagentView,
 } from "../src/opened.ts";
 
 // -- fixtures -----------------------------------------------------------------------------------
@@ -62,8 +63,28 @@ test("an opened row shows the prompt, the reply, the subagents, the session line
     cache: null,
     resume: { label: "Resume", command: `claude --resume ${ID}`, where: "run it in /work/proj-a", copy: COPY },
     transcript: { text: OPEN_PAGE, route: `claude/${ID}` },
+    box: null,
     copyId: { text: COPY_ID, id: ID },
   });
+});
+
+test("where launcher can resume it an opened row links Home's box to this session, and the command line stays", () => {
+  const view = openedView(row(), read(answer()), { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(view.box.text, RESUME);
+  assert.equal(view.box.route, boxRoute("resume", ID));
+  assert.equal(view.box.route, boxResumeRoute(ID));
+  assert.equal(view.resume.command, `claude --resume ${ID}`);
+  // The command line's label reads apart from the link where both are drawn.
+  assert.equal(view.resume.label, RESUME_COMMAND);
+  assert.equal(RESUME_COMMAND, "Resume command");
+  assert.equal(draw(answer()).resume.label, RESUME);
+  const slash = "a/b c";
+  const encoded = openedView(row({ session: slash }), read(answer({ session: slash })),
+                             { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(encoded.box.route, boxRoute("resume", slash));
+  const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(waiting.box.route, boxRoute("resume", ID));
+  assert.equal(draw(answer()).box, null);
 });
 
 test("each piece is absent when the answer does not carry its fact", () => {

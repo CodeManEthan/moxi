@@ -43,7 +43,8 @@
 // With launcher installed, opening a Claude Code session asks launcher once whether a
 // launch holds it (`/api/state`); where launcher refuses it as never launched and its head
 // says a person started it, the line at the session's start says it was started by hand
-// (`startedLine`).
+// (`startedLine`). At the desk it also asks whether launcher can resume the session; where
+// it can, `Resume` in the head opens Home's box on that session.
 
 import { css, html, nothing, unsafeCSS } from "lit";
 import { keyed } from "lit/directives/keyed.js";
@@ -66,8 +67,8 @@ import { Feed } from "./feed.ts";
 import { parseSession } from "./list-feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
 import { folderWords, LOCAL, rowName, timeWords } from "./list.ts";
-import { COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./opened.ts";
-import { notLaunched, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
+import { boxResumeRoute, COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./opened.ts";
+import { canResume, notLaunched, pastPath, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
 import { LIVE_PATH, LIVE_TOPIC, parseLive } from "./live.ts";
 import type { Live, LiveSession } from "./live.ts";
@@ -123,6 +124,7 @@ const STYLES = [BASE, VIEW, css`
   .crumb .sep { margin: 0 9px; }
   .crumb .nm { color: var(--moxi-text); font-weight: 600; }
   .crumb .wh { margin-left: 8px; font-size: 13px; }
+  .crumb .acts { display: flex; flex: none; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
   .crumb a, .crumb button, .tools button { flex: none; padding: 0; border: 0; border-radius: 0; background: none;
                                            color: inherit; font: inherit; text-decoration: none; cursor: pointer; }
   .crumb button:hover:not(:disabled), .tools button:hover:not(:disabled) { background: none; }
@@ -316,6 +318,9 @@ export class SessionThread extends SessionView {
   #head: Feed<SessionAnswer> | null = null;
   #details = false;
   #byHand: { route: string; yes: boolean } | null = null;
+  /** Whether launcher can resume this session now, and the last read asked for it. */
+  #resumable: { route: string; yes: boolean } | null = null;
+  #resumeAsked = 0;
   #spans: Kept<Span[]> = null;
   #running: Kept<Launch[]> = null;
   #clocks: Kept<Clocks> = null;
@@ -460,6 +465,8 @@ export class SessionThread extends SessionView {
     if (path !== null && target !== null && target.harness === "claude" && installed("launcher")) {
       void this.#readLaunched(key, target.session);
     }
+    this.#resumable = null;
+    if (path !== null && target !== null) void this.#readResumable(key, target.session);
     this.openSession(target);
   }
 
@@ -476,6 +483,7 @@ export class SessionThread extends SessionView {
     const target = this.target;
     if (target === null || target.agent !== null) return;
     const still = this.#still();
+    if (this.#loadedFor !== null) void this.#readResumable(this.#loadedFor, target.session);
     if (installed("comms")) {
       void this.#readName();
       void api("comms", ROSTER_PATH).then((answer) => {
@@ -722,6 +730,16 @@ export class SessionThread extends SessionView {
     const answer = await api("launcher", statePath(session));
     if (!this.isConnected || this.#loadedFor !== route) return;
     this.#byHand = { route, yes: notLaunched(answer) };
+    this.requestUpdate();
+  }
+
+  /** Whether launcher can resume `session` now. Home has no box on the phone. */
+  async #readResumable(route: string, session: string): Promise<void> {
+    if (!installed("launcher") || gateway()) return;
+    const asked = (this.#resumeAsked += 1);
+    const answer = await api("launcher", pastPath(session));
+    if (!this.isConnected || this.#loadedFor !== route || asked !== this.#resumeAsked) return;
+    this.#resumable = { route, yes: canResume(answer, session) };
     this.requestUpdate();
   }
 
@@ -1209,6 +1227,8 @@ export class SessionThread extends SessionView {
       return html`<p class="st" data-line="gone" role="status">${status?.line ?? "sessions is no longer installed."}</p>`;
     }
     const plain = headView(target, this.#head);
+    const box = this.#resumable !== null && this.#resumable.route === this.#loadedFor && this.#resumable.yes
+      ? { text: RESUME, route: boxResumeRoute(target.session) } : null;
     const answer = feed.value;
     const sessionAnswer = plain.mode === "lines" ? this.#head?.value ?? null : null;
     const launch = this.#launch(target);
@@ -1219,6 +1239,11 @@ export class SessionThread extends SessionView {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       navigate("sessions", plain.back.route + location.search);
+    };
+    const openBox = (event: MouseEvent): void => {
+      if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate("ui", box.route);
     };
     let name: string | null = null;
     let where: string | null = null;
@@ -1292,9 +1317,10 @@ export class SessionThread extends SessionView {
             ? html`<span class="wh" data-line="where">${where}</span>` : nothing}`
           : plain.mode === "plain" ? html`<span class="sep" aria-hidden="true">›</span><span class="nm"
             data-line="heading">${headingOf(answer, target)}</span>` : nothing}</span>
-          <span data-part="state"></span>
-          <button type="button" data-action="refresh" ?disabled=${feed.reading}
-            @click=${() => this.refreshSession()}>${plain.refresh}</button>${this.#questionsButton()}</div>
+          <span class="acts"><span data-part="state"></span>${box !== null
+            ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
+            <button type="button" data-action="refresh" ?disabled=${feed.reading}
+              @click=${() => this.refreshSession()}>${plain.refresh}</button>${this.#questionsButton()}</span></div>
         ${facts}${tools}${counts !== null ? this.#activityLine(counts) : nothing}
       </div>
       <section data-part="window" data-state=${windowView(feed).state}>

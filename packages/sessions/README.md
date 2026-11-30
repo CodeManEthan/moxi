@@ -569,9 +569,16 @@ said; the `Session` line (the harness, the model, from the start to the last cha
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to
 run it in where the harness needs one, and `Copy`, which puts the command on the
 clipboard. A folder under your home folder is written with `~`, here and in the Folder
-menu; any other folder is written whole. A piece the record does not give is not drawn. Under them `Open` goes to
-the session's page and `Copy id` copies its id. An opened row is
-read again after a newer list only when that list shows the session changed.
+menu; any other folder is written whole. A piece the record does not give is not drawn. Under them,
+where launcher can resume the session, `Resume` opens Home's box on it (`/m/ui/box/resume/<session
+id>`); the harness's command line above stays, its label then `Resume command`, so the two read
+apart. Then `Open` goes to the session's page and `Copy id` copies its id. The
+row asks launcher for its past-sessions entry of the session (`/api/sessions?session=<id>`) when it
+is opened, and again when the sessions launcher runs change. Launcher can resume only a session it
+launched, and not while it runs: a session started by hand, a live one, every session without
+launcher, and every session on the phone, where Home seats no box, draw no `Resume` link, and
+nothing stands in its place. An opened row is read again after
+a newer list only when that list shows the session changed.
 
 **The list's address.** The list keeps its state in the query of its own address,
 `/m/sessions/`: `folder` (an absolute path) or, with the `projects` extra, `project` (a
@@ -623,7 +630,11 @@ At the column's foot, with turns installed, turns' `Live sessions` links turns' 
 nothing running, a failed read of the launches, or without launcher, none of this is drawn.
 
 The first line has `Sessions`, which goes back to the list (as it was left, when the
-session was opened from it), the session's name, where it runs and `Refresh`. The name is
+session was opened from it), the session's name, where it runs and `Refresh`. Where
+launcher can resume the session, `Resume` before `Refresh` opens Home's box on it. The
+page asks launcher when it opens and at each `Refresh`; without launcher, for a session
+launcher never launched or still runs, and on the phone, the link is absent and nothing
+stands in its place. The name is
 the one comms bound to the session's id, while bound or since (comms' `/api/name-of`; the
 newest, where it held names in more than one span of time); without comms, or for a
 session comms never bound or no longer keeps, it is the list's name for it (a name typed
@@ -803,11 +814,12 @@ which does not search every session's first lines as a `find` does. On a page se
 first open the name comes a fraction of a second after the turns, while the server lists
 the sessions it can show.
 They take the list's filters as query keys and read the setting `list.recent_s` at each
-request. With launcher installed the page also reads two of launcher's routes and its
+request. With launcher installed the page also reads three of launcher's routes and its
 push topic: `/api/running` (the launches running now) with each read of the list; the topic
 `running` at the desk, which brings each new value as launcher has it; and
-`/api/state?session=<id>` once when a Claude Code session's transcript
-opens. With turns installed, at the desk, it reads turns' `/api/sessions` with each read of
+`/api/state?session=<id>` once when a Claude Code session's page opens; and
+`/api/sessions?session=<id>` for an opened row and when a session's page opens or is
+refreshed, to learn whether launcher can resume it. With turns installed, at the desk, it reads turns' `/api/sessions` with each read of
 the list and follows turns' topic `sessions`. Of a message they send at most 64 KiB, saying when it was cut; of the newest
 thing said on a row and of a subagent's last message, 300 bytes. The server keeps what
 the list read in memory for as long as it runs, and keeps no more of a message than it
@@ -867,9 +879,8 @@ read is not drawn: no empty place, no zero and no greyed control stands in for i
 - Find over typed prompts: it needs an index of them in sessions, which is a store with
   what was typed in it. Find takes an id, a folder's name or the name typed for the
   session.
-- The template a running session was started from, and `Resume` that starts the session
-  from the page: they need more of launcher's read of what it launched than
-  `/api/running` gives.
+- The template a running session was started from: it needs more of launcher's read of
+  what it launched than `/api/running` gives.
 - A session that waits for an answer: it needs turns to say when a session asks you
   something.
 - Cost, the number of prompts and the context's size on a row of the list (a session's

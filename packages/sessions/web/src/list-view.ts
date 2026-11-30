@@ -21,7 +21,10 @@
 // (`opened.ts`) makes of `/api/session`: the route is read when the row is opened and not
 // before, and again after a newer list only when that list shows the session changed.
 // Several rows can be open at once. `Open` goes to the session's page, and `Copy` puts the
-// harness's resume command on the clipboard.
+// harness's resume command on the clipboard. With launcher installed,
+// at the desk, the row also asks launcher, when it is opened, whether it can resume the session
+// (`running.ts`), and where it can, the foot links `Resume`, which opens Home's box on that
+// session. Where it can't, nothing stands in its place.
 //
 // At its own address, `/m/sessions/`, the list keeps its state in the query of that
 // address (`address.ts`): the filters, the find text as sent and how far each group was
@@ -83,7 +86,7 @@ import type {
 } from "./list.ts";
 import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
-import { parseRunning, RUNNING_PATH, RUNNING_TOPIC, runningRead } from "./running.ts";
+import { canResume, parseRunning, pastPath, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead } from "./running.ts";
 import type { RunningRead } from "./running.ts";
 import { LABELS as LIVE_LABELS, LIVE_PATH, LIVE_TOPIC, liveRead, parseLive } from "./live.ts";
 import type { LiveOpened, LiveRead } from "./live.ts";
@@ -240,6 +243,13 @@ export class SessionsList extends LitElement {
   /** The read of each opened row's session, by the row's key, and the last refresh of it. */
   #sessions = new Map<string, Feed<SessionAnswer>>();
   #sessionReads = new Map<string, Promise<void>>();
+  /** Whether launcher can resume each opened row's session, by the row's key, as its last
+   * answer said; and each opened row's session with the number of the read asked last for
+   * it, so an older answer is dropped. */
+  #resumable = new Map<string, boolean>();
+  #resumeAsked = new Map<string, { session: string; asked: number }>();
+  /** The sessions launcher ran at its last value, as `runningKey` writes them. */
+  #runningKey = "";
   /** Which `Copy` reads `Copied`: the row's key and what was copied. */
   #copied: string | null = null;
   #copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -356,6 +366,9 @@ export class SessionsList extends LitElement {
     for (const feed of this.#sessions.values()) feed.close();
     this.#sessions.clear();
     this.#sessionReads.clear();
+    this.#resumable.clear();
+    this.#resumeAsked.clear();
+    this.#runningKey = "";
     if (this.#copyTimer !== null) clearTimeout(this.#copyTimer);
     this.#copyTimer = null;
     document.removeEventListener("visibilitychange", this.#shownAgain);
@@ -546,6 +559,7 @@ export class SessionsList extends LitElement {
         if (!this.isConnected) return;
         this.#running = runningRead(answer);
         this.#ranOnce();
+        this.#runningChanged();
         this.requestUpdate();
       } while (this.#runningAgain);
     } finally {
@@ -559,6 +573,29 @@ export class SessionsList extends LitElement {
     if (value === null || !this.isConnected) return;
     this.#running = runningRead({ status: 200, data });
     this.#ranOnce();
+    this.#runningChanged();
+    this.requestUpdate();
+  }
+
+  /** After a value of the running launches: when the sessions launcher runs are not those
+   * it ran before, asks again whether it can resume each opened row's session. */
+  #runningChanged(): void {
+    const key = runningKey(this.#running);
+    if (key === this.#runningKey) return;
+    this.#runningKey = key;
+    for (const [row, { session }] of this.#resumeAsked) void this.#readResumable(row, session);
+  }
+
+  /** Asks launcher whether it can resume `session`, the session of the opened row `key`;
+   * only with launcher installed, at the desk: on the phone Home seats no box. Until the
+   * answer comes the row keeps the last one. */
+  async #readResumable(key: string, session: string): Promise<void> {
+    if (!installed("launcher") || gateway()) return;
+    const asked = (this.#resumeAsked.get(key)?.asked ?? 0) + 1;
+    this.#resumeAsked.set(key, { session, asked });
+    const answer = await api("launcher", pastPath(session));
+    if (!this.isConnected || this.#resumeAsked.get(key)?.asked !== asked) return;
+    this.#resumable.set(key, canResume(answer, session));
     this.requestUpdate();
   }
 
@@ -592,7 +629,11 @@ export class SessionsList extends LitElement {
       const row = shownRow(state, key);
       const feed = this.#sessions.get(key) ?? null;
       if (row !== null && feed === null) this.#readSession(row.harness, row.session);
-      else if (feed !== null && readAgain(feed, row)) this.#sessionReads.set(key, feed.refresh());
+      else if (feed !== null && readAgain(feed, row)) {
+        this.#sessionReads.set(key, feed.refresh());
+        const asked = this.#resumeAsked.get(key);
+        if (asked !== undefined) void this.#readResumable(key, asked.session);
+      }
     }
   }
 
@@ -603,6 +644,7 @@ export class SessionsList extends LitElement {
     const key = `${harness}/${session}`;
     this.#sessions.set(key, feed);
     this.#sessionReads.set(key, feed.refresh());
+    void this.#readResumable(key, session);
   }
 
   // -- the address and the entry's memory --------------------------------------------------
@@ -667,6 +709,8 @@ export class SessionsList extends LitElement {
     this.#sessions.get(row.key)?.close();
     this.#sessions.delete(row.key);
     this.#sessionReads.delete(row.key);
+    this.#resumable.delete(row.key);
+    this.#resumeAsked.delete(row.key);
     if (reader.state.opened.includes(row.key)) this.#readSession(row.harness, row.session);
     this.#remember();
     this.requestUpdate();
@@ -754,7 +798,8 @@ export class SessionsList extends LitElement {
     const state = this.#reader?.state ?? null;
     if (state === null) return nothing;
     const view = openedView(row, this.#sessions.get(row.key) ?? null,
-                            { today: state.today, roots: state.roots, cacheLink: this.#readsCache() });
+                            { today: state.today, roots: state.roots, cacheLink: this.#readsCache(),
+                              resumable: this.#resumable.get(row.key) === true });
     const said = (line: SaidView | null, name: string) => (line === null ? nothing
       : html`<div class="r" data-line=${name}><span class="k">${line.label}</span><span class="f">${
           line.time !== null ? html`<span class="tm">${line.time}</span>` : nothing}${line.text}</span><span></span></div>`);
@@ -763,7 +808,13 @@ export class SessionsList extends LitElement {
       return html`<button type="button" class=${tone} data-action=${`copy-${what}`}
         @click=${() => void this.#copy(key, text)}>${this.#copied === key ? COPIED : words}</button>`;
     };
-    const { status, subagents, session, cache, resume, transcript } = view;
+    const { status, subagents, session, cache, resume, transcript, box } = view;
+    const openBox = (event: MouseEvent): void => {
+      if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      this.#remember();
+      navigate("ui", box.route);
+    };
     return html`<div class="det" data-part="opened">
       ${status !== null ? html`<p class=${status.state === "waiting" ? "st dim" : "st"} data-line=${status.state}
         role="status">${status.line}</p>` : nothing}
@@ -790,6 +841,7 @@ export class SessionsList extends LitElement {
         resume.command}</code>${resume.where !== null ? html`<br><span class="d" data-line="where">${resume.where}</span>` : nothing
         }</span>${copy("resume", resume.command, resume.copy, "x")}</div>` : nothing}
       <div class="foot">
+        ${box !== null ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
         ${transcript !== null ? html`<a href=${`/m/sessions/${transcript.route}${this.#search()}`} data-action="transcript"
           @click=${(event: MouseEvent) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

@@ -15,6 +15,13 @@
 // hand (the other half is the head's `by_program` false); any other answer, a failed read
 // too, says nothing.
 //
+// An opened row and a session's transcript ask launcher for its one past-sessions entry
+// of the session (`pastPath`), and link `Resume` into Home's box only where that entry
+// says launcher can resume it now (`canResume`). Launcher can resume only what it
+// launched, and not while it runs, so a session started by hand, a live one and a failed
+// read get no link. The list asks again when the sessions launcher runs change
+// (`runningKey`).
+//
 // Every string here goes into the page as text.
 
 /** Where a running launch runs. `folder` is its directory's last segment, never a path. */
@@ -97,6 +104,29 @@ export function notLaunched(answer: Answer): boolean {
   const data = answer.data;
   return answer.status === 200 && isTable(data) && data.state === "up" && isTable(data.refused)
     && data.refused.code === "not-launched";
+}
+
+/** The read of launcher's one past-sessions entry for a session, relative to launcher's
+ * page: the newest launch that holds it, or none. */
+export function pastPath(session: string): string {
+  return `api/sessions?session=${encodeURIComponent(session)}`;
+}
+
+/** Whether launcher's answer to `pastPath` says it can resume `session` now: an entry for
+ * that very session, marked resumable. A session no launch holds, a live one, one launcher
+ * can't resume, and a failed read all say no. */
+export function canResume(answer: Answer, session: string): boolean {
+  const data = answer.data;
+  if (answer.status !== 200 || !isTable(data) || data.state !== "up" || !Array.isArray(data.sessions)) return false;
+  const entry: unknown = data.sessions[0];
+  return isTable(entry) && entry.session_id === session && entry.resumable === true;
+}
+
+/** The sessions launcher runs now, in a form that changes only when that set does. A change
+ * is when a session launcher can resume may have become one it can't, or the other way. */
+export function runningKey(running: RunningRead | null): string {
+  const sessions = running?.value?.sessions ?? [];
+  return sessions.map((entry) => entry.session_id ?? "").sort().join("\n");
 }
 
 /** The route the list reads the running launches from, relative to launcher's page. */
