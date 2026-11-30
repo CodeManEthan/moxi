@@ -20,6 +20,7 @@ from . import targets
 
 RESULT_SUFFIX = targets.TURN_RESULT_FILE
 LOG_TAIL_BYTES = 128 * 1024
+_ERROR_WITH_NO_DETAIL = "error with no detail"
 _RATE_LIMIT = re.compile(
     r"(?:\b(?:http(?: status)?\s*)?(?:429|529)\b|rate[- _]?limit(?:ed|ing)?|"
     r"too many requests|overload(?:ed|ing)?|server[- _]?overloaded|at capacity)",
@@ -180,9 +181,7 @@ def _json_error(value: Any) -> object | None:
         value.get("is_error") is True
         or isinstance(kind, str) and kind.casefold() == "error")
     if is_error_record:
-        error = _error_text(value)
-        if error is not None:
-            return error
+        return one_line(_error_text(value), fallback=_ERROR_WITH_NO_DETAIL)
     for found in value.values():
         nested = _json_error(found)
         if nested is not None:
