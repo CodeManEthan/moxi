@@ -86,7 +86,12 @@ FILE = "launcher.db"
 #: The largest brief, `values_json` or `argv_json` the store keeps, in bytes.
 CAP = 64 * 1024
 
+#: Harnesses the launch command offers.
 HARNESSES = ("claude", "codex", "grok", "muse")
+#: Harness-shaped run kinds the launch log can keep in addition to current agent
+#: harnesses. `command` is the run queue's headless command process, not a harness the
+#: launch command offers.
+ROW_ONLY_HARNESSES = ("command",)
 TARGETS = ("terminal", "headless", "slot")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
@@ -720,7 +725,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     write lock is held past the timeout, and `ValueError` for a harness, target or preset
     kind the store doesn't know, or a Claude launch with no session id.
     """
-    if harness not in HARNESSES:
+    if harness not in (*HARNESSES, *ROW_ONLY_HARNESSES):
         raise ValueError(f"unknown harness {harness!r}")
     if target not in TARGETS:
         raise ValueError(f"unknown target {target!r}")
@@ -835,12 +840,21 @@ def set_state(conn: sqlite3.Connection, request_id: str, state: str, *,
         allowed = leaving
     at = at or now()
     with _writing(conn):
-        _write_facts(conn, request_id, facts, at)
-        cursor = conn.execute(
-            f"UPDATE launches SET state = ?, reason = ?, updated_at = ? "
-            f"WHERE request_id = ? AND state IN ({', '.join('?' * len(allowed))})",
-            (state, reason, at, request_id, *allowed))
-        return cursor.rowcount == 1
+        return _move_state(conn, request_id, state, reason=reason, leaving=allowed,
+                           at=at, **facts)
+
+
+def _move_state(conn: sqlite3.Connection, request_id: str, state: str, *,
+                reason: str | None, leaving: Iterable[str], at: str,
+                **facts: Any) -> bool:
+    """Move a launch row while the caller holds its store's write transaction."""
+    allowed = tuple(leaving)
+    _write_facts(conn, request_id, facts, at)
+    cursor = conn.execute(
+        f"UPDATE launches SET state = ?, reason = ?, updated_at = ? "
+        f"WHERE request_id = ? AND state IN ({', '.join('?' * len(allowed))})",
+        (state, reason, at, request_id, *allowed))
+    return cursor.rowcount == 1
 
 
 def set_facts(conn: sqlite3.Connection, request_id: str, *, at: str | None = None,
@@ -1265,10 +1279,12 @@ def places(conn: sqlite3.Connection, by: str, limit: int = 5) -> list[Place]:
 
 
 def running(conn: sqlite3.Connection) -> list[LaunchRow]:
-    """Launches that may still run, newest first: every row not `failed` that records a
-    process or an endpoint to look at. Whether that process runs is the caller's look."""
-    cursor = conn.execute(f"{_SELECT} WHERE state != 'failed' AND (pid IS NOT NULL OR "
-                          "endpoint IS NOT NULL) ORDER BY created_at DESC, rowid DESC")
+    """Agent launches that may still run, newest first: every non-command row not
+    `failed` that records a process or endpoint to look at. Whether that process runs is
+    the caller's look. Queue command rows are read through the queue store instead."""
+    cursor = conn.execute(f"{_SELECT} WHERE harness != 'command' AND state != 'failed' "
+                          "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
+                          "ORDER BY created_at DESC, rowid DESC")
     return [_row(cursor, values) for values in cursor.fetchall()]
 
 

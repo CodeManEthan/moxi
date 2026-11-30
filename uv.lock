@@ -754,7 +754,7 @@ wheels = [
 
 [[package]]
 name = "moxi"
-version = "0.1.12"
+version = "0.1.13"
 source = { editable = "packages/moxi" }
 dependencies = [
     { name = "psutil" },
