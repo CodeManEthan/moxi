@@ -2,6 +2,17 @@
 
 ## 0.1.12 (unreleased)
 
+- A unit's PATH. On macOS each plist Moxi writes carries `PATH` in `EnvironmentVariables`,
+  and on Linux each `.service` an `Environment="PATH=..."` line, taken from the terminal
+  record: each folder on its PATH that is a full path, exists, isn't a virtual
+  environment's scripts folder and holds no control character, in order, once each, at
+  most 65,536 bytes in all. On Linux no line is written while your own environment.d sets
+  PATH, so your units keep the user manager's PATH, and while that folder can't be read a
+  written unit keeps the line it has. Task Scheduler tasks don't change: they read your
+  registry PATH at each start. Each module's next `moxi install` rewrites its units with
+  PATH and restarts its daemons, on macOS, and on Linux unless your environment.d sets
+  PATH. `moxi doctor` gains the `units PATH` row, and a unit row names a change only in
+  PATH. `moxi.units` exports `path_source`, `recorded_path` and `search_path`.
 - `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
   list written inline, so a module writes an inline table without the core's vendored
   tomlkit. An array inside an inline table now stays on one line, as TOML requires.

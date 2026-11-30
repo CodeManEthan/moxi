@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi doctor launcher` gains `queue.path`: it warns when a harness in rotation is on your
+  terminal's PATH but not on the PATH the queue's timer runs with, and names that system's fix.
 - Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
   (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders
   launched in, a typed path), `Projects`, `Topics` (projects rows of kind `topic`, with

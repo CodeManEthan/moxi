@@ -2,6 +2,9 @@
 
 ## 0.2.9 (unreleased)
 
+- Where Moxi writes the browser shell's PATH into its unit (macOS, and Linux unless your
+  environment.d sets PATH), the check's fix for a missing program names `moxi install ui`,
+  typed in your own terminal.
 - The list keys are quiet while a `<moxi-ui-popover>` shows, wherever the page placed it:
   Escape then sends the popover's `moxi-popover-close` alone and leaves the pane open,
   and `j` and `k` no longer walk the list behind it. A `hidden` popover takes no key.
