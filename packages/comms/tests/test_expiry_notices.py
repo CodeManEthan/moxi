@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import textwrap
 from types import SimpleNamespace
 
 import pytest
@@ -10,8 +13,10 @@ import pytest
 from conftest import write_config
 from moxi_comms import expiry_notices, teller
 from moxi_comms.store.books import Books
+from moxi_comms.store.schema import EXPIRY_NOTICE_STATES
 
 RECIPIENT = "reviewer@proj-a"
+NOTICE_DELIVERED = EXPIRY_NOTICE_STATES[2]
 
 
 @pytest.fixture
@@ -81,6 +86,59 @@ def test_a_sender_error_remains_pending_for_a_later_retry(books, monkeypatch):
     assert expiry_notices.dispatch(books) == 1
     notice = books.expiry_notices()[0]
     assert notice.state == "pending" and notice.reason == "socket broke"
+
+
+RESTART_CHILD = textwrap.dedent("""
+    import json
+    import sys
+    from moxi_comms import expiry_notices, teller
+    from moxi_comms.sending import Recipient, SendResult
+    from moxi_comms.store.books import Books
+
+    target, mode = sys.argv[1:]
+    books = Books(target)
+    books.open()
+    calls = []
+
+    def send(module, name, to, text, *, expires, interrupt):
+        calls.append(list(to))
+        if mode == "error":
+            raise RuntimeError("temporary sender failure")
+        return SendResult("sent", message_id="900",
+                          recipients=(Recipient("queue-lead", "live"),))
+
+    teller._send_as = send
+    expiry_notices.dispatch(books)
+    notice = books.expiry_notices()[0]
+    told = teller.told_records("comms", key=expiry_notices.key(notice))[0]
+    print(json.dumps({"calls": calls, "notice": notice.state, "key": list(told.key),
+                      "teller": told.state, "tries": len(told.sends[0].tries)}))
+    books.close()
+""")
+
+
+def test_a_sender_error_retries_under_the_same_key_after_process_exit(tmp_path):
+    write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
+    target = tmp_path / "restart.db"
+    found = Books(target)
+    found.open()
+    found.drop_gone(RECIPIENT, ["101"], "expired")
+    found.close()
+
+    def run(mode):
+        done = subprocess.run(
+            [sys.executable, "-c", RESTART_CHILD, str(target), mode],
+            check=True, capture_output=True, text=True, timeout=60)
+        return json.loads(done.stdout)
+
+    first = run("error")
+    recovered = run("recover")
+    assert first == {
+        "calls": [["queue-lead"]], "notice": "pending",
+        "key": ["expiry", "101", RECIPIENT], "teller": "trying", "tries": 1}
+    assert recovered == {
+        "calls": [["queue-lead"]], "notice": NOTICE_DELIVERED,
+        "key": ["expiry", "101", RECIPIENT], "teller": "sent", "tries": 2}
 
 
 def test_a_raise_cannot_erase_the_pending_obligation(books, monkeypatch):

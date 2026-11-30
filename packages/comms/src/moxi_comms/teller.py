@@ -1,6 +1,6 @@
 """comms' teller: a module's message sent under the send-only name reserved for that
 module, once per key the caller gives, each try recorded, tried again while comms can't
-be reached (`api.tell`, `api.retry_told`, `api.told_records`).
+be reached or the sender raises (`api.tell`, `api.retry_told`, `api.told_records`).
 
 **Keys.** A key is a tuple of one or more segments (a bare string is a key of one
 segment). Each segment is a non-empty string with no control characters, and the
@@ -347,7 +347,7 @@ def _fold_lines(gen: list) -> _Fold:
 def _retried(fold: _Fold, outcome: dict) -> bool:
     """Whether an outcome line is one the teller tries again after."""
     word = outcome.get("outcome")
-    if word in RETRIED:
+    if word in RETRIED or word == "error":
         return True
     return (fold.retry_reserved and word in _REFUSED_OUTCOMES
             and outcome.get("code") == NAME_RESERVED)

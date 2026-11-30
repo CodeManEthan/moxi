@@ -183,7 +183,7 @@ def test_cache_unread_is_retried_a_refusal_is_not(clock, comms):
     assert len(comms.calls) == 2
 
 
-def test_unknown_and_an_error_are_final(clock, comms):
+def test_unknown_is_final_but_a_sender_error_is_retried(clock, comms):
     comms.script = ["unknown"]
     told = teller.tell(MODULE, "usage", ("u",), "lead", "hi")
     assert told.sends[0].state == "unknown"
@@ -191,11 +191,12 @@ def test_unknown_and_an_error_are_final(clock, comms):
     def boom():
         raise RuntimeError("the socket broke")
 
-    comms.script = [boom]
+    comms.script = [boom, "sent"]
     told = teller.tell(MODULE, "usage", ("e",), "lead", "hi")
-    assert told.sends[0].state == "error" and "the socket broke" in told.sends[0].why
-    assert teller.retry_told(MODULE) == ()
-    assert len(comms.calls) == 2
+    assert told.sends[0].state == "trying" and "the socket broke" in told.sends[0].why
+    (again,) = teller.retry_told(MODULE)
+    assert again.state == "sent" and len(again.sends[0].tries) == 2
+    assert len(comms.calls) == 3
 
 
 def test_name_reserved_is_retried_in_the_hold_only_when_asked(clock, comms):

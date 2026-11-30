@@ -4,18 +4,23 @@ cases."""
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 from conftest import (_stamp_of, as_frames, projects_root, store_rows, synced, wait_until,
-                      warm_session)
+                      warm_session, write_config)
 
 from moxi import exit as moxi_exit
-from moxi_comms import api, glossary, machine_line
+from moxi_comms import api, expiry_notices, glossary, machine_line, teller
 from moxi_comms import daemon as daemon_mod
 from moxi_comms.client import DaemonClient
 from moxi_comms.paths import daemon_socket
+from moxi_comms.sending import Recipient, SendResult
+from moxi_comms.store.schema import EXPIRY_NOTICE_STATES
 
 REVIEWER = "reviewer@proj-a"
 MAIN = "main@proj-a"
+NOTICE_DELIVERED = EXPIRY_NOTICE_STATES[2]
 
 
 def last(rig):
@@ -25,6 +30,73 @@ def last(rig):
 def expiry_keys(rig):
     return {(notice.message_id, notice.expired_recipient)
             for notice in rig.daemon.books.expiry_notices()}
+
+
+def test_pending_notice_is_retried_after_an_owner_is_configured(rig, monkeypatch):
+    monkeypatch.setattr(daemon_mod, "EXPIRY_NOTICE_RETRY_S", 0.02)
+    write_config(None, '[policy]\nqueue_owner = ""\n')
+    calls = []
+
+    def tell(*args, **kwargs):
+        calls.append((args, kwargs))
+        send = teller.Send(("queue-lead",), "sent", deliveries={"queue-lead": "live"})
+        return type("Told", (), {"sends": (send,), "state": "sent",
+                                 "already_told": False, "why": ""})()
+
+    monkeypatch.setattr(teller, "tell", tell)
+    rig.daemon.books.drop_gone(REVIEWER, ["101"], "expired")
+    rig.daemon._request_expiry_notice_dispatch()
+    assert wait_until(lambda: rig.daemon.books.expiry_notices())
+    with rig.daemon._expiry_notice_dispatch:
+        pass
+    assert rig.daemon.books.expiry_notices()[0].state == "pending" and calls == []
+
+    write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
+    assert wait_until(
+        lambda: rig.daemon.books.expiry_notices()[0].state == NOTICE_DELIVERED)
+    assert len(calls) == 1
+
+
+def test_pending_notice_retries_a_sender_error_without_another_expiry(rig, monkeypatch):
+    monkeypatch.setattr(daemon_mod, "EXPIRY_NOTICE_RETRY_S", 0.02)
+    write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
+    calls = []
+
+    def send(module, name, to, text, *, expires, interrupt):
+        calls.append(tuple(to))
+        if len(calls) == 1:
+            raise RuntimeError("temporary sender failure")
+        return SendResult("sent", message_id="900",
+                          recipients=(Recipient("queue-lead", "live"),))
+
+    monkeypatch.setattr(teller, "_send_as", send)
+    rig.daemon.books.drop_gone(REVIEWER, ["101"], "expired")
+    rig.daemon._request_expiry_notice_dispatch()
+    assert wait_until(lambda: rig.daemon.books.expiry_notices()
+                      and rig.daemon.books.expiry_notices()[0].state == NOTICE_DELIVERED)
+    assert calls == [("queue-lead",), ("queue-lead",)]
+
+
+def test_a_dispatch_trigger_that_arrives_during_a_pass_is_not_lost(rig, monkeypatch):
+    daemon = rig.daemon
+    with daemon._expiry_notice_dispatch:
+        pass
+    daemon._expiry_notice_requested.clear()
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def dispatch(books):
+        calls.append(books)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(5), "the test did not release the first dispatch"
+
+    monkeypatch.setattr(expiry_notices, "dispatch", dispatch)
+    daemon._request_expiry_notice_dispatch()
+    assert entered.wait(5), "the first dispatch did not start"
+    daemon._request_expiry_notice_dispatch()
+    release.set()
+    assert wait_until(lambda: len(calls) == 2)
 
 
 def test_line_zero_carries_interrupt_and_expiry():

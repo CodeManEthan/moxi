@@ -2,19 +2,11 @@
 
 from __future__ import annotations
 
-import sys
-
-import pytest
-
 from moxi.store import transaction
 from moxi_comms import page, store
 
 from test_page import run
 from test_page_messages import get_with_query  # noqa: F401 -- its strict app fixtures
-
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
-
 
 def read() -> dict:
     status, body = run(get_with_query("/api/notices"))

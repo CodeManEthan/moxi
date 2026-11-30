@@ -510,6 +510,14 @@ class Books:
             rows = self._conn.execute(sql).fetchall()
         return [ExpiryNotice(str(row[0]), *row[1:]) for row in rows]
 
+    def has_pending_expiry_notice(self) -> bool:
+        """Whether an unresolved expiry obligation is waiting for another attempt."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM expiry_notices WHERE state = 'pending' AND "
+                "resolved_at IS NULL LIMIT 1").fetchone()
+        return row is not None
+
     def note_expiry_attempt(self, message_id, expired_recipient: str, *, state: str,
                             owner: str | None, delivery: str | None = None,
                             reason: str | None = None) -> bool:

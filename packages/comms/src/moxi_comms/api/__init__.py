@@ -93,7 +93,8 @@ the caller gives. Each try is recorded before its send and its outcome after, in
 JSON-lines file per module in comms' state directory (`STATE/comms/told/<module>.jsonl`),
 so a send goes at most once per try. A send comms couldn't take because it couldn't be
 reached (`offline`, `cache-unread`: `RETRIED`) is tried again until `bound_s` after the
-key's first line; every other refusal, an error and comms' `unknown` end the send.
+key's first line. A sender exception recorded as `error` is retried under the same key;
+every other refusal and comms' `unknown` end the send.
 
 * `tell(module, name, key, to, text, *, to_live_agents, to_directors, to_queue_owner, split, expires,
   interrupt, bound_s, hold_s, retry_reserved, keep_days, fields, why_nobody, dry_run)`
@@ -392,9 +393,10 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     `to` is a name, a comma-separated string or a sequence of names (may be empty with
     `to_live_agents`, `to_directors` or `to_queue_owner`). The queue owner gets a
     non-expiring send of its own; `split` gives each remaining name its own send.
-    `expires` and `interrupt` go to every try. `offline` and `cache-unread` are tried
-    again until `bound_s` after the key's first line, `name-reserved` too with
-    `retry_reserved`; `hold_s` (at most `bound_s`) is how long this call keeps trying.
+    `expires` and `interrupt` go to every try. `offline`, `cache-unread` and a sender
+    exception recorded as `error` are tried again until `bound_s` after the key's first
+    line, `name-reserved` too with `retry_reserved`; `hold_s` (at most `bound_s`) is how
+    long this call keeps trying.
     `keep_days` (at least 1, and at least `bound_s`) is how long the key is remembered
     after its last line. `fields` is a JSON object kept on the record; `why_nobody` the
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
