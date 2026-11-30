@@ -43,9 +43,9 @@
   filed and its
   title, a count of the items not shown, its path alone on a line, and up to four open
   items and follow-ups. It shows only a file whose digest proves it is `handoff`'s own and
-  whose path line shows whole and unchanged, else the next older one. The provider loads
-  the connector's interface 4, and without it serves its tools and no section; the
-  `connector` extra now needs connector 0.1.2.
+  whose path line shows whole and unchanged, else the next older one. The provider
+  requires the connector's interface 4; an older connector cannot load its tools or
+  section. The `connector` extra now needs connector 0.1.2.
 - With the secrets release whose credentials set finds `sk-` keys and real URL
   passwords, every judge (the snapshot, the pre-commit and push gates, the clean filter)
   refuses a note holding one. A note already committed with one is refused when it is

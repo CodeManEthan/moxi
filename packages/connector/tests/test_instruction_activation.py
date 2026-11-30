@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,14 +25,14 @@ def instruction_dir(config_file, tmp_path):
     config_file(f"""
         enabled = true
         [startup.instructions]
-        directory = "{chosen}"
+        directory = {json.dumps(str(chosen))}
     """)
     return chosen
 
 
 def source(tmp_path, text: str = "Follow this instruction.\n") -> Path:
     path = tmp_path / "source.md"
-    path.write_text(text)
+    path.write_bytes(text.encode())
     return path
 
 

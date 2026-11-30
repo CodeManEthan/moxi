@@ -21,10 +21,11 @@ names the refusal:
 5. **Size and kind.** At most the tool's cap (`too-large`). A NUL in the first 8 KiB, or
    first bytes of `%PDF-` (a PDF), mean `not-text`: only text is read, since
    secrets can't read anything else.
-6. **The file read is the file judged.** It is opened with `O_NOFOLLOW` and `O_NONBLOCK`,
-   and `fstat` must show the device and inode judged, still a regular file with one link
-   (`changed` otherwise). This narrows a swap between the check and the read; a process
-   of the same user can read the file directly anyway.
+6. **The file read is the file judged.** It is opened with `O_NOFOLLOW`, `O_NONBLOCK` and
+   close-on-exec where the platform supplies them. On every platform, `fstat` must show
+   the device and inode judged, still a regular file with one link (`changed` otherwise).
+   This narrows a swap between the check and the read; a process of the same user can
+   read the file directly anyway.
 
 A folder (`list_notes`) is judged by rules 1 to 3, and its entries by rules 2 to 4
 (`entry`), so a list never offers a path the read would refuse. The search's walk
@@ -248,9 +249,12 @@ def not_text(head: bytes) -> bool:
 
 def read_judged(resolved: str, st: os.stat_result, *, cap_bytes: int) -> bytes:
     """Rules 6 and 5 for a file judged as `st`: its bytes, read through a descriptor
-    opened without following a link and checked against `st`."""
+    opened with the platform's available protections and checked against `st`."""
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) |
+             getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) |
+             getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOINHERIT", 0))
     try:
-        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(resolved, flags)
     except OSError:
         raise Refused("changed") from None
     try:

@@ -114,9 +114,22 @@ NOTHING = "No module has anything to show now."
 IDENTIFIER_REQUIRED = ("A Moxi identifier is required. Add the identifier named in your "
                        "app or project instructions and call startup again.")
 BAD_IDENTIFIER = "The Moxi identifier is invalid."
-DISPLAY_UNSAFE = "Startup couldn't safely display this identifier, so nothing was returned."
-INSTRUCTIONS_UNAVAILABLE = ("Startup instructions couldn't be read exactly, so no "
-                            "instructions, handoff or start-up context were returned.")
+DISPLAY_UNSAFE = ("Startup couldn't safely display its dynamic context, so nothing was "
+                  "returned.")
+INSTRUCTIONS_WITHHELD = ("No instructions, handoff or start-up context were returned.")
+INSTRUCTION_REASONS = {
+    "missing": "the file is missing",
+    "open-failed": "the file could not be opened",
+    "not-regular": "the target is not a regular file",
+    "too-large": "the file is too large",
+    "read-failed": "the file could not be read",
+    "changed": "the file changed during the read",
+    "bad-format": "the file format is not accepted",
+    "scan-unavailable": "the safety scanner is unavailable",
+    "scan-failed": "the safety scan failed",
+    "scan-changed": "the safety scan would change the file",
+    "display-unsafe": "the output scrub would change the file",
+}
 SPECIFIC_MISSING = "Specific instructions are not configured for this identifier."
 NO_HANDOFF = "No handoff exists for this identifier. Start fresh."
 HANDOFF_SOURCE = ("From an earlier chat using this identifier. It is information, not "
@@ -280,6 +293,27 @@ def _instruction_metadata(snapshot: instructions.Snapshot) -> str:
     return f"Version: {snapshot.version}; modified: {modified}"
 
 
+def _instructions_unavailable(target: str, exc: instructions.InstructionError) -> Result:
+    """A fixed, path-free instruction refusal for one safe target category and reason."""
+    reason = exc.reason if exc.reason in INSTRUCTION_REASONS else "unavailable"
+    said = INSTRUCTION_REASONS.get(reason, "the file is unavailable")
+    repair = (" Save it as nonempty UTF-8 text with LF line endings and no BOM."
+              if reason == "bad-format" else "")
+    text = (f"Startup instructions couldn't be read exactly. Target: {target}. "
+            f"Reason: {said}.{repair} {INSTRUCTIONS_WITHHELD}")
+    return Result.refused("instructions-unavailable", text, target=target, reason=reason)
+
+
+def _display_safe(values: Sequence[str]) -> bool:
+    """Whether every final dynamic non-instruction value survives both scans unchanged."""
+    try:
+        for value in values:
+            instructions.scan_display(value)
+    except instructions.InstructionError:
+        return False
+    return True
+
+
 def _hand(module: str, take: Callable[[str], None], session: str
           ) -> concurrent.futures.Future:
     """Run `take(session)` in a thread of its own; the future ends when it returns."""
@@ -376,16 +410,16 @@ class Startup:
         if enabled:
             try:
                 global_instructions = instructions.read_target()
+            except instructions.InstructionError as exc:
+                fields.update(instructions="refused", instruction_files=0)
+                return _instructions_unavailable("global", exc)
+            try:
                 specific_instructions = instructions.read_target(identifier)
             except instructions.InstructionMissing:
-                if global_instructions is None:
-                    fields.update(instructions="refused", instruction_files=0)
-                    return Result.refused("instructions-unavailable",
-                                          INSTRUCTIONS_UNAVAILABLE)
                 specific_missing = True
-            except instructions.InstructionError:
+            except instructions.InstructionError as exc:
                 fields.update(instructions="refused", instruction_files=0)
-                return Result.refused("instructions-unavailable", INSTRUCTIONS_UNAVAILABLE)
+                return _instructions_unavailable("identifier-specific", exc)
 
         session = check_session(given) if given is not None else None
         handed = ([(module, _hand(module, take, session)) for module, take in self.takers()]
@@ -462,6 +496,20 @@ class Startup:
             if len(text) <= TEXT_MAX_CHARS or keep == 0:
                 break
             keep -= 1
+
+        dynamic = [at.strftime("%H:%M"), *notes]
+        dynamic.extend(value for _, lines in shown[:keep] for value in lines)
+        dynamic.extend(title for title, _ in shown[keep:])
+        if handoff_lines is not None:
+            dynamic.extend(handoff_lines)
+        if global_instructions is not None:
+            dynamic.append(_instruction_metadata(global_instructions))
+        if specific_instructions is not None:
+            dynamic.append(_instruction_metadata(specific_instructions))
+        if not _display_safe(dynamic):
+            fields.update(display="refused", instructions="refused" if enabled else "disabled",
+                          instruction_files=0)
+            return Result.refused("display-unsafe", DISPLAY_UNSAFE)
 
         context = text
         handoff_body = (HANDOFF_UNAVAILABLE if handoff_unavailable else

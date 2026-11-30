@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import pytest
 from kit import Admit, Running, echo_tool, http, provider, wait_for
 
-from moxi_connector import calllog, cli
+from moxi_connector import calllog, cli, instructions
 from moxi_connector import origin as origins
 from moxi_connector.origin import PRM_PATH, Origin
 from moxi_connector.probe import Reply
@@ -155,6 +155,26 @@ def test_status_text_lists_providers_tools_and_warnings(make_host, fake, config_
     assert "provider demo: started" in out and "tools: echo" in out
     assert "demo bound: ok: the fake is up" in out
     assert "warn: edge:" in out and "fail: mint gate:" in out
+
+
+def test_status_text_lists_instruction_target_metadata(make_host, fake, config_file,
+                                                       no_tunnel, capsys, monkeypatch):
+    version = "a" * 64
+    monkeypatch.setattr(instructions, "status", lambda: [
+        {"target": "global", "active": None, "pending": {"error": "bad-format"}},
+        {"target": "alpha", "active": {"version": version,
+                                          "modified": "2026-11-30T12:00:00+00:00",
+                                          "chars": 42}, "pending": None},
+    ])
+    config_file('enabled = true\npublic_url = "https://door.example.net"\n')
+    with Running(asyncio.run(make_host()), O):
+        assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "instructions global active: none" in out
+    assert "instructions global pending: error bad-format" in out
+    assert (f"instructions alpha active: version {version}; modified "
+            "2026-11-30T12:00:00+00:00; 42 chars") in out
+    assert "instructions alpha pending: none" in out
 
 
 def test_status_prints_the_memory_line_under_the_url_while_startup_is_served(

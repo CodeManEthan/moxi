@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 
@@ -39,7 +41,7 @@ def test_targets_use_the_platform_config_dir_and_portable_mapping(config_file, t
     root = config_file("""
         [startup.instructions]
         directory = "{root}"
-    """.format(root=chosen))
+    """.format(root=json.dumps(str(chosen))[1:-1]))
     assert root.exists()
     assert instructions.target_path() == chosen / "global.md"
     assert instructions.target_path("alpha") == chosen / "identifiers" / "id-alpha.md"
@@ -85,6 +87,16 @@ def test_missing_and_non_regular_targets_are_distinct(tmp_path):
     (tmp_path / "folder").mkdir()
     with pytest.raises(instructions.InstructionError, match="open-failed|not-regular"):
         instructions.read(tmp_path / "folder")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_is_refused_without_waiting_for_a_writer(tmp_path):
+    path = tmp_path / "pipe.md"
+    os.mkfifo(path)
+    started = time.monotonic()
+    with pytest.raises(instructions.InstructionError, match="not-regular"):
+        instructions.read(path)
+    assert time.monotonic() - started < 1
 
 
 def test_every_scan_must_complete_unchanged(monkeypatch, tmp_path):

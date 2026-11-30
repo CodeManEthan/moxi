@@ -302,6 +302,9 @@ class Tools:
         try:
             jsonschema.validate(args, dict(tool.input_schema))
         except jsonschema.ValidationError as exc:
+            if module == "connector" and name == "startup":
+                return _error("The arguments don't fit the startup tool.",
+                              "invalid-arguments")
             return _error(f"The arguments don't fit the tool: {clean(exc.message, 200)}",
                           "invalid-arguments")
         except jsonschema.SchemaError:

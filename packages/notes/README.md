@@ -431,9 +431,8 @@ one of notes' dependencies, so with `connector` alone the tools redact with ever
 set; the `secrets` extra names the personal-data set and adds nothing more. While secrets
 or one of its chat sets can't run (python-stdnum removed, say), every tool refuses
 `redaction-off` and the `notes redaction` row of `moxi doctor connector` says why. The
-keyed section needs connector 0.1.2 and provider interface 4, which the `connector`
-extra brings; with an older
-connector, notes serves its tools and gives no section.
+provider needs connector 0.1.2 and provider interface 4, which the `connector` extra
+brings. An older connector cannot load notes' connector tools or keyed section.
 
 The tools read only your notes root, the `root` setting, read at each call. Every path
 they take or give is relative to it.
@@ -523,9 +522,11 @@ folder (the root, plus `prefix` when set), named
 title; a name already taken gets `-2`, `-3` and on, and no file is ever overwritten. Every
 handoff's path, relative to the root, is at most 180 characters and one the redaction
 leaves as it is, so a chat's start can show it whole: the slug is cut to fit, or left out
-(`<YYYY-MM-DD>-<HHMM>Z.md`). A `prefix` so long (more than 143 characters) or so odd
-that even a name with no slug can't pass refuses every call `long-path`; set a shorter,
-plain prefix. Its header holds the usual keys (`description` is the title, `tags` is
+(`<YYYY-MM-DD>-<HHMM>Z.md`). A `prefix` that, together with the identifier directory and
+the shortest file name, leaves no room inside that bound refuses the call `long-path`;
+longer identifiers leave less room for the prefix. A prefix whose path redaction changes
+also refuses. Set a shorter, plain prefix. Its header holds the usual keys (`description`
+is the title, `tags` is
 `[handoff]`, `project` the first key), then `projects`, `identifier`, `filed_at`, `filed_by` (the
 sign-in's label), `request` when given, and `digest`, a hash of the body;
 its body holds the title, then the lists under `Decided`, `Done`, `Open`, `Follow-ups`

@@ -193,6 +193,7 @@ def _status(args, out: TextIO) -> int:
             print(f"withheld: {', '.join(withheld)}", file=out)
         for name, level, text in answer.get("rows") or ():
             print(f"  {name}: {level}: {text}", file=out)
+        _print_instruction_status(answer.get("instructions") or (), out)
     if snap.grants is not None:
         print(f"grants: {snap.grants.count}"
               + (f", {snap.grants.stale} stale" if snap.grants.stale else ""), file=out)
@@ -206,6 +207,26 @@ def _status(args, out: TextIO) -> int:
             if row.fix:
                 print(f"  fix: {row.fix}", file=out)
     return codes.OK
+
+
+def _print_instruction_status(rows, out: TextIO) -> None:
+    """Print active and pending metadata for each instruction target in `rows`."""
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        target = row.get("target")
+        if not isinstance(target, str):
+            continue
+        for state in ("active", "pending"):
+            value = row.get(state)
+            prefix = f"instructions {target} {state}:"
+            if value is None:
+                print(f"{prefix} none", file=out)
+            elif isinstance(value, dict) and isinstance(value.get("error"), str):
+                print(f"{prefix} error {value['error']}", file=out)
+            elif isinstance(value, dict):
+                print(f"{prefix} version {value.get('version')}; modified "
+                      f"{value.get('modified')}; {value.get('chars')} chars", file=out)
 
 
 def _serves_startup(answer: dict[str, Any]) -> bool:

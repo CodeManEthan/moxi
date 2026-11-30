@@ -33,6 +33,12 @@ PENDING_DIR = "pending"
 LOCKS_DIR = ".locks"
 VERSION_PATTERN = r"[0-9a-f]{64}"
 
+# These hardening flags are not all available on Windows. Descriptor checks after the
+# open enforce the same file identity and regular-file rules on every platform.
+_OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_BINARY", 0) |
+               getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) |
+               getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOINHERIT", 0))
+
 # Control-socket errors outside JSON-RPC's reserved range.
 REFUSED = 4040
 NO_GATE = 4041
@@ -119,24 +125,33 @@ def read(path: Path) -> Snapshot:
     The exception names only a fixed reason, never file text or an absolute path.
     """
     try:
-        fh = path.open("rb")
+        fd = os.open(path, _OPEN_FLAGS)
     except FileNotFoundError as exc:
         raise InstructionMissing() from exc
     except OSError as exc:
         raise InstructionError("open-failed") from exc
-    with fh:
+    try:
         try:
-            before = os.fstat(fh.fileno())
+            before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
                 raise InstructionError("not-regular")
             if before.st_size > MAX_BYTES:
                 raise InstructionError("too-large")
-            data = fh.read(MAX_BYTES + 1)
-            after = os.fstat(fh.fileno())
+            chunks, size = [], 0
+            while size <= MAX_BYTES:
+                chunk = os.read(fd, min(1 << 20, MAX_BYTES + 1 - size))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            data = b"".join(chunks)
+            after = os.fstat(fd)
         except InstructionError:
             raise
         except OSError as exc:
             raise InstructionError("read-failed") from exc
+    finally:
+        os.close(fd)
     if len(data) > MAX_BYTES:
         raise InstructionError("too-large")
     if _stamp(before) != _stamp(after):

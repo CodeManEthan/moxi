@@ -5,6 +5,7 @@ opening only files a read would read."""
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 from connector_kit import HOST, make_root, token, write
@@ -55,9 +56,18 @@ def test_a_name_the_chat_redaction_would_change_is_blocked(root):
 
 
 def test_a_plain_note_is_read_and_empty_parts_drop(root):
-    write(root, "topics/a.md", "alpha\n")
+    write(root, "topics/a.md", b"alpha\n")
     judged = pathrules.judge_file(str(root), "topics//a.md/", cap_bytes=CAP)
     assert judged.rel == "topics/a.md"
+    assert pathrules.read_judged(judged.resolved, judged.st, cap_bytes=CAP) == b"alpha\n"
+
+
+def test_a_plain_note_is_read_when_optional_open_flags_are_absent(root, monkeypatch):
+    write(root, "a.md", b"alpha\n")
+    judged = pathrules.judge_file(str(root), "a.md", cap_bytes=CAP)
+    portable_os = SimpleNamespace(O_RDONLY=os.O_RDONLY, open=os.open, fstat=os.fstat,
+                                  read=os.read, close=os.close)
+    monkeypatch.setattr(pathrules, "os", portable_os)
     assert pathrules.read_judged(judged.resolved, judged.st, cap_bytes=CAP) == b"alpha\n"
 
 
@@ -90,6 +100,7 @@ def test_a_file_with_a_second_hard_link_is_blocked(root, tmp_path):
     assert refusal(root, "a.md") == "blocked"
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
 def test_a_fifo_is_not_a_file_and_the_read_doesnt_hang(root):
     os.mkfifo(root / "pipe.md")
     assert refusal(root, "pipe.md") == "not-a-file"
@@ -184,6 +195,7 @@ def test_the_walk_opens_only_files_a_read_would_read(root, tmp_path):
     os.link(root / "linked.md", tmp_path / "second")
     os.symlink(root / "a.md", root / "via-link.md")
     os.symlink(root / "sub", root / "sub-link")
-    os.mkfifo(root / "pipe.md")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(root / "pipe.md")
     found = [w.rel for w in pathrules.walk(str(root), cap_bytes=1 << 20)]
     assert found == ["a.md", "sub/b.md"]

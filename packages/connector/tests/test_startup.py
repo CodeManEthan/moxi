@@ -207,6 +207,43 @@ def test_the_real_personal_data_scan_refuses_a_card_shaped_valid_identifier():
     assert "4111" not in result.text and "4111" not in str(result.structured)
 
 
+def test_every_dynamic_non_body_value_is_scanned_on_all_rendering_paths(monkeypatch):
+    unsafe_text = "4111111111111111"
+
+    def scan(value):
+        if unsafe_text in value:
+            raise instructions.InstructionError("scan-changed")
+
+    monkeypatch.setattr(startup.instructions, "scan_display", scan)
+    snapshots = {None: _snapshot("global body\n", 1),
+                 "alpha": _snapshot("specific body\n", 2)}
+    monkeypatch.setattr(startup.instructions, "read_target",
+                        lambda identifier=None: snapshots[identifier])
+
+    monkeypatch.setattr(startup.settings, "instructions_enabled", lambda: True)
+    success = ask(registry({"notes": Provider(note=f"note {unsafe_text}")}))
+
+    def missing_specific(identifier=None):
+        if identifier is None:
+            return snapshots[None]
+        raise instructions.InstructionMissing()
+
+    monkeypatch.setattr(startup.instructions, "read_target", missing_specific)
+    partial = ask(registry({"work": section("work", "Work", reading(unsafe_text))}))
+
+    monkeypatch.setattr(startup.settings, "instructions_enabled", lambda: False)
+    disabled = ask(registry({"work": section("work", unsafe_text, reading("safe"))}))
+
+    def broken():
+        raise RuntimeError("provider failed")
+
+    failed = ask(registry({"work": section("work", unsafe_text, broken)}))
+    for result in (success, partial, disabled, failed):
+        assert result.refusal == "display-unsafe"
+        assert result.text == startup.DISPLAY_UNSAFE
+        assert unsafe_text not in result.text and unsafe_text not in str(result.structured)
+
+
 def _snapshot(text: str, second: int) -> instructions.Snapshot:
     return instructions.Snapshot(text, hashlib.sha256(text.encode()).hexdigest(),
                                  AT.replace(second=second), len(text))
@@ -241,7 +278,7 @@ def test_enabled_instructions_are_complete_ordered_and_outside_context_bounds(mo
     assert "alpha" not in str(ctx.fields)
 
 
-def test_missing_specific_is_partial_but_any_other_instruction_failure_refuses(monkeypatch):
+def test_instruction_failures_name_only_the_safe_target_reason_and_format_repair(monkeypatch):
     global_snapshot = _snapshot("global body\n", 1)
     monkeypatch.setattr(startup.settings, "instructions_enabled", lambda: True)
     monkeypatch.setattr(startup.instructions, "scan_display", lambda _text: None)
@@ -265,8 +302,28 @@ def test_missing_specific_is_partial_but_any_other_instruction_failure_refuses(m
     monkeypatch.setattr(startup.instructions, "read_target", broken_specific)
     refused = ask(registry({"work": section("work", "Work", reading("must not show"))}))
     assert refused.refusal == "instructions-unavailable"
-    assert refused.text == startup.INSTRUCTIONS_UNAVAILABLE
+    assert refused.structured["target"] == "identifier-specific"
+    assert refused.structured["reason"] == "changed"
+    assert "Target: identifier-specific" in refused.text
+    assert "Reason: the file changed during the read" in refused.text
     assert "must not show" not in refused.text and "alpha" not in refused.text
+
+    def bad_global(_identifier=None):
+        raise instructions.InstructionError("bad-format")
+
+    monkeypatch.setattr(startup.instructions, "read_target", bad_global)
+    bad_format = ask(registry({"work": section("work", "Work", reading("hidden"))}))
+    assert bad_format.structured["target"] == "global"
+    assert bad_format.structured["reason"] == "bad-format"
+    assert "UTF-8 text with LF line endings and no BOM" in bad_format.text
+
+    def missing_global(_identifier=None):
+        raise instructions.InstructionMissing()
+
+    monkeypatch.setattr(startup.instructions, "read_target", missing_global)
+    missing = ask(registry({"work": section("work", "Work", reading("hidden"))}))
+    assert missing.structured["target"] == "global"
+    assert missing.structured["reason"] == "missing"
 
 
 def test_the_live_switch_changes_serving_and_description_without_a_restart(monkeypatch):
@@ -596,6 +653,27 @@ def test_startup_is_listed_with_no_output_schema_and_answers_with_text_alone():
     assert "structuredContent" not in got
     assert [part["type"] for part in got["content"]] == ["text"]
     assert got["content"][0]["text"].endswith("Questions\nq")
+
+
+def test_startup_schema_errors_do_not_echo_supplied_values():
+    unsafe_text = "4111111111111111"
+    reg = registry({"work": section("work", "Work", reading("q"))})
+
+    async def main():
+        host = Host(reg, signin=Admit(), calllog=MemoryLog())
+        app = build_app(ORIGIN, host)
+        await app.start()
+        front = Front(app, host)
+        got = (await request(front, "POST", "/mcp",
+                             call("startup", {"identifier": "alpha", unsafe_text: True}),
+                             headers=bearer())).json()["result"]
+        await front.close()
+        return got
+
+    got = asyncio.run(main())
+    assert got["isError"]
+    assert got["structuredContent"]["refusal"] == "invalid-arguments"
+    assert unsafe_text not in str(got)
 
 
 # -- status ------------------------------------------------------------------------------------
