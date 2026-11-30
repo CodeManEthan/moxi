@@ -338,7 +338,9 @@ def offline_uv_env(tmp_path, uv_env):
     workers share. One thing is taken from it, the run's folder for uv's installed
     Pythons (`UV_PYTHON_INSTALL_DIR`). Downloads stay off, and the kit's seam adds
     `UV_PYTHON`, the suite's interpreter, which this environment drops, so uv builds with
-    the suite's Python and installs none."""
+    the suite's Python and installs none. On Windows it also sets `PYTHONPATH` to a copy
+    of the suite's psutil: the core wheel lists no dependencies, and `moxi install`
+    there imports psutil from the terminal view."""
     import os
     import shutil
 
@@ -358,6 +360,15 @@ def offline_uv_env(tmp_path, uv_env):
                UV_PYTHON_INSTALL_DIR=uv_env["UV_PYTHON_INSTALL_DIR"],
                UV_PYTHON_DOWNLOADS="never", UV_NO_CONFIG="1", UV_NO_PROGRESS="1",
                MOXI_HOME=str(tmp_path / "moxi-home"))
+    if sys.platform == "win32":
+        # Added after the PYTHON* names are stripped above. The copy is the suite's
+        # package, so the tool environment can import it.
+        import psutil
+
+        suite_site = tmp_path / "suite-site"
+        suite_site.mkdir()
+        shutil.copytree(Path(psutil.__file__).parent, suite_site / "psutil")
+        env["PYTHONPATH"] = str(suite_site)
     return env
 
 
