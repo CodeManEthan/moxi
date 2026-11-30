@@ -13,11 +13,12 @@ def cache_source(env: dict[str, str]) -> str:
     return adapter.cache_source()
 
 
-def test_codex_cache_source_uses_the_agents_env(monkeypatch):
-    assert cache_source(
-        {"HOME": "/agent", "CODEX_HOME": "~/alt"}) == str(
-            Path("/agent/alt/sessions"))
+def test_codex_cache_source_uses_the_agents_env(monkeypatch, tmp_path):
+    home = tmp_path / "agent"
+    home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}
+    assert Path(cache_source({**home_env, "CODEX_HOME": "~/alt"})) == (
+        home / "alt" / "sessions")
 
     monkeypatch.setattr(core_paths, "_WINDOWS", True)
-    assert cache_source({"USERPROFILE": "C:/Users/moxi"}) == str(
-        Path("C:/Users/moxi/.codex/sessions"))
+    assert Path(cache_source({"USERPROFILE": "C:/Users/moxi"})) == Path(
+        "C:/Users/moxi/.codex/sessions")

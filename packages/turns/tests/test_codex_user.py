@@ -21,6 +21,7 @@ import pytest
 
 import fake_codex
 from conftest import write_config
+from moxi import paths as core_paths
 from moxi_turns import codex_hooks, codex_user, guards_ping, harness_setup
 from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
 
@@ -132,7 +133,8 @@ def test_codex_dir_is_codex_home_canonicalised_else_dot_codex(monkeypatch, tmp_p
     real.mkdir()
     (tmp_path / "link").symlink_to(real)
     assert codex_user.codex_dir({"CODEX_HOME": str(tmp_path / "link")}) == real
-    assert codex_user.codex_dir({"HOME": str(tmp_path)}) == tmp_path / ".codex"
+    home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tmp_path)}
+    assert codex_user.codex_dir(home_env) == tmp_path / ".codex"
 
 
 def test_the_matcher_names_every_available_guards_codex_patterns_and_the_stand_ins():

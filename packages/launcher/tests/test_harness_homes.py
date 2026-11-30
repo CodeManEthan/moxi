@@ -19,19 +19,21 @@ def test_launcher_sites_use_a_windows_profile_without_home(monkeypatch, tmp_path
     assert presets._agents_dir("codex", env) == Path("C:/Users/moxi/.codex/agents")
     assert seed.config_file(env) == Path("C:/Users/moxi/.claude.json")
     assert seed.settings_file(env) == Path("C:/Users/moxi/.claude/settings.json")
-    assert recycle.codex_sessions(row, env) == str(Path(
-        "C:/Users/moxi/.codex/sessions"))
+    assert Path(recycle.codex_sessions(row, env)) == Path(
+        "C:/Users/moxi/.codex/sessions")
     assert recycle.claude_projects(cache, row) is None
 
 
-def test_launch_record_homes_expand_under_the_recorded_home():
+def test_launch_record_homes_expand_under_the_recorded_home(tmp_path):
+    home = tmp_path / "launch"
+    home_name = "USERPROFILE" if core_paths._WINDOWS else "HOME"
     row = SimpleNamespace(
-        base_env={"HOME": "/launch", "CLAUDE_CONFIG_DIR": "~/claude",
+        base_env={home_name: str(home), "CLAUDE_CONFIG_DIR": "~/claude",
                   "CODEX_HOME": "~/codex"}, env={})
     cache = SimpleNamespace(projects_root=lambda given: given)
 
-    assert recycle.claude_projects(cache, row) == "/launch/claude/projects"
-    assert recycle.codex_sessions(row, {}) == "/launch/codex/sessions"
+    assert Path(recycle.claude_projects(cache, row)) == home / "claude" / "projects"
+    assert Path(recycle.codex_sessions(row, {})) == home / "codex" / "sessions"
 
 
 def test_an_empty_recorded_codex_home_falls_through_to_the_launch(tmp_path):

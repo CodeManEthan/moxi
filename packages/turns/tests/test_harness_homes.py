@@ -18,7 +18,8 @@ def test_codex_dir_expands_tilde_then_keeps_realpath(tmp_path):
     target.mkdir()
     link = tmp_path / "link"
     link.symlink_to(target, target_is_directory=True)
-    env = {"HOME": str(tmp_path), "CODEX_HOME": "~/link"}
+    env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tmp_path),
+           "CODEX_HOME": "~/link"}
 
     assert codex_user.codex_dir(env) == target.resolve()
 
