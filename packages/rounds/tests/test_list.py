@@ -318,7 +318,7 @@ age: 2 days   options: none   prepared: none
   {A} Q1: {SAID}
     from: comms:11   blocks: all   state: open   by: scout   at: {T1}   \
 age: 3 days   options: a, b   prepared: none
-    ruled since it was asked: a-round C2
+    ruled since it was asked: a-round C2, C1
   {C} Q1: {SAID}
     from: https://example.test/q   blocks: all   state: open   by: helper   \
 at: {T2}   age: 2 days   options: none   prepared: none
@@ -369,7 +369,8 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
         "state": "open", "by": "scout", "at": T1,
         "options": [{"key": "a", "text": "prose yes, parsed rows no"},
                     {"key": "b", "text": "both follow the settings"}],
-        "since": {"count": 1, "newest": [{"holder": A, "id": "C2", "text": RULED}]}}
+        "since": {"count": 2, "newest": [{"holder": A, "id": "C2", "text": RULED},
+                                        {"holder": A, "id": "C1", "text": "park:Q2"}]}}
     assert found["parked"] == [
         {"holder": A, "id": "Q2", "text": OTHER, "from": "comms:11", "blocks": ["B2"],
          "state": "parked", "by": "scout", "at": T2, "until": "B2"}]

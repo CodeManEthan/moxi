@@ -7,7 +7,7 @@ from __future__ import annotations
 from test_list import (  # noqa: F401 -- the fixture
     A, B, OTHER, T1, T2, T3, T4, T5, T6, THIRD, ask, data, printed, rounds, rule)
 
-from moxi_rounds import corrections, folders, index, since
+from moxi_rounds import folders, index, since
 
 
 def since_of(capsys, holder, question_id):
@@ -50,7 +50,7 @@ def test_a_lists_question_carries_the_projects_rulings_and_those_of_rounds_namin
     assert found["count"] == 3
 
 
-def test_a_ruling_replaced_or_taken_back_and_one_that_only_moves_the_process_are_left_out(
+def test_a_ruling_replaced_or_taken_back_is_left_out_and_a_process_ruling_counts(
         rounds, capsys):
     ask(at=T1)
     ask(text=OTHER, at=T1)
@@ -62,16 +62,46 @@ def test_a_ruling_replaced_or_taken_back_and_one_that_only_moves_the_process_are
 
     found = since_of(capsys, A, "Q1")
 
-    assert ids(found) == [(A, "C2")]
+    assert ids(found) == [(A, "C5"), (A, "C4"), (A, "C2")]
 
 
-def test_an_answer_to_another_question_counts_and_a_narrowing_does_not(
-        rounds, capsys):
+def test_an_answer_and_a_narrowing_of_the_question_both_count(rounds, capsys):
     ask(at=T1)
     ask(text=OTHER, at=T1)
     ask(text=THIRD, at=T1)
     rule(item="Q2", text="The status line is not the place.", at=T2)
     rule(item="narrow:Q1=B2", at=T3)
+
+    found = since_of(capsys, A, "Q1")
+
+    assert ids(found) == [(A, "C2"), (A, "C1")]
+
+
+def test_a_ruling_in_the_same_second_counts_when_its_log_records_it_later(
+        rounds, capsys):
+    ask(at=T2)
+    rule(text="In the same second.", at=T2)
+
+    found = since_of(capsys, A, "Q1")
+
+    assert found["count"] == 1
+    assert ids(found) == [(A, "C1")]
+
+
+def test_two_rulings_in_one_second_follow_the_logs_order(rounds, capsys):
+    ask(at=T1)
+    rule(text="First.", at=T2)
+    rule(text="Second.", at=T2)
+
+    found = since_of(capsys, A, "Q1")
+
+    assert [one["id"] for one in found["newest"]] == ["C2", "C1"]
+
+
+def test_a_ruling_of_another_log_in_the_same_second_is_left_out(rounds, capsys):
+    ask(at=T2)
+    rule("proj-a", text="The same second, another log.", at=T2)
+    rule(text="Later.", at=T3)
 
     found = since_of(capsys, A, "Q1")
 
@@ -131,8 +161,5 @@ def test_the_index_keeps_the_rulings_that_count(rounds):
     home = folders.home("proj-a")
     kept = index.read(home.project, home.rounds_dir, "a-round").of(index.STANDING)
 
-    assert [(item.id, item.body["text"]) for item in kept] == [("C3", "Kept.")]
-
-
-def test_the_kinds_that_count_are_kinds_of_ruling():
-    assert set(since.SAYING) <= {kind.name for kind in corrections.KINDS}
+    assert [(item.id, item.body["text"]) for item in kept] == [
+        ("C2", "revoke:C1"), ("C3", "Kept.")]

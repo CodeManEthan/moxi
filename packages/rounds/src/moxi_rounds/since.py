@@ -10,11 +10,10 @@ this: whoever reads the question decides whether a ruling answers it.
   moxi P7). Rulings of rounds that don't name it are left out, so the line stays short
   in a busy project.
 
-A ruling counts when it says something that could answer a question: one that stands on
-its own, an answer to a question, or a ruling of a decision (`SAYING`). A ruling that
-only moves the process on (a parking, a skip, a taking back) does not,
-nor does one replaced or taken back, nor an answer to the question itself. "After" is by
-the second each was recorded in.
+A ruling counts when it stands: one replaced or taken back does not, and every other
+kind does, a parking, a skip and a taking back included. "After" is by the second each
+was recorded in, and within that second by the log's own order. A ruling of another log
+in that same second is left out, since the two logs share no order.
 
 **What the index keeps** (`standing`): each log's rulings that count, so a listing of
 many questions reads them from the index and folds no log.
@@ -40,43 +39,58 @@ NEWEST = 3
 TEXT_MAX_CHARS = 160
 #: What starts the line that says them.
 SAID = "ruled since it was asked"
-#: The kinds of ruling (`corrections.KINDS`, by name) that say something that could
-#: answer a question.
-SAYING = ("a ruling that stands on its own", "an answer", "a ruling of a decision")
 
 
 @dataclass(frozen=True)
 class Ruled:
     """A ruling that counts, as the index keeps it: its `holder` (a round, or the
-    project's key for its own log), its id, its sentence, when it was recorded, and the
-    question it answers, or None."""
+    project's key for its own log), its id, its sentence, when it was recorded, the
+    question it answers, or None, and its `order` in that log, oldest first."""
 
     holder: str
     id: str
     text: str
     at: str
     question: str | None = None
+    order: int | None = None
+
+
+def _places(state: states.State, event_type: str) -> dict[str, int]:
+    """Where each event of `event_type` sits in the log, by its id, oldest first."""
+    found = {}
+    for place, event in enumerate(state.history):
+        event_id = event.get("id")
+        if event.get("type") == event_type and isinstance(event_id, str):
+            found.setdefault(event_id, place)
+    return found
 
 
 def standing(state: states.State) -> Iterator[tuple[str, Mapping]]:
     """The rulings of `state` that count, each as `(id, body)` for the index: the
-    sentence (the item it rules for one recorded with none), when it was recorded, and
-    the question it answers, or None."""
+    sentence (the item it rules for one recorded with none), when it was recorded, the
+    question it answers, or None, and its place in the log (`order`). A ruling that was
+    replaced or taken back is left out."""
+    places = _places(state, "ruling.recorded")
     for ruling in state.rulings:
-        kind = corrections.kind_of(ruling.rules)
-        if (ruling.id is None or not corrections.stands(ruling) or kind is None
-                or kind.name not in SAYING):
+        if ruling.id is None or not corrections.stands(ruling):
             continue
-        yield ruling.id, {"text": ruling.text if ruling.text is not None else ruling.rules,
-                          "at": ruling.at, "question": ruling.question}
+        body = {"text": ruling.text if ruling.text is not None else ruling.rules,
+                "at": ruling.at, "question": ruling.question}
+        if ruling.id in places:
+            body["order"] = places[ruling.id]
+        yield ruling.id, body
 
 
 def from_items(holder: str, items: Sequence) -> list[Ruled]:
     """The rulings a log's index items of the kind `standing` hold, as `Ruled`, in the
     log's order."""
-    return [Ruled(holder, item.id, str(item.body.get("text") or ""),
-                  str(item.body.get("at") or ""), item.body.get("question"))
-            for item in items]
+    ruled = []
+    for item in items:
+        order = item.body.get("order")
+        ruled.append(Ruled(holder, item.id, str(item.body.get("text") or ""),
+                           str(item.body.get("at") or ""), item.body.get("question"),
+                           order if isinstance(order, int) else None))
+    return ruled
 
 
 def _names(text: str, question_id: str) -> bool:
@@ -84,31 +98,57 @@ def _names(text: str, question_id: str) -> bool:
                      text) is not None
 
 
+def _after(one: Ruled, *, holder: str, asked_at: str | None,
+           asked_order: int | None) -> bool:
+    """Whether `one` was recorded after the question.
+
+    A later second is after. The same second counts only in the question's own log,
+    and only when the ruling follows the question there. Another log shares no order
+    with this one, so a ruling of it in that second is left out. An index row that
+    records no place treats that second as not after."""
+    if not asked_at or one.at > asked_at:
+        return True
+    if one.at < asked_at or one.holder != holder:
+        return False
+    if asked_order is None or one.order is None:
+        return False
+    return one.order > asked_order
+
+
+def _newer(one: Ruled, holder: str):
+    """The sort of `one` among a question's rulings, newer last: its time, then the
+    question's own log ahead of any other, then the holder's name, then its place in
+    its log."""
+    return (one.at, one.holder == holder, one.holder,
+            -1 if one.order is None else one.order)
+
+
 def of_question(holder: str, question_id: str, asked_at: str | None, *,
                 own: Sequence[Ruled], project: Sequence[Ruled] = (),
-                rounds: Sequence[Ruled] = ()) -> dict:
+                rounds: Sequence[Ruled] = (),
+                asked_order: int | None = None) -> dict:
     """The rulings recorded after the question `question_id` of `holder` was asked at
     `asked_at` that might answer it, as data: `{"count", "newest"}`, `newest` holding
     up to `NEWEST` of them, newest first, each `{"holder", "id", "text"}`.
 
-    `own` is the rulings of the log that holds it. For a round's question, `project` is
-    the project's own log's; for a project's question `own` is that log's, and
-    `rounds` every ruling of the project's rounds, of which only those whose sentence
-    names the question count."""
+    `own` is the rulings of the log that holds it, and `asked_order` the question's
+    place in that log. For a round's question, `project` is the project's own log's;
+    for a project's question `own` is that log's, and `rounds` every ruling of the
+    project's rounds, of which only those whose sentence names the question count."""
     on_list = "/" not in holder
-    found = [one for one in own if one.question != question_id]
+    found = list(own)
     if on_list:
         found += [one for one in rounds if _names(one.text, question_id)]
     else:
         found += list(project)
-    if asked_at:
-        found = [one for one in found if one.at > asked_at]
-    # Newest first; of two in one second, the later in its log first.
-    order = sorted(range(len(found)), key=lambda n: (found[n].at, n), reverse=True)
-    newest = [found[n] for n in order[:NEWEST]]
+    found = [one for one in found
+             if _after(one, holder=holder, asked_at=asked_at, asked_order=asked_order)]
+    # Newest first. Of two in one second, the question's own log is newer than another
+    # log, two other logs go by name, and within one log the later event is newer.
+    found.sort(key=lambda one: _newer(one, holder), reverse=True)
     return {"count": len(found),
             "newest": [{"holder": one.holder, "id": one.id, "text": _cut(one.text)}
-                       for one in newest]}
+                       for one in found[:NEWEST]]}
 
 
 def _cut(text: str) -> str:
@@ -136,5 +176,5 @@ def line(since: Mapping | None) -> str | None:
     return f"{SAID}: {', '.join(said)}" + (f" (and {more} more)" if more > 0 else "")
 
 
-__all__ = ["NEWEST", "TEXT_MAX_CHARS", "SAID", "SAYING", "Ruled", "standing", "from_items",
+__all__ = ["NEWEST", "TEXT_MAX_CHARS", "SAID", "Ruled", "standing", "from_items",
            "of_question", "line"]

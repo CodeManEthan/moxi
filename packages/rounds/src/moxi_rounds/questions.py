@@ -304,18 +304,26 @@ def waiting(state: states.State) -> Iterator[tuple[str, Mapping]]:
     moved here from with what it held up there, the mark that the operator answered it
     (`answered`) or replied in a way that may answer it (`replied`), each as
     `mark_data` gives it, and the pointers to the messages that put it to the operator
-    (`put`).
+    (`put`), and its place in the log (`order`), which orders a ruling of the same
+    second.
 
     A parked question's state is the recorded one. When it waits for a stage of its own
     round and that stage is finished, the body says `reached`; whether another round it
     waits for is closed is not in this log, so whoever lists the row reads that
     (`listed`)."""
+    asked = {}
+    for place, event in enumerate(state.history):
+        event_id = event.get("id")
+        if event.get("type") == "question.asked" and isinstance(event_id, str):
+            asked.setdefault(event_id, place)
     for question in state.questions:
         if question.state not in (OPEN, PARKED) or question.id is None:
             continue
         body = {"text": question.text, "from": question.origin,
                 "blocks": None if question.blocks is None else stored(question.blocks),
                 "state": question.state, "by": question.by, "at": question.at}
+        if question.id in asked:
+            body["order"] = asked[question.id]
         if question.builder is not None:
             body["builder"] = question.builder
         if question.until is not None:

@@ -163,6 +163,9 @@ class Entry:
     replied: Mapping | None = None
     #: The records whose messages put this question to the operator.
     put: tuple[str, ...] = ()
+    #: The question's place in its own log, oldest first. It orders a ruling recorded
+    #: in the same second, and is not part of the data a program reads.
+    order: int | None = None
 
     @property
     def is_answered(self) -> bool:
@@ -329,7 +332,8 @@ def _question(holder: str, item: index.Item, on_closed: Callable[[str], bool]) -
                       for one in body.get("options", ())),
         moved_from=body.get("moved_from"), held=_blocks(body.get("held")),
         prepared=body.get("prepared"), answered=body.get("answered"),
-        replied=body.get("replied"), put=tuple(body.get("put") or ()))
+        replied=body.get("replied"), put=tuple(body.get("put") or ()),
+        order=body.get("order") if isinstance(body.get("order"), int) else None)
 
 
 def _decision(holder: str, item: index.Item, on_closed: Callable[[str], bool]) -> Entry:
@@ -454,11 +458,12 @@ class _Ruled:
         if "/" in entry.holder:
             made = since.of_question(entry.holder, entry.id, entry.at,
                                      own=self.by_round.get(entry.holder, ()),
-                                     project=self.project)
+                                     project=self.project, asked_order=entry.order)
         else:
             made = since.of_question(
                 entry.holder, entry.id, entry.at, own=self.project,
-                rounds=[one for ruled in self.by_round.values() for one in ruled])
+                rounds=[one for ruled in self.by_round.values() for one in ruled],
+                asked_order=entry.order)
         return replace(entry, since=made)
 
 
