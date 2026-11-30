@@ -33,6 +33,18 @@ def script(tmp_path: Path, body: str) -> Path:
     return path
 
 
+def command_program(parent: Path, name: str) -> Path:
+    """Make a native no-argument command that writes `ran.txt` in its working folder."""
+    if sys.platform == "win32":
+        path = parent / f"{name}.cmd"
+        path.write_text("@echo ran>ran.txt\n", encoding="utf-8")
+    else:
+        path = parent / name
+        path.write_text("#!/bin/sh\nprintf ran > ran.txt\n", encoding="utf-8")
+        path.chmod(0o755)
+    return path
+
+
 def add_command(tmp_path: Path, job_id: str, program: Path, *args: str,
                 cwd: Path | None = None, after: tuple[str, ...] = ()) -> queue_store.Job:
     work_dir = cwd or tmp_path / job_id
@@ -151,6 +163,50 @@ def test_a_command_runs_without_a_rotation_entry_and_zero_ends_done(tmp_path):
     assert ended.last_run["end"]["status"] == 0
 
 
+def test_a_relative_program_runs_from_the_job_cwd(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    program = command_program(work_dir, "job-program")
+    word = f".\\{program.name}" if sys.platform == "win32" else "./job-program"
+    queue.add(queue.Asked(command=True, argv=(word,), job_id="relative",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    tick_dir = tmp_path / "tick"
+    tick_dir.mkdir()
+    monkeypatch.chdir(tick_dir)
+
+    run_tick()
+    ended = wait_ended("relative")
+    conn = store.connect()
+    try:
+        launch = store.get(conn, ended.request_id)
+    finally:
+        conn.close()
+    assert ended.state == "done" and (work_dir / "ran.txt").read_text().strip() == "ran"
+    assert launch is not None and Path(launch.argv[0]).is_absolute()
+
+
+def test_a_relative_path_entry_is_read_from_the_job_cwd(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    bin_dir = work_dir / "bin"
+    bin_dir.mkdir(parents=True)
+    command_program(bin_dir, "path-tool")
+    queue.add(queue.Asked(command=True, argv=("path-tool",), job_id="relative-path",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    tick_dir = tmp_path / "tick"
+    tick_dir.mkdir()
+    monkeypatch.chdir(tick_dir)
+
+    run_tick(env={**os.environ, "PATH": "bin"})
+    ended = wait_ended("relative-path")
+    conn = store.connect()
+    try:
+        launch = store.get(conn, ended.request_id)
+    finally:
+        conn.close()
+    assert ended.state == "done" and (work_dir / "ran.txt").read_text().strip() == "ran"
+    assert launch is not None and Path(launch.argv[0]).is_absolute()
+
+
 def test_nonzero_fails_and_keeps_a_notice_with_argv_status_and_log(tmp_path):
     program = script(tmp_path, "raise SystemExit(7)\n")
     add_command(tmp_path, "seven", program)
@@ -168,12 +224,15 @@ def test_nonzero_fails_and_keeps_a_notice_with_argv_status_and_log(tmp_path):
     assert "seven command" in text and "exit 7" in text and "Run log:" in text
 
 
-def test_a_missing_program_ends_not_found(tmp_path):
+def test_a_missing_relative_program_ends_not_found(tmp_path, monkeypatch):
     work_dir = tmp_path / "missing"
     work_dir.mkdir()
-    queue.add(queue.Asked(command=True, argv=(str(tmp_path / "not-a-program"),),
+    queue.add(queue.Asked(command=True, argv=("./nope",),
                           job_id="missing", cwd=str(work_dir), caller_cwd=str(tmp_path),
                           notify="lead"))
+    tick_dir = tmp_path / "tick"
+    tick_dir.mkdir()
+    monkeypatch.chdir(tick_dir)
     run_tick()
     ended = find("missing")
     assert ended.state == "failed" and ended.reason == "not-found"
@@ -243,7 +302,8 @@ def test_a_command_runs_the_resolved_batch_path_and_plain_spaces_stay_one_word(
                           job_id="resolved", cwd=str(work_dir),
                           caller_cwd=str(tmp_path), notify="lead"))
     seen = {}
-    monkeypatch.setattr(targets, "find", lambda command, env: str(resolved))
+    monkeypatch.setattr(targets, "find",
+                        lambda command, env, *, cwd=None: str(resolved))
 
     def start(launch, command, output):
         seen["command"] = list(command)
@@ -273,7 +333,8 @@ def test_a_batch_command_refuses_words_cmd_cannot_pass_safely(
     queue.add(queue.Asked(command=True, argv=("unsafe", f"left{character}right"),
                           job_id="unsafe", cwd=str(work_dir),
                           caller_cwd=str(tmp_path), notify="lead"))
-    monkeypatch.setattr(targets, "find", lambda command, env: str(resolved))
+    monkeypatch.setattr(targets, "find",
+                        lambda command, env, *, cwd=None: str(resolved))
 
     def must_not_start(*args, **kwargs):
         raise AssertionError("an unsafe batch argv was started")

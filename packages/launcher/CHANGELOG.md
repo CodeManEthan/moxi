@@ -7,9 +7,10 @@
   (default 4), use the headless waiter for logs, PID, exit and process-tree wall clocks,
   and default to `queue.command_wall_clock_s` (14400 seconds). Exit 0 is done; every other
   end fails and tells the notify name. Queue list, show, Home and the launcher page show
-  command jobs, and `--again` copies their argv and settings. The program is resolved on
-  the child's PATH when it runs; a missing program fails `not-found`. A command too large
-  for the launch log fails `too-large` without stopping later jobs. A `.cmd` or `.bat`
+  command jobs, and `--again` copies their argv and settings. The program is resolved as
+  the child sees it in its working folder when it runs, including relative program paths
+  and PATH entries; a missing program fails `not-found`. A command too large for the
+  launch log fails `too-large` without stopping later jobs. A `.cmd` or `.bat`
   program refuses `batch-argv` when an argument contains `cmd.exe` syntax, instead of
   allowing that syntax to run, while arguments containing plain spaces remain supported.
   A waiter startup failure fails the launch row too, and a late waiter cannot start the

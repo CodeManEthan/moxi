@@ -567,7 +567,7 @@ class _Tick:
         from . import targets
 
         try:
-            program = targets.find(job.command[0], child_env)
+            program = targets.find(job.command[0], child_env, cwd=job.cwd)
         except targets.NoCommand:
             exc = targets.NoCommand(job.command[0], "the command")
             self._fail_command(job, exc.code, _words(exc), expect=("launching",),

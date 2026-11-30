@@ -1188,8 +1188,9 @@ settings, each a flag of `queue add`:
 ### Command jobs
 
 `--command -- ARGV` queues a command instead of an agent launch. Its program is resolved
-on the child's PATH at run time, then its argv runs with no shell in `--cwd` (the folder
-where `queue add` runs by default). It needs no
+at run time as the child sees it in `--cwd`: a relative program path and every relative
+PATH entry start there, while a bare name still searches PATH. Its argv then runs with no
+shell in `--cwd` (the folder where `queue add` runs by default). It needs no
 brief, harness, model, effort, preset, target, add-dir, budget or declaration; giving one
 is refused. Its work defaults to `command`. At most `queue.commands_max` command jobs run
 at once (1 to 32, default 4); they take no room from rotation entries, and agent jobs take

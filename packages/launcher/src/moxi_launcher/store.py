@@ -88,9 +88,10 @@ CAP = 64 * 1024
 
 #: Harnesses the launch command offers.
 HARNESSES = ("claude", "codex", "grok", "muse")
-#: Harness-shaped run kinds the launch log can keep. `command` is the run queue's
-#: headless command process, not a harness the launch command offers.
-ROW_HARNESSES = (*HARNESSES, "command")
+#: Harness-shaped run kinds the launch log can keep in addition to current agent
+#: harnesses. `command` is the run queue's headless command process, not a harness the
+#: launch command offers.
+ROW_ONLY_HARNESSES = ("command",)
 TARGETS = ("terminal", "headless", "slot")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
@@ -724,7 +725,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     write lock is held past the timeout, and `ValueError` for a harness, target or preset
     kind the store doesn't know, or a Claude launch with no session id.
     """
-    if harness not in ROW_HARNESSES:
+    if harness not in (*HARNESSES, *ROW_ONLY_HARNESSES):
         raise ValueError(f"unknown harness {harness!r}")
     if target not in TARGETS:
         raise ValueError(f"unknown target {target!r}")
