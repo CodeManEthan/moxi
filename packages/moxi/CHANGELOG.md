@@ -46,6 +46,10 @@
   disabled unit is not started. `moxi doctor` gains the `units PATH` row, and a unit row
   names a change only in PATH. `moxi.units` exports `path_source`, `recorded_path` and
   `search_path`.
+- `moxi doctor`'s clear hint for a record quotes the key for this system's shell: double
+  quotes on Windows, which cmd.exe and PowerShell both read, and POSIX quotes elsewhere.
+  A key with a space, such as a repo record under a folder with a space, used to split
+  when pasted into cmd.exe.
 - The config writer keeps a list of tables as an array of tables. A list whose items are
   all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
   file holds no value for the key yet or holds it empty (`key = []`, what removing the
