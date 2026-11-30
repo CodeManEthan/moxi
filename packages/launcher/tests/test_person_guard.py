@@ -47,7 +47,8 @@ def test_a_reference_help_version_and_other_harness_pass(command):
 
 
 @pytest.mark.parametrize("harness,tool", [
-    (harness, tool) for harness, tools in person_guard.QUIET.items() for tool in tools
+    (harness, tool) for harness, tools in sorted(person_guard.QUIET.items())
+    for tool in sorted(tools)
 ])
 def test_every_quiet_tool_passes_though_its_input_names_agy(harness, tool):
     assert decided("agy", harness=harness, tool=tool) is None
