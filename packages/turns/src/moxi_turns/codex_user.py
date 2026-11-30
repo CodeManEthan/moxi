@@ -55,10 +55,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from moxi import harnesses as harness_table
+
 from . import codex_hooks
 
 #: Codex's own variable naming its config folder.
-CODEX_HOME_ENV = "CODEX_HOME"
+CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
 #: The two files Codex reads a user's hooks from, in its config folder.
 HOOKS_FILE = "hooks.json"
 CONFIG_FILE = "config.toml"
@@ -101,13 +103,12 @@ class _Unchanged(Exception):
 def codex_dir(env: Mapping[str, str] | None = None) -> Path:
     """Codex's config folder for `env` (`os.environ` when None): `CODEX_HOME`,
     canonicalised as Codex does, when it is set, else `.codex` in the home folder."""
-    from moxi import paths
-
     effective = os.environ if env is None else env
-    given = effective.get(CODEX_HOME_ENV)
-    if given:
-        return Path(os.path.realpath(given))
-    return paths.home(effective) / ".codex"
+    found = harness_table.own_dir("codex", effective)
+    assert found is not None
+    if effective.get(CODEX_HOME_ENV):
+        return Path(os.path.realpath(found))
+    return found
 
 
 def lock_path(env: Mapping[str, str] | None = None) -> Path:
