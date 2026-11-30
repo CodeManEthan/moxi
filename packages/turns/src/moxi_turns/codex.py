@@ -1209,14 +1209,25 @@ class CodexHarness(Harness):
         a list of another shape included: never an empty list in place of an error."""
         if ws is None or not thread_id:
             raise proto.AppServerOffline("the Codex app-server is not connected")
-        timeout = TERMINALS_WAIT
+        read_deadline = time.monotonic() + TERMINALS_WAIT
         if deadline is not None:
-            timeout = min(timeout, deadline - time.monotonic())
+            read_deadline = min(read_deadline, deadline)
+        ids = []
+        cursor = None
+        seen = set()
+        while True:
+            timeout = read_deadline - time.monotonic()
             if timeout <= 0:
                 raise proto.NoReply("no time was left to list the background terminals")
-        result = ws.call("thread/backgroundTerminals/list",
-                         proto.terminals_params(thread_id), timeout=timeout)
-        return proto.terminal_ids(result)
+            result = ws.call("thread/backgroundTerminals/list",
+                             proto.terminals_params(thread_id, cursor), timeout=timeout)
+            page, cursor = proto.terminal_page(result)
+            ids.extend(page)
+            if cursor is None:
+                return ids
+            if cursor in seen:
+                raise ValueError("the background terminal list repeated its next cursor")
+            seen.add(cursor)
 
     def _stop_terminals(self, listed: list[str] | None, deadline: float) -> Shells:
         """Terminate each background terminal and read what is left, by `deadline`."""

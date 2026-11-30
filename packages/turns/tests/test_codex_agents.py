@@ -118,6 +118,29 @@ def test_terminals_are_shell_entries_and_count_as_busy(host):
     assert s.facts().agents == 2
 
 
+def test_the_terminal_list_is_read_through_its_last_page(host):
+    s, endpoint, harness, app = host()
+    original = harness.ws.call
+    calls = []
+
+    def call(method, params=None, timeout=None):
+        if method == "thread/backgroundTerminals/list":
+            calls.append(dict(params))
+            if params.get("cursor") is None:
+                return {"data": [{"processId": "p1"}], "nextCursor": "page-2"}
+            assert params["cursor"] == "page-2"
+            return {"data": [{"processId": "p2"}], "nextCursor": None}
+        return original(method, params, timeout)
+
+    harness.ws.call = call
+    agents = s.agents()
+    assert agents.complete
+    assert agents.entries == (Agent("p1", "shell", "running", final=False),
+                               Agent("p2", "shell", "running", final=False))
+    assert calls == [{"threadId": "thread-1"},
+                     {"threadId": "thread-1", "cursor": "page-2"}]
+
+
 def _terminals(ws, ids):
     original = ws.call
 
