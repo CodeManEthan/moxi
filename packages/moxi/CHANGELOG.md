@@ -30,6 +30,9 @@
 
 ## 0.1.12 (unreleased)
 
+- On Windows, a named pipe's name now includes its home's runtime directory, so two
+  homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
+  and daemons that were already running; they still serve under the old name.
 - The config writer keeps a list of tables as an array of tables. A list whose items are
   all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
   file holds no value for the key yet or holds it empty (`key = []`, what removing the
