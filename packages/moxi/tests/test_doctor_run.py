@@ -1259,6 +1259,90 @@ def test_a_harness_name_with_no_row_and_a_skipped_row_warn_on_moxi(pl, capsys):
     assert cli.main(["doctor"]) == 0
 
 
+def harness_rows(pl):
+    return [row for row in _run._harness_rows() if row.name == "harnesses"]
+
+
+def test_the_harness_table_s_skipped_keys_warn_on_moxi(pl):
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "claude", "skills": "", "agents": "", "own_dir": "/else"},
+        {"name": "codex", "programs": ["codex.exe"]},
+        {"name": "copilot", "programs": ["copilot"], "tool_marks": "COPILOT"},
+    ], by="test")
+    where = moxi.config.load("moxi", moxi.config._core_schema()).file
+    rows = harness_rows(pl)
+    assert [(row.state, row.detail) for row in rows] == [
+        ("warn", "harnesses row 1 (claude): its own_dir is not read, since Claude Code's "
+                 "comes with Moxi"),
+        ("warn", "harnesses row 2 (codex): its programs is not a list of bare process "
+                 "names, so it is not read"),
+        ("warn", "harnesses row 3 is skipped: its tool_marks is not a list of variable "
+                 "names")]
+    assert all(row.fix == f"edit or remove that row of harnesses in {where}" for row in rows)
+
+
+def test_a_row_of_yours_with_no_program_and_no_mark_warns(pl):
+    moxi.config.add_item("moxi", "harnesses", {"name": "mine", "skills": "/x"}, by="test")
+    [row] = harness_rows(pl)
+    assert (row.state, row.detail) == (
+        "warn", "harnesses row mine gives no program and no tool mark, so the agent test "
+                "never names it")
+    assert row.fix.startswith("give that row of harnesses programs or tool_marks in ")
+
+
+def test_a_program_in_this_tree_or_a_mark_in_this_start_env_warns(pl, monkeypatch):
+    from moxi import _mark
+    from moxi.terminal import _walk
+
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "copilot", "display_name": "Copilot CLI", "programs": ["bash", "copilot"],
+         "tool_marks": ["PATH", "COPILOT_RUN"]},
+        {"name": "claude", "programs": ["tmux"]}], by="test")
+    asked = []
+
+    def held(programs, view=None, pid=None):
+        asked.append(list(programs))
+        return ("bash", "tmux")
+
+    monkeypatch.setattr(_walk, "held_programs", held)
+    monkeypatch.setattr(_mark, "start_names", frozenset({"PATH", "LANG"}))
+    where = moxi.config.load("moxi", moxi.config._core_schema()).file
+    rows = harness_rows(pl)
+    assert asked == [["tmux", "bash", "copilot"]]
+    assert [row.detail for row in rows] == [
+        "harnesses row claude: every command run here reads as Claude Code's (program tmux "
+        "is in this terminal's process tree)",
+        "harnesses row copilot: every command run here reads as Copilot CLI's (program "
+        "bash is in this terminal's process tree)",
+        "harnesses row copilot: every command run here reads as Copilot CLI's (tool mark "
+        "PATH is in this command's environment)"]
+    assert rows[1].fix == f"if this terminal isn't Copilot CLI's, edit that row in {where}"
+
+
+def test_a_shipped_program_or_mark_is_never_judged_for_a_lock_out(pl, monkeypatch):
+    from moxi import _mark
+    from moxi.terminal import _walk
+
+    monkeypatch.setattr(_walk, "held_programs", lambda programs, **kw: tuple(programs))
+    monkeypatch.setattr(_mark, "start_names", frozenset({"CLAUDECODE"}))
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "claude", "programs": ["claude"], "tool_marks": ["CLAUDECODE"]}], by="test")
+    assert harness_rows(pl) == []
+
+
+def test_the_ok_row_lists_the_known_harnesses(pl):
+    row = pl.rows()[("moxi", "harness table")]
+    assert (row.state, row.detail) == (
+        "ok", "harnesses: Claude Code, Codex, OpenCode, Grok Build, Muse Code, Antigravity")
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "codex", "display_name": "My Codex"},
+        {"name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"]}],
+        by="test")
+    row = pl.rows()[("moxi", "harness table")]
+    assert row.detail == ("harnesses: Claude Code, My Codex, OpenCode, Grok Build, Muse Code, "
+                          "Antigravity; yours: Copilot CLI")
+
+
 def test_the_default_harness_table_gives_no_harness_rows(pl):
     got = pl.rows()
     assert not [key for key in got if key[1].startswith(("harnesses", "skills.harnesses"))]

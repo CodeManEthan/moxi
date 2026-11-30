@@ -31,7 +31,8 @@
 // its tab is shown again. A record is read from `/api/record` when it opens, and again
 // when its round's `rev` changes while it is open; a sent own-words answer's question is
 // read again when its round's `rev` changes, and a sent correction finds the ruling that
-// supersedes the one it corrects among the rulings waiting to be read back. With turns
+// supersedes the one it corrects from the corrected ruling's record. A round card's newest
+// rulings each open that ruling's view, which offers its correction. With turns
 // installed it reads turns' sessions, so a builder whose worktree is one live session's
 // folder links to its row.
 // It reads `/api/agents` once, and again when the To picker opens: the agents comms
@@ -59,10 +60,10 @@ import {
   walkStep, dropLines, dropReceipt, hasOpenBuild, leadFromProject, leadOf, PARKED_HEAD, parkedGroups, parkedWords, parkingWords,
   preparedView, RECOMMENDED,
 } from "./model.ts";
-import type { Address, Context, DropFacts, Filter, GroupView, Held, Item, ItemKind, ItemView, Piece, Section } from "./model.ts";
+import type { Address, Context, DropFacts, Filter, GroupView, Held, Item, ItemView, Piece, Section, ViewKind } from "./model.ts";
 import {
   chipOf, correctionFound, draftOf, EACH, eachLeadWords, isAnswerable, isPageKind, kindWords, messageWords,
-  leadsKnown, mintId, overCap, readBackOf, recipientWords, RULE_LINE, RULE_LINE_ALONE,
+  correctableRuling, leadsKnown, mintId, overCap, recipientWords, RULE_LINE, RULE_LINE_ALONE,
   sameRuling, sendable, sendWords, sharedTray, Tray, trayKey,
 } from "./tray.ts";
 import type { Draft, Kind, Reach, Receipt, RulingOf, Store } from "./tray.ts";
@@ -82,11 +83,11 @@ const DONE: Cell = { state: "done", word: null, count: null, settled: true, here
  * line or the Key button. */
 type Anchor = { kind: "board" } | { kind: "strip"; card: string } | { kind: "parked"; key: string };
 
-/** An item a popover answers. */
-type ItemRef = { kind: ItemKind; holder: string; id: string };
+/** An item a popover answers, or a ruling whose view offers its correction. */
+type ItemRef = { kind: ViewKind; holder: string; id: string };
 
 /** What the open popover's answer form holds: the choice made (an option, accept or
- * reject, a read-back, a done job), the words typed, the earlier ruling named as a
+ * reject, a done job), the words typed, the earlier ruling named as a
  * question's answer, and which box is open. */
 interface Form {
   choice: { kind: Kind; chose: string | null } | null;
@@ -139,6 +140,7 @@ export class RoundsPage extends LitElement {
     .t-failed { color: var(--moxi-state-failed); font-weight: 600; }
     .t-dim { color: var(--moxi-text-dim); }
     .t-strong { font-weight: 600; }
+    .keeps { white-space: pre-line; }
     .lead { margin: 24px 0; font-size: 15px; }
     .stale { opacity: 0.55; }
 
@@ -385,9 +387,8 @@ export class RoundsPage extends LitElement {
   /** Reads again, for each sent own-words answer and correction, at each new board value
    * the feed takes (`taken`), the record its row reads from: the question's, so the row
    * reads recorded once the agent's ruling appears; for a correction the corrected
-   * ruling's, which gives the newest ruling that replaces it, read back or not. Not a
-   * round's `rev`: a read-back in the project's log can show a round's ruling and change
-   * nothing of the round's value, and a closed round has no rev. Not the board's
+   * ruling's, which gives the newest ruling that replaces it. Not a round's `rev`: a
+   * project's ruling is in no round, and a closed round has no rev. Not the board's
    * `read_at`: two gathers in one second share it. The page server publishes a value only
    * when it changed, so each one taken is a change somewhere. */
   async #readFound(taken: number): Promise<void> {
@@ -467,7 +468,7 @@ export class RoundsPage extends LitElement {
         this.#sequence = itemsOf(value, this.#order(value));
       }
       if (address.item === null) {
-        this.#address = { kind: "walk", item: itemAddress(this.#sequence[0]) as Extract<Address, { id: string }> };
+        this.#address = { kind: "walk", item: itemAddress(this.#sequence[0]) };
         setAddress(MODULE, addressRoute(this.#address));
       }
     }
@@ -567,7 +568,7 @@ export class RoundsPage extends LitElement {
     if (at === -1) return;
     const next = walkStep(at, step, this.#sequence.length);
     if (next === at) return;
-    const item = itemAddress(this.#sequence[next]) as Extract<Address, { id: string }>;
+    const item = itemAddress(this.#sequence[next]);
     this.#open(this.#address?.kind === "walk" ? { kind: "walk", item } : item, { sequence: this.#sequence });
   }
 
@@ -617,14 +618,18 @@ export class RoundsPage extends LitElement {
     const esc = (text: string) => CSS.escape(text);
     if (address.kind === "key") return root.querySelector(".keybtn");
     if (address.kind === "round") return root.querySelector(`[data-name="${esc(address.round)}"]`);
+    if (address.kind === "ruling") {
+      // A ruling is no marker: its view hangs from its round's name, else the waiting line.
+      return root.querySelector(`[data-name="${esc(address.holder)}"]`) ?? root.querySelector(".waiting");
+    }
     const item = address.kind === "walk" ? address.item : address.kind === "step" ? null : address;
     if (item) {
       const found = this.#sequence.find((one) => one.kind === item.kind && one.holder === item.holder && one.id === item.id)
         ?? itemsOf(value).find((one) => one.kind === item.kind && one.holder === item.holder && one.id === item.id);
       const marker = found ? itemMarker(found) : null;
       if (!marker) return root.querySelector(".waiting");
-      // A round whose flow has no such step (a ruling to read back with no docket) hangs
-      // the popover under its line, from the round's name.
+      // A round whose flow has no such step hangs the popover under its line, from the
+      // round's name.
       return root.querySelector(`moxi-ui-rail[data-round="${esc(marker.round)}"][data-line="0"] `
                                 + `moxi-ui-mark[key="${esc(marker.key)}"]`)
         ?? root.querySelector(`.line [data-name="${esc(marker.round)}"]`);
@@ -830,7 +835,8 @@ export class RoundsPage extends LitElement {
       const column = this.#feed?.value?.columns.find((one) => one.id === address.column);
       return markKey(address.column, column?.part === "stage" ? address.stage : null);
     }
-    const item = address.kind === "walk" ? address.item : "id" in address ? address : null;
+    const item = address.kind === "walk" ? address.item
+      : "id" in address && address.kind !== "ruling" ? address : null;
     return item ? itemMarker({ kind: item.kind, round: round.name })?.key ?? null : null;
   }
 
@@ -914,7 +920,7 @@ export class RoundsPage extends LitElement {
       const item = this.#itemOf(address)!;
       head = { title: view.title, sub: view.sub, cell: { ...DONE, state: "yours", settled: false } };
       body = html`<div class="question">${view.text}</div>
-        ${view.lines.map((one) => html`<div class="dim">${one}</div>`)}
+        ${view.lines.map((one) => html`<div class="dim keeps">${one}</div>`)}
         ${this.#itemBody(item, read.record, view, value)}
         ${view.passage ? this.#passage(view.passage) : nothing}`;
       foot = this.#itemFoot(item, read.record, view, value);
@@ -1020,10 +1026,12 @@ export class RoundsPage extends LitElement {
   }
 
   #piece(piece: Piece): TemplateResult {
-    const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""}`;
+    const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""} ${piece.keepsBreaks ? "keeps" : ""}`;
     if (piece.open) {
       const to = piece.open;
-      return html`<button type="button" class="linkish ${classes}" @click=${() => this.#open(to)}>${piece.text}</button> `;
+      // A ruling opened from a card hangs where the card did.
+      const anchor = to.kind === "ruling" ? this.#anchor : undefined;
+      return html`<button type="button" class="linkish ${classes}" @click=${() => this.#open(to, { anchor })}>${piece.text}</button> `;
     }
     if (piece.session) {
       const route = `session/${encodeURIComponent(piece.session)}`;
@@ -1085,7 +1093,7 @@ export class RoundsPage extends LitElement {
   /** The draft the open form makes; null when it holds no answer. */
   #formDraft(item: ItemRef, record: RecordValue): Draft | null {
     const form = this.#form;
-    const about = record.item?.text ?? "";
+    const about = record.item?.text ?? record.ruling?.text ?? "";
     const text = form.text.trim();
     if (form.correcting) return text ? draftOf(item.holder, form.correcting, "correct", { text, about }) : null;
     if (item.kind === "question" && record.item?.state === "parked") return draftOf(item.holder, item.id, "unpark", { about });
@@ -1189,31 +1197,23 @@ export class RoundsPage extends LitElement {
     </section>`;
   }
 
-  /** The tray's rows' host: this page's tray, To choice, sending and read-back. */
+  /** The tray's rows' host: this page's tray, To choice, sending and correction. */
   #trayHost(value: Board): TrayHost {
     return {
       tray: this.#tray, reach: this.#reach(value), today: value.today, sending: this.#sending, editing: this.#editing,
       edit: (act) => { this.#editing = act; this.requestUpdate(); },
       send: (drafts) => void this.#send(drafts),
-      readBack: (draft) => this.#readBack(draft),
+      correction: (draft) => this.#correction(draft),
       redraw: () => this.requestUpdate(),
     };
   }
 
-  /** `That's what I said` and `Not what I said…` on a recorded answer. */
-  #readBack(draft: Draft): TemplateResult | typeof nothing {
-    const ruling = readBackOf(draft);
+  /** `Not what I said…` on a line of a receipt that names a recorded ruling. */
+  #correction(draft: Draft): TemplateResult | typeof nothing {
+    const ruling = correctableRuling(draft);
     if (ruling === null) return nothing;
-    const said = this.#tray.of(draft.holder, ruling);
-    // A read-back recorded, told or not, is not offered again.
-    if (said?.kind === "read-back" && ["recorded", "recorded-not-told"].includes(said.receipt?.state ?? "")) {
-      return nothing;
-    }
     const correcting = this.#form.correcting === ruling;
     return html`<div class="acts">
-      <button type="button" class="btn" ?disabled=${this.#sending}
-        @click=${() => void this.#send([this.#addDraft(draftOf(draft.holder, ruling, "read-back", { about: draft.about }))])}>
-        That's what I said</button>
       <button type="button" class="btn" aria-expanded=${correcting ? "true" : "false"} @click=${() => {
           this.#form = { ...EMPTY_FORM, correcting: correcting ? null : ruling };
           this.requestUpdate();
@@ -1281,8 +1281,8 @@ export class RoundsPage extends LitElement {
             this.requestUpdate(); }}></label>`;
     } else if (answerable && item.kind === "decision") {
       form = html`<div class="acts">${choose("accept", "Accept")}${choose("reject", "Reject")}</div>`;
-    } else if (answerable && item.kind === "shown") {
-      form = html`<div class="acts">${choose("read-back", "That's what I said")}<button type="button" class="btn"
+    } else if (answerable && item.kind === "ruling") {
+      form = html`<div class="acts"><button type="button" class="btn"
           aria-expanded=${this.#form.correcting ? "true" : "false"} @click=${() => {
             this.#form = { ...EMPTY_FORM, correcting: this.#form.correcting ? null : item.id };
             this.requestUpdate();

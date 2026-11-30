@@ -20,17 +20,16 @@ open question marked answered, an agent's to word; each parked question with wha
 waits for; each open waiting item of an open round (one the lead marked misfiled listed
 apart); each major decision of one not yet ruled (the operator's to rule only where it
 is put to the operator, `decisions.not_put`) and each minor one that is the operator's;
-each project's rulings not yet shown to the operator; and each open build of its rounds
-that is idle, gone, empty or unclear, that shares commits with another, or that git
-could not read. The question rows are the ones a project's questions export holds, from
-the same function, so the two never differ. A waiting item is no question, and is in no
-export.
+and each open build of its rounds that is idle, gone, empty or unclear, that shares
+commits with another, or that git could not read. The question rows are the ones a
+project's questions export holds, from the same function, so the two never differ. A
+waiting item is no question, and is in no export.
 
 Its lines list the operator's own items first, under "Waiting on you": open questions
-not marked answered, decisions put to the operator, jobs (waiting items `B<n>.W<k>` not
-marked misfiled) and rulings to read back. Everything else is agents' work, under "Owed
-by agents, not you". **The summary** (`summary`) counts only the operator's items, by
-kind and by project, in one line.
+not marked answered, decisions put to the operator and jobs (waiting items `B<n>.W<k>`
+not marked misfiled). Everything else is agents' work, under "Owed by agents, not you".
+**The summary** (`summary`) counts only the operator's items, by kind and by project,
+in one line.
 
 **The numbers** (`numbers`): the numbers of every closed round, or of one project's,
 summed key by key, read from what each round's closing event holds as the index keeps
@@ -61,7 +60,7 @@ from datetime import datetime
 from moxi import store
 
 from . import (builds, checking, decisions, export, folders, index, leads, log,
-               open_builds, questions, shown, steps, waits)
+               open_builds, questions, steps, waits)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -71,14 +70,12 @@ from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
 @dataclass(frozen=True)
 class Project:
     """What one project gives a listing, read once: its rounds folder, its own log and
-    its rounds as the index answers for them, its question rows, and its rulings not
-    yet shown. The last two are None when the project's own log can't be read, and
-    `unreadable` then holds its error."""
+    its rounds as the index answers for them and its question rows. The rows are None
+    when the project's own log can't be read, and `unreadable` then holds its error."""
 
     home: folders.Home
     rounds: tuple[index.Summary, ...] = ()
     rows: export.Rows | None = None
-    back: shown.ReadBack | None = None
     unreadable: Unreadable | None = None
     settings: object = None
     builds: tuple = ()
@@ -96,21 +93,12 @@ def _parked(summary: index.Summary, project: Project) -> int:
                for entry in export.of_log(summary, settings=project.settings))
 
 
-def _not_shown(summary: index.Summary, project: Project) -> int | None:
-    if project.back is None:
-        # Whether a ruling is shown is in the project's own log too, which can't be
-        # read: the count is not known, and is not given as none.
-        return None
-    return sum(row.holder == summary.name for row in project.back.rows)
-
-
 #: What is counted for each round of the rounds listing: the key of the count as
 #: data, what it is called in a line, and the function that counts it from the round's
 #: summary and its project. A count that can't be known is None.
 COUNTS: tuple[tuple[str, str, Callable[[index.Summary, Project], int | None]], ...] = (
     ("open", "open questions", _open),
-    ("parked", "parked", _parked),
-    ("not_shown", "rulings not shown", _not_shown))
+    ("parked", "parked", _parked))
 
 
 def _step(summary: index.Summary, project: Project,
@@ -370,32 +358,6 @@ def _prepared(data) -> str:
     return "current" if data.get("current") else questions.OTHER_OPTIONS
 
 
-def _lists(project: Project) -> Sequence:
-    return [project.back] if project.back.rows else []
-
-
-def _lists_data(lists: Sequence) -> list:
-    return [{"project": back.project, **export.read_back_data(back)} for back in lists]
-
-
-def _list_lines(lists: Sequence, now: str) -> list[str]:
-    lines = []
-    for back in lists:
-        lines.append(f"  {back.project}, {back.heading}; once the operator has read them: moxi "
-                     f"rounds rule {back.project} {shown.READBACK}{back.through} "
-                     "--record PTR")
-        for row in back.rows:
-            line = (f"    {row.holder} {row.id}: "
-                    f"{row.rules if row.text is None else row.text} "
-                    f"(record: {row.record}")
-            if row.supersedes is not None:
-                line += f"; replaces {row.supersedes}"
-            if row.revokes is not None:
-                line += f"; takes back {row.revokes}"
-            lines.append(line + ")")
-    return lines
-
-
 @dataclass(frozen=True)
 class WaitRow:
     """An open waiting item of an open round, as the index keeps it: the `round` that
@@ -482,7 +444,6 @@ WAITING: tuple[Kind, ...] = (
     Kind("waits", _waits, _builds_data, _wait_lines),
     Kind("misfiled", _misfiled, _builds_data, _wait_lines),
     Kind("decisions", _decisions, _entries_data, _decision_lines),
-    Kind("not_shown", _lists, _lists_data, _list_lines),
     Kind("builds", _builds_to_look_at, _builds_data, _build_lines))
 
 
@@ -511,8 +472,7 @@ SECTIONS: tuple[tuple[str, tuple[tuple[str, str, Callable | None], ...]], ...] =
     (YOURS, (
         ("open", "open questions", None),
         ("decisions", "decisions to rule", _put),
-        ("waits", "jobs: waiting items only you can do", _job),
-        ("not_shown", "rulings to read back", None))),
+        ("waits", "jobs: waiting items only you can do", _job))),
     (AGENTS, (
         ("answered", "questions you answered, to word and record", None),
         ("waits", "fixes a rejected decision owes", _fix),
@@ -548,9 +508,8 @@ def waiting(project: str | None = None, *, settings=None,
             read_git: bool = True) -> Waiting:
     """What waits on the operator across every project, or in `project`. `settings` is
     what `settings.load()` gives, read now when left out, and `now` the second the
-    listing is computed in, which every project's list of rulings not yet shown is
-    computed in too. With `refresh` false the index is left as it is, and a log it is
-    behind on is read itself. `given` is the projects as `projects` read them, for a
+    listing is computed in. With `refresh` false the index is left as it is, and a log
+    it is behind on is read itself. `given` is the projects as `projects` read them, for a
     caller that read them already (`project`, `settings` and `refresh` are then not
     used). With `read_git` false git is not read, and no build is listed.
 
@@ -569,8 +528,7 @@ def waiting(project: str | None = None, *, settings=None,
             for one in readable]
     unreadable = [one.unreadable.reason for one in found if one.unreadable is not None]
     for one in readable:
-        unreadable += [error.reason
-                       for error in (*one.rows.unreadable, *one.back.unreadable)]
+        unreadable += [error.reason for error in one.rows.unreadable]
     return Waiting(
         computed=now, project=given.project,
         found=tuple((kind.key, tuple(row for one in readable for row in kind.rows(one)))
@@ -604,13 +562,10 @@ def waiting_as_text(listing: Waiting) -> str:
 COUNTED: tuple[tuple[str, str, Callable | None, str, str], ...] = (
     ("questions", "open", None, "question", "questions"),
     ("decisions", "decisions", _put, "decision", "decisions"),
-    ("jobs", "waits", _job, "job", "jobs"),
-    ("read_back", "not_shown", None, "ruling to read back", "rulings to read back"))
+    ("jobs", "waits", _job, "job", "jobs"))
 
 
 def _project_of(key: str, row) -> str:
-    if key == "not_shown":
-        return row.project
     holder = row.round if key == "waits" else row.holder
     return holder.partition("/")[0]
 
@@ -641,15 +596,12 @@ class Summary:
 
 def summary(listing: Waiting) -> Summary:
     """What waits on the operator in `listing`, counted: only the operator's own items,
-    questions not marked answered, decisions put to the operator, jobs and rulings to
-    read back. Agents' work is not counted."""
+    questions not marked answered, decisions put to the operator and jobs. Agents' work
+    is not counted."""
     found = dict(listing.found)
     counts, by_project = [], {}
     for key, kind, keep, _one, _many in COUNTED:
         rows = [row for row in found[kind] if keep is None or keep(row)]
-        if kind == "not_shown":
-            # A project's list of rulings not yet shown is one row; each ruling counts.
-            rows = [back for back in rows for _row in back.rows]
         counts.append((key, len(rows)))
         for row in rows:
             name = _project_of(kind, row)
@@ -661,8 +613,8 @@ def summary(listing: Waiting) -> Summary:
 
 def summary_as_text(counted: Summary) -> str:
     """The summary as one line, ending in a line break, and a line more when logs or
-    rounds folders could not be read: `Waiting on you: 5 questions, 2 decisions, 1 job,
-    3 rulings to read back (moxi 9, cloud-x 2).`, or `Nothing waits on you.`"""
+    rounds folders could not be read: `Waiting on you: 5 questions, 2 decisions, 1 job
+    (moxi 6, cloud-x 2).`, or `Nothing waits on you.`"""
     if counted.total == 0:
         lines = ["Nothing waits on you."]
     else:
@@ -849,7 +801,6 @@ def _project(home: folders.Home, settings, now: str) -> Project:
     found = tuple(index.rounds(home.project, home.rounds_dir))
     try:
         return Project(home, found, export.waiting(home, settings=settings),
-                       shown.unshown(home.project, settings=settings, now=now),
                        settings=settings)
     except Unreadable as exc:
         return Project(home, found, unreadable=exc, settings=settings)

@@ -136,7 +136,7 @@ def test_a_parked_question_is_widened_and_stays_parked(rounds, capsys):
                                                                "withdrawn")])
 def test_a_ruled_or_withdrawn_question_is_not_widened(rounds, capsys, item, state_word):
     ask("B1")
-    rule(item, text="It is so.")
+    rule(item, text="It is so.", said="the operator's words")
     before = round_log(rounds).read_bytes()
 
     assert mark("Q1", "--blocks", "all") == 3
@@ -175,7 +175,7 @@ def test_the_real_command_reopens_a_question(rounds, capsys):
 def test_only_a_parked_question_is_reopened(rounds, capsys, item, state_word):
     ask()
     if item is not None:
-        rule(item, text="It is so.")
+        rule(item, text="It is so.", said="the operator's words")
     before = round_log(rounds).read_bytes()
 
     assert mark("Q1", "--reopen") == 3

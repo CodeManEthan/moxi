@@ -11,8 +11,9 @@ it, the checklist marks it made and where they come from (the opening or a froze
 version, `checklist.marks_of`) when it marked any or a project it is weighed against has
 a checklist (`checklist.is_said`), the skips that stand, the newest frozen version of its
 design with what that version took away, and its stages; then its records, a section
-for each kind: its questions by state, each with who asked it and when; its own rulings, each with its pointer and whether
-the operator was shown it; and its history, every event, oldest first.
+for each kind: its questions by state, each with who asked it and when; its own rulings,
+each with its pointer, the operator's words kept with it, and the question or decision it
+answers with the option it chose; and its history, every event, oldest first.
 
 A round that is open is shown with what its close waits for, since no verb closes a
 round: it closes on the write that leaves nothing waited for. A round that has ended
@@ -59,10 +60,10 @@ from pathlib import Path
 
 from moxi import store
 
-from . import (builds, checking, checklist, ci, closing, decisions, drift, findings,
-               finish_actions, folders,
+from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
+               findings, finish_actions, folders,
                index, leads, log, numbers,
-               open_builds, places, questions, shown, sizing, skips, steps, tracing,
+               open_builds, places, questions, sizing, skips, steps, tracing,
                versions, waits)
 from . import settings as own
 from . import state as states
@@ -78,7 +79,7 @@ _STATES = (questions.OPEN, questions.PARKED, questions.LEFT, questions.RULED,
 @dataclass(frozen=True)
 class Shown:
     """One round as read: its name and folder, the state of its log, and the state of
-    its project's log, which says what the operator has read back. `notice` is the
+    its project's log. `notice` is the
     line to show while the log is known to have changed outside this machine.
 
     A round whose log can't be read has its error in `unreadable` and no `state`. When
@@ -241,29 +242,16 @@ def _blocks(value) -> str:
 
 
 def _rulings(found: Shown) -> list:
-    read = None if found.register is None else shown.through(found.register)
-    listed = []
-    for ruling in found.state.rulings:
-        if ruling.shown is not None or (read is not None and ruling.at <= read):
-            was_shown = True
-        else:
-            # With the project's log unreadable the operator's read-backs are not
-            # known, so a ruling with no mark is neither shown nor not.
-            was_shown = None if found.register is None else False
-        listed.append({
+    return [{
             "id": ruling.id, "text": ruling.text, "record": ruling.record,
             "reason": ruling.reason, "kind": ruling.kind, "rules": ruling.rules,
             "stages": (list(ruling.stages) if isinstance(ruling.stages, tuple)
                        else ruling.stages),
             "chose": ruling.chose, "by": ruling.actor, "at": ruling.at,
+            "said": ruling.said, "answers": answering.of(ruling, found.state),
             "supersedes": ruling.supersedes, "revokes": ruling.revokes,
-            "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by,
-            "shown": was_shown,
-            # Where the operator was shown it, when a mark says; a read-back names
-            # no place.
-            "shown_record": ruling.shown,
-            "read_back": read if was_shown and ruling.shown is None else None})
-    return listed
+            "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by}
+            for ruling in found.state.rulings]
 
 
 def _ruling_lines(listed: list) -> list[str]:
@@ -276,15 +264,9 @@ def _ruling_lines(listed: list) -> list[str]:
             ("supersedes", "replaces"), ("revokes", "takes back"),
             ("replaced_by", "replaced by"), ("revoked_by", "taken back by"))
             if one[key] is not None]
-        if one["shown_record"] is not None:
-            said.append(f"shown: {one['shown_record']}")
-        elif one["shown"]:
-            said.append(f"shown: read back through {one['read_back']}")
-        elif one["shown"] is None:
-            said.append("shown: not known")
-        else:
-            said.append("not shown")
         lines += [f"  {one['id']}: {one['rules'] if one['text'] is None else one['text']}",
+                  *(f"    {line}".replace("\n", "\n      ")
+                    for line in answering.lines(one["said"], one["answers"])),
                   f"    {'   '.join(said)}"]
         if one["reason"] is not None:
             lines.append(f"    reason: {one['reason']}")
@@ -1136,7 +1118,8 @@ def as_text(found: Shown) -> str:
     if found.notice is not None:
         lines.append(found.notice)
     if found.register_unreadable is not None:
-        lines.append("what the operator has read back is not known: "
+        lines.append("the project's log cannot be read, so its standing rulings and "
+                     f"the round's trace cannot be checked: "
                      f"{found.register_unreadable.reason}")
     for section in SECTIONS:
         lines += ["", *section.lines(shown_as[section.key])]

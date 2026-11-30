@@ -8,7 +8,7 @@
 // tests read the same words in any zone and locale.
 
 import type {
-  Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round, Shown,
+  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
   Since, Unreadable,
 } from "./feed.ts";
 
@@ -368,8 +368,12 @@ export function unreadableWords(one: Unreadable): string {
 
 // --- what waits on the operator ------------------------------------------------------------
 
-/** The four kinds of the operator's items, as the address and the record route name them. */
-export type ItemKind = "question" | "decision" | "wait" | "shown";
+/** The three kinds of the operator's items, as the address and the record route name them. */
+export type ItemKind = "question" | "decision" | "wait";
+
+/** What a popover of one thing opens, as the address and the record route name it: one
+ * of the operator's items, or one ruling of a round or a project. */
+export type ViewKind = ItemKind | "ruling";
 
 /** One item of the operator's, with where it is drawn. */
 export interface Item {
@@ -384,13 +388,13 @@ export interface Item {
 
 /** The column whose marker an item opens at. */
 export const ITEM_COLUMN: Record<ItemKind, string> = {
-  question: "docket", shown: "docket", decision: "ratify", wait: "close",
+  question: "docket", decision: "ratify", wait: "close",
 };
 
-const ITEM_ORDER: ItemKind[] = ["question", "shown", "decision", "wait"];
+const ITEM_ORDER: ItemKind[] = ["question", "decision", "wait"];
 
 /** Every item of the operator's, in the walk's order: the rounds in the board's order, and in each
- * its questions, its rulings to read back, its decisions and its jobs; then the items of
+ * its questions, its decisions and its jobs; then the items of
  * a project, or of a round not on the board, in that order by kind. A decision that says
  * why it is not put to the operator (`not_put`) is not the operator's and is left out. */
 export function itemsOf(board: Board, order: readonly string[] = board.rounds.map((one) => one.name)): Item[] {
@@ -399,8 +403,6 @@ export function itemsOf(board: Board, order: readonly string[] = board.rounds.ma
   const add = (kind: ItemKind, holder: string, id: string, text: string | null) =>
     all.push({ kind, holder, id, text, round: open.has(holder) ? holder : null });
   board.waiting.questions.forEach((one: Entry) => add("question", one.holder, one.id, one.text));
-  board.waiting.not_shown.forEach((back) => back.rows.forEach((one: Shown) =>
-    add("shown", one.holder, one.id, one.text)));
   board.waiting.decisions.filter((one: Entry) => !one.not_put)
     .forEach((one: Entry) => add("decision", one.holder, one.id, one.text));
   board.waiting.waits.forEach((one: Job) => add("wait", one.round, one.id, one.text));
@@ -413,8 +415,7 @@ export function itemsOf(board: Board, order: readonly string[] = board.rounds.ma
 }
 
 /** The waiting line's counts, each a number and its words, in order; a kind with none
- * is left out: `38` `questions in 10 rounds`, `4` `decisions`, `5` `jobs`, `3` `rulings to
- * read back`. */
+ * is left out: `38` `questions in 10 rounds`, `4` `decisions`, `5` `jobs`. */
 export function waitingCounts(board: Board): { n: string; words: string }[] {
   const items = itemsOf(board);
   const of = (kind: ItemKind) => items.filter((one) => one.kind === kind);
@@ -429,8 +430,6 @@ export function waitingCounts(board: Board): { n: string; words: string }[] {
   if (decisions) made.push({ n: String(decisions), words: decisions === 1 ? "decision" : "decisions" });
   const jobs = of("wait").length;
   if (jobs) made.push({ n: String(jobs), words: jobs === 1 ? "job" : "jobs" });
-  const back = of("shown").length;
-  if (back) made.push({ n: String(back), words: back === 1 ? "ruling to read back" : "rulings to read back" });
   return made;
 }
 
@@ -458,15 +457,23 @@ export function walkStep(at: number, step: number, n: number): number {
 
 // --- addresses -----------------------------------------------------------------------------
 
+/** The address of one of the operator's items. */
+export type ItemAddress = { kind: ItemKind; holder: string; id: string };
+
 /** What the page has open, as its address names it. */
 export type Address =
   | { kind: "round"; round: string }
   | { kind: "step"; round: string; column: string; stage: string | null }
-  | { kind: ItemKind; holder: string; id: string }
-  | { kind: "walk"; item: { kind: ItemKind; holder: string; id: string } | null }
+  | ItemAddress
+  | { kind: "ruling"; holder: string; id: string }
+  | { kind: "walk"; item: ItemAddress | null }
   | { kind: "key" };
 
-const ITEM_KINDS: readonly string[] = ["question", "decision", "wait", "shown"];
+const ITEM_KINDS: readonly string[] = ["question", "decision", "wait"];
+/** The kinds an address names one thing by: an item's, and `ruling`. A `shown/` address,
+ * the older name of a ruling's, opens the ruling. */
+const VIEW_KINDS: readonly string[] = [...ITEM_KINDS, "ruling"];
+const OLD_KINDS: Record<string, ViewKind> = { shown: "ruling" };
 const enc = encodeURIComponent;
 
 function holderSegments(holder: string): string {
@@ -502,7 +509,7 @@ export function parseAddress(route: string): Address | null {
   if (kind === "walk") {
     if (words.length === 1) return { kind: "walk", item: null };
     const item = parseAddress(parts.slice(1).join("/"));
-    return item && ITEM_KINDS.includes(item.kind) ? { kind: "walk", item: item as Extract<Address, { id: string }> }
+    return item && ITEM_KINDS.includes(item.kind) ? { kind: "walk", item: item as ItemAddress }
                                                   : null;
   }
   if (!project || !slug) return null;
@@ -510,8 +517,9 @@ export function parseAddress(route: string): Address | null {
   if (kind === "step" && slug !== "-" && (rest.length === 1 || rest.length === 2) && rest[0]) {
     return { kind: "step", round: `${project}/${slug}`, column: rest[0], stage: rest[1] || null };
   }
-  if (ITEM_KINDS.includes(kind) && rest.length === 1 && rest[0]) {
-    return { kind: kind as ItemKind, holder: holder(project, slug), id: rest[0] };
+  const named = OLD_KINDS[kind] ?? kind;
+  if (VIEW_KINDS.includes(named) && rest.length === 1 && rest[0]) {
+    return { kind: named as ViewKind, holder: holder(project, slug), id: rest[0] };
   }
   return null;
 }
@@ -529,14 +537,14 @@ export function recordQuery(address: Address): string | null {
   }
 }
 
-/** The record route's query for one ruling of a round or project, read whether or not it
- * was shown, with the newest ruling that replaces it. */
+/** The record route's query for one ruling of a round or project, with the newest ruling
+ * that replaces it. */
 export function rulingQuery(holder: string, id: string): string {
   return `api/record?what=ruling&round=${enc(holder)}&id=${enc(id)}`;
 }
 
-const ITEM_NOUNS: Record<ItemKind, string> = {
-  question: "Question", decision: "Decision", wait: "Job", shown: "Ruling",
+const ITEM_NOUNS: Record<ViewKind, string> = {
+  question: "Question", decision: "Decision", wait: "Job", ruling: "Ruling",
 };
 
 /** What an address names, for the foot when it is no longer open:
@@ -552,7 +560,8 @@ export function noLongerOpen(address: Address): string {
 }
 
 /** Whether an address still names something the board holds. A step's round is open,
- * a card's round is open or closed, and an item is waiting. */
+ * a card's round is open or closed, and an item is waiting. A ruling is not on the board:
+ * its address opens whatever waits, and its record says whether there is such a ruling. */
 export function isOpenNow(address: Address, board: Board): boolean {
   const items = itemsOf(board);
   const hasItem = (kind: ItemKind, holder: string, id: string) =>
@@ -565,13 +574,14 @@ export function isOpenNow(address: Address, board: Board): boolean {
     case "walk": return items.length > 0 && (address.item === null
       || hasItem(address.item.kind, address.item.holder, address.item.id));
     case "key": return true;
+    case "ruling": return true;
     default: return hasItem(address.kind, address.holder, address.id)
       || (address.kind === "question" && parkedOf(board, address.holder, address.id) !== null);
   }
 }
 
 /** An item's address. */
-export function itemAddress(item: Item): Address {
+export function itemAddress(item: Item): ItemAddress {
   return { kind: item.kind, holder: item.holder, id: item.id };
 }
 
@@ -584,11 +594,13 @@ export function itemMarker(item: Pick<Item, "kind" | "round">): { round: string;
 // --- popovers ------------------------------------------------------------------------------
 
 /** A piece of a popover's line: text, in mono for a command, path or commit; `tone`
- * for a done or failed word or a dim one; `open` an address it opens; `session` a Live
+ * for a done or failed word or a dim one; `keepsBreaks` for text whose line breaks are
+ * kept, such as the operator's words; `open` an address it opens; `session` a Live
  * sessions row it links to. */
 export interface Piece {
   text: string;
   mono?: boolean;
+  keepsBreaks?: boolean;
   tone?: "done" | "failed" | "dim" | "strong";
   open?: Address;
   session?: string;
@@ -831,7 +843,8 @@ export function stepHead(record: RecordValue, cell: Cell | null): { title: strin
   return { title: stepName(record.column ?? "", record.stage ?? null), sub: `${name}, ${state}${word}` };
 }
 
-/** A round's card: its head and sections. */
+/** A round's card: its head and sections. Each row of its newest rulings opens that
+ * ruling's view by its id. */
 export function cardView(record: RecordValue, ctx: Context): { title: string; sub: string; sections: Section[] } {
   const facts: Row[] = [];
   const fact = (key: string, value: string | null | undefined, mono = false) => {
@@ -862,9 +875,14 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
       tone: one.weight === "bad" ? "failed" : one.weight === "yours" ? "strong" : undefined }))]));
   }
   if (record.newest_rulings?.length) {
-    made.push(section("Newest rulings", record.newest_rulings.map((one): Row => [
-      { text: `${one.id} `, tone: "strong" }, { text: one.text ?? "" },
-      { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" },
+    const holder = record.name ?? "";
+    // Each ruling with the operator's words and the question it answers beneath it.
+    made.push(section("Newest rulings", record.newest_rulings.flatMap((one): Row[] => [
+      [holder ? { text: one.id, tone: "strong", open: { kind: "ruling", holder, id: one.id } }
+              : { text: `${one.id} `, tone: "strong" },
+       { text: one.text ?? "" },
+       { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" }],
+      ...rulingWords(one.said, one.answers).map((text): Row => [{ text, tone: "dim", keepsBreaks: true }]),
     ])));
   }
   const events = eventsSection(record.events ?? [], ctx);
@@ -900,8 +918,8 @@ export function passageText(text: string): string {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** A waiting item's popover: its head, its text, its lines, its options, its passage and
- * the command that records an answer. */
+/** A waiting item's or a ruling's popover: its head, its text, its lines, its options, its
+ * passage and the command that records an answer. */
 export interface ItemView {
   title: string;
   sub: string;
@@ -941,10 +959,21 @@ export function sinceWords(since: Since | null | undefined): string {
   return `Ruled since it was asked: ${said.join(", ")}${more > 0 ? ` (and ${more} more)` : ""}.`;
 }
 
+/** The lines said under a ruling's sentence: the operator's words kept with it, then the
+ * question or decision it answers, and the option it chose by key and line. */
+export function rulingWords(said: string | null | undefined, answers: Answered | null | undefined): string[] {
+  const lines = said ? [`Said: ${said}`] : [];
+  if (!answers) return lines;
+  lines.push(`Answers ${answers.id}: ${answers.text ?? ""}`.trim());
+  if (answers.chose) lines.push(`Chose ${answers.chose}${answers.line ? `: ${answers.line}` : ""}`);
+  return lines;
+}
+
 export function itemView(record: RecordValue, ctx: Context): ItemView {
   const item = record.item ?? ({} as NonNullable<RecordValue["item"]>);
-  const kind = (record.what ?? "question") as ItemKind;
-  const holder = item.holder ?? item.round ?? "";
+  const kind = (record.what ?? "question") as ViewKind;
+  const ruling = kind === "ruling" ? record.ruling ?? null : null;
+  const holder = ruling ? record.holder ?? "" : item.holder ?? item.round ?? "";
   const asked = (verb: string) => (item.at ? `${verb} ${ageWord(item.at, ctx.now)} ago` : "");
   const lines: string[] = [];
   let options: ItemView["options"] = [];
@@ -967,13 +996,19 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     const from = [item.by ? `Asked by ${item.by}` : "Asked", item.report ? `in ${item.report}` : "",
                   item.at ? timeWord(item.at, ctx.today, ctx.clock) : ""].filter(Boolean).join(" ");
     lines.push(`${from}.`, HOLDS_CLOSE);
-  } else {
-    if (item.record) lines.push(`Recorded ${item.record}.`);
-    if (item.at) lines.push(`Ruled ${timeWord(item.at, ctx.today, ctx.clock)}.`);
+  } else if (ruling) {
+    lines.push(...rulingWords(ruling.said, ruling.answers));
+    if (ruling.record) lines.push(`Recorded ${ruling.record}.`);
+    if (ruling.at) lines.push(`Ruled ${timeWord(ruling.at, ctx.today, ctx.clock)}.`);
+    const newer = record.replaced_by;
+    if (newer) {
+      lines.push(`Replaced by ${newer.id}: ${newer.text ?? ""}`.trim());
+      lines.push(...rulingWords(newer.said, newer.answers));
+    }
   }
-  const noun = kind === "shown" ? `Ruling ${item.id}, to read back` : `${ITEM_NOUNS[kind]} ${item.id}`;
-  return { title: noun, sub: holder.includes("/") ? slugOf(holder) : `${holder}, the project`,
-           text: item.text ?? "", lines: lines.filter((one) => one !== "."), options, passage,
+  const id = ruling ? ruling.id : item.id;
+  return { title: `${ITEM_NOUNS[kind]} ${id}`, sub: holder.includes("/") ? slugOf(holder) : `${holder}, the project`,
+           text: (ruling ? ruling.text : item.text) ?? "", lines: lines.filter((one) => one !== "."), options, passage,
            answer: record.answer ?? "" };
 }
 

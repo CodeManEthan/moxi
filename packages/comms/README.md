@@ -505,9 +505,14 @@ reads adds to it when installed:
   words, the next keep-alive at the end of a warm `Cache` line where launcher gives one
   (`kept warm while 1 agent works, next keep-alive 19:49`, or `next keep-alive due` once
   that time has come), and the row for a warm session waiting on other agents with nothing
-  keeping it warm, a warning with nothing to press: keep-warm is set at launch. Without
-  launcher, or while its read fails: none of these, the cache fact from comms alone, and
-  the empty state gives the command instead of `Launch one from Home`.
+  keeping it warm, a warning with nothing to press: keep-warm is set at launch. A closed
+  row whose top case is mail and that no session holds also links `Launch`, which opens
+  Home's box filled with that name (`/m/ui/box/name/<name>`) and applies no preset, or,
+  for a name that is a seat's identity, on that seat with its preset. A name a session
+  holds draws no `Launch`. Without launcher, and on the phone, where Home seats no box,
+  that link is absent. Without launcher, or while its read fails: none of these, the
+  cache fact from comms alone, and the empty state gives the command instead of
+  `Launch one from Home`.
 - **connector**: the words `Claude's apps, through the connector` as the where of the
   name the connector's binding holds. Without it, that row has no where.
 - **cache**: the cache fact, `Deliver`, the `held until its next turn` words and the
@@ -542,8 +547,7 @@ release or the next change), newest first, even after the binding has ended.
 count each, and how many messages it wrote. comms keeps a session's spans for 90 days
 after they end, at most 10,000 of them; past that a session reads as never bound.
 
-Not on the page yet: launching an agent from a name with mail (`Launch`), and whether a
-session's turn is open.
+Not on the page yet: whether a session's turn is open.
 
 ### The row on Home
 

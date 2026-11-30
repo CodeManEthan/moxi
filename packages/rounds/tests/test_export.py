@@ -1,6 +1,5 @@
 """`moxi rounds list ROUND|PROJECT --questions`: the questions that wait on the operator,
-written out as markdown, as data and as two files, with the rulings not yet shown to
-the operator after them."""
+written out as markdown, as data and as two files."""
 
 from __future__ import annotations
 
@@ -102,7 +101,7 @@ def test_the_markdown_the_data_and_the_two_files_hold_the_same_entries(
     ask(text=OTHER, at=T2, blocks="B2")
     ask(text=THIRD, at=T3)
     park(A, "Q3", until="B2")
-    rule(text=RULED, at=T4)
+    rule(text=RULED, said="the operator's words", at=T4)
     out = tmp_path / "out"
 
     markdown = printed(capsys, A, "--questions")
@@ -138,7 +137,7 @@ def test_an_export_is_of_what_the_records_say_when_it_is_asked_for(rounds):
     ask()
     first = export.questions_of(A)
     ask(text=OTHER, at=T2)
-    rule(item="Q1", text="Prose follows the settings.", at=T3)
+    rule(item="Q1", text="Prose follows the settings.", said="the operator's words", at=T3)
 
     assert [entry.id for entry in first.entries] == ["Q1"]
     assert [entry.id for entry in export.questions_of(A).entries] == ["Q2"]
@@ -160,7 +159,7 @@ def test_the_export_says_what_it_is_of_and_when_it_was_computed(rounds):
         "computed": NOW}
     assert list(of_round) == ["of", "project", "round", "view", "computed", "entries",
                               "ratify", "covers", "later", "not_ratified", "ended", "left",
-                              "unreadable", "read_back"]
+                              "unreadable"]
     assert (of_project["ratify"], of_project["covers"], of_project["later"]) == (
         None, None, [])
 
@@ -245,7 +244,7 @@ def test_no_form_of_an_export_changes_a_byte_of_a_log_or_of_the_index(
     ask(options=["a=one line", "b=another line"])
     ask("proj-a", at=T2)
     park(A, "Q1")
-    rule(text=RULED, at=T4)
+    rule(text=RULED, said="the operator's words", at=T4)
     before = store(rounds)
     assert any(path.endswith("index.db") for path in before)
 
@@ -443,7 +442,7 @@ def test_the_docket_holds_every_open_question_of_the_round(rounds):
     ask(text="Is a fourth one listed?", at=T4, options=["a=yes", "b=no"])
     ask(text="Is one that was ruled listed?", at=T4)
     ask(text="Is one that was withdrawn listed?", at=T4)
-    rule(item="Q5", text="No.", at=T5)
+    rule(item="Q5", text="No.", said="the operator's words", at=T5)
     rule(item="withdraw:Q6", at=T6)
     ask(B, at=T4)
 
@@ -538,7 +537,7 @@ def test_a_projects_export_holds_its_list_and_every_open_round(rounds, capsys):
     ask(B, text="Is one that was ruled listed?", at=T4)
     park("proj-a", "P2")
     park(A, "Q2", at=T6)
-    rule(B, item="Q2", text="No.", at=T6)
+    rule(B, item="Q2", text="No.", said="the operator's words", at=T6)
 
     found = export.questions_of("proj-a")
     markdown = printed(capsys, "proj-a", "--questions")
@@ -562,7 +561,7 @@ def test_a_projects_export_holds_no_question_of_a_round_that_was_dropped(
     ask(A, at=T2)
     ask(B, text=THIRD, at=T2)
     ask(B, text=OTHER, at=T2)
-    rule(B, item="Q2", text="It is.", at=T3)
+    rule(B, item="Q2", text="It is.", said="the operator's words", at=T3)
     dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T4)
     # An answer taken back after the drop leaves its question unanswered in a round
     # that takes no answer: it is not put to the operator from there.
@@ -619,71 +618,6 @@ def test_a_view_on_a_project_is_refused(rounds, capsys):
     assert "run: moxi rounds list proj-a --questions" in captured.err
     with pytest.raises(Refused):
         export.questions_of("proj-a", view="docket")
-
-
-# -- the rulings not yet shown -----------------------------------------------------------
-
-def test_every_export_ends_with_the_rulings_not_yet_shown_which_are_no_entries(
-        rounds, capsys):
-    ask()
-    ruling.rule(A, text=RULED, record="comms:12", by="planner", at=T2)
-    ruling.rule("proj-a", text="Rows keep their format.", record="comms:13",
-                by="planner", at=T3)
-    ruling.rule(B, text="A ruling of the other round.", record="comms:15",
-                by="planner", at=T4)
-
-    for name in (A, B, "proj-a"):
-        found = export.questions_of(name).data()
-        markdown = printed(capsys, name, "--questions")
-
-        assert found["read_back"]["through"] == T4
-        assert [(row["holder"], row["id"]) for row in found["read_back"]["rows"]] == [
-            (A, "C1"), ("proj-a", "S1"), (B, "C1")]
-        assert found["read_back"]["rows"][0] == {
-            "holder": A, "id": "C1", "text": RULED, "rules": None,
-            "record": "comms:12", "supersedes": None, "revokes": None, "at": T2}
-        assert all(entry["id"].startswith(("Q", "P")) for entry in found["entries"])
-        # A ruling made since a question was asked rides on it; no ruling is an entry.
-        assert RULED not in json.dumps([
-            {key: value for key, value in entry.items() if key != "since"}
-            for entry in found["entries"]])
-        last = markdown.split("\n## ")[-1]
-        assert last.startswith("Rulings not yet shown to the operator\n")
-        assert f"not yet shown, through {T4}\n" in last
-        assert f"- {A} C1: {RULED} (record: comms:12)" in last
-        assert f"moxi rounds rule proj-a readback={T4} --record PTR" in last
-        assert "\n### " not in last
-        assert RULED not in markdown.split("## Rulings not yet shown")[0]
-
-
-def test_a_ruling_shown_is_off_the_list_and_one_that_replaces_says_so(rounds, capsys):
-    ruling.rule(A, text=RULED, record="comms:12", by="planner", at=T1)
-    ruling.rule(A, text="Usage is shown in the status line.", record="comms:13",
-                by="planner", at=T2)
-    ruling.rule(A, text="Usage is shown nowhere.", record="comms:16", by="planner",
-                at=T3, supersedes="C2")
-    ruling.rule("proj-a", item=f"readback={T1}", record="comms:20", by="planner",
-                at=T4)
-
-    found = export.questions_of(A).data()["read_back"]
-
-    assert [(row["id"], row["supersedes"]) for row in found["rows"]] == [
-        ("C2", None), ("C3", "C2")]
-    assert found["through"] == T3
-    assert f"- {A} C3: Usage is shown nowhere. (record: comms:16; replaces C2)" in (
-        printed(capsys, A, "--questions"))
-
-
-def test_with_every_ruling_shown_the_section_is_there_and_empty(rounds, capsys):
-    ask()
-
-    found = export.questions_of(A).data()
-    markdown = printed(capsys, A, "--questions")
-
-    assert found["read_back"] == {"through": None, "rows": []}
-    assert markdown.rstrip().endswith(
-        "## Rulings not yet shown to the operator\n\n"
-        "none, of the rulings of proj-a that could be read")
 
 
 # -- a round's export: the ratification --------------------------------------------------
@@ -905,8 +839,7 @@ def test_with_no_view_the_docket_comes_first_then_the_ratification(rounds, capsy
     assert ids(found.entries) == ["Q1", "B1.M1"]
     assert (ids(found.open), ids(found.decisions)) == (["Q1"], ["B1.M1"])
     assert "computed 2026-01-03T00:00:00Z: 1 open, 0 parked, 1 to ratify" in markdown
-    assert markdown.index("## Open") < markdown.index("## Ratification") < (
-        markdown.index("## Rulings not yet shown"))
+    assert markdown.index("## Open") < markdown.index("## Ratification")
     assert "Covers the finished builds: B1." in markdown
     assert ids(export.questions_of(A, view="docket").entries) == ["Q1"]
     ratified = export.questions_of(A, view="ratify")
@@ -1005,8 +938,7 @@ def test_a_round_whose_log_cant_be_read_is_not_exported_as_empty(rounds, capsys)
     assert found.data()["unreadable"] == [reason]
     assert ("## Logs that can't be read\n\nWhat these hold is not in this export.\n\n"
             f"- {reason}\n") in markdown
-    assert markdown.index("## Logs that can't be read") < markdown.index(
-        "## Rulings not yet shown")
+    assert markdown.rstrip().endswith(f"- {reason}")
 
 
 def test_help_says_what_list_does(capsys):

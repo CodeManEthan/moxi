@@ -52,8 +52,7 @@ from pathlib import Path
 
 from moxi import store
 
-from . import (builds, decisions, folders, log, paths, questions, readback, since, state,
-               versions)
+from . import builds, decisions, folders, log, paths, questions, since, state, versions
 from .errors import NoLog, Unreadable
 
 #: The schema, one step per version of it (`moxi.store.migrate`). A step is never
@@ -112,16 +111,12 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 31
+DERIVED = 32
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
-#: recorded as open or parked, and a ruling while no mark says it was shown. A
-#: project's read-backs are here too: a ruling they cover is shown with no mark, so
-#: the rulings not yet shown are read from the two kinds together.
+#: recorded as open or parked.
 QUESTION = "question"
-RULING = "ruling"
-READ_BACK = "read-back"
 #: A round's plan is here too: each stage it has, with whether its build is finished
 #: and the decisions that build's reports declared,
 #: the current version of its design
@@ -143,8 +138,8 @@ BUILD = "build"
 #: round's flow puts no decision to the operator (`not_ratified`), None when it does.
 WAIT = "wait"
 DECISION = "decision"
-#: And each ruling that stands, a read-back and a taking back aside: the rulings an
-#: open question shows as made since it was asked (`since`).
+#: And each ruling that stands, a parking, a skip and a taking back aside: the rulings
+#: an open question shows as made since it was asked (`since`).
 STANDING = "standing"
 
 
@@ -177,8 +172,7 @@ def _waits(folded: state.State):
 
 
 ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
-    QUESTION: questions.waiting, RULING: readback.unmarked,
-    READ_BACK: readback.read_backs, STAGE: _stages, VERSION: versions.newest,
+    QUESTION: questions.waiting, STAGE: _stages, VERSION: versions.newest,
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing}
@@ -630,7 +624,7 @@ def _drop(conn, project: str, slug: str) -> None:
         conn.execute(f"DELETE FROM {table} WHERE project = ? AND slug = ?", (project, slug))
 
 
-__all__ = ["STEPS", "DERIVED", "QUESTION", "RULING", "READ_BACK", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
+__all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "landings", "usable",

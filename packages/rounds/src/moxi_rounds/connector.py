@@ -14,11 +14,13 @@ When neither loads, importing this module raises `ImportError` with the reason.
 The section reads `moxi_rounds.api.operator_items()` and nothing else, so it runs no git
 and no other process. It shows the open questions and the unruled major decisions, titled
 `Questions and decisions for you`, in the shape the connector's interface gives the
-`questions` kind: the counts; one line counting the open waiting items and the rulings not
-yet shown, which says the waits may be agents' own work, when there are any; the
-questions by round, most first; the decisions the same way; a line when logs couldn't be
-read; then the newest items, filling what is left of `SECTION_MAX_LINES` lines. A round is named by its slug, with its project only when more
-than one project has items; a question on a project's own list by its project.
+`questions` kind: the counts; one line counting the open waiting items, which says how
+many are marked as agents' own work, when there are any; the questions by round, most
+first; the decisions the same way; a line when logs couldn't be read; then the newest
+items,
+filling what is left of `SECTION_MAX_LINES` lines. A round is named by its slug, with
+its project only when more than one project has items; a question on a project's own
+list by its project.
 
 Every line goes through secrets' `chat_redact`, with sessions' `cut_local` as its step
 between passes, so each local path in a question's text is cut to its last segment and
@@ -218,27 +220,19 @@ def _cut(line: str) -> str:
     return line[:LINE_MAX_CHARS - len(CUT)] + CUT
 
 
-def _also(waits: int, not_shown: int, misfiled: int) -> str | None:
-    """The line counting the open waiting items and the rulings not yet shown, or None
-    when there are neither. It says how many waits are marked as agents' own work."""
-    parts = []
+def _also(waits: int, misfiled: int) -> str | None:
+    """The line counting the open waiting items, or None when there are none. It says
+    how many waits are marked as agents' own work."""
     if waits == 1:
         if misfiled == 1:
-            parts.append("1 wait, marked as an agent's own work")
-        else:
-            parts.append("1 wait, which may be an agent's own work")
-    elif waits:
-        if misfiled == waits:
-            parts.append(f"{waits} waits, all marked as agents' own work")
-        else:
-            marked = f" ({misfiled} marked as such)" if misfiled else ""
-            parts.append(f"{waits} waits, which may include agents' own work{marked}")
-    if not_shown:
-        rulings = "ruling" if not_shown == 1 else "rulings"
-        parts.append(f"{not_shown} {rulings} not yet shown to you")
-    if not parts:
+            return "Also 1 wait, marked as an agent's own work."
+        return "Also 1 wait, which may be an agent's own work."
+    if not waits:
         return None
-    return f"Also {', and '.join(parts)}."
+    if misfiled == waits:
+        return f"Also {waits} waits, all marked as agents' own work."
+    marked = f" ({misfiled} marked as such)" if misfiled else ""
+    return f"Also {waits} waits, which may include agents' own work{marked}."
 
 
 def _by_where(label: str, names: Sequence[str]) -> str:
@@ -274,8 +268,7 @@ def section_lines(found: Mapping[str, Any], now: str,
                 f"{_counted(len(decisions), 'decision')} wait on you."]
     else:
         head = ["No questions or decisions wait on you in rounds."]
-    also = _also(int(found["waits"]), int(found["not_shown"]),
-                 int(found["waits"]) - len(found["jobs"]))
+    also = _also(int(found["waits"]), int(found["waits"]) - len(found["jobs"]))
     if also:
         head.append(also)
     if questions:
@@ -536,7 +529,7 @@ class Questions:
     def read(self):
         """The section's `Reading`: `off` with no lines when redaction or the path cut
         can't run, else the lines and the counts `questions`, `decisions`, `waits`,
-        `misfiled`, `not_shown` and `unreadable`."""
+        `misfiled` and `unreadable`."""
         reading = self.api.Reading
         try:
             redact = self.redaction()
@@ -552,7 +545,7 @@ class Questions:
         except Exception:  # noqa: BLE001 - a redaction that fails mid-read shows nothing
             return reading(state="off", why=NO_SECRETS)
         counts = {"questions": len(found["open"]), "decisions": len(found["decisions"]),
-                  "waits": int(found["waits"]), "not_shown": int(found["not_shown"]),
+                  "waits": int(found["waits"]),
                   "misfiled": int(found["waits"]) - len(found["jobs"]),
                   "unreadable": int(found["unreadable"])}
         return reading(lines=lines, counts=counts, unscanned=unscanned)

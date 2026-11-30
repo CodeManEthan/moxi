@@ -180,7 +180,7 @@ def test_the_operators_ruling_of_a_decision_is_one_event_of_substance_on_no_stag
     assert main(["rule", ROUND, "B1.M1=accept", "--record", SAID]) == 0
 
     out = capsys.readouterr().out
-    assert f"in answer to B1.M1: {RETRIED}" in out
+    assert f"answers B1.M1: {RETRIED}\nchose accept\n" in out
     event = log.read(log.round_log(round_dir))[-1]
     assert {key: event[key] for key in ("type", "rules", "chose", "kind", "stages")} == {
         "type": "ruling.recorded", "rules": "B1.M1=accept", "chose": "accept",

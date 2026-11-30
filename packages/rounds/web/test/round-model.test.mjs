@@ -20,7 +20,7 @@ const line = (kind, stage, cells, more = {}) => ({ kind, stage, branch: stage ? 
 function round(lines) {
   return {
     name: "kestrel/billing-export", project: "kestrel", slug: "billing-export", description: null, flow: "full",
-    standing: null, version: 1, step: null, counts: { open: 0, parked: 0, not_shown: 0 }, group: "moving", phrase: [],
+    standing: null, version: 1, step: null, counts: { open: 0, parked: 0 }, group: "moving", phrase: [],
     mine: 0, last_at: null, rev: "r1", lines, folds: { more: 0, landed: 0, not_started: { n: 0, ready: 0, held: 0, child: 0 } },
   };
 }
@@ -28,7 +28,7 @@ function round(lines) {
 function board(more = {}) {
   return {
     today: "2026-11-21", home: null, read_at: "2026-11-21T12:00:00Z", state: "up", detail: null, columns: COLUMNS,
-    waiting: { questions: [], decisions: [], waits: [], not_shown: [], parked: 0 },
+    waiting: { questions: [], decisions: [], waits: [], parked: 0 },
     recent: [], rounds: [], closed: [], unreadable: [], ...more,
   };
 }
@@ -69,7 +69,7 @@ test("the round's open questions are lines with what each holds", () => {
     { holder: "kestrel/billing-export", id: "Q1", text: "Which name?", blocks: ["B1"], blocks_word: null },
     { holder: "kestrel/billing-export", id: "Q2", text: "Why?", blocks: [], blocks_word: "all" },
     { holder: "kestrel/ledger", id: "Q1", text: "Elsewhere", blocks: [], blocks_word: null },
-  ], decisions: [], waits: [], not_shown: [], parked: 0 } });
+  ], decisions: [], waits: [], parked: 0 } });
   assert.deepEqual(questionLines(value, "kestrel/billing-export"), [
     { id: "Q1", text: "Which name?", holds: "Holds B1" }, { id: "Q2", text: "Why?", holds: "Holds every stage" }]);
 });

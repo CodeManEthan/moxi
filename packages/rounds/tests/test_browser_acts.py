@@ -4,7 +4,7 @@ kinds and reads `recorded, not told`, and an answer in the operator's own words 
 question answered with nobody told, since comms takes no message to anyone. One test per
 act: a pick with its receipt, and an own-words answer marked answered with nobody told
 (the sent receipt, which needs a message comms takes, is the in-process and Node
-tests'); a read-back from a
+tests'); a correction from a
 pick's receipt; a parked question opened from the foot and unparked; and a question the
 page parked itself, unparked from its popover while the park's row stands, then
 answered; and a question closed by an earlier ruling named in its popover."""
@@ -113,16 +113,20 @@ def test_a_pick_reads_its_receipt_and_own_words_nobody_can_be_told_are_marked_an
     expect(panel.locator(".pop")).to_contain_text("Recorded by this page at")
 
 
-def test_a_pick_is_read_back_from_its_receipt(shell, ui_page, ui_press):
+def test_a_pick_is_corrected_from_its_receipt(shell, ui_page, ui_press):
     panel = open_panel(ui_page, f"question/{ROUND}/Q3")
     pop = panel.locator(".pop")
     ui_press(pop.get_by_role("button", name="long the long header"))
     ui_press(pop.get_by_role("button", name="Send now to atlas"))
     receipt = pop.locator(".receipt")
     expect(receipt).to_contain_text("Recorded as C")
-    ui_press(receipt.get_by_role("button", name="That's what I said"))
-    read_back = tray(panel).locator(".trow").filter(has=ui_page.locator(".top", has_text="That's what I said"))
-    expect(read_back).to_contain_text("marked as read back")
+    expect(receipt.get_by_role("button", name="That's what I said")).to_have_count(0)
+    ui_press(receipt.get_by_role("button", name="Not what I said…"))
+    pop.get_by_role("textbox", name="What you said").fill("The short header, not the long one.")
+    ui_press(pop.get_by_role("button", name="Add to answers"))
+    correction = tray(panel).locator(".trow").filter(has=ui_page.locator(".top", has_text="Not what I said"))
+    expect(correction).to_contain_text("The short header, not the long one.")
+    expect(correction).to_contain_text("atlas words and records it")
 
 
 def test_a_parked_question_opens_from_the_foot_and_is_unparked(shell, ui_page, ui_press):

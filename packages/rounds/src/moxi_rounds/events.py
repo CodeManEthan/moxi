@@ -140,15 +140,16 @@ TYPES = _types(
     # ruling gives names that ruling, `answered_by`, as `C<n>`, `S<n>` or
     # `<round>:C<n>`. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
-    # earlier one back in `revokes`; the earlier ruling's line is never changed.
+    # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
+    # holds the operator's words, and the ask they answered, as whoever heard them
+    # wrote them down.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "answered_by"),
+               "settlement", "answered_by", "said"),
               required=("id", "record", "kind")),
-    # Rulings of this log were put in front of the operator: their ids, and the pointer
-    # to where the operator was shown them.
+    # An old event kept so logs that recorded it still load. Nothing writes one now.
     EventType("ruling.shown", ("ids", "record"), required=("ids", "record")),
     # A build began: its stage, repo, branch, the commit it was cut from, the branch it
     # is headed for, its worktree and scratch folder, its builder, the go pointer, the

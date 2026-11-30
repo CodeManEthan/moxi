@@ -12,7 +12,7 @@ this: whoever reads the question decides whether a ruling answers it.
 
 A ruling counts when it says something that could answer a question: one that stands on
 its own, an answer to a question, or a ruling of a decision (`SAYING`). A ruling that
-only moves the process on (a parking, a skip, a read-back, a taking back) does not,
+only moves the process on (a parking, a skip, a taking back) does not,
 nor does one replaced or taken back, nor an answer to the question itself. "After" is by
 the second each was recorded in.
 

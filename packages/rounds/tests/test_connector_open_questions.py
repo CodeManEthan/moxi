@@ -56,7 +56,7 @@ def job(holder=A, key="B1.W1", *, text="Approve access", at=T1):
 
 def found(open_=(), decisions=(), jobs=(), *, unreadable=0):
     return {"open": list(open_), "decisions": list(decisions), "jobs": list(jobs),
-            "answered": [], "owed": 0, "waits": len(jobs), "not_shown": 0,
+            "answered": [], "owed": 0, "waits": len(jobs),
             "unreadable": unreadable}
 
 

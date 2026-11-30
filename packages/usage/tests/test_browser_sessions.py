@@ -438,6 +438,26 @@ def test_the_arrow_keys_and_j_and_k_move_the_row_cursor_and_enter_opens_its_row(
     expect(view_of(panel).locator("[data-part=session-name]")).to_have_text(name)
 
 
+def test_the_cursor_row_and_its_checkbox_sit_inside_the_rows_box(page):
+    _panel, tab = sessions(page)
+    rows = rows_of(tab)
+    rows.first.focus()
+    page.keyboard.press("ArrowDown")
+    cursor = rows.nth(1)
+    expect(cursor).to_be_focused()
+    checkbox = cursor.locator(".chk")
+    box_rect = box_of(tab).bounding_box()
+    row_rect = cursor.bounding_box()
+    checkbox_rect = checkbox.bounding_box()
+    assert checkbox_rect["x"] - 4 >= box_rect["x"], (box_rect, checkbox_rect)
+    assert row_rect["x"] >= box_rect["x"] and checkbox_rect["x"] > row_rect["x"], (
+        box_rect, row_rect, checkbox_rect)
+    page.keyboard.press("Tab")
+    expect(checkbox).to_be_focused()
+    checkbox_rect = checkbox.bounding_box()
+    assert checkbox_rect["x"] - 4 >= box_rect["x"], (box_rect, checkbox_rect)
+
+
 def test_the_cursor_moves_past_the_rows_drawn_and_keeps_its_row_in_view(page):
     _panel, tab = sessions(page)
     chip(tab, "Last 30 days").click()
