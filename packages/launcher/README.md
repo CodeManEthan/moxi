@@ -1,6 +1,6 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code, Codex and Grok sessions. A launch is one call: it
+Moxi's launcher starts Claude Code, Codex, Grok and Muse sessions. A launch is one call: it
 takes at most one preset, lays the flags you type over it, checks the result against a
 catalog of each harness's flags, composes the command, writes a row to the launch log, and
 starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
@@ -93,6 +93,29 @@ harness itself), and park leaves it alone. A first turn on the command line of a
 found as a Windows `.cmd` or `.bat` file is refused (`batch-prompt`); launch headless
 there. `moxi launcher preview` prints a `removes:` line naming the environment names a
 launch takes out.
+
+**Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
+muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
+word after `muse`; `moxi launcher run --harness muse --target headless --brief-file
+BRIEF` runs `muse exec` with its first turn in a run file, passed with `--prompt-file`.
+A slot launch is refused (`no-mode`) for now. On Windows, where `muse` is the batch file
+`muse.cmd`, a terminal launch with a brief is refused (`batch-prompt`): launch it
+headless, or in the terminal without a brief. Muse has no folder flag: it works in the
+folder it starts in. `META_API_KEY` is taken out of every Muse launch's environment and
+of the doctor's help runs, so a run bills your Muse subscription. A passed-on
+`--contributor-mode off`, or a `-c`/`--config` key that starts with `contributor`, is
+refused: contributor mode stays as you set it in Muse, and `--contributor-mode on`
+passes on. Muse's approval and sandbox are posture rows (`approval_mode`,
+`permission_profile`, `disable_approval`, `disable_sandbox`, `sandbox_network`), so a
+launch that sets one off its default needs `--off-posture`; `--yolo` and a `-c` key that
+starts with `permissions.`, `approval` or `sandbox` are refused when passed on, as the
+posture rows they stand in for. Nobody answers a prompt in a headless run, so set
+`--approval-mode never --approval-judge off` (or `--disable-approval`), with
+`--disable-request-user-input`. `--trust-workspace` is the `trust_cwd` row, shared with
+Codex; `emit_json` (`--json`) and `max_model_steps` (a cap on the run's model steps) are
+headless only. Muse shares the `model` and `effort` rows, so a `[defaults] model` reaches
+every Muse launch; its effort takes none, minimal, low, medium, high, xhigh, max and
+ultra.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.

@@ -567,7 +567,14 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
     if row.type in ("int", "float"):
         return 3, {}
     if row.values:
-        return next(v for v in row.values if v != row.default), {}
+        # One that every harness's row of the name takes, where there is one, so a
+        # [defaults] value is no error for another harness: Muse's effort takes none,
+        # Claude's doesn't.
+        others = [catalog.row(harness, row.name) for harness in catalog.HARNESSES]
+        values = [v for v in row.values if v != row.default]
+        shared = [v for v in values
+                  if all(o is None or not o.values or v in o.values for o in others)]
+        return (shared or values)[0], {}
     if row.name == catalog.EXTRA:
         return ["--verbose"], {}
     if row.type == "list" or row.repeatable:

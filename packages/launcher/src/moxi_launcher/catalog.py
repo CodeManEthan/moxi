@@ -139,7 +139,7 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok")
+HARNESSES = ("claude", "codex", "grok", "muse")
 
 
 class _FromFiles(Mapping):
@@ -187,6 +187,8 @@ TAKES_POLICY = "takes_policy_directors"
 #: for the bypass and `--not-so-yolo` for approve-for-me. Grok's approve every tool
 #: (`--always-approve`, and its hidden `--yolo`) or add an allow rule (`--allow`, and the
 #: hidden `--allowedTools` and `--allowed-tools`), each what its permission mode sets.
+#: Muse's `--yolo` turns approval and the sandbox off and trusts the folder; it stands
+#: in for `disable_approval`.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
                "--allow-dangerously-skip-permissions": "permission_mode"},
@@ -200,6 +202,7 @@ POSTURE_FLAGS = {
              "--allow": "permission_mode",
              "--allowedTools": "permission_mode",
              "--allowed-tools": "permission_mode"},
+    "muse": {"--yolo": "disable_approval"},
 }
 #: Flags of turns' Codex host that a launch never passes on, though the host takes them,
 #: each with what to do instead. A thread is resumed only through the launcher's own
@@ -219,6 +222,18 @@ HELD_FLAGS = {
                                "--instructions-file, before any --",
     },
 }
+#: Values of a flag a launch never passes on, per harness, though the harness takes the
+#: flag with other values, compared case-blind. Muse's contributor mode is the person's
+#: own choice, so Moxi never turns it off.
+HELD_VALUES = {"muse": {"--contributor-mode": ("off",)}}
+#: Config overrides a launch never passes on, per harness: the flags that carry a
+#: `key=value` override, and the keys held, each a whole key or, ending in `*`, a prefix
+#: (`key_matches`). Muse documents no key for its contributor mode, so every key that
+#: starts with `contributor` is held.
+HELD_KEYS = {"muse": (("-c", "--config"), ("contributor*",))}
+#: Why a held value or key is refused, and what to do instead, per harness.
+HELD_WORDS = {"muse": ("contributor mode stays as you set it in Muse; Moxi never passes "
+                        "contributor mode off", "to set it on, pass --contributor-mode on")}
 #: What to do instead, for an owned row whose plain "leave it out" would leave the user
 #: stuck: (harness, row) to the hint. `codex exec` runs outside a git repository only
 #: with its git check skipped, which the launcher does for a scratch launch alone (a
@@ -231,11 +246,18 @@ OWNED_HINTS = {
 #: Config overrides that set what a posture row sets, per harness: the flags that carry a
 #: `key=value` override (in any mode), and each key with the posture row it stands in for.
 #: An override with one of these keys, passed on or as a `config` item, is refused like
-#: the row, in every mode.
+#: the row, in every mode. A key ending in `*` is a prefix, compared case-blind: Muse
+#: documents its permission profiles under `permissions.` and no key for its approval
+#: mode or sandbox, so every key that starts like those flags is fenced. A key ending in
+#: `.*` is also the bare table name (`permissions`), since Muse reads a bare
+#: `permissions={...}` as its whole permissions table.
 POSTURE_KEYS = {
     "claude": ((), {}),
     "codex": (("-c", "--config", "--option"),
               {"sandbox_mode": "sandbox", "approval_policy": "approval"}),
+    "muse": (("-c", "--config"), {"permissions.*": "permission_profile",
+                                     "approval*": "approval_mode",
+                                     "sandbox*": "disable_sandbox"}),
 }
 #: Claude's `--settings` (a file or a JSON string) takes a `permissions` table whose
 #: entries set what these posture rows set. A JSON string holding one is refused like the
@@ -362,6 +384,16 @@ class HeldFlag(Owned):
         self.token = token
         Refused.__init__(self, None, f"{token} is a flag of turns' Codex host that a launch "
                                      "does not pass on", hint)
+
+
+class HeldValue(Owned):
+    """A passed-on value or config key a launch never passes on (`HELD_VALUES`,
+    `HELD_KEYS`), though the harness takes the flag."""
+
+    def __init__(self, harness: str, token: str):
+        self.token = token
+        problem, hint = HELD_WORDS[harness]
+        Refused.__init__(self, None, f"{token}: {problem}", hint)
 
 
 class PostureKey(Owned):
@@ -1782,9 +1814,10 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     """Raise `Owned` when a token of `tokens`, flags passed on to `harness`, spells an
     owned or a posture row in any of its modes, `PostureFlag` when it is a flag with
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
-    host flag no launch passes on (`HELD_FLAGS`), and `PostureKey` when it
-    is a config override or a settings string whose key does (`POSTURE_KEYS`,
-    `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
+    host flag no launch passes on (`HELD_FLAGS`), `HeldValue` when a token is a held
+    value of a flag or a config override with a held key (`HELD_VALUES`, `HELD_KEYS`),
+    and `PostureKey` when it is a config override or a settings string whose key does
+    (`POSTURE_KEYS`, `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
     check_for_update_on_startup=false`) matches only when the value's key does. `mode`
     is the launch's mode when it is known, for the refusal's hint. A harness that
     passes nothing on (`passes_on`) refuses any token, `NoPassthrough`."""
@@ -1794,6 +1827,8 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     rows = [r for r in load(harness) if r.owned or r.posture]
     standing_in = POSTURE_FLAGS.get(harness, {})
     held = HELD_FLAGS.get(harness, {})
+    held_values = HELD_VALUES.get(harness, {})
+    held_key_flags, _ = HELD_KEYS.get(harness, ((), ()))
     key_flags, _ = POSTURE_KEYS.get(harness, ((), {}))
     tokens = list(tokens)
     for i, token in enumerate(tokens):
@@ -1806,6 +1841,11 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
             raise HeldFlag(flag, held[flag])
         value = attached if attached is not None else (
             tokens[i + 1] if i + 1 < len(tokens) else None)
+        if (value is not None and flag in held_values
+                and value.strip().casefold() in held_values[flag]):
+            raise HeldValue(harness, f"{flag} {value}")
+        if value is not None and flag in held_key_flags:
+            refuse_held_keys(harness, [value])
         for row_ in rows:
             if _spells(row_, flag, value):
                 raise Owned(row_, flag, mode)
@@ -1815,16 +1855,39 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
             refuse_posture_settings(harness, value, mode)
 
 
+def key_matches(pattern: str, key: str) -> bool:
+    """Whether a config override's `key` is the `pattern`: the same key, or, for a
+    pattern ending in `*`, a key that starts with the rest, compared case-blind; a
+    pattern ending in `.*` also matches the bare name before the dot, case-blind."""
+    if pattern.endswith(".*") and key.casefold() == pattern[:-2].casefold():
+        return True
+    if pattern.endswith("*"):
+        return key.casefold().startswith(pattern[:-1].casefold())
+    return key == pattern
+
+
 def refuse_posture_keys(harness: str, items: Iterable[object],
                         mode: str | None = None) -> None:
     """Raise `PostureKey` when a `key=value` config override of `items` has a key that
     sets what a posture row of `harness` sets (`POSTURE_KEYS`). A key that only starts
-    with one is another key."""
+    with one is another key, unless the pattern ends in `*`: then it is a prefix,
+    compared case-blind (a `.*` pattern also takes the bare name, `permissions`)."""
     _, keys = POSTURE_KEYS.get(harness, ((), {}))
     for item in items:
         key = str(item).partition("=")[0].strip()
-        if key in keys:
-            raise PostureKey(keys[key], key, harness, mode)
+        for pattern, row_name in keys.items():
+            if key_matches(pattern, key):
+                raise PostureKey(row_name, key, harness, mode)
+
+
+def refuse_held_keys(harness: str, items: Iterable[object]) -> None:
+    """Raise `HeldValue` when a config override has a key held for `harness`."""
+    _, keys = HELD_KEYS.get(harness, ((), ()))
+    for item in items:
+        key = str(item).partition("=")[0].strip()
+        for pattern in keys:
+            if key_matches(pattern, key):
+                raise HeldValue(harness, key)
 
 
 def refuse_posture_settings(harness: str, value: str, mode: str | None = None) -> None:
