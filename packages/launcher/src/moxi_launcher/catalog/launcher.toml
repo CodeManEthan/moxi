@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex"]
+values = ["claude", "codex", "grok"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -34,6 +34,15 @@ doc = "Start in a new scratch directory."
 fork = "copy"
 group = "config"
 label = "Scratch folder"
+carry = false
+
+[inbox]
+type = "string"
+default = ""
+requires = "notes"
+doc = "Start in notes' inbox folder of this slug, a new one-off, made at launch."
+fork = "copy"
+label = "Inbox folder"
 carry = false
 
 [identity]

@@ -5001,6 +5001,9 @@ rounds	packages/rounds/tests/test_queue_batch.py	queue_file.append("proj-a", {"e
 rounds	packages/rounds/tests/test_queue_batch.py	for event in ({"event": queue_file.LEFT, "round": ROUND, "stage": "B1", "tip": old,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	{"event": queue_file.JOIN, "round": ROUND, "stage": "B1", "tip": new,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	landed = {"event": queue_file.LANDED, "round": ROUND, "stage": "B1", "tip": "t" * 40,	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND]	keep	round	round
@@ -7216,6 +7219,14 @@ usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	optimum_calls	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	P	p
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	S	s
+usage	packages/usage/tests/tab_shells.py	{"session": DEAREST, "folder": "proj-a", "model": SONNET, "requests": 6, "output": 4000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": SECOND, "folder": "proj-a", "model": SONNET, "requests": 3, "output": 2000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(3), "folder": "proj-b", "model": HAIKU, "requests": 3, "output": 1500,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(4), "folder": "proj-b", "model": UNPRICED, "requests": 2, "output": 1500,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(5), "folder": "proj-b", "model": SONNET, "requests": 2, "output": 1000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(6), "folder": "scratch", "model": SONNET, "requests": 1, "output": 800,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(7), "folder": "proj-a", "model": SONNET, "requests": 1, "output": 800,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	for name in {spec["folder"] for spec in sessions} | set(projects):	keep	folder	folder
 usage	packages/usage/tests/test_allowlist.py	table	name	ALLOWED_FORMS	allowed_forms
 usage	packages/usage/tests/test_allowlist.py	table	name	CHANGE	change
 usage	packages/usage/tests/test_allowlist.py	table	name	CWD	current_dir
@@ -7271,9 +7282,8 @@ usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b2", "folder": "proj-a", "model": SONNET, "requests": 3},	keep	folder	folder
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b3", "folder": "proj-b", "model": HAIKU, "requests": 3},	keep	folder	folder
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b4", "folder": "loose", "model": SONNET, "requests": 1},	keep	folder	folder
-usage	packages/usage/tests/test_browser_sessions.py	EARLIER = [{"session": session_id(20 + n), "folder": "proj-b", "hours_ago": 24 * days, "today": False,	keep	folder	folder
-usage	packages/usage/tests/test_browser_sessions.py	WEEK = [{"session": session_id(n), "folder": "proj-a" if n % 2 == 0 else "proj-b",	keep	folder	folder
 usage	packages/usage/tests/test_browser_sessions.py	t.assistant("Done.", usage=T.usage(input=200, output=1000),	use	input=	input_tokens=
+usage	packages/usage/tests/test_browser_sessions.py	BULK = [{"session": session_id(100 + n), "folder": "bulk", "model": SONNET, "requests": 1, "output": 10,	keep	folder	folder
 usage	packages/usage/tests/test_browser_whole.py	-	name	NOT_A_FOLDER	NOT_A_DIR
 usage	packages/usage/tests/test_browser_whole.py	-	name	test_without_projects_folders_and_the_folder_menu_fit_a_phone	test_without_projects_dirs_and_the_dir_menu_fit_a_phone
 usage	packages/usage/tests/test_browser_whole.py	test_without_projects_folders_and_the_folder_menu_fit_a_phone	name	folders	dirs_section
@@ -7566,6 +7576,14 @@ loadout	packages/loadout/tests/test_strays.py	assert not any(os.path.lexists(kit
 comms	packages/comms/src/moxi_comms/cli.py	st = sub.add_parser("status", help="one session's mail: what is queued for its name, "	keep	help	help
 comms	packages/comms/src/moxi_comms/cli.py	help="the session whose claim file records this launch or harness "	keep	help	help
 comms	packages/comms/src/moxi_comms/cli.py	help="one JSON object: name, state, kind, queued, owed, last_refusal, "	keep	help	help
+comms	packages/comms/src/moxi_comms/teller.py	#: `unsent` (past its bound, or no longer owed); `refused`; `error`; `would-send`.	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	SEND_STATES = ("sent", "trying", "sending", "unknown", "unsent", "refused", "error",	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	_REFUSED_OUTCOMES = ("refused", "blocked")	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	return "refused", why, code	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	state = "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	elif one.state == "refused":	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	state = ("unknown" if word == "unknown" else "refused" if word in _REFUSED_OUTCOMES	keep	refused	refused
+comms	packages/comms/tests/test_api.py	"refused", "error", "would-send")	keep	refused	refused
 comms	packages/comms/tests/test_claim_ops.py	h.note_refusal("lead@proj-a is held by another session", at=2000.0)	keep	at	at
 comms	packages/comms/tests/test_mail_status.py	return rig.cli(["status", *argv], env=env, clock=rig.clock)	keep	env	env
 comms	packages/comms/tests/test_mail_status.py	ctx = cli.Context(record=rig.record, db_path=comms_db(), socket_path=socket_path,	keep	record	record
@@ -7752,6 +7770,16 @@ rounds	packages/rounds/tests/test_page_name.py	assert shelf["ended"]["how"] == "
 rounds	packages/rounds/tests/test_page_name.py	assert {page.NAMED_ROUND.items[key].mark for key in ("round", "project")} == {None}	keep	round	round
 comms	packages/comms/tests/test_connector_mail.py	assert {str(i) for i in b.delivered - b.handled} >= set(ids)	keep	delivered	delivered
 comms	packages/comms/tests/test_connector_mail.py	on_refused=provider_api.Result.refused, wait_default_s=2,	keep	refused	refused
+comms	packages/comms/tests/test_teller_dry_run.py	return SendResult("refused", refusal=Refusal("unknown-recipient",	keep	refused	refused
+comms	packages/comms/tests/test_teller_dry_run.py	assert [s.state for s in told.sends] == ["would-send", "refused"]	keep	refused	refused
+comms	packages/comms/tests/test_teller_dry_run.py	"refused", refusal=Refusal("credential", "the token can't be read")))	keep	refused	refused
+comms	packages/comms/tests/test_teller_record.py	refusal = dict(outcome="refused", code="name-reserved", why="inside a session",	keep	refused	refused
+comms	packages/comms/tests/test_teller_record.py	assert one().sends[0].state == "refused"	keep	refused	refused
+comms	packages/comms/tests/test_teller_record.py	teller._new_line("outcome", KEY, send=0, n=1, outcome="refused", code="credential",	keep	refused	refused
+comms	packages/comms/tests/test_teller_record.py	assert [s.state for s in told.sends] == ["refused", "unsent"]	keep	refused	refused
+comms	packages/comms/tests/test_teller_tell.py	assert [s.state for s in told.sends] == ["refused", "sent"]	keep	refused	refused
+comms	packages/comms/tests/test_teller_tell.py	assert again.sends[0].state == "refused" and again.sends[0].code == "credential"	keep	refused	refused
+comms	packages/comms/tests/test_teller_tell.py	assert told.sends[0].state == "refused" and len(comms.calls) == 1	keep	refused	refused
 notes	packages/notes/src/moxi_notes/connector/handoff.py	"Handoffs", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT", "TITLE", "body",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/api.py	"text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": project, "round": holder if slug else None, "id": entry["id"],	keep	round	round
@@ -7767,11 +7795,50 @@ rounds	packages/rounds/tests/test_connector.py	{"project": "proj-b", "round": No
 rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	assert sorted((one["round"], one["id"]) for one in got["open"] if one["round"]) == [	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	if one["round"] is None] == [("proj-a", "P1")]	keep	round	round
+connector	packages/connector/src/moxi_connector/provider.py	or any(not ch.isprintable() for ch in note)):	keep	any	any
+connector	packages/connector/src/moxi_connector/startup.py	unscanned=counts["unscanned"], chars=len(text), notes=len(notes),	keep	notes	notes
+connector	packages/connector/src/moxi_connector/startup.py	SESSION_STATES = ("recorded", "refused", "not-taken")	keep	refused	refused
+connector	packages/connector/src/moxi_connector/startup.py	session_state = "refused"	keep	refused	refused
+connector	packages/connector/tests/test_startup.py	assert [r["session"] for r in logged] == ["recorded", "refused"]	keep	refused	refused
+connector	packages/connector/tests/test_startup.py	assert ctx.fields["session"] == "refused"	keep	refused	refused
+connector	packages/connector/tests/test_startup.py	gate.set()	keep	set	set
+comms	packages/comms/src/moxi_comms/chat_address.py	* `stale`, null, or `{"at": ..., "reason": ...}` once a ring found the session gone;	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	given and clears `stale`; an id for another session also sets `changed_at`. When the file	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+comms	packages/comms/src/moxi_comms/chat_address.py	doc.update(identity=identity, session=session, at=at, stale=None,	keep	at	at
+comms	packages/comms/src/moxi_comms/chat_address.py	doc.update(identity=identity, session=session, at=at, stale=None,	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	stale = doc.get("stale")	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	assert (doc["identity"], doc["session"], doc["stale"]) == (ME, A, None)	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	assert doc["stale"] is None	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+comms	packages/comms/tests/test_chat_address.py	assert proc.wait(timeout=60) == 0	keep	timeout	timeout
+comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 90),	keep	stale	stale
+comms	packages/comms/tests/test_line_breaks.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+comms	packages/comms/tests/test_store.py	assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",	keep	set	set
+comms	packages/comms/src/moxi_comms/ring.py	`refused` (carried by `tries` refused attempts, fewer than `RING_TRIES`) or `done`	keep	refused	refused
+comms	packages/comms/src/moxi_comms/ring.py	OPEN, REFUSED, DONE = "open", "refused", "done"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/ring.py	ACCEPTED, REFUSED_CLASS, UNKNOWN, ABORT = "accepted", "refused", "unknown", "abort"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/ring.py	"""`new`, `open`, `refused` or `done`."""	keep	refused	refused
+comms	packages/comms/src/moxi_comms/ring.py	"""The chat was shown `ids` outside a ring: each `new` or `refused` one is `done`."""	keep	refused	refused
+comms	packages/comms/src/moxi_comms/ring.py	return REFUSED_CLASS, lines[0] if lines else "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/connector/ringer.py	self.link.settle(digest, handled=cls == ACCEPTED)	keep	handled	handled
+comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "Session not found: x"}, "refused", False, ("refused", 1)),	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "not signed in"}, "refused", False, ("refused", 1)),	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert states()["1"] == ("refused", 1) and d["fails"] == 1	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert states() == {"2": ("refused", 1)}	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	"2": {"state": "refused", "tries": 2, "seq": 2}}})	keep	refused	refused
+comms	packages/comms/tests/test_ring_rig.py	tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,	keep	refused	refused
+comms	packages/comms/tests/test_ring_rig.py	], ids=["accepted", "not-found", "refused", "timeout", "no-answer", "raised", "abort"])	keep	refused	refused
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "show", "check", "set", "remove")	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "show", "check", "set", "remove")	keep	show	show
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_WRITES = ("set", "remove")	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	if args.action == "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(_presets_path()), "set": list(values), "unset": unset,	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	elif not saved.changed:	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(presets.path()), "set": list(values), "unset": unset,	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	if not saved.changed:	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/cli.py	print(f"{where}: {'made' if saved.is_new else 'changed'}"	keep	changed	changed
@@ -7892,6 +7959,10 @@ moxi	packages/moxi/tools/cldr.py	parser.add_argument("tag", help="a cldr-json re
 moxi	packages/moxi/tools/cldr.py	parser.add_argument("--from", dest="from_dir", type=Path,	keep	type	type
 moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward from this folder")	keep	help	help
 launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/src/moxi_launcher/cli.py	add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/queue.py	ONE_PER = ("repo", "folder")	keep	folder	folder
+launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": [], "changed": False, "preset": None,	keep	changed	changed
+launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": ["model"], "changed": False, "preset": None, "problems": [],	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale
 launcher	packages/launcher/tests/test_browser_home_launches.py	return lambda data: any(row["request_id"] == request_id for row in data["sessions"])	keep	any	any
 launcher	packages/launcher/tests/test_browser_home_launches.py	assert any(url.endswith("/m/launcher/api/launches") for url in check.requests), check.requests	keep	any	any
@@ -7900,3 +7971,11 @@ launcher	packages/launcher/tests/test_page.py	assert found.ok and set(found.comp
 launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")	keep	opened	opened
 comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
 comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused
+moxi-dev	packages/moxi-dev/tests/test_shown_times.py	@pytest.mark.parametrize("prior", [None, ("UTC", "12-hour")], ids=["unset", "set"])	keep	set	set
+sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"required": ["session", "harness", "agent", "kind", "title", "folder", "heading",	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/connector/reading.py	if value["folder"]:	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/connector/reading.py	lines.append(f"folder: {value['folder']}")	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title, "folder": work_dir, "heading": heading,	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"changed_shown", "name", "folder"],	keep	folder	folder
+sessions	packages/sessions/tests/test_connector.py	"changed_shown", "folder"}	keep	folder	folder
+sessions	packages/sessions/tests/test_connector.py	newest, _ = fake_newest([{**ROW, "name": "deploy this", "folder": None}])	keep	folder	folder

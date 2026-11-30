@@ -395,26 +395,43 @@ def read_agent_names(call: Any) -> dict[str, Any]:
     one free name past `next` (`running`, `taken`, `next`, `then`) and each seat preset's
     held state (`running`, `taken`, `free`), from one comms read bounded at
     `agent_names.COMMS_TIMEOUT_S`. Falls back to this launcher's own live launches with
-    `checked` false when comms does not answer; answers no names without comms."""
+    `checked` false when comms does not answer; answers no names without comms.
+
+    With `project` or `name` in the query, it answers only `asked`: the names of a project
+    preset as the side sheet has it, saved or not (`agent_names.listed`), with `projects`
+    and `seats` empty. `asked` is null without that query, without comms, and for a preset
+    with no sequence."""
+    query = call.query
+    project, name = query.get("project"), query.get("name")
     with call.busy("read"):
         try:
             avail = _available()
             if not avail("comms"):
-                return _up(comms=False, checked=False, projects=[], seats=[])
+                return _up(comms=False, checked=False, projects=[], seats=[], asked=None)
             try:
                 found = presets.read()
             except ConfigError:
-                return _up(comms=True, checked=False, projects=[], seats=[])
+                found = None
+            if project is not None or name is not None:
+                listed = agent_names.listed(found, project=project, name=name,
+                                            available=avail)
+                return _up(comms=True,
+                           checked=listed is not None and listed.sequence.checked,
+                           projects=[], seats=[],
+                           asked=None if listed is None else listed.as_json())
+            if found is None:
+                return _up(comms=True, checked=False, projects=[], seats=[], asked=None)
             snap = agent_names.snapshot(found, available=avail)
             return _up(
                 comms=snap.comms,
                 checked=snap.checked,
                 projects=[seq.as_json(name) for name, seq in snap.projects],
                 seats=[seat.as_json() for seat in snap.seats],
+                asked=None,
             )
         except Exception as exc:
             return _failed(exc, "reading the agent names failed",
-                           comms=False, checked=False, projects=[], seats=[])
+                           comms=False, checked=False, projects=[], seats=[], asked=None)
 
 
 # -- /api/preset and /api/preset-remove ---------------------------------------------------
@@ -738,15 +755,66 @@ def _home() -> str:
     return os.path.expanduser("~")
 
 
+#: The optional module whose inbox one-offs the line's menu lists.
+NOTES = "notes"
+
+
+def _why(exc: BaseException) -> str:
+    """What a module's read failure says: its own reason where it gives one, else its
+    class and text."""
+    reason = getattr(exc, "reason", None) or getattr(exc, "problem", None)
+    return str(reason) if reason else f"{type(exc).__name__}: {exc}"
+
+
+def _listed() -> tuple[list[dict[str, str]] | None, str | None]:
+    """Every projects row as `{key, kind, root}`, by key, read through projects' API as a
+    launch's place reads it, and why it could not be read; None without projects, and an
+    empty list with the reason when projects can't be read."""
+    avail = _available()
+    if not avail(PROJECTS):
+        return None, None
+    try:
+        api_ = presets.projects_api("the place menu", avail)
+        rows = api_.list_projects()
+    except Exception as exc:  # noqa: BLE001 - a broken projects costs the list, not the read
+        return [], f"projects can't be read: {_why(exc)}"
+    return [{"key": row.key, "kind": row.kind, "root": str(row.root)} for row in rows], None
+
+
+def _inbox() -> tuple[list[dict[str, str]] | None, str | None]:
+    """notes' inbox one-offs as `{slug, path, modified}`, and why they could not be read;
+    None without notes, and an empty list with the reason when notes can't be read."""
+    if not _available()(NOTES):
+        return None, None
+    found = modules.load(NOTES, interface=1)
+    inbox_list = getattr(found.api, "inbox_list", None) if found.ok else None
+    if inbox_list is None:
+        return [], f"notes can't be read: {found.reason or 'it has no inbox_list'}"
+    try:
+        return [one.as_dict() for one in inbox_list()], None
+    except Exception as exc:  # noqa: BLE001 - a broken notes costs the list, not the read
+        return [], f"notes' inbox can't be read: {_why(exc)}"
+
+
 def places() -> dict[str, Any]:
     """`/api/places`' answer: who the page server launches as, the places that actor last
     launched in, newest first, whether a launch here may name a project, and the home
-    folder, so the page can write a place under it with `~`."""
+    folder, so the page can write a place under it with `~`. With projects, `listed` is
+    every projects row with its kind and root; with notes, `inbox` is every inbox
+    one-off; `unread` says why either could not be read, null when both were."""
     actor = first.actor()
     with _store() as conn:
         found = [] if conn is None else store.places(conn, actor)
+    listed, listed_why = _listed()
+    inbox, inbox_why = _inbox()
+    more: dict[str, Any] = {}
+    if listed is not None:
+        more["listed"] = listed
+    if inbox is not None:
+        more["inbox"] = inbox
+    unread = "; ".join(why for why in (listed_why, inbox_why) if why) or None
     return _up(projects=_available()(PROJECTS), actor=actor, home=_home(),
-               places=[place._asdict() for place in found])
+               places=[place._asdict() for place in found], unread=unread, **more)
 
 
 def read_places(call: Any) -> dict[str, Any]:
@@ -1375,7 +1443,7 @@ def tokens(values: Mapping[str, Any], harness: str,
 #: The rows that exclude each other: the place rows, and each text's two spellings. The
 #: resolver takes one place, and one spelling of a text, from the latest layer that names
 #: one.
-_GROUPS = (("cwd", "project", "scratch"), *presets.TWO_SPELLINGS)
+_GROUPS = (presets.PLACE_ROWS, *presets.TWO_SPELLINGS)
 
 
 def _both(name: str) -> catalog.BadValue:
@@ -1498,7 +1566,7 @@ GIVEN = (presets.TYPED, api.LAST)
 #: The rows that say where a launch runs, which a launch made again never takes from the
 #: earlier one.
 _WHERE_IT_RAN = ("target", "slot")
-_PLACE_ROWS = ("cwd", "project", "scratch")
+_PLACE_ROWS = presets.PLACE_ROWS
 _BRIEF_ROWS = ("brief", "brief_file")
 
 
@@ -1641,8 +1709,10 @@ def launches_of(conn: sqlite3.Connection | None, key: str, value: str, *,
 #: The rows of a launch's comms identity, which `/api/last` hands back in `identities`,
 #: never as the newest launch's request gave them.
 IDENTITY_ROWS = ("identity", "scope")
-#: The harnesses a default identity is offered for: every one but Codex.
-DEFAULT_HARNESSES = tuple(h for h in catalog.HARNESSES if h != "codex")
+def default_harnesses() -> tuple[str, ...]:
+    """The harnesses a default identity is offered for: every one but Codex and the plain
+    harnesses (`catalog.plain`), whose launches carry no identity."""
+    return tuple(h for h in catalog.HARNESSES if h != "codex" and not catalog.plain(h))
 #: The launch states of a launch that has not yet started, whose identity is not yet
 #: bound.
 NOT_STARTED = ("spawning", "failed")
@@ -1680,7 +1750,7 @@ def identities_of(found: list[store.LaunchRow], query: Mapping[str, Any],
     """The comms identity a form drawn for each harness fills with, for the launches
     `found` (newest first) of what `query` asks for (`key`): the name the newest launch of
     that harness bound (`binding_launch`) and when that launch was made, whatever comms
-    says of it now; else, for a harness in `DEFAULT_HARNESSES`, `default_identity` with no
+    says of it now; else, for a harness in `default_harnesses()`, `default_identity` with no
     time. Each carries comms' refusal of a launch under that name (`comms_refusal`), a
     retired name's among them, null when comms lets it through, and the note a live
     namesake in a project scope gives (`namesake_note`), null with none. A harness whose
@@ -1708,7 +1778,7 @@ def identities_of(found: list[store.LaunchRow], query: Mapping[str, Any],
         name = _bare(row.identity) if row is not None else ""
         if row is not None and name:
             out.append(identity_entry(harness, name, row.created_at))
-        elif harness in DEFAULT_HARNESSES:
+        elif harness in default_harnesses():
             unbound.append(harness)
     default = default_identity(query, *key) if unbound else None
     if default is not None:

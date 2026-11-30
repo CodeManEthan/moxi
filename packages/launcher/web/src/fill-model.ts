@@ -307,7 +307,7 @@ export function filledNote(last: Last, filled: Readonly<Record<string, FormValue
 }
 
 /** A refusal in a sentence: what is wrong, then what to do. */
-export function refusalNote(found: Refusal): string {
+export function refusalNote(found: Pick<Refusal, "problem" | "hint">): string {
   return found.hint ? `${found.problem}. ${found.hint}.` : `${found.problem}.`;
 }
 

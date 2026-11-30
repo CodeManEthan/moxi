@@ -8,7 +8,7 @@ session offers `exit` (Claude Code's) is exited through turns, and the consent i
 launch's own, the commands it granted turns (`MOXI_TURNS_COMMANDS`), which turns checks at
 the exit. A Codex session under turns' Codex host offers no `exit`: it is ended by
 stopping its host, the process its turns claim names, which ends its session on SIGTERM.
-Any other session is refused `no-exit`.
+Any other session is refused `no-exit`, and a plain harness's launch `plain-harness`.
 
 The steps, in this process (no job: the exit is over before the verb returns):
 
@@ -122,6 +122,7 @@ def exit_session(session_id: str, *, dry_run: bool = False,
         if row is None:
             raise target.NotLaunched()
         try:
+            catalog.refuse_plain(row.harness, "exit")
             api = _slots(slots_api)
             found = target.find(session_id, conn=c, turns=turns, slots_api=api)
         except (catalog.Refused, store.RunOpen) as exc:

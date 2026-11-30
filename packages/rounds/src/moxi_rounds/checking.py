@@ -128,7 +128,9 @@ from .gitreads import Git, GitError
 CHECK = "check"
 #: The record of a run.
 RAN = "check.ran"
-#: What a command line's words may hold, each filled in for the build.
+#: What a command line's words may hold, each filled in for the build. `{base}` is not
+#: one: the lander fills it separately for `ci.local`; a build's own `ci.local` run
+#: through `fill` leaves it as written.
 PLACEHOLDERS = ("round", "stage", "repo", "root", "branch", "tip", "into")
 #: The states of a build that has work: what a check runs on.
 WITH_WORK = (builds.BUILDING, builds.MERGED)

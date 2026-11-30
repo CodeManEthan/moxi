@@ -8,8 +8,9 @@ shipped flag catalog (`moxi_launcher.catalog.diff`).
   would be refused by the harness. This holds when another `--help` could not be read.
 * `warn`: the help lists flags the catalog does not know, or no longer lists one the
   catalog recorded as there; or the help could not be read. Nothing a launch composes
-  breaks; the new flags pass on after `--`.
-* `off`: the harness is not on PATH.
+  breaks; the new flags pass on after `--`, or are refused for a harness that passes
+  nothing on.
+* `off`: the harness's command is not on PATH.
 * `ok`: every flag matches.
 
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
@@ -70,7 +71,8 @@ def catalog_row(diff: catalog.Diff) -> Row:
     """The doctor row of one harness's `--help` diff."""
     name = f"catalog.{diff.harness}"
     if diff.missing:
-        return Row(MODULE, name, "off", f"{diff.harness} is not on PATH")
+        command = catalog.load(diff.harness).command or diff.harness
+        return Row(MODULE, name, "off", f"{command} is not on PATH")
     # A help that could not be read doesn't hide a flag removed from one that could.
     errors = [h.error for h in diff.helps if h.error]
     removed = [f"{h.command} no longer lists {_flags(h.removed)}"
@@ -90,7 +92,9 @@ def catalog_row(diff: catalog.Diff) -> Row:
             said.append(f"{h.command} no longer lists {_flags(h.gone)}")
     if said:
         return Row(MODULE, name, "warn", "; ".join(said) + _version(diff),
-                   "nothing to do now: an unknown flag passes on after --")
+                   "nothing to do now: an unknown flag "
+                   + ("passes on after --" if catalog.passes_on(diff.harness)
+                      else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
 
