@@ -2,6 +2,99 @@
 
 ## 0.1.6 (unreleased)
 
+- A ruling keeps the operator's words. `rule --said SAID` stores, with any ruling, what
+  the operator said, and the ask it answered where no question on record holds it, as
+  whoever heard the operator wrote them down; rounds writes none itself. Up to 2,000
+  characters; past that, or blank, it is refused with the fix. A ruling given with
+  `--text` is refused without `--said`, and the refusal names the fix. A pick (`--chose
+  K`, a decision's `accept` or `reject`, the page's pick, accept and reject) keeps its
+  question and option in its record and needs none; an act on the process takes `--said`
+  when the words are at hand and is never refused for lacking them.
+- Every print of a ruling gives, under its sentence, the operator's words kept with it
+  (`said:`) and the question or decision it answers with the option it chose (`answers
+  Q<n>:`, `chose K:`): `rule`'s own print, `show`, the round note, `rulings.md`, the
+  commission block, `next`'s `changed since your block` lines, the questions export and
+  the Rounds page. `show --json`, `next --json`'s `changed`, the export's rows of
+  rulings not yet shown and the page's ruling records carry `said` and `answers`. `rule`
+  prints `answers Q<n>:` where it printed `in answer to Q<n>:`.
+- The command a lead runs for the page's own-words answer or correction gains `--said
+  SAID`, and the message says to put the quoted words there unchanged.
+- The moxi-rounds skill's "Writing a ruling" says to give the operator's words in
+  `--said`, to ask back for an ask that is missing, and, reading a ruling, to ask which
+  where its sentence and the words kept with it read differently.
+- New setting `defaults.brief`: lines every build's commission block carries, in every
+  project, printed before the project's own `brief` lines. A project's `brief` adds to
+  them rather than replacing them, and `build_setting(..., "brief")` gives both, the
+  defaults first. It ships empty, and the config check refuses a value that is not a list
+  of strings, as it does a project's `brief`.
+- A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
+  one string, split with no shell, and names the packages a change reaches: every
+  unit whose own checks the change could alter, dependents included. It prints one
+  JSON object with `packages`, a list of strings. `{base}` in the command is an
+  ancestor of the commit the command runs at. `timeout_s` defaults to 300 seconds
+  and must be a number above 0. With no `reach`, a moved target ends a batch as
+  before. A carry also reads `shared_paths` and the path of every workflow `ci`
+  names, and does not read `drift_ignore`.
+- A green batch whose target moved is carried onto the new head and landed with
+  no new CI run when `ci.reach` is set and the batch's change is disjoint from
+  main's: no shared path, no path in both, and no package in both reaches. The
+  merges are git's own, on `<branch>-carry`, and any conflict or a hook that
+  refuses a merge ends the carry. So does a reach that fails, a rewritten
+  target, or a `ci.local` that fails at the merge. The batch then ends because
+  the target moved and is built again. A red batch is never carried. The
+  landing records the head it was carried onto and the candidate whose run was
+  read; the member's check records keep naming that candidate. `moxi rounds
+  queue` says `carrying onto` while that landing is still to do, and `carried
+  onto` on the landing line. A red spell's notice names each carried landing
+  first, with the two reaches.
+- The page needs moxi-ui 0.2.9, the first to define the kit's popover that its record
+  box hangs in, so the `ui` extra asks for moxi-ui 0.2.9 or later.
+- New project setting `generated_files = { paths, commands, timeout_s }`: the files a
+  merge rebuilds instead of conflicting on them, the command lines that remake them (run
+  in order with no shell, each found on `PATH`), and how long they may run in all, 300
+  seconds by default. A merge whose every unmerged path matches `paths` is rebuilt: each
+  conflicted path is written as git's merge left it, the commands run, every path they
+  change must match `paths` and every conflicted one must be removed or rewritten with
+  no conflict markers, and the merge is committed with them. Two merges rebuild: the lander's
+  candidate build, where a rebuild that fails ejects the member for the conflict as
+  before, its reason naming the failure, after `git merge --abort` and `git clean -fdq`,
+  and whose `queue.batch` event names the paths a rebuild staged as `rebuilt`; and the
+  new `moxi rounds merge-target`. finish's merge action never rebuilds. Processes a killed
+  rebuild left are ended, by the tag in their environment, before the next reset, merge
+  or rebuild in that checkout. The config check refuses other keys, paths that are no
+  relative globs and commands that are no command lines.
+- New command `moxi rounds merge-target [ROUND B<n>]`: in a repo with `generated_files`,
+  merge the build's target into its branch in the build's worktree, rebuilding the
+  generated files the merge left conflicted. A source conflict is left under way for the
+  builder, and the next run rebuilds and commits; a rebuild that fails commits nothing and
+  puts the generated files back as git's merge left them, the builder's staged
+  resolution kept. The commission block lists it among the builder's commands in such a
+  repo, and finish's drift and target gates, its refusal of a conflicted merge and the
+  lander's ejection and follow-up name it as the way to merge the target.
+- The drift gate leaves out every path `generated_files.paths` matches, as it leaves out
+  `drift_ignore`'s.
+- New optional extra `repo` (moxi-repo 0.1.3 or later): with it, a rebuilt merge carries
+  the `Commit-Check:` line `moxi_repo.api.rules` gives for its staged tree where repo's
+  commit-proof piece is registered; without it, or with no such line, it carries none.
+- The lander reads the paths a stopped merge left unmerged with `-z`, so a conflicted
+  path whose name holds bytes outside ASCII is matched to the member it conflicts with.
+- The lander no longer pushes the target's head for a full run after every landing. It
+  pushes a head to the target's `ci` ref only when a red candidate, still red after its
+  rerun, needs the target's own failures at its base, or when main is known red and the
+  head is a landing never pushed, so the fix's landing gets a run whose green read ends
+  the spell. A red batch checks for a moved target before it pushes its base. One push
+  helper never pushes while an older pushed head's run still goes; a pushed head that
+  shows no run is pushed again once only while its run is still wanted, else given up
+  quietly (`gave up` with `why` "no batch needs it", no notice), and a batch that needs it
+  later pushes it again. A head given up after two pushes is still read, with no push,
+  and the director's notice says a run pushed there by hand is read. The lander exits
+  once no head it pushed is owed a read; a full run it did not push keeps it for nothing.
+  `batching.main_owed` takes only the queue. The head is still read each pass with no
+  push. The message that starts a red spell names every landing its run covers and each
+  one's lead, and the spell line in `queue` and `next` names the commit last read and how
+  many landings came after it unread. With no `ci.ref`, a base a red batch needs whose
+  full run reads `cancelled` is given up after `ABSENT_S` as one that reads `absent` is,
+  rather than waited on for good.
 - New project setting `drift_ignore`: globs of paths the drift gate leaves out, matched
   as `shared_paths` globs are. A path on the list no longer meets the build, counts as a
   shared path (a lockfile included) or stops a merge of the target from counting as
@@ -98,6 +191,20 @@
 
 ## 0.1.5 (unreleased)
 
+- The read API gains `operator_items()`: what waits on the operator's answer, read with
+  no git and no other process. It gives the open questions and the unruled major
+  decisions as items, each with its project, round, id, text and time, and the open
+  waiting items, rulings not yet shown and logs that can't be read as counts.
+- The `connector` extra, which brings the new `secrets` and `sessions` extras with it,
+  gives the connector's `startup` tool its `questions` section, `Questions and decisions for you`: the counts,
+  one line counting the open waiting items and the rulings not yet shown, which says the
+  waits may be agents' own work, the rounds with questions and with decisions, most first, a line when logs couldn't
+  be read, and the newest items, in at most six lines. Every line passes secrets' chat
+  redaction with each local path cut to its last segment; while either can't run the
+  section is off and its status row says why. rounds serves no tool there.
+- The page's popover is moxi-ui's `<moxi-ui-popover>`: it hangs from its marker or card as
+  before, under its line, else over it, else beside it, and Escape closes it. Needs the
+  moxi-ui that defines it.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

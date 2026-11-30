@@ -10,15 +10,17 @@
 // keep-warm will nudge it before the cache goes cold, and `uncovered` when nothing will:
 // that one is loud, and leads the group. Every other session is `ordinary`.
 //
-// An uncovered session that a press would cover (`coverable`) gets `Keep warm` at the
-// desk. A press posts the launch's request id to launcher's `KEEP_WARM_PATH` and waits,
-// the button disabled, for the route's answer and the next value of `running` after it,
-// or for `PRESS_WAIT_MS`. A refusal's words are the row's note until the next value.
-//
 // A Claude Code session's transcript asks launcher once whether a launch holds the session
 // (`statePath`). Launcher's refusal `not-launched` is half of what says it was started by
 // hand (the other half is the head's `by_program` false); any other answer, a failed read
 // too, says nothing.
+//
+// An opened row and a session's transcript ask launcher for its one past-sessions entry
+// of the session (`pastPath`), and link `Resume` into Home's box only where that entry
+// says launcher can resume it now (`canResume`). Launcher can resume only what it
+// launched, and not while it runs, so a session started by hand, a live one and a failed
+// read get no link. The list asks again when the sessions launcher runs change
+// (`runningKey`).
 //
 // Every string here goes into the page as text.
 
@@ -66,8 +68,6 @@ export interface RunningEntry {
   cache: Cache | null;
   waits: Waits | null;
   covered: boolean;
-  /** At most `cap` nudges in a row a press would send; null where a press would not cover it. */
-  coverable: { cap: number } | null;
   activity: Activity | null;
 }
 
@@ -90,13 +90,6 @@ export interface Answer {
   data: unknown;
 }
 
-/** The presses of `Keep warm` the list waits on, by request id, each true once the route
- * has answered it; and the note each refused one shows, by request id. */
-export interface Presses {
-  waiting: Readonly<Record<string, boolean>>;
-  notes: Readonly<Record<string, string>>;
-}
-
 /** The read of launcher's state of one session, relative to launcher's page. */
 export function statePath(session: string): string {
   return `api/state?${new URLSearchParams({ session })}`;
@@ -110,19 +103,33 @@ export function notLaunched(answer: Answer): boolean {
     && data.refused.code === "not-launched";
 }
 
+/** The read of launcher's one past-sessions entry for a session, relative to launcher's
+ * page: the newest launch that holds it, or none. */
+export function pastPath(session: string): string {
+  return `api/sessions?session=${encodeURIComponent(session)}`;
+}
+
+/** Whether launcher's answer to `pastPath` says it can resume `session` now: an entry for
+ * that very session, marked resumable. A session no launch holds, a live one, one launcher
+ * can't resume, and a failed read all say no. */
+export function canResume(answer: Answer, session: string): boolean {
+  const data = answer.data;
+  if (answer.status !== 200 || !isTable(data) || data.state !== "up" || !Array.isArray(data.sessions)) return false;
+  const entry: unknown = data.sessions[0];
+  return isTable(entry) && entry.session_id === session && entry.resumable === true;
+}
+
+/** The sessions launcher runs now, in a form that changes only when that set does. A change
+ * is when a session launcher can resume may have become one it can't, or the other way. */
+export function runningKey(running: RunningRead | null): string {
+  const sessions = running?.value?.sessions ?? [];
+  return sessions.map((entry) => entry.session_id ?? "").sort().join("\n");
+}
+
 /** The route the list reads the running launches from, relative to launcher's page. */
 export const RUNNING_PATH = "api/running";
 /** The topic of launcher's stream that carries the same value. */
 export const RUNNING_TOPIC = "running";
-/** The route a press of `Keep warm` posts to, relative to launcher's page. */
-export const KEEP_WARM_PATH = "api/keep-warm";
-/** How long a pressed `Keep warm` stays disabled at most, in milliseconds. */
-export const PRESS_WAIT_MS = 20_000;
-/** No press waiting and no note. */
-export const NO_PRESSES: Presses = { waiting: {}, notes: {} };
-/** How each note a press leaves begins. */
-export const NOT_KEPT = "Not kept warm: ";
-export const KEEP_WARM = "Keep warm";
 
 function isTable(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -141,11 +148,6 @@ function parseWaits(value: unknown): Waits | null {
   if (!isTable(value) || (value.kind !== "agents" && value.kind !== "subagents")) return null;
   const count = typeof value.count === "number" && Number.isInteger(value.count) ? value.count : 0;
   return count > 0 ? { kind: value.kind, count } : null;
-}
-
-function parseCoverable(value: unknown): { cap: number } | null {
-  if (!isTable(value) || typeof value.cap !== "number" || !Number.isInteger(value.cap) || value.cap < 1) return null;
-  return { cap: value.cap };
 }
 
 function parseActivity(value: unknown): Activity | null {
@@ -169,7 +171,6 @@ function parseEntry(value: unknown): RunningEntry | null {
     cache: parseCache(value.cache),
     waits: parseWaits(value.waits),
     covered: value.covered === true,
-    coverable: parseCoverable(value.coverable),
     activity: parseActivity(value.activity),
   };
 }
@@ -283,74 +284,4 @@ export function ordered(sessions: readonly RunningEntry[]): RunningEntry[] {
   const loud = sessions.filter((entry) => caseOf(entry) === "uncovered");
   const rest = sessions.filter((entry) => caseOf(entry) !== "uncovered");
   return [...loud.sort((a, b) => coldAt(a) - coldAt(b)), ...rest.sort((a, b) => last(b) - last(a))];
-}
-
-/** `Keep warm`'s title, which says what a press costs. */
-export function keepWarmTitle(cap: number): string {
-  return `Sends a short turn before each cold time while it waits, at most ${cap} in a row.`;
-}
-
-/** `Keep warm`'s title for `entry`, where the act is drawn: at the desk, on an uncovered
- * session that a press would cover. Null elsewhere. */
-export function keepWarmOf(entry: RunningEntry, desk: boolean): string | null {
-  if (!desk || entry.coverable === null || caseOf(entry) !== "uncovered") return null;
-  return keepWarmTitle(entry.coverable.cap);
-}
-
-// --- a press of `Keep warm` -------------------------------------------------------------------
-
-/** The body a press posts to `KEEP_WARM_PATH`. */
-export function pressBody(requestId: string): { request_id: string } {
-  return { request_id: requestId };
-}
-
-/** The note a press's answer leaves on its row: null when the route did not refuse it,
- * `Not kept warm: ` and the refusal's `problem` when it did, and a line of its own for an
- * answer that is not the route's. */
-export function pressNote(answer: Answer): string | null {
-  const data = answer.data;
-  if (answer.status === 200 && isTable(data) && "refused" in data) {
-    if (data.refused === null) return null;
-    if (isTable(data.refused) && typeof data.refused.problem === "string" && data.refused.problem) {
-      return `${NOT_KEPT}${data.refused.problem}`;
-    }
-  }
-  if (answer.status === 0) return `${NOT_KEPT}no answer from the shell`;
-  return answer.status === 200 ? `${NOT_KEPT}the answer could not be read`
-    : `${NOT_KEPT}the shell answered ${answer.status}`;
-}
-
-function without<T>(table: Readonly<Record<string, T>>, request: string): Record<string, T> {
-  return Object.fromEntries(Object.entries(table).filter(([key]) => key !== request));
-}
-
-/** `request` pressed: it waits, not yet answered, and its old note goes. */
-export function pressed(presses: Presses, request: string): Presses {
-  return { waiting: { ...presses.waiting, [request]: false }, notes: without(presses.notes, request) };
-}
-
-/** The route answered `request`'s press, with `note` (see `pressNote`). A press that has
- * stopped waiting still takes its note. */
-export function answered(presses: Presses, request: string, note: string | null): Presses {
-  const waiting = request in presses.waiting ? { ...presses.waiting, [request]: true } : presses.waiting;
-  const notes = note === null ? presses.notes : { ...presses.notes, [request]: note };
-  return { waiting, notes };
-}
-
-/** A value of `running` came: every note goes, and a press stops waiting once it was
- * answered, or when the value no longer draws its act (the session is covered, has no
- * act, or has ended). */
-export function valueCame(presses: Presses, value: Running): Presses {
-  const acts = new Set(value.sessions.filter((entry) => keepWarmOf(entry, true) !== null)
-    .map((entry) => entry.request_id));
-  const waiting: Record<string, boolean> = {};
-  for (const [request, done] of Object.entries(presses.waiting)) {
-    if (!done && acts.has(request)) waiting[request] = done;
-  }
-  return { waiting, notes: {} };
-}
-
-/** `request`'s press has waited `PRESS_WAIT_MS`: it stops waiting, and its note stays. */
-export function expired(presses: Presses, request: string): Presses {
-  return { waiting: without(presses.waiting, request), notes: presses.notes };
 }

@@ -1,9 +1,9 @@
 """The Options panel of the box on Home in a browser, through a real shell that starts the
 launcher's real page server: the word that opens it, the panel at the window's right edge
 with Home's column moved aside, its groups and their subgroups, the find field, a row
-changed there reaching the harness's command line, the line under the box that names the
-changed rows with its `Reset`, a value that can do harm turned on and launched or copied
-once, the rows the button's place draws, a tool denied in Tools > Built-in reaching the
+changed there reaching the harness's command line, the rows a plain harness can't carry
+left out, the line under the box that names the changed rows with its `Reset`, a value
+that can do harm turned on and launched or copied once, the rows the button's place draws, a tool denied in Tools > Built-in reaching the
 command line beside the rules the defaults hold, and the panel on a narrow page.
 
 The shell runs the fake slots in slots' place and a fake `claude` first on its `PATH`, so
@@ -13,6 +13,7 @@ a launch from Home starts no real session.
 from __future__ import annotations
 
 import json
+import re
 import sys
 
 import pytest
@@ -195,6 +196,38 @@ def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page)
     expect(panel.locator('[data-row="permission_mode"]')).to_have_count(0)
 
 
+def drawn_rows(panel) -> list[str]:
+    """Every row the panel draws, each group and subgroup opened."""
+    for key in panel.locator("button[data-group]").evaluate_all("found => found.map((one) => one.dataset.group)"):
+        if group(panel, key).get_attribute("aria-expanded") == "false":
+            group(panel, key).click()
+    for key in panel.locator("button[data-sub]").evaluate_all("found => found.map((one) => one.dataset.sub)"):
+        sub = panel.locator(f'button[data-sub="{key}"]')
+        if sub.get_attribute("aria-expanded") == "false":
+            sub.click()
+    return panel.locator("[data-row]").evaluate_all("found => found.map((one) => one.dataset.row)")
+
+
+def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(fake, ui_page):
+    piece = home_at(ui_page, 1400)
+    chip = piece.locator(".chip")
+    chip.click()
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Grok").click()
+    expect(chip).to_have_text(re.compile(r"^grok · "))
+    ui_page.keyboard.press("Escape")
+    drawn = drawn_rows(open_options(piece))
+    assert "permission_mode" in drawn, drawn
+    assert not {"identity", "scope", "director", "posture", "instructions",
+                "instructions_file"} & set(drawn), drawn
+    # Claude's panel has its standing instructions.
+    chip.click()
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Claude Code").click()
+    expect(chip).to_have_text(re.compile(r"^claude · "))
+    ui_page.keyboard.press("Escape")
+    assert {"instructions", "instructions_file"} <= set(drawn_rows(piece.get_by_role(
+        "complementary", name="Options")))
+
+
 def test_a_row_found_and_changed_is_in_the_launch_and_on_its_groups_line(fake, ui_page, ui_shell, harness):
     piece = home_at(ui_page, 1400)
     panel = open_options(piece)
@@ -269,7 +302,7 @@ def test_a_changed_row_is_named_by_its_label_under_the_box_and_reset_puts_it_bac
     mode.select_option("plan")
     line = changed_line(piece)
     expect(line.locator("b")).to_have_text(["Permission mode"])
-    expect(line).to_have_text("ChangedPermission modeReset")
+    expect(line).to_have_text("Changed Permission modeReset")
     expect(word).to_have_text("Options · 1")
     kit.assert_colour(word, "text")
     kit.assert_colour(line, "text-dim")

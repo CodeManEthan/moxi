@@ -28,9 +28,10 @@ Every key of a seat or project preset is a row of the preset's harness or a laun
 is a launcher row or a row of any harness, and applies to launches of the harnesses that
 have it; `takes_policy_directors` is refused there by name (`PER_SEAT`), since it is
 one seat's choice. A seat's standing text is `instructions` or `instructions_file`, never
-both. A preset names at most one place: `cwd`, `project`, `scratch` or (a seat's)
-`home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a path; any other is
-a project key.
+both. A preset names at most one place: `cwd`, `project`, `scratch`, `inbox` or (a
+seat's) `home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a path; any
+other is a project key. `inbox` is a new notes inbox one-off's slug: the launch starts in
+notes' folder for it, made at launch.
 
 Resolving one launch. Each row's value is, each later one winning: the catalog's shipped
 default; `[defaults]`; the one preset named, if any; the flags typed. A launch names at
@@ -75,7 +76,9 @@ CONFIG = "config"
 #: The texts a launch takes inline or from a file: the pairs of rows that spell each.
 TWO_SPELLINGS = (("brief", "brief_file"), ("instructions", "instructions_file"))
 #: The rows (and the seat's `home`) that name where a session starts; a layer names one.
-PLACE = ("cwd", "project", "scratch", HOME)
+PLACE = ("cwd", "project", "scratch", "inbox", HOME)
+#: The catalog rows of `PLACE`: every place but a seat's `home`.
+PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 #: The launcher's share of Codex's start context, in characters. A Codex seat whose
 #: identity block and instructions pass it is warned about at check. turns gives the
 #: modules that answer at a Codex session's start 9000 characters between them, an even
@@ -99,6 +102,8 @@ WITH = "with:"
 SHIPPED, DEFAULTS, PRESET, TYPED = "shipped", "defaults", "preset", "typed"
 #: How `--leave-out` names a child preset to take out (`moxi_launcher.children`).
 CHILD_PREFIX = "child."
+#: The source of a row filled by the launcher itself (a project preset's name sequence).
+FILLED = "filled"
 #: The source of a row the launch leaves out: it holds its shipped default.
 LEFT_OUT = "left-out"
 
@@ -125,6 +130,12 @@ read = "use"
 type = "table"
 default = {}
 doc = "The child presets, one table each: a session another session launches."
+read = "use"
+
+[rotation]
+type = "table"
+default = {}
+doc = "The run queue's rotation entries, one table each: a harness that takes queued work, and on what terms."
 read = "use"
 """
 
@@ -265,6 +276,9 @@ class Presets:
     children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     #: `[defaults.child.NAME]`, name to keys: children on for every launch.
     default_children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    #: The run queue's rotation entries, `name: values`, in the file's order; checked by
+    #: `rotation`, not here.
+    rotation: Mapping[str, Mapping[str, object]] = MappingProxyType({})
 
     def table(self, kind: str) -> Mapping[str, Preset]:
         if kind not in KINDS:
@@ -332,9 +346,9 @@ def read(file: str | os.PathLike | None = None, *,
          env: Mapping[str, str] | None = None) -> Presets:
     """Read the presets file (`file`, else `path(env)`) in place. Raises
     `moxi.config.ConfigError` naming the file when it is not TOML, holds a table other
-    than `[defaults]`, `[seat.*]` and `[project.*]`, or a preset that is not a table."""
+    than `[defaults]`, `[seat.*]`, `[project.*]`, `[child.*]` and `[rotation.*]`, or a
+    preset, child preset or rotation entry that is not a table."""
     from . import children
-
     where = Path(file) if file is not None else path(env)
     settings = load_config(MODULE, schema(), env=env, path=where)
     tables = {}
@@ -359,8 +373,17 @@ def read(file: str | os.PathLike | None = None, *,
             raise ConfigError(where, f"child.{name}", "is a value, not a child preset's "
                               "table", f"write it as [child.{name}] with its keys under it")
         saved[name] = MappingProxyType(dict(values))
-    return Presets(where, MappingProxyType(defaults), tables["seat"], tables["project"],
-                   MappingProxyType(saved), MappingProxyType(nested))
+    rotation = {}
+    for name, values in settings["rotation"].items():
+        if not isinstance(values, dict):
+            raise ConfigError(where, f"rotation.{name}", "is a value, not a rotation "
+                              "entry's table", f"write it as [rotation.{name}] with its "
+                              "keys under it")
+        rotation[name] = MappingProxyType(dict(values))
+    return Presets(
+        where, MappingProxyType(defaults), tables["seat"], tables["project"],
+        children=MappingProxyType(saved), default_children=MappingProxyType(nested),
+        rotation=MappingProxyType(rotation))
 
 
 def _child_tables(where: Path, at: str, values: Mapping[str, object]
@@ -599,8 +622,10 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     `_value_rules` lays them, each keyed by the row its rule names; and, for a relaunch
     those rules let through, the first item of the self-relaunch test that needs no
     launch folder (`selfrecycle.missing`), keyed `recycle_at_limit`. The handoff folder's
-    item needs the launch's folder, so the launch tells it. One met on every harness says
-    "a launch with no preset"; one met on some names the harness."""
+    item needs the launch's folder, so the launch tells it. A harness that is not offered
+    the key (its catalog's `links` leave the row's module out) leaves it out of its
+    launches, so meets nothing. One met on every harness offered the key says "a launch
+    with no preset"; one met on some names the harness."""
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
@@ -612,7 +637,8 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
             met.setdefault((found.key, True, found.problem, found.hint, found.code),
                            []).append(harness)
             continue
-        if defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch"):
+        if (defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch")
+                or RECYCLE_AT_LIMIT not in catalog.offered(harness, avail)):
             continue
         target = str(defaults.get("target") or catalog.launcher()["target"].default)
         missing = selfrecycle.missing(
@@ -624,7 +650,8 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
                             "relaunch-" + missing.item), []).append(harness)
     out = []
     for (key, is_refused, problem, hint, code), harnesses in met.items():
-        who = ("a launch with no preset" if len(harnesses) == len(catalog.HARNESSES)
+        takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        who = ("a launch with no preset" if len(harnesses) == len(takers)
                else f"a {harnesses[0].capitalize()} launch with no preset")
         words = (f"{who} is refused: {problem}" if is_refused else
                  f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
@@ -661,9 +688,12 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                 break
             values[key] = _checked(row, value)
         if problem is None and key in values:
-            # A default reaches every launch of each harness that takes the row.
+            # A default reaches every launch of each harness that takes the row; a
+            # harness that passes nothing on leaves `extra_flags` out of its launches.
             problem = _passed_on_problem(where, key, values[key],
-                                         catalog.HARNESSES if key == catalog.EXTRA
+                                         [h for h in catalog.HARNESSES
+                                          if catalog.passes_on(h)]
+                                         if key == catalog.EXTRA
                                          else [h for h in catalog.HARNESSES
                                                if key in catalog.load(h)])
         if problem is not None:
@@ -686,7 +716,7 @@ def _passed_on_problem(where: str, key: str, value: object,
                 catalog.refuse_passthrough(harness, value)
             elif key == CONFIG:
                 catalog.refuse_posture_keys(harness, value)
-        except Owned as exc:
+        except (Owned, catalog.NoPassthrough) as exc:
             return Problem.of(where, key, exc)
     return None
 
@@ -746,6 +776,12 @@ def _check_preset(preset: Preset, base_harness: str, avail,
         problems.append(Problem(where, "identity", "identity is ignored without comms",
                                 "install moxi-comms, or leave identity out",
                                 "needs-module", WARNING))
+    elif preset.kind == "project" and values.get("identity") and avail("comms"):
+        problems.append(Problem(
+            where, "identity",
+            "identity turns off this project preset's agent name sequence",
+            "leave identity out to take the next free name, or use a seat preset",
+            "turns-off-sequence", WARNING))
     return values, problems
 
 
@@ -1661,8 +1697,8 @@ class Resolved:
     harness's, by name, at its resolved value (a row nothing set holds its shipped
     default). `values["cwd"]` and `values["project"]` hold the resolved directory and
     project key. `sources` says where each value came from: `shipped`, `defaults`,
-    `preset`, `typed` or `left-out`; the three place rows (`cwd`, `project`, `scratch`)
-    each carry the source of the place the launch starts in, when a layer names one.
+    `preset`, `typed` or `left-out`; the four place rows (`cwd`, `project`, `scratch`,
+    `inbox`) each carry the source of the place the launch starts in, when a layer names one.
     `chosen` names the rows the preset or the typed flags set, which `catalog.fit`
     refuses when the mode can't carry them.
 
@@ -1794,6 +1830,10 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     if harness not in catalog.HARNESSES:
         raise BadValue("harness", f"harness cannot be {harness!r}",
                        "set it to one of " + ", ".join(map(repr, catalog.HARNESSES)))
+    if not catalog.passes_on(harness):
+        # `[defaults]` serves every harness: one that passes nothing on leaves its
+        # `extra_flags` out, and the others still take it.
+        from_defaults.pop(catalog.EXTRA, None)
 
     chosen_preset: dict = {}
     warnings: list[str] = [left_out_words(p.problem, p.hint) for p in retired]
@@ -1911,7 +1951,7 @@ def resolve(request, *, presets: Presets | None = None,
     cwd, scratch, project = _place(place, caller, avail,
                                    preset.where if preset is not None else "the launch")
     if place:
-        for name in ("cwd", "project", "scratch"):
+        for name in PLACE_ROWS:
             sources[name] = laid.place_source
     values["cwd"] = cwd or ""
     values["scratch"] = scratch
@@ -1935,25 +1975,33 @@ def resolve(request, *, presets: Presets | None = None,
         problem = _posture_problem("the launch", posture, avail)
         if problem is not None:
             raise BadPreset(problem)
-        binds = bool(values.get("identity")) and avail("comms")
-        _check_posture_brief(posture, values, binds=binds,
-                             tail=tuple(getattr(request, "tail", None) or ()))
 
     identity = values.get("identity") or None
     scope = values.get("scope") or None
+    target = str(values.get("target") or "terminal")
+    if identity and not avail("comms"):
+        warnings.append(f"identity {identity} is ignored: comms is not installed")
+        identity = scope = None
+        values["identity"], values["scope"] = "", ""
+
+    mode, turns, more = _settle_identity_and_mode(
+        harness, target, identity, preset=preset, project=project, values=values,
+        sources=sources, warnings=warnings, env=env, available=avail)
+    warnings += more
+    identity = values.get("identity") or None
+
+    if posture:
+        binds = bool(identity) and avail("comms")
+        _check_posture_brief(posture, values, binds=binds,
+                             tail=tuple(getattr(request, "tail", None) or ()))
+
     if identity is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
         for name in ("director", "scope"):
             if name in chosen and catalog.is_set(values.get(name)):
                 warnings.append(f"{name} is ignored: the launch has no identity, and only "
                                 "comms' wrapper takes it")
-    if identity and not avail("comms"):
-        warnings.append(f"identity {identity} is ignored: comms is not installed")
-        identity = scope = None
-        values["identity"], values["scope"] = "", ""
-    target = str(values.get("target") or "terminal")
-    mode, turns, more = mode_of(harness, target, identity=identity, available=avail)
-    warnings += more
+
     _headless_rows(harness, target, identity, values, chosen, warnings)
     catalog.refuse_wrapper_flags(harness, identity, values.get(catalog.EXTRA) or ())
 
@@ -1966,7 +2014,7 @@ def resolve(request, *, presets: Presets | None = None,
     links = {name for name, on in (
         ("turns", turns), ("comms", identity is not None or posture.startswith(WITH)),
         ("projects", project is not None), ("slots", target == "slot"),
-        ("notes", catalog.is_set(values.get("notes_dir"))),
+        ("notes", catalog.is_set(values.get("notes_dir")) or catalog.is_set(values.get(INBOX))),
         ("usage", catalog.is_set(values.get(WARN_AT)))) if on}
     return Resolved(
         harness=harness, mode=mode, values=MappingProxyType(values),
@@ -1997,6 +2045,48 @@ def _children_on(request, *, found: Presets | None, preset: Preset | None, harne
         cat, harness=harness, defaults=found.default_children, preset=nested_preset,
         typed=typed, left_out=tuple(getattr(request, "left_out", None) or ()),
         available=available, conditions=lambda name: catalog.CONDITIONS[name](harness) is None)
+
+
+def _settle_identity_and_mode(
+        harness: str, target: str, identity: str | None, *, preset: Preset | None,
+        project: object | None, values: dict, sources: dict, warnings: list[str],
+        env: Mapping[str, str] | None, available: Callable[[str], bool],
+) -> tuple[str, bool, list[str]]:
+    """Fill the next free comms name for a fresh project preset launch that sets none,
+    checked in the scope the launch binds it in, then compute `mode_of`.
+    A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
+    When `mode_of` refuses a launch under that sequence name
+    (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
+    headless wrapper doesn't take), no name is filled and a warning says why."""
+    from . import agent_names
+
+    if (identity is None and not catalog.plain(harness) and preset is not None
+            and agent_names.has_sequence(preset)
+            and sources.get("identity") != LEFT_OUT and available("comms")):
+        scope = str(values.get("scope") or "") or None
+        # The names follow the preset, not the launch's place: the project its `project`
+        # row names (read again when the place is elsewhere), else its own name, so a
+        # folder picked for one launch names it as the preset's own place would.
+        key = str(preset.values.get("project") or "")
+        own = (project if project is not None
+               and str(getattr(project, "key", "")).casefold() == key.casefold() else None)
+        if key and own is None:
+            candidate, _ = agent_names.next_name(preset, env=env, available=available,
+                                                 scope=scope)
+        else:
+            candidate, _ = agent_names.next_name(preset, project=own, env=env,
+                                                 available=available, scope=scope)
+        if candidate is not None:
+            try:
+                mode, turns, more = mode_of(harness, target, identity=candidate,
+                                            available=available)
+            except NotYet as exc:
+                warnings.append(f"agent name {candidate} is not filled: {exc.problem}")
+                return mode_of(harness, target, identity=None, available=available)
+            values["identity"] = candidate
+            sources["identity"] = FILLED
+            return mode, turns, more
+    return mode_of(harness, target, identity=identity, available=available)
 
 
 def _settings_left_out() -> list[str]:
@@ -2189,7 +2279,13 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
-    for a harness comms' `HEADLESS` doesn't name (`comms_headless`)."""
+    for a harness comms' `HEADLESS` doesn't name (`comms_headless`). A plain harness
+    (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
+    `compose.plain.NoMode` when none does."""
+    if catalog.plain(harness):
+        from .compose import plain
+
+        return plain.mode_of(harness, target).name, False, []
     avail = _avail(available)
     turns = avail("turns")
     headless = target == "headless"
@@ -2343,9 +2439,12 @@ def _scratch_notes_dir(values: dict, sources: dict) -> None:
 
 def _place(place: Mapping[str, object], caller: str, avail, what: str
            ) -> tuple[str | None, bool, object | None]:
-    """(cwd, scratch, project) from the one place named, else the caller's directory."""
+    """(cwd, scratch, project) from the one place named, else the caller's directory. A
+    new inbox one-off's folder is notes' for its slug, and no project's."""
     if place.get("scratch"):
         return None, True, None
+    if place.get(INBOX):
+        return inbox_dir(str(place[INBOX])), False, None
     key = _project_key_of(place)
     if key is not None:
         project = _get_project(key, what, avail)
@@ -2355,6 +2454,52 @@ def _place(place: Mapping[str, object], caller: str, avail, what: str
     else:
         place_dir = str(place.get("cwd") or os.path.abspath(caller))
     return place_dir, False, _project_for(place_dir, avail)
+
+
+#: The place row of a new notes inbox one-off, by its slug.
+INBOX = "inbox"
+
+
+class NotesUnreadable(Refused):
+    """notes is installed and can't be read, so an inbox launch has no folder."""
+
+    code = "notes-unreadable"
+
+
+def inbox_dir(slug: str) -> str:
+    """The folder notes keeps inbox one-off `slug` in, read through notes' API; it is made
+    at launch (`make_inbox`). A slug notes' rule refuses is the catalog's `BadValue` with
+    notes' own words; a notes that can't be read is `NotesUnreadable`."""
+    api_ = _notes_api()
+    try:
+        return str(api_.inbox_dir(slug))
+    except api_.BadSlug as exc:
+        raise BadValue(INBOX, exc.reason, exc.fix or "give another slug") from None
+    except (api_.NotesError, ConfigError, OSError) as exc:
+        raise NotesUnreadable(INBOX, f"notes can't be read: {exc}",
+                              "moxi doctor shows what is wrong") from None
+
+
+def make_inbox(slug: str) -> str:
+    """Make inbox one-off `slug`'s folder through notes' API, and return it; one there
+    already is used as it is. What stops notes making it is an `OSError` with notes'
+    words, as a launch's other files fail."""
+    try:
+        api_ = _notes_api()
+    except NotesUnreadable as exc:
+        raise OSError(exc.problem) from None
+    try:
+        return str(api_.make_inbox(slug))
+    except (api_.NotesError, ConfigError) as exc:
+        raise OSError(str(exc)) from None
+
+
+def _notes_api():
+    found = modules.load("notes", interface=1)
+    if found.state != modules.PRESENT or getattr(found.api, "inbox_dir", None) is None:
+        raise NotesUnreadable(INBOX, f"notes can't be read: {found.reason or 'it has no inbox'}",
+                              "moxi doctor shows what is wrong")
+    return found.api
 
 
 def _project_key_of(values: Mapping[str, object]) -> str | None:
@@ -2431,14 +2576,14 @@ def _show(value: object) -> str:
 
 __all__ = [
     "Agent", "BadPreset", "CACHE_TIMER_ROWS", "CODEX_START_CEILING", "COLD_GAP",
-    "COMMS_INTERFACE", "ERROR", "HEADLESS_EXIT", "KINDS",
-    "LEFT_OUT", "PER_SEAT", "Layered", "NeedsProjects", "NotYet", "OffPosture",
-    "PostureBrief",
+    "COMMS_INTERFACE", "ERROR", "FILLED", "HEADLESS_EXIT", "KINDS",
+    "INBOX", "LEFT_OUT", "PER_SEAT", "PLACE", "PLACE_ROWS", "Layered", "NeedsProjects",
+    "NotesUnreadable", "NotYet", "OffPosture", "PostureBrief",
     "Preset", "Presets",
     "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "UNSPELLED", "Unsaved",
     "Problem", "ProjectsBusy", "ProjectsUnreadable", "Request", "Resolved", "ScratchNotes",
     "UnknownPreset", "UnknownProject", "WARNING", "check", "check_preset",
-    "check_resume_brief", "comms_api",
+    "check_resume_brief", "comms_api", "inbox_dir", "make_inbox",
     "comms_bind_wait",
     "comms_codex", "comms_codex_resume", "comms_ends_on_bind_timeout", "comms_has_policy",
     "comms_headless", "defaults_problems", "harness_of",

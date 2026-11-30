@@ -128,8 +128,9 @@ def test_a_version_3_log_moves_to_4_with_fork_of_and_keeps_its_park_entries(
         conn.close()
 
 
-def test_a_fresh_log_is_made_at_version_7_with_fork_of_declaration_and_child_of(conn):
+def test_a_fresh_log_is_made_at_version_7_with_queue_and_child_columns(conn):
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 7 == len(store.STEPS)
+    assert conn.execute("SELECT count(*) FROM queue_jobs").fetchone()[0] == 0
     columns = [r[1] for r in conn.execute("PRAGMA table_info(launches)")]
     assert columns[-5:] == ["fork_of", "declaration", "child_of", "child", "lifetime"]
     assert conn.execute("SELECT count(*) FROM park_entries").fetchone()[0] == 0
@@ -591,8 +592,6 @@ def test_a_version_6_log_moves_to_7_with_no_child_launch(tmp_path, monkeypatch):
         assert store.get(conn, "r9").lifetime == "until-report"
     finally:
         conn.close()
-
-
 def test_the_schema_stays_at_version_7(conn):
     assert len(store.STEPS) == 7
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
@@ -629,7 +628,7 @@ def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
         conn.close()
 
 
-def test_a_version_5_log_moves_to_6_keeping_every_row_with_no_declaration(
+def test_a_version_5_log_moves_forward_keeping_every_row_with_no_declaration(
         tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     with monkeypatch.context() as patched:
@@ -641,7 +640,7 @@ def test_a_version_5_log_moves_to_6_keeping_every_row_with_no_declaration(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(store.STEPS)
         assert snapshot(conn) == before
         assert {r[0] for r in conn.execute("SELECT declaration FROM launches")} == {None}
         assert conn.execute("SELECT count(*) FROM declarations").fetchone()[0] == 0
@@ -657,3 +656,23 @@ def test_a_newer_store_than_this_launchers_is_refused(tmp_path):
     conn.close()
     with pytest.raises(core_store.StoreTooNew):
         store.connect(db)
+
+
+def test_a_version_6_log_moves_to_7_keeping_every_row_with_an_empty_queue(
+        tmp_path, monkeypatch):
+    db = version_1(tmp_path / "launcher.db")
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:6])
+        conn = store.connect(db)
+        try:
+            before = snapshot(conn)
+        finally:
+            conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert snapshot(conn) == before
+        for table in ("queue_jobs", "queue_events"):
+            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    finally:
+        conn.close()

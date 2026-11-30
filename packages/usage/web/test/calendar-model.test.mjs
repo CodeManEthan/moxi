@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  CALENDAR_LABEL, calendarModel, calendarPath, PERIODS_SHOWN, periodDays, periodSpan, pickColumn,
+} from "../src/calendar-model.ts";
+
+// Every time is read in UTC here, whatever the machine's zone.
+const pad = (n) => String(n).padStart(2, "0");
+const UTC = {
+  time: (at) => { const d = new Date(at * 1000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; },
+  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
+  noon: (day) => Date.parse(`${day}T12:00:00Z`) / 1000,
+};
+const WEEK_S = 7 * 86_400;
+const OPENED = Date.parse("2026-11-13T23:00:00Z") / 1000;    // a Friday, 23:00
+const TODAY = "2026-11-16";
+const iso = (at) => new Date(at * 1000).toISOString().replace(".000Z", "Z");
+
+/** 13 weekly periods, newest first, the newest open. */
+const periods = (extra = {}) => ({
+  now: OPENED + 3 * 86_400, harness: "claude", limit_id: "plan", window_minutes: 10_080, elapsed_s: 3 * 86_400,
+  periods: Array.from({ length: PERIODS_SHOWN }, (_, k) => ({
+    opened: iso(OPENED - k * WEEK_S), resets_at: iso(OPENED - (k - 1) * WEEK_S), open: k === 0,
+    by_harness: [], to_elapsed: null, used_percent: null,
+  })),
+  usual: null, reason: null, history_days: 8, projected: false, ...extra,
+});
+const dayRow = (period, cost, extra = {}) => ({ period, model: "m", requests: 1, input: 0, fresh_input: 0,
+  cache_read: 0, cache_write: 0, cache_write_1h: 0, output: 0, tokens: 10, unpriced_tokens: 0, unknown_rows: 0, cost,
+  complete: true, harness_cost: null, unknown: [], unpriced_models: [], rules: [], ...extra });
+const report = (rows) => ({ since: null, until: null, tz: "UTC", filters: [], rows, total: dayRow(null, 0),
+  unpriced_models: [], rules: [], index: { passed: true, last_pass: 1, note: null } });
+
+test("a day falls in the period that holds its local noon", () => {
+  const open = periods().periods[0];
+  assert.deepEqual(periodDays(open, UTC),
+                   ["2026-11-14", "2026-11-15", "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20"]);
+  // A reset at 11:00 is before that day's noon: the day goes to the period it opens.
+  const morning = { opened: "2026-11-14T11:00:00Z", resets_at: "2026-11-21T11:00:00Z" };
+  assert.deepEqual(periodDays(morning, UTC).slice(0, 1), ["2026-11-14"]);
+  assert.deepEqual(periodDays(morning, UTC).at(-1), "2026-11-20");
+  assert.deepEqual(periodDays({ opened: "nope", resets_at: "nope" }, UTC), []);
+  assert.equal(periodSpan(open, UTC), "Nov 14 to Nov 20");
+});
+
+test("the calendar reads every day since the oldest period opened", () => {
+  assert.equal(calendarPath(periods(), TODAY, UTC), "api/daily?by=day&since=2026-08-21&until=2026-11-16");
+  assert.equal(calendarPath(periods({ periods: [] }), TODAY, UTC), null);
+});
+
+test("a column a period, the oldest left, a row a day named by its weekday, empty past today", () => {
+  const cal = calendarModel(periods(), report([dayRow("2026-11-15", 30), dayRow("2026-11-14", 3),
+                                               dayRow("2026-11-13", 12), dayRow("2026-09-01", 1)]), TODAY, UTC);
+  assert.equal(CALENDAR_LABEL, "13 windows, a column each");
+  assert.deepEqual(cal.rows, ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"]);
+  assert.equal(cal.columns.length, 13);
+  assert.equal(cal.columns[0].opened, iso(OPENED - 12 * WEEK_S));
+  const open = cal.columns.at(-1);
+  assert.deepEqual(open.cells.map((cell) => cell?.day ?? null),
+                   ["2026-11-14", "2026-11-15", "2026-11-16", null, null, null, null]);
+  // The 13th's reset at 11 PM cuts it, and it sits in the period that holds its noon.
+  assert.equal(cal.columns.at(-2).cells.at(-1).day, "2026-11-13");
+  assert.ok(open.cells[1].step > open.cells[0].step, "the dearer day is a deeper step");
+  assert.equal(open.cells[2].step, 0);
+  assert.equal(open.cells[2].today, true);
+  assert.equal(open.cells[1].today, false);
+  assert.equal(open.cells[1].words, "Nov 15: $30.00");
+  assert.equal(open.cells[2].words, "Nov 16: $0.00");
+  assert.ok(cal.columns.every((column) => column.picked === false), "no column is picked");
+  assert.equal(cal.aria, "Each day's estimated cost over the last 13 windows, a column each");
+});
+
+test("a cost not whole is worded at least, and one with no price says so", () => {
+  const cal = calendarModel(periods(), report([dayRow("2026-11-15", 5, { complete: false }), dayRow("2026-11-14", null)]),
+                            TODAY, UTC);
+  const open = cal.columns.at(-1);
+  assert.equal(open.cells[1].words, "Nov 15: at least $5.00");
+  assert.equal(open.cells[0].words, "Nov 14: no price");
+});
+
+test("a month is named over the column where it changes, and the open column is marked", () => {
+  const cal = calendarModel(periods(), report([]), TODAY, UTC);
+  // The columns open Aug 22, 29, Sep 5, …, Oct 31, Nov 7 and Nov 14 (the open one).
+  assert.deepEqual(cal.columns.map((column) => column.head),
+                   ["Aug", null, "Sep", null, null, null, "Oct", null, null, null, null, "Nov", null]);
+  assert.deepEqual(cal.columns.map((column) => column.open).lastIndexOf(true), 12);
+  assert.equal(cal.columns.filter((column) => column.open).length, 1);
+  // A month that starts in the open column is named over it.
+  const later = Date.parse("2026-11-30T23:00:00Z") / 1000;
+  const shifted = periods({ periods: periods().periods.map((one, k) => ({
+    ...one, opened: iso(later - k * WEEK_S), resets_at: iso(later - (k - 1) * WEEK_S) })) });
+  const heads = calendarModel(shifted, report([]), "2026-12-02", UTC).columns.map((column) => column.head);
+  assert.deepEqual(heads.slice(-2), [null, "Dec"]);
+  for (let k = 1; k < heads.length; k++) assert.ok(heads[k] === null || heads[k - 1] === null, `columns ${k - 1} and ${k}`);
+});
+
+test("the table lists every day to today, oldest first, with its window and cost", () => {
+  const cal = calendarModel(periods(), report([dayRow("2026-11-15", 30)]), TODAY, UTC);
+  assert.deepEqual(cal.table.columns.map((column) => column.label), ["Day", "Window", "Est. cost"]);
+  assert.equal(cal.table.rows[0].key, "2026-08-22");
+  assert.equal(cal.table.rows.at(-1).key, TODAY);
+  assert.deepEqual(cal.table.rows.find((row) => row.key === "2026-11-15").cells, ["Nov 15", "Nov 14 to Nov 20", "$30.00"]);
+});
+
+test("Windows marks the picked period's column, and only it", () => {
+  const cal = calendarModel(periods(), report([]), TODAY, UTC);
+  const picked = pickColumn(cal, cal.columns[4].opened);
+  assert.deepEqual(picked.columns.map((column) => column.picked).map((one, k) => (one ? k : null)).filter((k) => k !== null),
+                   [4]);
+  assert.equal(pickColumn(cal, null).columns.some((column) => column.picked), false);
+});
+
+test("no calendar without periods or days, or for a window shorter than a week", () => {
+  const daily = report([]);
+  assert.equal(calendarModel(null, daily, TODAY, UTC), null);
+  assert.equal(calendarModel(periods(), null, TODAY, UTC), null);
+  assert.equal(calendarModel(periods({ window_minutes: 300 }), daily, TODAY, UTC), null, "a 5-hour window has none");
+  assert.equal(calendarModel(periods({ periods: [] }), daily, TODAY, UTC), null);
+});

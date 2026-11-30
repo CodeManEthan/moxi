@@ -8,14 +8,15 @@ shipped flag catalog (`moxi_launcher.catalog.diff`).
   would be refused by the harness. This holds when another `--help` could not be read.
 * `warn`: the help lists flags the catalog does not know, or no longer lists one the
   catalog recorded as there; or the help could not be read. Nothing a launch composes
-  breaks; the new flags pass on after `--`.
-* `off`: the harness is not on PATH.
+  breaks; the new flags pass on after `--`, or are refused for a harness that passes
+  nothing on.
+* `off`: the harness's command is not on PATH.
 * `ok`: every flag matches.
 
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
-launched sessions, which `Keep warm` on a running session's row needs. It reads cache's
-API (`asking` and `clock_records`) and the launch log, and takes the first of these that
-holds:
+launched sessions, without which a session launched with keep-warm is not kept warm. It
+reads cache's API (`asking` and `clock_records`) and the launch log, and takes the first of
+these that holds:
 
 * `warn`: the installed cache has no `asking`, so it is too old to say what its timer
   asks. A restart cures nothing; cache is upgraded first.
@@ -87,7 +88,8 @@ def catalog_row(diff: catalog.Diff) -> Row:
     """The doctor row of one harness's `--help` diff."""
     name = f"catalog.{diff.harness}"
     if diff.missing:
-        return Row(MODULE, name, "off", f"{diff.harness} is not on PATH")
+        command = catalog.load(diff.harness).command or diff.harness
+        return Row(MODULE, name, "off", f"{command} is not on PATH")
     # A help that could not be read doesn't hide a flag removed from one that could.
     errors = [h.error for h in diff.helps if h.error]
     removed = [f"{h.command} no longer lists {_flags(h.removed)}"
@@ -107,7 +109,9 @@ def catalog_row(diff: catalog.Diff) -> Row:
             said.append(f"{h.command} no longer lists {_flags(h.gone)}")
     if said:
         return Row(MODULE, name, "warn", "; ".join(said) + _version(diff),
-                   "nothing to do now: an unknown flag passes on after --")
+                   "nothing to do now: an unknown flag "
+                   + ("passes on after --" if catalog.passes_on(diff.harness)
+                      else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
 
@@ -118,14 +122,14 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
     if asking is None:
         return Row(MODULE, KEEP_WARM, "warn",
                    "the installed moxi-cache is older than 0.1.6 and does not say what its "
-                   "timer asks, so Keep warm is not offered; upgrade moxi-cache, then "
-                   "restart its watcher")
+                   "timer asks, so whether a session launched with keep-warm is kept warm "
+                   "is not known; upgrade moxi-cache, then restart its watcher")
     expected = asking(LAUNCHED)
     if expected is None:
         return Row(MODULE, KEEP_WARM, "off",
                    "a process's environment can't be read on this system, so cache's "
-                   "timer never asks about a launched session and Keep warm is not "
-                   "offered")
+                   "timer never asks about a launched session and no session launched "
+                   "with keep-warm is kept warm")
     if cachetimers.KEEP_WARM not in expected:
         return Row(MODULE, KEEP_WARM, "warn",
                    "cache does not take the launcher's keep-warm subscription, so no "
@@ -135,8 +139,8 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
     fresh = [record for record in cache.clock_records() if _fresh(record, now)]
     if any("asks" not in record for record in fresh):
         return Row(MODULE, KEEP_WARM, "warn",
-                   "cache's watcher was started before cache was upgraded, so Keep warm "
-                   "is not offered; restart the watcher", RESTART)
+                   "cache's watcher was started before cache was upgraded, so a session "
+                   "launched with keep-warm is not kept warm; restart the watcher", RESTART)
     try:
         launched = _launched(fresh)
     except (StoreError, sqlite3.Error, OSError) as exc:
@@ -150,8 +154,8 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
         sessions = "session" if count == 1 else "sessions"
         return Row(MODULE, KEEP_WARM, "warn",
                    f"cache's watcher does not ask about {count} launched {sessions} that "
-                   "a watcher started now would ask about, so Keep warm is not offered "
-                   "for them; restart the watcher", RESTART)
+                   "a watcher started now would ask about, so none of them is kept warm "
+                   "if it was launched with keep-warm; restart the watcher", RESTART)
     if launched:
         return Row(MODULE, KEEP_WARM, "ok",
                    "cache's timer asks about every launched session it times")

@@ -3,8 +3,10 @@
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage limits [--harness H] [--no-pull] [--json]
+    moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
+        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
-    moxi usage restart-point [--measure [--days N]] [--json]
+    moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
     moxi usage daily|monthly|sessions|models|projects [--since DATE] [--until DATE]
         [--harness H] [--project P] [--model M] [--utc] [--no-pass] [--json]
@@ -24,22 +26,31 @@ JSON object.
 when it is filling, when it reaches 100% at the recent rate, then the age of the oldest
 reading on the line. A window it cannot state says why. It exits 0 whatever the states.
 
+`room HARNESS` prints whether that harness has room under the marks given, and `wrap`
+on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
+is not, and 2 when the rule's shape is refused. No marks is room. `--no-pull` answers
+from the store as it is. `--json` prints the answer as one JSON object and exits the
+same way.
+
 `context SESSION` prints how full the session's context is, or with `--agent` one of its
 agents', with its denominator: `context 412,330 / 1,000,000 (41%)`. Without `--harness`
 it asks every harness and refuses a session more than one holds, naming them. It exits 0
 whenever it names the context's state, an unknown context included, and 2 with no
 SESSION, or a session or agent it cannot find or a session in more than one harness.
 
-`restart-point` prints the measured restart point per model and population and each
-warn-at mark's threshold in tokens, or why a mark is unavailable; it exits 1 when there
-is no measure to read. `--measure` runs the index's pass and the measure first and writes
-it (`moxi_usage.measure`); `--days N` measures that once over the last N days in place of
-`restart_point.days`, and exits 2 when N is below 1 or given without `--measure`.
+`restart-point SESSION` prints the session's own restart point, or with `--agent` one of
+its agents': its context, call and cycle, the numbers it is worked out from (S, P, g over
+the calls it counts, w, r), the restart interval and each mark, or why there is none. It
+finds the session as `context` does, with the same refusals and exit codes.
+
+`restart-point` alone prints how a session's restart point is worked out and the starting
+growth that stands in for a session's own before it has calls of its own.
 
 `marks SESSION` prints the session's warn-at marks: its context, the notice's and the
-crossing's mark with its threshold and state (armed, or fired and when), and its agents'
-fired notices; it exits 1 when the session's context cannot be read. `marks` alone prints
-each session's fired marks kept on disk, and each agent the worker ceiling has stopped.
+crossing's mark with its live threshold (the one `restart-point SESSION` gives) and
+state (armed, or fired and when), and its agents' fired notices; it exits 1 when the
+session's context cannot be read. `marks` alone prints each session's fired marks kept
+on disk, and each agent the worker ceiling has stopped.
 
 The report verbs run the index's pass first, unless `--no-pass`, and print tokens and cost
 from the index (`moxi_usage.reports`). Days are local time, or UTC with `--utc`; `--since`
@@ -70,12 +81,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Sequence
 from typing import Any
 
 from moxi import exit as codes
 from moxi.config import ConfigError
+
+from . import harnesses
 
 #: How many model ids `prices update` names per change before it counts the rest.
 SHOWN = 20
@@ -85,8 +99,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:2] == ["prices", "update"]:
         return _update(_update_parser(prog).parse_args(args[2:]), prog)
-    parser = argparse.ArgumentParser(prog=prog, description="Model facts, limits, context "
-                                     "and token costs.")
+    parser = argparse.ArgumentParser(prog=prog, description="Model facts, limits, room "
+                                     "under a limit rule, context and token costs.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
     prices = verbs.add_parser("prices", help="print a model's facts, or the model table "
@@ -101,12 +115,13 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                               description="Print each plan window's percent used, when "
                               "it resets and when it fills at the recent rate, from the "
                               "readings kept in the last days.")
-    limits.add_argument("--harness", choices=("claude", "codex"),
+    limits.add_argument("--harness", choices=harnesses.LIMITS,
                         help="only this harness's windows")
     limits.add_argument("--no-pull", dest="pull", action="store_false",
                         help="never ask Codex for a new reading, even when the newest is "
                              "stale")
     limits.add_argument("--json", action="store_true", help="print one JSON object")
+    _room_parser(verbs)
     _context_parser(verbs)
     _restart_parser(verbs)
     _marks_parser(verbs)
@@ -116,6 +131,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     try:
         if parsed.verb == "limits":
             return _limits(parsed, prog)
+        if parsed.verb == "room":
+            return _room(parsed, prog)
         if parsed.verb == "context":
             return _context(parsed, prog)
         if parsed.verb == "restart-point":
@@ -319,8 +336,7 @@ def limits_lines(result: Any) -> list[str]:
     from moxi_sessions.api import UNKNOWN
 
     lines = []
-    harnesses = list(dict.fromkeys(row.harness for row in result.rows))
-    for harness in harnesses:
+    for harness in dict.fromkeys(row.harness for row in result.rows):
         rows = result.of(harness)
         cells = [f"{harness:<7}"] + [_cell(row, result.now) for row in rows]
         line = "   ".join(cells)
@@ -339,7 +355,7 @@ def _cell(row: Any, now: float) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
-    from .limits import dollars
+    from .limits import dollars, format_reset
 
     shown = dollars(row.extra)
     extra = ""
@@ -369,22 +385,115 @@ def format_age(seconds: float) -> str:
     return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
 
 
-def format_reset(epoch: Any, now: float) -> str:
-    """Local wall time, as coarse as the distance allows: `18:20` today, `Fri 09:00`
-    within the week, `Nov 06 09:00` beyond it; `unknown` for None or `UNKNOWN`."""
-    from datetime import datetime
+# --- room -----------------------------------------------------------------------------
 
-    from moxi_sessions.api import UNKNOWN
+class _OrderedMarks(argparse.Action):
+    """Record --mark, --pace and --wrap in the order they were given."""
 
-    if epoch is None or epoch is UNKNOWN:
-        return "unknown"
-    when = datetime.fromtimestamp(epoch)
-    today = datetime.fromtimestamp(now)
-    if when.date() == today.date():
-        return when.strftime("%H:%M")
-    if abs((when - today).days) < 7:
-        return when.strftime("%a %H:%M")
-    return when.strftime("%b %d %H:%M")
+    def __call__(self, parser, namespace, values, option_string=None):
+        found = getattr(namespace, self.dest)
+        if found is None:
+            found = []
+            setattr(namespace, self.dest, found)
+        kind = {"--mark": "mark", "--pace": "pace", "--wrap": "wrap"}[option_string]
+        found.append((kind, values))
+
+
+def _room_parser(verbs: Any) -> None:
+    room = verbs.add_parser(
+        "room", help="print whether a harness has room under the marks given",
+        description="Print whether a harness has room under the marks given. "
+                    "Exits 0 when it has room, 1 when it does not, and 2 when the "
+                    "rule's shape is refused.")
+    room.add_argument("harness", metavar="HARNESS", help="the harness to ask")
+    room.add_argument("--mark", action=_OrderedMarks, dest="ordered", default=None,
+                      metavar="WINDOW=PERCENT",
+                      help="a percent mark; repeat for more than one, in order")
+    room.add_argument("--pace", action=_OrderedMarks, dest="ordered", default=None,
+                      metavar="WINDOW=PACE",
+                      help="a pace mark; repeat for more than one, in order")
+    room.add_argument("--wrap", action=_OrderedMarks, dest="ordered", default=None,
+                      metavar="WINDOW=PERCENT",
+                      help="a wrap mark at a percent; repeat for more than one")
+    room.add_argument("--when-unknown", choices=("wait", "go"),
+                      help="what to answer when a mark cannot be told; wait by default")
+    room.add_argument("--no-pull", dest="pull", action="store_false",
+                      help="never ask Codex for a new reading, even when the newest is "
+                           "stale")
+    room.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+def _room(args: argparse.Namespace, prog: str) -> int:
+    from moxi.store import StoreTooNew
+
+    from .limits import RuleError, room
+
+    mapping, problems = _command_rule(args)
+    if problems:
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        return codes.USAGE
+    try:
+        answer = room(args.harness, mapping, pull=args.pull)
+    except StoreTooNew as exc:
+        print(f"{prog} room: {exc}", file=sys.stderr)
+        return exc.exit_code
+    except RuleError as exc:
+        print(exc, file=sys.stderr)
+        return codes.USAGE
+    if args.json:
+        print(json.dumps(answer.as_dict(), indent=2))
+    else:
+        print(answer.why)
+        if answer.wrap:
+            print("wrap")
+    return codes.OK if answer.has_room else codes.ERROR
+
+
+def _command_rule(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
+    """The rule mapping the flags name, and every problem with their shape."""
+    from .limits import _shape_problems
+
+    problems: list[str] = []
+    marks: list[dict[str, Any]] = []
+    wrap_marks: list[dict[str, Any]] = []
+    for kind, text in args.ordered or ():
+        parsed = _split_pair(text)
+        if parsed is None:
+            problems.append(f"{kind}: {text!r} is not WINDOW=NUMBER")
+            continue
+        window, number = parsed
+        if kind == "wrap":
+            wrap_marks.append({"window": window, "percent": number})
+        elif kind == "pace":
+            marks.append({"window": window, "pace": number})
+        else:
+            marks.append({"window": window, "percent": number})
+    mapping: dict[str, Any] = {}
+    if marks:
+        mapping["marks"] = marks
+    if wrap_marks:
+        mapping["wrap_marks"] = wrap_marks
+    if args.when_unknown is not None:
+        mapping["when_unknown"] = args.when_unknown
+    problems.extend(_shape_problems(mapping))
+    return mapping, problems
+
+
+def _split_pair(text: str) -> tuple[str, int | float] | None:
+    """`WINDOW=NUMBER`, or None when `text` is not that."""
+    window, sep, raw = text.partition("=")
+    if not sep or window == "" or raw == "":
+        return None
+    try:
+        number = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(number):
+        return None
+    if number.is_integer():
+        number = int(number)
+    return window, number
 
 
 # --- context --------------------------------------------------------------------------
@@ -396,7 +505,7 @@ def _context_parser(verbs: Any) -> None:
                     "the tokens, the window and the percent used.")
     context.add_argument("session", nargs="?", metavar="SESSION",
                          help="the session id (a Codex thread id, an OpenCode session id)")
-    context.add_argument("--harness", choices=("claude", "codex", "opencode"),
+    context.add_argument("--harness", choices=harnesses.SESSIONS,
                          help="the harness that holds the session; else each is asked")
     context.add_argument("--agent", metavar="ID", help="one of the session's agents")
     context.add_argument("--json", action="store_true", help="print one JSON object")
@@ -433,7 +542,7 @@ def _marks_parser(verbs: Any) -> None:
                     "the worker ceiling has stopped.")
     marks.add_argument("session", nargs="?", metavar="SESSION",
                        help="the session id (a Codex thread id, an OpenCode session id)")
-    marks.add_argument("--harness", choices=("claude", "codex", "opencode"),
+    marks.add_argument("--harness", choices=harnesses.SESSIONS,
                        help="the harness that holds the session; else each is asked")
     marks.add_argument("--json", action="store_true", help="print one JSON object")
 
@@ -480,100 +589,47 @@ def _marks_verb(args: argparse.Namespace) -> int:
 
 def _restart_parser(verbs: Any) -> None:
     restart = verbs.add_parser(
-        "restart-point", help="print the measured restart point and the warn-at marks",
-        description="Print the restart point measured per model and population, and "
-                    "each warn-at mark's threshold in tokens. --measure measures it "
-                    "again from the token index first.")
-    restart.add_argument("--measure", action="store_true",
-                         help="run the index's pass and the measure, and write it")
-    restart.add_argument("--days", type=int, metavar="N",
-                         help="with --measure, measure over the last N days, this once "
-                              "(default restart_point.days)")
+        "restart-point", help="print a session's restart point and its warn-at marks",
+        description="Print a session's own restart point, worked out from its own calls, "
+                    "and each warn-at mark's threshold in tokens. With no SESSION, print "
+                    "how it is worked out.")
+    restart.add_argument("session", nargs="?", metavar="SESSION",
+                         help="the session id (a Codex thread id, an OpenCode session id)")
+    restart.add_argument("--harness", choices=harnesses.SESSIONS,
+                         help="the harness that holds the session; else each is asked")
+    restart.add_argument("--agent", metavar="ID", help="one of the session's agents")
     restart.add_argument("--json", action="store_true", help="print one JSON object")
 
 
 def _restart_point(args: argparse.Namespace, prog: str) -> int:
-    import moxi.store
+    from .marks import session_restart_point
+    from .thresholds import STARTING_GROWTH_TOKENS, STARTING_WEIGHT_CALLS
 
-    from . import measure
-
-    if args.days is not None and not args.measure:
-        print(f"{prog} restart-point: --days sets the window of a measure; give --measure "
-              "too", file=sys.stderr)
+    if not args.session:
+        if args.agent is not None or args.harness is not None:
+            print(f"{prog} restart-point: --agent and --harness name a session's reader; "
+                  "give a SESSION id", file=sys.stderr)
+            return codes.USAGE
+        if args.json:
+            print(json.dumps({"starting_growth": STARTING_GROWTH_TOKENS,
+                              "starting_weight": STARTING_WEIGHT_CALLS}, indent=2))
+            return codes.OK
+        print("each session works its restart point out from its own calls: S, P, its "
+              "growth per call and its model's prices; give a SESSION to see one")
+        print(f"before a session has calls of its own, its growth starts at "
+              f"{STARTING_GROWTH_TOKENS:,} tokens a call, counted as "
+              f"{STARTING_WEIGHT_CALLS} calls of its own")
+        return codes.OK
+    found = session_restart_point(args.session, agent_id=args.agent, harness=args.harness)
+    if not found.found:
+        print(f"{prog} restart-point: {found.reason}", file=sys.stderr)
         return codes.USAGE
-    if args.days is not None and args.days < 1:
-        print(f"{prog} restart-point: --days must be 1 or more", file=sys.stderr)
-        return codes.USAGE
-    done = None
-    if args.measure:
-        try:
-            done = measure.run(days=args.days)
-        except moxi.store.StoreTooNew as exc:
-            print(f"{prog} restart-point: {exc}", file=sys.stderr)
-            return codes.REFUSED
-        except measure.MeasureError as exc:
-            print(f"{prog} restart-point: {exc}", file=sys.stderr)
-            return codes.ERROR
-    found = measure.restart_point()
     if args.json:
-        doc = found.as_dict()
-        if done is not None:
-            doc["note"] = done.note
-        print(json.dumps(doc, indent=2))
+        print(json.dumps(found.as_dict(), indent=2))
     else:
-        if done is not None:
-            print(done.line())
-            if done.note:
-                print(f"note: {done.note}")
-        for line in restart_lines(found):
+        for line in found.lines():
             print(line)
-    return codes.OK if found.doc is not None else codes.ERROR
-
-
-def restart_lines(found: Any) -> list[str]:
-    """The text of `moxi usage restart-point`: when and over what it was measured, then
-    one line per model and population with S, P, g and each mark, a borrowed row naming
-    its lender."""
-    from .thresholds import MARKS
-
-    if found.doc is None:
-        return [f"restart point: {found.problem}"]
-    doc = found.doc
-    sample = doc.get("sample") or {}
-    lines = [f"measured {doc.get('measured_at')} over the last {doc.get('days')} days: "
-             f"{sample.get('files', 0)} files, {sample.get('requests', 0)} requests"
-             + ("" if doc.get("interactive_only", True) else "; every main session")]
-    if not found.rows:
-        lines.append("  no population has a row (each needs 20 files of 5 requests or "
-                     "more)")
-    for model, population, row, marks in found.rows:
-        cells = []
-        for mark in MARKS:
-            each = marks[mark]
-            cells.append(f"{mark} {each.tokens:,}" if each.available else f"{mark} -")
-        said = "" if "fallback" not in row else ", its main row"
-        if row.get("borrowed_from"):
-            said = (f", borrowed from {row['borrowed_from']}"
-                    + ("'s main row" if "fallback" in row else ""))
-        w = row.get("w")
-        line = (f"  {model:<24} {population:<8} n {row.get('n')}{said}: S {row.get('S'):,.0f}"
-                f", P {row.get('P'):,.0f}, g {row.get('g'):,.0f}, "
-                f"w {'unknown' if w is None else w}   " + "   ".join(cells))
-        lines.append(line)
-        reasons = dict.fromkeys(each.reason for each in marks.values() if not each.available)
-        for reason in reasons:
-            lines.append(f"  {'':<24} {'':<8} unavailable: {reason}")
-    borrowed = {(model, population): row["borrowed_from"]
-                for model, population, row, _ in found.rows if row.get("borrowed_from")}
-    for model, populations in sorted((doc.get("thin") or {}).items()):
-        for population, count in sorted(populations.items()):
-            lender = borrowed.get((model, population))
-            lines.append(f"  {model:<24} {population:<8} {count} files, under the 20 a "
-                         "row needs"
-                         + (f"; borrows {lender}'s row" if lender else ""))
-    for model, why in sorted((doc.get("no_w") or {}).items()):
-        lines.append(f"  {model:<24} {'':<8} no row: {why}")
-    return lines
+    return codes.OK
 
 
 # --- reports --------------------------------------------------------------------------
@@ -621,7 +677,7 @@ def _report_args(parser: Any) -> None:
                         help="the first day to count (YYYY-MM-DD)")
     parser.add_argument("--until", metavar="DATE",
                         help="the last day to count (YYYY-MM-DD), included")
-    parser.add_argument("--harness", choices=("claude", "codex", "opencode"),
+    parser.add_argument("--harness", choices=harnesses.SESSIONS,
                         help="count one harness only")
     parser.add_argument("--project", metavar="KEY",
                         help="count one project: its key, or the directory a row "

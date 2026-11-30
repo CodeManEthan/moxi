@@ -14,7 +14,10 @@ verb's output for the same send.
 from __future__ import annotations
 
 import inspect
+import os
 import re
+import subprocess
+import sys
 
 import pytest
 from conftest import wait_for_queue, wait_until, write_config
@@ -132,13 +135,37 @@ def test_interface_2_holds_its_names():
         "Delivery",
         "GrantError", "GrantConflict",
         "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
-        "delivered_messages", "DeliveredMessage"}
+        "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+        "RINGING_STATES",
+        "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
+        "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
     assert api.GLOBAL == "global" and api.qualify("lead", "proj-a") == "lead@proj-a"
     assert api.split_tag("lead@proj-a") == ("lead", "proj-a")
     assert api.NAME_RE.match("lead") and not api.NAME_RE.match("a b")
+
+
+def test_interface_4_is_the_teller():
+    """The teller's calls, their keyword-only options and their defaults."""
+    params = inspect.signature(api.tell).parameters
+    assert list(params)[:5] == ["module", "name", "key", "to", "text"]
+    assert {name: p.default for name, p in params.items()
+            if p.kind is inspect.Parameter.KEYWORD_ONLY} == {
+        "to_live_agents": False, "to_directors": False, "split": False, "expires": None,
+        "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
+        "keep_days": 30, "fields": None, "why_nobody": "", "dry_run": False}
+    params = inspect.signature(api.retry_told).parameters
+    assert list(params) == ["module", "prefix", "recheck", "hold_s"]
+    assert list(inspect.signature(api.told_records).parameters) == ["module", "key",
+                                                                     "prefix"]
+    assert api.TELL_BOUND_S == 3600.0 and api.TELL_KEEP_DAYS == 30
+    assert api.SENDING_S == 120.0 and api.RETRIED == ("offline", "cache-unread")
+    assert api.TOLD_STATES == ("trying", "sent", "incomplete", "nobody", "would-send")
+    assert api.SEND_STATES == ("sent", "trying", "sending", "unknown", "unsent",
+                               "refused", "error", "would-send")
+    assert api.told_records("nothing-told") == ()
 
 
 def test_the_send_and_check_signatures():
@@ -232,6 +259,31 @@ def test_the_reads_and_names_are_pinned():
     assert params["timeout_s"].default == api.READ_DEADLINE
     assert params["with_roster"].default is False
     assert params["with_roster"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_ring_chat_and_ringing_are_pinned():
+    params = inspect.signature(api.ring_chat).parameters
+    assert list(params) == ["by", "what", "identity"]
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in params.values())
+    assert params["identity"].default is None
+    assert list(api.Ringing.__dataclass_fields__) == ["state", "wait_s", "why"]
+    assert api.Ringing("too-soon", wait_s=5.0).wait_s == 5.0
+    assert api.RINGING_STATES == ("rung", "too-soon", "off", "failed")
+    with pytest.raises(AttributeError):
+        api.Ringing("rung").state = "off"
+
+
+def test_importing_the_api_imports_nothing_of_the_connector():
+    """`ring_chat` is offered without the connector: importing the api brings in neither
+    comms' provider package nor anything only comms' `connector` extra installs."""
+    code = ("import sys, moxi_comms.api\n"
+            "print(sorted(n for n in sys.modules if n.split('.')[0] in "
+            "('moxi_connector', 'moxi_secrets', 'stdnum') "
+            "or n.startswith('moxi_comms.connector')))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
 
 
 def test_api_tokens_holds_the_store_calls():

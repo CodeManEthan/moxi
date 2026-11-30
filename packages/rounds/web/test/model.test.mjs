@@ -4,8 +4,8 @@ import test from "node:test";
 import {
   addressRoute, ageWord, arrange, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
-  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, placePopover, pointerPath, popoverWidth,
-  recordQuery, revealBy, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
+  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, pointerPath, popoverWidth,
+  recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
@@ -364,6 +364,9 @@ test("a decision's, a job's and a read-back's popover words", () => {
                                                                record: "abc@2026", at: "2026-11-21T09:00:00Z" } }, ctx);
   assert.deepEqual([shown.title, shown.sub, shown.lines], ["Ruling C1, to read back", "kestrel, the project",
                                                            ["Recorded abc@2026.", "Ruled 09:00."]]);
+  const worded = itemView({ what: "shown", answer: "x", item: { holder: "kestrel", id: "C2", text: "ruled",
+    said: "yes, both", answers: { id: "P1", text: "Both?", chose: null, line: null }, record: "abc@2026" } }, ctx);
+  assert.deepEqual(worded.lines, ["Said: yes, both", "Answers P1: Both?", "Recorded abc@2026."]);
 });
 
 test("a round's card, open and closed", () => {
@@ -383,6 +386,25 @@ test("a round's card, open and closed", () => {
   assert.ok(!facts(open).some((one) => one.startsWith("left at finish")));
   const left = cardView({ name: "kestrel/c", project: "kestrel", description: "c", kept: 2, rulings: 0 }, ctx);
   assert.ok(facts(left).includes("left at finish 2 (moxi rounds show lists each)"));
+});
+
+test("a round's card prints each newest ruling with the operator's words and what it answers", () => {
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const card = cardView({ name: "kestrel/a", project: "kestrel", rulings: 3, newest_rulings: [
+    { id: "C3", text: "Times follow the settings in prose.", at: "2026-11-21T09:00:00Z",
+      said: "prose yes,\nparsed rows no", answers: { id: "Q2", text: "Do times follow the settings?", chose: null, line: null } },
+    { id: "C2", text: "new", at: "2026-11-21T08:00:00Z", said: null,
+      answers: { id: "Q1", text: "Which name?", chose: "new", line: "the new name" } },
+    { id: "C1", text: "Exports keep a header row.", at: "2026-11-21T07:00:00Z", said: null, answers: null },
+  ] }, ctx);
+  const rulings = card.sections.find((one) => one.head === "Newest rulings");
+  assert.deepEqual(rulings.rows.map((row) => row.map((one) => one.text).join("")), [
+    "C3 Times follow the settings in prose. 09:00", "Said: prose yes,\nparsed rows no",
+    "Answers Q2: Do times follow the settings?",
+    "C2 new 08:00", "Answers Q1: Which name?", "Chose new: the new name",
+    "C1 Exports keep a header row. 07:00",
+  ]);
+  assert.deepEqual(rulings.rows[1], [{ text: "Said: prose yes,\nparsed rows no", tone: "dim", keepsBreaks: true }]);
 });
 
 test("a strip card: its words and the step it opens", () => {
@@ -413,26 +435,9 @@ test("the foot: when it was read, the parked questions, and a failed read after 
   assert.deepEqual(footWords(null, null, null, "2026-11-21", UTC), []);
 });
 
-test("a popover goes under its line, else over it, else beside the marker", () => {
-  const marker = { top: 100, left: 500, width: 20, height: 20 };
-  const lineBox = { top: 95, left: 0, width: 1200, height: 34 };
-  const view = { width: 1280, height: 800 };
-  assert.deepEqual(placePopover(marker, lineBox, { width: 460, height: 300 }, view), { top: 135, left: 280 });
-  const low = { ...marker, top: 600 };
-  assert.deepEqual(placePopover(low, { ...lineBox, top: 595 }, { width: 460, height: 300 }, view), { top: 289, left: 280 });
-  const tall = placePopover({ ...marker, top: 300 }, { ...lineBox, top: 295 }, { width: 460, height: 500 }, view);
-  assert.deepEqual(tall, { top: 60, left: 526 });
-  assert.equal(placePopover({ ...marker, left: 1250 }, lineBox, { width: 460, height: 300 }, view).left, 814);
+test("a question's or a decision's popover is wide, any other's is not", () => {
   assert.equal(popoverWidth({ kind: "question", holder: "a/b", id: "Q1" }), 560);
   assert.equal(popoverWidth({ kind: "step", round: "a/b", column: "check", stage: null }), 460);
-});
-
-test("a marker near the window's foot scrolls up so its popover opens under its line", () => {
-  const marker = { top: 300, left: 380, width: 24, height: 24 };
-  assert.equal(revealBy(marker, 300, 800), 0);
-  assert.equal(revealBy({ ...marker, top: 556 }, 560, 800), 406);
-  assert.equal(revealBy({ ...marker, top: 500 }, 200, 800), 0);
-  assert.equal(revealBy({ ...marker, top: 40 }, 200, 800), -110);
 });
 
 test("the builder links to Live sessions only when exactly one session's folder is the worktree", () => {

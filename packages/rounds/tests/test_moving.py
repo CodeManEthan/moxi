@@ -231,7 +231,7 @@ def test_a_question_the_list_does_not_have_is_not_adopted(rounds):
     ("P1", "Prose only.", "ruled"), ("withdraw:P1", None, "withdrawn")])
 def test_a_ruled_or_withdrawn_question_is_not_adopted(rounds, item, said, state_):
     ask("proj-a")
-    ruling.rule("proj-a", item=item, text=said, record="comms:12", by="planner")
+    ruling.rule("proj-a", item=item, text=said, said="the operator's words", record="comms:12", by="planner")
     before = logs(rounds)
 
     with pytest.raises(Refused, match=f"P1 is {state_}, and only a question that is "
@@ -497,7 +497,7 @@ def test_a_move_names_the_project_by_its_stored_key(rounds):
 @pytest.mark.parametrize("record", [None, "comms:20"])
 def test_a_ruled_or_withdrawn_question_is_not_moved(rounds, item, said, state_, record):
     ask(A)
-    ruling.rule(A, item=item, text=said, record="comms:12", by="planner")
+    ruling.rule(A, item=item, text=said, said="the operator's words", record="comms:12", by="planner")
     before = logs(rounds)
 
     with pytest.raises(Refused, match=f"Q1 is {state_}, and only a question that is "
@@ -703,7 +703,7 @@ def test_a_moved_question_takes_no_ruling_no_mark_and_no_options_where_it_was(ro
                        ("withdraw:Q1", None)):
         with pytest.raises(Refused, match="Q1 was moved out of proj-a/a-round and is "
                                           "now P1"):
-            ruling.rule(A, item=item, text=said, record="comms:12", by="planner")
+            ruling.rule(A, item=item, text=said, said="the operator's words", record="comms:12", by="planner")
     with pytest.raises(Refused, match="Q1 is moved and holds nothing up"):
         marking.widen(A, "Q1", "all", by="coder")
     with pytest.raises(Refused, match="Q1 is moved, and only a parked question"):
@@ -718,7 +718,7 @@ def test_a_moved_question_is_ruled_where_it_is_now(rounds):
     ask(A)
     moving.move("proj-a", f"{A}:Q1", record="comms:20", by="planner")
 
-    ruled = ruling.rule("proj-a", item="P1", text="Prose only.", record="comms:22",
+    ruled = ruling.rule("proj-a", item="P1", text="Prose only.", said="the operator's words", record="comms:22",
                         by="planner")
 
     assert ruled.id == "S1"

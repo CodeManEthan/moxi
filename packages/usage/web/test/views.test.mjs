@@ -94,6 +94,11 @@ test("a meter's fill, tone, reset, age and fill time", () => {
   assert.match(meter(window_({ full_at: "2026-11-02T11:00:00Z", projection: null }), NOW).full, /^full in 1h 00m/);
 });
 
+test("a meter's age follows the last report when the reading names one", () => {
+  assert.equal(meter(window_({ seen_at: "2026-11-02T09:59:30Z" }), NOW).age, "read 30s ago");
+  assert.equal(meter(window_({ seen_at: "2026-11-02T09:59:58Z" }), NOW).age, "read just now");
+});
+
 test("a window with no reading is muted and says why", () => {
   const m = meter(window_({ state: "unavailable", used_percent: null, resets_at: null, observed_at: null,
                             projection: null, reason: "turns is not installed" }), NOW);

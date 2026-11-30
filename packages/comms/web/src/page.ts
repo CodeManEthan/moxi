@@ -8,9 +8,12 @@
 // It places what the frame's model (`frame-model.ts`) and the rows' model
 // (`agents-model.ts`) return and decides nothing about what is shown; every word comes from
 // there and goes into the page as text. A row's lines, its `Message` act, its `Reply` act
-// and its address all open it in place; one thing is open at a time, and the page writes
-// what is open into its address with `history.replaceState` (`address-model.ts`), so Back
-// leaves the page. While the roster isn't up the last rows read stay, dim, with no acts,
+// and its address all open it in place. With launcher installed, at the desk, a closed row
+// whose top case is mail and that no session holds also offers `Launch`, which opens
+// Home's box on that name, or on the seat whose comms name it is (launcher decides); on
+// the phone Home seats no box. One thing is open at a time, and the page writes what is
+// open into its address with `history.replaceState` (`address-model.ts`), so Back leaves
+// the page. While the roster isn't up the last rows read stay, dim, with no acts,
 // and none opens.
 //
 // An opened row (`opened-model.ts`) speaks for one address, the lead or the one pressed: the
@@ -42,10 +45,7 @@
 // With launcher installed it reads launcher's `/api/running` when it opens, when the roster
 // changes, when its tab is shown again and every 30 s while the tab is visible, and joins
 // each running launch to its bound address (`launched-model.ts`): where it runs, its cache
-// fact, the `Session` line with the model and effort the launch was started with, and
-// `Keep warm` on a row launcher would let a press cover. A press posts to launcher's
-// `/api/keep-warm` and disables the button until the answer and the next value of `running`
-// have come, or for 20 s; a refusal's note leads line three until the next value.
+// fact, and the `Session` line with the model and effort the launch was started with.
 //
 // With sessions installed it reads sessions' `/api/session` for each live address with a
 // session id and a harness that launcher gives no where (`session-model.ts`), once
@@ -70,11 +70,11 @@
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, installed, navigate, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, subscribe, WaitClock } from "/m/ui/client.js";
 
 import { addressWrite, NOTHING_OPEN, parseAddress, sameAddress, threadAddress } from "./address-model.ts";
 import type { Address } from "./address-model.ts";
-import { operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
+import { launchRoute, operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
 import type { Act, MailState, Owed, PageRoster } from "./agents-model.ts";
 import { SendBox, TAKE_BACK } from "./box-model.ts";
 import { failureWhy, Feed, parseRoster } from "./feed.ts";
@@ -85,11 +85,8 @@ import {
 } from "./frame-model.ts";
 import type { Down, Empty, Frame, FrameRow, Placed } from "./frame-model.ts";
 import type { OtherName } from "./agents-model.ts";
-import {
-  answered, expired, joinRunning, KEEP_WARM_PATH, NO_PRESSES, parseRunning, pressBody, pressed, pressNote, PRESS_WAIT_MS,
-  RUNNING_PATH, runningLine, SESSIONS_LINK, valueCame,
-} from "./launched-model.ts";
-import type { Presses, Running } from "./launched-model.ts";
+import { joinRunning, parseRunning, RUNNING_PATH, runningLine, SESSIONS_LINK } from "./launched-model.ts";
+import type { Running } from "./launched-model.ts";
 import { byHim, parseQueue } from "./messages-model.ts";
 import { headerOf, isDue, keyOf, parseSessionHeader, rereadable, rereadAnswered, sessionLine, sessionOf, sessionPath,
   sessionWhere, wantedSessions } from "./session-model.ts";
@@ -135,7 +132,6 @@ const STYLES = css`
   .grp .gl { grid-column: 2; min-width: 0; }
   moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
   .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .do:disabled { cursor: default; }
   /* The last rows read while the daemon isn't answering: every word dim. */
   .stale moxi-ui-row { --moxi-text: var(--moxi-text-dim); }
 
@@ -291,9 +287,6 @@ export class CommsPage extends LitElement {
   #leadsAsked = false;
   #leadsOut = false;
   #leadsAgain = false;
-  /** The presses of `Keep warm`, and each press's longest wait, by request id. */
-  #presses: Presses = NO_PRESSES;
-  #pressWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /** Which copy act reads `Copied`. */
   #copied: string | null = null;
   #stop: (() => void) | null = null;
@@ -340,7 +333,6 @@ export class CommsPage extends LitElement {
         this.#running = value;
         this.#runningLine = runningLine(result.status, value);
         this.#runningAnswered = true;
-        if (value !== null) this.#presses = valueCame(this.#presses, value);
         this.requestUpdate();
       } while (this.#runningAgain);
     } finally {
@@ -437,29 +429,6 @@ export class CommsPage extends LitElement {
     }
   }
 
-  /** A press of `Keep warm`: posts the launch's request id to launcher and waits, its
-   * button disabled, for the answer and the next value of `running`, or `PRESS_WAIT_MS`;
-   * a press that went reads that value at once. */
-  async #press(request: string): Promise<void> {
-    if (this.#presses.waiting[request] !== undefined) return;
-    this.#presses = pressed(this.#presses, request);
-    clearTimeout(this.#pressWaits.get(request));
-    this.#pressWaits.set(request, setTimeout(() => {
-      this.#pressWaits.delete(request);
-      this.#presses = expired(this.#presses, request);
-      this.requestUpdate();
-    }, PRESS_WAIT_MS));
-    this.requestUpdate();
-    const answer = await api("launcher", KEEP_WARM_PATH, pressBody(request));
-    if (!this.isConnected) return;
-    const note = pressNote(answer);
-    this.#presses = answered(this.#presses, request, note);
-    this.requestUpdate();
-    // A press that went reads the next value at once; a refusal's note stays until the next
-    // read brings one.
-    if (note === null) void this.#readRunning();
-  }
-
   /** Reads again each message the page shows of the days before today, so their read
    * states and `taken back` follow the books as today's do. One at a time. */
   async #rereadDays(): Promise<void> {
@@ -546,9 +515,6 @@ export class CommsPage extends LitElement {
     clearInterval(this.#mailTimer);
     clearTimeout(this.#copyTimer);
     this.#waited.stop();
-    for (const wait of this.#pressWaits.values()) clearTimeout(wait);
-    this.#pressWaits.clear();
-    this.#presses = NO_PRESSES;
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -634,6 +600,17 @@ export class CommsPage extends LitElement {
     this.requestUpdate();
   }
 
+  /** `Launch` on a closed row: Home's box on `name`, ready to launch, or on the seat whose
+   * comms name it is. */
+  #launch(name: string) {
+    const route = launchRoute(name);
+    return html`<a slot="acts" class="do" href=${`/m/ui/${route}`} data-action="launch" @click=${(event: MouseEvent) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate("ui", route);
+    }}>${ACT_WORDS.launch}</a>`;
+  }
+
   #link(module: string, route: string, text: string, extra: { cls?: string; action: string }) {
     return html`<a class=${ifDefined(extra.cls)} href=${`/m/${module}/${route}`} data-action=${extra.action}
       @click=${(event: MouseEvent) => {
@@ -652,9 +629,9 @@ export class CommsPage extends LitElement {
     if (feed === null || mail === null) return null;
     const frame = frameModel({
       roster: feed, kept: this.#kept, mail, now: feed.now(), today: this.#today, hasCache: installed("cache"),
-      hasLauncher: installed("launcher"), waitedMs: this.#waited.waitedMs(), at: this.#at, placed: this.#placed,
+      hasLauncher: installed("launcher"), opensBox: installed("launcher") && !gateway(), waitedMs: this.#waited.waitedMs(), at: this.#at, placed: this.#placed,
       launched: installed("launcher") ? joinRunning(this.#running, this.#kept?.value.rows ?? [], this.#when) : null,
-      presses: this.#presses, runningLine: installed("launcher") ? this.#runningLine : null,
+      runningLine: installed("launcher") ? this.#runningLine : null,
       // The box that sent keeps its row, and so its answer, until the next act in it.
       keep: this.#box !== null && this.#box.lineFrom === "send" ? this.#box.to : null,
       messagesRead: this.#messages !== null && !this.#messages.loading,
@@ -906,10 +883,7 @@ export class CommsPage extends LitElement {
           data-action="message" @click=${() => this.#act({ kind: "message", to: item.to as string })}>${ACT_WORDS.message
           }</button>` : nothing}<button type="button" slot="acts" class="do" data-action="close" aria-expanded="true"
           @click=${toggle}>${CLOSE}</button>`
-        : row.acts.map((act) => act.kind === "keep-warm"
-          ? html`<button type="button" slot="acts" class="do" data-action="keep-warm" title=${act.title}
-            aria-description=${act.title} ?disabled=${item.pressing}
-            @click=${() => void this.#press(act.request_id)}>${ACT_WORDS[act.kind]}</button>`
+        : row.acts.map((act) => act.kind === "launch" ? this.#launch(row.name)
           : html`<button type="button" slot="acts" class="do" data-action=${act.kind} @click=${() => this.#act(act)}>${
             ACT_WORDS[act.kind]}</button>`)}
       ${item.open && item.to !== null ? mail ? this.#mailPart() : this.opened(item, item.to) : nothing}

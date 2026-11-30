@@ -27,12 +27,13 @@ def nothing(module: str) -> bool:
 CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed_tools",
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
-               "resume"}
+               "resume", "max_budget_usd"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "update_check", "skip_git_check", "trust_cwd"}
-LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "identity", "scope", "director",
-                 "takes_policy_directors",
+LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "identity", "scope",
+                 "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
+                 "handoff_to",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
@@ -50,6 +51,7 @@ def test_each_shipped_catalog_holds_exactly_its_rows():
 #: rows the launcher composes for each launch are its own.
 FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "posture",
                 "instructions", "instructions_file", "brief", "brief_file", "handoff",
+                "handoff_to",
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
                 "subconscious", "stop_at", "subconscious_route", "lead_fleet"}
@@ -90,6 +92,13 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("claude", "disallowed_tools", []),
     ("codex", "sandbox", "workspace-write"),
     ("codex", "approval", "on-request"),
+    ("grok", "permission_mode", "default"),
+    ("grok", "sandbox_profile", ""),
+    ("muse", "approval_mode", "on-request"),
+    ("muse", "permission_profile", ""),
+    ("muse", "disable_approval", False),
+    ("muse", "disable_sandbox", False),
+    ("muse", "sandbox_network", "proxy-only"),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -101,7 +110,10 @@ def test_only_the_posture_rows_are_posture():
                if r.posture}
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
                        ("claude", "disallowed_tools"), ("codex", "sandbox"),
-                       ("codex", "approval")}
+                       ("codex", "approval"), ("grok", "permission_mode"),
+                       ("grok", "sandbox_profile"), ("muse", "approval_mode"),
+                       ("muse", "permission_profile"), ("muse", "disable_approval"),
+                       ("muse", "disable_sandbox"), ("muse", "sandbox_network")}
 
 
 def test_the_owned_rows():
@@ -109,13 +121,14 @@ def test_the_owned_rows():
              if r.owned}
     assert owned == {("claude", "session_id"), ("claude", "append_system_prompt_file"),
                      ("claude", "plugin_dir"), ("claude", "resume"), ("codex", "cwd"),
-                     ("codex", "update_check"), ("codex", "skip_git_check")}
+                     ("codex", "update_check"), ("codex", "skip_git_check"),
+                     ("grok", "cwd")}
 
 
 def test_remote_control_is_interactive_only_and_every_other_claude_row_prints_too():
+    only = {"remote_control": {"interactive"}, "max_budget_usd": {"print"}}
     for row in catalog.load("claude"):
-        expected = {"interactive"} if row.name == "remote_control" else {"interactive",
-                                                                           "print"}
+        expected = only.get(row.name, {"interactive", "print"})
         assert set(row.modes) == expected, row.name
 
 
@@ -761,6 +774,7 @@ Usage: claude [options] [command] [prompt]
 
 Arguments:
   prompt                                Your prompt
+  --before-options                      above the Options heading
 
 Options:
   --add-dir <directories...>            Additional directories to allow tool
@@ -774,7 +788,25 @@ Options:
 
 Commands:
   agents [options]                      Manage background agents
-  --not-an-option                       under Commands
+"""
+
+#: A help with a second heading of flags after `Options:`, as Muse's lists its approval
+#: and sandbox flags.
+SECOND_HEADING = """\
+Usage: tool [OPTIONS]
+
+Options:
+  -m, --model <MODEL>
+          The model
+
+Safety (approval and the sandbox are ON by default):
+      --yolo
+          Disable approval and sandbox
+      --approval-mode <MODE>
+          When to ask
+
+Commands:
+  exec        Run without the interactive UI
 """
 
 CODEX_STYLE = """\
@@ -809,6 +841,11 @@ def test_help_flags_reads_the_options_section_of_either_style():
                                                "--ask-for-approval", "-i", "--image"}
 
 
+def test_help_flags_reads_every_heading_after_options_to_the_end():
+    assert catalog.help_flags(SECOND_HEADING) == {"-m", "--model", "--yolo",
+                                                  "--approval-mode"}
+
+
 def test_help_flags_without_an_options_header_reads_every_line():
     assert catalog.help_flags("  --x  thing\n  -y, --yes  ok\n") == {"--x", "-y", "--yes"}
 
@@ -819,6 +856,8 @@ def expected_flags(harness: str, help_name: str) -> set:
     cat = catalog.load(harness)
     help_ = next(h for h in cat.helps if h.name == help_name)
     flags = set(help_.others)
+    flags.update(cat.modes[mode].prompt_flag for mode in help_.modes
+                 if cat.modes[mode].prompt_flag)
     for row in cat:
         for mode in help_.modes:
             spelled = row.modes.get(mode)

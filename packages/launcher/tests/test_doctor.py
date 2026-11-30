@@ -25,21 +25,30 @@ def no_cache(monkeypatch):
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
 
 
+def every_matching() -> dict:
+    """A matching `--help` for every harness's every help."""
+    return {key: text for harness in catalog.HARNESSES
+            for key, text in matching(harness).items()}
+
+
 def rows_for(read) -> dict[str, Row]:
     return {row.name: row for row in doctor.rows(read=read)}
 
 
 def test_one_row_per_harness_and_ok_when_the_help_matches():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.claude", "catalog.codex"}
+    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok",
+                         "catalog.muse"}
     assert all(row.module == "launcher" and row.state == "ok" for row in rows.values())
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
+    assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
+                                           "--help (muse 2.1.314)")
 
 
 def test_a_removed_flag_fails_with_a_fix():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     helps[("claude", "--help")] = help_text(expected_flags("claude", "claude")
                                             - {"--permission-mode"})
     row = rows_for(FakeHarness(helps))["catalog.claude"]
@@ -49,7 +58,7 @@ def test_a_removed_flag_fails_with_a_fix():
 
 
 def test_a_removed_flag_fails_though_the_other_help_could_not_be_read():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     helps[("codex", "--help")] = help_text(expected_flags("codex", "codex") - {"-m"})
     fake = FakeHarness(helps)
 
@@ -65,7 +74,7 @@ def test_a_removed_flag_fails_though_the_other_help_could_not_be_read():
 
 
 def test_an_added_flag_warns_and_names_it():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     helps[("codex", "exec", "--help")] = help_text(expected_flags("codex", "exec")
                                                    | {"--new-one"})
     row = rows_for(FakeHarness(helps))["catalog.codex"]
@@ -75,7 +84,7 @@ def test_an_added_flag_warns_and_names_it():
 
 def test_many_flags_are_cut_to_a_count():
     new = {f"--new-{i:02d}" for i in range(12)}
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     helps[("claude", "--help")] = help_text(expected_flags("claude", "claude") | new)
     row = rows_for(FakeHarness(helps))["catalog.claude"]
     assert row.detail.count("--new-") == doctor.SHOWN
@@ -92,7 +101,7 @@ def test_the_announcement_names_these_rows():
     from moxi_launcher import module
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
-    assert catalog.HARNESSES == ("claude", "codex")
+    assert catalog.HARNESSES == ("claude", "codex", "grok", "muse")
 
 
 def test_a_live_child_of_a_crashed_parent_offers_its_end_repair(log, monkeypatch):
@@ -154,13 +163,14 @@ def keep_warm(api) -> Row:
 
 def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     monkeypatch.setattr(joiner, "cache_api", lambda: cache())
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
-    assert names == ["catalog.claude", "catalog.codex", "keep-warm.timer"]
+    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
+                     "keep-warm.timer"]
 
 
 def test_the_row_is_absent_without_cache():
-    helps = {**matching("claude"), **matching("codex")}
+    helps = every_matching()
     assert "keep-warm.timer" not in rows_for(FakeHarness(helps))
 
 
@@ -233,3 +243,15 @@ def test_a_launch_log_that_cannot_be_read_warns_and_names_the_error(log, monkeyp
     monkeypatch.setattr(store, "resolve", busy)
     row = keep_warm(cache(records=[record(SID, asks=[])]))
     assert row.state == "warn" and "disk I/O error" in row.detail
+
+
+def test_every_warning_says_what_a_launch_with_keep_warm_loses_and_names_no_button(log):
+    launched(log, request_id="r2", session_id=THIRD)
+    rows = [keep_warm(cache(asking=False, records=[record(SID, keyed=False)])),
+            keep_warm(cache(expected=None, records=[record(SID, keyed=False)])),
+            keep_warm(cache(records=[record(OTHER, keyed=False)])),
+            keep_warm(cache(records=[record(SID, asks=[]), record(THIRD, asks=[])]))]
+    for row in rows:
+        assert row.state in ("warn", "off")
+        assert "launched with keep-warm" in row.detail
+        assert "Keep warm" not in row.detail and "offered" not in row.detail

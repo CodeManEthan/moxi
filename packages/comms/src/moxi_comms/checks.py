@@ -39,13 +39,15 @@ Ask = Callable[[], Mapping | None]
 
 def doctor_rows(env=None) -> list:
     """The move of comms 0.2's files and what it left, the reserved names (which also
-    revokes a granted sender whose claim has ended), comms' tools, then each session
-    whose adapter is gone."""
-    from . import reserved
+    revokes a granted sender whose claim has ended), comms' tools, each session whose
+    adapter is gone, then one `told: <module>` row per module the teller has a record for
+    (`teller.doctor_rows`)."""
+    from . import reserved, teller
     from .store import upgrade_0_2
 
     return (upgrade_0_2.doctor_rows(env) + reserved.doctor_rows(env)
-            + mcp_rows(env=env) + adapter_rows(env=env))
+            + mcp_rows(env=env) + adapter_rows(env=env)
+            + teller.doctor_rows(env, restart=restart))
 
 
 def adapter_rows(*, env=None, proc=None) -> list:

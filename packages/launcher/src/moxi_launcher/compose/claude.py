@@ -73,7 +73,8 @@ HARNESS = "claude"
 ADDITIONS = "<launch additions>"
 #: The rows in the order they are composed. A launch sets one of `session_id` and
 #: `resume`, the second only on a resume.
-ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort", "tools",
+ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort",
+         "max_budget_usd", "tools",
          "allowed_tools", "disallowed_tools", "plugin_dir", ADDITIONS, "mcp_config",
          "add_dir", "native_name", "remote_control", "permission_mode")
 #: Rows the comms wrapper sets itself: they leave the claude argv.
@@ -131,7 +132,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
-                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched)
+                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
+                             handoff_to=values.get("handoff_to") or None)
     on_argv = mode_ == "print" or not turns
     prompt, first = (text, None) if on_argv else (None, text)
     if mode_ == "print" and prompt is None:

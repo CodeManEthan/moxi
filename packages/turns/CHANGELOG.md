@@ -191,6 +191,11 @@
 - The after-tool event carries `deadline`: the `time.monotonic()` time by which its
   rows' answers must be back, the ask's arrival plus `after_tool.wait_ms`. A listener may
   read it to send only what will arrive in time; one that doesn't is unchanged.
+- A `ready` whose source is `compact` or `clear` always begins a floor read of its own,
+  carrying that event, even while a read begun for an earlier call still runs, so the
+  floor function sees the compaction or clear; the row reads 0 until that read answers.
+  A row keeps the value of the newest read begun for it: an older read that finishes
+  later no longer overwrites it.
 
 ## 0.2.9 (unreleased)
 

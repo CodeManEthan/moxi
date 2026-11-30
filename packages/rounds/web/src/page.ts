@@ -40,6 +40,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { api, installed, navigate, setAddress, subscribe } from "/m/ui/client.js";
+import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
 import { attributes, labelsRow, LINE_STYLES, roundLines, smallRail } from "./lines.ts";
@@ -50,8 +51,8 @@ import {
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
   isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_COLUMNS, KEY_HERE, KEY_STATES, KEY_TITLE,
   LOCAL, markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
-  parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, phraseShown, placePopover, POP_WIDE, POP_WIDTH,
-  popoverWidth, revealBy,
+  parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, phraseShown, POP_WIDE, POP_WIDTH,
+  popoverWidth,
   READ_PASSAGE, READING, READING_AFTER_MS, recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, SHOW_LINE,
   slugOf, stateWords, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
   stripStep, stripTabs, UNREADABLE_LEAD, unreadableWords, WAITING_LEAD, waitingCounts, walkFoot, WALK_BUTTON,
@@ -135,6 +136,7 @@ export class RoundsPage extends LitElement {
     .t-failed { color: var(--moxi-state-failed); font-weight: 600; }
     .t-dim { color: var(--moxi-text-dim); }
     .t-strong { font-weight: 600; }
+    .keeps { white-space: pre-line; }
     .lead { margin: 24px 0; font-size: 15px; }
     .stale { opacity: 0.55; }
 
@@ -176,11 +178,8 @@ export class RoundsPage extends LitElement {
 
     .foot { margin-top: 24px; color: var(--moxi-text-dim); display: flex; flex-direction: column; gap: 2px; }
 
-    .pop { position: fixed; z-index: 10; box-sizing: border-box; width: ${POP_WIDTH}px; top: -9999px; left: 0;
-           max-height: min(70vh, 640px); overflow: auto;
-           background: var(--moxi-bg-raised); border: 1px solid var(--moxi-border-strong); border-radius: 10px;
-           box-shadow: 0 10px 30px var(--moxi-border-strong); }
-    .pop.wide { width: ${POP_WIDE}px; }
+    .pop { --moxi-popover-width: ${POP_WIDTH}px; }
+    .pop.wide { --moxi-popover-width: ${POP_WIDE}px; }
     .pop .phead { position: sticky; top: 0; background: var(--moxi-bg-raised); display: flex; gap: 10px;
                   align-items: flex-start; padding: 12px 14px 10px; border-bottom: 1px solid var(--moxi-border); }
     .pop .phead .titles { flex: 1; }
@@ -275,7 +274,6 @@ export class RoundsPage extends LitElement {
   #phone = false;
   #media: MediaQueryList | null = null;
   #timers: number[] = [];
-  #placed = false;
   /** Whether the popover just opened, so its marker may be scrolled into room once. */
   #reveal = false;
   #tray: Tray = new Tray(null, "");
@@ -313,8 +311,6 @@ export class RoundsPage extends LitElement {
                       window.setInterval(() => this.requestUpdate(), REDRAW_MS));
     document.addEventListener("visibilitychange", this.#onVisible);
     window.addEventListener("keydown", this.#onKey);
-    window.addEventListener("resize", this.#onMove);
-    window.addEventListener("scroll", this.#onMove, true);
   }
 
   disconnectedCallback(): void {
@@ -327,8 +323,6 @@ export class RoundsPage extends LitElement {
     this.#timers.forEach((one) => { window.clearTimeout(one); window.clearInterval(one); });
     document.removeEventListener("visibilitychange", this.#onVisible);
     window.removeEventListener("keydown", this.#onKey);
-    window.removeEventListener("resize", this.#onMove);
-    window.removeEventListener("scroll", this.#onMove, true);
     this.#untray?.();
     this.#untray = null;
   }
@@ -342,7 +336,7 @@ export class RoundsPage extends LitElement {
   }
 
   protected updated(): void {
-    if (!this.#placed) this.#place();
+    this.#place();
   }
 
   #onMedia = (): void => {
@@ -352,10 +346,6 @@ export class RoundsPage extends LitElement {
 
   #onVisible = (): void => {
     if (document.visibilityState === "visible") void this.#feed?.refresh();
-  };
-
-  #onMove = (): void => {
-    if (this.#address !== null) this.#place();
   };
 
   async #readSessions(): Promise<void> {
@@ -479,7 +469,6 @@ export class RoundsPage extends LitElement {
     if (this.#held === null) this.#held = holdOf(arrange(value));
     const route = this.#recordRoute(this.#address!);
     if (route !== null && this.#record?.route !== route) void this.#readRecord(this.#address!);
-    this.#placed = false;
     this.#reveal = true;
   }
 
@@ -511,7 +500,6 @@ export class RoundsPage extends LitElement {
       return;
     }
     this.#record = { route, read, rev, seen };
-    this.#placed = false;
     this.requestUpdate();
   }
 
@@ -548,16 +536,6 @@ export class RoundsPage extends LitElement {
 
   #onKey = (event: KeyboardEvent): void => {
     if (this.#address === null || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (this.#drop !== null) {
-        this.#drop = null;
-        this.requestUpdate();
-      } else {
-        this.#close();
-      }
-      return;
-    }
     const target = event.composedPath()[0] as HTMLElement | undefined;
     if (target && ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
     if (this.#answering() && this.#onAnswerKey(event, target)) return;
@@ -566,6 +544,18 @@ export class RoundsPage extends LitElement {
       else if (event.key === "ArrowLeft" || event.key === "k") this.#walk(-1);
     }
   };
+
+  /** Escape closes the drop's confirm when it is open, else the popover; a press outside
+   * the popover leaves it open, since another marker's press opens that one in its place. */
+  #onPopClose(event: CustomEvent<PopoverClose>): void {
+    if (event.detail?.reason !== "escape") return;
+    if (this.#drop !== null) {
+      this.#drop = null;
+      this.requestUpdate();
+    } else {
+      this.#close();
+    }
+  }
 
   #walk(step: number): void {
     const at = this.#sequenceAt();
@@ -644,31 +634,22 @@ export class RoundsPage extends LitElement {
                               + `moxi-ui-mark[key="${esc(key)}"]`);
   }
 
+  /** Hangs the open popover from its anchor, and scrolls its anchor into room once its
+   * record is in. */
   #place(): void {
     const root = this.renderRoot as ShadowRoot;
-    const pop = root.querySelector<HTMLElement>(".pop");
+    const pop = root.querySelector<PopoverElement>("moxi-ui-popover.pop");
     if (!pop || this.#address === null) return;
     const anchor = this.#anchorOf(this.#address);
-    if (!anchor) return;
-    const box = (rect: DOMRect) => ({ top: rect.top, left: rect.left, width: rect.width, height: rect.height });
-    let marker = box(anchor.getBoundingClientRect());
-    const row = anchor.closest(".line, .waiting, .card, .head, .parkedrow");
-    if (this.#reveal && row && this.#record?.read !== null) {
+    const row = anchor?.closest(".line, .waiting, .card, .head, .parkedrow") ?? null;
+    pop.anchor = anchor;
+    pop.line = row;
+    if (this.#reveal && anchor && row && this.#record?.read !== null) {
       // Once the record is in and the popover has its height: scroll a marker or a card
       // near the window's foot up, so the popover opens under it rather than beside it.
       this.#reveal = false;
-      const by = revealBy(marker, pop.offsetHeight, window.innerHeight);
-      if (by !== 0) {
-        window.scrollBy(0, by);
-        marker = box(anchor.getBoundingClientRect());
-      }
+      pop.reveal();
     }
-    const line = row ? box(row.getBoundingClientRect()) : marker;
-    const at = placePopover(marker, line, { width: pop.offsetWidth, height: pop.offsetHeight },
-                            { width: window.innerWidth, height: window.innerHeight });
-    pop.style.top = `${at.top}px`;
-    pop.style.left = `${at.left}px`;
-    this.#placed = true;
   }
 
   // --- drawing -----------------------------------------------------------------------------
@@ -928,7 +909,7 @@ export class RoundsPage extends LitElement {
       const item = this.#itemOf(address)!;
       head = { title: view.title, sub: view.sub, cell: { ...DONE, state: "yours", settled: false } };
       body = html`<div class="question">${view.text}</div>
-        ${view.lines.map((one) => html`<div class="dim">${one}</div>`)}
+        ${view.lines.map((one) => html`<div class="dim keeps">${one}</div>`)}
         ${this.#itemBody(item, read.record, view, value)}
         ${view.passage ? this.#passage(view.passage) : nothing}`;
       foot = this.#itemFoot(item, read.record, view, value);
@@ -942,12 +923,13 @@ export class RoundsPage extends LitElement {
       <span>${walkFoot(at, this.#sequence.length)}</span>
       <button type="button" class="walkbtn" aria-label="Next" ?disabled=${at === this.#sequence.length - 1}
         @click=${() => this.#walk(1)}>›</button>` : nothing;
-    return html`<div class="pop ${width > POP_WIDTH ? "wide" : ""}" role="dialog" aria-label=${head.title}>
+    return html`<moxi-ui-popover class="pop ${width > POP_WIDTH ? "wide" : ""}" label=${head.title}
+        @moxi-popover-close=${(event: CustomEvent<PopoverClose>) => this.#onPopClose(event)}>
       <div class="phead">${head.cell ? this.#oneMark(head.cell) : nothing}<div class="titles">
         <div class="title">${head.title}</div><div class="dim">${head.sub}</div></div>${close}</div>
       <div class="body">${loading}${failed}${body}</div>
       ${foot !== nothing || walk !== nothing ? html`<div class="pfoot">${foot}${walk}</div>` : nothing}
-    </div>`;
+    </moxi-ui-popover>`;
   }
 
   #cellFor(address: Extract<Address, { kind: "step" }>, value: Board): Cell | null {
@@ -994,7 +976,6 @@ export class RoundsPage extends LitElement {
       const line = round.lines.find((one) => one.stage === address.stage);
       if (line?.fold) this.#unfolded.add(foldKey(round.name, line.fold));
       this.#anchor = { kind: "board" };
-      this.#placed = false;
       this.requestUpdate();
       void this.updateComplete.then(() => {
         target = this.#anchorOf(address);
@@ -1034,7 +1015,7 @@ export class RoundsPage extends LitElement {
   }
 
   #piece(piece: Piece): TemplateResult {
-    const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""}`;
+    const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""} ${piece.keepsBreaks ? "keeps" : ""}`;
     if (piece.open) {
       const to = piece.open;
       return html`<button type="button" class="linkish ${classes}" @click=${() => this.#open(to)}>${piece.text}</button> `;
@@ -1340,7 +1321,6 @@ export class RoundsPage extends LitElement {
     if (this.#drop?.act !== act) return;
     if (answer.status === 200 && answer.data) this.#drop = { ...this.#drop, facts: answer.data as DropFacts };
     else this.#drop = { ...this.#drop, why: failureWhy(answer.status) };
-    this.#placed = false;
     this.requestUpdate();
   }
 

@@ -362,13 +362,18 @@ def test_the_endpoint_going_away_settles_a_digest_not_started_and_the_adapter_lo
 
 def _lose_first(ep, did):
     """The delivery's own wait reads `Lost` before the watch hears `session.gone`, as
-    the old endpoint's `stop()` settles it at SIGTERM."""
+    the old endpoint's `stop()` settles it at SIGTERM. The endpoint is ending, so the
+    adapter's next look does not find it again."""
+    ep.withdraw()
     ep.settle(did, {"kind": "lost", "reason": "the endpoint is stopping"})
 
 
 def _gone_first(ep, did):
-    """The watch hears `session.gone` before the delivery's wait reads its value."""
+    """The watch hears `session.gone` before the delivery's wait reads its value. The
+    endpoint is ending, as one that sent `session.gone` always is, so the adapter's
+    next look does not find it again."""
     with ep._lock:
+        ep.withdraw()
         ep._emit("session.gone", {"reason": "a plugin reload"})
 
 

@@ -7,6 +7,7 @@
 import { dayPart, LOCAL, seconds, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { Limits, Window } from "./feed.ts";
+import { LIMIT_HARNESSES } from "./harnesses.ts";
 
 /** The thin line beside a row's percent. */
 export interface LimitMeter {
@@ -82,13 +83,18 @@ const WEEK = 10_080;
 const MAIN: Record<string, string> = { claude: "plan", codex: "codex" };
 const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 /** The order of groups in which no row fills early; any other harness follows. */
-const ORDER = ["claude", "codex"];
+const ORDER = LIMIT_HARNESSES;
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** A harness as the page names it. */
 export function harnessName(harness: string): string {
   return NAMES[harness] ?? capital(harness);
+}
+
+/** Whether a window is its harness's main limit, the one every request counts toward. */
+export function isMain(row: Pick<Window, "harness" | "limit_id">): boolean {
+  return MAIN[row.harness] === row.limit_id;
 }
 
 /** A window's label: its length for the two plan windows, with the limit's name after
@@ -155,7 +161,8 @@ function drawn(source: Window, place: number, now: number, today: string | null,
     read: null,
     route: fresh && minutes !== null ? limitRoute(source.harness, source.limit_id, minutes) : null,
   };
-  return { row, harness: source.harness, observed: seconds(source.observed_at), full, resets, place };
+  return { row, harness: source.harness,
+           observed: seconds(source.seen_at) ?? seconds(source.observed_at), full, resets, place };
 }
 
 const soonest = (rows: Drawn[]): number =>

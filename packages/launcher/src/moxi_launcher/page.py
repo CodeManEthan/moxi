@@ -3,17 +3,25 @@
     GET  /api/catalog   the rows a launch may set on this install, per harness, as the
                         UI shell's form reads them
     GET  /api/presets   the seats and project presets, checked
+    GET  /api/agent-names
+                        each project preset's comms name sequence in order through one
+                        past the next, and each seat preset's held state, from one comms
+                        read; empty without comms. With `project` or `name`, the names of
+                        a project preset as the side sheet has it, saved or not
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
                         launch form shows when a preset is chosen; and the command a
                         launch of that harness composes in each place it may run
     GET  /api/launches  the launch log, newest first, paged by `limit` and `before`; with
                         `request`, the one launch a page launch's 202 points to
-    GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it
+    GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
+                        with `session`, asked alone, the one entry that id belongs to
     GET  /api/state     a session's state, or the state of every live launch
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
     GET  /api/places    where this user last launched: a project or a folder each, newest
-                        first, and whether a launch here may name a project
+                        first, and whether a launch here may name a project; with
+                        projects every projects row and its kind, with notes every inbox
+                        one-off
     GET  /api/targets   where a launch may run now: each slot with whether it is free and
                         which launch took it, whether a new slot can be made, and the
                         choice a launch starts with
@@ -35,8 +43,6 @@
                         refused when the table changed on disk since the page read it
     POST /api/preset-remove
                         one seat or project preset taken out of the presets file
-    POST /api/keep-warm keep-warm cover for a running launch's session, set when a press
-                        would make keep-warm's next ask nudge it; nothing is sent to it
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/events    the stream; topics `sessions`, `launches` and `running`
@@ -156,6 +162,33 @@ PROBLEM = _table(where=_text(), key=_text(nullable=True), problem=_text(), hint=
 PRESETS = {**STANDING, "presets": Out("list", items=PRESET),
            "problems": Out("list", items=PROBLEM)}
 
+#: One name in a project preset's comms name sequence: its name, its state (`running`,
+#: `taken`, `next` or `then`, and in `asked` `free` past `then`) and its source (`lead`,
+#: `associated` or `pattern`).
+AGENT_NAME = _table(name=_text(), state=_text(), source=_text())
+#: One project preset's name sequence, in order through one free name past `next`.
+PROJECT_NAMES = _table(preset=_text(), next=_text(), then=_text(),
+                       names=Out("list", items=AGENT_NAME))
+#: One seat preset that sets `identity`, and whether a live session holds it (`running`),
+#: comms refuses it otherwise (`taken`), or it is `free`.
+SEAT_NAME = _table(preset=_text(), identity=_text(), state=_text())
+#: The names of the project preset a query's `project` and `name` describe, saved or not:
+#: the project's own list (its first name and associated agents), the pattern's first
+#: name after it, and on through `then`. `project` is the key of the
+#: project the names come from, null when the preset names none or projects doesn't know
+#: it.
+ASKED_NAMES = _table(project=_text(nullable=True), next=_text(), then=_text(),
+                     names=Out("list", items=AGENT_NAME))
+#: The project presets' name sequences and the seat presets' held states, from one comms
+#: read. `comms` is false without comms, when `projects` and `seats` are empty. `checked`
+#: is true when comms answered, false when the launcher's own running launches stood in.
+#: `asked` answers a query naming `project` or `name`, when `projects` and `seats` are
+#: empty; it is null otherwise.
+AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
+               "projects": Out("list", items=PROJECT_NAMES),
+               "seats": Out("list", items=SEAT_NAME),
+               "asked": Out("table", items=ASKED_NAMES.items, nullable=True)}
+
 #: One row of the launch form as the layers fill it, spelled as a preset's value is:
 #: `source` is `shipped`, `defaults` or `preset`. A brief or standing instructions that
 #: `[defaults]` or the preset writes inline is `withheld`, its text not sent.
@@ -215,15 +248,18 @@ FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
         "modes": Out("list", items=FORM_MODE),
         "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
-#: One launch log row, cut to what the page shows: none of its recorded values, argv,
-#: environment or brief, and none of its process facts.
+#: One launch log row, cut to what the page shows: none of its argv, environment or brief,
+#: none of its process facts, and of its recorded values only three. `name` is what the
+#: launch is called wherever it is listed (`names.shown`); `model` and `effort` are the
+#: values it was launched with, as `/api/running` sends them, null where it set none.
 LAUNCH = _table(
     request_id=_text(), created_at=_text(), updated_at=_text(), actor=_text(),
     harness=_text(), target=_text(), state=_text(), reason=_text(nullable=True),
     posture=_text(), stale=Out("bool"),
     preset_kind=_text(nullable=True), preset_name=_text(nullable=True),
     slot=_text(nullable=True), cwd=_text(mark="path"), project_key=_text(nullable=True),
-    identity=_text(nullable=True), scope=_text(nullable=True),
+    identity=_text(nullable=True), scope=_text(nullable=True), name=_text(),
+    model=_text(nullable=True), effort=_text(nullable=True),
     session_id=_text(nullable=True), relaunch_of=_text(nullable=True),
     resume_of=_text(nullable=True),
 )
@@ -249,6 +285,8 @@ PAST = _table(
     resume_of=_text(nullable=True), relaunch_of=_text(nullable=True),
     parked=Out("int", nullable=True),
 )
+#: With `session`, asked alone, `sessions` holds the one entry that id belongs to, the
+#: newest launch that holds it, or nothing when no launch does.
 SESSIONS = {**STANDING, "sessions": Out("list", items=PAST)}
 
 #: A run as a session's state shows it.
@@ -307,23 +345,19 @@ WAITS = _table(nullable=True, kind=_text(), count=Out("int"))
 #: or null) and its first line, which the gateway cuts.
 ACTIVITY = _table(nullable=True, at=_text(), by=_text(nullable=True),
                   text=_text(nullable=True, mark="redact"))
-#: Whether a press of `Keep warm` would cover a running launch that waits and is not
-#: covered: `cap`, the most nudges in a row it would send for the case it would nudge for.
-#: Null where it would not.
-COVERABLE = _table(nullable=True, cap=Out("int"))
 #: One launch running now. `started_at` is when its row was written; `model` and `effort`
 #: are the values it was launched with, null where it set none; `seat` is the name of the
 #: seat preset it was made from, null for none. `next_keep_alive_at` is
 #: when keep-warm's next nudge is due, set only while `covered` is true: `cache.until`
 #: less `keepwarm.OPEN_S` (900 s), a UTC time in whole seconds with `Z`, the moment its
 #: window opens; a time already past means the next ask nudges. `cache`, `waits`,
-#: `coverable`, `activity` and `next_keep_alive_at` are null and `covered` false while
+#: `activity` and `next_keep_alive_at` are null and `covered` false while
 #: nothing was read of them.
 RUNNING_LAUNCH = _table(
     request_id=_text(), harness=_text(), session_id=_text(nullable=True), name=_text(),
     identity=_text(nullable=True), seat=_text(nullable=True), where=WHERE, started_at=_text(),
     model=_text(nullable=True), effort=_text(nullable=True), cache=CACHE,
-    waits=WAITS, covered=Out("bool"), coverable=COVERABLE, activity=ACTIVITY,
+    waits=WAITS, covered=Out("bool"), activity=ACTIVITY,
     next_keep_alive_at=_text(nullable=True),
 )
 #: The launches running now, newest first: `count` of them, every one in `sessions`.
@@ -332,11 +366,18 @@ RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNIN
 #: One place the user launched in: a project's key, or null for a folder, with the folder
 #: and the time of the newest launch there.
 PLACE = _table(project_key=_text(nullable=True), cwd=_text(mark="path"), at=_text())
+#: One projects row, as the place menu lists it: its key, kind and root.
+LISTED = _table(key=_text(), kind=_text(), root=_text(mark="path"))
+#: One of notes' inbox one-offs: its slug, its folder and when the folder last changed.
+INBOX = _table(slug=_text(), path=_text(mark="path"), modified=_text())
 #: `projects` is whether a launch here may name a project; `actor` is who the page
 #: server launches as, whose launches the places are; `home` is the user's home folder
-#: as the page server sees it.
+#: as the page server sees it. `listed` is every projects row, present only with
+#: projects; `inbox` every inbox one-off, present only with notes; each is empty when its
+#: module can't be read, and `unread` then says why (null when both were read).
 PLACES = {**STANDING, "projects": Out("bool"), "actor": _text(), "home": _text(mark="path"),
-          "places": Out("list", items=PLACE)}
+          "places": Out("list", items=PLACE), "listed": Out("list", items=LISTED),
+          "inbox": Out("list", items=INBOX), "unread": _text(nullable=True, mark="scrub")}
 
 #: One slot a launch may name. `choosable` is whether a launch may name it now (a missing
 #: one is made again at launch); `crashed` that the next launch's crash discovery reserves
@@ -436,23 +477,31 @@ PRESET_REMOVE = {key: PRESET_SAVE[key] for key in ("kind", "name", "was", "was_r
 
 #: What a launch would start. `refused` lists what stops it; `ticket` is issued only when
 #: nothing does and the target is not `terminal`, whose `command` the page shows to copy.
-#: `left_out` names the rows the launch leaves out that a layer set.
+#: `left_out` names the rows the launch leaves out that a layer set. `identity` is the
+#: comms name the launch binds, null when it binds none, and `scope` the comms scope it
+#: binds it in, null for the global scope; `identity_filled` is true when a project
+#: preset's name sequence filled it (the ticket then signs the launch body with that same
+#: `identity` in `values` and `"identity"` in `filled`).
+#: `removes` names the environment variables the launch takes out of the harness's
+#: environment (a plain harness's `env_remove`), empty when it takes none.
 PREVIEW = {
     "refused": Out("list", items=REFUSAL),
     "harness": _text(nullable=True), "mode": _text(nullable=True),
     "target": _text(nullable=True),
+    "identity": _text(nullable=True), "scope": _text(nullable=True),
+    "identity_filled": Out("bool"),
     "argv": Out("list", items=Out("string", mark="redact")),
     "stamps": Out("list", items=_table(name=_text(), value=_text())),
     "first_turn": _text(nullable=True, mark="redact"),
     "not_applied": _texts(), "warnings": _texts(), "left_out": _texts(),
+    "removes": _texts(),
     "command": _text(nullable=True, mark="redact"),
     "request_id": _text(nullable=True), "ticket": _text(nullable=True),
     "expires_at": _text(nullable=True),
 }
 
-#: A refusal a page launch, resume or keep-warm press meets before anything runs; null when
-#: it went ahead (202 for a launch or resume), for a terminal resume with the command to
-#: copy, or for a press when the session is covered.
+#: A refusal a page launch or resume meets before anything runs; null when it went ahead
+#: (202 for a launch or resume), or for a terminal resume with the command to copy.
 ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True)}
 #: A page launch's refusal; for a launch in a terminal, which the page never runs, the
 #: `moxi launcher run` command to copy too.
@@ -486,6 +535,10 @@ PAGE = lb.Page(
     routes=(
         lb.Route("/api/catalog", "read", _target("read_catalog"), returns=CATALOG),
         lb.Route("/api/presets", "read", _target("read_presets"), returns=PRESETS),
+        lb.Route("/api/agent-names", "read", _target("read_agent_names"),
+                 query={"project": Field("string", required=False, max=QUERY_MAX),
+                        "name": Field("string", required=False, max=QUERY_MAX)},
+                 returns=AGENT_NAMES),
         lb.Route("/api/form", "read", _target("read_form"),
                  query={"seat": Field("string", required=False, max=QUERY_MAX),
                         "project_preset": Field("string", required=False, max=QUERY_MAX),
@@ -496,7 +549,8 @@ PAGE = lb.Page(
         lb.Route("/api/launches", "read", _target("read_launches"),
                  query={**_PAGED, "request": Field("string", required=False, max=QUERY_MAX)},
                  returns=LAUNCHES),
-        lb.Route("/api/sessions", "read", _target("read_sessions"), query=_PAGED,
+        lb.Route("/api/sessions", "read", _target("read_sessions"),
+                 query={**_PAGED, "session": Field("string", required=False, max=QUERY_MAX)},
                  returns=SESSIONS),
         lb.Route("/api/state", "read", _target("read_state"),
                  query={"session": Field("string", required=False, max=QUERY_MAX)},
@@ -539,8 +593,6 @@ PAGE = lb.Page(
                  returns=PRESET_SAVED),
         lb.Route("/api/preset-remove", "act", _target("remove_preset"), body=PRESET_REMOVE,
                  returns=PRESET_REMOVED),
-        lb.Route("/api/keep-warm", "act", _target("keep_warm"),
-                 body={"request_id": Field("string", max=QUERY_MAX)}, returns=ACTED),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
         lb.Route("/api/events", "read", _target("events"), stream=True,
@@ -553,12 +605,14 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["ACTED", "ACTIVITY", "CACHE", "CATALOG", "COVERABLE", "FIELD", "FORM", "FORM_MODE",
-           "FORM_ROW", "HANDED", "LAST", "LAUNCH", "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX",
+__all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG",
+           "FIELD", "FORM", "FORM_MODE", "FORM_ROW", "HANDED", "INBOX", "LAST", "LAUNCH",
+           "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX", "LISTED",
            "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",
            "PRESET_REMOVE", "PRESET_REMOVED", "PRESET_ROWS_MAX", "PRESET_SAVE",
            "PRESET_SAVED", "PRESET_VALUES", "PREVIEW",
-           "PROBLEM", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST", "RECENT_SHOWS",
+           "PROBLEM", "PROJECT_NAMES", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST",
+           "RECENT_SHOWS",
            "REFUSAL", "REQUEST", "RUN", "RUNNING", "RUNNING_LAUNCH", "RUNS", "RUN_EVENT",
-           "RUN_LINE", "SESSIONS", "SESSION_STATE", "SLOT", "STANDING", "STATE", "TARGETS",
-           "TEMPLATE_MAX", "VALUES", "WAITS", "WHERE"]
+           "RUN_LINE", "SEAT_NAME", "SESSIONS", "SESSION_STATE", "SLOT",
+           "STANDING", "STATE", "TARGETS", "TEMPLATE_MAX", "VALUES", "WAITS", "WHERE"]

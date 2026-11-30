@@ -127,7 +127,9 @@ from .gitreads import Git, GitError
 CHECK = "check"
 #: The record of a run.
 RAN = "check.ran"
-#: What a command line's words may hold, each filled in for the build.
+#: What a command line's words may hold, each filled in for the build. `{base}` is not
+#: one: the lander fills it separately for `ci.local`; a build's own `ci.local` run
+#: through `fill` leaves it as written.
 PLACEHOLDERS = ("round", "stage", "repo", "root", "branch", "tip", "into")
 #: The states of a build that has work: what a check runs on.
 WITH_WORK = (builds.BUILDING, builds.MERGED)
@@ -457,6 +459,7 @@ def seen_of(state: states.State, name: str, *, settings,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
+            has_generated_files=own.generated_files(settings, build.repo) is not None,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private)
     return found

@@ -2,11 +2,20 @@
 
 ## Unreleased
 
+- `moxi-dev check`'s touched pick ignores a page's generated `build-stamp.txt`.
+  `--with-dependents`, `--full` and the build-stamp check keep their wider coverage.
+- The touched pick limits `tools/web/client.d.ts` to `ui` and `moxi-dev`, while
+  `--with-dependents` continues to pick every package for it.
+- The contract check counts the core's `times` among the core modules another module
+  may import, so a module shows its times through `moxi.times`.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
   `.gitattributes`), so two branches that each append rows merge without a conflict.
   `moxi-dev rename` and the check's renames step read the rows in whatever order the
   merge leaves them, and a row that stands twice is read once, at its first line: a
   `use` row read twice could rename its line twice.
+- The test kit gains `pin_machine_time(monkeypatch, zone, clock, fell_back=...)`, which
+  has the core read a zone and clock as the machine's own for one test, so a module's
+  test pins them without reaching the core's private machine readers.
 - The renames step looks for a row's leftovers only where a use could reach what it
   renamed: its own package and the files that import its module, directly, by a dotted
   import or through a package `__init__` that re-exports from it. In reach, a keyword is

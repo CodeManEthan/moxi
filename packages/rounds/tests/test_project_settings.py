@@ -43,6 +43,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "finish": [{"do": "merge", "id": "merge"}],
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "keep_branch": False,
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
+        "generated_files": None,
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                        ".mypy_cache", "node_modules", "*.egg-info"]}
 
@@ -155,7 +156,7 @@ def test_two_tables_that_name_one_project_in_two_cases_are_refused():
 
 def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
-    assert set(settings.ROUND_KEYS) | {"check_on", "disposable", "director"} >= {
+    assert set(settings.ROUND_KEYS) | {"check_on", "disposable", "director", "brief"} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}
 
@@ -170,6 +171,31 @@ def test_a_builds_key_is_not_read_for_a_round(key):
 def test_a_rounds_key_is_not_read_for_a_build(key):
     with pytest.raises(KeyError):
         settings.build_setting(settings.load(), "proj-a", key)
+
+
+def test_a_projects_brief_adds_to_the_default_lines_and_does_not_replace_them(
+        write_config):
+    write_config('''\
+        [defaults]
+        brief = ["Leave nothing running.", "Run tests in place."]
+
+        [projects.proj-a]
+        brief = ["Run only your own tests."]
+        ''')
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "brief") == [
+        "Leave nothing running.", "Run tests in place.", "Run only your own tests."]
+    assert settings.build_setting(read, "proj-b", "brief") == [
+        "Leave nothing running.", "Run tests in place."]
+    settings.build_setting(read, "proj-a", "brief").append("changed")
+    assert settings.build_setting(read, "proj-a", "brief")[-1] == "Run only your own tests."
+
+
+@pytest.mark.parametrize("value", ['"Leave nothing running."', "[1]",
+                                   '["Leave nothing running.", 2]'])
+def test_a_default_brief_that_is_not_a_list_of_strings_is_refused(value):
+    error = refusal(f"[defaults]\nbrief = {value}\n")
+    assert error.key == "defaults.brief"
 
 
 def test_a_value_as_read_is_the_callers_own_copy(write_config):
@@ -437,6 +463,64 @@ def test_drift_ignore_is_a_projects_own_key_with_no_default():
     assert error.key == "defaults.drift_ignore"
 
 
+# -- generated_files ---------------------------------------------------------------------
+
+GENERATED = ('generated_files = { paths = ["pkg/*/out/*", "tools/*.d.ts"], '
+             'commands = ["tool install", "tool build --all"] }')
+
+
+def test_generated_files_passes_the_check_and_reads_with_its_default_time_limit(
+        write_config):
+    assert settings.check_text(project(GENERATED)) is None
+    write_config(project(GENERATED))
+    assert settings.generated_files(settings.load(), "proj-a") == {
+        "paths": ["pkg/*/out/*", "tools/*.d.ts"],
+        "commands": ["tool install", "tool build --all"], "timeout_s": 300}
+
+
+def test_generated_files_keeps_its_own_time_limit_and_reads_none_where_unset(
+        write_config):
+    write_config(project('generated_files = { paths = ["out/*"], commands = ["make"], '
+                         "timeout_s = 30 }"))
+    read = settings.load()
+    assert settings.generated_files(read, "proj-a")["timeout_s"] == 30
+    assert settings.generated_files(read, "proj-b") is None
+
+
+@pytest.mark.parametrize("value, key, words", [
+    ('"out/*"', "", "is a string, not a table"),
+    ('{ commands = ["make"] }', ".paths", "is missing"),
+    ('{ paths = [], commands = ["make"] }', ".paths", "is not a non-empty list"),
+    ('{ paths = "out/*", commands = ["make"] }', ".paths", "is not a non-empty list"),
+    ('{ paths = [1], commands = ["make"] }', ".paths", "is not a list of strings"),
+    ('{ paths = ["*"], commands = ["make"] }', ".paths",
+     "so every conflict would read as generated"),
+    ('{ paths = ["/out/*"], commands = ["make"] }', ".paths", "not relative"),
+    ('{ paths = ["out/*"] }', ".commands", "is missing"),
+    ('{ paths = ["out/*"], commands = [] }', ".commands", "is not a non-empty list"),
+    ('{ paths = ["out/*"], commands = "make" }', ".commands", "is not a non-empty list"),
+    ('{ paths = ["out/*"], commands = [""] }', ".commands", "is not a command line"),
+    ('{ paths = ["out/*"], commands = [3] }', ".commands", "is not a command line"),
+    ('{ paths = ["out/*"], commands = ["make \'all"] }', ".commands",
+     "does not split into a command"),
+    ('{ paths = ["out/*"], commands = ["make"], timeout_s = 0 }', ".timeout_s",
+     "is not a number of seconds"),
+    ('{ paths = ["out/*"], commands = ["make"], shell = true }', ".shell",
+     "is not a key of generated_files"),
+])
+def test_a_generated_files_table_that_is_not_paths_and_commands_is_refused(value, key,
+                                                                           words):
+    error = refusal(project(f"generated_files = {value}"))
+    assert error.key == f"projects.proj-a.generated_files{key}"
+    assert words in error.problem
+
+
+def test_generated_files_is_a_projects_own_key_with_no_default():
+    error = refusal('[defaults]\ngenerated_files = { paths = ["out/*"], '
+                    'commands = ["make"] }\n')
+    assert error.key == "defaults.generated_files"
+
+
 def test_a_project_that_is_not_a_table_is_refused():
     error = refusal("[projects]\nproj-a = \"main\"\n")
     assert error.key == "projects.proj-a" and "is a string, not a table" in error.problem
@@ -533,3 +617,13 @@ def test_moxi_config_check_names_the_key_a_project_table_is_refused_for(
     err = capsys.readouterr().err
     assert str(path) in err and "key 'projects.proj-a.finish[0].id'" in err
     assert "fix: name the action" in err
+
+
+def test_moxi_config_rounds_check_refuses_a_default_brief_line_by_its_key(write_config,
+                                                                         capsys):
+    from moxi import cli
+
+    path = write_config("[defaults]\nbrief = [1]\n")
+    assert cli.main(["config", "rounds", "check"]) == 1
+    err = capsys.readouterr().err
+    assert str(path) in err and "key 'defaults.brief'" in err

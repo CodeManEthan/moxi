@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 (unreleased)
 
 - Ending a child because its invocation or parent ended now exits it while its turn is
   still running. Its granted sender remains revoked before the exit starts.
@@ -55,6 +55,284 @@
   `child-no-caller`, `not-yet`) and recorded under `children` in the launch row's values.
   `presets` lists them with where each came from, `presets show child.NAME` shows one
   resolved, and `presets check` checks them. Library: `moxi_launcher.children`.
+- Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
+  kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
+  are no longer read. The running-page data no longer carries `coverable`; `covered`
+  remains because it reports whether an enabled launch's next keep-warm ask will nudge.
+
+- `moxi launcher queue first JOB [JOB...]` puts waiting, held or continuing jobs ahead
+  of the others in their group, in the order named; `--clear` puts them back in added
+  order. The integer `first_rank` key lives in a job's settings with no schema step. The
+  pick walks continuations first and then waiting jobs, each by rank and added order.
+  `queue list` and `queue show` print positions and whether a job was moved. Their JSON
+  includes `position`, `walked` and `moved_first`.
+- The launcher has a general `handoff_to` row. Its first turn tells the session where to
+  write a hand-off and that the first line is `state: left`, `state: blocked: <why>`, or
+  `state: done`. Every queued run gets its own file and reads only what that run wrote:
+  the tick clears it before the launch (the job's whole folder on its first run, so a
+  reused or swept job's id never carries an old hand-off), and the sweep removes swept
+  jobs' folders. The first line is read with or without a UTF-8 byte-order mark.
+  `blocked` fails and is told; `left` continues, with three unasked hand-offs in a row
+  ending `hand-off-loop`. A wall-clock cut-off's notice adds `, from its hand-off` when
+  the run wrote one, and `queue show` prints each run's hand-off file and first line
+  (`handoffs` in `--json`).
+- A job id must be safe as a folder name on Windows, macOS and Linux: not all dots, not
+  ending in a dot, not a Windows device name such as `CON` or `NUL`; a job not yet ended
+  holds its id in any case.
+- A continuation is a fresh launch with the job's original brief, the last run's written
+  hand-off, a new hand-off destination and no declaration. A continuation with no file
+  carries no hand-off. One launched again with its request id keeps the hand-off it was
+  launched from.
+- `queue add --pre-merge REF` is available. Before the first run, the launcher starts one
+  `git merge --no-ff --no-commit` with the refs in their given order. Conflicts are left
+  for the run; another failure ends the job `pre-merge-failed` and launches nothing.
+  Continuations do not merge again. A ref may not start with `-`. With no `--cwd` the
+  git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
+  earlier try of the job left in progress is aborted and made again.
+
+- A project preset's next comms name skips a name a live launch of this launcher holds,
+  even while comms calls it free, so two launches from one name sequence made one after
+  the other (two jobs in one queue tick) take two names; the second no longer picks the
+  first's name before its wrapper binds it and fails `already bound`. `presets show`,
+  `GET /api/agent-names` and the side sheet count those launches the same way.
+- The launcher launches Muse (`--harness muse`), a plain harness from one catalog file,
+  `muse.toml`: in the terminal (`muse`, its first turn on the command line) and headless
+  (`--target headless`, `muse exec`, its first turn in a run file). A Muse slot launch is
+  refused `no-mode`, and on Windows a terminal launch with a brief to `muse.cmd` is
+  refused `batch-prompt`. The doctor checks `muse --help` and `muse exec --help`.
+  `META_API_KEY` is taken out of a Muse launch's environment and of its doctor help runs.
+  A passed-on `--contributor-mode off`, or a `-c`/`--config` key starting `contributor`,
+  is refused (`HeldValue`, with the new tables `HELD_VALUES` and `HELD_KEYS`); `--yolo`
+  is refused standing in for `disable_approval`; and a `-c` key starting `permissions.`,
+  `approval` or `sandbox` is refused standing in for a posture row. A `POSTURE_KEYS` key
+  ending in `*` is now a prefix, compared case-blind (`catalog.key_matches`); whole keys
+  match as before.
+- `show` and `exit-session` take a launch's request id. `exit-session` ends a plain
+  harness's launch by its process tree at once, where it was refused `plain-harness`, and
+  refuses a non-plain launch with no session id `no-session-id`. `log` and `log --json`
+  (`end`) say how a launch's process ended, including the waiter's status or signal.
+  `catalog` ends each reason with a full stop and calls a retired row `retired`.
+- The page and command-line launch forms leave out `identity`, `scope`, `posture`,
+  `instructions` and `instructions_file` for plain harnesses, and `/api/preview` adds
+  `removes` for environment variables a launch takes out.
+- Home's box opens from an address, `/m/ui/box/<state>/<id>`, and applies no preset
+  unless it names a seat's comms name.
+  `resume/<session id>` puts the box on that one past session: the text in the box is the
+  brief a press sends, and the button resumes the session. A line in the box names the
+  session (its harness, where it ran, its comms name, its place and when it last ran),
+  and the place, the harness and model chip and Options are shown off, since the press
+  sends only the session and the brief. Nothing is sent to `/api/resume` until the
+  button, and after a press the button waits for the session to be read again. A
+  session the launcher never launched leaves the button off and says `Nothing to
+  resume`. `name/<name>` fills the box with that comms name, ready to launch; a name that
+  is a seat's identity opens that seat instead, with its preset and place. `project/<key>` puts the line on that project. `GET
+  /api/sessions?session=<id>`, asked alone, returns the one past entry that id belongs
+  to, or none.
+- Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
+  (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders
+  launched in, a typed path), `Projects`, `Topics` (projects rows of kind `topic`, with
+  notes) and `Agents` (rows of kind `agent`, agent homes only; seats stay in the Seat
+  preset palette). Typing searches the open tab, each tab counts its matches, and a
+  search with no match names the tabs that have one; on a phone the menu fills the
+  screen. The line's word follows the kind (`Project`, `Topic`, `Agent`, `One-off`,
+  `Folder`). Picking an agent home sets no seat; one a running launch holds reads
+  `running` with `Open`, and a line under the box says so once it is picked. Without
+  projects the menu is One-offs' list, with no tabs. The box no longer places projects'
+  picker.
+- New `inbox` row (`--inbox SLUG`, needs notes): the launch starts in a new notes inbox
+  one-off, the folder notes keeps for that slug, made through notes at launch after the
+  row is written, so a refused launch leaves none. A bad slug is refused at preview in
+  notes' words (`bad-value`); a notes that can't be read refuses `notes-unreadable`. A
+  relaunch, recycle or resume starts in the recorded folder and makes no new one. A
+  preset may name it as its place. Home's `+ New inbox folder` sets it to a slug made
+  from the box's first words after today's date, and a line under the box names the
+  folder notes will make. Library: `presets.INBOX`, `presets.PLACE_ROWS`,
+  `presets.inbox_dir`, `presets.make_inbox` and `presets.NotesUnreadable`.
+- `GET /api/places` gains `listed`, every projects row as `{key, kind, root}` (present
+  with projects), `inbox`, notes' inbox one-offs as `{slug, path, modified}` (present
+  with notes), and `unread`, null or why either list could not be read, that list then
+  empty. `root` and `path` are marked paths.
+- Every queued run has a wall-clock bound: a rotation entry's `wall_clock_s` (seconds, 60
+  to 86400, default 14400) or the job's `queue add --wall-clock-s`, copied by `--again`.
+  The tick passes it on the launch (`LaunchRequest.wall_clock_s`, kept in the row's values
+  and never in a replay's), and the headless and slot waiters end the harness's tree at
+  it with the tree ender and write the `ended` event with `cause = "wall-clock"`. A tick
+  ends a run past its bound whose waiter is gone. The run settles by its hand-off file's
+  first line (`state: blocked: <why>` fails before the cut-off outcome and `state: done`
+  is `done`), else as a cut-off, `continuing`, told; the new
+  setting `queue.wall_clock_cutoffs` (default 3) ends the job `failed`, `wall-clock-loop`,
+  at that many cut-offs in a row. A cut-off writes a `cut-off` event naming its reason
+  (`limit` or `wall-clock`). `queue show` prints each run's bound, its source and when it
+  ends by; `queue list` prints a running job's ends-by. An entry whose preset's
+  `run_limit_s` is at or over its bound gets a warning (`wall-clock-under-run-limit`).
+  A run's end is its one `ended` event, written by a live process that saw it: a slot
+  run's waiter writes one (no status) when it sees the session gone while the slot's tmux
+  server answers, and the tick records a slot waiter as it spawns it. A run gone with no
+  end and no live waiter, slot included, settles `lost`, not `done`. `queue remove --end`
+  keeps a job whose run still runs `running`, ended by hand and holding its folder, until
+  the run's end settles it `removed`.
+  `--keep-open` is refused `not-yet` for now. The tree ender takes `reap`.
+- A slot run whose tmux server went down while its waiter lived settles `lost`, not
+  `done`: the waiter writes the end only while slots lists the run's slot with a session
+  and not crashed (with no server every registered slot reads `missing`). A slot row that
+  recorded no pid has its harness's pid read from the slot's run pane by its waiter, and
+  ends only when that pane is seen dead or replaced while the server answers. A launch row
+  left `spawning` with no pid for two minutes reads `lost`, so its job no longer keeps its
+  place. A tick run by hand with the switch off launches no job again. A job with no
+  `--cwd` is held `folder-busy` against the folder its entry's preset resolves to, once
+  the walk gives it an entry. Stalls are told only for jobs held by room or an entry, not
+  by hand, by an `after` chain or by a busy folder, and count the jobs held behind. usage's
+  `room_at` prints as a UTC time, and the limit cut-off notice says when room is expected.
+  `queue remove --end` marks the run ended by hand only while the job still runs, so an
+  end its waiter settled meanwhile is kept. `queue.on_switch_off` says that running jobs
+  finish for now. The launcher needs moxi 0.1.12.
+
+- The run queue runs: the launcher's timer `queue` (`moxi-launcher-queue`, every minute,
+  behind `queue.enabled`, with `stop = "process"` so its runs outlive it; announcement
+  schema 3) runs one tick under the queue's lock. A tick settles ended runs, launches
+  again a job whose launch got no row, sweeps, sends notices, and with the switch on picks
+  jobs: the holds before the walk, then the walk over the job's harnesses in its order
+  and each harness's rotation entries, with every reason kept in the order met; the
+  launch with the stored request id; stalls told once per cause. A queued run's waiter
+  settles its own job by the outcomes (`off-branch`, `removed`, `lost`, `done`, a
+  cut-off, `exit <n>`); a slot run gets a waiter (`moxi launcher wait --slot`). Notices
+  go through comms' shared teller, each once, keyed by the queue event it tells; a send
+  the teller ends without a post is a `notice-refused` event; a queue event's `sent_at`
+  is now `told`. New: `moxi launcher queue tick` and `queue list`.
+- Every headless launch runs under a waiter, a detached launcher process (`moxi launcher
+  wait`, internal) that starts the harness as its child, records the harness's pid and
+  start time on the row as the headless target did (so every reader of the row's pid sees
+  the harness, as before), keeps its own pid in the row's values as `waiter`, and writes
+  the run's end as an `ended` event: the exit status, or the signal, and the time. A
+  harness the waiter can't start ends the row `failed`, `spawn-failed`. The tree ender
+  ends the harness and never the waiter. Library: `store.add_values`.
+- Claude's `--max-budget-usd` is a catalog row, `max_budget_usd`, offered in its headless
+  mode only. A float row may now ship with an unset default (`""`).
+- `moxi launcher queue add` queues a launch: a brief, its text copied in, and the launch's
+  settings beside it (`--harness`, `--model`, `--effort`, `--cwd`, `--add-dir`,
+  `--target`, `--work`, `--after`, `--one-per`, `--chain`, `--notify`, `--preset`,
+  `--max-budget-usd`, `--keep-open`, `--again`, `--declaration`), each checked at add
+  with nothing written on a refusal. `--harness` takes the harnesses a job may run on in
+  the order it prefers them (`claude,codex`), or `any`; each typed row is checked on every
+  harness the job may run on (for `any`, each with an entry in rotation that takes its
+  work) and refused naming the harness that lacks or refuses it; `--model` and `--preset`
+  take a one-harness list (`needs-one-harness`). `--after` binds to the job holding the
+  id then; `--again` copies an ended job under the flags given, its harness list
+  included. The run limit is refused for now (`not-yet`). `queue show`, `hold`, `release`
+  and `remove` (with
+  `--end` for a running job) act on one job.
+- The declare guard covers a queued launch too: an agent's `moxi launcher queue add` (or
+  `launcher queue add`) with no `--declaration` is refused as a bare `launcher run` is.
+- The launch log keeps a run queue (schema version 7): `queue_jobs`, one row per queued job
+  with its settings, brief, state and runs, and `queue_events`, what happened to each job,
+  its notices among them. Ended jobs and their events are swept after `queue.keep_days`
+  (default 90). `moxi launcher log --table queue` lists the events, newest first. New
+  settings: `queue.enabled` (the queue's switch, off), `queue.on_switch_off` (`wrap` or
+  `finish`), `queue.stall_notice_minutes` (60), `queue.keep_days` and
+  `queue.notify_default`.
+- `presets.toml` takes a fourth table kind, `[rotation.NAME]`: a harness that takes queued
+  work and on what terms (`harness`, `in_rotation`, `preset`, `off_posture`,
+  `max_running`, `accepts`, `target`, and the limit rule `limit`, whose shape is usage's).
+  `moxi launcher presets set rotation NAME KEY=VALUE ...` and `presets remove rotation
+  NAME` write one through the presets file's locked writer (`limit.marks='[...]'`,
+  `limit.wrap_marks='[...]'`, `limit.when_unknown=wait|go`); `presets list`, `show
+  rotation.NAME` and `check` show and check them. A harness whose catalog says
+  `launched_by = "person"` is refused `person-only`. A limit rule is checked and asked
+  through usage's room interface; usage missing reads `usage-missing` (no room for an
+  entry with a rule), and a call that raises or takes past 10 s `usage-error`.
+- The launcher launches Grok (`--harness grok`), the first plain harness: one catalog
+  file, `grok.toml`, read by a general composer (`compose.plain`) that any harness whose
+  `[catalog]` says `composer = "plain"` uses. A plain launch picks its mode by target,
+  puts its first turn on the command line or in a run file, `<id>.brief.md` (0600, swept
+  with the run log), refuses a comms name, director, scope, start posture and standing
+  instructions (`not-carried`), mints no session id, and starts no turns host.
+  `Composition` gains `unset_env` (the catalog's `env_remove`, dropped from the child's
+  environment after the scrub and shown on `preview`'s new `removes:` line and in
+  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`,
+  keep-warm and clear-expired refuse a plain launch (`plain-harness`), and park leaves
+  one alone. A first turn on the command line of a command found as a `.cmd` or `.bat`
+  file is refused (`batch-prompt`). Grok shares Claude's `permission_mode`;
+  `--always-approve`, `--yolo` and its allow-rule flags are refused when passed on, and
+  `GROK_SANDBOX` is taken out of a Grok launch's environment. Grok's `subagents` row is
+  on by default; `--no-subagents` turns it off and composes Grok's `--no-subagents`. A
+  catalog row may name its `unset` value (an int or a float row, or `true` on a bool row
+  whose flag turns a thing off), which composes no flag. The doctor's `off` line names
+  the command, its help runs leave out the catalog's `env_remove` names, and its warn
+  hint says an unknown flag is refused for a harness that passes nothing on. `moxi
+  launcher catalog grok` marks the launcher rows a Grok launch doesn't take, each with
+  why, and `moxi launcher catalog` names them under `grok`; `catalog.describe` takes a
+  `harness`. `pagehandlers.DEFAULT_HARNESSES` is now `default_harnesses()`, and
+  `defaults.BOTH` is `defaults.read_by(harnesses)`.
+
+- Changed for users: a `[defaults] permission_mode` that Grok's row refuses, such as
+  `manual`, now refuses every launch of every harness, Claude and Codex included, until
+  it is changed, and `moxi config set` refuses it, as any `[defaults]` value a harness's
+  row refuses does. A `[defaults] model` or `effort` now reaches Grok launches by the
+  shared row name: `model = "opus"` composes `-m opus`, and `effort` is passed on as
+  `--reasoning-effort` unchecked.
+
+- Home draws a project preset's names with comms installed: the Project palette's new
+  `Next name` column says `next <name>` on each row, and while a project preset is applied
+  and the button names its name, a Names line under the box lists the preset's names in
+  order (`kestrel-lead running · kestrel-helper next · then kestrel-worker-1`). A seat whose
+  identity comms says a live session holds, with no launch of the launcher holding it, now
+  reads `running` in the Seat palette and on its seat line, saying a session this launcher
+  did not start holds it, with no `Launch`, and counts among the running seats. With
+  sessions installed too, its `Open` goes to that session on the Sessions page, read from
+  comms' roster as comms' own page reads it; otherwise it has no `Open`.
+  Without comms none of this is drawn.
+- A fresh launch of a project preset that sets no `identity` now picks its comms name from
+  the project's name sequence (`agent_names`): the project's first name (an `agent`
+  project's own key, else its `lead`, else `<project key>-lead`), then its associated
+  agents in projects' order or `<stem>-helper`, then `<stem>-worker-1`, `-worker-2` and on
+  indefinitely, where `<stem>` cuts a trailing `-lead`. A project preset with no project
+  uses its own name as the stem; one that sets `identity` has no sequence, and `moxi
+  launcher presets check` warns (`turns-off-sequence`) that it turns the sequence off.
+  Without comms installed there is no sequence and the session-name template names the
+  session as before.
+- `presets.resolve` fills the sequence's next free name into `identity` (recorded as
+  `filled`) after checking comms (`identity.check`) in the scope the launch binds it in
+  (the scope typed, else the preset's, else `[defaults]`'s, else global), falling back to
+  the launcher's own live launches when comms does not answer. When `mode_of` refuses a
+  launch under that name (such as Codex without turns' Codex host or a headless Claude
+  launch), no name is filled and the preview carries a warning saying why. Replays
+  (relaunch, recycle and resume) keep the name their row bound.
+- `POST /api/preview` now returns `identity` (the bare name the ticket signs), `scope` (the
+  comms scope it binds in, null for global) and `identity_filled`, signs a sequence-filled
+  identity into the launch ticket (sent back in `values` and `filled`), and appends
+  `--identity <name>` to copied terminal commands. A bind that meets a taken name since the
+  preview refuses with comms' words and the hint `preview again for the next free name`
+  without substituting another name. `moxi launcher preview` prints the resolved identity
+  (`name@scope` outside the global scope; `--json` gives `identity` and `scope` apart),
+  and `moxi launcher presets show` prints a project preset's names.
+- New `GET /api/agent-names` route returning each project preset's sequence in order
+  through one free name past the next (`running`, `taken`, `next`, `then`) with each
+  entry's source (`lead`, `associated`, `pattern`), and each seat preset's held state
+  (`running`, `taken`, `free`), each name read in the scope its launch binds it in (the
+  preset's, else `[defaults]`'s), from one comms read bounded at 2 s (falling back to the
+  launcher's own live launches with `checked: false` when comms does not answer, and
+  answering no names without comms). Asked with `project=KEY` and `name=NAME`, either or
+  both, it answers `asked` instead: the names of a project preset as the side sheet has
+  it, saved or not, through its first name and every associated agent, the pattern's
+  first name after them, and on through `then` (a free name past `then` reads `free`),
+  with the key of the project they come from (null when the preset names none or
+  projects doesn't know it).
+- Home's launch button labels itself from `/api/agent-names` when a project preset is
+  applied (`Launch <name>`), suppresses `/api/last` comms identity fill while a project
+  preset is applied, and stops without launching when `/api/preview` shifts to another
+  name, relabeling the button (`<was> was taken · Launch <now>`, or `Name changed from
+  <was> · Launch <now>` when the preview's name comes before the promised one) for a
+  second press. When the preview fills no name (a launch that can't run under one here),
+  the box stops the same way and the button names none, with the preview's warning under
+  it. A preset's names follow the preset, not a folder picked for one launch. The
+  shared preview renderer (`preview.ts`) draws the preview's resolved comms identity for
+  every page that uses it.
+- New `connector` extra: the launcher gives the `work` section of the connector's
+  `startup` tool, which tells a new chat in the Claude apps which agent sessions run now,
+  in which projects, each line through secrets' chat redaction. It serves no tools. The
+  extra brings the new `secrets` extra with it; while secrets can't redact the section
+  is off and the provider's `redaction` row says why. See "In the Claude apps" in the
+  README.
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
   launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
   given to one preset, making it when the file lacks it, and removes the rows `--unset`
@@ -68,6 +346,28 @@
   an error refuses the save with nothing written. Every other byte of the file is kept,
   an inline brief or instructions among them. Library: `presets.save`,
   `presets.remove`, `presets.check_preset` and `presets.spelling`.
+- Home's box edits a preset in a side sheet. `Edit` on the active row of a palette, and
+  `e` while its find field is empty, open the sheet on that preset. `+ New project
+  preset` and `+ New seat preset` open it for a new one of that kind. The sheet draws a
+  Preset group first (the name, the project, a seat's home and its comms identity, and
+  `Start from` on a new preset, which copies your defaults or another preset of the same
+  kind) and then every catalog row of the preset's harness. A row your defaults or the
+  preset set says so under the row, and a row the preset sets offers `Clear`. `Save
+  preset` and `Create preset` call `POST /api/preset` and show a refusal under the row
+  it names; a table that changed in the file since the sheet opened is `preset-changed`,
+  with `Reopen`. `Remove` asks once, then calls `POST /api/preset-remove`. Where
+  projects is installed, a project preset shows its agent names as a line, from
+  `/api/agent-names` for the preset as the sheet has it, saved or not: the project's
+  lead and every associated agent and the pattern's next name, each marked running,
+  taken or next, then `…`, with `from the project` when the names come from a project
+  projects knows.
+  Opening the sheet
+  closes Options, and the reverse. On a narrow page the sheet fills the screen.
+- The side sheet takes the focus as it opens, and again at `Reopen`, until its name
+  field takes it once the preset's form is read. An Escape pressed while the form is
+  still on its way closes the sheet; before, it was lost and the sheet stayed open.
+- The lines under Home's box separate a label from the text after it with a space, so
+  the two are not read as one word.
 - A launched session's identity lines are reordered so its system prompt caches across
   launches. The session id and the start posture, which change at each launch, moved out
   of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
@@ -99,6 +399,20 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- `Keep warm` is gone from Home's Sessions row: a waiting session nothing keeps warm is a
+  plain warning with `Open` alone, and keep-warm is set at launch. `POST /api/keep-warm`
+  stays; no page calls it.
+- Home has a Launches row, last of its rows and always open under its own heading with
+  today's count and `All launches`: the newest launches, each with its time, name,
+  preset, harness, model, effort and state, a failed one's reason under it, and opened,
+  where it ran, its folder, its request id and its live state.
+  `All launches` reads older pages in place, and `#launch-<request id>` on Home opens one
+  launch. The phone's Home has no such row. The row is bare (Home draws no line for it),
+  so the `ui` extra asks for moxi-ui 0.2.9 or later, the first to read `bare`.
+- Each row of `GET /api/launches` and the topic `launches` carries `name`, `model` and
+  `effort`.
+- Home's lines for a launch that is late or no longer watched link to its row in Home's
+  Launches list, in place of the launcher's page.
 - The `lead_fleet` row (`--lead-fleet`, off by default, needs turns and fleet) stamps
   `MOXI_FLEET_LEAD=1`, the variable fleet's API names, so fleet's start row makes the
   session the fleet lead. A relaunch and a resume keep it; a fork drops it. A new extra,
@@ -179,6 +493,12 @@
   leaves a pid whose start time no longer matches. Two reads that start nothing come with
   it: `child_env`, the environment a launch's harness would get, and `settable_rows`,
   every row a request may type or leave out.
+- Home's button menu ends in `Preview`: it previews the launch the button would start and
+  shows the page's whole preview under the box, with `Launch` while the preview holds a
+  ticket and the request is unchanged. The page and Home draw the preview from one file,
+  `web/src/preview.ts`.
+- A brief your `[defaults]` or the applied preset writes inline is named on a line under
+  Home's box, with `Send it too`, which sends it with a launch from an empty box.
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:

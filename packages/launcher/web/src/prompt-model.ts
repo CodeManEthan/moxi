@@ -42,17 +42,38 @@ export interface Place {
   at: string;
 }
 
+/** One projects row, as `/api/places` lists it: its key, its kind and its root. */
+export interface Listed {
+  key: string;
+  kind: string;
+  root: string;
+}
+
+/** One of notes' inbox one-offs: its slug, its folder and when the folder last changed. */
+export interface InboxOne {
+  slug: string;
+  path: string;
+  modified: string;
+}
+
 /** The value of `/api/places`: the places, newest first, whether the page server would
  * take a project for a launch's place, the user's home folder as the page server sees
- * it ("" when the answer names none), and who the page server launches as ("" likewise). */
+ * it ("" when the answer names none), who the page server launches as ("" likewise),
+ * every projects row (null without projects), notes' inbox one-offs (null without notes),
+ * and why either could not be read ("" when both were). */
 export interface Places {
   projects: boolean;
   home: string;
   actor: string;
   places: Place[];
+  listed: Listed[] | null;
+  inbox: InboxOne[] | null;
+  unread: string;
 }
 
-/** `/api/places`'s value, or null when it isn't one or says it could not be read. */
+const text = (value: unknown): value is string => typeof value === "string" && value !== "";
+
+/** `/api/places`' value, or null when it isn't one or says it could not be read. */
 export function parsePlaces(data: unknown): Places | null {
   if (!isTable(data) || data.state !== "up" || !Array.isArray(data.places)) return null;
   const places: Place[] = [];
@@ -61,31 +82,36 @@ export function parsePlaces(data: unknown): Places | null {
     places.push({ project_key: typeof row.project_key === "string" && row.project_key ? row.project_key : null,
                   cwd: row.cwd, at: typeof row.at === "string" ? row.at : "" });
   }
+  const listed = Array.isArray(data.listed)
+    ? data.listed.filter((row): row is Fields => isTable(row) && text(row.key) && text(row.root))
+      .map((row) => ({ key: row.key as string, kind: typeof row.kind === "string" ? row.kind : "", root: row.root as string }))
+    : null;
+  const inbox = Array.isArray(data.inbox)
+    ? data.inbox.filter((row): row is Fields => isTable(row) && text(row.slug) && text(row.path))
+      .map((row) => ({ slug: row.slug as string, path: row.path as string,
+                       modified: typeof row.modified === "string" ? row.modified : "" }))
+    : null;
   return { projects: data.projects === true, home: typeof data.home === "string" ? data.home : "",
-           actor: typeof data.actor === "string" ? data.actor : "", places };
+           actor: typeof data.actor === "string" ? data.actor : "", places, listed, inbox,
+           unread: typeof data.unread === "string" ? data.unread : "" };
 }
 
-/** Whether projects is there: the page server would take a project, and the shell has
- * projects' picker to place. */
-export function withProjects(places: Places | null, picker: boolean): boolean {
-  return places !== null && places.projects && picker;
-}
-
-/** The keys of `/api/projects`' answer, or null when it isn't one. */
-export function projectKeys(data: unknown): string[] | null {
-  if (!isTable(data) || !Array.isArray(data.projects)) return null;
-  return data.projects.filter((row): row is Fields => isTable(row) && typeof row.key === "string" && row.key !== "")
-    .map((row) => row.key as string);
+/** Whether projects is there: the page server would take a project, and its answer lists
+ * the projects rows. */
+export function withProjects(places: Places | null): boolean {
+  return places !== null && places.projects && places.listed !== null;
 }
 
 // --- the pick ------------------------------------------------------------------------------
 
-/** Where the launch starts: a project by its key, a folder by its path, a scratch folder
- * the launcher makes, or `choose` while there are several projects and none is picked yet. */
+/** Where the launch starts: a project by its key (a projects row of any kind), a folder by
+ * its path, a scratch folder the launcher makes, a new inbox folder notes makes at launch,
+ * or `choose` while there are several projects and none is picked yet. */
 export type Pick =
   | { kind: "project"; key: string }
   | { kind: "folder"; path: string }
   | { kind: "scratch" }
+  | { kind: "inbox" }
   | { kind: "choose" };
 
 /** The pick of a scratch folder: a throwaway folder the launcher makes for the session. */
@@ -124,27 +150,27 @@ export interface Where {
   /** Who the page server launches as, "" when the places could not be read. */
   actor: string;
   places: Place[];
+  /** The answer as read; null when the read failed. */
+  read: Places | null;
   pick: Pick;
 }
 
 /**
  * Reads the places and works out the line: the newest place when there is one, else the
- * first open, for which projects' own list is read once when projects is there. `picker`
- * says whether the shell lists projects' picker. A places read that fails opens on the
- * home folder, with no projects.
+ * first open, from the projects rows the answer lists. A places read that fails opens on
+ * the home folder, with no projects. `shown` says whether the shell lists projects too:
+ * without it the line has no projects, whatever the answer says.
  */
-export async function openWhere(read: Read, picker: boolean): Promise<Where> {
+export async function openWhere(read: Read, shown = true): Promise<Where> {
   const answer = await read("launcher", "api/places");
   const places = answer.status === 200 ? parsePlaces(answer.data) : null;
-  const projects = withProjects(places, picker);
+  const projects = shown && withProjects(places);
   const rows = places?.places ?? [];
   const home = places?.home ?? "";
   const actor = places?.actor ?? "";
-  if (rows.length > 0) return { withProjects: projects, home, actor, places: rows, pick: pickOf(rows[0], projects) };
-  if (!projects) return { withProjects: false, home, actor, places: rows, pick: HOME_PICK };
-  const listed = await read("projects", "api/projects");
-  return { withProjects: true, home, actor, places: rows,
-           pick: firstOpen(true, listed.status === 200 ? projectKeys(listed.data) : null) };
+  const pick = rows.length > 0 ? pickOf(rows[0], projects)
+    : firstOpen(projects, projects ? (places?.listed ?? []).map((row) => row.key) : null);
+  return { withProjects: projects, home, actor, places: rows, read: places, pick };
 }
 
 /** Whether the launch has a place: false only while a project is still to be chosen. */
@@ -153,15 +179,21 @@ export function placed(pick: Pick): boolean {
 }
 
 /** The place rows a pick sets: the one it names, with the others emptied, so a launch
- * never names two places. */
-export function pickValues(pick: Pick): Record<string, FormValue> {
+ * never names two places. A new inbox folder sets `inbox` to `slug`. */
+export function pickValues(pick: Pick, slug = ""): Record<string, FormValue> {
   return { project: pick.kind === "project" ? pick.key : null, cwd: pick.kind === "folder" ? pick.path : null,
-           scratch: pick.kind === "scratch" ? "true" : "false" };
+           scratch: pick.kind === "scratch" ? "true" : "false", inbox: pick.kind === "inbox" ? slug : null };
 }
 
 /** Whether the harness's form has the row `scratch`, so the line's menu offers Scratch. */
 export function takesScratch(fields: readonly FieldDescriptor[]): boolean {
   return fields.some((field) => field.name === "scratch" && field.needs_absent !== true);
+}
+
+/** Whether the harness's form has the row `inbox` (notes is there), so the line's menu
+ * offers a new inbox folder. */
+export function takesInbox(fields: readonly FieldDescriptor[]): boolean {
+  return fields.some((field) => field.name === "inbox" && field.needs_absent !== true);
 }
 
 // --- folders -------------------------------------------------------------------------------
@@ -219,29 +251,69 @@ export function folderFace(path: string, home: string, max = FACE_MAX): FolderFa
   return { dim: `${head}/…/${kept.map((part) => `${part}/`).join("")}`, name };
 }
 
-/** A typed folder path as a launch takes it, or null: it must be absolute or start with `~`. */
+/** A typed folder path as a launch takes it, or null: it must start with `/`, `~` or a
+ * drive letter (`C:\` or `C:/`). */
 export function typedFolder(said: string): string | null {
   const path = said.trim();
-  return path.startsWith("/") || path.startsWith("~") ? path : null;
+  return path.startsWith("/") || path.startsWith("~") || /^[A-Za-z]:[\\/]/.test(path) ? path : null;
 }
 
 // --- the line and its menu -----------------------------------------------------------------
 
+/** The word the line above the box gives a place: a projects row's by its kind, a kept
+ * inbox folder's, a folder's, or a scratch folder's. */
+export type WhereWord = "Project" | "Topic" | "Agent" | "One-off" | "Folder" | typeof SCRATCH;
+
 /** The line above the box: the word, then the dim part and the name of what is picked. */
 export interface WhereFace extends FolderFace {
-  word: "Project" | "Folder" | typeof SCRATCH;
+  word: WhereWord;
 }
 
-export function whereFace(pick: Pick, home: string): WhereFace {
-  if (pick.kind === "project") return { word: "Project", dim: "", name: pick.key };
+/** What the line knows of the places it may name: the projects rows, by which a key's word
+ * is its kind's, and the kept inbox folders, by which a folder that is one reads as that
+ * one-off. */
+export interface Known {
+  listed: readonly Listed[] | null;
+  inbox: readonly InboxOne[] | null;
+}
+
+const NOTHING_KNOWN: Known = { listed: null, inbox: null };
+
+/** The word for a projects row of `kind`: `Agent` for an agent's home, `Topic` for a topic,
+ * else `Project`. */
+export function kindWord(kind: string): "Project" | "Topic" | "Agent" {
+  return kind === "agent" ? "Agent" : kind === "topic" ? "Topic" : "Project";
+}
+
+/** The inbox folder before a kept one-off's slug, what the line shows for a new one, and
+ * what a new one is. */
+export const INBOX_DIM = "inbox/";
+export const NEW_INBOX_FACE = "new folder";
+export const NEW_INBOX = "a new inbox folder";
+
+/** The kept inbox folder at `path`, or null. */
+export function inboxAt(path: string, inbox: readonly InboxOne[] | null, home: string): InboxOne | null {
+  const shown = tilde(path, home);
+  return (inbox ?? []).find((one) => tilde(one.path, home) === shown) ?? null;
+}
+
+export function whereFace(pick: Pick, home: string, known: Known = NOTHING_KNOWN): WhereFace {
+  if (pick.kind === "project") {
+    const row = (known.listed ?? []).find((one) => one.key === pick.key);
+    return { word: kindWord(row?.kind ?? ""), dim: "", name: pick.key };
+  }
   if (pick.kind === "choose") return { word: "Project", dim: "", name: "choose" };
   if (pick.kind === "scratch") return { word: SCRATCH, dim: "", name: SCRATCH_SAYS };
+  if (pick.kind === "inbox") return { word: "One-off", dim: INBOX_DIM, name: NEW_INBOX_FACE };
+  const kept = inboxAt(pick.path, known.inbox, home);
+  if (kept !== null) return { word: "One-off", dim: INBOX_DIM, name: kept.slug };
   return { word: "Folder", ...folderFace(pick.path, home) };
 }
 
 function pickKey(pick: Pick, home: string): string {
   return pick.kind === "project" ? `project ${pick.key}`
-    : pick.kind === "folder" ? `folder ${tilde(pick.path, home)}` : pick.kind === "scratch" ? "scratch" : "";
+    : pick.kind === "folder" ? `folder ${tilde(pick.path, home)}`
+      : pick.kind === "scratch" || pick.kind === "inbox" ? pick.kind : "";
 }
 
 /** Whether two picks name the same place. */
@@ -268,35 +340,6 @@ export function placeTime(at: string, now: Date, hour: Clock = HOUR, day: Clock 
 
 /** The longest folder a row of the menu draws whole, in characters. */
 export const ROW_MAX = 40;
-
-/** One place in the line's menu. */
-export interface PlaceRow extends FolderFace {
-  pick: Pick;
-  time: string;
-  /** The place picked now, which carries the tick. */
-  current: boolean;
-}
-
-/**
- * The menu's places, newest first. With projects a place that has a project is its key
- * alone, since its folder may lie inside the project and the launch starts at the
- * project's root; any other place, and every place without projects, is its folder. Two
- * places drawn the same are one row, the newer.
- */
-export function placeRows(places: readonly Place[], projects: boolean, pick: Pick, home: string, now: Date,
-                          hour: Clock = HOUR, day: Clock = DAY): PlaceRow[] {
-  const seen = new Set<string>();
-  const out: PlaceRow[] = [];
-  for (const place of places) {
-    const mine = pickOf(place, projects);
-    const key = pickKey(mine, home);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const face = mine.kind === "project" ? { dim: "", name: mine.key } : folderFace(place.cwd, home, ROW_MAX);
-    out.push({ ...face, pick: mine, time: placeTime(place.at, now, hour, day), current: samePick(mine, pick, home) });
-  }
-  return out;
-}
 
 // --- the form's values ---------------------------------------------------------------------
 
@@ -326,7 +369,9 @@ export function valueOf(fields: readonly FieldDescriptor[], set: Readonly<Record
 // --- the chip ------------------------------------------------------------------------------
 
 /** The harnesses' names, by the row's value. */
-export const HARNESS_NAMES: Readonly<Record<string, string>> = { claude: "Claude Code", codex: "Codex" };
+export const HARNESS_NAMES: Readonly<Record<string, string>> = {
+  claude: "Claude Code", codex: "Codex", grok: "Grok",
+};
 
 /** A harness as the menu names it; one with no name here is drawn as its value. */
 export function harnessName(value: string): string {
@@ -493,8 +538,122 @@ export function runWords(run: Run): string {
   return run.slot === null ? "in a new slot" : `in slot ${run.slot}`;
 }
 
-/** The button's words: the act and where it runs. */
-export function buttonWords(run: Run): string {
+/** One name in a project preset's comms name sequence, as `/api/agent-names` sends it. */
+export interface AgentNameEntry {
+  name: string;
+  state: string;
+  source: string;
+}
+
+/** One project preset's name sequence from `/api/agent-names`. */
+export interface ProjectAgentNames {
+  preset: string;
+  next: string;
+  then: string;
+  names: AgentNameEntry[];
+}
+
+/** One seat preset's held state from `/api/agent-names`. */
+export interface SeatAgentName {
+  preset: string;
+  identity: string;
+  state: string;
+}
+
+/** The value of `/api/agent-names`. */
+export interface AgentNames {
+  state: "up" | "error";
+  detail: string | null;
+  comms: boolean;
+  checked: boolean;
+  projects: ProjectAgentNames[];
+  seats: SeatAgentName[];
+}
+
+/** `/api/agent-names`'s value, or null when it isn't one. */
+export function parseAgentNames(data: unknown): AgentNames | null {
+  if (!isTable(data) || (data.state !== "up" && data.state !== "error")) return null;
+  const projects: ProjectAgentNames[] = [];
+  if (Array.isArray(data.projects)) {
+    for (const item of data.projects) {
+      if (!isTable(item) || typeof item.preset !== "string" || typeof item.next !== "string"
+          || typeof item.then !== "string" || !Array.isArray(item.names)) continue;
+      const names = item.names
+        .filter((row): row is Fields => isTable(row) && typeof row.name === "string"
+          && typeof row.state === "string" && typeof row.source === "string")
+        .map((row) => ({ name: row.name as string, state: row.state as string, source: row.source as string }));
+      projects.push({ preset: item.preset, next: item.next, then: item.then, names });
+    }
+  }
+  const seats: SeatAgentName[] = [];
+  if (Array.isArray(data.seats)) {
+    for (const item of data.seats) {
+      if (!isTable(item) || typeof item.preset !== "string" || typeof item.identity !== "string"
+          || typeof item.state !== "string") continue;
+      seats.push({ preset: item.preset, identity: item.identity, state: item.state });
+    }
+  }
+  return {
+    state: data.state, detail: typeof data.detail === "string" ? data.detail : null,
+    comms: data.comms === true, checked: data.checked === true, projects, seats,
+  };
+}
+
+/** The next free comms name for the applied preset, or null when no project preset is
+ * applied, the form already holds an identity, or `/api/agent-names` gave none (including
+ * when comms is not installed). */
+export function nextAgentName(names: AgentNames | null, choice: Choice, identity: string): string | null {
+  if (choice.kind !== "project" || identity !== "" || names === null || names.state !== "up" || !names.comms) {
+    return null;
+  }
+  return names.projects.find((item) => item.preset === choice.name)?.next ?? null;
+}
+
+/** When a preview resolves another comms name than the button promised, or none, the
+ * button relabels itself for a second press instead of launching. `now` is the preview's
+ * name, null when it fills none (a launch that can't run under a comms name here), and
+ * then the button names none. `taken` says the promised name was taken: false when the
+ * preview's name comes before it in the names `/api/agent-names` listed (one freed since,
+ * or a launch whose scope was typed), so the button says the name changed instead. A
+ * relabel holds for the `harness` and `target` it was made for. */
+export interface NameRelabel {
+  preset: string;
+  was: string;
+  now: string | null;
+  taken: boolean;
+  harness: string;
+  target: string;
+}
+
+/** Returns a relabel when a project preset press promised `expected` and the preview
+ * resolved another sequence-filled identity, or filled none; null when the launch should
+ * proceed as usual. `names` is the `/api/agent-names` read the promise came from. */
+export function relabelOf(expected: string | null, preview: Preview, choice: Choice,
+                          names: AgentNames | null = null): NameRelabel | null {
+  if (choice.kind !== "project" || expected === null) return null;
+  const harness = preview.harness ?? "";
+  const target = preview.target ?? "";
+  if (preview.identity === null) {
+    return { preset: choice.name, was: expected, now: null, taken: false, harness, target };
+  }
+  if (!preview.identity_filled || preview.identity === expected) return null;
+  const listed = (names?.projects.find((item) => item.preset === choice.name)?.names ?? []).map((row) => row.name);
+  const now = listed.indexOf(preview.identity);
+  const taken = now === -1 || now > listed.indexOf(expected);
+  return { preset: choice.name, was: expected, now: preview.identity, taken, harness, target };
+}
+
+/** The button's words: with a project preset's next comms name, `Launch <name>` (or
+ * `<was> was taken · Launch <name>` after a taken-name relabel, `Name changed from <was> ·
+ * Launch <name>` after another), and `Copy command for <name>` in a terminal; otherwise
+ * the act and where it runs. */
+export function buttonWords(run: Run, agentName: string | null = null, was: string | null = null,
+                            taken = true): string {
+  if (agentName !== null) {
+    const base = run.target === "terminal" ? `Copy command for ${agentName}` : `Launch ${agentName}`;
+    if (was === null) return base;
+    return taken ? `${was} was taken · ${base}` : `Name changed from ${was} · ${base}`;
+  }
   return run.target === "terminal" ? "Copy command" : `Launch ${runWords(run)}`;
 }
 
@@ -631,12 +790,15 @@ export const BUILT_IN_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", 
  * with. It says it starts off the user's usual permissions exactly when one of its
  * permission rows does, against `base` (see `offPosture`): the same harness's form read
  * with no preset, which is `fields` when none is applied. `filled` names the rows of `set`
- * filled from the last launch, which the request names in its own `filled`.
+ * filled from the last launch, which the request names in its own `filled`. `send` names
+ * the withheld first-turn rows the user chose to send (`Send it too`): such a row left
+ * empty goes in neither list, so the launch takes the text the layers give it; a brief
+ * file set through the `+` still leaves the brief out.
  */
 export function launchRequest(fields: readonly FieldDescriptor[], form: Form | null,
                               set: Readonly<Record<string, FormValue>>, run: Run,
                               base: readonly FieldDescriptor[] = fields, choice: Choice = NO_PRESET,
-                              filled: readonly string[] = []): LaunchBody {
+                              filled: readonly string[] = [], send: readonly string[] = []): LaunchBody {
   const values = formValues(fields, set);
   const slotted = "slot" in values;
   for (const name of PLACED) delete values[name];
@@ -645,7 +807,8 @@ export function launchRequest(fields: readonly FieldDescriptor[], form: Form | n
   const turn: Record<string, string | null> = { brief: box, brief_file: file, handoff: handoffOf(fields, set) };
   for (const name of FIRST_TURN) if (name in values) values[name] = turn[name] ?? null;
   const withheld = new Set((form?.rows ?? []).filter((row) => row.withheld).map((row) => row.name));
-  const kept = new Set([...withheld].filter((name) => !(FIRST_TURN as readonly string[]).includes(name)));
+  const kept = new Set([...withheld].filter((name) => !(FIRST_TURN as readonly string[]).includes(name)
+    || (name === "brief" && file === null && send.includes(name))));
   const request = requestOf(fields, values, withheld, kept);
   request.values.target = run.target;
   if (run.target === "slot" && run.named && run.slot !== null) request.values.slot = String(run.slot);
@@ -707,13 +870,15 @@ export function dangerSentences(field: FieldDescriptor, value: string): [string,
 
 /** One line under the box. `name` says which line it is, for the page to mark it; `dim`
  * is a note, `problem` what stopped the launch. `command` is a command drawn under the
- * line for the user to copy by hand. */
+ * line for the user to copy by hand. `request` is the launch the line links to in Home's
+ * Launches list. */
 export interface Line {
   name: "starting" | "started" | "failed" | "refused" | "used" | "late" | "stopped" | "copied" | "not-copied"
     | "warning" | "left-out";
   tone: "plain" | "dim" | "problem";
   text: string;
   command?: string;
+  request?: string;
 }
 
 /**
@@ -810,8 +975,8 @@ export function notesOf(preview: Preview): Line[] {
 /** What a preview's answer asks for next: the launch with its ticket, the command copied,
  * or nothing, with the lines that say why. */
 export type Previewed =
-  | { next: "launch"; ticket: string; notes: Line[] }
-  | { next: "copy"; command: string; notes: Line[] }
+  | { next: "launch"; ticket: string; notes: Line[]; preview: Preview }
+  | { next: "copy"; command: string; notes: Line[]; preview: Preview }
   | { next: "end"; flight: Flight };
 
 function unanswered(result: ApiResult): string {
@@ -829,8 +994,8 @@ export function previewed(result: ApiResult): Previewed {
              flight: ended(preview.refused.map((found) => ({ name: "refused", tone: "problem", text: refusalWords(found) }))) };
   }
   const notes = notesOf(preview);
-  if (preview.command !== null) return { next: "copy", command: preview.command, notes };
-  if (preview.ticket !== null) return { next: "launch", ticket: preview.ticket, notes };
+  if (preview.command !== null) return { next: "copy", command: preview.command, notes, preview };
+  if (preview.ticket !== null) return { next: "launch", ticket: preview.ticket, notes, preview };
   return { next: "end", flight: failed("the launcher's page server gave no ticket to launch with", notes) };
 }
 
@@ -875,17 +1040,17 @@ export function launched(result: ApiResult, run: Run, notes: Line[]):
 /** The launch states that mean the session started. */
 export const LAUNCHED: readonly string[] = ["started", "ready", "sending", "first-sent"];
 
-export const LATE = "Not started yet, and it should have been by now. The Launcher page lists it.";
-export const STOPPED = "Stopped watching this launch. The Launcher page lists it.";
+export const LATE = "Not started yet, and it should have been by now. Launches, below, lists it.";
+export const STOPPED = "Stopped watching this launch. Launches, below, lists it.";
 
-/** The launcher's page as those two lines name it. */
-export const LAUNCHER_PAGE = "Launcher page";
+/** Home's Launches list as those two lines name it. */
+export const LAUNCHES_LIST = "Launches";
 
-/** A line's text around the launcher's page's name, for the page to make the name a link;
- * null for a line that does not send the user there. */
-export function aroundPage(line: Line): [string, string] | null {
-  const at = line.name === "late" || line.name === "stopped" ? line.text.indexOf(LAUNCHER_PAGE) : -1;
-  return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHER_PAGE.length)];
+/** A line's text around the Launches list's name, for the box to make the name a link to
+ * the launch's row; null for a line that does not send the user there. */
+export function aroundLaunches(line: Line): [string, string] | null {
+  const at = (line.name === "late" || line.name === "stopped") && line.request ? line.text.indexOf(LAUNCHES_LIST) : -1;
+  return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHES_LIST.length)];
 }
 
 /** `Started in slot 2 · 19:06`, or `Started headless · 19:06`, from what the row records;
@@ -923,14 +1088,15 @@ export function followed(flight: Flight, result: ApiResult, hour: Clock = HOUR):
     return fail(read.why || row.reason || "the launcher gave no reason");
   }
   if (row.stale === true && flight.phase === "starting") {
-    return { ...flight, phase: "late", lines: [{ name: "late", tone: "plain", text: LATE }] };
+    return { ...flight, phase: "late", lines: [{ name: "late", tone: "plain", text: LATE, request: row.request_id }] };
   }
   return flight;
 }
 
 /** The end of the follow: the row never came, or never left its first state. */
 export function stopped(flight: Flight): Flight {
-  return following(flight) ? ended([{ name: "stopped", tone: "plain", text: STOPPED }], flight.notes) : flight;
+  if (!following(flight)) return flight;
+  return ended([{ name: "stopped", tone: "plain", text: STOPPED, request: flight.status?.request }], flight.notes);
 }
 
 /** An edit of the box: the lines of a launch that has ended go, and a late launch is no

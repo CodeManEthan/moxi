@@ -18,7 +18,10 @@
 // (`opened.ts`) makes of `/api/session`: the route is read when the row is opened and not
 // before, and again after a newer list only when that list shows the session changed.
 // Several rows can be open at once. `Read the transcript` goes to the session's route,
-// and `Copy` puts the harness's resume command on the clipboard.
+// and `Copy` puts the harness's resume command on the clipboard. With launcher installed,
+// at the desk, the row also asks launcher, when it is opened, whether it can resume the session
+// (`running.ts`), and where it can, the foot links `Resume`, which opens Home's box on that
+// session. Where it can't, nothing stands in its place.
 //
 // At its own address, `/m/sessions/`, the list keeps its state in the query of that
 // address (`address.ts`): the filters, the find text as sent and how far each group was
@@ -33,9 +36,7 @@
 // With launcher installed the list also reads launcher's `/api/running` with each read of
 // the list, and at the desk follows launcher's topic `running`; the running group
 // (`running.ts`, `list.ts`) is drawn first. A running row opens in place as the list's rows
-// do. `Keep warm` posts the launch's request id to launcher's `/api/keep-warm` and is
-// disabled until the answer and the next value of `running` have come, or for 20 s; a
-// refusal's words are the row's third line until the next value.
+// do.
 //
 // With turns installed, at the desk, the list also reads turns' `/api/sessions` with each
 // read of the list and follows turns' topic `sessions`. Each running row then says what
@@ -75,11 +76,8 @@ import type {
 } from "./list.ts";
 import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
-import {
-  answered, expired, KEEP_WARM, KEEP_WARM_PATH, NO_PRESSES, parseRunning, pressBody, pressed, pressNote, PRESS_WAIT_MS,
-  RUNNING_PATH, RUNNING_TOPIC, runningRead, valueCame,
-} from "./running.ts";
-import type { Presses, RunningRead } from "./running.ts";
+import { canResume, parseRunning, pastPath, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead } from "./running.ts";
+import type { RunningRead } from "./running.ts";
 import { LABELS as LIVE_LABELS, LIVE_PATH, LIVE_TOPIC, liveRead, parseLive } from "./live.ts";
 import type { LiveOpened, LiveRead } from "./live.ts";
 import { CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, nextCold, serverNow } from "./clocks.ts";
@@ -155,10 +153,7 @@ const STYLES = css`
   .grp .gl { grid-column: 2; min-width: 0; }
   moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
   .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  /* Keep warm is set in the text colour: the one act a session going cold uncovered carries. */
-  .do.warm { color: var(--moxi-text); }
   .do:hover:not(:disabled) { text-decoration: underline; }
-  .do:disabled { color: var(--moxi-text-faint); opacity: 0.6; cursor: default; }
   /* A row opened in place: label, what it says, and an act at the right end. */
   .det { margin: 9px 0 3px; padding: 8px 0 0; border-top: 1px solid var(--moxi-border); font-size: 13px; line-height: 18px;
          cursor: auto; }
@@ -235,6 +230,13 @@ export class SessionsList extends LitElement {
   /** The read of each opened row's session, by the row's key, and the last refresh of it. */
   #sessions = new Map<string, Feed<SessionAnswer>>();
   #sessionReads = new Map<string, Promise<void>>();
+  /** Whether launcher can resume each opened row's session, by the row's key, as its last
+   * answer said; and each opened row's session with the number of the read asked last for
+   * it, so an older answer is dropped. */
+  #resumable = new Map<string, boolean>();
+  #resumeAsked = new Map<string, { session: string; asked: number }>();
+  /** The sessions launcher ran at its last value, as `runningKey` writes them. */
+  #runningKey = "";
   /** Which `Copy` reads `Copied`: the row's key and what was copied. */
   #copied: string | null = null;
   #copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -259,9 +261,6 @@ export class SessionsList extends LitElement {
   #clocksAgain = false;
   #stopClocks: (() => void) | null = null;
   #coldTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The presses of `Keep warm`, and each press's longest wait, by request id. */
-  #presses: Presses = NO_PRESSES;
-  #pressWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /** Settles at the first answer of launcher's running launches, so the scroll lands
    * after the running group above the list is drawn; settled from the start without
    * launcher. */
@@ -340,6 +339,9 @@ export class SessionsList extends LitElement {
     for (const feed of this.#sessions.values()) feed.close();
     this.#sessions.clear();
     this.#sessionReads.clear();
+    this.#resumable.clear();
+    this.#resumeAsked.clear();
+    this.#runningKey = "";
     if (this.#copyTimer !== null) clearTimeout(this.#copyTimer);
     this.#copyTimer = null;
     document.removeEventListener("visibilitychange", this.#shownAgain);
@@ -362,9 +364,6 @@ export class SessionsList extends LitElement {
     if (this.#coldTimer !== null) clearTimeout(this.#coldTimer);
     this.#coldTimer = null;
     this.#ranOnce();
-    for (const wait of this.#pressWaits.values()) clearTimeout(wait);
-    this.#pressWaits.clear();
-    this.#presses = NO_PRESSES;
   }
 
   // -- reading -----------------------------------------------------------------------------
@@ -494,7 +493,7 @@ export class SessionsList extends LitElement {
         if (!this.isConnected) return;
         this.#running = runningRead(answer);
         this.#ranOnce();
-        if (this.#running?.value) this.#presses = valueCame(this.#presses, this.#running.value);
+        this.#runningChanged();
         this.requestUpdate();
       } while (this.#runningAgain);
     } finally {
@@ -508,29 +507,30 @@ export class SessionsList extends LitElement {
     if (value === null || !this.isConnected) return;
     this.#running = runningRead({ status: 200, data });
     this.#ranOnce();
-    if (value.state === "up") this.#presses = valueCame(this.#presses, value);
+    this.#runningChanged();
     this.requestUpdate();
   }
 
-  /** A press of `Keep warm`: posts the launch's request id to launcher and waits, its
-   * button disabled, for the answer and the next value of `running`, or `PRESS_WAIT_MS`;
-   * a press that went reads that value at once. */
-  async #press(request: string): Promise<void> {
-    if (this.#presses.waiting[request] !== undefined) return;
-    this.#presses = pressed(this.#presses, request);
-    clearTimeout(this.#pressWaits.get(request));
-    this.#pressWaits.set(request, setTimeout(() => {
-      this.#pressWaits.delete(request);
-      this.#presses = expired(this.#presses, request);
-      this.requestUpdate();
-    }, PRESS_WAIT_MS));
+  /** After a value of the running launches: when the sessions launcher runs are not those
+   * it ran before, asks again whether it can resume each opened row's session. */
+  #runningChanged(): void {
+    const key = runningKey(this.#running);
+    if (key === this.#runningKey) return;
+    this.#runningKey = key;
+    for (const [row, { session }] of this.#resumeAsked) void this.#readResumable(row, session);
+  }
+
+  /** Asks launcher whether it can resume `session`, the session of the opened row `key`;
+   * only with launcher installed, at the desk: on the phone Home seats no box. Until the
+   * answer comes the row keeps the last one. */
+  async #readResumable(key: string, session: string): Promise<void> {
+    if (!installed("launcher") || gateway()) return;
+    const asked = (this.#resumeAsked.get(key)?.asked ?? 0) + 1;
+    this.#resumeAsked.set(key, { session, asked });
+    const answer = await api("launcher", pastPath(session));
+    if (!this.isConnected || this.#resumeAsked.get(key)?.asked !== asked) return;
+    this.#resumable.set(key, canResume(answer, session));
     this.requestUpdate();
-    const answer = await api("launcher", KEEP_WARM_PATH, pressBody(request));
-    if (!this.isConnected) return;
-    const note = pressNote(answer);
-    this.#presses = answered(this.#presses, request, note);
-    this.requestUpdate();
-    if (note === null) void this.#readRunning();
   }
 
   /** The first answer of the running launches has come, or none will. */
@@ -563,7 +563,11 @@ export class SessionsList extends LitElement {
       const row = shownRow(state, key);
       const feed = this.#sessions.get(key) ?? null;
       if (row !== null && feed === null) this.#readSession(row.harness, row.session);
-      else if (feed !== null && readAgain(feed, row)) this.#sessionReads.set(key, feed.refresh());
+      else if (feed !== null && readAgain(feed, row)) {
+        this.#sessionReads.set(key, feed.refresh());
+        const asked = this.#resumeAsked.get(key);
+        if (asked !== undefined) void this.#readResumable(key, asked.session);
+      }
     }
   }
 
@@ -574,6 +578,7 @@ export class SessionsList extends LitElement {
     const key = `${harness}/${session}`;
     this.#sessions.set(key, feed);
     this.#sessionReads.set(key, feed.refresh());
+    void this.#readResumable(key, session);
   }
 
   // -- the address and the entry's memory --------------------------------------------------
@@ -638,6 +643,8 @@ export class SessionsList extends LitElement {
     this.#sessions.get(row.key)?.close();
     this.#sessions.delete(row.key);
     this.#sessionReads.delete(row.key);
+    this.#resumable.delete(row.key);
+    this.#resumeAsked.delete(row.key);
     if (reader.state.opened.includes(row.key)) this.#readSession(row.harness, row.session);
     this.#remember();
     this.requestUpdate();
@@ -722,7 +729,8 @@ export class SessionsList extends LitElement {
     const state = this.#reader?.state ?? null;
     if (state === null) return nothing;
     const view = openedView(row, this.#sessions.get(row.key) ?? null,
-                            { today: state.today, roots: state.roots, cacheLink: this.#readsCache() });
+                            { today: state.today, roots: state.roots, cacheLink: this.#readsCache(),
+                              resumable: this.#resumable.get(row.key) === true });
     const said = (line: SaidView | null, name: string) => (line === null ? nothing
       : html`<div class="r" data-line=${name}><span class="k">${line.label}</span><span class="f">${
           line.time !== null ? html`<span class="tm">${line.time}</span>` : nothing}${line.text}</span><span></span></div>`);
@@ -731,7 +739,13 @@ export class SessionsList extends LitElement {
       return html`<button type="button" class=${tone} data-action=${`copy-${what}`}
         @click=${() => void this.#copy(key, text)}>${this.#copied === key ? COPIED : words}</button>`;
     };
-    const { status, subagents, session, cache, resume, transcript } = view;
+    const { status, subagents, session, cache, resume, transcript, box } = view;
+    const openBox = (event: MouseEvent): void => {
+      if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      this.#remember();
+      navigate("ui", box.route);
+    };
     return html`<div class="det" data-part="opened">
       ${status !== null ? html`<p class=${status.state === "waiting" ? "st dim" : "st"} data-line=${status.state}
         role="status">${status.line}</p>` : nothing}
@@ -758,6 +772,7 @@ export class SessionsList extends LitElement {
         resume.command}</code>${resume.where !== null ? html`<br><span class="d" data-line="where">${resume.where}</span>` : nothing
         }</span>${copy("resume", resume.command, resume.copy, "x")}</div>` : nothing}
       <div class="foot">
+        ${box !== null ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
         ${transcript !== null ? html`<a href=${`/m/sessions/${transcript.route}${this.#search()}`} data-action="transcript"
           @click=${(event: MouseEvent) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -824,7 +839,7 @@ export class SessionsList extends LitElement {
     const clocks = this.#readsCache() ? this.#clocks : null;
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
-    const view = listView(state, { launcher: installed("launcher"), running: this.#running, presses: this.#presses, desk,
+    const view = listView(state, { launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null });
     const filters = filterLine(state, this.#filters());
@@ -985,16 +1000,12 @@ export class SessionsList extends LitElement {
   #row(row: RowView, running: RunningRowView | null = null) {
     const toggle = (): void => this.#toggleRow(row);
     const desk = !gateway();
-    const keep = running !== null && running.keepWarm !== null && desk ? running : null;
     return html`<moxi-ui-row ?toggles=${row.act !== null || row.lines === 1} data-key=${row.key}
         data-request=${ifDefined(running?.request)} name=${row.name} where=${ifDefined(row.where ?? undefined)}
         fact=${ifDefined(row.fact ?? undefined)} ?fact-heavy=${row.factHeavy} lead=${ifDefined(row.lead ?? undefined)}
         ?lead-heavy=${row.leadHeavy} lead-more=${ifDefined(running?.leadMore ?? undefined)} time=${ifDefined(row.time ?? undefined)} said-by=${ifDefined(row.saidBy ?? undefined)}
         rest=${ifDefined(row.rest ?? undefined)} note=${ifDefined(running?.note ?? undefined)} ?open=${row.open}
         @moxi-row-toggle=${toggle}>
-      ${keep !== null ? html`<button type="button" slot="acts" class="do warm" data-action="keep-warm"
-        title=${keep.keepWarm as string} aria-description=${keep.keepWarm as string} ?disabled=${keep.pressing}
-        @click=${() => void this.#press(keep.request)}>${KEEP_WARM}</button>` : nothing}
       ${row.act !== null && desk ? html`<button type="button" slot="acts" class="do" data-action="open"
         aria-expanded=${row.open ? "true" : "false"} @click=${toggle}>${row.act}</button>` : nothing}
       ${row.open ? this.opened(row) : nothing}

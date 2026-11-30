@@ -49,7 +49,7 @@ when its last key goes, a file with no `[defaults]` gets one at its end, an inli
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,8 +68,15 @@ NEEDS_FIX = "needs a fix"
 START = "start"
 #: The headings, in the order their rows are listed.
 GROUPS = (NEEDS_FIX, START, *catalog.GROUPS)
-#: What the line of a name both harnesses have starts with.
-BOTH = "Claude and Codex launches both read it."
+
+
+def read_by(harnesses: Sequence[object]) -> str:
+    """What the line of a name several harnesses have starts with, naming each in catalog
+    order: "Claude and Codex launches both read it." for two."""
+    names = [str(h).capitalize() for h in harnesses]
+    listed = ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{listed} launches {'both' if len(names) == 2 else 'all'} read it."
+
 #: The table `[defaults]` is, in the file.
 _TABLE = "defaults"
 
@@ -220,15 +227,16 @@ def _rows_named(name: str) -> list[catalog.Row]:
 
 
 def _doc(rows: tuple[catalog.Row, ...]) -> str:
-    """A row's line: its doc; for a name both harnesses have, each harness's, named, or
-    the one when they match."""
+    """A row's line: its doc; for a name several harnesses have, the harnesses that have
+    it (`read_by`), then each harness's doc, named, or the one when they match."""
     if len(rows) == 1:
         return rows[0].doc
+    shared = read_by([row.harness for row in rows])
     docs = {row.doc for row in rows}
     if len(docs) == 1:
-        return f"{BOTH} {rows[0].doc}"
-    return " ".join([BOTH, *(f"{str(row.harness).capitalize()}: {_sentence(row.doc)}"
-                             for row in rows)])
+        return f"{shared} {rows[0].doc}"
+    return " ".join([shared, *(f"{str(row.harness).capitalize()}: {_sentence(row.doc)}"
+                               for row in rows)])
 
 
 def _held_elsewhere(name: str, held: Mapping[str, object]) -> list[str]:
@@ -402,5 +410,5 @@ def _own_table(doc):
     return next((piece for piece in pieces if not piece.is_super_table()), pieces[0])
 
 
-__all__ = ["APPLIES", "BOTH", "GROUPS", "LINE", "NEEDS_FIX", "START", "TABLE", "TITLE",
-           "Table", "offered_rows", "offered_values"]
+__all__ = ["APPLIES", "GROUPS", "LINE", "NEEDS_FIX", "START", "TABLE", "TITLE",
+           "Table", "offered_rows", "offered_values", "read_by"]

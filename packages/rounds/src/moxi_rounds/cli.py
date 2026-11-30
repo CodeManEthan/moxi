@@ -11,6 +11,7 @@
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
+    moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
                     [--option K=TEXT]... [--as NAME]
     moxi rounds ask ROUND TEXT --build B<n> [--blocks LIST|none] [--option K=TEXT]...
@@ -19,8 +20,8 @@
     moxi rounds ask ROUND|PROJECT ID --prepared FILE [--as NAME]
     moxi rounds ask ROUND --adopt P<n> [--blocks LIST [--record PTR]] [--as NAME]
     moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR] [--as NAME]
-    moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--chose K]
-                     [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
+    moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--said SAID]
+                     [--chose K] [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
                      [--until WHAT] [--supersedes C<n>|S<n>] [--as NAME]
     moxi rounds rule PROJECT readback=TIME --record PTR [--as NAME]
     moxi rounds mark ROUND Q<n> --blocks LIST|all | --reopen [--as NAME]
@@ -167,9 +168,10 @@ stopped run, and refuses any other folder at either place, naming it. It prints 
 commission block, which goes first in the builder's brief: the build's folders, the
 commands the builder runs, who finishes and after what, what the build step reads, the
 rulings the design cites for the stage as they stand now, the slices, the operator's
-skips and the repo's `brief` lines. Then it tells the lead which of those rulings the
-operator has not been shown, with the `mark --shown` line, and which standing rulings
-name the repo in their scope and are cited by no row. `next` prints, with a stage whose
+skips, and the brief lines: `defaults.brief`'s, then the repo's own `brief`. Then it
+tells the lead which of those rulings the operator has not been shown, with the `mark
+--shown` line, and which standing rulings name the repo in their scope and are cited by
+no row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
@@ -468,7 +470,9 @@ def _left(opened) -> list[str]:
 
 def _declare_rule(verbs) -> None:
     said = ("Record a ruling of the operator's: one plain sentence, with a pointer to "
-            "where the operator said it. On a round it is the round's own; with --standing, or on "
+            "where the operator said it and, in --said, the operator's own words and "
+            "the ask they answered; a sentence given with --text is refused without "
+            "them. On a round it is the round's own; with --standing, or on "
             "a project, it goes in the project's register and outlasts the round. With "
             "an ITEM it rules a question: answers it, parks it, narrows what it holds "
             "up, or withdraws it. A later ruling corrects an earlier one: with "
@@ -518,6 +522,11 @@ def _declare_rule(verbs) -> None:
                              "page; a ruling without one is refused")
     parser.add_argument("--text", metavar="TEXT",
                         help="the ruling, in a sentence or a few that read on their own")
+    parser.add_argument("--said", metavar="SAID", help=(
+        "the operator's words, and the ask they answered where no question on record holds "
+        "it, copied unchanged as whoever heard them wrote them, as "
+        "'Asked: \"...\" Said: \"...\"'; up to 2,000 characters, a quote and not a "
+        "transcript; any ruling takes it, and one given with --text is refused without it"))
     parser.add_argument("--chose", metavar="K",
                         help="with Q<n>, the key of the option the operator chose, one the "
                              "question offers now; with no --text the option's line "
@@ -551,7 +560,7 @@ def _rule(args, out) -> int:
                         text=args.text, reason=args.reason, standing=args.standing,
                         scope=args.scope, stages=args.stages, item=args.item,
                         until=args.until, chose=args.chose,
-                        supersedes=args.supersedes)
+                        supersedes=args.supersedes, said=args.said)
     for line in _recorded(ruled):
         print(line, file=out)
     if ruled.long:
@@ -568,11 +577,13 @@ def _rule(args, out) -> int:
 
 def _recorded(ruled) -> list[str]:
     """What is printed for a ruling just recorded: its id and its sentence, exactly as
-    the log now holds it, or what it rules when it has no sentence; the sentence of
-    the question it answers; and what whoever recorded it does next, which is to show
-    the operator the sentence and then mark the ruling as shown. A read-back is the
-    operator's own word and is not shown to the operator."""
-    from . import stages
+    the log now holds it, or what it rules when it has no sentence; the operator's
+    words kept with it, a line break in them indented under its label; the sentence
+    of the question or decision it answers, and the option it chose; and what whoever
+    recorded it does next, which is to show the operator the sentence and then mark
+    the ruling as shown. A read-back is the operator's own word and is not shown to
+    the operator."""
+    from . import answering, stages
 
     lines = [f"Recorded as {ruled.id}: "
              f"{ruled.event['rules'] if ruled.text is None else ruled.text}"]
@@ -580,8 +591,8 @@ def _recorded(ruled) -> list[str]:
         return [*lines, f"it covers every ruling of {ruled.holder} recorded at or "
                         f"before {ruled.read_back}; a read-back is the operator's own "
                         "word, and is not itself shown to the operator"]
-    if ruled.answers is not None:
-        lines.append(f"in answer to {ruled.answers[0]}: {ruled.answers[1]}")
+    lines += [line.replace("\n", "\n  ")
+              for line in answering.lines(ruled.said, ruled.answers)]
     if "covers" in ruled.event:
         stage = ruled.event["rules"].rpartition(":")[2]
         past = ", ".join(ruled.event["covers"]) or "no question, since none holds it"
@@ -1508,6 +1519,84 @@ def _check(args, out) -> int:
     return codes.OK if ran.passed else codes.ERROR
 
 
+# -- merge-target ------------------------------------------------------------------------
+
+def _declare_merge_target(verbs) -> None:
+    said = ("Merge a build's target into its branch, in the build's worktree, rebuilding "
+            "the generated files the merge left conflicted, in a repo that names "
+            "generated_files. A conflict on generated files alone is rebuilt by the "
+            "repo's commands and committed as the merge. A conflict on a source is left "
+            "under way for you: resolve and stage the sources, then run it again, and it "
+            "rebuilds the generated files and commits the merge. A rebuild that fails "
+            "commits nothing and puts the generated files back as git's merge left them. "
+            "Records nothing; exits 0 when the branch holds the target, 1 when a conflict "
+            "or a failed rebuild is left or the target moved on past the commit merged, "
+            "3 when refused.")
+    parser = verbs.add_parser("merge-target", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose build's branch takes the target, B<n>; "
+                             "given with ROUND")
+    _writes(parser)
+
+
+def _merge_target(args, out) -> int:
+    from . import merging
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="merge-target")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a merge is into one "
+                          "build's branch",
+                          f"moxi rounds merge-target {name} B<n>, or moxi rounds "
+                          "merge-target in the build's worktree")
+    _actor(args)
+    done = merging.merge_target(name, stage)
+    at = f"{done.target} at {(done.merged_commit or done.head)[:12]}"
+    if done.outcome == merging.ALREADY:
+        print(f"the branch already holds {at}; nothing to merge", file=out)
+    elif done.outcome == merging.MERGED:
+        print(f"merged {at}: {str(done.commit)[:12]}", file=out)
+    elif done.outcome == merging.REBUILT:
+        print(f"merged {at}, rebuilding the generated files: {str(done.commit)[:12]}",
+              file=out)
+        print(f"rebuilt: {', '.join(done.rebuilt) or 'nothing changed'}", file=out)
+        if done.no_line is not None:
+            print(f"no Commit-Check line: {done.no_line}", file=out)
+    elif done.outcome == merging.CONFLICT:
+        print(f"merging {at} conflicts on sources; the merge is left under way in "
+              f"{done.worktree}", file=out)
+        print(f"unmerged sources: {', '.join(done.sources)}", file=out)
+        print(f"unmerged generated files: {', '.join(done.generated_paths) or 'none'}", file=out)
+        print("next: resolve the sources and git add them, then run moxi rounds "
+              "merge-target again", file=out)
+    elif done.outcome == merging.FAILED:
+        if done.output:
+            print(done.output, file=out)
+        print(f"the rebuild of the generated files failed: {done.failure}", file=out)
+        print("nothing was committed: the merge is under way as before, your staged "
+              "resolution kept and the generated files as git's merge left them",
+              file=out)
+        print("next: fix the sources and run moxi rounds merge-target again, or git "
+              "merge --abort", file=out)
+    else:
+        if done.output:
+            print(done.output, file=out)
+        print(f"merging {at} stopped with nothing unmerged and was aborted: "
+              f"{done.failure}", file=out)
+    if done.target_moved:
+        print(f"{done.target} has moved on to {done.head[:12]} since that merge began; "
+              "next: run moxi rounds merge-target again to merge it", file=out)
+    return codes.OK if done.holds_target else codes.ERROR
+
+
 # -- finish ------------------------------------------------------------------------------
 
 def _declare_finish(verbs) -> None:
@@ -2171,7 +2260,7 @@ def _list_questions(args, out) -> int:
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
                                   _declare_commission, _declare_check, _declare_finish,
-                                  _declare_ask,
+                                  _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
                                   _declare_queue, _declare_land, _declare_serve,
@@ -2181,7 +2270,7 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
                                "commission": _commission, "check": _check,
-                               "finish": _finish,
+                               "finish": _finish, "merge-target": _merge_target,
                                "ask": _ask, "rule": _rule,
                                "mark": _mark, "drop": _drop, "next": _next,
                                "queue": _queue, "land": _land,

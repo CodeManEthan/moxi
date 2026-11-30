@@ -8,8 +8,8 @@
 // tests read the same words in any zone and locale.
 
 import type {
-  Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round, Shown,
-  Unreadable,
+  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
+  Shown, Unreadable,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -584,11 +584,13 @@ export function itemMarker(item: Pick<Item, "kind" | "round">): { round: string;
 // --- popovers ------------------------------------------------------------------------------
 
 /** A piece of a popover's line: text, in mono for a command, path or commit; `tone`
- * for a done or failed word or a dim one; `open` an address it opens; `session` a Live
+ * for a done or failed word or a dim one; `keepsBreaks` for text whose line breaks are
+ * kept, such as the operator's words; `open` an address it opens; `session` a Live
  * sessions row it links to. */
 export interface Piece {
   text: string;
   mono?: boolean;
+  keepsBreaks?: boolean;
   tone?: "done" | "failed" | "dim" | "strong";
   open?: Address;
   session?: string;
@@ -862,9 +864,11 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
       tone: one.weight === "bad" ? "failed" : one.weight === "yours" ? "strong" : undefined }))]));
   }
   if (record.newest_rulings?.length) {
-    made.push(section("Newest rulings", record.newest_rulings.map((one): Row => [
-      { text: `${one.id} `, tone: "strong" }, { text: one.text ?? "" },
-      { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" },
+    // Each ruling with the operator's words and the question it answers beneath it.
+    made.push(section("Newest rulings", record.newest_rulings.flatMap((one): Row[] => [
+      [{ text: `${one.id} `, tone: "strong" }, { text: one.text ?? "" },
+       { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" }],
+      ...rulingWords(one.said, one.answers).map((text): Row => [{ text, tone: "dim", keepsBreaks: true }]),
     ])));
   }
   const events = eventsSection(record.events ?? [], ctx);
@@ -926,6 +930,16 @@ export function holdsWords(item: { blocks?: string[]; blocks_word?: string | nul
   return "";
 }
 
+/** The lines said under a ruling's sentence: the operator's words kept with it, then the
+ * question or decision it answers, and the option it chose by key and line. */
+export function rulingWords(said: string | null | undefined, answers: Answered | null | undefined): string[] {
+  const lines = said ? [`Said: ${said}`] : [];
+  if (!answers) return lines;
+  lines.push(`Answers ${answers.id}: ${answers.text ?? ""}`.trim());
+  if (answers.chose) lines.push(`Chose ${answers.chose}${answers.line ? `: ${answers.line}` : ""}`);
+  return lines;
+}
+
 export function itemView(record: RecordValue, ctx: Context): ItemView {
   const item = record.item ?? ({} as NonNullable<RecordValue["item"]>);
   const kind = (record.what ?? "question") as ItemKind;
@@ -950,6 +964,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
                   item.at ? timeWord(item.at, ctx.today, ctx.clock) : ""].filter(Boolean).join(" ");
     lines.push(`${from}.`, HOLDS_CLOSE);
   } else {
+    lines.push(...rulingWords(item.said, item.answers));
     if (item.record) lines.push(`Recorded ${item.record}.`);
     if (item.at) lines.push(`Ruled ${timeWord(item.at, ctx.today, ctx.clock)}.`);
   }
@@ -1192,48 +1207,7 @@ export function parkedWords(board: Board): string | null {
   return board.waiting.parked > 0 ? count(board.waiting.parked, "parked question") : null;
 }
 
-// --- placing a popover ---------------------------------------------------------------------
-
-export interface Box {
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-}
-
-/** How far a popover stands off its marker, and off the window's edge, in px. */
-export const GAP_PX = 6;
-
-/** Where a popover goes, in the window's coordinates: under its marker's line, else over
- * it, else beside the marker, never over the line itself; kept inside the window's width.
- * `line` is the marker's line; `size` the popover's. */
-export function placePopover(marker: Box, line: Box, size: { width: number; height: number },
-                             view: { width: number; height: number }): { top: number; left: number } {
-  const left = Math.min(Math.max(marker.left + marker.width / 2 - size.width / 2, GAP_PX),
-                        Math.max(GAP_PX, view.width - size.width - GAP_PX));
-  const under = line.top + line.height + GAP_PX;
-  if (under + size.height <= view.height) return { top: under, left };
-  const over = line.top - GAP_PX - size.height;
-  if (over >= 0) return { top: over, left };
-  const top = Math.min(Math.max(GAP_PX, view.height - size.height - GAP_PX),
-                       Math.max(GAP_PX, marker.top + marker.height / 2 - size.height / 2));
-  const right = marker.left + marker.width + GAP_PX;
-  if (right + size.width <= view.width) return { top, left: right };
-  return { top, left: Math.max(GAP_PX, marker.left - GAP_PX - size.width) };
-}
-
-/** Where a marker that opens near the window's foot, or under its top edge, is scrolled
- * to: this far from the top, so its popover opens under its line. */
-export const REVEAL_TOP_PX = 150;
-/** The window's top band a marker is scrolled out of. */
-export const REVEAL_EDGE_PX = 60;
-
-/** How far to scroll the window, for `scrollBy`, so an opened marker's popover of
- * `height` opens under its line: 0 when it has the room already. */
-export function revealBy(marker: Box, height: number, viewHeight: number): number {
-  const short = marker.top + marker.height + GAP_PX + height > viewHeight || marker.top < REVEAL_EDGE_PX;
-  return short ? Math.round(marker.top - REVEAL_TOP_PX) : 0;
-}
+// --- a popover's width ---------------------------------------------------------------------
 
 /** A popover's width: 560 px for a question or a decision, 460 px otherwise. */
 export const POP_WIDTH = 460;
