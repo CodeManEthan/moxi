@@ -16,7 +16,7 @@ import pytest
 from test_check import PY, ROUND, build, folded, ran, repo  # noqa: F401 -- fixtures
 from test_lane_send import Lane
 
-from moxi_rounds import board, builds, check_line, checking, serving, showing
+from moxi_rounds import board, builds, check_line, checking, places, serving, showing
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -66,7 +66,8 @@ class Lanes:
             f"{check} }}\n{project}\n{lane_table}")
 
     def out(self, event: dict) -> dict:
-        return json.loads(Path(event["output"]).read_text().strip().splitlines()[-1])
+        return json.loads(Path(places.expand_home(event["output"])).read_text()
+                          .strip().splitlines()[-1])
 
 
 @pytest.fixture
@@ -109,7 +110,8 @@ def test_with_this_machine_busy_the_check_goes_to_a_free_lane(build, lanes, hold
     assert "check_lock" not in event
     # The record holds the lane's words filled with this machine's root; the far side
     # ran them with its own tree's.
-    assert event["argv"] == [*lanes.words, "lane", str(repo.root), tree.rev()]
+    assert event["argv"] == [*[places.contract_home(word) for word in lanes.words],
+                             "lane", str(repo.root), tree.rev()]
     found = lanes.out(event)
     assert found["words"][:2] == ["lane", found["cwd"]]
     assert Path(found["cwd"]).parent == lanes.lane.trees
@@ -344,7 +346,8 @@ def test_a_queue_project_s_scoped_check_goes_with_its_base_filled(build, lanes, 
 
     event = ran(path)[0]
     assert done.passed and event["lane"] == "far"
-    assert event["argv"] == [*lanes.words, "scoped", repo.rev("main")]
+    assert event["argv"] == [*[places.contract_home(word) for word in lanes.words],
+                             "scoped", repo.rev("main")]
     assert lanes.out(event)["words"] == ["scoped", repo.rev("main")]
 
 

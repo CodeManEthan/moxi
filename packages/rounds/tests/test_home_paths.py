@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -371,8 +372,9 @@ def test_the_finish_gate_refuses_for_a_rewritten_records_scratch_in_use(in_scrat
                                           again="again")
 
     assert unread == () and unmet is not None
-    assert unmet.reason.startswith(
-        f"B1's scratch folder {made.scratch} is in use by pid {proc.own_pid} (")
+    assert re.match(
+        rf"B1's scratch folder {re.escape(str(made.scratch))} is in use by pid "
+        rf"({proc.pid}|{proc.own_pid}) \(", unmet.reason)
 
 
 def test_a_drop_leaves_a_rewritten_records_scratch_in_use(in_scratch):

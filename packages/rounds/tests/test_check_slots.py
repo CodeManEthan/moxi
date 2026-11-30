@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -50,9 +51,9 @@ def hold(holder, k: int, *, memory_mib: int | None = None, record: bool = True,
     path = check_line.slot_path(lock(), k)
     held = holder(path)
     if record:
-        ident = proc.identity(held.pid)
+        ident = proc.identity(held.own_pid)
         check_line.write_holder(path, {
-            "pid": held.pid, "created": ident.started, "round": name, "stage": "B1",
+            "pid": held.own_pid, "created": ident.started, "round": name, "stage": "B1",
             "step": "check", "repo": "proj-a", "check_lock": k,
             **({} if memory_mib is None else {"memory_mib": memory_mib})})
     return held
@@ -198,15 +199,17 @@ def test_no_wait_with_one_place_says_what_it_said_before(fenced, holder):
     other = hold(holder, 1, record=False)
     words = refused()
     assert words == (f"another check holds or waits for the machine's check lock {lock()}: "
-                     f"held by pid {other.pid}; 0 waiting")
+                     f"held by pid {other.own_pid}; 0 waiting")
 
 
 def test_a_place_whose_holder_was_killed_reads_free_in_the_waiting_line(fenced, holder):
     hold(holder, 1, memory_mib=100)
     killed = hold(holder, 2, memory_mib=100, name="proj-a/killed")
     killed.kill()
+    os.kill(killed.own_pid, signal.SIGTERM)
     killed.wait(timeout=PROC_WAIT_S)
-    assert check_line.lock_pid(check_line.slot_path(lock(), 2)) == killed.pid
+    wait_for(lambda: proc.identity(killed.own_pid) is None, what="the holder to end")
+    assert check_line.lock_pid(check_line.slot_path(lock(), 2)) == killed.own_pid
     words = check_line._held_words(lock(), 2, 0)
     assert words.startswith("waiting for the check lock: 1 of 2 held (proj-a/other B1 for ")
     assert "killed" not in words and "check lock 2" not in words
@@ -221,9 +224,9 @@ def test_back_at_one_place_the_lines_read_as_one_lock_with_check_2_on_disk(fence
     check_line.slot_path(lock(), 2).touch()
     other = hold(holder, 1, record=False)
     assert check_line._held_words(lock(), 1, 0) == (
-        f"waiting for the machine's check lock, held by pid {other.pid}; 0 ahead of you")
+        f"waiting for the machine's check lock, held by pid {other.own_pid}; 0 ahead of you")
     assert refused() == (f"another check holds or waits for the machine's check lock "
-                         f"{lock()}: held by pid {other.pid}; 0 waiting")
+                         f"{lock()}: held by pid {other.own_pid}; 0 waiting")
 
 
 def test_at_one_place_a_held_place_above_it_keeps_the_count_words(fenced, holder):

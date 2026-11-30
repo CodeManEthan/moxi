@@ -42,7 +42,7 @@ for src in sorted(pathlib.Path("src").glob("*.txt")):
     text = src.read_text(encoding="utf-8")
     digest.update(src.name.encode() + b"\0" + text.encode())
     (out / (src.stem + ".gen")).write_text(text.upper(), encoding="utf-8")
-(out / "stämp").write_text(digest.hexdigest() + "\n", encoding="utf-8")
+(out / "stämp").write_bytes((digest.hexdigest() + "\n").encode("utf-8"))
 if mode == "source":
     pathlib.Path("src/extra.txt").write_text("written by the build\n", encoding="utf-8")
 '''
@@ -105,7 +105,7 @@ def merge(repo, ref: str, message: str = MESSAGE) -> int:
     exit code."""
     done = subprocess.run(["git", "-C", str(repo.root), "merge", "--no-ff", "--no-edit",
                            "-m", message, ref], env=repo.env(), capture_output=True,
-                          text=True, check=False)
+                          text=True, encoding="utf-8", check=False)
     return done.returncode
 
 

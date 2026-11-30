@@ -20,15 +20,15 @@ ROUND = "proj-a/a-round"
 
 def points_at(repo, ref: str) -> str | None:
     done = subprocess.run(["git", "-C", str(repo.root), "rev-parse", "--verify", "--quiet",
-                           ref], capture_output=True, text=True, env=repo.env(),
+                           ref], capture_output=True, text=True, encoding="utf-8", env=repo.env(),
                           check=False)
     return done.stdout.strip() or None
 
 
 def blob_of(repo, text: str) -> str:
     done = subprocess.run(["git", "-C", str(repo.root), "hash-object", "-w", "--stdin"],
-                          input=text, capture_output=True, text=True, env=repo.env(),
-                          check=True)
+                          input=text, capture_output=True, text=True, encoding="utf-8",
+                          env=repo.env(), check=True)
     return done.stdout.strip()
 
 

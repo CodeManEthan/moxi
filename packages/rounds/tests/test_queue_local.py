@@ -44,7 +44,7 @@ def test_the_local_run_goes_ahead_of_tickets_that_came_first_and_waits_for_a_pla
     done = local_ci(tmp_path, "print('local ran')", said=said).local(tmp_path, VALUES)
 
     assert done.exit_code == 0 and done.held == {"check_lock": 1}
-    assert said[0] == (f"waiting for the machine's check lock, held by pid {held.pid}; "
+    assert said[0] == (f"waiting for the machine's check lock, held by pid {held.own_pid}; "
                        "0 ahead of you")
     assert said[1].startswith("got the check lock after ")
     assert [one.path for one in check_line.tickets(lock)] == [earlier]
@@ -111,4 +111,3 @@ def test_a_local_of_none_takes_no_place(fenced, tmp_path):
     assert queue.local(tmp_path, VALUES) is None
     assert not checking.lock_file().parent.exists() or check_line.tickets(
         checking.lock_file()) == []
-

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import stat
 import subprocess
@@ -580,7 +581,8 @@ def test_a_scratch_that_came_into_use_after_the_gate_stays_for_the_sweep(
     [line] = [one for one in capsys.readouterr().out.splitlines()
               if one.startswith(f"kept {scratch}:")]
     assert line.startswith(f"kept {scratch}: D: a running process came to use it after "
-                           f"the scratch gate (pid {proc.own_pid} (")
+                           "the scratch gate (pid ")
+    assert re.search(rf"pid ({proc.pid}|{proc.own_pid}) \(", line)
 
 
 def test_the_cleanup_writes_the_scratch_dirs_trash_entry_to_the_sweeps_log(ready):
@@ -689,7 +691,7 @@ def test_a_finish_that_keeps_an_uncommitted_file_records_it_and_still_finishes(
     assert found[0]["why"].startswith("B3: ") and "(generated/)" in found[0]["why"]
     assert found[1]["why"] == ("its worktree was kept, and git deletes no branch a "
                                "worktree has checked out")
-    assert Path(made["worktree"]).is_dir()
+    assert Path(places.expand_home(made["worktree"])).is_dir()
 
 
 def test_a_finish_that_keeps_nothing_records_nothing_kept(ready, repo):
@@ -724,7 +726,8 @@ def test_show_lists_what_a_finish_kept_a_merge_checkout_included(
     lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
     kept = [line for line in lines if line.startswith("kept ")]
     assert [line.split(": ")[0] for line in kept] == [
-        f"kept merge checkout {place}", f"kept worktree {made['worktree']}",
+        f"kept merge checkout {place}",
+        f"kept worktree {places.expand_home(made['worktree'])}",
         "kept branch work"]
     assert kept[0].endswith("B3: it holds work that is not committed (?? left.txt) "
                             f"(line {action['n']})")
@@ -743,7 +746,9 @@ def test_show_s_history_gives_a_kept_worktree_as_the_place_it_names_here(
     monkeypatch.setenv("HOME", str(tree.root.parent))
     monkeypatch.setenv("USERPROFILE", str(tree.root.parent))
     finishing.finish(ROUND, "B1", by="coder")
-    (worktree, branch) = of_type(path, "finish.kept")
+    kept = of_type(path, "finish.kept")
+    (worktree,) = [one for one in kept if one["what"] == "worktree"]
+    (branch,) = [one for one in kept if one["what"] == "branch"]
     assert worktree["where"] == "~" + os.sep + tree.root.name
     capsys.readouterr()
 
@@ -858,7 +863,6 @@ def dead_pid() -> int:
 
 def _blob(repo, text: str) -> str:
     done = subprocess.run(["git", "-C", str(repo.root), "hash-object", "-w", "--stdin"],
-                          input=text, capture_output=True, text=True, env=repo.env(),
-                          check=True)
+                          input=text, capture_output=True, text=True, encoding="utf-8",
+                          env=repo.env(), check=True)
     return done.stdout.strip()
-

@@ -74,7 +74,8 @@ RELAY = textwrap.dedent("""
 FACTS = textwrap.dedent("""
     import json, os, subprocess, sys
     def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], capture_output=True, text=True,
+                              encoding="utf-8").stdout.strip()
     brought = os.path.join("conf", "secret.env")
     print("the check ran")
     print(json.dumps({
@@ -165,7 +166,7 @@ def test_the_session_opens_its_own_connection_and_keeps_each_ssh_word_whole():
 def test_a_brought_file_the_worktree_no_longer_holds_is_not_sent(work):
     (work.root / "conf" / "secret.env").unlink()
     assert sending.brought_files(work.root, BROUGHT) == []
-    (work.root / "conf" / "secret.env").write_text("X\n", encoding="utf-8")
+    (work.root / "conf" / "secret.env").write_bytes(b"X\n")
     [(meta, data)] = sending.brought_files(work.root, BROUGHT)
     assert meta == {"path": "conf/secret.env", "sha256": hashlib.sha256(b"X\n").hexdigest()}
     assert data == b"X\n"

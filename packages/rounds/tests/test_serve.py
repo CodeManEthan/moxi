@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -58,7 +59,8 @@ AS_WINDOWS = textwrap.dedent("""
 FACTS = textwrap.dedent("""
     import json, os, subprocess, sys
     def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], capture_output=True, text=True,
+                              encoding="utf-8").stdout.strip()
     brought = os.path.join("conf", "secret.env")
     print("the check ran")
     print(json.dumps({
@@ -180,7 +182,8 @@ def bundle(repo, held: list[str], path: Path) -> bytes:
     missing."""
     done = subprocess.run(["git", "-C", str(repo.root), "bundle", "create", str(path),
                            "work", "main", *[f"^{one}" for one in held]],
-                          env=repo.env(), capture_output=True, text=True, check=False)
+                          env=repo.env(), capture_output=True, text=True, encoding="utf-8",
+                          check=False)
     if done.returncode != 0:
         assert "empty" in done.stderr, done.stderr
         return b""
@@ -388,9 +391,9 @@ def test_a_waiting_run_says_so_and_is_placed_once_the_holder_goes(far, work, hol
 def test_a_failed_preflight_is_not_ready_frees_the_place_and_removes_the_tree(
         far, work, tmp_path):
     one = far()
-    fail = f"{PY} -c \"import sys; print('no node here'); sys.exit(4)\""
+    fail = shlex.join([PY, "-c", "import sys; print('no node here'); sys.exit(4)"])
     one.send(frames.REQUEST, request(work, [PY, "-c", "pass"],
-                                     preflight=[f"{PY} --version", fail]))
+                                     preflight=[shlex.join([PY, "--version"]), fail]))
     send_all(one, work, tmp_path)
     found, seen = one.until(frames.NOT_READY)
     assert frames.STARTED not in seen
@@ -467,10 +470,12 @@ def test_the_sweep_removes_a_gone_runs_tree_and_leaves_one_whose_run_lives(
         (tree / "sub").mkdir(parents=True)
         serving.tree_log(tree).write_text("output", encoding="utf-8")
     tag = check_line.new_tag()
-    run = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"],
-                           env={**os.environ, proc.RUN_TAG_ENV: tag})
+    run = subprocess.Popen(
+        [PY, "-c", "import os, time; print(os.getpid(), flush=True); time.sleep(60)"],
+        env={**os.environ, proc.RUN_TAG_ENV: tag}, stdout=subprocess.PIPE, text=True)
+    own = int(run.stdout.readline())
     try:
-        first = wait_for(lambda: proc.identity(run.pid), what="the run's start")
+        first = wait_for(lambda: proc.identity(own), what="the run's start")
         dead = subprocess.run([PY, "-c", "import os; print(os.getpid())"],
                               capture_output=True, text=True, check=True)
         check_line.write_holder(lock_path, {
@@ -482,7 +487,10 @@ def test_the_sweep_removes_a_gone_runs_tree_and_leaves_one_whose_run_lives(
         assert living.is_dir()
     finally:
         run.kill()
+        if own != run.pid:
+            os.kill(own, signal.SIGTERM)
         run.wait(timeout=PROC_WAIT_S)
+        wait_for(lambda: proc.identity(own) is None, what="the run to end")
     assert serving.sweep(root, lock_path, at_once=1) == [living]
 
 
@@ -518,7 +526,7 @@ def test_refs_no_send_named_for_fourteen_days_are_dropped(fenced, work, tmp_path
                         now_s=day + serving.REF_IDLE_DAYS * day)
     said = subprocess.run(["git", "--git-dir", str(bare), "for-each-ref",
                            "--format=%(refname)"], capture_output=True, text=True,
-                          check=True).stdout.split()
+                          encoding="utf-8", check=True).stdout.split()
     assert "refs/heads/other" in said and "refs/heads/main" in said
     assert "refs/heads/work" not in said
 
@@ -669,8 +677,8 @@ def test_the_probe_answers_the_payload_as_read_its_end_and_the_preflight(far):
     one = far("--probe")
     payload = bytes(range(256)) * 4
     one.send(frames.REQUEST, {"version": frames.VERSION, "preflight": {
-        "proj-a": [f"{PY} --version"],
-        "proj-b": [f"{PY} -c \"import sys; sys.exit(2)\""]}})
+        "proj-a": [shlex.join([PY, "--version"])],
+        "proj-b": [shlex.join([PY, "-c", "import sys; sys.exit(2)"])]}})
     one.send(frames.PROBE, payload)
     one.proc.stdin.close()
     found, _seen = one.until(frames.PROBED)
