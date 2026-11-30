@@ -63,4 +63,5 @@ only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "renames.
 # `pytest -m <tier>` (a live test also needs MOXI_TEST_LIVE=1).
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = ["tests/fixtures"]
 addopts = "-m 'not browser and not slow and not build and not live'"
