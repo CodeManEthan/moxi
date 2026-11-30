@@ -1552,7 +1552,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # every fixture, worker and child this run starts inherits the cleared environment,
     # and the run's name. A worker keeps its controller's.
     clear_run_env(config)
-    if not hasattr(config, "workerinput"):
+    if not hasattr(config, "workerinput") and not _RUN.depth:
         name_run()
     _refuse_wmi()
     for name, line in MARKERS.items():

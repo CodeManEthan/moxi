@@ -1034,7 +1034,10 @@ def test_the_real_pass_runs_in_a_child_and_the_test_never_takes_the_index_lock(
     assert result.structured["today"]["index"]["age_s"] <= answer.STALE_S
     assert "The index was brought up to date" in result.text
     (proc,) = children
-    assert proc.args[:4] == [sys.executable, "-I", "-m", "moxi_usage.connector.child"]
+    args = list(proc.args)
+    if args[1:2] == ["-X"] and args[2].startswith("pycache_prefix="):
+        del args[1:3]
+    assert args[:4] == [sys.executable, "-I", "-m", "moxi_usage.connector.child"]
     assert proc.pid != os.getpid() and proc.returncode == 0
     assert store.lock_path() not in locked
 
