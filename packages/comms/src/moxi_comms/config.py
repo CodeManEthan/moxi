@@ -32,6 +32,10 @@ line of doc and, for a few, the one variable that overrides it for one process:
     required = false                        # true: the daemon refuses to start
                                             # without the cache module
 
+    [asks]
+    person_answers = "require"              # or "off": a message to a person that
+                                            # wants an answer names its questions
+
     [mcp]
     enabled = true                          # serve comms' tools over MCP
     port    = 8450                          # on 127.0.0.1, always
@@ -195,6 +199,14 @@ class DeliveryConfig:
 
 
 @dataclass
+class AsksConfig:
+    """`[asks]`: whether a message to a person that wants an answer must name its
+    questions while a module records them (`asks.py`): `require` or `off`."""
+
+    person_answers: str = _default("asks.person_answers")
+
+
+@dataclass
 class CacheConfig:
     """`[cache]`: whether the daemon refuses to start when the cache module is not
     present, so the cold-send hold cannot switch off without a word."""
@@ -256,6 +268,7 @@ class CommsConfig:
     policy: PolicyConfig = field(default_factory=PolicyConfig)
     provision: ProvisionConfig = field(default_factory=ProvisionConfig)
     cache: CacheConfig = field(default_factory=CacheConfig)
+    asks: AsksConfig = field(default_factory=AsksConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     replay: ReplayConfig = field(default_factory=ReplayConfig)
     archive: ArchiveConfig = field(default_factory=ArchiveConfig)
@@ -489,6 +502,7 @@ def _typed(settings, path: Path | None) -> CommsConfig:
                             directors=_policy_directors(bad, v["policy.directors"])),
         provision=ProvisionConfig(operator=operator),
         cache=CacheConfig(required=v["cache.required"]),
+        asks=AsksConfig(person_answers=v["asks.person_answers"]),
         delivery=DeliveryConfig(expiry=str(v["delivery.expiry"]).strip().lower()),
         replay=ReplayConfig(messages=v["replay.messages"], hours=v["replay.hours"]),
         archive=ArchiveConfig(record=str(v["archive.record"] or ""),

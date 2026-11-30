@@ -100,17 +100,36 @@ PREPARED = lb.Out("table", nullable=True, items={
     "actor": _s(), "at": _s(), "current": BOOL,
 })
 
+#: The rulings made since an open question was asked that might answer it: how many,
+#: and the newest few, each with its holder, its id and its sentence.
+SINCE = lb.Out("table", nullable=True, items={
+    "count": INT,
+    "newest": _list(lb.Out("table", items={"holder": TEXT, "id": TEXT,
+                                           "text": _s("scrub")})),
+})
+
+#: A mark on an open question: the operator answered it (`answered`), or replied in a
+#: way that may answer it, not yet paired (`replied`). The pointer to the operator's
+#: words, the words when no message carries them, who was told, and who wrote the mark
+#: and when.
+MARK = lb.Out("table", nullable=True, items={
+    "record": _s("scrub"), "words": _s("scrub"), "told": _s(), "by": _s(), "at": _s(),
+})
+
 #: A question or a decision as what waits on the operator gives it. `blocks` is the
 #: stages it holds; `blocks_word` is `all` or `none` where the item says that in place of
-#: a list; `prepared` is a question's newest prepared answer, null when it has none.
-#: The keys after `at` are present only where the item has them.
+#: a list; `prepared` is a question's newest prepared answer, null when it has none;
+#: `since` an open question's rulings made since it was asked, and `replied` a reply of
+#: the operator's not yet paired with it. The keys after `at` are present only where the
+#: item has them.
 ENTRY = lb.Out("table", items={
     "holder": TEXT, "id": TEXT, "text": _s("scrub"), "from": _s("scrub"),
     "blocks": WORDS, "blocks_word": _s(), "state": _s(), "by": _s(), "at": _s(),
     "builder": _s(), "left_as": _s(), "until": _s(), "options": _list(OPTION),
     "moved_from": _s(), "stage": _s(), "weight": _s(),
     "forecloses": lb.Out("bool", nullable=True), "alone": lb.Out("bool", nullable=True),
-    "not_put": _s(), "prepared": PREPARED,
+    "not_put": _s(), "prepared": PREPARED, "since": SINCE, "answered": MARK,
+    "replied": MARK,
 })
 
 #: A job for the operator: the round that holds it, its id (`B<n>.W<k>`), its stage and
@@ -309,8 +328,9 @@ QUERY_MAX = 200
 
 #: What one act did: the draft it answers, its state (`recorded`,
 #: `recorded-not-told`, `sent`, `refused` or `kept`), why it was refused or kept, what
-#: rounds holds after it, the message that told of it, and for a drop what the drop
-#: removed and kept.
+#: rounds holds after it, the message that told of it, the question words marked
+#: answered and why nobody was told of it, and for a drop what the drop removed and
+#: kept.
 RECEIPT = lb.Out("table", items={
     "act": TEXT, "tell": _s(), "holder": TEXT, "item": TEXT, "kind": TEXT, "state": TEXT,
     "reason": _s("scrub"), "fix": _s("scrub"), "busy": BOOL, "to": _s(),
@@ -320,7 +340,8 @@ RECEIPT = lb.Out("table", items={
     "again": BOOL, "repeat": BOOL, "left": lb.Out("int", nullable=True), "freed": WORDS,
     "message": lb.Out("table", nullable=True, items={"to": _s(), "at": _s(), "id": _s(),
                                                      "delivery": _s()}),
-    "not_told": _s("scrub"), "command": _s("scrub"),
+    "not_told": _s("scrub"), "command": _s("scrub"), "answered": _s(),
+    "nobody": _s("scrub"),
     "branch": _s(), "tip": _s(), "removed": _list(lb.Out("string", mark="path")),
     "kept": _list(lb.Out("table", items={"path": lb.Out("string", mark="path"),
                                          "why": _s("scrub")})),
@@ -392,6 +413,7 @@ ANSWERS_BODY = {
     "kind": _drafts(), "chose": _drafts(required=False),
     "text": _drafts(required=False, max_chars=DRAFT_TEXT_MAX),
     "tell": _drafts(required=False),
+    "ruling": _drafts(required=False),
     "to": lb.Field("string", max=QUERY_MAX),
 }
 

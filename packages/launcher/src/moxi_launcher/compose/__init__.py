@@ -224,6 +224,9 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     fork carries its mark's stamps too (`api.ChildMark`).
     """
     values = dict(resolved.values)
+    children = tuple(getattr(resolved, "children", ()) or ())
+    if children:
+        values["children"] = [child.as_json() for child in children]
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
     replay = _replay(request)
