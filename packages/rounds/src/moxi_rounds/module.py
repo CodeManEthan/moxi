@@ -32,8 +32,10 @@ OPTIONAL = {
                  "while either can't run, the section is off.",
     "secrets": "The chat redaction every line of the startup section passes through, with "
                "its personal-data set. Without it the section is off.",
-    "sessions": "Cuts each local path in a question's text to its last segment before the "
-                "startup section shows it. Without it the section is off.",
+    "sessions": "Settles which agent of a session ran a claim or a commission from the "
+                "session's own records, and cuts local paths before the startup section "
+                "shows them. Without it a build records the session only and the "
+                "startup section is off.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.

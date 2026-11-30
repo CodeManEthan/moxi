@@ -75,7 +75,7 @@ from moxi import aio, modules
 
 from . import board, builds, by_name, checking, corrections, folders, index
 from . import listing, log
-from . import open_builds, pageacts, paths, questions, showing
+from . import open_builds, pageacts, paths, questions, showing, workers
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, UnfencedTest
@@ -225,7 +225,8 @@ class Held:
     """What the records answer from, replaced whole by each gather: the open rounds'
     parts and the closed ones the strip read, by name; each open build's git state as
     the gather read it, by round and then stage; what waits on the operator as the value
-    has it; the round folders, by name; and the settings."""
+    has it; the round folders, by name; the settings; and the builds' workers as every
+    round read together gives them."""
 
     parts: Mapping[str, board.Part] = field(default_factory=dict)
     reading: Mapping[str, Mapping[str, open_builds.OpenBuild]] = field(
@@ -234,6 +235,7 @@ class Held:
     round_dirs: Mapping[str, Path] = field(default_factory=dict)
     settings: Any = None
     rev: Mapping[str, str] = field(default_factory=dict)
+    known: workers.Workers | None = None
 
 
 class Board:
@@ -358,12 +360,15 @@ class Board:
         counts = {one.name: dict(one.counts) for one in listed.rounds
                   if one.unreadable is None}
         columns = board.columns([one.state.steps for one in open_parts])
+        # A claim in any round read moves a worker off a build of another.
+        known = board.known_workers([*open_parts, *(kept.part for kept in closed.values())])
         rounds = []
         for name, kept in parts.items():
             try:
                 rounds.append(board.round_value(
                     kept.part, columns, board.items_of(waiting, name),
-                    step=board.step_of(kept.part), counts=counts.get(name, {})))
+                    step=board.step_of(kept.part), counts=counts.get(name, {}),
+                    known=known))
             except UnfencedTest:
                 raise
             except Exception as exc:  # noqa: BLE001 - one round's, shown on its row
@@ -379,7 +384,7 @@ class Board:
             parts={**{name: kept.part for name, kept in closed.items()},
                    **{name: kept.part for name, kept in parts.items()}},
             reading=by_round, waiting=waiting, round_dirs=round_dirs, settings=settings,
-            rev={one["name"]: one["rev"] for one in rounds})
+            rev={one["name"]: one["rev"] for one in rounds}, known=known)
         return cut(value)
 
     def _strip_closed(self, token: Token, summaries, open_parts, on_closed) -> dict:
@@ -438,7 +443,7 @@ class Board:
             return None
         items = board.items_of(held.waiting, name)
         made = board.record(part_, column, stage, items, now=held.reading.get(name),
-                            settings=held.settings)
+                            settings=held.settings, known=held.known)
         return cut({**made, "rev": held.rev.get(name)})
 
 
