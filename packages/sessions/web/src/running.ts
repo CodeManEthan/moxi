@@ -65,6 +65,9 @@ export interface RunningEntry {
   identity: string | null;
   where: Where;
   started_at: string;
+  /** The model and effort the launch runs at, where launcher says them. */
+  model: string | null;
+  effort: string | null;
   cache: Cache | null;
   waits: Waits | null;
   covered: boolean;
@@ -139,6 +142,10 @@ function text(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function word(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 function parseCache(value: unknown): Cache | null {
   if (!isTable(value) || (value.state !== "warm" && value.state !== "cold")) return null;
   return { state: value.state, until: text(value.until), estimated: value.estimated === true };
@@ -168,6 +175,8 @@ function parseEntry(value: unknown): RunningEntry | null {
     where: { target: text(where.target) ?? "", slot: text(where.slot), project_key: text(where.project_key),
              folder: text(where.folder) ?? "" },
     started_at: text(value.started_at) ?? "",
+    model: word(value.model),
+    effort: word(value.effort),
     cache: parseCache(value.cache),
     waits: parseWaits(value.waits),
     covered: value.covered === true,

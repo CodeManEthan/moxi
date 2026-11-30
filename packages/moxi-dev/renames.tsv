@@ -5919,6 +5919,8 @@ sessions	packages/sessions/tests/test_browser_running.py	"where": {"target": "sl
 sessions	packages/sessions/tests/test_browser_running.py	route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))	keep	refused	refused
 sessions	packages/sessions/tests/test_browser_transcript.py	-	name	test_a_folder_under_the_home_folder_is_written_with_a_tilde_in_the_list	test_a_dir_under_the_home_dir_is_written_with_a_tilde_in_the_list
 sessions	packages/sessions/tests/test_browser_transcript.py	-	name	test_an_unnamed_session_is_named_by_its_folder_and_when_it_started	test_an_unnamed_session_is_named_by_its_dir_and_when_it_started
+sessions	packages/sessions/tests/test_browser_switcher.py	"where": {"target": "slot", "slot": "3", "project_key": "atlas", "folder": "/work/atlas"},	keep	folder	folder
+sessions	packages/sessions/tests/test_browser_thread.py	"identity": None, "where": {"target": "slot", "slot": "2", "project_key": "atlas", "folder": "/work/atlas"},	keep	folder	folder
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_codex_session_gives_its_folder_start_and_model_and_no_name	test_a_codex_session_gives_its_work_dir_start_and_model_and_no_name
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_project_folder_that_cannot_be_listed_is_counted_as_an_unread_part	test_a_project_dir_that_cannot_be_listed_is_counted_as_an_unread_part
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_root_the_environment_names_that_does_not_exist_is_absent	test_a_root_the_env_names_that_does_not_exist_is_absent
@@ -8049,6 +8051,15 @@ launcher	packages/launcher/tests/test_page.py	assert found.ok and set(found.comp
 launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")	keep	opened	opened
 comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
 comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/lists.py	"""For each of `rows` (a list's rows, each with its `folder`), the key of the project	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	as the `folder` filter compares it. `for_paths` (projects' read API's) is called once	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	wheres = [_work_dir(row.get("folder")) for row in rows]	keep	folder	folder
+sessions	packages/sessions/tests/test_browser_project_filter.py	expect(filter_button(view, "folder")).to_have_count(0)	keep	folder	folder
+sessions	packages/sessions/tests/test_browser_project_filter.py	filter_button(view, "folder").click()	keep	folder	folder
+sessions	packages/sessions/tests/test_page_list.py	assert (work_dirs["shape"], work_dirs["folders"], work_dirs["more"]) == (answer["shape"], [], 0)	keep	folders	folders
+sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in answer["folders"]][:2] == ["/work/moxi",	keep	folder	folder
+sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in answer["folders"]][:2] == ["/work/moxi",	keep	folders	folders
+sessions	packages/sessions/tests/test_page_projects.py	assert len(answer["folders"]) == 4	keep	folders	folders
 moxi-dev	packages/moxi-dev/tests/test_shown_times.py	@pytest.mark.parametrize("prior", [None, ("UTC", "12-hour")], ids=["unset", "set"])	keep	set	set
 moxi	packages/moxi/tests/test_units_path.py	for name in ("HOME", "USERPROFILE", "MOXI_HOME", "MOXI_ANCHOR_HOME",	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"required": ["session", "harness", "agent", "kind", "title", "folder", "heading",	keep	folder	folder
