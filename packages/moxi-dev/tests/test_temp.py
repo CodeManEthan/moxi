@@ -144,6 +144,64 @@ def test_a_basetemp_wins_over_the_setting(machine):
     assert temp.choose({}, basetemp="/x/y", where=where).short_root == str(machine.disk)
 
 
+def test_a_shared_root_basetemp_is_refused_before_it_changes_files(machine):
+    sentinel = machine.system / "running-check" / "sentinel"
+    sentinel.parent.mkdir()
+    sentinel.write_text("still here")
+    with pytest.raises(temp.TempError) as caught:
+        temp.choose({}, basetemp=str(machine.system), where=machine.places())
+    assert str(caught.value) == (
+        f"--basetemp {machine.system} is the shared temp root {machine.system}; leave "
+        "--basetemp off, or give it a fresh directory belonging only to this run")
+    assert sentinel.read_text() == "still here"
+
+
+def test_an_ancestor_of_a_shared_root_is_refused(machine):
+    with pytest.raises(temp.TempError) as caught:
+        temp.choose({}, basetemp=str(machine.base), where=machine.places())
+    assert str(caught.value) == (
+        f"--basetemp {machine.base} contains the shared temp root {machine.system}; leave "
+        "--basetemp off, or give it a fresh directory belonging only to this run")
+
+
+def test_a_shared_pytest_user_container_is_refused(machine, monkeypatch):
+    monkeypatch.setattr(temp, "_user", lambda: "tester")
+    container = machine.system / "pytest-of-tester"
+    container.mkdir()
+    with pytest.raises(temp.TempError) as caught:
+        temp.choose({}, basetemp=str(container), where=machine.places())
+    assert str(caught.value) == (
+        f"--basetemp {container} is pytest's shared container under {machine.system}; "
+        "leave --basetemp off, or give it a fresh directory belonging only to this run")
+
+
+def test_a_configured_pytest_root_is_shared(machine, tmp_path):
+    configured = tmp_path / "configured-root"
+    with pytest.raises(temp.TempError, match="is the shared temp root"):
+        temp.choose({TEMPROOT_ENV: str(configured)}, basetemp=str(configured),
+                    where=machine.places())
+
+
+def test_a_dedicated_child_basetemp_is_accepted(machine):
+    child = machine.system / "bt-this-run"
+    chosen = temp.choose({}, basetemp=str(child), where=machine.places())
+    assert chosen.source == temp.BY_BASETEMP and chosen.basetemp == str(child)
+
+
+def test_a_symlink_to_a_shared_root_is_refused(machine, tmp_path, needs_symlinks):
+    link = tmp_path / "system-temp-link"
+    link.symlink_to(machine.system, target_is_directory=True)
+    with pytest.raises(temp.TempError, match="is the shared temp root"):
+        temp.choose({}, basetemp=str(link), where=machine.places())
+
+
+@pytest.mark.skipif(os.path.normcase("A") == "A", reason="the system preserves path case")
+def test_a_shared_root_basetemp_is_compared_with_the_systems_case_rules(machine):
+    changed_case = str(machine.system).swapcase()
+    with pytest.raises(temp.TempError, match="is the shared temp root"):
+        temp.choose({}, basetemp=changed_case, where=machine.places())
+
+
 def test_the_setting_overrides_another_temproot_and_says_so(machine, tmp_path):
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -175,7 +233,8 @@ def test_a_temproot_is_honoured_when_the_setting_is_unset(machine, tmp_path):
     assert chosen.header() == f"disk, {scratch} (PYTEST_DEBUG_TEMPROOT)"
 
 
-def test_a_temproot_naming_the_default_root_reads_as_the_default(machine, tmp_path):
+def test_a_temproot_naming_the_default_root_reads_as_the_default(machine, tmp_path,
+                                                                 needs_symlinks):
     link = tmp_path / "link"
     link.symlink_to(machine.disk)
     where = machine.places()

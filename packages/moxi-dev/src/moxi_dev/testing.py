@@ -138,9 +138,10 @@ runs as `disk` and says so). Only the controlling process of a top-level run cho
 at its configure, after a sweep of what earlier runs left (`moxi_dev.temp.sweep`). It
 puts its root in `PYTEST_DEBUG_TEMPROOT` for pytest and hands the whole choice to each
 xdist worker through `workerinput`, so a worker never reads the setting, and the
-`--basetemp` xdist gives it never counts as one given to the run. A `--basetemp` given
-to the controller leaves the run to pytest: no root is set, nothing of pytest's is
-removed and nothing is swept. A run is nested when a fence is active in its process
+`--basetemp` xdist gives it never counts as one given to the run. A safe `--basetemp`
+given to the controller leaves the run to pytest: no root is set, nothing of pytest's
+is removed and nothing is swept. One that could clear a shared temp root stops with a
+usage error before pytest uses it. A run is nested when a fence is active in its process
 (pytester's in-process run) or its environment carries `MOXI_TEST_FENCED` (a child a
 fenced test started): it chooses nothing, records nothing, sweeps nothing and puts its
 short directories in the outer test's short directory. pytest's header gets one

@@ -207,6 +207,18 @@ def test_a_basetemp_run_is_left_to_pytest(pytester, machine, top_level_run):
     assert base.is_dir()                               # nothing of pytest's removed
 
 
+def test_a_shared_basetemp_stops_before_pytest_deletes_it(pytester, machine,
+                                                          top_level_run):
+    sentinel = machine.system / "another-run" / "sentinel"
+    sentinel.parent.mkdir()
+    sentinel.write_text("still here")
+    pytester.makepyfile(test_one="def test_one():\n    pass\n")
+    result = top_level_run(f"--basetemp={machine.system}")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert f"--basetemp {machine.system} is the shared temp root" in result.stderr.str()
+    assert sentinel.read_text() == "still here"
+
+
 # --- nested runs -------------------------------------------------------------------------
 
 NESTED_TESTS = '''
