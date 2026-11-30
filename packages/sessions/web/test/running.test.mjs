@@ -4,7 +4,8 @@ import test from "node:test";
 
 import { listView, NO_FILTERS, queryOf, refresh, runningGroup, runningRowView } from "../src/list.ts";
 import {
-  caseOf, countedKinds, factOf, leadOf, ordered, parseRunning, runningRead, WAITED_KINDS, whereText,
+  canResume, caseOf, countedKinds, factOf, leadOf, ordered, parseRunning, pastPath, runningKey, runningRead, WAITED_KINDS,
+  whereText,
 } from "../src/running.ts";
 
 // Times in UTC as `HH:MM`, so the words are the same in any zone.
@@ -160,6 +161,48 @@ test("the words are launcher's own, where its source sits beside sessions'", asy
     assert.equal(whereText(one.where), launcher.whereText(their[index].where), one.request_id);
   });
   assert.deepEqual(ordered(ours).map((one) => one.request_id), launcher.ordered(their).map((one) => one.request_id));
+});
+
+// One entry of launcher's past-sessions list, as `/api/sessions?session=` answers it.
+const past = (session, fields = {}) => ({
+  request_id: "r1", created_at: iso("09:00"), harness: "claude", target: "slot", slot: "3", cwd: "/work/atlas",
+  project_key: null, actor: "ann", identity: null, state: "started", session_id: session, live: false,
+  resumable: true, why: null, hint: null, unread: null, held_by: null, resume_of: null, relaunch_of: null,
+  parked: null, ...fields,
+});
+const pasts = (sessions) => ({ status: 200, data: { state: "up", detail: null, sessions } });
+
+test("Resume is offered only where launcher's entry for the very session says it can resume it", () => {
+  assert.equal(canResume(pasts([past("s-1")]), "s-1"), true);
+  // No launch holds it: a session started by hand.
+  assert.equal(canResume(pasts([]), "s-1"), false);
+  // A live one, or one launcher can't resume.
+  assert.equal(canResume(pasts([past("s-1", { live: true, resumable: false, why: "live" })]), "s-1"), false);
+  // An entry for another session, a page server's error, and a read that failed.
+  assert.equal(canResume(pasts([past("s-2")]), "s-1"), false);
+  assert.equal(canResume({ status: 200, data: { state: "error", detail: "x", sessions: [] } }, "s-1"), false);
+  assert.equal(canResume({ status: 422, data: null }, "s-1"), false);
+  assert.equal(canResume({ status: 0, data: null }, "s-1"), false);
+  assert.equal(canResume({ status: 200, data: { state: "up", sessions: "x" } }, "s-1"), false);
+  assert.equal(canResume(pasts([past("s-1", { resumable: "yes" })]), "s-1"), false);
+  assert.equal(pastPath("a/b c"), "api/sessions?session=a%2Fb%20c");
+});
+
+test("the sessions launcher runs are asked again about only when that set changes", () => {
+  const read = (sessions) => runningRead({ status: 200, data: running(sessions) });
+  assert.equal(runningKey(null), "");
+  assert.equal(runningKey(read([])), "");
+  assert.equal(runningKey(read([entry("a"), entry("b")])), runningKey(read([entry("b"), entry("a")])));
+  assert.equal(runningKey(read([entry("a"), entry("b", { cache: null })])), runningKey(read([entry("a"), entry("b")])));
+  assert.notEqual(runningKey(read([entry("a")])), runningKey(read([entry("a"), entry("b")])));
+  assert.equal(runningKey({ value: null, failure: "down" }), "");
+});
+
+test("the past session's read is launcher's own path, where its source sits beside sessions'", async () => {
+  const theirs = new URL("../../../launcher/web/src/address-model.ts", import.meta.url);
+  if (!existsSync(theirs)) return;
+  const launcher = await import(theirs.href);
+  for (const id of ["s-1", "a/b c", "ü?&="]) assert.equal(pastPath(id), launcher.sessionRead(id));
 });
 
 test("the kinds a subagents wait counts are launcher's keep-warm's, where its source sits beside sessions'", () => {

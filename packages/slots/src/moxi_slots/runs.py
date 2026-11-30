@@ -63,6 +63,12 @@ HOOK = "pane-died[65]"
 LOCK_WAIT_S = 60.0
 #: Where Linux keeps this boot's id.
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+#: The macOS sysctl that names this boot: a UUID made fresh at each boot.
+MAC_BOOT_SYSCTL = "kern.bootsessionuuid"
+#: Where macOS keeps sysctl, for a PATH without /usr/sbin.
+MAC_SYSCTL = "/usr/sbin/sysctl"
+#: Seconds the sysctl read gets.
+BOOT_ID_TIMEOUT_S = 5.0
 #: Seconds before its server's end within which a run's death counts as the shutdown's.
 WINDOW_S = 120.0
 #: Seconds `journalctl --list-boots` gets.
@@ -73,6 +79,9 @@ HOOKS_LOG_BYTES = 100_000
 #: Seconds after which a boot the journal did not list is asked about again.
 JOURNAL_RETRY_S = 60.0
 
+#: This boot's id once read on macOS: a boot's id doesn't change while a process lives. A
+#: failed read is not kept.
+_mac_boot: str | None = None
 #: The last journal entry of each earlier boot read in this process, by boot id; a past
 #: boot's last entry never changes, so it is read once.
 _journal_ends: dict[str, float] = {}
@@ -90,14 +99,44 @@ def new_token() -> str:
     return secrets.token_hex(8)
 
 
-def boot_id() -> str | None:
-    """This boot's id, or None where it can't be read (a system with no
-    `/proc/sys/kernel/random/boot_id`)."""
+def boot_id(platform_name: str | None = None) -> str | None:
+    """This boot's id, or None where it can't be read: Linux's
+    `/proc/sys/kernel/random/boot_id`, read each time; macOS's `sysctl
+    kern.bootsessionuuid`, read once per process (a failed read is asked again);
+    None on any other system. `platform_name` stands in for `sys.platform`."""
+    global _mac_boot
+    name = sys.platform if platform_name is None else platform_name
+    if name == "darwin":
+        if _mac_boot is None:
+            _mac_boot = _sysctl_boot()
+        return _mac_boot
+    if not name.startswith("linux"):
+        return None
     try:
         text = BOOT_ID.read_text(encoding="ascii").strip()
     except OSError:
         return None
     return text or None
+
+
+def _sysctl_boot() -> str | None:
+    """macOS's boot id from `sysctl -n kern.bootsessionuuid`, or None when sysctl is
+    missing, fails, times out or prints nothing."""
+    import shutil
+    import subprocess
+
+    from moxi import proc
+
+    program = shutil.which("sysctl") or MAC_SYSCTL
+    try:
+        done = proc.run([program, "-n", MAC_BOOT_SYSCTL], timeout_s=BOOT_ID_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    out = done.stdout.decode("utf-8", "replace") if isinstance(done.stdout, bytes) \
+        else (done.stdout or "")
+    return out.strip() or None
 
 
 def server_id(pid: int | None, boot: str | None = None) -> str | None:

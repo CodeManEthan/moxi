@@ -7,11 +7,13 @@ file; a build in a git repo, on the small flow, with its state and its check fai
 the tip; a build's verdict; a strip card and its stage's tabs, and the card staying
 open with its build when the strip moves; the folds of a many-stage round; a stage's
 name beside its line's rail, never on it; a current step's ▼ clear of the line
-above; a round's card and the key; an address that opens its popover; a ruling of a round with no
-docket, under its line; a sent correction whose replacing ruling was read back already,
-recorded with who recorded it; a project's read-back showing a closed round's found ruling;
-a new question without a reload; the strip's way back to a line
-a filter hides; a closed round's card; and the phone layout at 390 px."""
+above; a round's card and the key; a round card's newest rulings, each with the operator's
+words and what it answers; an address that opens its popover; a ruling of a round with no
+docket, under its line, its words keeping their line break; a sent correction whose
+replacing ruling was read back already, recorded with who recorded it; a project's
+read-back showing a closed round's found ruling; a new question without a reload; the
+strip's way back to a line a filter hides; a closed round's card; and the phone layout
+at 390 px."""
 
 from __future__ import annotations
 
@@ -356,6 +358,36 @@ def test_a_rounds_card_and_the_key_open(shell, ui_page):
     expect(pop.locator("moxi-ui-mark")).to_have_count(8)
 
 
+def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_answers(
+        ui_shells, ui_shell_options, ui_contexts):
+    # A shell of its own, so the rulings it adds change no other test's counts.
+    own = ui_shells(**ui_shell_options)
+    words = 'Asked: "What is the file named after?"\nSaid: "the account"'
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+        ruling.rule(BUSY, item="Q1", chose="new", record=page_kit.PTR, by="lead",
+                    at="2026-01-03T00:00:00Z")
+        ruling.rule(BUSY, text="Exports name the file after the account.", said=words,
+                    record=page_kit.PTR, by="lead", at="2026-01-04T00:00:00Z")
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    panel.get_by_role("button", name="billing-export", exact=True).click()
+    rulings = popover(panel).locator(".sec").filter(
+        has=page.get_by_role("heading", name="Newest rulings"))
+    rows = rulings.locator(".row")
+    expect(rows).to_have_text([
+        re.compile(r"^C3 Exports name the file after the account\."),
+        'Said: Asked: "What is the file named after?" Said: "the account"',
+        re.compile(r"^C2 "),
+        "Answers Q1: Which name does the export keep?",
+        "Chose new: the new name",
+        re.compile(r"^C1 Exports keep a header row\."),
+        "Said: the operator's words",
+    ])
+    # The operator's words keep their line break.
+    expect(rows.nth(1)).to_have_js_property("innerText", f"Said: {words}")
+
+
 def test_an_address_opens_its_popover_and_one_gone_says_so(shell, ui_page):
     panel = open_panel(ui_page, "step/kestrel/billing-export/check/B1")
     expect(popover(panel).locator(".title")).to_have_text("check of B1")
@@ -393,7 +425,8 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
                            flow="quick")
         # Recorded before this second: a ruling of the second a list is read in waits
         # for the next list.
-        ruling.rule(quick, text="Quick rounds skip the docket.", record=page_kit.PTR, by="lead",
+        ruling.rule(quick, text="Quick rounds skip the docket.",
+                    said="the operator's words,\nin two lines", record=page_kit.PTR, by="lead",
                     at="2026-01-02T00:00:00Z")
     page = ui_contexts(own).pages[0]
     panel = open_panel(page)
@@ -403,6 +436,9 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("Ruling C1, to read back")
     expect(pop).to_be_in_viewport()
+    # The operator's words keep their line break.
+    expect(pop.get_by_text("Said: ")).to_have_js_property(
+        "innerText", "Said: the operator's words,\nin two lines")
 
 
 def test_a_sent_correction_reads_recorded_once_its_ruling_is_read_back(ui_shells, ui_shell_options,
@@ -413,7 +449,7 @@ def test_a_sent_correction_reads_recorded_once_its_ruling_is_read_back(ui_shells
         page_kit.seed(page_kit.shell_home(own) / "notes")
         # The agent records the correction from the message, and it is read back
         # elsewhere before the page looks: it never waits to be read back.
-        ruling.rule(BUSY, text="Exports keep no header row.", supersedes="C1",
+        ruling.rule(BUSY, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                     record="comms:7000001", by="builder-1")
         shown.mark(BUSY, "C2", by="lead", record="comms:7000002")
     act = "c" * 43
@@ -447,9 +483,9 @@ def test_a_project_read_back_shows_a_closed_rounds_found_ruling(ui_shells, ui_sh
     with page_kit.under(own):
         rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
         opening.open_round(spare, description="a round that closes", by="planner")
-        ruling.rule(spare, text="Exports keep a header row.", record=page_kit.PTR, by="lead",
+        ruling.rule(spare, text="Exports keep a header row.", said="the operator's words", record=page_kit.PTR, by="lead",
                     at="2026-01-02T00:00:00Z")
-        ruling.rule(spare, text="Exports keep no header row.", supersedes="C1",
+        ruling.rule(spare, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                     record="comms:7000001", by="builder-1", at="2026-01-03T00:00:00Z")
         page_kit.append(rounds_dir / "spare", "round.closed")
     act = "d" * 43

@@ -86,7 +86,7 @@ FILE = "launcher.db"
 #: The largest brief, `values_json` or `argv_json` the store keeps, in bytes.
 CAP = 64 * 1024
 
-HARNESSES = ("claude", "codex", "grok")
+HARNESSES = ("claude", "codex", "grok", "muse")
 TARGETS = ("terminal", "headless", "slot")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
@@ -2214,8 +2214,11 @@ def log_lines(*, limit: int | None = None, before: str | datetime | None = None,
               stale_after: float | None = None,
               when: datetime | None = None) -> list[str]:
     """What `moxi launcher log --json` prints: one JSON line per launch, newest first,
-    `values_json`, `argv_json` and `env_json` expanded and `stale` set. A store not made
-    yet has no launches; nothing is created to say so."""
+    `values_json`, `argv_json` and `env_json` expanded and `stale` set. `end` is how the
+    launch's process ended (`live.end_words`), or null. A store not made yet has no
+    launches; nothing is created to say so."""
+    from . import live
+
     try:
         conn = connect(db, env=env, create=False)
     except store.StoreError as exc:
@@ -2223,12 +2226,14 @@ def log_lines(*, limit: int | None = None, before: str | datetime | None = None,
             raise
         return []
     try:
-        rows = log(conn, limit=limit, before=before)
+        rows = [(row, live.end_words(conn, row))
+                for row in log(conn, limit=limit, before=before)]
     finally:
         conn.close()
     after = stale_after_s() if stale_after is None else stale_after
     moment = when or datetime.now(timezone.utc)
-    return [_encode(row.as_json(stale_after=after, now=moment)) for row in rows]
+    return [_encode({**row.as_json(stale_after=after, now=moment), "end": end})
+            for row, end in rows]
 
 
 #: The tables `log --table` reads besides the launches.

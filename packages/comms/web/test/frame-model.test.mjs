@@ -255,3 +255,14 @@ test("with launcher: its read that failed is a foot line", () => {
   const got = frame({ hasLauncher: true, runningLine: "The running sessions can't be read: no answer from the shell." });
   assert.deepEqual(got.lines, [{ key: "running", text: "The running sessions can't be read: no answer from the shell." }]);
 });
+
+test("Launch is offered only where Home's box opens from the page: with launcher, not on the phone", () => {
+  const value = roster([row("builder-2")], [{ qualified: "builder-2", count: 1, since: at("16:30") }]);
+  const queued = { qualified: "builder-2", waiting: 1, handed: 0, from: [{ qualified: "planner", isOperator: false }] };
+  const kinds = (fields) => frame({ rosterValue: value, mail: mail({ queued: [queued] }), ...fields })
+    .rows[0].row.acts.map((act) => act.kind);
+  assert.deepEqual(kinds({ hasLauncher: true, opensBox: true }), ["launch", "message"]);
+  // Launcher answers on the phone too, but Home there seats no box.
+  assert.deepEqual(kinds({ hasLauncher: true, opensBox: false }), ["message"]);
+  assert.deepEqual(kinds({ hasLauncher: false }), ["message"]);
+});
