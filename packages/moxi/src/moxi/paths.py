@@ -860,6 +860,12 @@ def _arm() -> None:
     _ARMED = True
     from . import _guard
     _guard.install()
+    if _WINDOWS:
+        from . import _win
+
+        _guard.capture_account_resolvers(_account_home, _win.known_folder)
+    else:
+        _guard.capture_account_resolvers(_account_home)
 
 
 __all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",

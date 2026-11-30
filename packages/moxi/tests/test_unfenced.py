@@ -794,6 +794,31 @@ print(json.dumps({"device": len(device)}))
 """
 
 
+PATCHED_ACCOUNT = """\
+import json, os, sys
+folder = sys.argv[1]
+from moxi import paths
+if os.name == "nt":
+    from moxi import _win
+    real = _win.known_folder
+    _win.known_folder = lambda name: folder if name == "local" else real(name)
+else:
+    paths._account_home = lambda: folder
+from moxi.terminal import _record
+_record.write(None)
+record_path = paths.terminal_record()
+print(json.dumps({"path": str(record_path), "exists": record_path.exists()}))
+"""
+
+
+def test_a_patch_after_import_does_not_move_the_real_anchor(tmp_path):
+    account_dir = tmp_path / "acct"
+    account_dir.mkdir()
+    found = child(PATCHED_ACCOUNT, built(**UNDER_A_TEST), str(account_dir))
+    assert found["exists"]
+    assert Path(found["path"]).is_relative_to(account_dir)
+
+
 @POSIX
 def test_a_shell_built_from_nothing_writes_under_its_own_home(tmp_path):
     # The ui gateway shell's shape: PYTEST_CURRENT_TEST on purpose, its own home, the XDG

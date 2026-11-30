@@ -21,6 +21,13 @@ REAL_SUPERVISOR_ENV = "MOXI_TEST_REAL_SUPERVISOR"  # noqa: MX2 -- test plumbing
 #: The function ``moxi.paths.register_fence`` registered, in a list of at most one.
 FENCE = []
 
+#: The account resolvers as they were when ``moxi.paths`` first armed the guard, before
+#: any later patch of them in this process. The judging half resolves the account's
+#: places through these, so a patch made after the core is imported cannot move a real
+#: place into a test's folders, or out of the account's.
+ACCOUNT_HOME_FN = None
+SHELL_FN = None
+
 # Audit events which can write a path. Kept here as strings so installing the hook does
 # not import ``moxi.writes`` and its dataclass.
 _WRITE_EVENTS = frozenset({
@@ -46,6 +53,15 @@ def install() -> None:
         return
     INSTALLED = True
     sys.addaudithook(_audit)
+
+
+def capture_account_resolvers(account_home_fn, shell_fn=None) -> None:
+    """Keep the account resolvers ``moxi.paths`` first armed the guard with."""
+    global ACCOUNT_HOME_FN, SHELL_FN
+    if ACCOUNT_HOME_FN is None:
+        ACCOUNT_HOME_FN = account_home_fn
+    if SHELL_FN is None and shell_fn is not None:
+        SHELL_FN = shell_fn
 
 
 def _may_write(event: str, args: tuple) -> bool:

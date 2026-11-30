@@ -344,6 +344,33 @@ def _published_value(places: Iterable[Place]) -> str:
     return json.dumps([place.as_dict() for place in places])
 
 
+def _real_places(snapshot: Mapping[str, str], *, clean: bool,
+                 handed: str | None = None) -> list[Place]:
+    """The real set of a process, resolved through the account resolvers the guard
+    was first armed with, so a later patch of them moves no real place."""
+    account_home_fn = _guard.ACCOUNT_HOME_FN
+    shell_fn = _guard.SHELL_FN
+    if account_home_fn is None and shell_fn is None:
+        return real_places(snapshot, clean=clean, account=account_env(), handed=handed)
+    original_home = paths._account_home
+    win_module = None
+    original_fn = None
+    if shell_fn is not None:
+        from . import _win as win_module
+
+        original_fn = win_module.known_folder  # noqa: MX3 -- Windows names these Known Folders
+    try:
+        if account_home_fn is not None:
+            paths._account_home = account_home_fn
+        if shell_fn is not None and win_module is not None:
+            win_module.known_folder = shell_fn  # noqa: MX3 -- Windows names these Known Folders
+        return real_places(snapshot, clean=clean, account=account_env(), handed=handed)
+    finally:
+        paths._account_home = original_home
+        if win_module is not None:
+            win_module.known_folder = original_fn  # noqa: MX3 -- Windows names these Known Folders
+
+
 def initialize(snapshot: Mapping[str, str] | None, *, frame_at_start: bool) -> None:
     """Fix this process's real set from the snapshot taken before the hook was armed."""
     global _PUBLISHED_KEY, _PUBLISHED_VALUE
@@ -353,8 +380,8 @@ def initialize(snapshot: Mapping[str, str] | None, *, frame_at_start: bool) -> N
     except Exception:  # noqa: BLE001 -- judged a test's, which hands down nothing
         chosen = "the start environment couldn't be judged"
     try:
-        places = real_places(snapshot, clean=chosen is None, account=account_env(),
-                             handed=snapshot.get(paths.REAL_PLACES_ENV))
+        places = _real_places(snapshot, clean=chosen is None,
+                              handed=snapshot.get(paths.REAL_PLACES_ENV))
     except Exception:  # noqa: BLE001 -- building the set never raises
         places = []
     STATE.places, STATE.clean, STATE.chosen = tuple(places), chosen is None, chosen
@@ -403,7 +430,7 @@ def publish_real_places(snapshot: Mapping[str, str] | None = None, *,
             os.environ[paths.REAL_PLACES_ENV] = _PUBLISHED_VALUE
         return _PUBLISHED_VALUE
     try:
-        places = real_places(snapshot, clean=True, account=account_env())
+        places = _real_places(snapshot, clean=True)
     except Exception:  # noqa: BLE001 -- building the set never raises
         return os.environ.get("MOXI_REAL_PLACES")  # noqa: MX2 -- core plumbing name
     value = _published_value(places)
