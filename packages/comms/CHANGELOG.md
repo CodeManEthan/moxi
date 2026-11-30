@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (unreleased)
+
+- Mail status names a session's harness from the core harness table. Its Claude adapter
+  now reads `Claude Code`, matching the product's display name.
 
 - With launcher installed, a closed row whose top case is mail and that no session holds
   links `Launch`, which opens Home's box on that name and applies no preset, or on the
