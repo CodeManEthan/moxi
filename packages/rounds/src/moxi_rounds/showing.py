@@ -66,7 +66,7 @@ from moxi import store
 from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
                findings, finish_actions, folders,
                index, leads, log, numbers,
-               open_builds, places, questions, shown, sizing, skips, steps, tracing,
+               open_builds, places, questions, sizing, skips, steps, tracing,
                versions, waits, workers)
 from . import settings as own
 from . import state as states

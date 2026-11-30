@@ -39,6 +39,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import acts
+from .errors import UnfencedTest
 
 #: How often the settler reads, in seconds.
 EVERY_S = 1.0
@@ -87,6 +88,8 @@ def _listed(api, source, depth: int = 0) -> tuple[list, bool]:
     """Every subagent of `source`, and whether the listing was whole."""
     try:
         listing = api.subagents(source)
+    except UnfencedTest:
+        raise
     except Exception:  # noqa: BLE001 - a listing that fails is not whole
         return [], False
     whole = listing.state in _WHOLE and not listing.unreadable_parts
@@ -105,6 +108,8 @@ def _sighted(api, record: _Record, *, act: str, verb: str) -> bool | None:
     does not, None when the read failed."""
     try:
         batch = api.records_since(record.source, record.cursor, kinds=KINDS)
+    except UnfencedTest:
+        raise
     except Exception:  # noqa: BLE001 - a read that fails leaves the main loop unknown
         return None
     if batch.reset:
@@ -165,6 +170,8 @@ def own_source(api, harness: str, session: str, *, deadline_s: float,
     while True:
         try:
             found = api.find(harness, session)
+        except UnfencedTest:
+            raise
         except Exception:  # noqa: BLE001 - the config can't be read: nothing to read
             return None
         if found.hits:
@@ -185,6 +192,8 @@ def record_agent(name: str, act: str, agent: str | None, *, by: str | None = Non
     if by is None:
         try:
             by = actors.default()
+        except UnfencedTest:
+            raise
         except Exception:  # noqa: BLE001 - the user has no name: the module's then
             by = "rounds"
 
@@ -228,6 +237,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         settle(given)
+    except UnfencedTest:
+        raise
     except Exception:  # noqa: BLE001 - a settler that fails leaves the agent not known
         return 1
     return 0

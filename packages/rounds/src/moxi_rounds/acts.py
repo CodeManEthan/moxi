@@ -29,6 +29,8 @@ import sys
 import time
 from dataclasses import dataclass
 
+from .errors import UnfencedTest
+
 #: How long the settler looks for the act's call result, from the act.
 SETTLE_S = 60
 
@@ -85,6 +87,8 @@ def caller(pid: int | None = None, *, turns=None) -> Caller:
         return NO_SESSION
     try:
         session_obj = turns.find(pid=os.getpid() if pid is None else pid)
+    except UnfencedTest:
+        raise
     except Exception:  # noqa: BLE001 - a claim never refuses for want of a session
         return NO_SESSION
     if session_obj is None:
@@ -96,6 +100,8 @@ def caller(pid: int | None = None, *, turns=None) -> Caller:
             return NO_SESSION
         try:
             agents = session_obj.agents()
+        except UnfencedTest:
+            raise
         except Exception:  # noqa: BLE001 - an unread list is not a complete one
             return Caller(harness, session, sole=False)
         return Caller(harness, session, sole=is_sole(agents))
