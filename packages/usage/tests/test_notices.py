@@ -385,22 +385,26 @@ def test_firing_key_keeps_the_configured_percent_exactly():
     assert key(0)[3] == "0" and key(0.0) == key(0)
 
 
-def real_told(key, sends, *, state, reached=(), why="", text="x"):
-    from moxi_comms.teller import Told
+def teller_api():
+    from moxi import modules
 
-    return Told(key=tuple(key), module="usage", name="usage", text=text,
-                first_at=datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc),
-                bound_s=3600.0, keep_days=8, sends=tuple(sends), state=state,
-                why=why, reached=tuple(reached))
+    return modules.load("comms", interface=4).api
+
+
+def real_told(key, sends, *, state, reached=(), why="", text="x"):
+    return teller_api().Told(
+        key=tuple(key), module="usage", name="usage", text=text,
+        first_at=datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc),
+        bound_s=3600.0, keep_days=8, sends=tuple(sends), state=state,
+        why=why, reached=tuple(reached))
 
 
 def real_send(to, *, state="sent", outcomes=("sent",)):
-    from moxi_comms.teller import Send, Try
-
+    api = teller_api()
     at = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)
-    return Send(to=tuple(to), state=state,
-                tries=tuple(Try(n=i + 1, at=at, outcome=word)
-                            for i, word in enumerate(outcomes)))
+    return api.Send(to=tuple(to), state=state,
+                    tries=tuple(api.Try(n=i + 1, at=at, outcome=word)
+                                for i, word in enumerate(outcomes)))
 
 
 def test_copy_waits_for_unresolved_recipients_then_follows_on_a_later_pass(monkeypatch):
@@ -475,8 +479,6 @@ def test_copy_follows_a_completed_resolution_with_nobody_to_tell(monkeypatch):
 
 
 def test_dry_run_previews_the_first_message_and_its_copy(monkeypatch, capsys):
-    from moxi_comms.teller import Send
-
     configured(GOOD + 'copy_to = ["copy"]\n')
     put(reading(99, 10_080, NOW + DAY, NOW - 10))
 
@@ -484,7 +486,7 @@ def test_dry_run_previews_the_first_message_and_its_copy(monkeypatch, capsys):
         def tell(self, module, name, **kw):
             self.calls.append((module, name, kw))
             names = tuple(kw["to"])
-            sends = [Send(to=(one,), state="would-send") for one in names]
+            sends = [teller_api().Send(to=(one,), state="would-send") for one in names]
             return real_told(kw["key"], sends, state="would-send", text=kw["text"])
 
     api = DryTeller()
