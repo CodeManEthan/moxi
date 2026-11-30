@@ -63,12 +63,6 @@ def test_a_limited_launch_stamps_both_numbers():
     assert json.loads(got.env[RUN_LIMIT_ENV]) == {"s": 60, "calls": 8}
 
 
-def test_turns_owns_the_stamp_name():
-    import moxi_turns
-
-    assert moxi_turns.RUN_LIMIT_ENV == RUN_LIMIT_ENV
-
-
 def test_an_unlimited_launch_has_no_stamp():
     assert RUN_LIMIT_ENV not in compose().env
 

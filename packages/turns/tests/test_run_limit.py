@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+import moxi_turns
 from moxi_turns import run_limit as rl
 from moxi_turns import tool_list
 from moxi_turns.guards import GUARDS, Deny, ToolCall
@@ -29,6 +30,7 @@ def denied(the_call) -> str | None:
 
 
 def test_the_stamp_holds_both_nonnegative_numbers_and_turns_the_guard_on():
+    assert moxi_turns.RUN_LIMIT_ENV == rl.RUN_LIMIT_ENV
     stamped = rl.run_limit_stamp(60, 8)
     assert rl.read_stamp(stamped) == rl.Stamp(60, 8)
     assert rl.stamped({rl.RUN_LIMIT_ENV: stamped}) is True
