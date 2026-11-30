@@ -8,6 +8,7 @@
     moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
                            [--as NAME]
+    moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
@@ -1380,6 +1381,50 @@ def _commission(args, out) -> int:
     for one in made.oversized:
         print(sizing.oversized_line(one, made.slice_minutes), file=out)
     _warn_of(made.failed, args.prog, args.verb)
+    if made.act_line is not None:
+        print(made.act_line, file=out, flush=True)
+    return codes.OK
+
+
+# -- claim -------------------------------------------------------------------------------
+
+def _declare_claim(verbs) -> None:
+    said = ("Record that you work on a build, in a role: run it first, from the build's "
+            "worktree. It records the session turns finds above the command and prints "
+            "the act's line last; with no session found it still records the claim, "
+            "and the build shows no session for it.")
+    parser = verbs.add_parser("claim", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose open build you work on, B<n>; given "
+                             "with ROUND")
+    parser.add_argument("--role", metavar="ROLE",
+                        help="the role you work in, one the round's flow gives a "
+                             "stage's step from build on (default: builder)")
+    _writes(parser)
+
+
+def _claim(args, out) -> int:
+    from . import acts, claiming
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="claim")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a claim is of one build",
+                          f"moxi rounds claim {name} B<n>, or moxi rounds claim in the "
+                          "build's worktree")
+    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role)
+    _warn_of(claimed.failed, args.prog, args.verb)
+    if not claimed.caller.has_session:
+        print(acts.no_session_line("claim"), file=out)
+    print(claimed.line, file=out, flush=True)
     return codes.OK
 
 
@@ -2251,8 +2296,8 @@ def _list_questions(args, out) -> int:
 
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
-                                  _declare_commission, _declare_check, _declare_finish,
-                                  _declare_merge_target, _declare_ask,
+                                  _declare_commission, _declare_claim, _declare_check,
+                                  _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
                                   _declare_queue, _declare_line, _declare_land, _declare_serve,
@@ -2261,7 +2306,8 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
 
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
-                               "commission": _commission, "check": _check,
+                               "commission": _commission, "claim": _claim,
+                               "check": _check,
                                "finish": _finish, "merge-target": _merge_target,
                                "ask": _ask, "rule": _rule,
                                "mark": _mark, "drop": _drop, "next": _next,

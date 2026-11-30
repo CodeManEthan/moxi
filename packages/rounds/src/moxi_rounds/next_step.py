@@ -19,9 +19,11 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   step that is not waiting), and for the
   step that verifies the design the `pass` asked for, `why`, the two frozen `files` a
   re-check compares, and `instead`, what is done in place of a pass.
-- `ci` and `owes`: in the `check` group of a build whose repo declares `ci`, its newest
+- `ci`, `claim` and `owes`: in the `check` group of a build whose repo declares `ci`, its newest
   read of CI and what each form of the gate still owes at the tip. In the
-  `verify-build` group, `owes` says why the build's verification does not count at its
+  `verify-build` group, `claim` is the command its checker runs first, naming the
+  step's role from the round's flow, so the build records who verifies it, and `owes`
+  says why the build's verification does not count at its
   tip, with the range a re-check reads, and once a report of the build is on record
   the group's tier is the one a re-check is held to. While the target's move owes the
   build a re-check, the group of the step whose report owes it, the build's
@@ -269,6 +271,9 @@ def _verify_build(found: showing.Shown, step: steps.Step) -> dict:
             **_checklist_of(found, step, checklist.BUILDING, verifies=True)}
     if build is None or build.ended is not None:
         return said
+    role = (step.entry or {}).get("by")
+    if isinstance(role, str) and role:
+        said["claim"] = f"moxi rounds claim {found.name} {step.stage} --role {role}"
     said["reads"] = [f"the diff {build.base[:7]}..{build.branch}", *said["reads"]]
     if drift.newest_verdict(found.state, build) is not None:
         said["tier"] = model_tiers.held_to(found.state.steps, steps.VERIFY_BUILD,
@@ -613,6 +618,8 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             lines.append(f"questions: {', '.join(group['questions'])}")
         if group.get("export") is not None:
             lines.append(f"export: {group['export']}")
+        if group.get("claim") is not None:
+            lines.append(f"claim: {group['claim']}, first")
         if group["write"] is not None or group["reads"]:
             lines.append(f"reads: {'; '.join(group['reads']) or 'nothing named'}")
         if group["write"] is not None:

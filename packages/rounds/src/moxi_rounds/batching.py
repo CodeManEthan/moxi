@@ -1671,7 +1671,14 @@ class _Pass:
             done = ci.newest(view.state, stage, tip)
             if done is not None and done.get("candidate") == batch.candidate:
                 return None
-            return entries
+            build = builds.current(view.state, stage)
+            first = (None if build is None
+                     else checking.first_commit_at(QueueGit(self.root), build.base, tip))
+            if first is None:
+                return entries
+            return [one if one.type != checking.RAN else
+                    write.Entry(one.type, {**one.fields, "first_commit_at": first})
+                    for one in entries]
 
         write.record(_where(name, self.settings), by=LANDER, event=event, env=self.env)
 
