@@ -39,6 +39,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
+from moxi import harnesses as harness_table
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -70,6 +71,13 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
 def catalog_row(diff: catalog.Diff) -> Row:
     """The doctor row of one harness's `--help` diff."""
     name = f"catalog.{diff.harness}"
+    facts = harness_table.known().get(diff.harness)
+    if facts is None or not (facts.programs or facts.tool_marks):
+        detail = (f"catalog {diff.harness} has no harnesses row naming its programs, so "
+                  "the agent test can't tell its shells from yours; add one: moxi config "
+                  f"set moxi harnesses --add '{{name = \"{diff.harness}\", programs = "
+                  "[...]}'")
+        return Row(MODULE, name, "warn", detail)
     if diff.missing:
         command = catalog.load(diff.harness).command or diff.harness
         return Row(MODULE, name, "off", f"{command} is not on PATH")

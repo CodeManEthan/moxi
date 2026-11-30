@@ -115,7 +115,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import exit as codes
-from moxi import modules
+from moxi import harnesses as harness_table, modules
 
 from . import catalog, listeners, quiet, selfrecycle, slots, store, target
 
@@ -643,23 +643,29 @@ def claude_projects(cache: Any, row: store.LaunchRow) -> str | None:
     root it is configured with."""
     recorded = {name: value for name, value in (row.base_env or {}).items()
                 if value is not None}
-    config = recorded.get("CLAUDE_CONFIG_DIR") or row.env.get("CLAUDE_CONFIG_DIR")
+    variable = harness_table.built_in()["claude"].own_dir_env
+    config = recorded.get(variable) or row.env.get(variable)
     rule = getattr(cache, "projects_root", None)
     if not config or rule is None:
         return None
-    env = {"CLAUDE_CONFIG_DIR": config}
-    if recorded.get("HOME"):
-        env["HOME"] = recorded["HOME"]
-    return rule(env)
+    launch_env = dict(row.env)
+    launch_env.update(recorded)
+    launch_env[variable] = config
+    home = harness_table.own_dir("claude", launch_env)
+    assert home is not None
+    return str(home / "projects")
 
 
 def codex_sessions(row: store.LaunchRow, env: Mapping[str, str]) -> str:
     """The Codex home's sessions directory a Codex launch writes to: `CODEX_HOME` from the
     launch's recorded environment, else this process's, else `~/.codex`."""
-    home = ((row.base_env or {}).get("CODEX_HOME") or row.env.get("CODEX_HOME")
-            or env.get("CODEX_HOME"))
-    root = Path(home) if home else Path(env.get("HOME") or Path.home()) / ".codex"
-    return str(root / "sessions")
+    launch_env = dict(env)
+    launch_env.update(row.env)
+    launch_env.update({name: value for name, value in (row.base_env or {}).items()
+                       if value is not None})
+    home = harness_table.own_dir("codex", launch_env)
+    assert home is not None
+    return str(home / "sessions")
 
 
 # -- by hand ----------------------------------------------------------------------------

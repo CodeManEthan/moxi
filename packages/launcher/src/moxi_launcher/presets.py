@@ -57,7 +57,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from moxi import exit as codes
-from moxi import files, modules
+from moxi import files, modules, place
 from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
@@ -1442,24 +1442,11 @@ def roles(harness: str, *, cwd: str | os.PathLike | None = None,
 
 
 def _agents_dir(harness: str, env: Mapping[str, str]) -> Path | None:
-    configured = ""
     try:
-        core = load_config("moxi", Schema.from_resource("moxi", "settings.toml"),
-                           env=env)
-        for entry in core["harnesses"]:
-            if isinstance(entry, dict) and entry.get("name") == harness:
-                configured = str(entry.get("agents") or "")
-                break
-    except (ConfigError, OSError, KeyError):
-        configured = ""
-    if configured:
-        return Path(configured).expanduser()
-    if harness == "claude":
-        base = env.get("CLAUDE_CONFIG_DIR")
-        return (Path(base).expanduser() if base else Path.home() / ".claude") / "agents"
-    if harness == "codex":
-        return Path.home() / ".codex" / "agents"
-    return None
+        row = place.harnesses(env=env)[0].get(harness)
+    except (ConfigError, OSError, KeyError, LookupError):
+        return None
+    return None if row is None else row.agents
 
 
 def _front_matter_name(file: Path) -> str | None:
