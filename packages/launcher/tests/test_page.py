@@ -38,7 +38,7 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
           "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
           "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-          "/api/running", "/api/events"]
+          "/api/running", "/api/queue", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
@@ -150,7 +150,8 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
         "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove"}
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
-    assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running"]
+    assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running",
+                                                       "queue"]
     assert routes["/api/launches"]["query"]["request"]["type"] == "string"
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
 
@@ -163,8 +164,9 @@ def test_the_removed_keep_warm_route_is_not_found():
 
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
-    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js", "project-facts.js",
-                                  "prompt.js", "running.js", "sessions.js", "state.js"]
+    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js",
+                                  "project-facts.js", "prompt.js", "queue.js", "running.js",
+                                  "sessions.js", "state.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
@@ -1179,11 +1181,12 @@ def test_the_announcement_names_the_page_and_the_ui_link():
 def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_state():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "sessions",
-                                      "state", "project-facts"}
+    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "queue",
+                                      "sessions", "state", "project-facts"}
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
         "page": "page", "prompt": "block", "running": "block", "launches": "block",
-        "sessions": "block", "state": "inline", "project-facts": "inline"}
+        "queue": "block", "sessions": "block", "state": "inline",
+        "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1200,6 +1203,10 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
     assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (
         "Launches", True, "row", 999)
     assert launches["attributes"]["open"]["type"] == "bool"
+    queued = module.COMPONENTS["queue"]
+    assert (queued["title"], queued["home"]) == ("Queue", True)
+    assert "home_as" not in queued and "order" not in queued
+    assert queued["attributes"]["open"]["type"] == "bool"
     assert module.OPTIONAL["sessions"].startswith("The latest thing said in each running")
     assert module.COMPONENTS["state"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "a session id"}}
@@ -1208,7 +1215,8 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
     assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",
-                                                  "sessions", "state", "project-facts"}
+                                                  "queue", "sessions", "state",
+                                                  "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
