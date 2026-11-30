@@ -869,6 +869,8 @@ def remove(job_id: str, *, end: bool = False,
            env: Mapping[str, str] | None = None) -> Said:
     """Take a job out: one with no run going, or with `end` a running one, whose run is
     ended first."""
+    from . import tick
+
     conn = store.connect(env=env)
     try:
         job = _found(conn, job_id)
@@ -894,10 +896,14 @@ def remove(job_id: str, *, end: bool = False,
                 lines.append(f"{job_id} stays running until its run ends (ended by hand; "
                              "its session still runs); it is removed then")
                 return Said(tuple(lines), {"outcome": "ending", "job": new.as_json()})
+        text = f"queue: {job.chain}: {job.job_id} ended removed."
         new = queue_store.update(conn, job.seq, expect=tuple(
             s for s in queue_store.STATES if s not in queue_store.ENDED),
             state="removed", reason="removed by hand",
-            events=[queue_store.NewEvent("removed", detail)])
+            events=[queue_store.NewEvent("removed", detail),
+                    *tick.notices(conn, job, text, f"removed:{job.seq}", end=True)])
+        if new is not None:
+            tick._chain_done(conn, new)
     finally:
         conn.close()
     if new is None:
