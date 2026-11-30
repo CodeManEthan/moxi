@@ -70,7 +70,8 @@ lower-case letters, digits and `-`.
 |---|---|
 | `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), and `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist) |
 | `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for; with no round, in a build's worktree, the round of the open build on the branch checked out there |
-| `moxi rounds queue [--repo KEY] [--resume]` | show each queue project's queue, its lander, a pause, the running batch and the members in the order they are taken; start a lander where a member waits and none runs; with `--resume`, lift a pause |
+| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered]` | show each queue project's queue, its lander, a pause, the running batch and the members in the order they are taken; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, append dropped records for stale notices without deleting the log |
+| `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers and record who set it |
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
@@ -1143,7 +1144,9 @@ many landings came after it unread), the last landing with its candidate's run (
 that was carried says `carried onto` the head), and the
 messages no
 name received, each send named, with a fix for a name comms has never seen bound and for
-a refused credential. `--resume` lifts a pause.
+a refused credential. Only notices after the lander's last successful send are shown;
+a notice held for a cold session is not undelivered. `--resume` lifts a pause, and
+`--drop-undelivered` appends dropped records for stale notices without deleting the log.
 
 ## Generated files
 
@@ -1650,15 +1653,24 @@ default, 1, one run holds the lock at a time. The first place is `check.lock` in
 folder of lock files and the k-th `check-<k>.lock`, each with its holder record beside it
 (`check.holder.json`, `check-<k>.holder.json`). Runs take places in the order they asked
 for them, but a lander's run goes ahead of every check waiting, landers among
-themselves in their order.
+themselves in their order. Within those groups, a higher-priority ticket goes first and
+equal priorities stay FIFO. `moxi rounds line --first ROUND STAGE` raises a waiting
+ticket's priority and records who set it; a running waiter keeps the old code and
+competes under its old order until it ends. The lock still prevents two runs at once.
 
 A run that would be alone takes the first place and reads no memory. A run starts beside
 others only when its command's table and every running one declare `memory_mib`, and the
 free memory, read then as psutil's available memory, is at least `check_lock.need_mib`,
 or, with 0, the sum of its `memory_mib` and theirs. It takes the lowest free place;
-otherwise it stays first in line and reads again every half second. Every held place
-counts, whatever `at_once` says now, so lowering it starts nothing beside a running
-check: setting it back to 1 is the way back, and nothing running is stopped.
+otherwise it stays first in line and reads again every half second. A waiter ends when
+the line shows no progress for six hours, with a refusal naming the lock or lane it
+waited for and a way to run the check again. Removing a ticket ahead or changing a
+holder or its run restarts the six hours, so a moving line has no total wait limit.
+This limit applies to check-line waits here and on a lane's machine. The near side's
+wait for a lane's frames and a lane run's wait for `shared_lock` have no deadline.
+Every held place counts, whatever `at_once` says now, so lowering it starts nothing
+beside a running check: setting it back to 1 is the way back, and nothing running is
+stopped.
 
 ```toml
 [check_lock]

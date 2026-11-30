@@ -179,7 +179,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import (builds, checking, ci, drift, finish_gates, finish_lock, finishing,
+from . import (builds, check_line, checking, ci, drift, finish_gates, finish_lock, finishing,
                folders, leads, places, queue_ci, queue_file, queue_log, rebuilding,
                removal, telling, write)
 from . import failures as failing
@@ -215,6 +215,8 @@ PUSHED, LOCAL, READ, RERUN = "pushed", "local", queue_file.READ_KIND, "rerun"
 #: target.
 REACH, CARRY = "reach", "carry"
 PUSH_FAILED, READ_FAILED = "push failed", "read failed"
+#: A local check that kept its batch in place because the check line stalled.
+LOCAL_WAIT = "local wait"
 FAILURES, EXCUSED = "failures", "excused"
 #: A target's head given up: no longer pushed, nor owed a read.
 GAVE_UP = "gave up"
@@ -522,7 +524,7 @@ class _Pass:
         values = {"round": f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,
                   "root": str(self.root), "branch": target if head else batch.branch,
                   "tip": commit, "into": target, "base": batch.main}
-        local = self.ci.local(self.place, values)
+        local = self.attempt_local(batch, values)
         if local is None:
             return None
         fields = {"kind": LOCAL, "argv": list(local.argv), "exit_code": local.exit_code,
@@ -533,6 +535,17 @@ class _Pass:
         self.run_event(batch, LOCAL, **{key: value for key, value in fields.items()
                                         if key != "kind"})
         return batch.run
+
+    def attempt_local(self, batch: queue_file.Batch, values: dict) -> queue_ci.Local | None:
+        """Run local CI, or record a stalled check-line refusal and leave the batch for
+        the next lander pass."""
+        try:
+            return self.ci.local(self.place, values)
+        except check_line.NotFree as exc:
+            self.run_event(batch, LOCAL_WAIT, commit=values.get("tip"), reason=exc.words)
+            self.say(f"lander of {self.repo}: batch {batch.id}: local CI {exc.words}; "
+                     "trying again at the next pass")
+            return None
 
     def names(self, said: str, member: tuple[str, str, str],
               batch: queue_file.Batch) -> bool:
@@ -562,7 +575,8 @@ class _Pass:
             self.check(batch)
             return
         if self.has_local and _newest(batch.runs, LOCAL) is None:
-            self.run_local(batch, str(batch.candidate))
+            if self.run_local(batch, str(batch.candidate)) is None:
+                return
         try:
             read = self.ci.read(self.place, batch.candidate)
         except ci.ReadFailed as exc:
@@ -667,7 +681,8 @@ class _Pass:
         if rerun is None:
             said = self.ci.rerun(self.place, read.runs, failed=True) if ci_red else None
             if local_red:
-                self.run_local(batch, str(batch.candidate))
+                if self.run_local(batch, str(batch.candidate)) is None:
+                    return
             self.run_event(batch, RERUN, why=RED_WHY, runs=list(read.runs) if ci_red else [],
                            local=local_red, at_s=self.clock(),
                            code=None if said is None else said.code,
@@ -685,7 +700,9 @@ class _Pass:
         else:
             failures = list(found.get("failures") or [])
         moved = QueueGit(self.root).branch(target) not in (None, batch.main)
-        own = self.target_failures(batch, local=local_red, push=not moved)
+        own, stalled = self.target_failures(batch, local=local_red, push=not moved)
+        if stalled:
+            return
         if own is None:
             if moved:
                 self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
@@ -729,23 +746,27 @@ class _Pass:
         return self.clock() - float(rerun.get("at_s") or 0) >= ABSENT_S
 
     def target_failures(self, batch: queue_file.Batch, *, local: bool,
-                        push: bool) -> list[dict] | None:
+                        push: bool) -> tuple[list[dict] | None, bool]:
         """The target's failures at the batch's `M`: those of its full run there
         (`read_head`, which, with `push`, pushes `M` when it has no run), and, with
-        `local`, `local` when `ci.local` fails at `M`. None until all are known."""
+        `local`, `local` when `ci.local` fails at `M`. The failures (None until the
+        full run is known), and whether the local check stalled waiting for the check
+        line and recorded `local wait` for the next pass."""
         head = batch.main
         known = self.read_head(head, push=push)
         if known is None:
-            return None
+            return None, False
         own = list(known.get("failures") or [])
         if local:
             ran = _newest([one for one in queue_file.read(self.repo, self.env).head_runs
                            if one.get("head") == head], LOCAL)
             if ran is None:
                 ran = self.run_local(batch, head, head=True)
-            if ran is not None and ran.get("exit_code") != 0:
+            if ran is None:
+                return None, True
+            if ran.get("exit_code") != 0:
                 own.append({"job": LOCAL_JOB, "test": None})
-        return own
+        return own, False
 
     def waits_for(self, target: str, head: str) -> str:
         """What a red batch whose `M` is `head` waits on, naming `M` as given up when
@@ -1266,7 +1287,10 @@ class _Pass:
             self.record_carry(batch, carried=False, why=merge_why, **common)
             self.end_moved(batch)
             return None
-        local_fields, local_why = self.carry_local(batch, str(commit), head)
+        local_result = self.carry_local(batch, str(commit), head)
+        if local_result is None:
+            return None
+        local_fields, local_why = local_result
         if local_why is not None:
             self.record_carry(batch, carried=False, why=local_why, commit=commit,
                               **common, **local_fields)
@@ -1390,14 +1414,14 @@ class _Pass:
         return f"Merge branch '{build.branch}'"
 
     def carry_local(self, batch: queue_file.Batch, commit: str, head: str
-                    ) -> tuple[dict, str | None]:
+                    ) -> tuple[dict, str | None] | None:
         """`ci.local` at the carry's merge, when the project declares one. The fields
         a local run event holds, and why it failed (None when it passed or none ran)."""
         if not self.has_local:
             return {}, None
         ran = self.local_at(batch, commit, base=head)
         if ran is None:
-            return {}, None
+            return None
         fields = {"argv": list(ran.argv), "exit_code": ran.exit_code,
                   "duration_s": ran.duration_s, "output": ran.output,
                   **{key: ran.held[key] for key in LOCK_FIELDS if key in ran.held}}
@@ -1414,7 +1438,7 @@ class _Pass:
         values = {"round": f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,
                   "root": str(self.root), "branch": batch.branch, "tip": commit,
                   "into": target, "base": base}
-        return self.ci.local(self.place, values)
+        return self.attempt_local(batch, values)
 
     def at_commit(self, commit: str) -> None:
         """The lander's worktree, detached at `commit`, with no merge in progress."""

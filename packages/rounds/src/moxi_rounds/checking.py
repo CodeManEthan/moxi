@@ -51,7 +51,9 @@ and to append:
    when given, else the check's or the step's own `timeout_s`, else
    `DEFAULT_TIMEOUT_S`, the run's whole process group gets SIGINT, the signal test
    runners stop cleanly on, and `GRACE_S` later SIGKILL (on Windows the tree is ended
-   at once). The limit counts the run only, never the wait for the lock.
+   at once). A check-lock wait refuses after `check_line.STALL_S` seconds without line
+   progress and names what it waited for. Each removed ticket and each holder or run
+   change restarts that clock, so a moving line has no total wait limit.
 3. Under the lock again: the tip must still be `T` and the worktree still clean, so the
    commit recorded is what ran. If either changed, nothing is recorded and the verb says
    so. Otherwise `check.ran` is appended with the stage, the step, `T`, the merge-base,
@@ -804,8 +806,10 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
-        raise Refused([Unmet(exc.words, f"run it again once those are done: {held.again}, "
-                             "or leave --no-wait out to wait in line")]) from None
+        fix = (f"run the check again: {held.again}" if exc.timed_out else
+               f"run it again once those are done: {held.again}, or leave --no-wait out "
+               "to wait in line")
+        raise Refused([Unmet(exc.words, fix)]) from None
 
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
