@@ -58,6 +58,8 @@
   every end. A caller that passes them needs `moxi>=0.1.12`.
 - The ending of a set of processes is one piece of code, shared by the watchdog of
   `spawn(..., lifeline="watch")` and `run`'s `end_leftovers`.
+- `moxi.proc.run` writes a str on stdin as UTF-8 and keeps the newlines in that str.
+  On Windows the text-mode pipe had turned each `\n` into `\r\n`.
 - Two core settings say how Moxi shows a time: `time.zone` (an IANA name, or `machine`)
   and `time.clock` (`12-hour`, `24-hour` or `machine`), both `machine` by default and
   shown first in Settings > core. `machine` is read from the machine's own settings, not

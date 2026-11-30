@@ -27,6 +27,7 @@ cheap.
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -76,7 +77,8 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         end_leftovers: bool = False) -> subprocess.CompletedProcess:
     """Run `argv` to its end, or kill everything it started once `timeout_s` seconds pass.
 
-    stdin is closed (`/dev/null`), or a pipe fed `stdin_data` and then closed. With `capture`
+    stdin is closed (`/dev/null`), or a pipe fed `stdin_data` and then closed. A str is
+    written as UTF-8 with the newlines it contains, not the platform's line ending. With `capture`
     stdout and stderr are collected; without it they are this process's own. Output is
     `str` when `stdin_data` is a `str` and `bytes` otherwise. With `output`, a file path,
     stdout and stderr both go straight to that file instead, whatever `capture` says, so
@@ -146,6 +148,11 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     job = None
     ended = False
     try:
+        # Text mode would turn each `\n` into `\r\n` on Windows. Rewrap stdin so the
+        # bytes are the UTF-8 of the string as given. Output decoding stays as it is.
+        if text and proc.stdin is not None:
+            proc.stdin = io.TextIOWrapper(
+                proc.stdin.detach(), encoding="utf-8", newline="", write_through=True)
         if _WINDOWS:
             from . import _win
 

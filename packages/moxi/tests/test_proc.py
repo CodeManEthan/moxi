@@ -78,6 +78,20 @@ def test_run_feeds_bytes_input():
     assert fed.stdout == b"\x00\x01"
 
 
+def test_run_feeds_text_with_the_newlines_it_was_given():
+    """A str on stdin comes back as that UTF-8, newlines included.
+
+    The second child prints ``repr`` of the bytes it read. Text-mode output would turn
+    ``\\r\\n`` back into ``\\n`` and hide a translation."""
+    echo = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
+    fed = proc.run([PY, "-c", echo], timeout_s=10, stdin_data="a\nb\n")
+    assert fed.stdout == "a\nb\n"
+    show = ("import sys; sys.stdout.buffer.write("
+            "repr(sys.stdin.buffer.read()).encode('ascii'))")
+    proof = proc.run([PY, "-c", show], timeout_s=10, stdin_data="a\nb\n")
+    assert proof.stdout == repr(b"a\nb\n")
+
+
 def test_run_closes_stdin_without_input():
     done = proc.run([PY, "-c", "import sys; print(repr(sys.stdin.read()))"], timeout_s=30)
     assert done.stdout.strip() == b"''"
