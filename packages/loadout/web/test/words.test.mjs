@@ -6,6 +6,11 @@ import {
   namesLine, parentOf, sectionWord, stateWord, WORD_ORDER, wordRank,
 } from "../src/words.ts";
 
+test("harness names are raw until page data supplies them", () => {
+  assert.equal(harnessWord("claude"), "claude");
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+});
+
 test("the kind words, one table", () => {
   assert.deepEqual(Object.fromEntries(Object.entries(KIND_WORDS).map(([kind, w]) => [kind, [w.one, w.folded]])), {
     skill: ["skill", "Skills"], agent: ["agent", "Agents"], hook: ["hook", "Hooks"],

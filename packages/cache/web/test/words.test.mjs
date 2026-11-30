@@ -10,6 +10,11 @@ const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slic
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
 
+test("harness names are raw until page data supplies them", () => {
+  assert.equal(harnessWords("claude"), "claude");
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+});
+
 test("a day against today, each side of it", () => {
   assert.equal(dayWord("2026-11-10", TODAY), "today");
   assert.equal(dayWord("2026-11-09", TODAY), "yesterday");

@@ -25,6 +25,11 @@ const TODAY = "2026-11-08";
 const NOW = at("2026-11-08 19:10");
 const NONE = queryOf(NO_FILTERS, TODAY, UTC);
 
+test("harness names are raw until page data supplies them", () => {
+  assert.equal(harnessWords("claude"), "claude");
+  setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+});
+
 const row = (session, changed, over = {}) => ({
   harness: "claude", session, path: `/root/${session}.jsonl`, changed, size: 100, subagents: 0,
   folder: "/work/proj-a", started: changed - 600, by_program: null, name: null, model: "model-1",

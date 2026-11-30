@@ -20,6 +20,11 @@ const PLACES = { state: "up", detail: null, projects: true, actor: "operator", h
                           place("proj-b", "/srv/proj-b")], listed: LISTED, unread: null };
 const field = (name, extra = {}) => ({ name, type: "string", default: null, values: null, ...extra });
 
+test("harness names are raw until page data supplies them", () => {
+  assert.equal(harnessName("claude"), "claude");
+  setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+});
+
 /** Reads that answer from a table by `module path`, and say what was asked. */
 function reads(table) {
   const asked = [];

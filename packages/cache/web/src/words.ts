@@ -123,9 +123,8 @@ export function lifetimeWords(ttl: number): string {
 
 // --- names --------------------------------------------------------------------------------
 
-/** Each harness as the Sessions page names one: `Claude Code`, `Codex`, `OpenCode`; one
- * the page does not know, as the record carries it. */
-let HARNESS_WORDS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+/** Names supplied by the page data; before that arrives, a harness keeps its raw name. */
+let HARNESS_WORDS: Record<string, string> = {};
 
 export function setHarnessWords(value: unknown): void {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;

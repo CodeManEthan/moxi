@@ -20,6 +20,7 @@ const at = (hhmm, day = TODAY) => Date.parse(`${day}T${hhmm}:00Z`) / 1000;
 const ID = "aaaaaaaa-1111-4111-8111-111111111111";
 
 test("harness names come from the page data", () => {
+  assert.equal(harnessName("claude"), "claude");
   setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
                     grok: "Grok Build", copilot: "Copilot CLI" });
   assert.deepEqual(["claude", "codex", "opencode", "grok", "copilot", "unlisted", ""].map(harnessName),

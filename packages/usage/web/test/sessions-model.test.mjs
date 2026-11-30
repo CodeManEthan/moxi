@@ -7,6 +7,7 @@ import {
 import { setHarnessNames } from "../src/harness-names.ts";
 import { START } from "../src/filter-model.ts";
 import { rowName } from "../../../sessions/web/src/list.ts";
+import { setHarnessNames as setSessionHarnessNames } from "../../../sessions/web/src/harness-names.ts";
 
 const UTC = {
   time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
@@ -30,8 +31,10 @@ const answer = (rows, extra = {}) => ({ since: null, until: null, tz: "UTC", fil
 const name = (over, today = TODAY) => sessionName(ref(over), today, UTC);
 
 test("session harness names come from the page data", () => {
+  assert.equal(sessionHarness("claude"), "claude");
   setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
                     grok: "Grok Build", copilot: "Copilot CLI" });
+  setSessionHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
   assert.deepEqual(["claude", "codex", "opencode", "grok", "copilot", "unlisted"].map(sessionHarness),
                    ["Claude Code", "Codex", "OpenCode", "Grok Build", "Copilot CLI", "unlisted"]);
 });

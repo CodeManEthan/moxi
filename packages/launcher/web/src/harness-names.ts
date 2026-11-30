@@ -1,6 +1,4 @@
-let names: Record<string, string> = {
-  claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code",
-};
+let names: Record<string, string> = {};
 
 export function setHarnessNames(value: unknown): void {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
