@@ -49,7 +49,9 @@ A guard that declared ``on_error = "deny"`` holds when the host can't answer. Th
 ``match``) of every entry the host hands ``refuse_table`` at launch, as base64url of its
 JSON and fixed for the launch
 like the matcher: a host with no window hands it the removal, no-nested-agents and
-ask-step entries (``on_error = "deny"`` there) and the stand-ins too. A ping
+ask-step entries (``on_error = "deny"`` there) and the stand-ins too. The ping reads
+both forms of that value: the base64url form, and a value starting with ``[`` read as
+the JSON a host from before the upgrade wrote. A ping
 that gets no answer (no host, a host fault, or its wait passed) refuses the call when one
 of those rows covers it, by the rule the host matches with, and prints nothing otherwise,
 so the call runs. A call or a table it can't read refuses. A deny guard turned off later

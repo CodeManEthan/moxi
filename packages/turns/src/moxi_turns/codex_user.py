@@ -825,7 +825,8 @@ def _not_installed_row(row_type, module, env: Mapping[str, str] | None):
 
 
 __all__ = ["ASK_TIMEOUT_S", "CODEX_HOME_ENV", "CONFIG_FILE", "CodexConfigError",
-           "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "RUN_ROW", "TIMEOUT_S", "ask", "codex_dir",
+           "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "RUN_ROW", "TIMEOUT_S",
+           "ask", "codex_dir",
            "NOT_INSTALLED", "NO_UNIX_SOCKETS", "command_line", "command_words",
            "files_status", "find",
            "find_program", "group_hash", "installed", "is_ours", "patterns", "ping_argv",

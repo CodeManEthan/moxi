@@ -5,7 +5,11 @@ Windows. On Linux and macOS it uses the account's login shell when that is sh,
 bash, zsh or PowerShell, with a POSIX fallback. :func:`hook_shell` mirrors that
 rule. POSIX commands use shell quoting, PowerShell commands use its call form,
 and cmd commands use the Microsoft C runtime form. Each form refuses a word its
-shell cannot carry intact.
+shell cannot carry intact: the POSIX form refuses only an empty word; the
+PowerShell form refuses an empty word, a word holding a double quote, and a
+word holding a space or tab that ends in a backslash; the cmd form refuses an
+empty word, a word holding `%`, a double quote, `&`, `|`, `<`, `>` or `^`, and
+a word holding a space or tab that ends in a backslash.
 
 This is Codex's rule, and a later Codex may change it. The hook run check catches
 such a change for the shell this mirror names.

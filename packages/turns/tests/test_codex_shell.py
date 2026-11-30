@@ -124,6 +124,8 @@ def test_each_form_refuses_the_words_its_shell_cant_carry(kind, word):
         codex_shell.command_line([word], kind)
     assert repr(word) in str(caught.value)
 
+
+def test_a_refusal_names_the_shells_program():
     shell = codex_shell.HookShell(codex_shell.CMD, "cmd.exe", ("/c",))
     with pytest.raises(codex_shell.CommandFormError) as named:
         codex_shell.command_line(["50%"], shell)
@@ -248,6 +250,23 @@ def test_a_ping_at_a_spaced_path_runs_under_the_shell_codex_picks_here(tmp_path)
 def test_a_command_naming_a_missing_program_fails_the_check(tmp_path):
     name = "moxi-turns-ping.exe" if os.name == "nt" else "moxi-turns-ping"
     argv = [str(tmp_path / "dir with space" / name), "--guards-only", "--harness", "codex"]
+    codex_user.place(ping=argv)
+    ok, said = codex_user.run_check()
+    assert not ok
+    assert codex_shell.hook_shell().program in said
+    assert "exit" in said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a stand-in script is POSIX here")
+def test_a_ping_whose_interpreter_wont_start_fails_the_check(tmp_path):
+    program = tmp_path / "dir with space" / "moxi-turns-ping"
+    program.parent.mkdir(parents=True)
+    program.write_text(
+        "#!/bin/sh\n"
+        'exec /no-such-dir/moxi-turns-interpreter -c pass "$@"\n'
+    )
+    program.chmod(0o755)
+    argv = [str(program), "--guards-only", "--harness", "codex"]
     codex_user.place(ping=argv)
     ok, said = codex_user.run_check()
     assert not ok
