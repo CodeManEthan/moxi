@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -845,7 +846,7 @@ def test_git_keeps_the_users_own_ssh_and_else_runs_ssh_in_batch_mode(demo, tmp_p
     mine = tmp_path / "mine-ran"
     user_ssh = _ssh_script(tmp_path / "user-ssh", mine)
     if how == "core.sshCommand":
-        git(repo, "config", "core.sshCommand", str(user_ssh))
+        git(repo, "config", "core.sshCommand", shlex.quote(str(user_ssh)))
     elif how == "GIT_SSH":
         monkeypatch.setenv("GIT_SSH", str(user_ssh))
     moxi_repo.git(repo, "ls-remote", "ssh://example.invalid/x.git")
