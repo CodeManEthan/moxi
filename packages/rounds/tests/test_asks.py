@@ -11,6 +11,7 @@ from test_page_answers import OTHER, Comms, rounds  # noqa: F401 -- the fixtures
 
 from moxi_rounds import (answering, api, asking, asks, folders, index, log, moving,
                          questions, ruling, telling)
+from moxi_rounds.cli import main
 
 SENDER = "asker-1"
 
@@ -163,6 +164,34 @@ def test_record_puts_each_ref_with_the_message(rounds):
     exported = next(one for one in api.questions(ROUND)["entries"]
                     if one["id"] == "Q1")
     assert exported["put"] == ["comms:4243"]
+
+
+def test_a_put_that_fails_after_the_post_gives_the_command_that_records_it(
+        rounds, monkeypatch, told):
+    plan = asks.prepare(request(on=ROUND, asks=[f"{ROUND}:Q1"]))["plan"]
+    from moxi_rounds.errors import Locked
+
+    real = asks.put
+
+    def busy(*_args, **_kwargs):
+        raise Locked("the round's lock", "another act", 5.0)
+
+    monkeypatch.setattr(asks, "put", busy)
+    answer = asks.record(plan, "4245")
+    monkeypatch.setattr(asks, "put", real)
+
+    command = f"moxi rounds mark {ROUND} Q1 --put --record comms:4245"
+    assert answer["commands"] == [command]
+    assert "Q1 not marked as put" in answer["failed"]
+    assert question(ROUND, "Q1").put == ()
+
+    assert main(["mark", ROUND, "Q1", "--put", "--record", "comms:4245"]) == 0
+    assert question(ROUND, "Q1").put == ("comms:4245",)
+
+    reply = asks.replied({"reply_id": "4246", "referent_id": "4245", "by": "you"})
+    found = question(ROUND, "Q1")
+    assert found.answered.record == "comms:4246" and found.replied is None
+    assert reply["lines"] == [f"{ROUND} Q1 marked answered; atlas-lead told"]
 
 
 def test_a_record_that_fails_gives_the_command(rounds, monkeypatch):

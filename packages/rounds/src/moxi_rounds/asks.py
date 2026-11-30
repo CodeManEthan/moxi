@@ -296,6 +296,12 @@ def _gates(target: str, settings) -> list[str]:
     return [] if unmet is None else [unmet.reason]
 
 
+def _put_command(holder: str, question_id: str, pointer: str) -> str:
+    """The command that records a message's put after the send posted and the put
+    could not be written. It asks no new question."""
+    return f"moxi rounds mark {holder} {question_id} --put --record {pointer}"
+
+
 def _ask_command(target: str, sentence: str, pointer: str) -> str:
     blocks = " --blocks none" if "/" in target else ""
     return (f"moxi rounds ask {target} {shlex.quote(sentence)} --from {pointer}"
@@ -332,6 +338,7 @@ def record(plan, message_id) -> dict:
             raise
         except RoundsError as exc:
             failed.append(f"{_said(holder, question_id)} not marked as put: {exc.reason}")
+            commands.append(_put_command(holder, question_id, pointer))
             continue
         lines.append(f"{_said(holder, question_id)} put by this message")
     return {"lines": lines, "failed": "; ".join(failed) or None, "commands": commands}

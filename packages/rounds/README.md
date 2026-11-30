@@ -103,6 +103,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND unafter:B<n>=B<m> --record PTR` | make a stage wait for one stage fewer |
 | `moxi rounds mark ROUND Q<n> --blocks B<n>[,...]\|all`, `mark ROUND Q<n> --reopen` | make a question hold up more stages, or reopen a parked one or one marked answered |
 | `moxi rounds mark PROJECT P<n> --reopen` | take back the mark that the operator answered a question of the project's list |
+| `moxi rounds mark ROUND\|PROJECT Q<n>\|P<n> --put --record PTR` | record that the message PTR put this question, after a send that posted and could not write the put; a later reply to that message still closes the question |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
 | `moxi rounds mark ROUND B<n> --after B<m>[,...]` | make a stage wait for more stages |

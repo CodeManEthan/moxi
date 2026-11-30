@@ -26,6 +26,7 @@
     moxi rounds rule ROUND|PROJECT Q<n>|P<n> --answered-by REF [--as NAME]
     moxi rounds mark ROUND Q<n> --blocks LIST|all | --reopen [--as NAME]
     moxi rounds mark PROJECT P<n> --reopen [--as NAME]
+    moxi rounds mark ROUND|PROJECT Q<n>|P<n> --put --record PTR [--as NAME]
     moxi rounds mark ROUND --flow NAME [--as NAME]
     moxi rounds mark ROUND --lead NAME [--as NAME]
     moxi rounds mark ROUND B<n> --after LIST [--as NAME]
@@ -829,7 +830,8 @@ def _declare_mark(verbs) -> None:
             "a waiting item done or misfiled, settle a minor decision that is not the "
             "operator's or make a decision major, move a round up to a heavier flow, decide a "
             "thread of the design's "
-            "verification, size a worker's brief, or repair a record: "
+            "verification, size a worker's brief, record that a message put a question, "
+            "or repair a record: "
             "read a build's base again from git, a recorded report again, or the "
             "frozen copy of the design's current version for its digest.")
     parser = verbs.add_parser("mark", help=said, description=said)
@@ -841,7 +843,8 @@ def _declare_mark(verbs) -> None:
                              "B<n>.L<k>; with --done, a waiting item, "
                              "B<n>.W<k>, or a rejected decision's fix, "
                              "B<n>.M<k>; with --misfiled, a waiting item, "
-                             "B<n>.W<k>; with --accept, --reject or --major, a "
+                             "B<n>.W<k>; with --put, a question, Q<n> or P<n>; "
+                             "with --accept, --reject or --major, a "
                              "decision, B<n>.M<k>; with --close or --accept-risk, a "
                              "thread "
                              "of the design's verification, thread:NAME, the name "
@@ -859,6 +862,11 @@ def _declare_mark(verbs) -> None:
                       help="make a parked question open again, or take back the mark "
                            "that the operator answered a question (Q<n>, or P<n> on a "
                            "project) when the answer missed it")
+    form.add_argument("--put", action="store_true",
+                      help="record that the message named by --record put this "
+                           "question to the operator, after a send that posted and "
+                           "could not write that; Q<n> in a round, or P<n> on a "
+                           "project")
     form.add_argument("--after", metavar="LIST",
                       help="the stages the stage B<n> waits for from now on, as "
                            "B1,B3, beside the ones it waits for already; each must "
@@ -953,7 +961,9 @@ def _declare_mark(verbs) -> None:
                              "with --accept, --reject or --major, a pointer to "
                              "where the lead wrote why, of those shapes; "
                              "with --restamp, a pointer to where the lead named what "
-                             "edited the design, of those shapes")
+                             "edited the design, of those shapes; "
+                             "with --put, a pointer to the message that put the "
+                             "question, of those shapes")
     _writes(parser)
 
 
@@ -991,6 +1001,8 @@ def _mark(args, out) -> int:
         return _mark_after(args, out)
     if args.brief is not None:
         return _mark_brief(args, out)
+    if args.put:
+        return _mark_put(args, out)
     if args.record is not None:
         raise BadArgument("--record is not used for a change to a question that "
                           "anyone may make",
@@ -1003,6 +1015,31 @@ def _mark(args, out) -> int:
     print(f"{found.id}: {found.state}   blocks: {questions.said(found.blocks)}",
           file=out)
     _warn_of(marked.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_put(args, out) -> int:
+    """`mark Q<n>|P<n> --put --record PTR`: the message that put the question, written
+    after a send that posted and could not record it."""
+    from . import answering, asks, pointers, questions
+
+    on_a_list = "/" not in args.target
+    kind = questions.PROJECT_ID if on_a_list else questions.ROUND_ID
+    which = "P<n> on a project" if on_a_list else "Q<n> in a round"
+    if not isinstance(args.id, str) or kind.fullmatch(args.id) is None:
+        raise BadArgument(f"{args.id!r} is not a question",
+                          f"name the question as {which}")
+    fix = f"moxi rounds mark {args.target} {args.id} --put --record PTR"
+    why = pointers.unmet(args.record, fix, names="the message that put the question")
+    if why is not None:
+        raise BadArgument(why.reason, why.fix)
+    name, held, _lead = answering.read(args.target, None)
+    if questions.find(held, args.id) is None:
+        show = (f"moxi rounds list {name} --questions" if on_a_list
+                else f"moxi rounds show {name}")
+        raise BadArgument(f"{name} has no question {args.id}", show)
+    asks.put(name, args.id, record=args.record, by=_actor(args))
+    print(f"{args.id} put by {args.record}", file=out)
     return codes.OK
 
 
