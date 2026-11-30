@@ -513,7 +513,7 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "waits": [{"reason": "the design is not verified: it stands at none",
                         "fix": f"moxi rounds next {ROUND}"}]}],
         "close": {"waits": list(closing.waits(showing.show(ROUND).state))},
-        "warnings": []}
+            "warnings": [], "stalls": []}
 
 
 # -- the model of a tier -----------------------------------------------------------------

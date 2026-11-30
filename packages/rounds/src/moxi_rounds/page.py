@@ -184,6 +184,12 @@ ROUND = lb.Out("table", items={
                                                   "state": TEXT}),
     "counts": lb.Out("table", items={"open": lb.Out("int", nullable=True),
                                      "parked": lb.Out("int", nullable=True)}),
+    "stalls": _list(lb.Out("table", items={"name": TEXT, "scope": TEXT, "step": TEXT,
+                                             "since": _s(), "delivery": _list(
+                                                 lb.Out("table", items={
+                                                     "to": _s(), "delivery": TEXT,
+                                                     "owner": BOOL, "why": _s("scrub"),
+                                                     "message_id": _s()}))})),
     "lead": LEAD, "group": TEXT, "phrase": PHRASE, "mine": INT, "last_at": _s(), "rev": TEXT,
     "lines": _list(LINE), "folds": FOLDS, "started_in": STARTED_IN,
 })

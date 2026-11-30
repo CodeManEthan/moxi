@@ -85,6 +85,19 @@ def open_rows(*, env=None) -> list[dict]:
     return [row for row in folded(env=env).values() if row.get("cleared") is None]
 
 
+def stalled_rows(name: str | None = None, *, env=None) -> list[dict]:
+    """Open clocks whose notice threshold was reached, optionally for one round."""
+    rows = [row for row in open_rows(env=env) if row.get("sent") is not None]
+    if name is not None:
+        rows = [row for row in rows if row.get("obligation", [None])[0] == name]
+    return [{"name": row["obligation"][0], "scope": row["obligation"][1],
+             "step": row["obligation"][2], "since": row.get("at"),
+             "delivery": [{key: delivery.get(key) for key in
+                           ("to", "delivery", "owner", "why", "message_id")}
+                          for delivery in (row.get("sent") or {}).get("delivery", [])]}
+            for row in rows]
+
+
 def elapsed(first_at: str, now: float) -> float:
     """Seconds between a record timestamp and `now`; zero for an unreadable stamp."""
     try:
@@ -116,4 +129,5 @@ def operator_wait(group: dict, state) -> bool:
 
 
 __all__ = ["CLEARED", "RECORD", "SEEN", "SENT", "append", "elapsed", "folded",
-           "obligation", "open_rows", "operator_wait", "read", "record_file", "revision"]
+           "obligation", "open_rows", "operator_wait", "read", "record_file", "revision",
+           "stalled_rows"]

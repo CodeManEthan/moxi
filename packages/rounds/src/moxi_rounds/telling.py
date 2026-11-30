@@ -1,44 +1,19 @@
-"""What the lander tells the leads through comms, and the record of every message.
+"""Owner-aware lander notices and their append-only queue record.
 
-**Through comms, when it is installed.** comms is an optional module of rounds. The
-lander runs outside every session, so it sends with comms' `send_as` under `SENDER`,
-the send-only name rounds reserves (`module.RESERVED_NAMES`), posture none. Without
-comms nothing is sent and nothing is recorded: `moxi rounds next` and `moxi rounds
-queue` are then the only places the news shows.
+Each logical notice uses comms' shared teller once, with the configured queue owner as
+a primary recipient and the recorded lead, live builder or director as de-duplicated
+copies. Comms owns retry state under one derived key. A later lander or the rounds timer
+calls `retry_told`; rounds never starts a second timeout or retry machine.
 
-**Only to recorded names.** rounds names no seat: a message goes to a name recorded on
-the build (its builder, from its commission), on the round or the project's record (the
-round's lead, `leads.of`), or in the rounds config (the project's `director`). Each
-name gets its own send, so a name comms refuses does not stop the others. A builder is
-sent to only while it can receive (`Teller.can_receive`): comms reads its name `held`
-by a running session.
+The repo queue keeps each resolved recipient's newest outcome under a stable local key,
+marks the configured owner, and retains earlier tries as history. With no comms it still
+records an unattempted owner obligation. `unresolved` reads failures from the full
+append-only record until a later result or explicit dropped row closes the same key.
+`handover` gives each unresolved pre-owner source to the first configured owner once;
+the source remains unresolved until the drop command records a person's resolution.
 
-**The record** is one `told` event in the repo's queue file per try (`Teller.tell`):
-`key` (the message's own, so it is sent once), `to`, `about`, `text`, and `delivery`,
-what became of it:
-
-- one of comms' deliveries (`live`, `unbound`, `waiting`, ...): the message was posted;
-  `unbound` means no session holds the name and comms keeps the message for its next;
-- `offline`: comms' daemon could not be reached, or could not read the recipient's
-  cache. Nothing was sent; the lander tries it again at each pass (`retry`) for
-  `UNSENT_S` after its first try, then records it `unsent` and stops trying. A message
-  whose reason the lander reads again before each try (the owner's state, for a red
-  spell's notice) and finds gone is recorded `unsent` too. While one is still tried
-  the lander does not exit (`trying`);
-- `refused`: comms refused it (`why` holds its code and words, `never-bound` for a name
-  comms has never seen bound); `error`: the send raised. Neither is tried again and
-  both read as no delivery;
-- `nobody`: there was no name to send to (`why`: no director set, or no lead recorded).
-  Recorded whether or not comms is installed, so `queue` and `next` can say so.
-
-`undelivered(queue)` gives the newest record of each send of a message no name
-received, which `queue` shows: a message is its `about`, `text` and `member`, so a send
-refused beside another of the same text that reached its name is not counted. Old logs
-read the same way.
-
-Only records after the newest successful send by the lander remain in that view. A
-delivery held for a cold session is neither successful nor undelivered, and a dropped
-record is an append-only acknowledgement of an older refusal.
+`undelivered` and `stale` remain compatibility views for old queue records. New queue
+display and resolution use `unresolved`.
 """
 
 from __future__ import annotations

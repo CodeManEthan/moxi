@@ -57,6 +57,14 @@ def test_unchanged_obligation_is_told_once_after_its_threshold(monkeypatch):
     written = notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
     assert [one["event"] for one in written] == [notices.SENT]
     assert comms.calls[0][3] == ("lead-a", "owner-a")
+    assert notices.stalled_rows("proj-a/work") == [{
+        "name": "proj-a/work", "scope": "B1", "step": "check",
+        "since": "1970-01-01T00:00:00Z",
+        "delivery": [
+            {"to": "lead-a", "delivery": "live", "owner": False, "why": "",
+             "message_id": "m-1"},
+            {"to": "owner-a", "delivery": "live", "owner": True, "why": "",
+             "message_id": "m-1"}] }]
     assert notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 7200) == []
 
 

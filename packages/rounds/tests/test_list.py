@@ -113,20 +113,23 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
     assert found["rounds"] == [
         {"name": A, "project": "proj-a", "folder": str(rounds / "a-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
-         "counts": {"open": 1, "parked": 0}, "standing": None,
-         "ended": None},
+             "step": {"step": "commission", "stage": "B1", "state": "waiting"},
+             "counts": {"open": 1, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None},
         {"name": B, "project": "proj-a", "folder": str(rounds / "b-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": None, "state": "ready"},
-         "counts": {"open": 0, "parked": 0}, "standing": None,
-         "ended": None},
+             "step": {"step": "commission", "stage": None, "state": "ready"},
+             "counts": {"open": 0, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None},
         {"name": C, "project": "proj-b",
          "folder": str(rounds.parent.parent / "notes-b" / "rounds" / "c-round"),
          "status": "open", "flow": "fix", "lead": None,
-         "step": {"step": "commission", "stage": None, "state": "ready"},
-         "counts": {"open": 0, "parked": 0}, "standing": None,
-         "ended": None}]
+             "step": {"step": "commission", "stage": None, "state": "ready"},
+             "counts": {"open": 0, "parked": 0}, "standing": None,
+             "stalls": [],
+             "ended": None}]
 
 
 def test_a_project_named_keeps_the_rounds_to_its_own(rounds, capsys):

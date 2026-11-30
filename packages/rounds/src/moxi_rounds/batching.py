@@ -176,17 +176,16 @@ pass completes that cascade after a killed lander.
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
 project's), and to its builder, the name its commission recorded, only while comms reads
-that name held by a running session; with no lead recorded, that is recorded. A notice
-that reached no name (no lead, the builder not held, each send refused, failed or, once
-it is no longer tried, unsent) goes to the project's director once, naming who it could
-not reach and why. When a member
+that name held by a running session. The configured queue owner is a primary recipient
+of every notice, with those names as de-duplicated copies. A notice whose named copies
+all fail goes to the project's director once, naming who it could not reach and why. When a member
 ends, each member ejected for a conflict with it is told too, with what to do now: after
 a landing, merge the target and finish again; after an ejection or a leave, finish again
 as it is. In a repo with `generated_files`, each text that tells a builder to merge the
 target names `moxi rounds merge-target` to do it. A pause, and a
 wait on the target's checkout, go to the project's director (`director`), and "no
-director set" is recorded where none is. Each message is recorded once, as `told`, and
-one comms could not take is tried again at each pass for `telling.UNSENT_S`.
+director set" is recorded where none is. Each message is recorded per recipient as
+`told`; comms' shared teller owns all retries under the original key.
 """
 
 from __future__ import annotations

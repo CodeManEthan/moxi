@@ -75,7 +75,7 @@ from collections.abc import Callable, Sequence
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, drift, flows, leads, log, model_tiers, places, queue_file,
-               queue_view, rendering, report_block, showing, sizing, stages, steps,
+               queue_view, rendering, report_block, showing, sizing, stages, steps, notices,
                tracing, versions)
 from . import numbers as counted
 from . import settings as own
@@ -553,7 +553,7 @@ def read(name: str, *, settings=None) -> dict:
                       else {"waits": list(closing.waits(
                           found.state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
-            "warnings": _warnings(found)}
+            "warnings": _warnings(found), "stalls": notices.stalled_rows(found.name)}
 
 
 # -- as lines ----------------------------------------------------------------------------

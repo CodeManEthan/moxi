@@ -2,6 +2,12 @@
 
 ## 0.1.4 (unreleased)
 
+- Every queue terminal, failure, hold, stall and chain notice now goes to comms'
+  configured queue owner while retaining a de-duplicated named copy. Queue add accepts
+  no named recipient when an owner is configured, and otherwise still refuses it.
+- A manual hold writes and attempts an immediate notice and one reminder after the
+  existing stall interval. Queue events and the Launcher page expose owner/copy results;
+  terminal jobs remain retained while their owner notice is unresolved.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Ending a child because its invocation or parent ended now exits it while its turn is
   still running. Its granted sender remains revoked before the exit starts.

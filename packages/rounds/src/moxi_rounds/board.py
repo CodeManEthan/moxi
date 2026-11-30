@@ -720,7 +720,7 @@ def rev(value: Mapping) -> str:
 
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
-                step: Mapping | None, counts: Mapping,
+                step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
                 known: workers.Workers | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
     `counts` as the rounds listing gives them, its group, phrase, lines and folds, and
@@ -735,6 +735,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "standing": str(versions.standing(state)),
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
+             "stalls": [dict(one) for one in stalls],
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,

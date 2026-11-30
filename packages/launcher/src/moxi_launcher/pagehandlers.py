@@ -173,7 +173,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -1131,14 +1131,19 @@ def gather_launches() -> dict[str, Any]:
     return {key: found[key] for key in ("state", "detail", "launches")}
 
 
-def queue_entry(found: queue_store.Job) -> dict[str, Any]:
+def queue_entry(found: queue_store.Job,
+                notices: Sequence[queue_store.QueueEvent] = ()) -> dict[str, Any]:
     """One queued job as the page and Home send it, with command argv limited to the
     same first three displayed words as `queue list`."""
     return {"job_id": found.job_id, "state": found.state, "reason": found.reason,
             "work": found.work, "harness": "command" if found.is_command else found.harness,
             "summary": queue.command_line(found.command[:3]) if found.is_command else None,
             "cwd": found.cwd, "entry": found.entry, "created_at": found.created_at,
-            "updated_at": found.updated_at, "ended_at": found.ended_at}
+            "updated_at": found.updated_at, "ended_at": found.ended_at,
+            "notices": [{"kind": str(event.detail.get("kind") or "notice"),
+                         "state": str((event.told or {}).get("state") or "not-yet-told"),
+                         "resolved": queue_store.notice_resolved(event)}
+                        for event in notices]}
 
 
 def gather_queue() -> dict[str, Any]:
@@ -1146,10 +1151,14 @@ def gather_queue() -> dict[str, Any]:
     try:
         with _store() as conn:
             jobs = [] if conn is None else queue_store.jobs(conn)
+            notice_rows = ({} if conn is None else {
+                found.seq: [event for event in queue_store.events(conn, found.seq)
+                            if event.kind == "notice"] for found in jobs})
         unfinished = [found for found in jobs if not found.ended]
         ended = sorted((found for found in jobs if found.ended),
                        key=lambda found: found.ended_at or "", reverse=True)[:10]
-        return _up(jobs=[queue_entry(found) for found in (*unfinished, *ended)])
+        return _up(jobs=[queue_entry(found, notice_rows.get(found.seq, ()))
+                         for found in (*unfinished, *ended)])
     except Exception as exc:
         return _failed(exc, "reading the run queue failed", jobs=[])
 

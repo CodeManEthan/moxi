@@ -70,7 +70,7 @@ lower-case letters, digits and `-`.
 |---|---|
 | `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), and `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist) |
 | `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for; with no round, in a build's worktree, the round of the open build on the branch checked out there |
-| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered]` | show each queue project's queue, its lander, a pause, the running batch and the members in the order they are taken; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, append dropped records for stale notices without deleting the log |
+| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered]` | show each queue project's queue, its lander, a pause, the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers and record who set it |
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
@@ -1238,12 +1238,9 @@ notice that no name received (no lead, the builder not held, every send refused,
 failed or, after an hour of tries, unsent) goes once to the project's `director`, naming
 who it could not reach and why; a member ejected for a conflict, once
 the member it conflicts with lands, is ejected or leaves, with what to do now; a pause or
-a wait on the target's checkout to the project's `director`. Each message is recorded in
-the queue file as `told`, with what comms did with it. One comms could not take (its
-daemon down) is tried again each minute for an hour, and the lander does not exit while
-one is; a refusal (a name comms has never seen bound) or an error is recorded and not
-tried again. Where no director is set, or a round has no lead, that is recorded and
-said. Without comms nothing is sent, and `next` and `queue` are where the news shows.
+a wait on the target's checkout to the project's `director`. Each logical message uses
+one shared teller key and every resolved recipient's result is recorded in the queue
+file as `told`.
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
@@ -1255,11 +1252,29 @@ target's last full run (with the ref of the candidate whose run it was, where it
 one; it is only as new as the last run something needed, and a red spell's line says how
 many landings came after it unread), the last landing with its candidate's run (one
 that was carried says `carried onto` the head), and the
-messages no
-name received, each send named, with a fix for a name comms has never seen bound and for
-a refused credential. Only notices after the lander's last successful send are shown;
-a notice held for a cold session is not undelivered. `--resume` lifts a pause, and
-`--drop-undelivered` appends dropped records for stale notices without deleting the log.
+unresolved notices, each recipient named, with a fix for a name comms has never seen
+bound and for a refused credential. `--resume` lifts a pause.
+
+Every lander notice goes through comms' configured queue owner, with its existing lead,
+live builder or director copies de-duplicated beside it. The queue log keeps one result
+per resolved recipient and identifies the owner. Sender failures remain under the same
+shared teller key for a later lander or the rounds notice timer to retry. With no comms,
+the queue log records the unattempted owner notice instead of hiding it.
+
+Queue output has a dedicated unresolved-notices section built from the full append-only
+record. A failed copy remains there even when another copy succeeded or a later unrelated
+notice was delivered. After an upgrade, old refused, errored, unbound and cold-held rows
+are handed to the first configured owner once, with their full source details. The source
+is not acknowledged automatically. `--drop-undelivered` is that explicit resolution: it
+appends a dropped row for every listed source without deleting history.
+
+The shipped 15-minute rounds notice timer also watches the read-only result of `moxi
+rounds next`. Each round or stage obligation has its own semantic clock. After
+`defaults.stall_notice_minutes` (60 by default, project-overridable from 10 through
+1440), the owner and current round lead receive one notice for that unchanged revision.
+Durable operator work is exempt. Open stalls appear in `moxi rounds list`, `moxi rounds
+next --json` and the Rounds page even when comms is unavailable. Set `notices.timer =
+false` to disable the scheduled pass.
 
 ## Generated files
 

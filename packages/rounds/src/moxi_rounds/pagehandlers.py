@@ -74,7 +74,7 @@ from typing import Any
 from moxi import aio, modules
 
 from . import board, builds, by_name, checking, corrections, folders, index
-from . import listing, log
+from . import listing, log, notices
 from . import open_builds, pageacts, paths, questions, showing, workers
 from . import settings as own
 from . import state as states
@@ -179,7 +179,9 @@ def take_token(memo: _Memo) -> Token:
             memo.settings = (config_stat, own.load())
         settings = memo.settings[1]
         homes, unresolved = folders.homes(settings)
-        stats: list[tuple[str, Stat]] = [(str(config), config_stat)]
+        notice_record = notices.record_file()
+        stats: list[tuple[str, Stat]] = [(str(config), config_stat),
+                                        (str(notice_record), _stat(notice_record))]
         listings, statuses = [], []
         for home in homes:
             listings.append((str(home.rounds_dir), _listed(home.rounds_dir)))
@@ -359,6 +361,8 @@ class Board:
                                 on_closed=on_closed)
         counts = {one.name: dict(one.counts) for one in listed.rounds
                   if one.unreadable is None}
+        stalls = {one.name: one.stalls for one in listed.rounds
+                  if one.unreadable is None}
         columns = board.columns([one.state.steps for one in open_parts])
         # A claim in any round read moves a worker off a build of another.
         known = board.known_workers([*open_parts, *(kept.part for kept in closed.values())])
@@ -368,6 +372,7 @@ class Board:
                 rounds.append(board.round_value(
                     kept.part, columns, board.items_of(waiting, name),
                     step=board.step_of(kept.part), counts=counts.get(name, {}),
+                    stalls=stalls.get(name, ()),
                     known=known))
             except UnfencedTest:
                 raise

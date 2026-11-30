@@ -369,7 +369,9 @@ RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNIN
 QUEUE_JOB = _table(job_id=_text(), state=_text(), reason=_text(nullable=True),
                    work=_text(), harness=_text(), summary=_text(nullable=True, mark="redact"),
                    cwd=_text(mark="path"), entry=_text(nullable=True), created_at=_text(),
-                   updated_at=_text(), ended_at=_text(nullable=True))
+                   updated_at=_text(), ended_at=_text(nullable=True),
+                   notices=Out("list", items=_table(kind=_text(), state=_text(),
+                                                     resolved=Out("bool"))))
 QUEUE = {**STANDING, "jobs": Out("list", items=QUEUE_JOB)}
 
 #: One place the user launched in: a project's key, or null for a folder, with the folder

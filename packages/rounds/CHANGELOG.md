@@ -2,6 +2,17 @@
 
 ## 0.1.6 (unreleased)
 
+- Every merge-queue notice now goes to comms' configured queue owner while retaining
+  de-duplicated lead, live-builder and director copies. Per-recipient results remain in
+  the queue log, sender errors retry under their original shared teller key, and an
+  absent comms module leaves a visible durable record.
+- A shipped 15-minute notice timer records independent semantic clocks for unchanged
+  round and stage obligations. `defaults.stall_notice_minutes` defaults to 60 and is
+  project-overridable from 10 through 1440. One owner notice, with a current-lead copy,
+  is sent per stalled revision; list, next and the Rounds page show open stalls.
+- Upgrades hand unresolved old-format lander failures to the first configured owner once
+  without acknowledging them. Queue output selects unresolved sources from the full
+  append-only record, and `queue --drop-undelivered` explicitly resolves that full set.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - New project setting `batches_at_once`, also available under `[defaults]`, sets how
   many merge-queue batches may run at once. It is a whole number of at least 1 and
@@ -18,9 +29,6 @@
   after a carried landing. Split halves run alone and do not count against the cap.
   `moxi rounds queue` names a stacked batch's lower batch and shows the stack count when
   members wait at the cap.
-- `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
-  deleting the queue log. Queue output ignores refusals before the lander's last
-  successful send and notices held for a cold session.
 - A check-line waiter is refused after six hours with no ticket, holder or run progress,
   naming the place or lane it waited for and how to retry. Progress restarts the clock,
   so a moving line has no total wait limit. This bounds the check line here and on a
