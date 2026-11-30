@@ -7,7 +7,7 @@ import time
 
 from . import folders, leads, next_step, notices, queue_file, showing, telling
 from . import settings as own
-from .errors import RoundsError
+from .errors import RoundsError, UnfencedTest
 
 
 def _lander_retries(*, env=None, comms=telling.LOAD) -> None:
@@ -30,6 +30,8 @@ def _retry_stalls(comms) -> None:
     try:
         comms.retry_told(telling.MODULE, prefix=("stall",))
         comms.retry_told(telling.MODULE, prefix=("lander-handover",))
+    except UnfencedTest:
+        raise
     except Exception:  # a later timer pass retries the same durable teller keys
         pass
 
@@ -45,6 +47,8 @@ def _tell_stall(comms, key, revision: str, lead: str | None, text: str) -> list[
                               "step": key[2], "revision": revision})
     try:
         owner = str(comms.queue_owner() or "")
+    except UnfencedTest:
+        raise
     except Exception:
         owner = ""
     rows = []
@@ -131,6 +135,8 @@ def main() -> int:
     """Run one timer pass."""
     try:
         scan()
+    except UnfencedTest:
+        raise
     except Exception as exc:  # timer logs need a concise actionable failure
         print(f"round notices: {exc}", file=sys.stderr)
         return 1

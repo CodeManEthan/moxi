@@ -149,6 +149,8 @@ def handover(repo: str, *, comms: Any = LOAD, env=None) -> int:
     try:
         if not api.queue_owner():
             return 0
+    except UnfencedTest:
+        raise
     except Exception:  # an unreadable policy is not an owner to hand work to
         return 0
     queue = queue_file.read(repo, env)
@@ -294,6 +296,8 @@ class Teller:
         owner = ""
         try:
             owner = str(self.comms.queue_owner() or "")
+        except UnfencedTest:
+            raise
         except Exception:  # the Told still contains every resolved recipient
             pass
         written: list[dict] = []

@@ -150,6 +150,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "status": "open", "flow": "fix", "lead": None,
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
         "counts": {"open": 1, "parked": 1}, "standing": None,
+        "stalls": [],
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
@@ -395,7 +396,9 @@ def test_the_package_registers_its_module_its_listener_its_refusal_and_no_git_ho
     assert set(declared["project"]["entry-points"]) == expected
 
     groups = {point.group for point in metadata.distribution("moxi-rounds").entry_points}
-    assert groups == expected
+    assert groups == {*expected, "console_scripts"}
+    scripts = declared["project"]["scripts"]
+    assert scripts == {"moxi-rounds-notices": "moxi_rounds.notice_timer:main"}
     assert "moxi.repo.git_hooks" not in groups
 
 

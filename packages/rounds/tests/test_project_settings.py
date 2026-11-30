@@ -32,7 +32,8 @@ def test_an_empty_config_gives_a_round_the_defaults():
     assert {key: settings.round_setting(read, "proj-a", key)
             for key in settings.ROUND_KEYS} == {
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
-        "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10}
+        "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
+        "stall_notice_minutes": 60}
 
 
 def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
