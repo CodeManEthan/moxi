@@ -103,6 +103,7 @@ class Rpc:
             "report.ended": self._report_ended,
             "launched": self._launched,
             "invocation": self._invocation_state,
+            "invocation.register": self._invocation_register,
             "report": self._report,
         }
 
@@ -182,9 +183,14 @@ class Rpc:
         round_timeout_s = _round_timeout(params)
         self._needs("fork")
         keep = self._keep(params, ref)
+        report = params.get("report")
+        if report is not None and not isinstance(report, dict):
+            raise invalid("report is a child fork's check, an object")
         with _kept_ref_invalid():
             d = self.ep.fork(text, ref=ref, by=by, keep=keep,
-                             round_timeout_s=round_timeout_s)
+                             round_timeout_s=round_timeout_s,
+                             name=_opt_str(params, "name"),
+                             fresh=_bool(params, "fresh"), report=report)
         await self._hook("fork", d)
         return self._handed(d)
 
@@ -334,6 +340,23 @@ class Rpc:
 
     async def _invocation_state(self, conn, params: dict) -> dict:
         return self.ep.invocations.state(_invocation(params))
+
+    async def _invocation_register(self, conn, params: dict) -> dict:
+        invocation = _invocation(params)
+        child = params.get("child")
+        if not isinstance(child, str) or not child:
+            raise invalid("child is the child's name, a non-empty string")
+        try:
+            return self.ep.register_child(
+                invocation, child, hold=str(params.get("hold") or "none"),
+                wait_s=float(params.get("wait_s") or 0),
+                launch_s=(float(params["launch_s"]) if params.get("launch_s") is not None
+                          else None),
+                lifetime=str(params.get("lifetime") or "until-report"),
+                delivery=str(params.get("delivery") or "while-running"),
+                late_report=str(params.get("late_report") or "at-once"))
+        except (ValueError, TypeError) as exc:
+            raise invalid(str(exc)) from None
 
     async def _launched(self, conn, params: dict) -> dict:
         invocation = _invocation(params)

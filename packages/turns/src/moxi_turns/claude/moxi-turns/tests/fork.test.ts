@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { world } from './world'
 import type { World } from './world'
-import { WARM_UP, heldFork, noteForkEnd, ownCall, roundWaitMs, runFork, runRound } from '../hooks/register'
+import { WARM_UP, heldFork, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
 import type { Fork, ForkEngine } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -76,6 +76,9 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     /** The endpoint's `fork` line; `roundMs` its bound, when the line carries one. */
     fork(delivery = 'd1', text = 'recall what we said', roundMs?: number): Promise<void> {
       return runFork(engine, s.forks, delivery, text, roundMs)
+    },
+    forkOpts(delivery: string, text: string, opts: { name?: string; fresh?: boolean; dropNotice?: boolean }): Promise<void> {
+      return runFork(engine, s.forks, delivery, text, undefined, opts)
     },
     /** The endpoint's `fork.continue` line. */
     round(delivery: string, agentId: string, text: string, roundMs?: number): Promise<void> {
@@ -482,5 +485,53 @@ describe('the runner\'s own calls (fail closed)', () => {
     expect(heldFork(forks, 'f2')).toBe(false)
     expect(heldFork(forks, undefined)).toBe(false)
     expect(heldFork(forks, '')).toBe(false)
+  })
+})
+
+
+describe('a child fork', () => {
+  test('named by its fork request', async () => {
+    const s = stand()
+    const done = s.forkOpts('d1', 'recall', { name: 'reviewer' })
+    await s.settle()
+    expect(s.spawns).toEqual([{ subagentType: 'fork', prompt: WARM_UP, description: 'reviewer' }])
+    await s.end('f1', 'READY')
+    await s.end('f1', 'two points')
+    await done
+    expect(s.reports.at(-1)).toMatchObject({ kind: 'fork.done', answer: 'two points' })
+  })
+
+  test('a fresh subagent spawns a general subagent with its task and no warm-up', async () => {
+    const s = stand()
+    const done = s.forkOpts('d2', 'fresh task', { name: 'freshy', fresh: true })
+    await s.settle()
+    expect(s.spawns).toEqual([{ subagentType: 'general-purpose', prompt: 'fresh task', description: 'freshy' }])
+    expect(s.sends).toEqual([])
+    await s.end('f1', 'fresh answer')
+    await done
+    expect(s.reports.at(-1)).toMatchObject({ kind: 'fork.done', answer: 'fresh answer' })
+  })
+
+  test('the recent turns are read from the session messages, oldest first', async () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'q1' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'a1' }] },
+      { role: 'user', content: [{ type: 'text', text: 'q2' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'a2' }] },
+    ]
+    expect(recentFromMessages(messages, 1)).toEqual([['q2', 'a2']])
+    expect(recentFromMessages(messages, 5)).toEqual([['q1', 'a1'], ['q2', 'a2']])
+  })
+})
+
+describe('a checked child fork notice', () => {
+  test('its round is marked to drop the engine notice', async () => {
+    const s = stand()
+    const done = s.forkOpts('d3', 'recall', { name: 'sub', dropNotice: true })
+    await s.settle()
+    expect(s.forks.get('f1')?.dropNotice).toBe(true)
+    await s.end('f1', 'READY')
+    await s.end('f1', 'answer')
+    await done
   })
 })

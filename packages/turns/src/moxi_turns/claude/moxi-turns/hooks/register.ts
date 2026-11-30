@@ -542,8 +542,10 @@ export type Steer = { delivery: string; text: string }
 /** A turn.complete of a held fork. */
 type ForkEnd = { reason: unknown; isAborted: boolean; answer: unknown }
 /** A fork the runner holds: its delivery, the ends it has not taken yet, and its waiter.
- *  `lapsed`: its round's bound ended it, and the fork's own turn.complete lets it go. */
-export type Fork = { delivery: string; ends: ForkEnd[]; wake: (() => void) | null; lapsed?: boolean }
+ *  `lapsed`: its round's bound ended it, and the fork's own turn.complete lets it go.
+ *  `dropNotice`: the engine's notice of its finished round is dropped, so the agent
+ *  reads its answer once, through the endpoint that checked it. */
+export type Fork = { delivery: string; ends: ForkEnd[]; wake: (() => void) | null; lapsed?: boolean; dropNotice?: boolean }
 
 /** What a SessionStart's ready ask carries from its hook input. */
 type ReadyFacts = { source: unknown; session_id: unknown; transcript_path: unknown }
@@ -616,6 +618,9 @@ let contextTokens: number | null = null
  *  delivery's end, or after a round its bound ended). Nothing else empties it: a /clear,
  *  a compaction or a resume keeps every entry. */
 const held = new Map<string, Fork>()
+/** The agent ids whose engine notice of a finished round the runner drops: a checked
+ *  child fork's, whose answer the endpoint places itself. */
+const dropNoticeAgents = new Set<string>()
 
 const log = ($: Dollar, text: string): void => {
   try {
@@ -887,6 +892,40 @@ async function live($: Dollar, askId: unknown): Promise<void> {
   await ask($, '/live', { ask: askId, agents, draft, box }, REPORT_WAIT_MS)
 }
 
+/** The text of one message, its text blocks joined. */
+function messageText(m: unknown): string {
+  const { content } = (m ?? {}) as { content?: unknown }
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.filter(b => (b as { type?: unknown } | null)?.type === 'text')
+    .map(b => String((b as { text?: unknown }).text ?? '')).join('')
+}
+
+/** The session's recent turns for a `recent` line: the last `count` (prompt, answer)
+ *  pairs from the messages the next request is built from, oldest first. */
+export function recentFromMessages(messages: unknown, count: number): [string, string][] {
+  if (!Array.isArray(messages) || count <= 0) return []
+  const pairs: [string, string][] = []
+  let prompt: string | null = null
+  for (const m of messages) {
+    const { role } = (m ?? {}) as { role?: unknown }
+    const text = messageText(m)
+    if (role === 'user' && text !== '') prompt = text
+    else if (role === 'assistant' && prompt !== null) { pairs.push([prompt, text]); prompt = null }
+  }
+  return pairs.slice(-count)
+}
+
+async function recentTurns($: Dollar, askId: unknown, count: number): Promise<void> {
+  let turns: [string, string][] = []
+  try {
+    turns = recentFromMessages(await $.session.messages({ as: 'api' }), count)
+  } catch (err) {
+    log($, `the recent turns were not read: ${String(err)}`)
+  }
+  await ask($, '/recent', { ask: askId, turns }, REPORT_WAIT_MS)
+}
+
 async function agentList($: Dollar, askId: unknown): Promise<void> {
   // The list as the engine records it, read on this ask, unmapped: the endpoint maps the
   // states. An unreadable list is sent as null, which the endpoint reads as not complete.
@@ -1062,20 +1101,31 @@ export function roundWaitMs(value: unknown): number {
 /** The `fork` line: spawn with the warm-up, then give the task as the first resumed round,
  *  waiting `roundMs` for its answer. `forks` holds the fork's id from the spawn until its
  *  own turn.complete for the round. */
-export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS): Promise<void> {
+export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS, opts: { name?: string; fresh?: boolean; dropNotice?: boolean } = {}): Promise<void> {
   const lostBefore = (reason: string) => engine.report('fork.lost', { delivery, reason })
+  const description = opts.name !== undefined && opts.name !== '' ? opts.name : FORK_DESCRIPTION
   let agentId: string | undefined
   try {
-    const r = await engine.spawn({ subagentType: 'fork', prompt: WARM_UP, description: FORK_DESCRIPTION })
+    const r = opts.fresh === true
+      ? await engine.spawn({ subagentType: 'general-purpose', prompt: text, description })
+      : await engine.spawn({ subagentType: 'fork', prompt: WARM_UP, description })
     if (r.deny !== undefined) return lostBefore(`denied: ${r.deny}`)
     agentId = r.agentId
   } catch (err) {
     return lostBefore(`denied: the spawn failed: ${String(err)}`)
   }
   if (typeof agentId !== 'string' || agentId === '') return lostBefore('denied: the spawn named no agent')
-  const f: Fork = { delivery, ends: [], wake: null }
+  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true }
   forks.set(agentId, f)
+  if (f.dropNotice === true) dropNoticeAgents.add(agentId)
   engine.report('fork.started', { delivery, agent_id: agentId })
+  if (opts.fresh === true) {
+    const end = await forkEnd(engine, f, roundMs)
+    if (end === undefined) return lapse(engine, f, `the fork did not answer within ${roundMs / 1000} s`)
+    if (forks.get(agentId) === f) forks.delete(agentId)
+    engine.report('fork.done', { delivery: f.delivery, answer: typeof end.answer === 'string' ? end.answer : null, reason: end.reason, is_aborted: end.isAborted })
+    return
+  }
   const warm = await forkEnd(engine, f, WARM_UP_WAIT_MS)
   if (warm === undefined) return lapse(engine, f, `the warm-up did not complete within ${WARM_UP_WAIT_MS / 1000} s`)
   if (warm.reason !== 'answer' || warm.isAborted) return forkLost(engine, forks, agentId, f, `the warm-up ended ${warm.isAborted ? 'aborted' : String(warm.reason)}`)
@@ -1084,13 +1134,14 @@ export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, deli
 
 /** The `fork.continue` line: a fork that has answered gets `text` as its next round,
  *  waiting `roundMs` for its answer. */
-export async function runRound(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, agentId: string, text: string, roundMs = ROUND_WAIT_MS): Promise<void> {
+export async function runRound(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, agentId: string, text: string, roundMs = ROUND_WAIT_MS, opts: { dropNotice?: boolean } = {}): Promise<void> {
   if (forks.has(agentId)) {
     engine.report('fork.lost', { delivery, reason: 'denied: a round of the fork is still open' })
     return
   }
-  const f: Fork = { delivery, ends: [], wake: null }
+  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true || dropNoticeAgents.has(agentId) }
   forks.set(agentId, f)
+  if (f.dropNotice === true) dropNoticeAgents.add(agentId)
   await round(engine, forks, agentId, f, text, true, roundMs)
 }
 
@@ -1372,9 +1423,11 @@ async function onLine($: Dollar, line: string): Promise<void> {
   } else if (op === 'agents') {
     await agentList($, m.ask)
   } else if (op === 'fork' && delivery !== undefined) {
-    await runFork(forkEngine($), held, delivery, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms))
+    await runFork(forkEngine($), held, delivery, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { name: str(m.name), fresh: m.fresh === true, dropNotice: m.drop_notice === true })
   } else if (op === 'fork.continue' && delivery !== undefined && str(m.agent_id) !== undefined && m.agent_id !== '') {
-    await runRound(forkEngine($), held, delivery, m.agent_id as string, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms))
+    await runRound(forkEngine($), held, delivery, m.agent_id as string, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { dropNotice: m.drop_notice === true })
+  } else if (op === 'recent') {
+    await recentTurns($, m.ask, num(m.count, 0))
   } else if (op === 'command' && str(m.request) !== undefined && (m.name === 'clear' || m.name === 'exit' || m.name === 'compact')) {
     await command($, m.request as string, m.name, m.stop_shells === true && m.name !== 'exit')
   } else {
@@ -2244,6 +2297,11 @@ export const register: Register = on => {
     try {
       if (headless === true || e.isMeta === true) return behind(hook, performance.now(), await next(e))
       const kind = (e.origin as { kind?: unknown } | undefined)?.kind
+      if (kind === 'task-notification' && typeof e.text === 'string'
+          && [...dropNoticeAgents].some(id => (e.text as string).includes(id))) {
+        log($, 'the notice of a checked child fork is dropped: its report is placed by the endpoint')
+        return { drop: 'moxi-turns: a checked child fork notice' }
+      }
       const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true }
       waiting.push(p)
       if (p.turnId !== null && p.turnId === turnOpen) turnPrompts.push(p)

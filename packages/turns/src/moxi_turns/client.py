@@ -494,6 +494,19 @@ class Session:
         return self._invocation_call("launched", {
             "invocation": invocation, "launch": launch, "session_id": session_id})
 
+    def register_invocation(self, invocation: str, child: str, *, hold: str = "none",
+                            wait_s: float = 0.0, launch_s: float | None = None,
+                            lifetime: str = "until-report",
+                            delivery: str = "while-running",
+                            late_report: str = "at-once") -> dict[str, Any]:
+        """Register `invocation` for `child` in this session, as a `Fired` answer does,
+        for a firing made outside a prompt. Answers `{state, end}`. Raises
+        `TurnsError`."""
+        return self._invocation_call("invocation.register", {
+            "invocation": invocation, "child": child, "hold": hold, "wait_s": wait_s,
+            "launch_s": launch_s, "lifetime": lifetime, "delivery": delivery,
+            "late_report": late_report})
+
     def invocation(self, invocation: str) -> dict[str, Any]:
         """Read `invocation`'s state in this session, writing nothing. Answers `{state,
         end}`: `state` `open`, `in-flight`, `ended` (with its end) or `unknown`. Raises
@@ -597,15 +610,20 @@ class Session:
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
-             round_timeout_s: float | None = None) -> Delivery:
-        """Start a fork of the session's main loop with `text` as its task. `by` is the
-        asking module's name. The fork runs beside the main loop's turns, whatever turn
+             round_timeout_s: float | None = None, name: str | None = None,
+             fresh: bool = False, report: dict | None = None) -> Delivery:
+        """Start a fork of the session's main loop with `text` as its task, or a fresh
+        subagent (`fresh`) with no context. `by` is the asking module's name. `name`
+        labels the agent in the session's agent list. `report`, a child fork's check
+        (a mapping with `invocation`, `fields`, `references`, `tries`, `nothing_found`,
+        `deliver_nothing_found`, `cwd`), makes the endpoint check each round's answer
+        before it is returned. The fork runs beside the main loop's turns, whatever turn
         runs. `wait_started` reads `Started` with the fork's `agent_id`; `wait_ended`
         reads `Ended` with the fork's answer, or `Lost` with a reason starting `denied`
         (the harness refused the fork) or `gone` (it went away with no answer). `keep` as
         `deliver`'s. `round_timeout_s`: how long the harness's half waits for the task's
         answer before the fork reads `Lost` `gone`; None for its default (120 s on Claude
-        Code). An endpoint older than this option ignores it and keeps its default.
+        Code). An endpoint older than these options ignores them and keeps its defaults.
         Raises `TurnsError` with the `capability` code on a session that cannot fork."""
         _check_text(text)
         ref = check_ref(ref)
@@ -613,6 +631,12 @@ class Session:
             raise ValueError("by is the asking module's name, a non-empty string")
         params: dict[str, Any] = {"text": text, "by": by, **_kept_params(ref, keep=keep),
                                   **_round_params(round_timeout_s)}
+        if name is not None:
+            params["name"] = name
+        if fresh:
+            params["fresh"] = True
+        if report is not None:
+            params["report"] = report
         return self._hand("fork", params, ref, keep=keep)
 
     def fork_continue(self, delivery: str, text: str, *, ref: str | None = None,
