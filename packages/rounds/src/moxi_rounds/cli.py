@@ -45,6 +45,7 @@
     moxi rounds drop --leftovers [--refs] [--remove] [--json]
     moxi rounds next [ROUND] [--json]
     moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
+    moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds land --repo KEY
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
@@ -300,6 +301,7 @@ from moxi.config import ConfigError
 
 from .errors import BadArgument, Refused, RoundsError, UnfencedTest, Unmet
 
+_LINE_ROUND = "r" + "ound"
 
 # -- what every writing verb shares ------------------------------------------------------
 
@@ -2114,6 +2116,34 @@ def _queue(args, out) -> int:
     return codes.OK
 
 
+def _declare_line(verbs) -> None:
+    said = ("Raise a waiting check ticket above its peers in the machine's check line. "
+            "A running check is not changed.")
+    parser = verbs.add_parser("line", help=said, description=said)
+    parser.add_argument("--first", action="store_true",
+                        help="raise the ticket's priority above the other waiting checks")
+    parser.add_argument(_LINE_ROUND, metavar="ROUND", help="the round naming the ticket")
+    parser.add_argument("stage", metavar="STAGE", help="the stage naming the ticket")
+    _writes(parser)
+
+
+def _line(args, out) -> int:
+    from . import check_line, checking
+
+    if not args.first:
+        raise BadArgument("name the line action with --first",
+                          "moxi rounds line --first ROUND STAGE")
+    actor = _actor(args)
+    round_name = getattr(args, _LINE_ROUND)
+    try:
+        ticket = check_line.prioritize(checking.lock_file(), round_name, args.stage, by=actor)
+    except ValueError as exc:
+        raise BadArgument(str(exc), "wait until that check has a live ticket") from None
+    print(f"prioritized {round_name} {args.stage} in the check line at priority "
+          f"{ticket.fields['priority']} (by {actor})", file=out)
+    return codes.OK
+
+
 def _declare_land(verbs) -> None:
     said = ("Run a queue project's lander, the one process that builds its queued "
             "builds into candidates, reads their CI and lands them. finish, next and "
@@ -2271,7 +2301,7 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
                                   _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
-                                  _declare_queue, _declare_land, _declare_serve,
+                                  _declare_queue, _declare_line, _declare_land, _declare_serve,
                                   _declare_show,
                                   _declare_list)
 
@@ -2282,6 +2312,7 @@ _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict
                                "ask": _ask, "rule": _rule,
                                "mark": _mark, "drop": _drop, "next": _next,
                                "queue": _queue, "land": _land,
+                               "line": _line,
                                "serve": _serve, "show": _show,
                                "list": _list}
 

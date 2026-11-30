@@ -2,6 +2,15 @@
 
 ## 0.1.6 (unreleased)
 
+- `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
+  deleting the queue log. Queue output ignores refusals before the lander's last
+  successful send and notices held for a cold session.
+- Check-lock waiters now use the check's effective `timeout_s`; a place or lane that
+  never answers ends with a refusal naming what it waited for and how to retry.
+- `moxi rounds line --first ROUND STAGE` raises a waiting ticket's priority, records who
+  set it, orders higher priorities first and keeps equal priorities FIFO. Waiters
+  already running older code keep their old order until they end.
+
 - A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
   one string, split with no shell, and names the packages a change reaches: every
   unit whose own checks the change could alter, dependents included. It prints one

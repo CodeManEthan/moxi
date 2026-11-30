@@ -19,6 +19,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_rounds import check_line, checking
+from moxi_rounds.cli import main
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and environments")
 PY = sys.executable
@@ -257,6 +258,45 @@ def test_a_landers_ticket_goes_ahead_of_tickets_that_came_first(fenced):
     assert check_line.remove_dead(path, own=early) != []
     assert [one.path for one in check_line.remove_dead(path, own=later)] == [lander]
     assert check_line.remove_dead(path, own=lander) == []
+
+
+def test_a_higher_priority_ticket_goes_first_and_records_who_set_it(fenced):
+    path = lock()
+    early = check_line.take(path, fields("proj-a/early"))
+    later = check_line.take(path, {**fields("proj-a/later"), "priority": 3})
+
+    changed = check_line.prioritize(path, "proj-a/early", "B1", by="planner")
+
+    assert changed.fields["priority"] == 4
+    assert changed.fields["priority_by"] == "planner"
+    assert [one.path for one in check_line.remove_dead(path)] == [early, later]
+
+
+def test_equal_priorities_keep_ticket_fifo(fenced):
+    path = lock()
+    early = check_line.take(path, {**fields("proj-a/early"), "priority": 4})
+    later = check_line.take(path, {**fields("proj-a/later"), "priority": 4})
+
+    assert [one.path for one in check_line.remove_dead(path)] == [early, later]
+
+
+def test_a_dead_prioritised_ticket_is_removed(fenced):
+    path = lock()
+    dead = check_line.take(path, {**fields("proj-a/dead"), "pid": -1, "priority": 99})
+    live = check_line.take(path, fields("proj-a/live"))
+
+    assert [one.path for one in check_line.remove_dead(path)] == [live]
+    assert not dead.exists()
+
+
+def test_line_first_command_prioritises_a_waiting_ticket(fenced):
+    path = lock()
+    ticket = check_line.take(path, fields("proj-a/later"))
+
+    assert main(["line", "--first", "proj-a/later", "B1", "--as", "planner"]) == 0
+
+    found = next(one for one in check_line.tickets(path) if one.path == ticket)
+    assert found.fields["priority"] == 1 and found.fields["priority_by"] == "planner"
 
 
 def test_a_waiter_says_each_reason_once_then_where_it_got_in(fenced, holder):

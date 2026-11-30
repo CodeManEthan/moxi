@@ -50,7 +50,8 @@ and to append:
    when given, else the check's or the step's own `timeout_s`, else
    `DEFAULT_TIMEOUT_S`, the run's whole process group gets SIGINT, the signal test
    runners stop cleanly on, and `GRACE_S` later SIGKILL (on Windows the tree is ended
-   at once). The limit counts the run only, never the wait for the lock.
+   at once). The same effective limit bounds a wait for the check lock; a place or lane
+   that does not answer in time refuses the check and names what it waited for.
 3. Under the lock again: the tip must still be `T` and the worktree still clean, so the
    commit recorded is what ran. If either changed, nothing is recorded and the verb says
    so. Otherwise `check.ran` is appended with the stage, the step, `T`, the merge-base,

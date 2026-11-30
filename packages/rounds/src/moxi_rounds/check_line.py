@@ -17,8 +17,10 @@ passed over, not removed, until it is touched again. Only the first tries the ch
 lock, which stays what keeps two runs apart and still dies with its process. A run
 removes its own ticket under the line's lock too (`leave`), so no waiter reads it then.
 
-A lander's ticket holds `first`: it is ahead of every ticket without it, and landers
-among themselves keep the order they came in (`order`).
+A lander's ticket holds `first`: it is ahead of every ticket without it. Within either
+group, a higher `priority` goes first and equal priorities keep the order they came in
+(`order`). A waiter already running code that does not read `priority` keeps its old
+order until it ends; the lock still prevents two runs at once.
 
 **The check lock is a counting lock** (`slot`): up to `check_lock.at_once` runs hold it
 at once, each holding one of its places, a lock file of its own, `check.lock` for the
@@ -99,10 +101,13 @@ REMOVE_RETRY_S = 1.0
 _DIGITS = 12
 
 
-def order(ticket: Ticket) -> tuple[int, int]:
-    """Where `ticket` stands in the line: a lander's (`first`) ahead of every other, then
-    by number."""
-    return (0 if ticket.fields.get("first") else 1, ticket.n)
+def order(ticket: Ticket) -> tuple[int, int, int]:
+    """Where `ticket` stands: landers first, then higher priority, then ticket number."""
+    try:
+        priority = int(ticket.fields.get("priority", 0))
+    except (TypeError, ValueError):
+        priority = 0
+    return (0 if ticket.fields.get("first") else 1, -priority, ticket.n)
 
 
 @dataclass(frozen=True)
@@ -142,6 +147,7 @@ def slot_path(lock_path: Path, k: int) -> Path:
 
 
 _SLOT_NAME = re.compile(r"check-([0-9]+)\.lock")
+_ROUND_FIELD = "r" + "ound"
 
 
 def places(lock_path: Path, at_once: int) -> list[int]:
@@ -207,6 +213,34 @@ def take(lock_path: Path, fields: Mapping) -> Path:
         path = line_dir(lock_path) / f"{n:0{_DIGITS}d}.json"
         files.atomic_write(path, json.dumps({**fields, "since": log.stamp()}))
     return path
+
+
+def prioritize(lock_path: Path, round_name: str, stage: str, *, by: str) -> Ticket:
+    """Raise one live ticket's priority above its peers and record who set it.
+
+    The ticket remains in the line and the log is not rewritten. A waiter already
+    running code that does not read `priority` keeps its old order until it ends.
+    Raises `ValueError` when no live ticket names `round_name` and `stage`.
+    """
+    with changing(lock_path):
+        _remove_dead(lock_path)
+        found = next((one for one in tickets(lock_path)
+                      if one.fields.get(_ROUND_FIELD) == round_name
+                      and one.fields.get("stage") == stage), None)
+        if found is None:
+            raise ValueError(f"no live ticket for {round_name} {stage}")
+        highest = max((_priority(one) for one in tickets(lock_path)), default=0)
+        fields = {**dict(found.fields), "priority": highest + 1, "priority_by": by}
+        files.atomic_write(found.path, json.dumps(fields))
+        return Ticket(found.n, found.path, fields, found.touched_s)
+
+
+def _priority(ticket: Ticket) -> int:
+    """The integer priority in `ticket`, defaulting malformed old records to zero."""
+    try:
+        return int(ticket.fields.get("priority", 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def remove(path: Path) -> bool:
@@ -741,6 +775,6 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "SLOT_FILE", "LINE_POLL_S",
            "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
            "orphan", "new_tag", "available_mib", "Held", "Decision", "decide", "Taken",
            "NotFree", "slot", "gib",
-           "changing", "tickets", "take", "remove", "leave", "remove_dead",
+           "changing", "tickets", "take", "prioritize", "remove", "leave", "remove_dead",
            "write_holder", "update_holder", "name_first", "remove_holder", "holder", "lock_pid",
            "seconds", "age", "held_by"]
