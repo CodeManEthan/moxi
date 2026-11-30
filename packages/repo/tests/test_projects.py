@@ -181,7 +181,9 @@ def test_a_store_that_cant_be_read_refuses_with_its_reason_and_fix(demo, project
 def test_an_existing_path_wins_over_a_key_and_a_path_never_asks_projects(
         demo, projects, capsys, monkeypatch):
     alpha, beta = demo.repo("alpha-notes"), demo.repo("beta-code")
+    gamma = demo.repo("gamma-notes")
     projects.add("beta-code", alpha)
+    projects.add("gamma-key", gamma)
     calls = []
     real_get = projects.api.get
 
@@ -196,8 +198,8 @@ def test_an_existing_path_wins_over_a_key_and_a_path_never_asks_projects(
     assert calls == []
     assert pieces_of(beta) == {"demo/gate", "demo/lint"} and pieces_of(alpha) == set()
     # The spy is the one repo reaches: a key does go through it.
-    assert run(capsys, "git-hooks", "add", "BETA-CODE", "demo/gate")[0] == 0
-    assert calls == ["BETA-CODE"] and pieces_of(alpha) == {"demo/gate"}
+    assert run(capsys, "git-hooks", "add", "GAMMA-KEY", "demo/gate")[0] == 0
+    assert calls == ["GAMMA-KEY"] and pieces_of(gamma) == {"demo/gate"}
 
 
 @POSIX_ONLY
