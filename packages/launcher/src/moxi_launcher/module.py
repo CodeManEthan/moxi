@@ -60,9 +60,9 @@ OPTIONAL = {
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
     "memory": "memory's subconscious: the subconscious row turns it on for a launch, "
-              "automatic or on demand, and the subconscious_route row picks where its "
-              "recalls run, a subagent or a slot (on Codex only the slot route runs "
-              "one), each stamped where memory reads it. A recall's slot fork is left "
+              "automatic or on demand, and the subconscious_route row names its route, "
+              "a subagent (Codex runs none), each stamped where memory reads it. A "
+              "recall's slot fork is left "
               "to memory to end: park, crash discovery and restore leave it out. "
               "Without it those rows aren't offered.",
     "connector": "The work section of the connector's startup tool: a new chat in the "

@@ -94,6 +94,17 @@ def test_a_session_with_no_route_logs_off_once_per_reason(started):
     assert line["state"] == "off" and line["reason"] == recall_start.CODEX
 
 
+def test_a_stored_slot_route_logs_its_moved_reason_once(monkeypatch):
+    monkeypatch.setattr(listener, "subconscious_settings", recall_start.default_settings)
+    found = event()
+    found.env[recall_start.SUBCONSCIOUS_ROUTE_ENV] = "slot"
+    listener.subconscious(found)
+    listener.subconscious(found)
+    [line] = recalls.read_lines(SESSION)
+    assert line["state"] == "off" and line["reason"] == (
+        "slot route moved to the subconscious preset")
+
+
 def test_the_route_is_checked_at_every_try(started, monkeypatch):
     calls = []
     monkeypatch.setattr(recall_start, "route", lambda harness, session_id, env=None: (
@@ -122,38 +133,13 @@ def test_a_codex_or_other_session_has_no_route():
 
 @pytest.fixture
 def places(monkeypatch):
-    """Where each route can run, set per test: turns' fork, the launcher's interface
-    3, tmux slots, and the way back by comms."""
-    from moxi_memory import links
-
-    here = types.SimpleNamespace(fork=True, launcher=True, slots=True, comms=None)
+    """Whether turns' fork can run, set per test."""
+    here = types.SimpleNamespace(fork=True)
     monkeypatch.setattr(recall_start, "offers_fork", lambda session_id: here.fork)
-    monkeypatch.setattr(links, "launcher_forks", lambda: links.Link(
-        links.READY if here.launcher else links.NONE))
-    monkeypatch.setattr(recall_start, "slots_here", lambda launcher=None: here.slots)
-    monkeypatch.setattr(recall_start, "comms_why", lambda session_id, env=None: here.comms)
     return here
 
 
 SLOT_STAMP = {recall_start.SUBCONSCIOUS_ROUTE_ENV: "slot"}
-
-
-def test_slots_here_is_the_launchers_read_and_an_older_launcher_has_none(monkeypatch):
-    from moxi_memory import links
-
-    asked = types.SimpleNamespace(slots_here=lambda: True)
-    monkeypatch.setattr(links, "launcher_forks", lambda: links.Link(links.READY, asked))
-    assert recall_start.slots_here() is True
-    asked.slots_here = lambda: False
-    assert recall_start.slots_here() is False
-    assert recall_start.slots_here(types.SimpleNamespace()) is False
-
-    def broke():
-        raise OSError("tmux gone")
-
-    assert recall_start.slots_here(types.SimpleNamespace(slots_here=broke)) is False
-    monkeypatch.setattr(links, "launcher_forks", lambda: links.Link(links.NONE))
-    assert recall_start.slots_here() is False
 
 
 def test_memory_has_no_slots_link_of_its_own():
@@ -174,54 +160,41 @@ def test_a_claude_session_with_no_endpoint_has_no_route():
 def test_a_claude_session_runs_the_route_its_launch_picked(places):
     assert recall_start.route("claude", SESSION) == (recall_start.SUBAGENT, None)
     assert recall_start.route("claude", SESSION, {}) == (recall_start.SUBAGENT, None)
-    assert recall_start.route("claude", SESSION, SLOT_STAMP) == (recall_start.SLOT, None)
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_stored_slot_stamp_points_to_the_child_preset(harness):
+    assert recall_start.route(harness, SESSION, SLOT_STAMP) == (
+        None, "slot route moved to the subconscious preset")
 
 
 @pytest.mark.parametrize("stamp", ["host-fork", "SLOT", "fork"])
 def test_a_route_stamp_naming_no_route_runs_no_recall_and_no_guard(places, stamp):
     env = {recall_start.SUBCONSCIOUS_ENV: "automatic",
            recall_start.SUBCONSCIOUS_ROUTE_ENV: stamp}
-    why = f"the launch's route {stamp!r} is not one of subagent, slot"
+    why = f"the launch's route {stamp!r} is not one of subagent"
     assert recall_start.route("claude", SESSION, env) == (None, why)
     assert recall_start.route("codex", SESSION, env) == (None, why)
     assert not recall_guard.guarded(env)
     assert recall_guard.guarded({**env, recall_start.SUBCONSCIOUS_ROUTE_ENV: "subagent"})
 
 
-def test_a_claude_session_with_no_turns_fork_falls_back_to_the_slot_route(places):
+def test_a_claude_session_with_no_turns_fork_has_no_route(places):
     places.fork = False
-    assert recall_start.route("claude", SESSION) == (recall_start.SLOT, None)
-    places.slots = False
-    assert recall_start.route("claude", SESSION) == (
-        None, f"{recall_start.NO_FORK}; the slot route: {recall_start.NO_SLOTS}")
+    assert recall_start.route("claude", SESSION) == (None, recall_start.NO_FORK)
 
 
-@pytest.mark.parametrize("missing, why", [
-    ("launcher", recall_start.NO_LAUNCHER), ("slots", recall_start.NO_SLOTS),
-    ("comms", "no comms name for this session")])
-def test_the_slot_route_says_why_it_cant_run(places, missing, why):
-    if missing == "comms":
-        places.comms = why
-    else:
-        setattr(places, missing, False)
-    assert recall_start.route("claude", SESSION, SLOT_STAMP) == (None, why)
-    assert recall_start.route("codex", SESSION, SLOT_STAMP) == (None, why)
-
-
-def test_a_codex_session_runs_only_the_slot_route_its_launch_picked(places):
+def test_a_codex_session_has_no_route(places):
     assert recall_start.route("codex", SESSION) == (None, recall_start.CODEX)
-    assert recall_start.CODEX == "Codex: off unless the launch picks the slot route"
-    assert recall_start.route("codex", SESSION, SLOT_STAMP) == (recall_start.SLOT, None)
-    assert recall_start.route("opencode", SESSION, SLOT_STAMP) == (
-        None, recall_start.NO_FORK)
+    assert recall_start.CODEX == "Codex: no turns fork in this session"
 
 
-def test_a_recalls_slot_fork_has_no_route(places):
+def test_a_recalls_fork_has_no_route(places):
     stamp = {recall_start.SUBCONSCIOUS_FORK_ENV: "r-1"}
     assert recall_start.route("claude", SESSION, stamp) == (None, recall_start.IN_FORK)
 
 
-def test_no_recall_starts_in_a_recalls_slot_fork(started):
+def test_no_recall_starts_in_a_recalls_fork(started):
     stamp = {recall_start.SUBCONSCIOUS_FORK_ENV: "r-1"}
     forked = event()
     forked.env.update(stamp)
@@ -606,96 +579,6 @@ def test_a_child_whose_config_read_is_refused_loses_the_recall(monkeypatch):
 
 def test_the_child_refuses_an_unknown_recall():
     assert recall_child.main(["--session", SESSION, "--recall", "nope"]) == 2
-
-
-# -- memory's own earlier answers in a prompt ----------------------------------------
-
-def comms_event(senders, *, mode="automatic"):
-    found = event(mode=mode, own=False, by="comms",
-                  text="  - the lock is held by the writer\n  please also check the reader")
-    found.delivery_senders = senders
-    return found
-
-
-@pytest.fixture
-def recall_names(monkeypatch):
-    """comms reads `me-subconscious` back as this session's recall sender."""
-    from moxi_memory import recall_send
-
-    monkeypatch.setattr(recall_send, "session_parent", lambda session_id, env: "me")
-    monkeypatch.setattr(recall_send, "recall_senders", lambda senders, parent: [
-        s for s in senders if parent == "me" and s == "me-subconscious"])
-    monkeypatch.setattr(listener, "subconscious_settings", lambda: dict(
-        recall_start.default_settings(), trigger="user-and-comms"))
-
-
-def test_a_delivery_only_from_this_sessions_recalls_starts_no_recall(started, recall_names):
-    listener.subconscious(comms_event(["me-subconscious"]))
-    assert started == [] and recalls.logged_sessions() == []
-
-
-def test_a_delivery_only_from_recalls_resets_no_count(started, recall_names):
-    with recalls.session_lock(SESSION):
-        recall_start.write_asked(SESSION, 2)
-    listener.subconscious(comms_event(["me-subconscious"], mode="on-demand"))
-    assert recall_start.asked(SESSION) == 2
-    listener.subconscious(comms_event(["me-subconscious", "builder"], mode="on-demand"))
-    assert recall_start.asked(SESSION) == 0
-
-
-def test_a_name_of_the_form_comms_does_not_read_back_follows_the_trigger(started,
-                                                                         recall_names):
-    listener.subconscious(comms_event(["other-subconscious"]))
-    [(_, recall_id)] = started
-    assert records.read(SESSION, recall_id)["recall_senders"] == []
-
-
-def test_a_recall_with_other_mail_leaves_memorys_own_lines_to_recalled(started,
-                                                                       recall_names):
-    with recalls.session_lock(SESSION):
-        recalls.put_line(SESSION, {"recall": "earlier", "state": "back", "rounds": [
-            {"round": 1, "text": "Recalled ...:\n- the lock is held by the writer"}]})
-    listener.subconscious(comms_event(["me-subconscious", "builder"]))
-    [(_, recall_id)] = started
-    record = records.read(SESSION, recall_id)
-    assert record["recall_senders"] == ["me-subconscious"]
-    recall = recall_child.Recall(record)
-    search = FakeSearch({})
-    text = recall_child.write_brief(recall, search=search, places=no_notes)
-    assert all("writer" not in query for query, _ in search.asked)
-    assert "Already recalled for the main agent" in text
-    assert "<<<\n- the lock is held by the writer\n>>>" in text
-    prompt_part = text.split("Already recalled")[0]
-    assert "please also check the reader" in prompt_part
-    assert "held by the writer" not in prompt_part
-
-
-def test_under_the_user_trigger_a_comms_delivery_reads_no_senders(started, monkeypatch):
-    from moxi_memory import recall_send
-
-    asked = []
-    monkeypatch.setattr(recall_send, "session_parent",
-                        lambda session_id, env: asked.append(session_id) or "me")
-    monkeypatch.setattr(listener, "subconscious_settings", recall_start.default_settings)
-    listener.subconscious(comms_event(["me-subconscious"]))
-    assert asked == [] and started == []
-
-
-def test_a_comms_routes_record_keeps_the_sessions_comms_name(started, monkeypatch):
-    from moxi_memory import recall_send
-
-    monkeypatch.setattr(recall_start, "route", lambda harness, session_id, env=None: (
-        recall_start.SLOT, None))
-    monkeypatch.setattr(recall_send, "session_parent", lambda session_id, env: "me@acme")
-    listener.subconscious(event())
-    [(_, recall_id)] = started
-    assert records.read(SESSION, recall_id)["comms_name"] == "me@acme"
-
-
-def test_a_subagent_routes_record_keeps_no_comms_name(started):
-    listener.subconscious(event())
-    [(_, recall_id)] = started
-    assert records.read(SESSION, recall_id)["comms_name"] is None
 
 
 def test_split_recalled_matches_stripped_lines_only():

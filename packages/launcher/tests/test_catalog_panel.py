@@ -36,6 +36,7 @@ ASSIGNED = {
                            "approval_mode", "approval_judge", "permission_profile",
                            "disable_approval", "disable_sandbox", "sandbox_network"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
+    ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
     ("tools", None): {"subagents", "disable_request_user_input"},
     ("tools", "MCP"): {"mcp_config"},
@@ -62,6 +63,7 @@ ELSEWHERE = {"cwd", "project", "inbox", "target", "slot", "brief", "brief_file"}
 NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "handoff", "handoff_to",
                "target", "slot", "name"}
 LABELS = {
+    "tool_limit": "Tool limit", "tool_limit_list": "Tool list",
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "max_budget_usd": "Budget (USD)",
     "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",

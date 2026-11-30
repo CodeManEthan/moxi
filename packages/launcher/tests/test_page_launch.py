@@ -588,10 +588,17 @@ def _every_module_but_projects(name: str) -> bool:
     return name != "projects"
 
 
+def _has_other_value(harness: str, name: str) -> bool:
+    """Whether a value other than the row's default exists: not for an enum whose one
+    value is its default."""
+    found = catalog.row(harness, name)
+    return not (found.values and set(found.values) <= {found.default})
+
+
 EVERY_ROW = [(harness, name, layer)
              for harness in catalog.HARNESSES
              for name in catalog.offered(harness, _every_module_but_projects)
-             if name not in ("harness", "project")
+             if name not in ("harness", "project") and _has_other_value(harness, name)
              for layer in ("defaults", "seat")
              if not (layer == "defaults" and name in presets.PER_SEAT)]
 

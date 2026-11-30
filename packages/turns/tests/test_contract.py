@@ -149,6 +149,11 @@ METHODS = {
     "environ": ("environ", {"values"}),
     "usage.codex_limits": ("usage", {"payload", "received_at"}),
     "mcp.reload": ("mcp-token", {"reloaded", "servers"}),
+    "report.accepted": (None, {"state", "end"}),
+    "report.ended": (None, {"taken", "state", "end"}),
+    "launched": (None, {"taken", "state", "end"}),
+    "invocation": (None, {"state", "end"}),
+    "report": (None, {"held", "reason", "invocation"}),
 }
 
 #: The fields of the `session` answer that may be absent.

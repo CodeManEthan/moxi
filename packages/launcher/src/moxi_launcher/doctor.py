@@ -48,7 +48,7 @@ from typing import Any
 from moxi.doctor import Row
 from moxi.store import StoreError
 
-from . import cachetimers, catalog, joiner, presets, rotation, store
+from . import cachetimers, catalog, firing, joiner, presets, rotation, store
 
 MODULE = "launcher"
 #: How many flags a row's detail names before it says how many more.
@@ -74,6 +74,23 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
+    yield from child_rows()
+
+
+def child_rows() -> Iterator[Row]:
+    """Repairs doctor can offer for live children whose parent endpoint is gone."""
+    try:
+        with store.reading() as conn:
+            if conn is None:
+                return
+            children = firing.orphaned_children(conn)
+    except (StoreError, sqlite3.Error, OSError):
+        return
+    for child in children:
+        yield Row(MODULE, f"child.{child.request_id}", "warn",
+                  f"child launch {child.request_id} still runs after its parent session "
+                  f"{child.child_of} ended",
+                  f"moxi launcher end-child {child.request_id}")
 
 
 def catalog_row(diff: catalog.Diff) -> Row:

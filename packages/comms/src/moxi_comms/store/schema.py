@@ -3,9 +3,10 @@
 Version 1 is the whole store, version 2 renames the operator's `author_kind`, version 3
 adds `mcp_tokens`, the hashes of the per-session tokens comms' tools take, version 4
 adds `reserved.holder`, which says who holds a send-only name, version 5 adds
-`scoped`, the words modules declare for scoped senders, and version 6 adds `spans`, the
-session ids each binding served and when. Each table
-names what it holds; the rules about who writes which table live in
+`scoped`, the words modules declare for scoped senders, version 6 adds `spans`, the
+session ids each binding served and when, and version 7 adds `grants`, one launch's
+granted sender, and `grant_posts`, the invocation id of each message posted under a
+grant. Each table names what it holds; the rules about who writes which table live in
 `store/__init__.py`.
 
 Times are the record's own spelling, `%Y-%m-%dT%H:%M:%SZ` in UTC, which sorts as it
@@ -264,16 +265,52 @@ CREATE INDEX spans_open ON spans(id) WHERE until_at IS NULL;
 CREATE INDEX spans_ended ON spans(until_at) WHERE until_at IS NOT NULL;
 """
 
+#: Version 7: `grants`, one row per granted sender (`grants.py`). `name` is formed as a
+#: scoped sender's name is; `recipient` is who it sends to; `launch` is the launch the
+#: grant belongs to; `unclaimed_s` is how long, in seconds, it may stay unclaimed.
+#: `credential_hash` is the hash of the credential the first claim hands out, NULL until
+#: then. A row with `revoked` 0 holds `name`; the partial unique index frees it once the
+#: grant is revoked. `grant_posts` keeps the invocation id of a message posted under a
+#: grant, apart from the message text.
+V7 = """
+CREATE TABLE grants (
+    id               TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    recipient        TEXT NOT NULL,
+    word             TEXT NOT NULL,
+    launch           TEXT NOT NULL,
+    claimed          INTEGER NOT NULL DEFAULT 0 CHECK (claimed IN (0, 1)),
+    revoked          INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+    credential_hash  TEXT,
+    claim_pid        INTEGER,
+    claim_started    TEXT,
+    granted_at       TEXT NOT NULL,
+    claimed_at       TEXT,
+    revoked_at       TEXT,
+    unclaimed_s      REAL NOT NULL CHECK (unclaimed_s >= 0),
+    CHECK ((claimed = 0) = (credential_hash IS NULL)),
+    CHECK ((claimed = 0) = (claimed_at IS NULL)),
+    CHECK ((revoked = 0) = (revoked_at IS NULL))
+);
+CREATE UNIQUE INDEX grants_name ON grants(name) WHERE revoked = 0;
+
+CREATE TABLE grant_posts (
+    message_id       INTEGER PRIMARY KEY,
+    grant_id         TEXT NOT NULL,
+    invocation       TEXT NOT NULL
+);
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5, V6)
+STEPS = (V1, V2, V3, V4, V5, V6, V7)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
           "identities", "operators", "reserved", "dropped", "principals", "denied",
-          "mcp_tokens", "scoped", "spans")
+          "mcp_tokens", "scoped", "spans", "grants", "grant_posts")
 
 __all__ = ["ID_BASE", "META_NEXT_ID", "META_MIGRATED_FROM", "META_AUTHOR_STAMPS",
            "META_QUEUE_MIGRATED", "QUEUE_STATES", "BINDING_KINDS",
            "IDENTITY_KINDS", "IDENTITY_STATUSES", "RESERVED_STATES", "RESERVED_HOLDERS",
            "DROP_REASONS", "ROOM_KINDS", "REVOKED_WHY", "SCOPED_STATES", "STEPS", "TABLES",
-           "V1", "V2", "V3", "V4", "V5", "V6"]
+           "V1", "V2", "V3", "V4", "V5", "V6", "V7"]

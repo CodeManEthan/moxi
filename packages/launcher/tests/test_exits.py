@@ -191,6 +191,41 @@ def test_a_slot_session_exits_through_turns_and_its_pane_ending(conn):
     assert kinds[:3] == ["exit", "exit-result", "pane-ended"] and kinds[-1] == "ended"
 
 
+def test_a_child_sessions_exit_revokes_its_granted_sender(conn, monkeypatch):
+    from moxi_launcher import firing
+
+    launched(conn)
+    conn.execute("UPDATE launches SET child_of = 'parent-sid', child = 'sub' "
+                 "WHERE request_id = 'r1'")
+    conn.commit()
+    revoked = []
+    monkeypatch.setattr(firing, "revoke_grant",
+                        lambda row, turns=None: revoked.append(row.request_id))
+    result = go(conn)
+    assert result.data["outcome"] == "exited" and revoked == ["r1"]
+
+
+def test_a_child_exit_ends_a_session_while_its_turn_runs(conn):
+    conn.execute("UPDATE launches SET child_of = 'parent-sid', child = 'sub' "
+                 "WHERE request_id = 'r1'")
+    conn.commit()
+    session = FakeSession(facts_seq=[facts(turn_open=True)])
+    result = go(conn, session=session, mode="child")
+    assert result.data["outcome"] == "exited"
+    assert session.commands == [("exit", None)]
+    assert session.facts_seq == [facts(turn_open=True)]
+
+
+def test_a_plain_sessions_exit_revokes_nothing(conn, monkeypatch):
+    from moxi_launcher import firing
+
+    launched(conn)
+    revoked = []
+    monkeypatch.setattr(firing, "revoke_grant",
+                        lambda row, turns=None: revoked.append(row.request_id))
+    assert go(conn).data["outcome"] == "exited" and revoked == []
+
+
 def test_a_launch_is_exited_by_its_request_id(conn):
     session, slots_api = FakeSession(), FakeSlots(ended=True)
     result = go(conn, "r1", session=session, slots_api=slots_api)

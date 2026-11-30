@@ -114,6 +114,21 @@ true`:
   Claude Code's runner can't tell whether question mode is on, so it refuses every
   `AskUserQuestion` call and tells the agent to ask in prose.
 
+- **The tool-list guard** (`turns.tool-list`, no switch): on only in a session whose
+  launch stamped a tool list in `MOXI_TURNS_TOOLS`, such as a launcher preset with
+  `tool_limit`. A tool list is written once, in one form: `read`, `search`, `edit` and
+  `command:<words>`. turns keeps the map from each entry to each harness's calls
+  (`moxi_turns.tool_map`): on Claude Code `read` admits `Read`, `search` `Grep` and
+  `Glob`, `edit` `Write`, `Edit` and `NotebookEdit` inside the session's starting folder,
+  and every list `TodoWrite`. A shell call is admitted only when it reads whole as a
+  plain pipeline (no redirection, substitution, chaining, comment or background, only
+  `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
+  `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
+  those words. Every other call is refused with `not in this session's tool list:
+  <tool>`. It fails closed: a broken judge refuses, and a stamped session whose guard
+  table lacks it refuses every call. Codex's column is written but not yet live, so a
+  tool list on Codex is refused at launch.
+
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
 only when it comes from turns' plugin and carries no agent id. The runner holds a fork's
@@ -294,6 +309,33 @@ installed, `moxi doctor turns` names a plugin that is missing, or whose settings
 ping that isn't there. It also fails the OpenCode row on OpenCode 2, which doesn't load
 the plugin.
 
+## A child's report
+
+A launcher can start a session as a child of another, owing it one report, and stamps the
+child with `MOXI_TURNS_REPORT`: the parent's session id, the firing's invocation id, the
+grant of its sending name, the report's format, how many refusals its stop may take
+(`tries`) and its nothing-found text. The child's agent is told its duty at its start,
+and sends the report itself:
+
+    moxi turns report "Found: ..."
+    moxi turns report --file report.md
+
+The command hands the text to the session's own endpoint, which holds it for the check
+(`held for check`); nothing is sent yet. At each Stop the endpoint checks it: the fields
+it must hold (lines starting `<field>:`) and the references that must point to something
+real (`path`: a backticked path, relative to the child's folder; a module can register
+more kinds in `moxi.turns.reference_kinds`). A failing report refuses the stop with the
+reason, up to `tries` times; after that the stop goes through and the report fails,
+loudly. A passing one is announced to the parent's endpoint and, once it answers, posted
+through the report route a module registers in `moxi.turns.report_routes` (comms, for a
+session child), all before the stop goes through. A report that is exactly the
+nothing-found text is accepted and only logged.
+
+    moxi turns reports [SESSION] [--json]
+
+lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
+`undeliverable`, `late`, `parent-gone`), with the stops each took.
+
 ## Settings
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`
@@ -306,6 +348,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   environment's `moxi-turns-endpoint`.
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
   milliseconds. Default 2000.
+- `report.flight_s`: the most a child's accepted report may take, once announced, to
+  reach the session that fired the child, in seconds. Default 10. Past it the report is
+  undeliverable and the firing ends so.
 - `listen.wait_ms`: how long an event waits for the registered listeners, in
   milliseconds. Default 2000. A module's prompt listener can ask for a longer wait on a
   prompt in the sessions it serves; that session's prompt then waits the longer bound,

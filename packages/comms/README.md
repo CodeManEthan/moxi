@@ -209,6 +209,35 @@ interface 3);
 [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md#scoped-senders)
 says how, with the refusals and the read-back.
 
+A launch may be granted a sender formed the same way, for a word of its own
+(`builder-subconscious@acme` for the recipient `builder@acme` and the word
+`subconscious`). `moxi_comms.api.grant_sender` records the grant and returns its id.
+The name is refused `grant-conflict` when a live session holds it, it is a send-only
+name, a module declares the word for a scoped sender, or an unrevoked grant holds it,
+and the refusal names what holds it. While the grant stands, no session binds the name,
+no program registers it and nobody mails it. `claim` hands the grant's credential to
+the first caller, once, and stores only its hash. A grant still unclaimed past the
+bound it was given is revoked. A second claim, a revoked grant or an unknown one is
+refused `grant-refused`. `deliver` posts one message from that sender to its
+recipient, with `[no reply]`, and hands the invocation id to the recipient with the
+message. The result says whether the daemon accepted it, why nothing was posted, or
+that the post left and no answer came back. turns posts that message through the
+entry point group `moxi.turns.report_routes`: comms' entry there is `session`, the
+object `moxi_comms.grants:ROUTE`. Its `claim(grant)` answers one string that carries
+the grant id and the credential, kept only in the memory of the process that claimed,
+and its `deliver(claim, invocation, text)` answers None when the daemon accepted the
+post and the reason otherwise. A post that left and got no answer answers its reason
+too, since turns can only count it refused: the parent may then see the report both
+posted and told undeliverable.
+`revoke_grant` revokes one grant and frees
+its name; an unknown id does nothing. comms also revokes a grant when the daemon
+starts, when it reconciles send-only names, and in `moxi doctor`: one whose claiming
+process is gone, one whose launch has ended, or one still unclaimed past the bound it
+was given. A launch the launcher does not list is left alone. That list omits a launch
+that failed before it had a process, and it keeps only the newest launches, so those
+wait for `revoke_grant`.
+This is interface 4.
+
 A module that has to tell someone something once, from outside every session, uses the
 **teller**, `moxi_comms.api.tell` (comms' API, interface 4): it sends under the module's
 reserved send-only name once per key the module gives, records each try before its send
