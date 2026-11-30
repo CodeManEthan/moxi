@@ -1382,7 +1382,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="say what would move, and write nothing")
     m.set_defaults(func=cmd_migrate)
 
-    n = sub.add_parser("notices", help="expired message copies the queue owner must handle")
+    n = sub.add_parser("notices", help="expired message copies that still need handling")
     notice_action = n.add_mutually_exclusive_group()
     notice_action.add_argument(
         "--json", action="store_true",
