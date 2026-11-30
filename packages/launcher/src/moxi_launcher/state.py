@@ -2,7 +2,7 @@
 look.
 
     state(session_id) -> SessionState     # any launched session, found as an act finds it
-    show(session_id=None) -> Result       # moxi launcher show [SESSION_ID] [--json]
+    show(session_id=None) -> Result       # moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
 
 Read from the launch log. **Its live reads are three.** An id no launch holds is asked of
 turns, and its live session's `claude` process names the launch (`target.resolve`), so a
@@ -46,7 +46,7 @@ from typing import Any
 
 from moxi import exit as codes
 
-from . import keepwarm, relaunch, selfrecycle, slots, store, target
+from . import keepwarm, live, relaunch, selfrecycle, slots, store, target
 from .recycle import LOOK, cache_read
 
 #: The outcomes, beside `blocked`, after which a launch needs a look.
@@ -158,7 +158,8 @@ class SessionState:
 
     def lines(self) -> tuple[str, ...]:
         """What `moxi launcher show` prints."""
-        head = f"session {self.session_id} (launch {self.request_id}): "
+        head = (f"session {self.session_id} (launch {self.request_id}): " if self.session_id
+                else f"launch {self.request_id} (no session id): ")
         head += (f"red, {self.word} since {self.since}: {self.why}" if self.red else "ok")
         relaunched = self.relaunch
         line = f"relaunch: {relaunched.state or 'none'}"
@@ -196,13 +197,13 @@ def state(session_id: str, *, conn: sqlite3.Connection | None = None,
           slots_api: Any = LOOK, cache: Any = LOOK,
           caller_env: Mapping[str, str] | None = None,
           turns: Any | None = None) -> SessionState:
-    """The state of the launched session `session_id`, its launch found as an act finds
-    it (`target.resolve`): by the launch log, else by the `claude` process serving the
-    live session of that id. Raises `target.NotLaunched` when neither finds a launch.
-    `turns` stands in for turns' API."""
+    """The state of the launched session or request id `session_id`, its launch found as
+    an act finds it (`target.resolve_launch`): by the launch log, else by the `claude`
+    process serving the live session of that id, else by request id. Raises
+    `target.NotLaunched` when none finds a launch. `turns` stands in for turns' API."""
     env = dict(os.environ if caller_env is None else caller_env)
     with relaunch._store(conn) as c:
-        row = target.resolve(c, session_id, turns=turns)
+        row = target.resolve_launch(c, session_id, turns=turns)
         if row is None:
             raise target.NotLaunched()
         return of_launch(c, row, slots_api=slots_api, cache=cache, caller_env=env)
@@ -354,22 +355,29 @@ def _keep_warm(conn: sqlite3.Connection, row: store.LaunchRow, own: Sequence[sto
 def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | None = None,
          slots_api: Any = LOOK, cache: Any = LOOK, conn: sqlite3.Connection | None = None,
          caller_env: Mapping[str, str] | None = None) -> relaunch.Result:
-    """`moxi launcher show [SESSION_ID]`: the state of the session named, or with none,
-    of the session this process runs in (found through turns). Either is found as an act
-    finds it, so a live session's current id resolves before its launch has learned it.
-    Exits 0 with the state; raises a refusal for a session no launch holds."""
+    """`moxi launcher show [SESSION_ID|REQUEST_ID]`: the state of the session or launch
+    named, or with none, of the session this process runs in (found through turns). A
+    launch with no session id is named by request id. Either is found as an act finds it,
+    so a live session's current id resolves before its launch has learned it. Exits 0
+    with the state, adding `process:` and JSON `end` when its process ended; raises a
+    refusal for an id no launch holds."""
     env = dict(os.environ if caller_env is None else caller_env)
     with relaunch._store(conn) as c:
         if session_id is None:
             found = target.caller(pid=pid, conn=c, turns=turns,
                                   slots_api=None if slots_api is LOOK else slots_api)
             found.close()
-            got = of_launch(c, found.row, slots_api=slots_api, cache=cache, caller_env=env)
+            row = found.row
         else:
-            got = state(session_id, conn=c, slots_api=slots_api, cache=cache,
-                        caller_env=env, turns=turns)
-    return relaunch.Result(codes.OK, got.lines(),
-                           data={**got.as_json(), "outcome": got.word or "ok"})
+            row = target.resolve_launch(c, session_id, turns=turns)
+            if row is None:
+                raise target.NotLaunched()
+        got = of_launch(c, row, slots_api=slots_api, cache=cache, caller_env=env)
+        end = live.end_words(c, row)
+        lines = got.lines() + ((f"process: {end}",) if end else ())
+    return relaunch.Result(codes.OK, lines,
+                           data={**got.as_json(), "end": end,
+                                 "outcome": got.word or "ok"})
 
 
 __all__ = ["ARMED_UNTOLD", "FAILED", "NOTE_NOT_TAKEN", "RECYCLE_MODES", "RETIRED_AT_LIMIT", "KeepWarmState", "RelaunchState",

@@ -194,6 +194,15 @@ def fill_root(aside, path: str) -> None:
     expect(aside.get_by_role("button", name="Add project")).to_be_enabled()
 
 
+def press_create(aside, press) -> None:
+    """Ticks create, then presses Add once the questions that tick reads are drawn.
+
+    Those fields sit under Name and move Add. A click while that read is still out
+    lands where the button was and never submits."""
+    aside.get_by_label("Create the folder and run git init").check()
+    press(aside.get_by_role("button", name="Add project"))
+
+
 def changed(page) -> None:
     """Sends the event after which every projects component reads again."""
     page.evaluate("name => document.dispatchEvent(new Event(name))", CHANGED)
@@ -267,7 +276,7 @@ def test_a_terminal_whose_store_is_elsewhere_refuses_the_add_with_the_store_line
 
 
 def test_a_shell_with_no_git_refuses_a_create_with_the_lasting_fix(
-        ui_shells, ui_shell_options, ui_contexts, tmp_path_factory):
+        ui_shells, ui_shell_options, ui_contexts, tmp_path_factory, ui_press):
     tools = tmp_path_factory.mktemp("no-git-bin")
     for name in ("sh", "env", "uname", "cat"):
         found = shutil.which(name)
@@ -286,8 +295,7 @@ def test_a_shell_with_no_git_refuses_a_create_with_the_lasting_fix(
     where_to = str(Path(shell.env["HOME"]) / "work" / "nogit")
     fill_root(aside, where_to)
     expect(aside.locator('[data-line="folder"]')).to_have_text("No folder there yet.")
-    aside.get_by_label("Create the folder and run git init").check()
-    aside.get_by_role("button", name="Add project").click()
+    press_create(aside, ui_press)
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text("moxi ui stop")
@@ -330,13 +338,12 @@ def test_a_contribution_that_wont_load_is_named_and_an_add_goes_ahead_with_its_w
 @pytest.mark.touches(*MINT_GLOBS)
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
 def test_an_add_with_create_makes_a_git_repository_that_the_list_then_shows(
-        seeded, ui_shell, ui_page):
+        seeded, ui_shell, ui_page, ui_press):
     panel = open_panel(ui_page)
     aside = add_panel(panel)
     where = root(ui_shell, "minted")
     fill_root(aside, where)
-    aside.get_by_label("Create the folder and run git init").check()
-    aside.get_by_role("button", name="Add project").click()
+    press_create(aside, ui_press)
     said = aside.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-outcome", "done", timeout=30_000)
     expect(said).to_contain_text(f"Added minted at {tilde(ui_shell, where)}.")

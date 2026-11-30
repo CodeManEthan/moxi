@@ -299,6 +299,24 @@ test("the last launch is keyed by the seat applied, else the project on the line
   assert.equal(lastQuery(NO_PRESET, null), null);
 });
 
+test("a name address opens the seat whose comms name it is, and only one", async () => {
+  const { seatOfName } = await import("../src/preset-model.ts");
+  const seat = (name, identity) => ({ kind: "seat", name, harness: "claude",
+                                      values: identity === null ? [] : [{ name: "identity", value: identity, items: null }] });
+  const presets = [seat("ops", "ops-lead"), seat("scoped", "planner@atlas"), seat("bare", null),
+                   { kind: "project", name: "atlas", harness: null, values: [{ name: "identity", value: "atlas-lead", items: null }] }];
+  assert.equal(seatOfName(presets, "ops-lead").name, "ops");
+  assert.equal(seatOfName(presets, "planner@atlas").name, "scoped");
+  // A bare name finds the one seat with that name in any scope; a scoped one needs its own.
+  assert.equal(seatOfName(presets, "planner").name, "scoped");
+  assert.equal(seatOfName(presets, "planner@kestrel"), null);
+  assert.equal(seatOfName([...presets, seat("twin", "planner@kestrel")], "planner"), null);
+  // A name that is no seat's, and a project preset's identity, open no seat.
+  assert.equal(seatOfName(presets, "builder-2"), null);
+  assert.equal(seatOfName(presets, "atlas-lead"), null);
+  assert.equal(seatOfName([], "ops-lead"), null);
+});
+
 /** `/api/agent-names`' answer as Home parses it, over `more`: proj-a's names through the next
  * and one past, and two seats' held states. */
 const agentNames = (more = {}) => parseAgentNames({

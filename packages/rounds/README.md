@@ -83,9 +83,9 @@ lower-case letters, digits and `-`.
 | `moxi rounds ask ROUND\|PROJECT ID --prepared FILE` | record an answer prepared for a question on record, from the `answer` block in FILE (see Questions); anyone may, and no gate reads it |
 | `moxi rounds ask ROUND --adopt P<n> [--record PTR]` | bring a question of the project's list into the round |
 | `moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR]` | put a round's question on the project's list |
-| `moxi rounds rule ROUND --text TEXT --record PTR [--reason TEXT] [--stages B<n>[,...]]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all |
-| `moxi rounds rule ROUND --standing --text TEXT --record PTR [--scope SPEC]`, `rule PROJECT --text TEXT --record PTR [--scope SPEC]` | record a standing ruling in the project's register, as `S<n>` |
-| `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> (--text TEXT \| --chose K) --record PTR` | answer a question |
+| `moxi rounds rule ROUND --text TEXT --said SAID --record PTR [--reason TEXT] [--stages B<n>[,...]]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all |
+| `moxi rounds rule ROUND --standing --text TEXT --said SAID --record PTR [--scope SPEC]`, `rule PROJECT --text TEXT --said SAID --record PTR [--scope SPEC]` | record a standing ruling in the project's register, as `S<n>` |
+| `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> (--text TEXT --said SAID \| --chose K) --record PTR` | answer a question |
 | `moxi rounds rule ROUND\|PROJECT park:Q<n> --record PTR [--until round:ROUND]` | park a question, so it is not put to the operator until it is reopened; `--until` names another round it waits for |
 | `moxi rounds rule ROUND park:Q<n> --record PTR --until B<n>` | park a question until a stage is finished |
 | `moxi rounds rule ROUND narrow:Q<n>=B<n>[,...]\|none --record PTR` | make a question hold up fewer stages, or nothing |
@@ -97,7 +97,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND skip-action:B<n>=ID --record PTR` | say that the finish action `ID` is not run for one stage: `finish` treats it as done and writes no record of it; the way out of a command that ran but whose result was lost, or that can't pass again |
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
 | `moxi rounds rule ROUND credit:B<n> --record PTR` | credit to a stage's open build what its target gained by a fast-forward no reading of the build's explains: the build then reads `merged`, until `revoke:` takes the credit back |
-| `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
+| `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT --said SAID]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
 | `moxi rounds rule ROUND unstage:B<n> --record PTR` | take a stage out of the plan |
 | `moxi rounds rule ROUND unafter:B<n>=B<m> --record PTR` | make a stage wait for one stage fewer |
 | `moxi rounds mark ROUND Q<n> --blocks B<n>[,...]\|all`, `mark ROUND Q<n> --reopen` | make a question hold up more stages, or reopen a parked one |
@@ -778,14 +778,33 @@ separated by commas.
 A second ruling of one thing is refused without `--supersedes`, and `revoke:` takes a
 ruling back. A question whose answer was revoked is open again.
 
-Every ruling is printed as it was recorded:
+**The operator's words.** `--said SAID` keeps, with any ruling, what the operator said,
+as whoever heard it wrote it down, copied unchanged; where the ruling answers no question
+on record, it holds the ask too, as `Asked: "<the ask>" Said: "<the words>"`. rounds
+never writes it itself. It holds up to 2,000 characters: a quote of the ask and the
+answer, not a transcript, and past that it is refused. A ruling given with `--text` is
+worded by whoever records it, so it is refused without `--said`, and the refusal names
+the fix. A pick (`--chose K`, or a decision's `accept` or `reject`, with no `--text`)
+keeps its ask and answer in its record, the question and the option, and needs none. An
+act on the process (a park, a withdrawal, a skip and the like) takes `--said` when the
+words are at hand, and is never refused for lacking them.
+
+Every ruling is printed as it was recorded, with the operator's words kept with it and
+the question it answers:
 
 ```text
 Recorded as C1: No, live notes only
-in answer to Q1: Should search read archived notes too?
+said: "No, just the live ones; nobody reads the archive"
+answers Q1: Should search read archived notes too?
 show the operator this under "Recorded as" in your next message, then:
   moxi rounds mark alpha/search C1 --shown --record <pointer to that message>
 ```
+
+The same lines go under a ruling wherever rounds prints one: `show` (and `show --json`,
+as `said` and `answers`, the question's or decision's `id`, `text`, the key it `chose`
+and that option's `line`), the round note and the project's `rulings.md`, the commission
+block and `next`'s `changed since your block` lines, the questions export, and the Rounds
+page.
 
 Until `mark --shown` names it, a ruling is listed by `list --waiting` among the rulings
 not yet shown to the operator, with the project's own and its rounds' together. `rule
@@ -836,7 +855,8 @@ no `build` step the close waits for:
 ```text
 $ moxi rounds rule alpha/ranking Q1 --chose b --record comms:21
 Recorded as C1: Only an exact title match
-in answer to Q1: Should a title match always rank above a body match?
+answers Q1: Should a title match always rank above a body match?
+chose b: Only an exact title match
 show the operator this under "Recorded as" in your next message, then:
   moxi rounds mark alpha/ranking C1 --shown --record <pointer to that message>
 closed alpha/ranking: nothing is left for its close to wait for
@@ -1391,6 +1411,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
+| `defaults.brief` | `[]` | lines every build's commission block carries, in every project, before the project's own `brief` lines; a project's `brief` adds to them, it doesn't replace them; shipped empty, and the config check refuses a value that is not a list of strings |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), and `lanes`, the lanes it sends checks to (see Lanes) |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
@@ -1411,7 +1432,8 @@ you move them.
 
 The file also takes `worktree_dir`, where `commission` puts a build's worktree, and in
 a project's table `into`, the branch its builds land on, `brief`, lines added to every
-commission block for a build in it, and `check`, `{ command = "...", timeout_s = N }`,
+commission block for a build in it after the `defaults.brief` lines every build carries,
+and `check`, `{ command = "...", timeout_s = N }`,
 the command `moxi rounds check` runs at a build's tip. The command is split as a shell
 would split it and run with no shell; its words may hold `{round}`, `{stage}`,
 `{repo}`, `{root}`, `{branch}`, `{tip}` and `{into}`, filled in for the build. With no
@@ -1912,7 +1934,7 @@ round has marks or a project it is weighed against has a checklist: the design g
 lists the items to mark; the design's verification gives the marks, the skills they
 name and every item to check the marks against; a build, its verification and a report
 step of your own give the marks and their skills. The commission block carries the same
-line above the repo's `brief` lines. A mark whose item the checklist no longer has is
+line above the brief lines. A mark whose item the checklist no longer has is
 said so and names no skill. A round with no design step that builds in another project,
 and marked none of its items, is told that project's items in the commission block and
 the build's verification. In `next --json` a group's `checklist` holds `marked`,
@@ -2103,10 +2125,12 @@ Who records each answer:
 - **The agent the message goes to**: an answer in the operator's own words and a
   correction of a ruling. The page records nothing for them. The message quotes the
   words as written, line by line, and gives the command that records the agent's wording
-  of them, `--text TEXT`, with that message as the pointer. The words never go into the
+  of them, `--text TEXT`, and the words themselves, `--said SAID`, copied unchanged from
+  the quote, with that message as the pointer. The words never go into the
   command, so it reads the same in any shell it is pasted into. The
   row reads `not recorded yet` until the round or project holds the agent's ruling, then
-  `Recorded as C<n>` with who recorded it, and the read-back; a ruling recorded from
+  `Recorded as C<n>` with the operator's words kept with it, the question it answers,
+  who recorded it, and the read-back; a ruling recorded from
   another pointer reads `Ruled as C<n> from <pointer>, not from this message`. For a
   correction, that ruling is the newest one that replaces the corrected ruling, found
   whether or not it was read back already.
