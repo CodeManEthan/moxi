@@ -118,3 +118,147 @@ def test_an_event_carries_a_step_key_and_a_refused_steps_has_no_job(conn):
     job = add(conn)
     [added] = queue_store.events(conn, job.seq)
     assert added.step_key is None
+
+
+def test_a_move_ranks_the_jobs_named_below_every_rank_in_the_order_named(conn):
+    made = {job_id: add(conn, job_id=job_id) for job_id in ("a", "b", "c", "d")}
+    ranked = queue_store.write_first_ranks(conn, ["c", "a"])
+    assert [job.job_id for job in queue_store.walk_order(
+        queue_store.jobs(conn, queue_store.PICKABLE))] == ["c", "a", "b", "d"]
+    c, a = (queue_store.get(conn, made[job_id].seq) for job_id in ("c", "a"))
+    assert c.first_rank < a.first_rank
+    assert [(one.job.job_id, one.position, one.walked) for one in ranked] == [
+        ("c", 1, 4), ("a", 2, 4)]
+    assert queue_store.events(conn, c.seq)[-1].detail == {
+        "rank": c.first_rank, "position": 1, "walked": 4}
+    assert queue_store.events(conn, a.seq)[-1].detail["position"] == 2
+
+
+def test_later_moves_go_ahead_and_clear_puts_a_job_back_in_added_order(conn):
+    made = {job_id: add(conn, job_id=job_id) for job_id in ("a", "b", "c", "d")}
+    queue_store.write_first_ranks(conn, ["c", "a"])
+    queue_store.write_first_ranks(conn, ["d"])
+    assert [j.job_id for j in queue_store.walk_order(queue_store.jobs(conn))] == [
+        "d", "c", "a", "b"]
+    queue_store.write_first_ranks(conn, ["a"])
+    assert [j.job_id for j in queue_store.walk_order(queue_store.jobs(conn))] == [
+        "a", "d", "c", "b"]
+    old_rank = queue_store.get(conn, made["d"].seq).first_rank
+    queue_store.write_first_ranks(conn, ["d"], clear=True)
+    assert [j.job_id for j in queue_store.walk_order(queue_store.jobs(conn))] == [
+        "a", "c", "b", "d"]
+    d = queue_store.get(conn, made["d"].seq)
+    assert "first_rank" not in d.settings
+    event = queue_store.events(conn, d.seq)[-1]
+    assert (event.kind, event.detail) == (
+        "first-cleared", {"rank": old_rank, "position": 4, "walked": 4})
+
+
+def test_a_continuation_is_walked_before_a_moved_waiting_job(conn):
+    a = add(conn, job_id="a")
+    add(conn, job_id="b")
+    c = add(conn, job_id="c")
+    queue_store.write_first_ranks(conn, ["b"])
+    queue_store.update(conn, c.seq, state="continuing")
+    assert [j.job_id for j in queue_store.walk_order(queue_store.jobs(conn))] == [
+        "c", "b", "a"]
+    queue_store.write_first_ranks(conn, ["a"])
+    queue_store.write_first_ranks(conn, ["c"])
+    assert [j.job_id for j in queue_store.walk_order(queue_store.jobs(conn))] == [
+        "c", "a", "b"]
+
+
+def test_a_held_job_is_not_walked_and_keeps_its_rank(conn):
+    add(conn, job_id="a")
+    c = add(conn, job_id="c")
+    queue_store.write_first_ranks(conn, ["c"])
+    rank = queue_store.get(conn, c.seq).first_rank
+    held = queue_store.update(conn, c.seq, state="held")
+    assert held.first_rank == rank
+    assert c.seq not in queue_store.positions(queue_store.jobs(conn))
+    assert [j.job_id for j in queue_store.walk_order(queue_store.jobs(conn))] == ["a"]
+    [moved] = queue_store.write_first_ranks(conn, ["c"])
+    assert (moved.position, moved.job.first_rank is not None) == (None, True)
+    assert queue_store.events(conn, c.seq)[-1].detail["position"] is None
+
+
+@pytest.mark.parametrize(("job_ids", "state", "code"), [
+    (["a", "a"], None, "named-twice"),
+    (["a", "nope"], None, "no-job"),
+    (["a", "r"], "running", "not-waiting"),
+    (["a", "l"], "launching", "not-waiting"),
+    (["a", "e"], "done", "ended"),
+])
+def test_a_refusal_writes_nothing_for_any_job_named(conn, job_ids, state, code):
+    a = add(conn, job_id="a", settings={"kept": 1})
+    if state is not None:
+        other = add(conn, job_id=job_ids[-1])
+        queue_store.update(conn, other.seq, state=state)
+    before_settings = dict(queue_store.get(conn, a.seq).settings)
+    before_events = queue_store.events(conn, a.seq)
+    with pytest.raises(queue_store.FirstRefused) as caught:
+        queue_store.write_first_ranks(conn, job_ids)
+    assert caught.value.code == code
+    if state is not None:
+        assert state in caught.value.problem
+    assert queue_store.get(conn, a.seq).settings == before_settings
+    assert queue_store.events(conn, a.seq) == before_events
+    if state == "done":
+        with pytest.raises(queue_store.FirstRefused) as clear_caught:
+            queue_store.write_first_ranks(conn, ["e"], clear=True)
+        assert clear_caught.value.code == "ended"
+
+
+def test_clear_takes_a_running_job_and_leaves_one_with_no_rank(conn):
+    a = add(conn, job_id="a")
+    b = add(conn, job_id="b", settings={"kept": 2})
+    queue_store.write_first_ranks(conn, ["a"])
+    queue_store.update(conn, a.seq, state="running")
+    before = queue_store.events(conn, b.seq)
+    ranked = queue_store.write_first_ranks(conn, ["a", "b"], clear=True)
+    assert [(one.job.job_id, one.changed) for one in ranked] == [("a", True), ("b", False)]
+    assert "first_rank" not in queue_store.get(conn, a.seq).settings
+    assert queue_store.get(conn, b.seq).settings == {"kept": 2}
+    assert queue_store.events(conn, b.seq) == before
+
+
+def test_every_other_settings_write_keeps_the_rank(conn):
+    a = add(conn, job_id="a")
+    stale = queue_store.get(conn, a.seq)
+    queue_store.write_first_ranks(conn, ["a"])
+    moved_rank = queue_store.get(conn, a.seq).first_rank
+    kept = queue_store.update(conn, a.seq,
+                              settings={**stale.settings, "waits_since": "x"})
+    assert (kept.first_rank, kept.settings["waits_since"]) == (moved_rank, "x")
+    kept = queue_store.update(conn, a.seq, settings={"first_rank": 99})
+    assert kept.first_rank == moved_rank
+    b = add(conn, job_id="b")
+    assert "first_rank" not in queue_store.update(
+        conn, b.seq, settings={"first_rank": -9}).settings
+    c = add(conn, job_id="c", settings={"first_rank": -5})
+    assert "first_rank" not in c.settings
+
+
+def test_the_sweep_keeps_the_rank_of_a_job_it_rewrites(conn):
+    old = add(conn, job_id="old")
+    queue_store.update(conn, old.seq, state="failed", at=at())
+    waiting = add(conn, job_id="next",
+                  settings={"after": [{"id": "old", "seq": old.seq}]})
+    queue_store.write_first_ranks(conn, ["next"])
+    rank = queue_store.get(conn, waiting.seq).first_rank
+    queue_store.sweep(conn, 90, at=at(95))
+    found = queue_store.get(conn, waiting.seq)
+    assert found.settings["after"] == [{"id": "old", "seq": None, "end": "failed"}]
+    assert found.first_rank == rank
+
+
+def test_no_schema_step_and_jobs_without_the_key_keep_added_order(conn):
+    a = add(conn, job_id="a")
+    b = add(conn, job_id="b", settings={"one_per": "repo"})
+    c = add(conn, job_id="c")
+    queue_store.update(conn, c.seq, state="continuing")
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7 == len(store.STEPS)
+    assert [queue_store.get(conn, job.seq).first_rank for job in (a, b, c)] == [
+        None, None, None]
+    assert [job.job_id for job in queue_store.walk_order(queue_store.jobs(conn))] == [
+        "c", "a", "b"]
