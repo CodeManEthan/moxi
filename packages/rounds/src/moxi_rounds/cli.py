@@ -235,9 +235,8 @@ operator's pointer goes with a move that ends what the question holds up, and wi
 list of stages for a question that came from a round; a move or an adoption with
 the operator's pointer is a ruling, and is printed as `rule` prints one. `list
 --questions` writes out the questions that wait on the operator, of one round or of one
-project with its open rounds, and after them the rulings not yet shown to the operator:
-as markdown, with `--json` as
-data, and with `--out DIR` as both, in the files `questions.md` and `questions.json`.
+project with its open rounds: as markdown, with `--json` as data, and with `--out DIR`
+as both, in the files `questions.md` and `questions.json`.
 A round's questions have two views, both with no `--view`: the docket, its open and
 parked questions; and the ratification, the decisions not yet ruled of its finished
 builds, which it names, as the project's `ratify` setting picks them (`majors`, or
@@ -258,13 +257,13 @@ build's worktree, `next` finds the open build on the branch checked out there an
 prints its round's next step. `next` records nothing.
 `show` shows one round: what it is for, its flow, the step it is at, what its close
 waits for, its stages and builds with their checks, verdicts, findings, waiting items
-and decisions, its questions by state, its rulings and whether each was shown to the
-operator, its history and, once it has ended, its numbers. `list` with no flag lists the open
+and decisions, its questions by state, its rulings, its history and, once it has ended,
+its numbers. `list` with no flag lists the open
 rounds, each with its flow, its step and its counts, and with `--closed` the rounds
 that have ended; `list --waiting` lists what waits on the operator: the open and the
 parked questions, the open waiting items, the unruled major decisions and the minor ones
-that are the operator's, the builds to look at and the rulings not yet shown to the
-operator; `list --numbers` sums the numbers of the closed rounds. Each is of every
+that are the operator's, and the builds to look at; `list --numbers` sums the numbers
+of the closed rounds. Each is of every
 project, or of the one named, and `--json` gives it as data. `show` and `list` record
 nothing. A verb that writes takes `--as NAME`, who is doing it; without it that is the
 user the command runs as.
@@ -2111,16 +2110,16 @@ def _show(args, out) -> int:
 def _declare_list(verbs) -> None:
     said = ("List rounds, or what waits on the operator. With no option: the open "
             "rounds of every project, or of the one named, each with its flow, the "
-            "step it is at, how many questions it has open and parked and how many of "
-            "its rulings were not yet shown to the operator; with --closed, the rounds that "
+            "step it is at and how many questions it has open and parked; with "
+            "--closed, the rounds that "
             "have ended. With --waiting: every open question, every parked one, the "
             "open waiting items, the unruled major decisions and the minor ones "
-            "that are the operator's, the builds to look at "
-            "and the rulings not yet shown to the operator. With --numbers: the numbers of the "
+            "that are the operator's, and the builds to look at. With --numbers: the "
+            "numbers of the "
             "closed rounds, summed. With --questions: the questions of one round or "
-            "one project written out, the open ones, then the parked ones, then the "
-            "rulings not yet shown; a round's in two views, its docket and its "
-            "ratification. Nothing is recorded.")
+            "one project written out, the open ones and then the parked ones; a "
+            "round's in two views, its docket and its ratification. Nothing is "
+            "recorded.")
     parser = verbs.add_parser("list", help=said, description=said)
     parser.add_argument("name", metavar="ROUND|PROJECT", nargs="?",
                         help="a project's key, to keep the listing to that project; "
