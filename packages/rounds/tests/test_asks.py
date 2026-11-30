@@ -4,6 +4,8 @@ marks a person's reply leaves."""
 
 from __future__ import annotations
 
+import shlex
+
 import pytest
 from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     ENDED, PROJECT, ROUND, kit)
@@ -192,6 +194,24 @@ def test_a_put_that_fails_after_the_post_gives_the_command_that_records_it(
     found = question(ROUND, "Q1")
     assert found.answered.record == "comms:4246" and found.replied is None
     assert reply["lines"] == [f"{ROUND} Q1 marked answered; atlas-lead told"]
+
+
+def _powershell_single(quoted: str) -> str:
+    """The text a PowerShell single-quoted argument holds."""
+    assert quoted.startswith("'") and quoted.endswith("'")
+    return quoted[1:-1].replace("''", "'")
+
+
+def test_the_recovery_command_quotes_an_apostrophe_for_the_shell_it_is_shown_in():
+    sentence = "Should Alice's report be signed?"
+    posix = asks._ask_command("moxi", sentence, "comms:9", shell="linux")
+    windows = asks._ask_command("moxi", sentence, "comms:9", shell="win32")
+
+    assert shlex.split(posix) == ["moxi", "rounds", "ask", "moxi", sentence,
+                                  "--from", "comms:9"]
+    quoted = "'Should Alice''s report be signed?'"
+    assert windows == f"moxi rounds ask moxi {quoted} --from comms:9"
+    assert _powershell_single(quoted) == sentence
 
 
 def test_a_record_that_fails_gives_the_command(rounds, monkeypatch):

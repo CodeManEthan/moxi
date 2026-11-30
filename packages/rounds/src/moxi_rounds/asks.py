@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -302,9 +303,22 @@ def _put_command(holder: str, question_id: str, pointer: str) -> str:
     return f"moxi rounds mark {holder} {question_id} --put --record {pointer}"
 
 
-def _ask_command(target: str, sentence: str, pointer: str) -> str:
+def _quote(text: str, *, shell: str | None = None) -> str:
+    """Quote `text` for the shell the command is shown in, so it stays one argument.
+
+    POSIX uses its own single quotes. PowerShell, on Windows, does not: an apostrophe
+    inside a single-quoted string is doubled, and the POSIX `'"'"'` form splits the
+    argument."""
+    which = sys.platform if shell is None else shell
+    if which == "win32":
+        return "'" + text.replace("'", "''") + "'"
+    return shlex.quote(text)
+
+
+def _ask_command(target: str, sentence: str, pointer: str, *,
+                 shell: str | None = None) -> str:
     blocks = " --blocks none" if "/" in target else ""
-    return (f"moxi rounds ask {target} {shlex.quote(sentence)} --from {pointer}"
+    return (f"moxi rounds ask {target} {_quote(sentence, shell=shell)} --from {pointer}"
             f"{blocks}")
 
 
