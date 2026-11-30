@@ -365,8 +365,8 @@ def test_the_page_has_one_read_and_one_stream_and_no_act():
     assert not routes["/api/sessions"]["stream"]
     assert routes["/api/events"]["stream"]
     assert list(routes["/api/events"]["topics"]) == ["sessions"]
-    assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "detail", "home",
-                                                        "reach", "sessions"]
+    assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "harness_names",
+                                                        "detail", "home", "reach", "sessions"]
     assert routes["/api/events"]["topics"]["sessions"]["items"] == {
         key: value for key, value in routes["/api/sessions"]["returns"].items()
         if key != "now"}
@@ -442,7 +442,9 @@ def test_no_session_reads_as_listed_and_empty():
     status, data = run(get(served()))
     assert status == 200
     assert {k: v for k, v in data.items() if k not in ("now", "reach")} == {
-        "listed": True, "detail": None, "home": os.path.expanduser("~"), "sessions": []}
+        "listed": True, "detail": None, "home": os.path.expanduser("~"), "sessions": [],
+        "harness_names": {"claude": "Claude Code", "codex": "Codex",
+                          "opencode": "OpenCode"}}
 
 
 def test_sessions_are_newest_first(make_endpoint):

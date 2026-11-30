@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11 (unreleased)
+
+- The page names session harnesses from the core harness table.
+
 ## 0.2.10 (unreleased)
 
 - Every Codex run on the machine is guarded, one typed by hand and `codex exec`

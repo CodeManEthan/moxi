@@ -131,6 +131,8 @@ REACH = lb.Out("table", nullable=True, items={"claude": _MAYBE, "codex": _FLAG})
 
 LIST = {
     "listed": _FLAG,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in (
+        "claude", "codex", "opencode")}),
     "detail": _MAYBE,
     "home": lb.Out("string", mark="path"),
     "reach": REACH,

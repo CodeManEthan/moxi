@@ -6,6 +6,7 @@ import {
   isWatchAlone, LIST_NOT_WHOLE, LIVE_READ_FAILED, liveReason, nameOf, newsOf, NO_ANSWER_IN_TIME, ordered,
   problemsOf, READ_ON_TIMER, rowLines, sinceOf, timeWord, TROUBLE_LEAD, UNREAD_LEAD,
 } from "../src/rows-model.ts";
+import { setHarnessNames } from "../src/harness-names.ts";
 
 const UTC = {
   time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
@@ -17,6 +18,13 @@ const TODAY = "2026-11-18";
 const at = (hhmm, day = TODAY) => Date.parse(`${day}T${hhmm}:00Z`) / 1000;
 
 const ID = "aaaaaaaa-1111-4111-8111-111111111111";
+
+test("harness names come from the page data", () => {
+  setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                    grok: "Grok Build", copilot: "Copilot CLI" });
+  assert.deepEqual(["claude", "codex", "opencode", "grok", "copilot", "unlisted", ""].map(harnessName),
+                   ["Claude Code", "Codex", "OpenCode", "Grok Build", "Copilot CLI", "unlisted", "unknown harness"]);
+});
 const facts = (extra) => ({ session_id: ID, turn_number: 4, turn_open: false, turn_started_at: null,
                             agents: 0, draft: false, stale: false,
                             ready: { source: "startup", session_id: ID, at: at("08:20") },
