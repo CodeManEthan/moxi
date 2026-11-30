@@ -127,6 +127,15 @@ jobs:
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
         run: uv run --locked moxi-dev check --full --package rounds
+      - name: a cut rounds run's evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: rounds-windows-evidence
+          path: |
+            .moxi-dev/run/rounds.stacks/**
+            .moxi-dev/run/rounds.durations.partial.jsonl
+          if-no-files-found: ignore
 
   every-os:
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted

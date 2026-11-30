@@ -384,7 +384,10 @@ has a `gate` entry: the gauge, the line, the deadline, the gate's first sample a
 seconds it waited in all. It goes to the path in
 `MOXI_TEST_DURATIONS`, else to
 `moxi-dev/durations.json` in pytest's cache directory; with neither (the cache plugin
-off) nothing is written.
+off) nothing is written. While the run is live, its controller flushes each phase's
+node id, outcome, elapsed seconds and failure text beside that file in a partial JSONL
+report. A completed run replaces it with `durations.json`; a run ended at its bound
+leaves the partial report for the check's cutoff summary and CI artifact.
 
 Stacks. With `MOXI_TEST_STACKS=<dir>` and `MOXI_TEST_STACKS_AT=<time>` (seconds since
 the epoch) in the environment pytest starts with, each process of the run (under xdist
@@ -1935,13 +1938,28 @@ class _TimedSplit:
 
 # --- durations -------------------------------------------------------------------------
 
+def durations_journal(path: Path) -> Path:
+    """The incremental report beside a run's completed durations file."""
+    return path.with_name(f"{path.stem}.partial.jsonl")
+
+
 class _Durations:
-    """Collects each test's seconds by phase and writes `durations.json` at the end."""
+    """Collect phase durations and keep an incremental report until the final file."""
 
     def __init__(self, config: pytest.Config) -> None:
         self.config = config
         self.tests: dict[str, dict[str, Any]] = {}
         self.held: set[str] = set()
+        self.journal: Any = None
+
+    def pytest_sessionstart(self, session: pytest.Session) -> None:
+        """Start the controller's journal before a test can report."""
+        path = self.path()
+        if path is None or hasattr(self.config, "workerinput"):
+            return
+        journal = durations_journal(path)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        self.journal = journal.open("w", encoding="utf-8", newline="\n")
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any, error: Any) -> None:
@@ -1967,6 +1985,13 @@ class _Durations:
             # A teardown that failed fails the test, whatever its window read.
             entry["timed"] = {**entry["timed"], "outcome": "failed",
                               "failure": entry["timed"]["failure"] or report.longreprtext}
+        if self.journal is not None:
+            record = {"nodeid": report.nodeid, "phase": report.when,
+                      "outcome": report.outcome,
+                      "elapsed_s": round(report.duration, 6),
+                      "failure": report.longreprtext if report.failed else ""}
+            self.journal.write(json.dumps(record, sort_keys=True) + "\n")
+            self.journal.flush()
 
     def path(self) -> Path | None:
         given = os.environ.get(DURATIONS_ENV)
@@ -1976,9 +2001,14 @@ class _Durations:
         return cache.mkdir("moxi-dev") / "durations.json" if cache is not None else None
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        if hasattr(self.config, "workerinput"):
+            return
         path = self.path()
         if path is None:
             return
+        if self.journal is not None:
+            self.journal.close()
+            self.journal = None
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_name(path.name + ".part")
         body: dict[str, Any] = {"format": 1, "tests": self.tests}
@@ -1994,6 +2024,7 @@ class _Durations:
         part.write_text(json.dumps(body, indent=1, sort_keys=True) + "\n",
                         encoding="utf-8")
         os.replace(part, path)
+        durations_journal(path).unlink(missing_ok=True)
 
 
 # --- temp files ------------------------------------------------------------------------
@@ -3305,7 +3336,8 @@ __all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURAT
            "TIERS_ENV", "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV",
            "TIMED_SLACK_ENV", "UV_DIRS_ENV", "UV_DOWNLOADS_ENV", "UV_PYTHON_ENV",
            "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "assert_no_raw_times",
-           "change_time_settings", "console_script", "far_clock", "far_zone", "fence",
+           "change_time_settings", "console_script", "durations_journal", "far_clock",
+           "far_zone", "fence",
            "findings_of", "idle", "move_wall_clock", "param_id", "pin_machine_time",
            "selection", "served", "short_dir", "started_env", "stat_counts",
            "terminal_record", "time_settings", "timed_reading", "timed_slack",

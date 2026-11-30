@@ -816,6 +816,49 @@ def test_a_package_run_past_its_bound_is_ended_with_its_tree_and_fails_alone(
              what="the run's child to be ended")
 
 
+PARTIAL_REPORT = """\
+import time
+
+def test_a_failure_is_retained():
+    assert "retained failure" == "different"
+
+def test_z_never_finishes():
+    time.sleep(120)
+"""
+
+
+def test_a_cut_pytest_run_keeps_and_prints_its_partial_failure_and_timings(
+        repo, capfd):
+    package = repo / "packages" / "cache"
+    (package / "tests" / "test_partial_report.py").write_text(PARTIAL_REPORT)
+    runs = Runs()
+
+    def run(cmd, cwd, env, /, *, timeout_s=None):
+        runs(cmd, cwd, env, timeout_s=timeout_s)
+        if "pytest" in cmd and Path(cwd).name == "cache":
+            return check._run(
+                [sys.executable, "-m", "pytest", "-p", "moxi_dev.testing",
+                 "-p", "no:cacheprovider", "-n", "0", "-q",
+                 "tests/test_partial_report.py"], cwd, env, timeout_s=timeout_s)
+        return 0
+
+    result = run_check(repo, run, full=True,
+                       env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": "4"})
+    assert result.code == 1 and result.cut == ["cache"]
+    journal = testing.durations_journal(
+        repo / check.RUN_DIR / "cache.durations.json")
+    records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    failed = [record for record in records if record["outcome"] == "failed"]
+    assert [record["nodeid"] for record in failed] == [
+        "tests/test_partial_report.py::test_a_failure_is_retained"]
+    assert failed[0]["phase"] == "call" and "retained failure" in failed[0]["failure"]
+    assert all(isinstance(record["elapsed_s"], float) for record in records)
+    out = capfd.readouterr().out
+    assert f"failed phases recorded before the cut in {journal}" in out
+    assert "test_a_failure_is_retained [call]" in out and "retained failure" in out
+    assert "longest completed phases before the cut:" in out
+
+
 #: A check whose cache package's run is a process that starts a sleeping child, notes
 #: both pids in the file its second argument names, and sleeps. A third and fourth
 #: argument, a signal's name and a disposition's (SIG_DFL, SIG_IGN), set that signal's

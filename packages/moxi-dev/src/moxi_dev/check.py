@@ -252,7 +252,7 @@ from . import (durations, lint, machine_text, naming, pronouns, refs, release, r
 from .scope import SCOPE_ENV, WORKERS_ENV
 from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                       LEAVE_OUT_ENV, PARENT_PID_ENV, STACKS_AT_ENV, STACKS_ENV, TIERS_ENV,
-                      TIMED_ENV)
+                      TIMED_ENV, durations_journal)
 
 PYTHON = "3.12"
 ENV_DIR = Path(".moxi-dev") / f"env-{PYTHON}"
@@ -1007,6 +1007,8 @@ class _Steps:
         for package in chosen:
             where = work / f"{package.dir}.durations.json"
             where.unlink(missing_ok=True)
+            journal = durations_journal(where)
+            journal.unlink(missing_ok=True)
             stacks_dir = work / f"{package.dir}.stacks"
             shutil.rmtree(stacks_dir, ignore_errors=True)
             began = time.monotonic()
@@ -1019,7 +1021,7 @@ class _Steps:
                            timeout_s=self.suite_bound_s)
             except subprocess.TimeoutExpired:
                 code = None
-                self.cut(package, stacks_dir)
+                self.cut(package, stacks_dir, journal)
             else:
                 shutil.rmtree(stacks_dir, ignore_errors=True)
             self.sweep()
@@ -1076,9 +1078,9 @@ class _Steps:
         return {STACKS_ENV: str(stacks_dir), STACKS_AT_ENV: f"{at:.3f}",
                 PARENT_PID_ENV: str(os.getpid())}
 
-    def cut(self, package: Package, stacks_dir: Path) -> None:
+    def cut(self, package: Package, stacks_dir: Path, journal: Path) -> None:
         """Say that a package's run was ended at its bound, and where its processes'
-        stacks are; record it in the result."""
+        stacks and partial test evidence are; record it in the result."""
         self.result.cut.append(package.dir)
         written = []
         if stacks_dir.is_dir():
@@ -1090,6 +1092,31 @@ class _Steps:
                         path.unlink()
                 except OSError:
                     continue
+        records = []
+        if journal.is_file():
+            for line in journal.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(record, dict):
+                    records.append(record)
+        failed = [record for record in records if record.get("outcome") == "failed"]
+        if failed:
+            print(f"moxi-dev check: {package.dir}: failed phases recorded before the "
+                  f"cut in {journal}:", flush=True)
+            for record in failed:
+                failure = str(record.get("failure") or "failure text unavailable")
+                print(f"{record.get('nodeid', 'unknown')} "
+                      f"[{record.get('phase', 'unknown')}]\n{failure}", flush=True)
+        longest = sorted(records, key=lambda one: float(one.get("elapsed_s", 0)),
+                         reverse=True)[:5]
+        if longest:
+            phases = ", ".join(
+                f"{one.get('nodeid', 'unknown')} [{one.get('phase', 'unknown')}] "
+                f"{float(one.get('elapsed_s', 0)):g} s" for one in longest)
+            print(f"moxi-dev check: {package.dir}: longest completed phases before the "
+                  f"cut: {phases}", flush=True)
         where = stacks_said(len(written), stacks_dir)
         print(f"moxi-dev check: {package.dir}: its tests ran past their "
               f"{self.suite_bound_s:g} s bound, so the check ended the run and every "

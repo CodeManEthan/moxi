@@ -111,7 +111,8 @@ def test_the_file_sets_every_table(monkeypatch):
     assert cfg.local.record == os.path.normpath(os.path.expanduser("~/rec.db"))
     assert cfg.local.retain_days == 7 and cfg.threads.reply_cap == 3
     assert cfg.credentials.chain == ("store",)
-    assert cfg.credentials.keychain_home == os.path.expanduser("~/moved/state/comms")
+    assert cfg.credentials.keychain_home == os.path.normpath(
+        os.path.expanduser("~/moved/state/comms"))
     assert cfg.credentials.roles == ("calendar", "pager")
     assert cfg.policy.cache_callers == ("operator", "herald")
     assert cfg.policy.labels == {"console@acme": "the build console's send-only identity"}

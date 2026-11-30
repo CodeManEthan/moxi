@@ -290,10 +290,13 @@ def test_a_claim_socket_outside_comms_runtime_dir_is_never_asked(
         with monkeypatch.context() as other_home:
             other_home.setenv("MOXI_COMMS_RUNTIME_DIR", str(elsewhere))
             stray_at = paths.claim_socket("stray")
+            stray = ClaimServer("scout", "proj-a", kind="codex",
+                                socket_path=stray_at).start()
         assert stray_at != paths.claim_socket("stray")
     else:
         stray_at = elsewhere / "c.sock"
-    stray = ClaimServer("scout", "proj-a", kind="codex", socket_path=stray_at).start()
+        stray = ClaimServer("scout", "proj-a", kind="codex",
+                            socket_path=stray_at).start()
     stray.set_bound(tier="chosen", token="scout-token")
     try:
         env = {CLAIM_SOCKET_ENV: str(stray.socket_path)}
@@ -322,4 +325,10 @@ def test_a_claim_socket_outside_comms_runtime_dir_is_never_asked(
         assert claimhold.socket_from_env(inside) == operator.socket_path
         assert claimhold.socket_from_env({}) is None
     finally:
-        stray.stop()
+        if sys.platform == "win32":
+            # Closing removes the pipe's lock through the runtime that named it.
+            with monkeypatch.context() as other_home:
+                other_home.setenv("MOXI_COMMS_RUNTIME_DIR", str(elsewhere))
+                stray.stop()
+        else:
+            stray.stop()

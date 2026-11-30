@@ -431,6 +431,7 @@ def test_durations_hold_each_test_s_phases_and_outcome(pytester, monkeypatch):
     assert sleeps["setup"] >= 0.05 and sleeps["call"] >= 0.1 and sleeps["outcome"] == "passed"
     assert tests["test_fails"]["outcome"] == "failed"
     assert tests["test_skipped"]["outcome"] == "skipped"
+    assert not testing.durations_journal(out).exists()
 
 
 def test_durations_go_to_the_pytest_cache_by_default(pytester):

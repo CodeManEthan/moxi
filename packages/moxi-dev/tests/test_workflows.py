@@ -215,10 +215,11 @@ def test_each_package_s_windows_check_runs_in_exactly_one_of_two_jobs():
     other = {runner_os(step): check_args(step) for step in steps(ci["other"])
              if check_args(step) is not None}
     assert other == {"Windows": ["--full", "--leave-out", "rounds"], "macOS": ["--full"]}
-    *before, last = steps(ci["rounds-windows"])
-    assert check_args(last) == ["--full", "--package", "rounds"]
-    assert all(check_args(step) is None for step in before)
-    selected = values(check_args(last), "--package")
+    rounds_steps = steps(ci["rounds-windows"])
+    [rounds_check] = [step for step in rounds_steps if check_args(step) is not None]
+    assert check_args(rounds_check) == ["--full", "--package", "rounds"]
+    assert all(check_args(step) is None for step in rounds_steps if step != rounds_check)
+    selected = values(check_args(rounds_check), "--package")
     assert selected == values(other["Windows"], "--leave-out")
     workspace = check.load_workspace(REPO)
     assert [package.dir for package in check.chosen_packages(workspace, selected)] \
@@ -233,7 +234,10 @@ def test_rounds_windows_runs_on_other_s_terms():
     assert setting(rounds, "runs-on") == "windows-latest"
     windows_before_check = [step for step in steps(other)
                             if runner_os(step) != "macOS" and check_args(step) is None]
-    assert steps(rounds)[:-1] == windows_before_check
+    rounds_steps = steps(rounds)
+    check_at = next(at for at, step in enumerate(rounds_steps)
+                    if check_args(step) is not None)
+    assert rounds_steps[:check_at] == windows_before_check
 
 
 #: What a Windows check job spends outside its tests: checkout, uv, the sync and the
@@ -247,11 +251,23 @@ def test_rounds_windows_gives_rounds_the_room_its_limit_leaves():
     limit allows, and the run ends at the bound, with its stacks written, before the
     limit ends the job."""
     job = jobs("ci.yml")["rounds-windows"]
-    *_, last = steps(job)
-    bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', last, re.MULTILINE)
-    assert bound is not None, last
+    [check_step] = [step for step in steps(job) if check_args(step) is not None]
+    bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', check_step,
+                      re.MULTILINE)
+    assert bound is not None, check_step
     limit_s = int(setting(job, "timeout-minutes")) * 60
     assert check.SUITE_BOUND_S < int(bound.group(1)) == limit_s - WINDOWS_OUTSIDE_TESTS_S
+
+
+def test_rounds_windows_keeps_a_cut_run_s_partial_report_and_stacks():
+    job_steps = steps(jobs("ci.yml")["rounds-windows"])
+    [upload] = [step for step in job_steps if "actions/upload-artifact@" in step]
+    assert "if: failure()" in upload
+    assert ("uses: actions/upload-artifact@"
+            "cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2") in upload
+    assert ".moxi-dev/run/rounds.stacks/**" in upload
+    assert ".moxi-dev/run/rounds.durations.partial.jsonl" in upload
+    assert "if-no-files-found: ignore" in upload
 
 
 def test_other_s_matrix_is_its_os_alone():
