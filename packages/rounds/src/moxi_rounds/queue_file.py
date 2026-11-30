@@ -22,8 +22,15 @@ The kinds:
 - `run`: what the lander read of a batch's CI run or did to it, or, with `head` and no
   batch, of the target's full run at `head`: a read, a rerun, `ci.local` there, a push
   of the head to the target's `ci` ref, and giving the head up after two pushes showed
-  no run.
-- `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`.
+  no run. A batch's run may also be its `reach` (the packages the project's reach
+  command named at its candidate, in `reach`, and `commit`, that candidate) or a `carry`
+  (one attempt to land the batch on a moved target: `onto`, `base`, `commit`,
+  `carried`, `why` when it was not, `reach` for the reaches that ran, main's
+  `paths`, the `shared` and `meeting` paths, and, where `ci.local` ran at the
+  merge, that run's argv, exit code, duration, output and the check lock's place).
+- `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
+  carried landing names `carried`: the head it was carried onto, the merge, and the
+  candidate whose run was read.
 - `waiting`: the lander waits on something outside the queue (`reason`).
 - `paused`, `resumed`: the queue stopped taking members that are not urgent, with its
   `reason`, and started again.
@@ -145,7 +152,8 @@ class Batch:
     """One candidate: its `id` (`<M12>-<n>`), number `n`, the target's head `main` it was
     built on, its local `branch`, its `members` as `(name, stage, tip)` in merge order,
     the `candidate` commit, whether it has `ended` and why (`why`), the newest `run`
-    event about it and every one (`runs`), the group of an ended batch it was built
+    event about it (a read, a reach, a carry, or what was done to its CI) and every
+    one (`runs`), the group of an ended batch it was built
     from (`source`), the groups its end named (`regroups`), and the branch it lands on
     (`target`)."""
 
