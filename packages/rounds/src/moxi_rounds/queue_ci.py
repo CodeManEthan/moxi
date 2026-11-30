@@ -156,7 +156,6 @@ class QueueCi:
         with check_line.slot(checking.lock_file(self.env), fields,
                              memory_mib=self.found.local_memory_mib, at_once=self.at_once,
                              need_mib=self.need_mib, first=True, say=self.say,
-                             timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
                              available=check_line.available_mib) as taken:
             check_line.update_holder(taken.path, output=str(self.local_log))
             began = time.monotonic()

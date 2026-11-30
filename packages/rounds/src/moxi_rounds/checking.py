@@ -50,8 +50,9 @@ and to append:
    when given, else the check's or the step's own `timeout_s`, else
    `DEFAULT_TIMEOUT_S`, the run's whole process group gets SIGINT, the signal test
    runners stop cleanly on, and `GRACE_S` later SIGKILL (on Windows the tree is ended
-   at once). The same effective limit bounds a wait for the check lock; a place or lane
-   that does not answer in time refuses the check and names what it waited for.
+   at once). A check-lock wait refuses after `check_line.STALL_S` seconds without line
+   progress and names what it waited for. Each removed ticket and each holder or run
+   change restarts that clock, so a moving line has no total wait limit.
 3. Under the lock again: the tip must still be `T` and the worktree still clean, so the
    commit recorded is what ran. If either changed, nothing is recorded and the verb says
    so. Otherwise `check.ran` is appended with the stage, the step, `T`, the merge-base,
@@ -795,14 +796,12 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     if now:
         with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
                              need_mib=held.need_mib, wait=False, say=held.say,
-                             timeout_s=found.timeout_s,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
         return
     try:
         with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
                              need_mib=held.need_mib, wait=held.wait, say=held.say,
-                             timeout_s=found.timeout_s,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:

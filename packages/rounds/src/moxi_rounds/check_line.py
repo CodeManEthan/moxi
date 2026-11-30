@@ -95,6 +95,10 @@ TICKET_STALE_S = 60.0
 #: How long the holder's output may go unwritten before the doctor warns it may be hung,
 #: in seconds.
 QUIET_S = 1800.0
+#: How long a line may show no ticket, holder or run progress before its waiter refuses,
+#: in seconds. Six hours is eight times a 45-minute check, leaving room for several
+#: healthy checks ahead while still ending a wait on a silent holder.
+STALL_S = 6 * 3600.0
 #: How long a removal another process's open handle refuses is tried again, in seconds.
 REMOVE_RETRY_S = 1.0
 #: How many digits a ticket's number is padded to.
@@ -640,19 +644,31 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int, at_once: 
 
 
 def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
-                   at_once: int, timeout_s: float) -> str:
+                   at_once: int, stall_s: float) -> str:
     """Why a wait ended at its time limit, naming the lock or memory it waited for."""
     if decision is None or decision.reason == "held":
         words = _held_words(lock_path, at_once, waiting)
     else:
         words = _why_words(decision, at_once=at_once)
-    return f"timed out after {timeout_s:g} s waiting for {words}"
+    return f"timed out after {stall_s:g} s waiting for {words}"
+
+
+def _holder_progress(lock_path: Path, decision: Decision | None) -> tuple:
+    """The holder and run identities at this poll, for the stall clock. A holder's
+    record changes when its run starts, and disappears when the holder or run ends."""
+    if decision is None:
+        return ()
+    return tuple(
+        (one.k, (one.record or {}).get("pid"), (one.record or {}).get("created"),
+         (one.record or {}).get("run_pid"), (one.record or {}).get("run_started"),
+         (one.record or {}).get("run_tag"), lock_pid(slot_path(lock_path, one.k)))
+        for one in decision.held)
 
 
 @contextmanager
 def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          at_once: int = 1, need_mib: int = 0, wait: bool = True, first: bool = False,
-         timeout_s: float | None = None,
+         stall_s: float = STALL_S,
          say: Callable[[str], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
@@ -663,8 +679,9 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     none. With `wait` false it takes a place only when no live ticket waits and one can
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
     and again only when its reason changes. `available` reads the free memory, in MiB.
-    A waiting run ends with `NotFree(timed_out=True)` after `timeout_s` seconds; callers
-    pass the check's effective time limit so a lock wait cannot outlive its check.
+    A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
+    ticket ahead removed and no holder or run change. Progress restarts that clock, so a
+    moving line has no total wait limit.
     The holder record is written before the block, with the run's tag, and removed after
     it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -684,7 +701,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
                 taken = _hold(lock_path, decision, record, at_once, tag)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
-                          timeout_s=timeout_s, options=options)
+                          stall_s=stall_s, options=options)
         try:
             yield taken
         finally:
@@ -700,14 +717,16 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, at_once: int,
 
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
-          timeout_s: float | None, options: dict) -> Taken:
+          stall_s: float, options: dict) -> Taken:
     """Take a ticket and wait until it is first and a place can be taken, then take it
     into `stack`. The ticket is removed however the wait ends; one a killed waiter
     leaves is removed by the next poll of another."""
     at_once = options["at_once"]
     ticket = take(lock_path, {**record, **({"first": True} if first else {})})
     started = time.monotonic()
-    deadline = None if timeout_s is None else started + timeout_s
+    last_progress = started
+    previous_ahead: frozenset[int] | None = None
+    previous_holders: tuple | None = None
     said: str | None = None
     orphans: set = set()
     taken = None
@@ -722,6 +741,14 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                         taken = _hold(lock_path, decision, record, at_once, tag)
                         remove(ticket)
                         break
+            now = time.monotonic()
+            ahead_now = frozenset(one.n for one in ahead)
+            holders_now = _holder_progress(lock_path, decision)
+            if ((previous_ahead is not None and previous_ahead - ahead_now)
+                    or (previous_holders is not None and holders_now != previous_holders)):
+                last_progress = now
+            previous_ahead = ahead_now
+            previous_holders = holders_now
             for one in () if decision is None else decision.held:
                 if one.orphan and (one.k, (one.record or {}).get("run_pid")) not in orphans:
                     orphans.add((one.k, (one.record or {}).get("run_pid")))
@@ -731,9 +758,9 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                 say(_held_words(lock_path, at_once, len(ahead)) if reason == "held"
                     else _why_words(decision, at_once=at_once, own_mib=options["own_mib"]))
                 said = reason
-            if deadline is not None and time.monotonic() >= deadline:
+            if now - last_progress >= stall_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
-                                             timeout_s), timed_out=True)
+                                             stall_s), timed_out=True)
             time.sleep(LINE_POLL_S)
     finally:
         if taken is None:
@@ -771,7 +798,7 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
 
 
 __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "SLOT_FILE", "LINE_POLL_S",
-           "TICKET_STALE_S", "QUIET_S", "REMOVE_RETRY_S", "Ticket", "line_dir",
+           "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "Ticket", "line_dir",
            "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
            "orphan", "new_tag", "available_mib", "Held", "Decision", "decide", "Taken",
            "NotFree", "slot", "gib",

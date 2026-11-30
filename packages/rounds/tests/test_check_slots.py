@@ -202,11 +202,11 @@ def test_no_wait_with_one_place_says_what_it_said_before(fenced, holder):
                      f"held by pid {other.pid}; 0 waiting")
 
 
-def test_a_wait_that_reaches_the_check_time_limit_is_refused(fenced, holder):
+def test_a_wait_with_no_line_progress_reaches_the_stall_limit(fenced, holder):
     other = hold(holder, 1, record=False)
 
     with pytest.raises(check_line.NotFree) as caught:
-        with check_line.slot(lock(), fields(), timeout_s=0.05):
+        with check_line.slot(lock(), fields(), stall_s=0.05):
             pass
 
     assert caught.value.timed_out
@@ -214,6 +214,31 @@ def test_a_wait_that_reaches_the_check_time_limit_is_refused(fenced, holder):
     assert "machine's check lock" in caught.value.words
     assert check_line.tickets(lock()) == []
     other.stdin.close()
+
+
+def test_a_line_that_keeps_moving_can_wait_longer_than_the_stall_limit(
+        fenced, monkeypatch):
+    first = check_line.take(lock(), fields("proj-a/first"))
+    second = check_line.take(lock(), fields("proj-a/second"))
+    now = 0.0
+    polls = 0
+
+    def sleep(_seconds):
+        nonlocal now, polls
+        polls += 1
+        now += 0.6
+        if polls == 1:
+            check_line.remove(first)
+        elif polls == 2:
+            check_line.remove(second)
+
+    monkeypatch.setattr(check_line.time, "monotonic", lambda: now)
+    monkeypatch.setattr(check_line.time, "sleep", sleep)
+
+    with check_line.slot(lock(), fields(), stall_s=1.0) as taken:
+        assert taken.k == 1
+
+    assert now > 1.0 and polls == 2
 
 
 def test_a_place_whose_holder_was_killed_reads_free_in_the_waiting_line(fenced, holder):
