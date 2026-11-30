@@ -9,7 +9,7 @@ codex`) binds the name through this adapter, forks it, and execs turns' Codex ho
 `moxi-turns-codex-host`, which spawns and supervises `codex app-server`, holds the
 WebSocket link, starts the thread, wires Codex's own hooks, opens the window and reaps
 every child when the session ends. The exec keeps the wrapper's pid, so the adapter
-finds the session with `turns.wait_ready(pid=<that pid>)`, and that process is the root
+finds the session with `turns.wait_ready(harness_pid=<that pid>)`, and that process is the root
 of the claim. comms reaches the session only through turns' public API. What this
 process owns:
 
@@ -196,12 +196,12 @@ def fetch_roster(socket_path=None, timeout: float = 2.0):
 
 
 # --------------------------------------------------------------------------- the session
-def _turns_find(pid: int, timeout: float):
-    """turns' session of the host process `pid`, once its first load is accepted.
+def _turns_find(harness_pid: int, timeout: float):
+    """turns' session of the host process `harness_pid`, once its first load is accepted.
     Imported at the call: `import moxi_turns` loads nothing."""
     import moxi_turns as turns
 
-    return turns.wait_ready(pid=pid, timeout_s=timeout)
+    return turns.wait_ready(harness_pid=harness_pid, timeout_s=timeout)
 
 
 class HostGone(RuntimeError):
@@ -289,7 +289,8 @@ class CodexAdapter(HarnessAdapter):
         super().__init__(agent, socket_path=socket_path, autoreconnect=autoreconnect,
                          backoff=backoff, status_sink=status_sink, clock=clock,
                          exit_hook=exit_hook)
-        #: `find(pid, timeout)`: turns' `wait_ready(pid=)`, or what a test hands in.
+        #: `find(harness_pid, timeout)`: turns' `wait_ready(harness_pid=)`, or what a
+        #: test hands in.
         self._find = find or _turns_find
         #: Whether the host still runs; the look for its session stops when it does not.
         self._alive = alive or (lambda: True)
