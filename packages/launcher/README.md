@@ -1347,6 +1347,14 @@ ends `failed`; its notice gives the turn's error in one line, and jobs waiting w
 queued-run adapter until the first turn error, which later answers do not replace. If an
 adapter cannot tell a rate limit from another turn error, the job fails without a retry.
 
+A plain harness whose process exits 0, and a slot whose end is clean, succeeds regardless
+of free text in its run log. Only the harness's structured JSON output with `is_error`
+true or type `error`, or the queued-run adapter's recorded turn error, overrides that
+success. Text such as 429, 529, `rate limit`, `overloaded`, `Selected model is at
+capacity` or `API Error: ...` classifies a run only after a nonzero exit or structured
+error has already made it fail; the text then distinguishes rate-limited backoff from an
+ordinary failure.
+
 HTTP 429 or 529, `server_overloaded`, "at capacity", another overloaded report, and a
 harness's own rate-limit error are retried. The job goes back to `waiting` under the same
 id and starts its brief afresh. Its rotation entry launches nothing new for 60 seconds,

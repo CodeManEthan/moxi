@@ -93,24 +93,27 @@ def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: ob
     """Adapt a launch end to its harness-turn result.
 
     A wrapped headless launch must have written its authoritative record. A plain
-    harness's zero exit (and a slot's observed end) means its opening turn completed;
-    otherwise its native error is read from the run log.
+    harness's zero exit, or a slot's clean end, is successful regardless of free text in
+    its log unless the harness emitted a JSON record with ``is_error`` true or type
+    ``error``. Only a run already failed by a nonzero exit, a missing wrapped record, or
+    a structured error uses log text to distinguish a rate limit from another failure.
     """
     recorded = read(request_id, env=env)
     if recorded is not None:
         return recorded
     if wrapped_headless(argv):
-        error = _log_error(request_id, env=env)
+        error = _log_error(request_id, failed=True, env=env)
         if error:
             return Result(completed=False, error=error,
                           rate_limited=is_rate_limited(error), reported=True)
         return Result(completed=False,
                       error="host stopped before its first turn completed", reported=True)
-    error = _log_error(request_id, env=env)
+    failed = status != 0 and not slot
+    error = _log_error(request_id, failed=failed, env=env)
     if error:
         return Result(completed=False, error=error,
                       rate_limited=is_rate_limited(error), reported=True)
-    if status == 0 or slot:
+    if not failed:
         return Result(completed=True, brief_completed=True)
     fallback = (f"signal {signal}" if signal else
                 f"exit {status}" if status is not None else "exit unknown")
@@ -125,7 +128,9 @@ def wrapped_headless(argv: Sequence[str]) -> bool:
         for index in range(max(0, len(argv) - 1)))
 
 
-def _log_error(request_id: str, *, env: Mapping[str, str] | None = None) -> str | None:
+def _log_error(request_id: str, *, failed: bool,
+               env: Mapping[str, str] | None = None) -> str | None:
+    """A structured log error, or a native error line when the run already failed."""
     path = targets.run_log(request_id, env)
     try:
         with path.open("rb") as log_fh:
@@ -144,6 +149,16 @@ def _log_error(request_id: str, *, env: Mapping[str, str] | None = None) -> str 
         error = _json_error(value)
         if error:
             return one_line(error)
+    if not failed:
+        return None
+    for line in reversed(lines):
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        error = _json_rate_limit(value)
+        if error:
+            return one_line(error)
     for line in reversed(lines):
         if _API_ERROR_LINE.fullmatch(line):
             return one_line(line)
@@ -151,7 +166,7 @@ def _log_error(request_id: str, *, env: Mapping[str, str] | None = None) -> str 
 
 
 def _json_error(value: Any) -> object | None:
-    """The native error inside a Claude, Codex, Grok or Muse JSON result."""
+    """The error inside a JSON record explicitly marked as a harness error."""
     if isinstance(value, list):
         for found in value:
             nested = _json_error(found)
@@ -161,11 +176,9 @@ def _json_error(value: Any) -> object | None:
     if not isinstance(value, dict):
         return None
     kind = value.get("type")
-    error_value = value.get("error")
     is_error_record = (
         value.get("is_error") is True
-        or isinstance(kind, str) and kind.casefold() == "error"
-        or error_value not in (None, False, "", {}, []))
+        or isinstance(kind, str) and kind.casefold() == "error")
     if is_error_record:
         error = _error_text(value)
         if error is not None:
@@ -174,6 +187,24 @@ def _json_error(value: Any) -> object | None:
         nested = _json_error(found)
         if nested is not None:
             return nested
+    return None
+
+
+def _json_rate_limit(value: Any) -> object | None:
+    """Rate-limit text in JSON from a run already known to have failed."""
+    if isinstance(value, str):
+        return value if is_rate_limited(value) else None
+    if isinstance(value, list):
+        for found in value:
+            error = _json_rate_limit(found)
+            if error is not None:
+                return error
+        return None
+    if isinstance(value, dict):
+        for found in value.values():
+            error = _json_rate_limit(found)
+            if error is not None:
+                return error
     return None
 
 

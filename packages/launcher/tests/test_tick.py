@@ -246,6 +246,11 @@ def test_each_native_harness_rate_limit_has_one_turn_result(harness, native, err
     '{"type":"result","is_error":false,"result":"All tests passed"}\n',
     "Fixed error handling; 0 failed tests.\n",
     '{"type":"message","message":"Work completed"}\n',
+    "429 tests passed.\n",
+    "529 passed in 5.0s\n",
+    "API Error: 529 overloaded\n",
+    "Selected model is at capacity\n",
+    '{"error":{"message":"server_overloaded"}}\n',
 ])
 def test_successful_native_output_settles_done(
         usage, brief, tmp_path, native):
@@ -256,6 +261,20 @@ def test_successful_native_output_settles_done(
     job = find("j")
     assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
         "done", None, "done")
+
+
+@pytest.mark.parametrize(("native", "error"), [
+    ('{"type":"error","message":"authentication failed"}\n',
+     "authentication failed"),
+    ('{"type":"result","is_error":true,"result":"permission denied"}\n',
+     "permission denied"),
+])
+def test_structured_native_error_overrides_a_successful_exit(native, error):
+    request_id = "structured-native-error"
+    write_run_log(request_id, native)
+    result = brief_result.from_end(request_id, argv=("claude",), status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited, result.reported) == (
+        False, error, False, True)
 
 
 @contextlib.contextmanager
