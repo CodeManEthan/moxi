@@ -103,8 +103,6 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "name": KeySpec(_STR, ""),
     "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent")),
     "requires": KeySpec(_LIST, []),
-    "run_limit_s": KeySpec(_INT, 0, low=0),
-    "run_limit_calls": KeySpec(_INT, 0, low=0),
 })
 REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "to": KeySpec(_ENUM, "none", ("parent", "caller", "none")),
@@ -114,9 +112,10 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "nothing_found": KeySpec(_STR, ""),
     "deliver_nothing_found": KeySpec(_BOOL, default=False),
 })
-#: The catalog rows a fork takes though their `fork` class is not `own`: the tool-limit
-#: rows, which compose over the copied permission rows.
-FORK_ROWS = frozenset({"tool_limit", "tool_limit_list"})
+#: The catalog rows a fork takes though their `fork` class is not `own`: the tool and
+#: run limits, which the child may make narrower than the copied parent rows.
+FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
+                       "run_limit_calls"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value.
 NOT_YET: Mapping[str, frozenset] = MappingProxyType({
@@ -453,9 +452,6 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
     if report["deliver_nothing_found"]:
         raise ChildRefused("not-yet", name, "report.deliver_nothing_found = true is not "
                            "built yet", _hint_leave_out(name))
-    if settings["run_limit_s"] or settings["run_limit_calls"]:
-        raise ChildRefused("not-yet", name, "run limits are not built yet",
-                           _hint_leave_out(name))
     if settings["hold"] == "until-report" and to == "none":
         raise ChildRefused("child-key", name, "a hold until the report needs a report",
                            "set report.to, or another hold")
@@ -482,6 +478,7 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                            f"{brief_from!r}", f"upgrade the module {brief_from.split('.')[0]}, "
                            "or set brief or brief_file")
     _check_tools(name, harness, settings)
+    _check_run_limit(name, harness, settings)
     if harness == "codex":
         _check_hook_limit(name, settings, hook_bounds or codex_hook_bounds)
     return Child(name, MappingProxyType(settings), origin)
@@ -557,6 +554,16 @@ def _check_tools(name: str, harness: str, settings: Mapping[str, object]) -> Non
                            f"{exc.row}: {exc.problem}", exc.hint) from exc
 
 
+def _check_run_limit(name: str, harness: str, settings: Mapping[str, object]) -> None:
+    from . import run_limit
+
+    try:
+        run_limit.refuse(harness, settings.get("rows") or {})
+    except Refused as exc:
+        raise ChildRefused(getattr(exc, "code", "child-key"), name,
+                           f"{exc.row}: {exc.problem}", exc.hint) from exc
+
+
 def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
     """The modules a child's settings need, each with why: derived from its keys, then
     its own `requires`."""
@@ -572,6 +579,9 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
         out.append(("turns", "turns holds the prompt"))
     if (settings.get("rows") or {}).get("tool_limit") in ("read-only", "listed"):
         out.append(("turns", "turns' guard enforces its tool limit"))
+    if any((settings.get("rows") or {}).get(name) for name in
+           ("run_limit_s", "run_limit_calls")):
+        out.append(("turns", "turns' guard enforces its run limit"))
     if (settings.get("target") or [None])[0] == "slot":
         out.append(("slots", "it runs in a slot"))
     found = _BRIEF_FROM.fullmatch(str(settings.get("brief_from") or ""))

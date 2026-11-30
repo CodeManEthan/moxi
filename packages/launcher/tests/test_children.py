@@ -214,7 +214,6 @@ def test_a_bad_catalog_row_value_is_refused_naming_the_row():
     ({"target": ["headless", "slot"]}, "headless"),
     ({"hold": "none"}, "hold = \"none\""),
     ({"report": {"to": "parent", "deliver_nothing_found": True}}, "deliver_nothing_found"),
-    ({"run_limit_s": 60}, "run limits"),
 ])
 def test_a_value_not_built_yet_is_refused_not_yet(values, words):
     got = refused({**RUNS, **values})

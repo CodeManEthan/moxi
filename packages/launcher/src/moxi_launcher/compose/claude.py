@@ -64,7 +64,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import catalog, tool_limit
+from .. import catalog, run_limit, tool_limit
 from . import common
 from .common import Composition, Context, NoBrief, NotYet, PromptFile
 
@@ -203,6 +203,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                         granted=common.commands(values),
                         options=ctx.options(values))
     env.update(tool_limit.stamps(HARNESS, values, cwd))
+    env.update(run_limit.stamps(values))
     recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)

@@ -53,6 +53,7 @@ ASSIGNED = {
     ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
     ("lifecycle", "Memory"): {"subconscious", "subconscious_route"},
+    ("lifecycle", "Run limit"): {"run_limit_s", "run_limit_calls"},
     ("config", "Layers"): {"profile", "config"},
     ("config", "Pass-through"): {"extra_flags"},
     ("config", None): {"scratch"},
@@ -64,6 +65,7 @@ NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "han
                "target", "slot", "name"}
 LABELS = {
     "tool_limit": "Tool limit", "tool_limit_list": "Tool list",
+    "run_limit_s": "Run limit (seconds)", "run_limit_calls": "Run limit (calls)",
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "max_budget_usd": "Budget (USD)",
     "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",
