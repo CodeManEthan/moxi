@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (unreleased)
+
+- The Codex adapter resolves its rollout folder through the core harness table using the
+  agent's environment. On Windows it follows `USERPROFILE` when `HOME` is absent. A
+  quoted `CODEX_HOME="~/x"` now expands under that environment's home, an edge where
+  Codex itself does not expand the tilde.
 
 - With launcher installed, a closed row whose top case is mail and that no session holds
   links `Launch`, which opens Home's box on that name and applies no preset, or on the

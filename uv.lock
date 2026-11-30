@@ -819,7 +819,7 @@ dev = [
 
 [[package]]
 name = "moxi-comms"
-version = "0.3.1"
+version = "0.3.2"
 source = { editable = "packages/comms" }
 dependencies = [
     { name = "keyring" },
