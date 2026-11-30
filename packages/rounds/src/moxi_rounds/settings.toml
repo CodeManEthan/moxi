@@ -128,6 +128,15 @@ read = "use"
 label = "Files a worktree may lose"
 line = "Globs of ignored files rounds may remove with a build's worktree. Any other ignored file keeps it."
 
+[defaults.brief]
+type = "list"
+items = "str"
+default = []
+doc = "Lines every build's commission block carries, in every project, before the project's own brief lines. A project's brief adds to them; it does not replace them. Each line is a string."
+read = "use"
+label = "Brief lines for every build"
+line = "Printed in each commission block before the project's own brief lines, which add to them."
+
 [sweep.armed]
 type = "bool"
 default = false

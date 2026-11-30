@@ -12,6 +12,7 @@ import subprocess
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -372,6 +373,95 @@ def test_a_continuing_job_is_picked_first_and_walks_the_same_way(usage, brief, t
     assert find("early").state == "waiting"
 
 
+def test_jobs_moved_first_are_walked_first_by_their_rank(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c", "d"):
+        add(brief, tmp_path, "--id", job_id)
+    queue.move_first(["c", "a"])
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("c").state == "running"
+    assert launcher.requests[0].request_id == find("c").request_id
+    assert all(find(job_id).state == "waiting" for job_id in ("a", "b", "d"))
+
+
+def test_a_held_moved_job_is_passed_over_and_goes_first_once_released(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c", "d"):
+        add(brief, tmp_path, "--id", job_id)
+    queue.hold("c")
+    queue.move_first(["c"])
+    assert (find("c").state, find("c").reason) == ("held", "held by hand")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    a = find("a")
+    assert a.state == "running"
+    queue.release("c")
+    end_row(a.request_id, 0)
+    run_tick(usage, launcher)
+    assert find("a").state == "done" and find("c").state == "running"
+    assert all(find(job_id).state == "waiting" for job_id in ("b", "d"))
+    queue.move_first(["b"])
+    rank = find("b").first_rank
+    queue.hold("b")
+    assert find("b").first_rank == rank
+    queue.release("b")
+    assert find("b").first_rank == rank
+
+
+def test_a_moved_job_waiting_on_after_is_passed_over_until_its_job_ends_done(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("x", "a", "b"):
+        add(brief, tmp_path, "--id", job_id)
+    add(brief, tmp_path, "--id", "c", "--after", "x")
+    queue.move_first(["c"])
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("c").reason == "after x" and find("x").state == "running"
+    end_row(find("x").request_id, 0)
+    run_tick(usage, launcher)
+    assert find("c").state == "running"
+    assert all(find(job_id).state == "waiting" for job_id in ("a", "b"))
+
+
+def test_a_continuation_goes_before_a_moved_job_at_the_pick(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    a = add(brief, tmp_path, "--id", "a")
+    add(brief, tmp_path, "--id", "b")
+    queue.move_first(["b"])
+    conn = store.connect()
+    try:
+        queue_store.update(conn, a.seq, state="continuing")
+    finally:
+        conn.close()
+    run_tick(usage)
+    assert find("a").state == "running" and find("b").state == "waiting"
+
+
+def test_a_ticks_settings_write_from_before_a_move_keeps_the_rank(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    usage.full = {HARNESS_A}
+    add(brief, tmp_path, "--id", "a")
+    add(brief, tmp_path, "--id", "b")
+    real_waits = tick._Tick._waits
+    moved = False
+
+    def waits(self, job, reasons):
+        nonlocal moved
+        if job.job_id == "b" and not moved:
+            queue_store.write_first_ranks(self.conn, ["b"])
+            moved = True
+        return real_waits(self, job, reasons)
+
+    monkeypatch.setattr(tick._Tick, "_waits", waits)
+    run_tick(usage)
+    b = find("b")
+    assert b.first_rank is not None and b.settings.get("waits_since")
+
+
 # -- holds before the walk ----------------------------------------------------------------
 
 
@@ -464,6 +554,44 @@ def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
     assert tick.launch_request(job, item, "r", first=False).declaration is None
 
 
+def test_each_run_gets_its_own_hand_off_destination(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    item = rotation.entry("a1", {"harness": HARNESS_A})
+    first_request = tick.launch_request(job, item, "r1", first=True, run_n=1)
+    second_request = tick.launch_request(job, item, "r2", first=False, run_n=2)
+    assert first_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/1.md")
+    assert second_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
+
+
+def test_a_continuation_starts_fresh_with_the_last_written_hand_off(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    first_handoff = tick.handoff_path(job, job.last_run)
+    first_handoff.write_text("state: left\n\nContinue with the tests.\n")
+    end_row(job.request_id, 0)
+    launcher = Launcher()
+    run_tick(usage, launcher=launcher)
+    job = find("j")
+    [request] = launcher.requests
+    assert request.typed["brief"] == "Do the work.\n"
+    assert request.typed["handoff"] == str(first_handoff)
+    assert request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
+    assert request.declaration is None
+    assert len(job.runs) == 2 and job.request_id == request.request_id
+
+
+def test_a_continuation_with_no_written_hand_off_carries_none(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, lost=True)
+    launcher = Launcher()
+    run_tick(usage, launcher=launcher)
+    [request] = launcher.requests
+    assert "handoff" not in request.typed
+    assert request.typed["brief"] == "Do the work.\n"
+
+
 def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
     from moxi_launcher import catalog
 
@@ -478,6 +606,80 @@ def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
     assert (job.state, job.reason) == ("failed", "bad-value")
     texts = [e.detail["text"] for e in queue_store_events(job.seq) if e.kind == "notice"]
     assert texts and "j failed (bad-value: no such model)" in texts[0]
+
+
+def test_pre_merge_runs_before_the_first_launch_only(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "base.txt").write_text("base\n")
+    git(repo_dir, "add", "base.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "topic.txt").write_text("topic\n")
+    git(repo_dir, "add", "topic.txt")
+    git(repo_dir, "commit", "-q", "-m", "topic")
+    git(repo_dir, "checkout", "-q", "main")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j",
+                          pre_merge=("topic",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert (repo_dir / "topic.txt").read_text() == "topic\n"
+    assert tick._git(str(repo_dir), "rev-parse", "MERGE_HEAD")
+    assert job.runs[0]["head"] == tick._git(str(repo_dir), "rev-parse", "HEAD")
+    tick.handoff_path(job, job.last_run).write_text("state: left\n")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher)
+    assert len(launcher.requests) == 2
+    assert tick._git(str(repo_dir), "rev-parse", "MERGE_HEAD")
+
+
+def test_a_pre_merge_failure_ends_the_job_without_launching(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    git(repo_dir, "commit", "-q", "--allow-empty", "-m", "base")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j", notify="lead",
+                          pre_merge=("missing-ref",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    comms = Comms()
+    run_tick(usage, launcher, comms=comms)
+    job = find("j")
+    assert launcher.requests == []
+    assert (job.state, job.reason) == ("failed", "pre-merge-failed")
+    assert any("pre-merge-failed" in text and "missing-ref" in text
+               for _, _, text in comms.sent)
+
+
+def test_a_pre_merge_conflict_is_left_for_the_run(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "same.txt").write_text("base\n")
+    git(repo_dir, "add", "same.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "same.txt").write_text("topic\n")
+    git(repo_dir, "commit", "-q", "-am", "topic")
+    git(repo_dir, "checkout", "-q", "main")
+    (repo_dir / "same.txt").write_text("main\n")
+    git(repo_dir, "commit", "-q", "-am", "main")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j",
+                          pre_merge=("topic",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("j").state == "running" and len(launcher.requests) == 1
+    assert tick._git(str(repo_dir), "ls-files", "-u")
 
 
 def test_a_launching_job_with_no_row_launches_again_with_its_request_id(
@@ -535,6 +737,58 @@ def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_pat
     comms2 = Comms()
     run_tick(usage, comms=comms2)
     assert comms2.sent == []
+
+
+def test_a_blocked_hand_off_fails_before_other_outcomes(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: blocked: waiting for access\n\nWhat remains.\n")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "failed", "blocked", "blocked")
+    assert any("blocked: waiting for access" in text for _, _, text in comms.sent)
+
+
+def test_three_unasked_hand_offs_end_the_job(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    launcher = Launcher()
+    for run_n in range(1, 4):
+        path = tick.handoff_path(job, job.last_run)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"state: left\n\nRun {run_n} left.\n")
+        end_row(job.request_id, 0)
+        comms = Comms()
+        run_tick(usage, launcher=launcher, comms=comms)
+        job = find("j")
+    assert (job.state, job.reason) == ("failed", "hand-off-loop")
+    assert [run["end"]["outcome"] for run in job.runs] == [
+        "left", "left", "hand-off-loop"]
+    assert any("hand-off-loop" in text for _, _, text in comms.sent)
+
+
+@pytest.mark.parametrize(("state", "expected"), [
+    ("blocked: no token", ("failed", "blocked")),
+    ("done", ("done", None)),
+])
+def test_wall_clock_reads_blocked_and_done_before_continuing(
+        usage, brief, tmp_path, state, expected):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"state: {state}\n")
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        end = {"status": None, "signal": 15, "cause": waiter.WALL_CLOCK,
+               "bound_s": 60, "by": "waiter", "at": store.now()}
+        new = tick.settle(conn, job, row, end, room_api=usage)
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == expected
 
 
 def test_a_non_zero_end_at_the_limit_is_a_cut_off(usage, brief, tmp_path):
@@ -775,8 +1029,8 @@ def test_queue_list_shows_entries_then_jobs(usage, brief, tmp_path, capsys):
     assert "  a1  claude, in rotation, running 1 of 1, room" in out
     assert "  b1  codex, in rotation, running 0 of 1, no room: 5h at 93%, room " \
            "expected 14:20" in out
-    assert "  j  on a1" in out and "  k  waiting, work build, harness codex: no-room b1" \
-        in out
+    assert "  j  on a1" in out and "  k  waiting, position 1 of 1, work build, " \
+        "harness codex: no-room b1" in out
     assert cli.main(["queue", "list", "--json"]) == codes.OK
     data = json.loads(capsys.readouterr().out)
     assert [e["name"] for e in data["entries"]] == ["a1", "b1"]
@@ -1088,7 +1342,7 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
     run_tick(usage)
     job = find("j")
     handoff = tick.handoff_path(job, job.runs[0])
-    handoff.parent.mkdir(parents=True)
+    handoff.parent.mkdir(parents=True, exist_ok=True)
     handoff.write_text("state: done\nall of it\n")
     end_at_wall_clock(job.request_id)
     end_row_dead(job.request_id)
@@ -1096,7 +1350,7 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
     job = find("j")
     assert (job.state, job.runs[0]["end"]["reason"]) == ("done", "wall-clock")
     handoff.write_text("state: left\n")
-    assert tick.handoff_state(job, job.runs[0]) == "left"
+    assert tick.handoff_result(job, job.runs[0]).state == "left"
 
 
 def sleeper() -> subprocess.Popen:
@@ -1646,3 +1900,254 @@ def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_
         conn.close()
     after = find("j")
     assert after.runs == settled.runs and "ended_by_hand" not in after.runs[-1]
+
+
+# -- a run's own hand-off ------------------------------------------------------------------
+
+
+def _end_job(job_id: str, status: int = 0) -> queue_store.Job:
+    job = find(job_id)
+    end_row(job.request_id, status)
+    return job
+
+
+def test_a_job_given_an_ended_jobs_id_settles_from_its_own_run_only(usage, brief, tmp_path):
+    old = launched(usage, brief, tmp_path)
+    stale = tick.handoff_path(old, old.last_run)
+    stale.write_text("state: blocked: old\n")
+    (stale.parent / "2.md").write_text("state: left\n")
+    _end_job("j")
+    run_tick(usage)
+    assert (find("j").state, find("j").reason) == ("failed", "blocked")
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    new = find("j")
+    assert new.seq != old.seq and new.state == "running"
+    assert stale.parent.is_dir() and list(stale.parent.iterdir()) == []
+    _end_job("j")
+    run_tick(usage)
+    new = find("j")
+    assert (new.state, new.reason, len(new.runs)) == ("done", None, 1)
+
+
+def test_a_swept_jobs_hand_offs_go_and_its_minted_id_starts_clean(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    work = tmp_path / "work"
+    work.mkdir()
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(tmp_path)))
+    run_tick(usage)
+    old = find("job-1")
+    path = tick.handoff_path(old, old.last_run)
+    _end_job("job-1")
+    run_tick(usage)
+    assert find("job-1").state == "done"
+    path.write_text("state: blocked: old\n")
+    # A job still in the store keeps its folder, its id compared without case.
+    add(brief, tmp_path, "--id", "Keep")
+    queue.hold("Keep")
+    kept = tick.state_dir() / "queue" / "keep"
+    kept.mkdir(parents=True)
+    run_tick(usage, at=datetime.now(timezone.utc) + timedelta(days=100))
+    assert find("job-1") is None and not path.parent.exists()
+    assert kept.is_dir()
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(tmp_path)))
+    run_tick(usage)
+    assert find("job-1").state == "running"
+    _end_job("job-1")
+    run_tick(usage)
+    assert find("job-1").state == "done"
+
+
+def test_a_hand_off_with_a_byte_order_mark_is_read(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text(
+        "\ufeffstate: blocked: no token\n", encoding="utf-8")
+    _end_job("j")
+    run_tick(usage)
+    assert (find("j").state, find("j").reason) == ("failed", "blocked")
+
+
+def test_a_wall_clock_cut_off_with_a_hand_off_says_it_goes_on_from_it(usage, brief,
+                                                                       tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    job = find("j")
+    tick.handoff_path(job, job.last_run).write_text("state: left\n\nNext: the docs.\n")
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    comms = Comms()
+    launcher = Launcher()
+    run_tick(usage, launcher, comms=comms)
+    assert ("queue: j: j was cut off at its wall-clock limit (600 s, from its entry) on a1; "
+            "it continues at the next tick with room, from its hand-off.") in [
+        t for _, _, t in comms.sent]
+    assert launcher.requests[0].typed["handoff"] == str(tick.handoff_path(job, job.runs[0]))
+
+
+def test_a_continuation_launched_again_keeps_the_hand_off_it_was_launched_from(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    runs = [{"n": 1, "request_id": "rid-1", "entry": "a1", "harness": HARNESS_A,
+             "end": {"outcome": "left"}},
+            {"n": 2, "request_id": "rid-2", "entry": "a1", "harness": HARNESS_A}]
+    conn = store.connect()
+    try:
+        job = queue_store.update(conn, job.seq, state="launching", request_id="rid-2",
+                                 entry="a1", runs=runs)
+    finally:
+        conn.close()
+    first = tick.handoff_path(job, runs[0])
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_text("state: left\n")
+    stale = tick.handoff_path(job, runs[1])
+    stale.write_text("state: done\n")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    [request] = launcher.requests
+    assert request.request_id == "rid-2" and request.declaration is None
+    assert request.typed["handoff"] == str(first)
+    assert request.typed["handoff_to"] == str(stale)
+    assert first.is_file() and not stale.exists()
+
+
+def test_a_hand_off_place_that_cant_be_made_fails_that_job_not_the_tick(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 2))
+    job = add(brief, tmp_path, "--id", "j")
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[{"n": 1, "request_id": "rid-1",
+                                              "entry": "a1", "harness": HARNESS_A}])
+    finally:
+        conn.close()
+    add(brief, tmp_path, "--id", "k")
+    real = tick.clear_handoff
+
+    def refuse(job, run):
+        if job.job_id == "j":
+            raise PermissionError("access denied")
+        return real(job, run)
+
+    monkeypatch.setattr(tick, "clear_handoff", refuse)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert (find("j").state, find("j").reason) == ("failed", "handoff-folder")
+    assert find("k").state == "running"
+    assert [r.request_id for r in launcher.requests] == [find("k").request_id]
+    run_tick(usage, launcher)
+    assert find("j").state == "failed"
+
+
+# -- pre-merge's git -----------------------------------------------------------------------
+
+
+def _two_branch_repo(tmp_path, *, conflict: bool = False):
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "same.txt").write_text("base\n")
+    git(repo_dir, "add", "same.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "same.txt").write_text("topic\n")
+    git(repo_dir, "commit", "-q", "-am", "topic")
+    git(repo_dir, "checkout", "-q", "-b", "other", "main")
+    (repo_dir / "other.txt").write_text("other\n")
+    git(repo_dir, "add", "other.txt")
+    git(repo_dir, "commit", "-q", "-m", "other")
+    git(repo_dir, "checkout", "-q", "main")
+    if conflict:
+        (repo_dir / "same.txt").write_text("main\n")
+        git(repo_dir, "commit", "-q", "-am", "main")
+    return repo_dir
+
+
+def test_a_pre_merge_an_earlier_try_left_is_aborted_and_made_again(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path)
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    merging = tick._merge_head(str(repo_dir))
+    assert merging == [tick._git(str(repo_dir), "rev-parse", "topic")]
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    assert tick._merge_head(str(repo_dir)) == merging
+    # Another merge in progress is not this job's: left alone, and the job fails.
+    words = tick.pre_merge(str(repo_dir), ["other"])
+    assert words and tick._merge_head(str(repo_dir)) == merging
+
+
+def test_a_pre_merge_ref_that_starts_with_a_dash_never_reaches_git(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path)
+    assert "starts with '-'" in tick.pre_merge(str(repo_dir), ["-s", "ours"])
+    assert tick._merge_head(str(repo_dir)) == []
+
+
+def test_a_pre_merge_past_its_bound_is_stopped_and_aborted(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path, conflict=True)
+    slow = f'"{Path(sys.executable).as_posix()}" -c "import time; time.sleep(8)"'
+    git(repo_dir, "config", "merge.slow.driver", slow)
+    (repo_dir / ".git" / "info" / "attributes").write_text("* merge=slow\n")
+    head = tick._git(str(repo_dir), "rev-parse", "HEAD")
+    words = tick.pre_merge(str(repo_dir), ["topic"], wait_s=1)
+    assert words and "still running after 1 s" in words
+    assert not (repo_dir / ".git" / "index.lock").exists()
+    assert tick._merge_head(str(repo_dir)) == []
+    assert tick._git(str(repo_dir), "rev-parse", "HEAD") == head
+    assert (repo_dir / "same.txt").read_text() == "main\n"
+
+# -- two launches from one name sequence in one tick -----------------------------------------
+
+
+class NamingLauncher(Launcher):
+    """`Launcher`, with the row holding the comms name its preset resolves to, as
+    `api.launch` writes it: the run has not bound it in comms yet."""
+
+    def __call__(self, request, *, env=None):
+        self.requests.append(request)
+        resolved = presets.resolve(request, env=env)
+        conn = store.connect()
+        try:
+            store.insert(conn, request_id=request.request_id, by="queue",
+                         harness=request.typed["harness"], target=request.typed["target"],
+                         cwd=request.cwd, values={}, argv=["x"], env={}, posture="go",
+                         session_id=str(uuid.uuid4()), identity=resolved.identity,
+                         scope=resolved.scope)
+            targets._on_started(conn, request.request_id, os.getpid())
+        finally:
+            conn.close()
+        return SimpleNamespace(state="started", target=request.typed["target"],
+                               reason=None)
+
+
+def test_two_launches_in_one_tick_on_one_name_sequence_take_two_names(usage, brief, tmp_path,
+                                                                      monkeypatch):
+    from moxi_launcher import slots
+
+    def identity_state(name, scope=None, *, timeout_s=2.0):
+        # Every name is free: neither run has bound its name in comms yet.
+        return SimpleNamespace(qualified=name, state="free", holder=None, module=None,
+                               reason=None, registered=False)
+
+    comms_api = SimpleNamespace(identity_state=identity_state,
+                                HEADLESS=frozenset({HARNESS_A}))
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms")
+    monkeypatch.setattr(presets, "comms_api", lambda: comms_api)
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f'[project.crew]\nharness = "{HARNESS_A}"\n\n'
+                    f'[rotation.x]\nharness = "{HARNESS_A}"\nmax_running = 2\n'
+                    'preset = "project.crew"\n' + RULE.format(name="x"))
+    add(brief, tmp_path, "--id", "one")
+    add(brief, tmp_path, "--id", "two")
+    launcher = NamingLauncher()
+    run_tick(usage, launcher)
+    assert (find("one").state, find("two").state) == ("running", "running")
+    conn = store.connect()
+    try:
+        names = [store.get(conn, r.request_id).identity for r in launcher.requests]
+    finally:
+        conn.close()
+    assert names == ["crew-lead", "crew-helper"]
