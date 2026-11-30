@@ -826,6 +826,7 @@ def publish_real_places() -> str | None:
     its start through any environment copy. It resolves the set from the clean
     original snapshot with the core's resolvers; a snapshot a test could have
     chosen retains the set it was handed and publishes nothing of its own.
+    A later arm keeps the set the process first resolved.
     Plain `import moxi` never calls this: it only reads an inherited value, and
     a process outside a fenced run resolves its set lazily from its own
     first-import snapshot at the first judged write. Returns the published or

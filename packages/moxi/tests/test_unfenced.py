@@ -1173,3 +1173,68 @@ def test_publication_from_a_clean_snapshot_uses_the_original_after_changes(
     monkeypatch.setenv("MOXI_HOME", "/changed-home")
     assert _guard_impl.publish_real_places(snapshot, frame_at_start=False) == value
     assert os.environ[paths.REAL_PLACES_ENV] == value
+
+
+@POSIX
+def test_publication_keeps_the_first_set_when_a_link_moves(tmp_path, monkeypatch):
+    stale = handed(stand_in(tmp_path / "stale"))
+    monkeypatch.setenv(paths.REAL_PLACES_ENV, stale)
+    for part in ("old", "new"):
+        (tmp_path / part / "config").mkdir(parents=True)
+    alias = tmp_path / "alias"
+    os.symlink(tmp_path / "old", alias, target_is_directory=True)
+    snapshot = {**stand_in(tmp_path / "base"), "MOXI_HOME": str(alias)}
+    first = _guard_impl.publish_real_places(snapshot, frame_at_start=False)
+    assert first is not None and first != stale
+    assert os.environ[paths.REAL_PLACES_ENV] == first
+    assert real(tmp_path / "old" / "config") in [item["path"] for item in json.loads(first)]
+    alias.unlink()
+    os.symlink(tmp_path / "new", alias, target_is_directory=True)
+    assert _guard_impl.publish_real_places(snapshot, frame_at_start=False) == first
+    assert os.environ[paths.REAL_PLACES_ENV] == first
+
+
+REARM_PARENT = """\
+import json, os, subprocess, sys
+import moxi
+from moxi import paths
+from moxi import _guard_impl
+root = sys.argv[1]
+first = paths.publish_real_places()
+parent_places = [place.path for place in _guard_impl.STATE.places]
+alias = os.path.join(root, "alias")
+os.unlink(alias)
+os.symlink(os.path.join(root, "new"), alias)
+second = paths.publish_real_places()
+os.environ["PYTEST_CURRENT_TEST"] = "rearm (call)"
+env = dict(os.environ)
+env.pop("MOXI_STARTED_BY", None)
+target = os.path.join(root, "old", "config", "sentinel")
+done = subprocess.run([sys.executable, "-c", CHILD, target], env=env,
+                      capture_output=True, text=True)
+child_row = json.loads(done.stdout.strip().splitlines()[-1])
+print(json.dumps({"same": first == second,
+                  "parent_has_old": os.path.join(root, "old", "config") in parent_places,
+                  "published_has_old": os.path.join(root, "old", "config") in
+                  [item["path"] for item in json.loads(second)],
+                  "child": child_row}))
+"""
+
+
+@POSIX
+def test_a_second_arm_keeps_the_first_set_and_a_child_still_refuses(root):
+    for part in ("old", "new"):
+        (root / part / "config").mkdir(parents=True)
+    target = root / "old" / "config" / "sentinel"
+    target.write_text("sentinel\n")
+    (root / "new" / "config" / "sentinel").write_text("sentinel\n")
+    os.symlink(root / "old", root / "alias", target_is_directory=True)
+    env = {**stand_in(root), "MOXI_HOME": str(root / "alias")}
+    code = "CHILD = " + repr(ARM_CHILD) + "\n" + REARM_PARENT
+    done = subprocess.run([sys.executable, "-c", code, str(root)],
+                          env=built(**env), capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    found = json.loads(done.stdout.strip().splitlines()[-1])
+    assert found == {"same": True, "parent_has_old": True, "published_has_old": True,
+                     "child": {"child": "UnfencedTest", "handed": True}}
+    assert target.read_text() == "sentinel\n"

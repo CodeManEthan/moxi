@@ -332,10 +332,21 @@ class _State:
 
 STATE = _State()
 _LOCAL = threading.local()
+_PUBLISHED_KEY: tuple[tuple[str, str], ...] | None = None
+_PUBLISHED_VALUE: str | None = None
+
+
+def _published_key(snapshot: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted(snapshot.items()))
+
+
+def _published_value(places: Iterable[Place]) -> str:
+    return json.dumps([place.as_dict() for place in places])
 
 
 def initialize(snapshot: Mapping[str, str] | None, *, frame_at_start: bool) -> None:
     """Fix this process's real set from the snapshot taken before the hook was armed."""
+    global _PUBLISHED_KEY, _PUBLISHED_VALUE
     snapshot = snapshot if snapshot is not None else dict(os.environ)
     try:
         chosen = chosen_by_test(snapshot, frame_at_start=frame_at_start)
@@ -354,7 +365,8 @@ def initialize(snapshot: Mapping[str, str] | None, *, frame_at_start: bool) -> N
         except OSError:
             STATE.short_dir = None
     if STATE.clean:
-        os.environ[paths.REAL_PLACES_ENV] = json.dumps([p.as_dict() for p in places])
+        _PUBLISHED_KEY, _PUBLISHED_VALUE = _published_key(snapshot), _published_value(places)
+        os.environ[paths.REAL_PLACES_ENV] = _PUBLISHED_VALUE
 
 
 def publish_real_places(snapshot: Mapping[str, str] | None = None, *,
@@ -363,12 +375,17 @@ def publish_real_places(snapshot: Mapping[str, str] | None = None, *,
 
     Resolves the set from the clean original `snapshot` (the core's first-import
     environment by default) with the canonical resolvers and writes it as
-    `MOXI_REAL_PLACES`, unless that value is already the published set. A snapshot
-    a test could have chosen never resolves its own environment into the set and
-    never republishes: it retains the set it was handed, and this returns that
+    `MOXI_REAL_PLACES`. The process fixes that set once: a later arm keeps the
+    same set and does not resolve the snapshot's path strings against a new
+    filesystem. A clean process replaces a stale inherited value from its own
+    snapshot when it first resolves the set; a later value in the environment
+    alone is no proof that it already published. A snapshot a test could have
+    chosen never resolves its own environment into the set and never
+    republishes: it retains the set it was handed, and this returns that
     handed value (or None when none was handed). Returns the published or handed
     value, or None when this process publishes nothing.
     """
+    global _PUBLISHED_KEY, _PUBLISHED_VALUE
     snapshot = _mark.start_env if snapshot is None else snapshot
     if snapshot is None:
         snapshot = dict(os.environ)
@@ -380,11 +397,17 @@ def publish_real_places(snapshot: Mapping[str, str] | None = None, *,
     if chosen is not None:
         return os.environ.get("MOXI_REAL_PLACES",  # noqa: MX2 -- core plumbing name
                               snapshot.get(paths.REAL_PLACES_ENV))
+    key = _published_key(snapshot)
+    if _PUBLISHED_VALUE is not None and _PUBLISHED_KEY == key:
+        if os.environ.get("MOXI_REAL_PLACES") != _PUBLISHED_VALUE:  # noqa: MX2 -- core plumbing name
+            os.environ[paths.REAL_PLACES_ENV] = _PUBLISHED_VALUE
+        return _PUBLISHED_VALUE
     try:
         places = real_places(snapshot, clean=True, account=account_env())
     except Exception:  # noqa: BLE001 -- building the set never raises
         return os.environ.get("MOXI_REAL_PLACES")  # noqa: MX2 -- core plumbing name
-    value = json.dumps([place.as_dict() for place in places])
+    value = _published_value(places)
+    _PUBLISHED_KEY, _PUBLISHED_VALUE = key, value
     if os.environ.get("MOXI_REAL_PLACES") != value:  # noqa: MX2 -- core plumbing name
         os.environ[paths.REAL_PLACES_ENV] = value
     return value
