@@ -243,13 +243,14 @@ def test_the_shipped_table_carries_litellms_license_notice():
     from importlib import resources
     from pathlib import Path
 
-    notice = resources.files("moxi_usage").joinpath("data", "LICENSE-litellm").read_text()
+    notice = resources.files("moxi_usage").joinpath(
+        "data", "LICENSE-litellm").read_text(encoding="utf-8")
     assert "MIT License" in notice and "Copyright (c) 2023 Berri AI" in notice
     assert "The above copyright notice and this permission notice" in notice
     shipped = json.loads(resources.files("moxi_usage").joinpath("data", "models.json")
-                         .read_text())
+                         .read_text(encoding="utf-8"))
     assert shipped["snapshot"]["source"] == "litellm"
-    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     license_section = readme[readme.index("## License"):]
     assert "data/LICENSE-litellm" in license_section
 
