@@ -592,6 +592,7 @@ def _every_module_but_projects(name: str) -> bool:
 
 EVERY_ROW = [(harness, name, layer)
              for harness in catalog.HARNESSES
+             if catalog.load(harness).launched_by != "person"
              for name in catalog.offered(harness, _every_module_but_projects)
              if name not in ("harness", "project")
              if name != catalog.EXTRA or catalog.passes_on(harness)
@@ -1107,7 +1108,7 @@ def test_a_request_leaving_out_the_only_place_is_refused_no_cwd(work, harness):
 def test_a_launch_past_its_wait_is_recorded_timed_out(work):
     release = threading.Event()
 
-    def slow(request):
+    def slow(request, **kw):
         release.wait(30)
 
     path = request_file(typed={"target": "headless", "cwd": str(work), "brief": BRIEF})
@@ -1130,7 +1131,7 @@ def test_a_request_file_that_cant_be_read_is_recorded(monkeypatch):
 
 
 def test_an_unexpected_failure_names_only_its_class(work):
-    def broken(request):
+    def broken(request, **kw):
         raise RuntimeError("/home/someone/private")
 
     request_file(typed={"target": "headless", "cwd": str(work), "brief": BRIEF})

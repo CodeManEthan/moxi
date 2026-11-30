@@ -148,7 +148,8 @@ FIELD = _table(
 )
 
 CATALOG = {**STANDING,
-           "harnesses": Out("list", items=_table(name=_text(), fields=Out("list", items=FIELD)))}
+           "harnesses": Out("list", items=_table(
+               name=_text(), person_only=Out("bool"), fields=Out("list", items=FIELD)))}
 
 #: One value a preset sets: a list row's in `items`, any other's in `value`, spelled as
 #: the command line spells it. A preset's inline brief or instructions is named, never

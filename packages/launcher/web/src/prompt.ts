@@ -247,7 +247,7 @@ import {
 import type { Last, LastKey } from "./fill-model.ts";
 import {
   choiceKey, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS, formPath, launchBodyForPreview, NO_PRESET, parseCatalog,
-  parseForm, parsePasts, parsePresets, parsePreview, same,
+  parseForm, parsePasts, parsePresets, parsePreview, personOnly, same,
 } from "./panel.ts";
 import type { Catalog, Choice, Form, LaunchBody, Past, Preset, PresetProblem, Preview } from "./panel.ts";
 import {
@@ -1156,13 +1156,19 @@ export class LauncherPrompt extends LitElement {
     return this.#form?.harness ?? "";
   }
 
+  /** Whether the current harness may be started only by the person. */
+  get #personOnly(): boolean {
+    return personOnly(this.#catalog, this.harness);
+  }
+
   /** The rows this piece sets, over what `/api/form` fills: the brief, a brief file, a handoff, the place, the
    * model and the effort once the chip's menu set them, each value set in the panel, and
    * under those the values filled from the last launch. */
   get set(): Record<string, FormValue> {
-    return { ...this.#fill, ...this.options, ...this.chosen, brief: this.brief === "" ? null : this.brief,
-             ...(this.briefFile === "" ? {} : { brief_file: this.briefFile }),
-             ...(this.handoff === null ? {} : { handoff: this.handoff }),
+    return { ...this.#fill, ...this.options, ...this.chosen,
+             ...(this.#personOnly ? {} : { brief: this.brief === "" ? null : this.brief }),
+             ...(this.#personOnly || this.briefFile === "" ? {} : { brief_file: this.briefFile }),
+             ...(this.#personOnly || this.handoff === null ? {} : { handoff: this.handoff }),
              ...(this.pick === null ? {} : pickValues(this.pick, this.#slug)) };
   }
 
@@ -1233,13 +1239,21 @@ export class LauncherPrompt extends LitElement {
     this.#form = form;
     this.#formChoice = choice;
     this.#base = base;
+    if (personOnly(this.#catalog, form.harness)) {
+      this.filled = {};
+      this.brief = "";
+      this.briefFile = "";
+      this.handoff = null;
+      this.sendFor = null;
+      this.recents = [];
+    }
     this.#refill();
     // A row the other harness has no place for in the panel is no longer set.
     if (other && this.fields.length > 0) {
       this.options = keptOptions(this.options, this.fields);
       this.pending = null;
     }
-    if (other && picked && this.last !== null && this.fields.length > 0) {
+    if (other && picked && !this.#personOnly && this.last !== null && this.fields.length > 0) {
       this.filled = pickedHarnessFill(lastFor(this.last, choice.kind), this.fields as PanelField[], form, this.#held());
     }
   }
@@ -1541,6 +1555,16 @@ export class LauncherPrompt extends LitElement {
   #setHarness(value: string): void {
     this.#launchOnce = null;
     this.older = false;
+    if (personOnly(this.#catalog, value)) {
+      this.preset = NO_PRESET;
+      this.filled = {};
+      this.brief = "";
+      this.briefFile = "";
+      this.handoff = null;
+      this.sendFor = null;
+      this.recents = [];
+      this.menu = "";
+    }
     if (value !== this.harness) void this.#readForm(value, false, true);
   }
 
@@ -1713,9 +1737,9 @@ export class LauncherPrompt extends LitElement {
       ${this.pick === null ? nothing : this.#where(this.pick)}
       <div class="box">
         ${this.#pastLine()}
-        <textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
+        ${this.#personOnly ? nothing : html`<textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
           .value=${this.brief} ?disabled=${this.briefFile !== ""}
-          @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
+          @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>`}
         <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#optionsWord()}</div>${this.#button()}</div>
       </div>
       ${this.#resumeNote()}
@@ -1770,6 +1794,7 @@ export class LauncherPrompt extends LitElement {
    * for the default filled with no launch, and its list while it is open: each value with
    * `Clear`, then where the values came from. */
   #fillItem() {
+    if (this.#personOnly) return nothing;
     const rows = fillRows(this.#fill, this.fields as PanelField[], this.#home);
     const face = fillFace(rows);
     if (face === null || this.last === null) return nothing;
@@ -1790,6 +1815,7 @@ export class LauncherPrompt extends LitElement {
    * palette while it is open; nothing while no preset of its kind is listed or applied and
    * the presets file has no problem of its own to show. */
   #trigger(kind: Kind) {
+    if (this.#personOnly) return nothing;
     if (this.preset.kind !== kind && !this.presets.some((preset) => preset.kind === kind)
         && fileProblems(this.problems).length === 0) return nothing;
     const words = PALETTES[kind];
@@ -2143,7 +2169,7 @@ export class LauncherPrompt extends LitElement {
 
   /** The dim `+` at the left of the chip, and its menu while it is open. */
   #plus() {
-    if (this.fields.length === 0) return nothing;
+    if (this.fields.length === 0 || this.#personOnly) return nothing;
     const open = this.menu === "plus";
     return html`<span class=${open ? "anchor open" : "anchor"}><button type="button" class="plus" aria-haspopup="true"
       aria-expanded=${open ? "true" : "false"} aria-label=${PLUS_LABEL} @click=${this.#togglePlus}>+</button>${
@@ -3036,7 +3062,7 @@ export class LauncherPrompt extends LitElement {
    * read's answer is kept, and one that fails leaves the list as it was. */
   #readRecents(query: string | null): void {
     const asked = (this.#recentsAsked += 1);
-    if (query === null) {
+    if (query === null || this.#personOnly) {
       this.recents = [];
       return;
     }
@@ -3109,7 +3135,7 @@ export class LauncherPrompt extends LitElement {
 
   /** `Run again` and the recents under the box; absent with none. */
   #recentLine() {
-    if (this.recents.length === 0) return nothing;
+    if (this.#personOnly || this.recents.length === 0) return nothing;
     const now = new Date();
     return html`<div class="again" data-recents><span class="k">${RUN_AGAIN}</span> <span class="items">${
       this.recents.map((recent) => this.#recent(recent, now))}</span></div>`;
