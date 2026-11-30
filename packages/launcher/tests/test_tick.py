@@ -769,6 +769,68 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
     assert {removed.seq, job.seq} <= ended_seqs
 
 
+@pytest.mark.parametrize("first_done", ["older", "reused"])
+@pytest.mark.parametrize("removed_chain", ["shared", "elsewhere"])
+def test_reusing_an_id_keeps_older_unfinished_jobs_in_the_destination_chain(
+        usage, brief, tmp_path, first_done, removed_chain):
+    write_rotation(("a1", HARNESS_A, 2))
+    add(brief, tmp_path, "--id", "reused", "--chain", removed_chain,
+        "--notify", "old-lead")
+    queue.remove("reused")
+    add(brief, tmp_path, "--id", "older", "--chain", "shared",
+        "--notify", "older-lead")
+    queue.add(queue.Asked(again="reused", job_id="reused", chain="shared",
+                          notify="reused-lead", caller_cwd=str(tmp_path)))
+
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    jobs = {job_id: find(job_id) for job_id in ("older", "reused")}
+    assert {job.state for job in jobs.values()} == {"running"}
+
+    second_done = "reused" if first_done == "older" else "older"
+    end_row(jobs[first_done].request_id)
+    run_tick(usage, comms=teller)
+    assert teller.sent == []
+
+    end_row(jobs[second_done].request_id)
+    run_tick(usage, comms=teller)
+    sent = [(to, text) for _, to, text in teller.sent]
+    assert {to[0] for to, _ in sent} == {"older-lead", "reused-lead"}
+    assert len(sent) == 2
+    assert all("queue: shared done: 2 job(s)" in text for _, text in sent)
+    run_tick(usage, comms=teller)
+    assert len(teller.sent) == 2
+
+
+def test_reusing_an_id_keeps_an_untold_success_in_its_chain_notice(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "reused", "--chain", "shared",
+        "--notify", "old-lead")
+    queue.remove("reused")
+    add(brief, tmp_path, "--id", "older", "--chain", "shared",
+        "--notify", "older-lead")
+
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    older = find("older")
+    end_row(older.request_id)
+    run_tick(usage, comms=teller)
+    assert teller.sent == []
+
+    queue.add(queue.Asked(again="reused", job_id="reused", chain="shared",
+                          notify="reused-lead", caller_cwd=str(tmp_path)))
+    run_tick(usage, comms=teller)
+    reused = find("reused")
+    end_row(reused.request_id)
+    run_tick(usage, comms=teller)
+
+    sent = [(to, text) for _, to, text in teller.sent]
+    assert {to[0] for to, _ in sent} == {"older-lead", "reused-lead"}
+    assert len(sent) == 2
+    assert all("queue: shared done: 2 job(s)" in text for _, text in sent)
+
+
 def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 3)
