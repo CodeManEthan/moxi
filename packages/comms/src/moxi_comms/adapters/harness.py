@@ -41,7 +41,7 @@ from .. import claimfile
 from .. import owed as owed_mod
 from ..claimhold import CLAIM_SOCKET_ENV, ClaimHolder
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
-                      backoff_delays)
+                      backoff_delays, own_work_dir)
 from ..config import ConfigError
 from ..context import BARE_COMMS
 from ..membership import DEFAULT_PROC, TREE, Root
@@ -362,6 +362,12 @@ class HarnessAdapter:
         t.start()
         self._threads.append(t)
 
+    def work_dir(self) -> str | None:
+        """The folder the agent works in (the roster's `cwd`, which the harness is
+        started in), absolute, for `register`."""
+        cwd = getattr(self.agent, "cwd", None)
+        return os.path.abspath(str(cwd)) if cwd else own_work_dir()
+
     def connect_daemon(self) -> None:
         """Register the roster identity. The connection is the liveness anchor."""
         def register(client):
@@ -379,7 +385,7 @@ class HarnessAdapter:
                                global_=self.agent.scope == "global",
                                project=self.agent.scope, adapter=self.KIND,
                                report=self.session_report(register=True),
-                               claim=self.claims.key)
+                               claim=self.claims.key, work_dir=self.work_dir())
 
         def accept(resp):
             qualified = resp["identity"]["qualified"]

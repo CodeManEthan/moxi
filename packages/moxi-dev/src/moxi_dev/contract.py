@@ -104,6 +104,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from moxi import names
+from moxi._harness_rows import ROWS as HARNESS_ROWS
 from moxi.modules import KNOWN, _check, _relative, _TooNew
 
 # The test kit's prefix is also the prefix of the variables the contributors' package
@@ -124,8 +125,8 @@ GROUP = "moxi.modules"
 #: are its own.
 CORE_MODULES = frozenset({"names", "paths", "config", "modules", "cli", "files", "store",
                           "proc", "log", "exit", "aio", "ipc", "units", "doctor", "place",
-                          "terminal", "render", "harnessfile", "catalogue", "times",
-                          "harnesses"})
+                          "terminal", "render", "harnessfile", "harnesses", "catalogue",
+                          "times"})
 #: Where the core keeps its vendored copies of released libraries, which no check reads.
 VENDORED = "src/moxi/_vendor/"
 #: The core's one console script.
@@ -516,8 +517,47 @@ def _assignments(tree: ast.Module) -> dict[str, ast.AST]:
 
 
 def _string_constants(tree: ast.Module) -> dict[str, str]:
-    return {name: value.value for name, value in _assignments(tree).items()
-            if isinstance(value, ast.Constant) and isinstance(value.value, str)}
+    assignments = _assignments(tree)
+    found = {name: value.value for name, value in assignments.items()
+             if isinstance(value, ast.Constant) and isinstance(value.value, str)}
+    tables = _harness_table_names(tree)
+    homes = {row["name"]: row["own_dir_env"] for row in HARNESS_ROWS}
+    for name, value in assignments.items():
+        if (home_env := _harness_home_env(value, tables, homes)) is not None:
+            found[name] = home_env
+    return found
+
+
+def _harness_table_names(tree: ast.Module) -> set[str]:
+    """Names bound to `moxi.harnesses` in one source file."""
+    found = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "moxi":
+            for alias in node.names:
+                if alias.name == "harnesses":
+                    found.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "moxi.harnesses" and alias.asname:
+                    found.add(alias.asname)
+    return found
+
+
+def _harness_home_env(node: ast.AST, tables: set[str], homes: Mapping[str, str]
+                      ) -> str | None:
+    """The built-in row's home variable for a table-derived constant expression."""
+    if not (isinstance(node, ast.Attribute) and node.attr == "own_dir_env"
+            and isinstance(node.value, ast.Subscript)):
+        return None
+    subscript = node.value
+    call = subscript.value
+    if not (isinstance(call, ast.Call) and not call.args and not call.keywords
+            and isinstance(call.func, ast.Attribute) and call.func.attr == "built_in"
+            and isinstance(call.func.value, ast.Name) and call.func.value.id in tables
+            and isinstance(subscript.slice, ast.Constant)
+            and isinstance(subscript.slice.value, str)):
+        return None
+    return homes.get(subscript.slice.value)
 
 
 def _is_type_checking(test: ast.AST) -> bool:

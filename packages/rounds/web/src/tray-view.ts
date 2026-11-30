@@ -6,7 +6,7 @@
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
 
-import { chipOf, isPageKind, kindWords, overCap, receiptLines, recipientWords } from "./tray.ts";
+import { chipOf, goesOnSend, kindWords, overCap, receiptLines, sendNowWords } from "./tray.ts";
 import type { Draft, Reach, ReceiptLine, Tray } from "./tray.ts";
 
 /** What a row needs of its host. */
@@ -59,9 +59,8 @@ export function trayRow(draft: Draft, host: TrayHost): TemplateResult {
   const { tray, reach } = host;
   const notTold = draft.receipt?.state === "recorded-not-told";
   const editing = host.editing === draft.act;
-  const to = recipientWords(draft, reach);
   const over = overCap(draft);
-  const sendsAlone = over === null && (reach.comms ? to !== null : isPageKind(draft.kind));
+  const sendsAlone = over === null && goesOnSend(draft, reach);
   return html`<div class="trow" data-act=${draft.act}>
     <div class="top"><span class="strong">${draft.holder} ${draft.item}</span><span>${kindWords(draft)}</span>
       ${draft.text && !editing ? html`<span>"${draft.text}"</span>` : nothing}</div>
@@ -77,7 +76,7 @@ export function trayRow(draft: Draft, host: TrayHost): TemplateResult {
         @click=${() => host.edit(editing ? null : draft.act)}>Edit</button>` : nothing}
       ${notTold ? html`<button type="button" class="btn" ?disabled=${host.sending} @click=${() => host.send([draft])}>
         Send again</button>` : sendsAlone ? html`<button type="button" class="linkish" ?disabled=${host.sending}
-        @click=${() => host.send([draft])}>${reach.comms ? `Send now to ${to}` : "Record now"}</button>`
+        @click=${() => host.send([draft])}>${sendNowWords(draft, reach)}</button>`
         : nothing}
       ${notTold ? nothing : html`<button type="button" class="linkish" @click=${() => { tray.remove(draft.act); host.redraw(); }}>
         Remove</button>`}

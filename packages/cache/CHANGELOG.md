@@ -3,6 +3,10 @@
 ## 0.1.8 (unreleased)
 
 - The page names session harnesses from the core harness table.
+- The watcher resolves Claude Code's folder through the core harness table. On Windows it
+  follows `USERPROFILE` when `HOME` is absent, and a configured
+  `CLAUDE_CONFIG_DIR="~/x"` now expands under the supplied environment's home instead of
+  being read as a literal `~` folder.
 
 ## 0.1.7 (unreleased)
 

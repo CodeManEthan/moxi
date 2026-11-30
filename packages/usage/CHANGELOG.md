@@ -5,6 +5,15 @@
 - The dearest-sessions line and the page name session harnesses from the core harness
   table. The plan-limit lines keep their plan names.
 
+- Limit notices run every five minutes when `notices.enabled` is true. Each `[[notice]]`
+  row announces a current window mark once per period or a used window's reset, through
+  comms' teller under the reserved name `usage`; recipients may be named directly, be
+  every live agent or be the policy directors, with an optional non-interrupting copy
+  that says who was reached. Firings and delivery outcomes are kept for eight days in
+  `STATE/usage/notices.json`, written before delivery; comms retries offline and
+  cache-unread sends for an hour. Without the optional `comms` extra, firings are still
+  recorded and sent to no one. `moxi-usage-notice --dry-run` prints the delivery check
+  and records and sends nothing. `moxi doctor usage` reports every notice delivery state.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A reset limits window that newer readings of the same harness and limit no longer name
   now reads `not reported` with its last-report time. It no longer ages the harness's
