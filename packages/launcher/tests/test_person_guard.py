@@ -185,6 +185,73 @@ def test_each_option_rule_finds_plain_valued_and_clustered_boundaries(
     assert decided(cluster) == person_guard.REFUSAL
 
 
+@pytest.mark.parametrize("command,refused", [
+    ("su somebody -c agy", True),
+    ("su somebody -c 'echo agy'", False),
+    ("su somebody -cagy", True),
+    ("su somebody -c'echo agy'", False),
+    ("unshare -UrS 0 agy", True),
+    ("unshare -UrS 0 echo agy", False),
+    ("xargs --replace agy", True),
+    ("xargs --replace echo agy", False),
+    ("watch -t echo agy", False),
+    ("flock -n /scratch/lock echo agy", False),
+    ("flock /scratch/lock -c agy", True),
+    ("flock /scratch/lock -c 'echo agy'", False),
+    ("screen -dmS demo echo agy", False),
+    ("script -cagy transcript", True),
+    ("script -c'echo agy' transcript", False),
+    ("runuser somebody --session-command=agy", True),
+    ("runuser somebody --session-command='echo agy'", False),
+], ids=(
+    "su-command-after-user", "su-ordinary-command-after-user",
+    "su-attached-command", "su-attached-ordinary-command",
+    "unshare-mixed-cluster", "unshare-mixed-cluster-ordinary",
+    "xargs-optional-replace", "xargs-optional-replace-ordinary",
+    "watch-no-title", "flock-nonblock", "flock-command-after-file",
+    "flock-ordinary-command-after-file", "screen-detached-session",
+    "script-attached-command", "script-attached-ordinary-command",
+    "runuser-session-command", "runuser-ordinary-session-command",
+))
+def test_manual_option_boundaries_find_only_the_handed_command(command, refused):
+    expected = person_guard.REFUSAL if refused else None
+    assert decided(command) == expected
+
+
+@pytest.mark.parametrize("namespace", ["m", "u", "i", "n", "p", "U", "C", "T"])
+def test_each_unshare_short_namespace_option_has_no_attached_value(namespace):
+    assert decided(f"unshare -{namespace}S 0 agy") == person_guard.REFUSAL
+    assert decided(f"unshare -{namespace}S 0 echo agy") is None
+
+
+@pytest.mark.parametrize("option", [
+    "--eof", "-e", "--replace", "-i", "-l",
+])
+def test_each_xargs_optional_value_must_be_attached(option):
+    assert decided(f"xargs {option} agy") == person_guard.REFUSAL
+    assert decided(f"xargs {option} echo agy") is None
+
+
+@pytest.mark.parametrize("unsafe,ordinary", [
+    ("prlimit --nofile agy", "prlimit --nofile echo agy"),
+    ("prlimit -n agy", "prlimit -n echo agy"),
+    ("uv run -m agy", "uv run -m echo agy"),
+    ("uv run -s agy", "uv run -s echo agy"),
+    ("npx -c agy", "npx -c 'echo agy'"),
+    ("flatpak run --command agy app.example",
+     "flatpak run --command echo app.example agy"),
+    ("flatpak run --command=agy app.example",
+     "flatpak run --command=echo app.example agy"),
+    ("firejail --appimage agy", "firejail --appimage echo agy"),
+    ("firejail --private agy", "firejail --private echo agy"),
+], ids=("prlimit-long", "prlimit-short", "uv-module", "uv-script", "npx-call",
+        "flatpak-command", "flatpak-attached-command", "firejail-appimage",
+        "firejail-private"))
+def test_other_manual_arities_do_not_consume_the_handed_command(unsafe, ordinary):
+    assert decided(unsafe) == person_guard.REFUSAL
+    assert decided(ordinary) is None
+
+
 OPENER_CASES = {
     "open": "open -a agy",
     "xdg-open": "xdg-open agy.desktop",

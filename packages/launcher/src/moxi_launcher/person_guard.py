@@ -162,7 +162,8 @@ for _alias, _command in {"new": "new-session", "neww": "new-window",
 _STARTER_OPTIONS: Mapping[str, _OptionTable] = {
     program: _EMPTY_OPTIONS for program in STARTERS
 } | {
-    "screen": _options(required_value=("-c", "-e", "-h", "-Logfile", "-S", "-t")),
+    "screen": _options(no_value="-dm", short_clusters=True,
+                       required_value=("-c", "-e", "-h", "-Logfile", "-S", "-t")),
     "zellij": _options(required_value=("--cwd", "--direction", "--height", "--name",
                                         "--width", "--x", "--y")),
     "systemd-run": _options(
@@ -186,25 +187,45 @@ _STARTER_OPTIONS: Mapping[str, _OptionTable] = {
         required_value=tuple(f"-{flag}" for flag in "BbcDEeFIiJLLlmOoPpQRSWw"),
         short_clusters=True),
     "script": _options(required_value=("-c", "--command")),
-    "watch": _options(required_value=("-n", "--interval"), short_clusters=True),
+    "watch": _options(
+        no_value=("-b", "--beep", "-c", "--color", "-C", "--no-color", "-e",
+                  "--errexit", "-f", "--follow", "-g", "--chgexit", "-p",
+                  "--precise", "-r", "--no-rerun", "-t", "--no-title", "-w",
+                  "--no-wrap", "-x", "--exec", "-h", "--help", "-v", "--version"),
+        required_value=("-q", "--equexit", "-n", "--interval", "-s", "--shotsdir"),
+        optional_attached_value=("-d", "--differences"), short_clusters=True),
     "xargs": _options(required_value=("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
-                                             "--arg-file", "--delimiter", "--eof", "--max-args",
+                                             "--arg-file", "--delimiter", "--max-args",
                                              "--max-chars", "--max-lines", "--max-procs",
-                                             "--replace"), short_clusters=True),
+                                             "--process-slot-var"),
+                       optional_attached_value=("-e", "--eof", "-i", "--replace", "-l"),
+                       short_clusters=True),
     "parallel": _options(required_value=("-a", "-j", "-S", "--arg-file", "--block",
                                                 "--delay", "--jobs", "--sshlogin", "--workdir"),
                          short_clusters=True),
-    "flock": _options(required_value=("-E", "-w", "--conflict-exit-code", "--timeout"),
-                      short_clusters=True),
-    "su": _options(required_value=("-c", "--command", "-s", "--shell")),
+    "flock": _options(
+        no_value=("-s", "--shared", "-x", "--exclusive", "-u", "--unlock", "-n",
+                  "--nonblock", "-o", "--close", "-F", "--no-fork", "--fcntl",
+                  "--verbose", "-h", "--help", "-V", "--version"),
+        required_value=("-E", "-w", "-c", "--conflict-exit-code", "--timeout",
+                        "--command"), short_clusters=True),
+    "su": _options(
+        no_value=("-m", "-p", "--preserve-environment", "-l", "--login", "-f",
+                  "--fast", "-P", "--pty", "-T", "--no-pty", "-h", "--help", "-V",
+                  "--version"),
+        required_value=("-w", "--whitelist-environment", "-g", "--group", "-G",
+                        "--supp-group", "-c", "--command", "--session-command", "-s",
+                        "--shell")),
     "runuser": _options(required_value=("-c", "--command", "-g", "-G", "-u", "--group",
-                                               "--supp-group", "--user"), short_clusters=True),
+                                               "--session-command", "--supp-group", "--user"),
+                        short_clusters=True),
     "machinectl": _options(required_value=("-H", "-M", "--host", "--machine", "--uid"),
                            short_clusters=True),
     "toolbox": _options(required_value=("-c", "--container")),
     "wsl": _options(required_value=("-d", "-u", "--cd", "--distribution", "--user")),
-    "uv": _options(required_value=("-m", "-p", "--directory", "--env-file", "--index",
-                                         "--module", "--package", "--project", "--python",
+    "uv": _options(no_value=("-m", "--module", "-s", "--script", "--gui-script"),
+                   required_value=("-p", "--directory", "--env-file", "--index",
+                                         "--package", "--project", "--python",
                                          "--python-platform", "--with", "--with-editable")),
     "uvx": _options(required_value=("-f", "-p", "--from", "--index", "--python", "--with")),
     "npx": _options(required_value=("-c", "-p", "--call", "--package", "--script-shell",
@@ -222,27 +243,32 @@ _STARTER_OPTIONS: Mapping[str, _OptionTable] = {
     "chrt": _options(required_value=("-T", "-P", "-D", "--sched-deadline",
                                            "--sched-period", "--sched-runtime"),
                     short_clusters=True),
-    "prlimit": _options(required_value=("-p", "--as", "--core", "--cpu", "--data", "--fsize",
-                                               "--locks", "--memlock", "--msgqueue", "--nice",
-                                               "--nofile", "--nproc", "--pid", "--rss",
-                                               "--rtprio", "--rttime", "--sigpending", "--stack")),
+    "prlimit": _options(
+        required_value=("-p", "--pid", "-o", "--output"),
+        optional_attached_value=("-c", "--core", "-d", "--data", "-e", "--nice", "-f",
+                                 "--fsize", "-i", "--sigpending", "-l", "--memlock", "-m",
+                                 "--rss", "-n", "--nofile", "-q", "--msgqueue", "-r",
+                                 "--rtprio", "-s", "--stack", "-t", "--cpu", "-u",
+                                 "--nproc", "-v", "--as", "-x", "--locks", "-y",
+                                 "--rttime"), short_clusters=True),
     "cpulimit": _options(required_value=("-e", "-l", "-p", "--exe", "--limit", "--pid"),
                         short_clusters=True),
     "unshare": _options(
-        no_value=("-r", "--map-root-user", "-c", "--map-current-user", "--map-auto", "-f",
+        no_value=("-m", "-u", "-i", "-n", "-p", "-U", "-C", "-T", "-r",
+                  "--map-root-user", "-c", "--map-current-user", "--map-auto", "-f",
                   "--fork", "--keep-caps", "-h", "--help", "-V", "--version"),
         required_value=("-l", "--load-interp", "--propagation", "-R", "--root", "-w", "--wd",
                         "-S", "--setuid", "-G", "--setgid", "--map-user", "--map-group",
                         "--map-users", "--map-groups", "--setgroups", "--monotonic",
                         "--boottime"),
-        optional_attached_value=("-m", "--mount", "-u", "--uts", "-i", "--ipc", "-n",
-                                 "--net", "-p", "--pid", "-U", "--user", "-C", "--cgroup",
-                                 "-T", "--time", "--mount-proc", "--mount-binfmt",
+        optional_attached_value=("--mount", "--uts", "--ipc", "--net", "--pid", "--user",
+                                 "--cgroup", "--time", "--mount-proc", "--mount-binfmt",
                                  "--kill-child"),
         short_clusters=True),
-    "firejail": _options(required_value=("--appimage", "--blacklist", "--chroot", "--env",
-                                                "--name", "--net", "--private", "--profile",
-                                                "--whitelist")),
+    "firejail": _options(no_value=("--appimage",),
+                         required_value=("--blacklist", "--chroot", "--env", "--name", "--net",
+                                         "--profile", "--whitelist"),
+                         optional_attached_value=("--private",)),
     "caffeinate": _options(no_value=("-d", "-i", "-m", "-s", "-u"),
                            required_value=("-t", "-w"), short_clusters=True),
     "x-terminal-emulator": _options(required_value=("-e",)),
@@ -284,14 +310,19 @@ _STARTER_RULES: dict[str, _StarterRule] = {
     program: _StarterRule(options) for program, options in _STARTER_OPTIONS.items()
 } | {
     "ssh": _StarterRule(_STARTER_OPTIONS["ssh"], skip_operands=1),
-    "flock": _StarterRule(_STARTER_OPTIONS["flock"], skip_operands=1),
+    "flock": _StarterRule(
+        _STARTER_OPTIONS["flock"], skip_operands=1,
+        command_options=frozenset({"-c", "--command"}), command_options_anywhere=True),
     "script": _StarterRule(_STARTER_OPTIONS["script"],
-                           command_options=frozenset({"-c", "--command"})),
+                           command_options=frozenset({"-c", "--command"}),
+                           command_options_anywhere=True),
     "su": _StarterRule(_STARTER_OPTIONS["su"],
-                       command_options=frozenset({"-c", "--command"})),
+                       command_options=frozenset({"-c", "--command", "--session-command"}),
+                       command_options_anywhere=True),
     "runuser": _StarterRule(
         _STARTER_OPTIONS["runuser"], skip_operands=1,
-        command_options=frozenset({"-c", "--command"}), command_options_anywhere=True,
+        command_options=frozenset({"-c", "--command", "--session-command"}),
+        command_options_anywhere=True,
         options_replace_operand=frozenset({"-u", "--user"})),
     "find": _StarterRule(_STARTER_OPTIONS["find"],
                          command_markers=frozenset({"-exec", "-execdir"})),
@@ -302,6 +333,12 @@ _STARTER_RULES: dict[str, _StarterRule] = {
         _STARTER_OPTIONS["taskset"], skip_operands=1,
         options_replace_operand=frozenset({"-c", "--cpu-list"})),
     "chrt": _StarterRule(_STARTER_OPTIONS["chrt"], skip_operands=1),
+    "npx": _StarterRule(_STARTER_OPTIONS["npx"],
+                        command_options=frozenset({"-c", "--call"}),
+                        command_options_anywhere=True),
+    "flatpak": _StarterRule(_STARTER_OPTIONS["flatpak"],
+                            command_options=frozenset({"--command"}),
+                            command_options_anywhere=True),
     "at": _StarterRule(_STARTER_OPTIONS["at"], no_argv_command=True),
     "batch": _StarterRule(_STARTER_OPTIONS["batch"], no_argv_command=True),
     "osascript": _StarterRule(_STARTER_OPTIONS["osascript"], no_argv_command=True),
@@ -559,6 +596,9 @@ def _command_option(words: Sequence[str], options: frozenset[str]) -> list[str] 
         for option in options:
             if lowered.startswith(option + "="):
                 return [word.partition("=")[2]]
+            if len(option) == 2 and option.startswith("-") \
+                    and lowered.startswith(option) and len(word) > len(option):
+                return [word[len(option):]]
     return None
 
 
@@ -607,6 +647,12 @@ def _parse_option_word(words: Sequence[str], index: int, table: _OptionTable,
         if exact == "required-value":
             return _valued_option(words, index, word, stop_at)
         return index + 1, (word,), None
+
+    flag = word[:2]
+    kind = _option_kind(flag, table) if len(word) > 2 else None
+    if kind in {"required-value", "optional-attached-value"}:
+        command = (word[2:], *words[index + 1:]) if flag in stop_at else None
+        return index + 1, (flag,), command
     if not table.short_clusters:
         return None
 
