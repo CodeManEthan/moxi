@@ -382,6 +382,8 @@ class _Tick:
                                                    "request_id": request_id}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
                              behind=True, end=True)])
+        if new is not None:
+            _chain_done(self.conn, new)
         self._settled(new)
 
     # -- pick ----------------------------------------------------------------------------
@@ -1194,10 +1196,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     if tell:
         if job.is_command:
             shown = queue.command_line(job.command[:3])
-            status_words = (f"exit {status}" if status is not None else
-                            f"signal {signal}" if signal is not None else outcome)
-            text = (f"queue: {job.chain}: {job.job_id} command {shown} failed "
-                    f"({status_words}). Run log: {_run_log(request_id, env)}.")
+            if state == "removed":
+                result = "removed"
+            elif state == "done":
+                result = (f"done (exit {status})" if status is not None else "done")
+            else:
+                status_words = (f"exit {status}" if status is not None else
+                                f"signal {signal}" if signal is not None else outcome)
+                result = f"failed ({status_words})"
+            text = (f"queue: {job.chain}: {job.job_id} command {shown} {result}. "
+                    f"Run log: {_run_log(request_id, env)}.")
         else:
             text = f"queue: {job.chain}: {job.job_id} {tell}"
         if behind:
