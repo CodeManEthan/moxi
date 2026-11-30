@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The test fence reads which audit events write, and where, through the core's
+  `moxi.writes`; its policy is unchanged. The contract check counts `writes` among the
+  core modules another module may import.
 - The contract check counts the core's `times` among the core modules another module
   may import, so a module shows its times through `moxi.times`.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root

@@ -64,8 +64,8 @@ The fence, around every test (the autouse fixture `fence`):
   device. On Windows a long-form path (`\\\\?\\C:\\...`, which pytest uses to remove its
   temp directories) is judged as the plain path it names, so it is let through where
   that path is; one that names no plain path (a `..` past the prefix) is refused.
-  A write is: `open` for writing or
-  creating, `os.mkdir`, `os.rename`/`os.replace` (both ends), `os.remove`, `os.rmdir`,
+  A write is every event the core's `moxi.writes` reads as one, at each path
+  it names there: `open` for writing or creating, `os.mkdir`, `os.rename`/`os.replace` (both ends), `os.remove`, `os.rmdir`,
   `os.symlink` and `os.link` (the new name), `os.truncate`, `os.chmod`, `os.chown`,
   `os.utime`, `os.setxattr`, `os.removexattr`, `shutil.rmtree`, `shutil.copyfile`,
   `shutil.copytree`, `shutil.move` (the destination), `sqlite3.connect` to a file
@@ -341,9 +341,9 @@ from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Se
 from enum import Enum
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from moxi import writes
 from moxi.files import LOCK_FD_ENV
 from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
 from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
@@ -528,7 +528,6 @@ _UV_NO_DOWNLOADS = {"UV_PYTHON_DOWNLOADS": "never"}
 _KEPT_PREFIXES = ("LC_",)
 _GROUP = "moxi.modules"
 _MODULE_NAME = re.compile(r"[a-z0-9]+")
-_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _REAL_FSYNC = os.fsync
 _REAL_FDATASYNC = getattr(os, "fdatasync", None)
 
@@ -597,36 +596,6 @@ _INSTALLED = False
 _SHORT_DIRS: set[str] = set()
 
 
-def _fd_path(dir_fd: object) -> str | None:
-    if dir_fd is None or dir_fd == -1:
-        return os.getcwd()
-    try:
-        return os.readlink(f"/proc/self/fd/{int(dir_fd)}")  # type: ignore[call-overload]
-    except (OSError, ValueError, TypeError):
-        return None
-
-
-def _resolve(path: object, dir_fd: object = None, *, follow: bool = True) -> str | None:
-    """The real path a write to `path` lands on, or None when it can't be told."""
-    if path is None or isinstance(path, int):
-        return None
-    try:
-        text = os.fsdecode(path)  # type: ignore[arg-type]
-    except TypeError:
-        return None
-    if not text:
-        return None
-    if not os.path.isabs(text):
-        base = _fd_path(dir_fd)
-        if base is None:
-            return None
-        text = os.path.join(base, text)
-    if follow:
-        return os.path.realpath(text)
-    head, tail = os.path.split(os.path.normpath(text))
-    return os.path.join(os.path.realpath(head), tail)
-
-
 def _null_device(real: str) -> bool:
     """Whether a resolved path is the null device (module doc, Writes)."""
     if not WINDOWS:
@@ -640,32 +609,13 @@ def _null_device(real: str) -> bool:
     return ntpath.isabs(path) and ntpath.basename(path) == "nul"
 
 
-def _plain(real: str) -> str:
-    """On Windows, a long-form path (`\\\\?\\C:\\...`, `\\\\?\\UNC\\server\\share\\...`) as
-    the plain path it names; any other path as it is.
-
-    Past the prefix Windows takes each name literally, so a long form whose plain path
-    normalizes to something else (a `..`, a `.`, a `/`, a trailing separator) names no
-    plain path and is kept long, which no root matches."""
-    if not WINDOWS or not real.startswith("\\\\?\\"):
-        return real
-    rest = real[4:]
-    if rest[:4].upper() == "UNC\\":
-        plain = "\\\\" + rest[4:]
-    elif rest[:1].isalpha() and rest[1:3] == ":\\":
-        plain = rest
-    else:
-        return real
-    return plain if ntpath.normpath(plain) == plain else real
-
-
 def _under(real: str, roots: Iterable[str]) -> bool:
     """Whether a resolved path is one of `roots` or inside one, each judged as the plain
-    path it names (`_plain`)."""
-    real = _plain(real)
+    path it names (`moxi.writes.plain`)."""
+    real = writes.plain(real)
     sep = ntpath.sep if WINDOWS else os.sep
     return any(real == root or real.startswith(root + sep)
-               for root in map(_plain, roots))
+               for root in map(writes.plain, roots))
 
 
 def _allowed(real: str) -> bool:
@@ -674,37 +624,16 @@ def _allowed(real: str) -> bool:
     return _under(real, (*_GUARD.roots, *_SHORT_DIRS))
 
 
-def _write(event: str, path: object, dir_fd: object = None, *,
-           follow: bool = True) -> str | None:
-    real = _resolve(path, dir_fd, follow=follow)
-    if real is None or _allowed(real):
+def _on_write(event: str, args: tuple) -> str | None:
+    """The fence's refusal of a write event (`moxi.writes`) that lands outside the
+    test's tmp, or None."""
+    found = writes.from_event(event, args)
+    if found is None:
         return None
-    return f"{event} {real}: outside the test's tmp"
-
-
-def _on_open(args: tuple) -> str | None:
-    path, mode, flags = (tuple(args) + (None, None, None))[:3]
-    writes = ((isinstance(mode, str) and any(c in mode for c in "wax+"))
-              or (isinstance(flags, int) and bool(flags & _WRITE_FLAGS)))
-    return _write("open", path) if writes else None
-
-
-def _on_sqlite(args: tuple) -> str | None:
-    database = args[0] if args else None
-    if isinstance(database, bytes):
-        database = os.fsdecode(database)
-    if isinstance(database, PurePath):
-        database = str(database)
-    if not isinstance(database, str) or database in ("", ":memory:"):
-        return None
-    if database.startswith("file:"):
-        parts = urlsplit(database)
-        if parse_qs(parts.query).get("mode", [""])[-1] in ("ro", "memory"):
-            return None
-        database = parts.path
-        if not database:
-            return None
-    return _write("sqlite3.connect", database)
+    for real in found.paths:
+        if not _allowed(real):
+            return f"{found.call} {real}: outside the test's tmp"
+    return None
 
 
 def _loopback(host: object) -> bool:
@@ -725,89 +654,44 @@ def _loopback(host: object) -> bool:
     return bool(mapped and mapped.is_loopback)
 
 
-def _unix_path(address: object) -> object:
-    """A filesystem AF_UNIX address, or None (abstract or unnamed)."""
-    if isinstance(address, (str, bytes)) and address and address[:1] not in ("\0", b"\0"):
-        return address
+def _on_reach(event: str, args: tuple) -> str | None:
+    """The fence's refusal of a connect or send: off this machine, or to a filesystem
+    `AF_UNIX` socket outside the test's tmp; None while the network part is lifted."""
+    if not _GUARD.network:
+        return None
+    sock, address = (tuple(args) + (None, None))[:2]
+    family = getattr(sock, "family", None)
+    if family == getattr(socket, "AF_UNIX", object()):
+        if not isinstance(address, (str, bytes)) or not address \
+                or address[:1] in ("\0", b"\0"):
+            return None                         # abstract or unnamed
+        real = writes.plain(os.path.realpath(os.fsdecode(address)))
+        return None if _allowed(real) else f"{event} {real}: outside the test's tmp"
+    if family in (socket.AF_INET, socket.AF_INET6):
+        if isinstance(address, tuple) and address and not _loopback(address[0]):
+            return f"{event} {address[0]}:{address[1] if len(address) > 1 else ''}: " \
+                   "not a loopback address"
     return None
 
 
-def _on_reach(event: str) -> Callable[[tuple], str | None]:
-    def check(args: tuple) -> str | None:
-        sock, address = (tuple(args) + (None, None))[:2]
-        family = getattr(sock, "family", None)
-        if family == getattr(socket, "AF_UNIX", object()):
-            path = _unix_path(address)
-            return None if path is None or not _GUARD.network else _write(event, path)
-        if family in (socket.AF_INET, socket.AF_INET6) and _GUARD.network:
-            if isinstance(address, tuple) and address and not _loopback(address[0]):
-                return f"{event} {address[0]}:{address[1] if len(address) > 1 else ''}: " \
-                       "not a loopback address"
-        return None
-    return check
-
-
-def _on_bind(args: tuple) -> str | None:
-    sock, address = (tuple(args) + (None, None))[:2]
-    if getattr(sock, "family", None) != getattr(socket, "AF_UNIX", object()):
-        return None
-    path = _unix_path(address)
-    return None if path is None else _write("socket.bind", path, follow=False)
-
-
-def _arg(index: int, event: str, *, dir_fd: int | None = None,
-         follow: bool = True) -> Callable[[tuple], str | None]:
-    def check(args: tuple) -> str | None:
-        if len(args) <= index:
-            return None
-        fd = args[dir_fd] if dir_fd is not None and len(args) > dir_fd else None
-        return _write(event, args[index], fd, follow=follow)
-    return check
-
-
-def _both(event: str) -> Callable[[tuple], str | None]:
-    first = _arg(0, event, dir_fd=2, follow=False)
-    second = _arg(1, event, dir_fd=3, follow=False)
-    return lambda args: first(args) or second(args)
-
-
-_HANDLERS: dict[str, Callable[[tuple], str | None]] = {
-    "open": _on_open,
-    "os.mkdir": _arg(0, "os.mkdir", dir_fd=2, follow=False),
-    "os.rename": _both("os.rename"),
-    "os.remove": _arg(0, "os.remove", dir_fd=1, follow=False),
-    "os.rmdir": _arg(0, "os.rmdir", dir_fd=1, follow=False),
-    "os.symlink": _arg(1, "os.symlink", dir_fd=2, follow=False),
-    "os.link": _arg(1, "os.link", dir_fd=3, follow=False),
-    "os.truncate": _arg(0, "os.truncate"),
-    "os.chmod": _arg(0, "os.chmod", dir_fd=2),
-    "os.chown": _arg(0, "os.chown", dir_fd=3),
-    "os.utime": _arg(0, "os.utime", dir_fd=3),
-    "os.setxattr": _arg(0, "os.setxattr"),
-    "os.removexattr": _arg(0, "os.removexattr"),
-    "shutil.rmtree": _arg(0, "shutil.rmtree", dir_fd=1, follow=False),
-    "shutil.copyfile": _arg(1, "shutil.copyfile"),
-    "shutil.copytree": _arg(1, "shutil.copytree"),
-    "shutil.move": _arg(1, "shutil.move", follow=False),
-    "sqlite3.connect": _on_sqlite,
-    "tempfile.mkstemp": _arg(0, "tempfile.mkstemp"),
-    "tempfile.mkdtemp": _arg(0, "tempfile.mkdtemp"),
-    "socket.bind": _on_bind,
-    "socket.connect": _on_reach("socket.connect"),
-    "socket.sendto": _on_reach("socket.sendto"),
-    "socket.sendmsg": _on_reach("socket.sendmsg"),
-}
+#: The events the fence reads besides `moxi.writes.EVENTS`: those that reach a socket.
+_REACH_EVENTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
 
 
 def _audit(event: str, args: tuple) -> None:
     if not _GUARD.active:
         return
-    handler = _HANDLERS.get(event)
-    if handler is None or getattr(_LOCAL, "busy", False):
+    if event in writes.EVENTS:
+        handler = _on_write
+    elif event in _REACH_EVENTS:
+        handler = _on_reach
+    else:
+        return
+    if getattr(_LOCAL, "busy", False):
         return
     _LOCAL.busy = True
     try:
-        refusal = handler(args)
+        refusal = handler(event, args)
     finally:
         _LOCAL.busy = False
     if refusal:

@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
-from moxi import paths
+from moxi import paths, writes
 
 from moxi_dev import temp, testing
 from moxi_dev.testing import FenceError
@@ -249,7 +249,7 @@ def test_a_profile_dir_is_new_and_in_the_tests_own_profile(fence):
 
 
 def test_the_real_accounts_anchor_is_never_the_tests(fence):
-    from moxi import paths
+    from moxi import paths, writes
 
     assert paths.anchor_dir().is_relative_to(fence.anchor_home)
     assert paths.terminal_record().is_relative_to(fence.home.parent)
@@ -263,7 +263,7 @@ def test_terminal_record_writes_the_recorded_names_under_the_tests_anchor(
     import stat
     from importlib import metadata
 
-    from moxi import paths
+    from moxi import paths, writes
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a-token")
     monkeypatch.setenv("MOXI_PROJECTS_DATA_HOME", "")
@@ -459,6 +459,7 @@ WINDOWS_LONG_OUTSIDE = ("\\\\?\\C:\\t\\elsewhere", "\\\\?\\C:\\t\\base2\\x",
 
 def test_on_windows_a_long_form_path_is_judged_by_the_path_it_names(monkeypatch):
     monkeypatch.setattr(testing, "WINDOWS", True)
+    monkeypatch.setattr(writes, "WINDOWS", True)
     for path in WINDOWS_LONG_INSIDE:
         assert testing._under(path, WINDOWS_ROOTS), path
     for path in WINDOWS_LONG_OUTSIDE:
@@ -471,6 +472,7 @@ def test_on_windows_a_long_form_path_is_judged_by_the_path_it_names(monkeypatch)
 
 def test_off_windows_a_long_form_path_is_a_name_like_any_other(monkeypatch):
     monkeypatch.setattr(testing, "WINDOWS", False)
+    monkeypatch.setattr(writes, "WINDOWS", False)
     for path in WINDOWS_LONG_INSIDE:
         assert not testing._under(path, WINDOWS_ROOTS), path
     assert testing._under(os.path.join("/t/base", "x"), ["/t/base"])   # this system's sep

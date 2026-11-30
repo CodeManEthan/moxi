@@ -2,6 +2,12 @@
 
 ## 0.1.12 (unreleased)
 
+- New public module `moxi.writes`: which audit events can write a path (`EVENTS`), and
+  what one would write (`from_event(event, args)`, a `Write` with the call's name and
+  each path it writes, resolved as the call follows it, or None for an event that writes
+  nothing, such as an `open` for reading or a `mode=ro` SQLite connect). `plain(path)`
+  reads a Windows long-form path as the plain path it names. moxi-dev's test fence reads
+  its write events through it.
 - The config writer keeps a list of tables as an array of tables. A list whose items are
   all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
   file holds no value for the key yet or holds it empty (`key = []`, what removing the
