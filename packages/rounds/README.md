@@ -1020,6 +1020,21 @@ which meet the check gate, and finishes each one with its own merge found as its
 landing. A lander that dies after the fast-forward is finished by the next one from the
 queue file and git.
 
+`batches_at_once` lets a project run more than one batch by stacking each new one on the
+newest running candidate. The default, 1, keeps one batch at a time. With a higher cap,
+the lander takes waiting members eagerly once the newest batch has been pushed and has
+no red, cancelled or absent reading. The stacked batch's branch and id name that
+candidate as their base, and its queue event names the lower batch as `on`. It cannot
+land while an older batch runs. If the lower batch lands by fast-forward, the stacked
+candidate lands by fast-forward with no new run. If the lower batch lands carried, the
+stacked batch is carried or rebuilt by the same reach rule. If a lower batch ends
+without landing, every batch above it ends too and its members return to their places.
+The next lander pass completes a cascade interrupted by a killed lander.
+
+Split halves keep their side-by-side rule, do not count against `batches_at_once`, and
+run alone. Nothing stacks while a half or an unbuilt split group remains. Stacking is
+eager, so the first member to join while one slot is open may run as a one-member batch.
+
 **A scoped candidate.** A repo can check its candidates with a workflow of their own
 that runs only what the members change; the target's full run is then pushed only when
 a red candidate needs it, or after a landing while main is red (**Main afterwards**).
@@ -1072,6 +1087,11 @@ two or more, the batch splits in two by join order, each half built on the targe
 head and run side by side by the same rule; the earlier half lands first, and a later
 half whose target moved is rebuilt on it. Members that join meanwhile wait until the
 split is done.
+
+A red stacked batch reruns its failures at once, then waits for the batch below. Once
+that batch lands by fast-forward, the ordinary red path continues because the stacked
+base is now the target. If the lower batch lands carried, the red stacked batch ends as
+moved and pushes nothing.
 
 **Main afterwards.** The target's full run is pushed only when something needs it: a red
 candidate needs the target's own failures at its base (**A red candidate**), or main is
@@ -1133,7 +1153,9 @@ said. Without comms nothing is sent, and `next` and `queue` are where the news s
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
-running is named; a batch carried and not yet landed says `carrying onto` the head),
+running is named; a stacked batch says `on` and the lower batch's id; a batch carried
+and not yet landed says `carrying onto` the head), the stack's count against
+`batches_at_once` when members wait at the cap,
 the members still in the queue in the order they are taken, the
 target's last full run (with the ref of the candidate whose run it was, where it was
 one; it is only as new as the last run something needed, and a red spell's line says how
@@ -1391,6 +1413,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
+| `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), and `lanes`, the lanes it sends checks to (see Lanes) |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
@@ -1599,8 +1622,11 @@ its own finish, or `"queue"`, where a finish joins the repo's merge queue and a 
 merges the queued builds (see The merge queue). A queue project's `check` also names
 `scoped`, the command line `moxi rounds check` runs for a build, with `{base}` filled in
 as the merge-base of the build's tip and its target, as in `scoped = "uv run moxi-dev
-check --base {base}"`; `land = "queue"` with no `scoped` is refused. `defaults.director`
-(and a project's `director`) is a comms name told about a queue project's queue as a
+check --base {base}"`; `land = "queue"` with no `scoped` is refused.
+`defaults.batches_at_once` (and a project's `batches_at_once`) sets the merge queue's
+stack cap. It must be a whole
+number of at least 1, and defaults to 1. `defaults.director` (and a project's `director`)
+is a comms name told about a queue project's queue as a
 whole and about a red main whose owner has no running session. The module ships it
 empty, naming nobody, and `moxi config rounds check` refuses a value that is not a
 name: letters, digits, `.`, `_` and `-`, with at most one `@scope`.

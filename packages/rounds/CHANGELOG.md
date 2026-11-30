@@ -2,6 +2,21 @@
 
 ## 0.1.6 (unreleased)
 
+- New project setting `batches_at_once`, also available under `[defaults]`, sets how
+  many merge-queue batches may run at once. It is a whole number of at least 1 and
+  defaults to 1. With a higher value, a pass eagerly builds one batch on the newest
+  running candidate when that batch has been pushed and has no red, cancelled or
+  absent reading. The stacked batch records the batch below as `on`, uses its candidate
+  as the base in its id and branch, and lands only after older batches. A fast-forwarded
+  lower batch lets it land with no new run; a carried lower batch sends it through the
+  carry rule.
+- A batch stacked above one that ends without landing ends too, removes its ref and
+  branch, and puts its members back in their queue places. The cascade resumes from the
+  queue file after a killed lander. A red stacked batch reruns first, then waits for its
+  lower batch; it continues normally after a fast-forward landing and ends as moved
+  after a carried landing. Split halves run alone and do not count against the cap.
+  `moxi rounds queue` names a stacked batch's lower batch and shows the stack count when
+  members wait at the cap.
 - A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
   one string, split with no shell, and names the packages a change reaches: every
   unit whose own checks the change could alter, dependents included. It prints one
