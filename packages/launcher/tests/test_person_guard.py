@@ -39,7 +39,7 @@ def test_a_direct_program_or_person_only_launch_is_refused(command):
 
 @pytest.mark.parametrize("command", [
     "grep -rn agy .", 'git commit -m "agy fence"', "pytest -k antigravity",
-    "cat antigravity.toml", "uv run pytest -k antigravity", "agy --help",
+    "cat antigravity.toml", "agy --help",
     "agy --version", "moxi launcher run --harness claude -- agy",
 ])
 def test_a_reference_help_version_and_other_harness_pass(command):
@@ -155,8 +155,8 @@ def test_starter_options_leave_the_handed_command_visible(command):
     "taskset -c0 echo agy",
     "runuser -u somebody -- echo agy",
 ])
-def test_starter_options_do_not_turn_an_ordinary_command_into_agy(command):
-    assert decided(command) is None
+def test_every_person_only_word_after_a_starter_is_refused(command):
+    assert decided(command) == person_guard.REFUSAL
 
 
 @pytest.mark.parametrize("command", [
@@ -178,58 +178,48 @@ def test_starter_option_boundaries_keep_the_command_visible(command):
     ("systemd-run echo agy", "systemd-run -u demo agy", "systemd-run -qu demo agy"),
     ("unshare echo agy", "unshare --root /tmp agy", "unshare -fr agy"),
 ], ids=("tmux", "ssh", "systemd-run", "unshare"))
-def test_each_option_rule_finds_plain_valued_and_clustered_boundaries(
+def test_starter_scan_covers_plain_valued_and_clustered_words(
         ordinary, valued, cluster):
-    assert decided(ordinary) is None
+    assert decided(ordinary) == person_guard.REFUSAL
     assert decided(valued) == person_guard.REFUSAL
     assert decided(cluster) == person_guard.REFUSAL
 
 
-@pytest.mark.parametrize("command,refused", [
-    ("su somebody -c agy", True),
-    ("su somebody -c 'echo agy'", False),
-    ("su somebody -cagy", True),
-    ("su somebody -c'echo agy'", False),
-    ("unshare -UrS 0 agy", True),
-    ("unshare -UrS 0 echo agy", False),
-    ("xargs --replace agy", True),
-    ("xargs --replace echo agy", False),
-    ("watch -t echo agy", False),
-    ("flock -n /scratch/lock echo agy", False),
-    ("flock /scratch/lock -c agy", True),
-    ("flock /scratch/lock -c 'echo agy'", False),
-    ("screen -dmS demo echo agy", False),
-    ("script -cagy transcript", True),
-    ("script -c'echo agy' transcript", False),
-    ("runuser somebody --session-command=agy", True),
-    ("runuser somebody --session-command='echo agy'", False),
-], ids=(
-    "su-command-after-user", "su-ordinary-command-after-user",
-    "su-attached-command", "su-attached-ordinary-command",
-    "unshare-mixed-cluster", "unshare-mixed-cluster-ordinary",
-    "xargs-optional-replace", "xargs-optional-replace-ordinary",
-    "watch-no-title", "flock-nonblock", "flock-command-after-file",
-    "flock-ordinary-command-after-file", "screen-detached-session",
-    "script-attached-command", "script-attached-ordinary-command",
-    "runuser-session-command", "runuser-ordinary-session-command",
-))
-def test_manual_option_boundaries_find_only_the_handed_command(command, refused):
-    expected = person_guard.REFUSAL if refused else None
-    assert decided(command) == expected
+@pytest.mark.parametrize("command", [
+    "su somebody -c agy",
+    "su somebody -c 'echo agy'",
+    "su somebody -cagy",
+    "su somebody -c'echo agy'",
+    "unshare -UrS 0 agy",
+    "unshare -UrS 0 echo agy",
+    "xargs --replace agy",
+    "xargs --replace echo agy",
+    "watch -t echo agy",
+    "flock -n /scratch/lock echo agy",
+    "flock /scratch/lock -c agy",
+    "flock /scratch/lock -c 'echo agy'",
+    "screen -dmS demo echo agy",
+    "script -cagy transcript",
+    "script -c'echo agy' transcript",
+    "runuser somebody --session-command=agy",
+    "runuser somebody --session-command='echo agy'",
+])
+def test_manual_option_forms_scan_every_following_word(command):
+    assert decided(command) == person_guard.REFUSAL
 
 
 @pytest.mark.parametrize("namespace", ["m", "u", "i", "n", "p", "U", "C", "T"])
-def test_each_unshare_short_namespace_option_has_no_attached_value(namespace):
+def test_starter_scan_covers_each_unshare_namespace_spelling(namespace):
     assert decided(f"unshare -{namespace}S 0 agy") == person_guard.REFUSAL
-    assert decided(f"unshare -{namespace}S 0 echo agy") is None
+    assert decided(f"unshare -{namespace}S 0 echo agy") == person_guard.REFUSAL
 
 
 @pytest.mark.parametrize("option", [
     "--eof", "-e", "--replace", "-i", "-l",
 ])
-def test_each_xargs_optional_value_must_be_attached(option):
+def test_starter_scan_covers_each_xargs_optional_value_spelling(option):
     assert decided(f"xargs {option} agy") == person_guard.REFUSAL
-    assert decided(f"xargs {option} echo agy") is None
+    assert decided(f"xargs {option} echo agy") == person_guard.REFUSAL
 
 
 @pytest.mark.parametrize("unsafe,ordinary", [
@@ -247,9 +237,53 @@ def test_each_xargs_optional_value_must_be_attached(option):
 ], ids=("prlimit-long", "prlimit-short", "uv-module", "uv-script", "npx-call",
         "flatpak-command", "flatpak-attached-command", "firejail-appimage",
         "firejail-private"))
-def test_other_manual_arities_do_not_consume_the_handed_command(unsafe, ordinary):
+def test_starter_scan_covers_words_around_manual_options(unsafe, ordinary):
     assert decided(unsafe) == person_guard.REFUSAL
-    assert decided(ordinary) is None
+    assert decided(ordinary) == person_guard.REFUSAL
+
+
+@pytest.mark.parametrize("command", [
+    "su somebody -c agy",
+    "unshare -UrS 0 agy",
+    "xargs --replace agy",
+    "flock /scratch/lock agy -c echo",
+    "npx agy -c echo",
+    "su somebody -lc agy",
+    "su -c echo somebody -c agy",
+    "su --command=echo somebody --command=agy",
+    "xargs --max-lines agy",
+    "foot -m agy",
+    "taskset -c -- 0 agy",
+    "taskset --cpu-list -- 0 agy",
+    "nix run --arg x 1 agy",
+    "nix run --override-flake x y agy",
+])
+def test_each_previously_missed_starter_form_is_refused(command):
+    assert decided(command) == person_guard.REFUSAL
+
+
+@pytest.mark.parametrize("command", [
+    "tmux new-session vim",
+    "ssh host ls",
+    "watch -n1 date",
+    "xargs echo",
+    "su somebody -c id",
+])
+def test_starters_with_no_person_only_word_pass(command):
+    assert decided(command) is None
+
+
+@pytest.mark.parametrize("command", [
+    "watch echo agy",
+    "flock /l echo -c agy",
+    "npx echo -c agy",
+    "xargs -0 echo agy",
+    "flatpak run app --command=agy",
+    "uv run pytest -k antigravity",
+    "watch --unknown /usr/bin/AGY.EXE",
+])
+def test_starter_word_scan_is_fail_closed(command):
+    assert decided(command) == person_guard.REFUSAL
 
 
 OPENER_CASES = {

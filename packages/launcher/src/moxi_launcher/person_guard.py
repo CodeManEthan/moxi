@@ -460,6 +460,10 @@ def _command_refused(words: Sequence[Any], command: Any, dialect: str, depth: in
     opener = _opener_argument(program, rest)
     if opener is not None and _person_program(_program(opener), []):
         return True
+    starter_words = _starter_words(program, rest)
+    if starter_words is not None \
+            and _has_person_token(starter_words[1], short_option_tails=True):
+        return True
     handed = _starter_command(program, rest)
     return handed is not None and depth > 0 and _read(" ".join(handed), "sh", depth - 1)
 
@@ -531,18 +535,10 @@ def _unreadable(program: str, rest: Sequence[str], command: Any) -> bool:
 
 
 def _starter_command(program: str, rest: Sequence[str]) -> list[str] | None:
-    if program not in STARTERS:
+    starter_words = _starter_words(program, rest)
+    if starter_words is None:
         return None
-    words = list(rest)
-    verbs = STARTERS[program]
-    verb = None
-    if verbs:
-        found = next((index for index, word in enumerate(words)
-                      if word.casefold() in verbs), None)
-        if found is None:
-            return None
-        verb = words[found].casefold()
-        words = words[found + 1:]
+    verb, words = starter_words
     rule = (_StarterRule(_TMUX_OPTIONS.get(verb or "", _EMPTY_OPTIONS))
             if program == "tmux" else _STARTER_RULES[program])
     if rule.no_argv_command:
@@ -557,7 +553,7 @@ def _starter_command(program: str, rest: Sequence[str]) -> list[str] | None:
             return command
     parsed = _parse_options(words, rule.options, stop_at=rule.command_options)
     if not parsed.valid:
-        return _unsafe_starter_words(words)
+        return None
     if parsed.command is not None:
         return list(parsed.command)
     skip = rule.skip_operands
@@ -565,6 +561,21 @@ def _starter_command(program: str, rest: Sequence[str]) -> list[str] | None:
         skip = 0
     at = parsed.at + skip
     return words[at:] if at < len(words) else None
+
+
+def _starter_words(program: str, rest: Sequence[str]) \
+        -> tuple[str | None, list[str]] | None:
+    if program not in STARTERS:
+        return None
+    words = list(rest)
+    verbs = STARTERS[program]
+    if not verbs:
+        return None, words
+    found = next((index for index, word in enumerate(words)
+                  if word.casefold() in verbs), None)
+    if found is None:
+        return None
+    return words[found].casefold(), words[found + 1:]
 
 
 def _opener_argument(program: str, rest: Sequence[str]) -> str | None:
@@ -702,8 +713,15 @@ def _unsafe_starter_words(words: Sequence[str]) -> list[str] | None:
     return [next(iter(PERSON_NAMES))] if _has_person_token(words) else None
 
 
-def _has_person_token(values: Iterable[str]) -> bool:
-    return any(token.casefold() in PERSON_NAMES for value in values for token in _TOKEN.findall(value))
+def _has_person_token(values: Iterable[str], *, short_option_tails: bool = False) -> bool:
+    for value in values:
+        for token in _TOKEN.findall(value):
+            candidates = [token]
+            if short_option_tails and token.startswith("-") and not token.startswith("--"):
+                candidates.extend(token[offset:] for offset in range(2, len(token)))
+            if any(_program(candidate) in PERSON_NAMES for candidate in candidates):
+                return True
+    return False
 
 
 def _program(value: str) -> str:
