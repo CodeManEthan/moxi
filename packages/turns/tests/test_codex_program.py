@@ -12,6 +12,7 @@ import pytest
 import fake_codex
 import moxi_turns
 from conftest import write_config
+from moxi_dev.testing import toml_string
 from moxi_turns import codex_appserver
 from moxi_turns.codex import CodexHarness, rows
 from moxi_turns.endpoint import Endpoint
@@ -41,7 +42,7 @@ def stub(bare_path, monkeypatch, tmp_path):
 
 
 def _program(turns_env, value: str) -> None:
-    write_config(turns_env, f"[codex]\nprogram = {value!r}\n")
+    write_config(turns_env, f"[codex]\nprogram = {toml_string(value)}\n")
 
 
 class Recording(FakeAppServer):
