@@ -1834,7 +1834,8 @@ def _launch(cwd, *, instructions=None, env=None, window=True, options=None, veri
     try:
         harness.start()
         session = (turns_client.find(session_id=harness.session_id)
-                   if harness.session_id else turns_client.find(pid=harness.pid))
+                   if harness.session_id else
+                   turns_client.find(harness_pid=harness.pid))
         if session is None:
             raise RuntimeError("the Codex endpoint opened but could not be found")
     except BaseException as exc:

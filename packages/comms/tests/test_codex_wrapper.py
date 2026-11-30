@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -371,6 +372,27 @@ def test_a_daemon_that_is_not_running_is_tempfail_before_the_host_starts(fake_ho
     assert proc.returncode == moxi_exit.TEMPFAIL, err
     assert not fake_host.out.exists()
     assert not any(codex_wrapper.sessions_dir().glob("codex-*"))
+
+
+def test_an_early_adapter_failure_keeps_instructions_until_the_host_ends(tmp_path):
+    session_dir = tmp_path / "codex-session"
+    session_dir.mkdir()
+    instructions = session_dir / "instructions.md"
+    instructions.write_text("layer one")
+    launch = SimpleNamespace(dir=session_dir, claim_socket=tmp_path / "claim.sock")
+    handle, alive = os.pipe()
+    cleanup = threading.Thread(
+        target=codex_wrapper._remove_after_host, args=(launch, handle), daemon=True)
+    cleanup.start()
+    try:
+        assert instructions.read_text() == "layer one"
+        assert cleanup.is_alive(), "cleanup waits while the host can still read the file"
+    finally:
+        os.close(alive)
+    cleanup.join(PROC_WAIT_S)
+    os.close(handle)
+    assert not cleanup.is_alive()
+    assert not session_dir.exists()
 
 
 # ------------------------------------------------------------- nobody waits for the word

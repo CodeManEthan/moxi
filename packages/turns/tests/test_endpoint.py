@@ -61,6 +61,23 @@ def test_find_by_pid_walks_up_from_a_process_under_the_harness(make_endpoint):
     assert turns.find(pid=999999, proc=Tree()).dir == ep.dir
 
 
+def test_find_by_harness_pid_matches_only_that_process(make_endpoint):
+    class Tree:
+        def ancestry(self, pid):
+            yield from (pid, 4242, 1)
+
+    ancestor, _ = make_endpoint(FakeHarness(pid=4242), session_id="ancestor")
+    assert turns.find(pid=999999, proc=Tree()).dir == ancestor.dir
+    assert turns.find(harness_pid=999999) is None
+    with pytest.raises(TimeoutError):
+        turns.wait_ready(harness_pid=999999, timeout_s=0.05)
+
+    own, _ = make_endpoint(FakeHarness(pid=999999), session_id="own")
+    assert turns.find(harness_pid=999999).dir == own.dir
+    own.ready("startup", "own")
+    assert turns.wait_ready(harness_pid=999999, timeout_s=1).dir == own.dir
+
+
 def test_find_by_pid_walks_up_from_a_real_child_through_the_cores_parent(make_endpoint):
     import subprocess
 

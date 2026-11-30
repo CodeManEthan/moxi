@@ -66,7 +66,7 @@ What the wrapper does, in order:
   6. execs `moxi-turns-codex-host` (found by `moxi.paths.script`, never on PATH) with
      the line and `--instructions-file`. The host keeps this process's pid, so it is the
      session's process in the terminal, and the adapter finds its session with
-     `turns.wait_ready(pid=<that pid>)`. A headless launch's host gets the lifeline's
+     `turns.wait_ready(harness_pid=<that pid>)`. A headless launch's host gets the lifeline's
      read end in `MOXI_LIFELINE_FD`.
 
 The host is this path's one caller of turns' launch additions: the wrapper calls none,
@@ -876,7 +876,16 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle: int,
         return serve(adapter, handle, say=say)
     finally:
         say(FAILED, "the adapter ended")
-        _remove(launch)
+        _remove_after_host(launch, handle)
+
+
+def _remove_after_host(launch: Launch, handle: int) -> None:
+    """Keep the launch files while the host process can still read them, then remove
+    them after it ends."""
+    from .claude_adapter import wait_for_exit
+
+    wait_for_exit(handle)
+    _remove(launch)
 
 
 def _remove(launch: Launch) -> None:

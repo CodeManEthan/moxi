@@ -7,8 +7,8 @@ out of the harness. This package is turns' whole public API, the announcement's
 
     import moxi_turns as turns
 
-    s = turns.find(session_id="…")   # or find(pid=…); turns.sessions() lists live ones
-    s = turns.wait_ready(session_id="…", timeout_s=30)   # or pid=: found, and its Ready seen
+    s = turns.find(session_id="…")   # or pid=… (walk up), harness_pid=… (exact)
+    s = turns.wait_ready(session_id="…", timeout_s=30)   # same lookups, and its Ready seen
     s.harness                        # "claude" | "codex" | "opencode"
     s.pid, s.endpoint_pid            # the harness process; the process serving the endpoint
     s.capabilities                   # frozenset of CAPABILITIES' names the session offers
@@ -67,7 +67,7 @@ out of the harness. This package is turns' whole public API, the announcement's
                            verify=None, additions=None, resume=None)   # a Codex host
     kw = turns.codex.launch_args(argv)   # moxi-turns-codex-host's flags as launch()'s
                                          # keywords; that entry runs the host as a
-                                         # process of its own: wait_ready(pid=its pid)
+                                         # process of its own: wait_ready(harness_pid=its pid)
     turns.codex_host_available()         # True when the Codex host can start (the
                                          # `codex` extra is installed); imports nothing
     lim = turns.codex_rate_limits(timeout=3.0)   # CodexLimits(payload, received_at, via)
