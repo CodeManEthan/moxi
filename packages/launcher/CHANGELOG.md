@@ -9,6 +9,44 @@
   end fails and tells the notify name. Queue list, show, Home and the launcher page show
   command jobs, and `--again` copies their argv and settings.
 
+- A project preset's next comms name skips a name a live launch of this launcher holds,
+  even while comms calls it free, so two launches from one name sequence made one after
+  the other (two jobs in one queue tick) take two names; the second no longer picks the
+  first's name before its wrapper binds it and fails `already bound`. `presets show`,
+  `GET /api/agent-names` and the side sheet count those launches the same way.
+- The launcher launches Muse (`--harness muse`), a plain harness from one catalog file,
+  `muse.toml`: in the terminal (`muse`, its first turn on the command line) and headless
+  (`--target headless`, `muse exec`, its first turn in a run file). A Muse slot launch is
+  refused `no-mode`, and on Windows a terminal launch with a brief to `muse.cmd` is
+  refused `batch-prompt`. The doctor checks `muse --help` and `muse exec --help`.
+  `META_API_KEY` is taken out of a Muse launch's environment and of its doctor help runs.
+  A passed-on `--contributor-mode off`, or a `-c`/`--config` key starting `contributor`,
+  is refused (`HeldValue`, with the new tables `HELD_VALUES` and `HELD_KEYS`); `--yolo`
+  is refused standing in for `disable_approval`; and a `-c` key starting `permissions.`,
+  `approval` or `sandbox` is refused standing in for a posture row. A `POSTURE_KEYS` key
+  ending in `*` is now a prefix, compared case-blind (`catalog.key_matches`); whole keys
+  match as before.
+- `show` and `exit-session` take a launch's request id. `exit-session` ends a plain
+  harness's launch by its process tree at once, where it was refused `plain-harness`, and
+  refuses a non-plain launch with no session id `no-session-id`. `log` and `log --json`
+  (`end`) say how a launch's process ended, including the waiter's status or signal.
+  `catalog` ends each reason with a full stop and calls a retired row `retired`.
+- The page and command-line launch forms leave out `identity`, `scope`, `posture`,
+  `instructions` and `instructions_file` for plain harnesses, and `/api/preview` adds
+  `removes` for environment variables a launch takes out.
+- Home's box opens from an address, `/m/ui/box/<state>/<id>`, and applies no preset
+  unless it names a seat's comms name.
+  `resume/<session id>` puts the box on that one past session: the text in the box is the
+  brief a press sends, and the button resumes the session. A line in the box names the
+  session (its harness, where it ran, its comms name, its place and when it last ran),
+  and the place, the harness and model chip and Options are shown off, since the press
+  sends only the session and the brief. Nothing is sent to `/api/resume` until the
+  button, and after a press the button waits for the session to be read again. A
+  session the launcher never launched leaves the button off and says `Nothing to
+  resume`. `name/<name>` fills the box with that comms name, ready to launch; a name that
+  is a seat's identity opens that seat instead, with its preset and place. `project/<key>` puts the line on that project. `GET
+  /api/sessions?session=<id>`, asked alone, returns the one past entry that id belongs
+  to, or none.
 - Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
   (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders
   launched in, a typed path), `Projects`, `Topics` (projects rows of kind `topic`, with
@@ -128,7 +166,7 @@
   instructions (`not-carried`), mints no session id, and starts no turns host.
   `Composition` gains `unset_env` (the catalog's `env_remove`, dropped from the child's
   environment after the scrub and shown on `preview`'s new `removes:` line and in
-  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`, exit-session,
+  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`,
   keep-warm and clear-expired refuse a plain launch (`plain-harness`), and park leaves
   one alone. A first turn on the command line of a command found as a `.cmd` or `.bat`
   file is refused (`batch-prompt`). Grok shares Claude's `permission_mode`;

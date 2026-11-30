@@ -24,7 +24,7 @@ launched.
     moxi launcher relaunch --status RUN [--json]
     moxi launcher relaunch --stop RUN [--json]
     moxi launcher relaunch --from-record RUN [--json]
-    moxi launcher exit-session SESSION_ID [--dry-run] [--json]
+    moxi launcher exit-session SESSION_ID|REQUEST_ID [--dry-run] [--json]
     moxi launcher exits [--limit N] [--before TIME] [--json]
     moxi launcher sessions [--limit N] [--before TIME] [--json]
     moxi launcher resume SESSION_ID [--slot N] [--brief TEXT | --brief-file FILE | --plain]
@@ -36,7 +36,7 @@ launched.
     moxi launcher keep-warm --session ID [--dry-run] [--json]
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
-    moxi launcher show [SESSION_ID] [--json]
+    moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
     moxi launcher queue add [--brief-file FILE | --command -- ARGV...] [--id ID]
                       [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
@@ -344,13 +344,14 @@ def _log(args: argparse.Namespace, prog: str) -> int:
         print("no launches", file=sys.stderr)
         return codes.OK
     after = store.stale_after_s()
-    for row in rows:
-        print(log_line(row, stale=row.stale(after)))
+    for row, end in rows:
+        print(log_line(row, stale=row.stale(after), end=end))
     return codes.OK
 
 
-def _log_rows(limit: int | None, before: str | None) -> list:
-    from . import store
+def _log_rows(limit: int | None, before: str | None
+              ) -> list[tuple[store.LaunchRow, str | None]]:
+    from . import live, store
 
     try:
         conn = store.connect(create=False)
@@ -359,7 +360,8 @@ def _log_rows(limit: int | None, before: str | None) -> list:
     except core_store.StoreError:
         return []
     try:
-        return store.log(conn, limit=limit, before=before)
+        return [(row, live.end_words(conn, row))
+                for row in store.log(conn, limit=limit, before=before)]
     finally:
         conn.close()
 
@@ -414,12 +416,15 @@ def table_line(table: str, row) -> str:
     return f"{row.opened_at[:19]}Z  {row.name}  launch {row.request_id}  {shut}"
 
 
-def log_line(row, *, stale: bool = False) -> str:
+def log_line(row, *, stale: bool = False, end: str | None = None) -> str:
     """One launch as `log` prints it: when, request id, harness and target, the state
-    (its reason, and whether it reads as stale), the preset and the directory."""
+    (its reason, whether it reads as stale, and how its process ended), the preset and
+    the directory."""
     state = row.state + (f" ({row.reason})" if row.reason else "")
     if stale:
         state += ", stale"
+    if end:
+        state += f", {end}"
     preset = f"{row.preset_kind}.{row.preset_name}" if row.preset_name else "-"
     return (f"{row.created_at[:19]}Z  {row.request_id}  {row.harness}/{row.target}  "
             f"{state}  {preset}  {row.cwd}")
@@ -698,7 +703,10 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
             elif row["name"] == catalog.EXTRA:
                 where = "the words after --"
             elif not row["offered"]:
-                where = row["unoffered"] or f"needs {row['requires']}"
+                needs = row["requires"]
+                if isinstance(needs, list):
+                    needs = " and ".join(needs)
+                where = (row["unoffered"] or (f"needs {needs}" if needs else "retired")) + "."
             else:
                 where = row["option"] or ""
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
@@ -1249,8 +1257,12 @@ def _act_parsers(verbs) -> None:
         "exit-session", help="exit a launched session", allow_abbrev=False,
         description="Exit a session the launcher launched, once it is quiet: Claude Code "
                     "through turns, its exit dialog answered too in a slot; Codex under "
-                    "turns' Codex host by stopping the host.")
-    exit_session.add_argument("session_id", metavar="SESSION_ID", help="the session to exit")
+                    "turns' Codex host by stopping the host. A plain harness's launch "
+                    "(Grok) has no turns session: its process tree is ended at once, "
+                    "TERM then KILL after 2 s.")
+    exit_session.add_argument("session_id", metavar="SESSION_ID|REQUEST_ID",
+                              help="the session to exit: its session id, or its launch's "
+                                   "request id")
     exit_session.add_argument("--dry-run", action="store_true",
                               help="take the checks and the quiet read; exit nothing")
     exit_session.add_argument("--json", action="store_true", help="print one JSON object")
@@ -1375,9 +1387,12 @@ def _act_parsers(verbs) -> None:
     state = verbs.add_parser(
         "show", help="show a launched session's state", allow_abbrev=False,
         description="Show a launched session's relaunch, recycle and keep-warm state, and "
-                    "whether it needs a look. With no SESSION_ID, this session's.")
-    state.add_argument("session_id", nargs="?", metavar="SESSION_ID",
-                       help="the session; this one when left out")
+                    "whether it needs a look. A launch with no session id is named by its "
+                    "request id. With no SESSION_ID, this session's.")
+    state.add_argument("session_id", nargs="?", metavar="SESSION_ID|REQUEST_ID",
+                       help="the session: its session id, or its launch's request id (a "
+                            "launch with no session id, such as a Grok launch, is named by "
+                            "its request id); this one when left out")
     state.add_argument("--json", action="store_true", help="print one JSON object")
 
 
