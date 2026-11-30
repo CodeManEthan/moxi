@@ -50,7 +50,16 @@ def test_a_report_placed_by_its_invocation_is_attached_under_its_heading(parent)
     assert parent.invocations.state("i1") == {"state": ENDED, "end": "passed"}
 
 
-def test_the_cap_ends_an_open_invocation_capped(parent):
+def test_the_cap_ends_an_open_invocation_capped(parent, monkeypatch):
+    register = parent.invocations.register
+
+    def register_after_word(invocation, child, *, launch_s, lifetime):
+        registered = register(invocation, child, launch_s=launch_s, lifetime=lifetime)
+        if registered:
+            assert parent.invocations.launched(invocation, "launch-2")["taken"] is True
+        return registered
+
+    monkeypatch.setattr(parent.invocations, "register", register_after_word)
     FIRED.append(Fired("i2", "sub", "until-report", wait_s=0.3))
     context = parent.prompt("hi", "composer")
     assert context.endswith("[child sub did not report within 0.3 s]")
