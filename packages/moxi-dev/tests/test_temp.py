@@ -4,6 +4,7 @@ file and statvfs here is a stand-in under the test's tmp."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -193,6 +194,33 @@ def test_a_symlink_to_a_shared_root_is_refused(machine, tmp_path, needs_symlinks
     link.symlink_to(machine.system, target_is_directory=True)
     with pytest.raises(temp.TempError, match="is the shared temp root"):
         temp.choose({}, basetemp=str(link), where=machine.places())
+
+
+def test_an_ancestor_of_a_shared_root_with_a_symlinked_parent_is_refused(
+        machine, tmp_path, needs_symlinks):
+    real_parent = tmp_path / "real-parent"
+    shared = real_parent / "nested" / "shared"
+    shared.mkdir(parents=True)
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(shared.parent, target_is_directory=True)
+    where = dataclasses.replace(machine.places(),
+                                system_temp=str(linked_parent / shared.name))
+    with pytest.raises(temp.TempError, match="contains the shared temp root"):
+        temp.choose({}, basetemp=str(real_parent), where=where)
+
+
+def test_a_symlinked_basetemp_containing_a_symlinked_shared_root_is_refused(
+        machine, tmp_path, needs_symlinks):
+    real_parent = tmp_path / "real-parent"
+    shared = real_parent / "nested" / "shared"
+    shared.mkdir(parents=True)
+    shared_link = tmp_path / "shared-link"
+    shared_link.symlink_to(shared, target_is_directory=True)
+    basetemp_link = tmp_path / "basetemp-link"
+    basetemp_link.symlink_to(real_parent, target_is_directory=True)
+    where = dataclasses.replace(machine.places(), system_temp=str(shared_link))
+    with pytest.raises(temp.TempError, match="contains the shared temp root"):
+        temp.choose({}, basetemp=str(basetemp_link), where=where)
 
 
 def test_shared_basetemps_follow_the_filesystems_case_rules(machine, monkeypatch):

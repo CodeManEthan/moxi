@@ -227,7 +227,8 @@ def _path_identity(path: str) -> tuple[int, int, tuple[str, ...]] | tuple[str]:
 
 def _contains_path(parent: str, child: str) -> bool:
     """Whether `parent` is `child` or one of its ancestors, by identity."""
-    current = os.path.abspath(child)
+    parent = os.path.realpath(parent)
+    current = os.path.realpath(child)
     while True:
         if _same_path(parent, current):
             return True
