@@ -147,6 +147,9 @@ class Report:
 #: repo's own two pieces.
 COMMIT_RULES = "repo/commit-rules"
 COMMIT_PROOF = "repo/commit-proof"
+COMMIT_PROOF_REPLAY = "repo/commit-proof-replay"
+COMMIT_PROOF_RECORD = "repo/commit-proof-record"
+COMMIT_PROOF_SUPPORT = (COMMIT_PROOF_REPLAY, COMMIT_PROOF_RECORD)
 #: The config key that makes `add` and `refresh` register a piece in each repo they touch
 #: that lacks it: piece id -> key, in the order the pieces are registered.
 EVERYWHERE: dict[str, str] = {COMMIT_RULES: "commit_rules.everywhere",
@@ -566,10 +569,19 @@ def add(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...],
     repo = _resolve(path, within)
     good, bad = _declared(piece_ids)
     plan = _plan_add(repo, _state(repo), piece_ids, mode, sets, version, good, bad)
-    if plan.in_repo:
+    if plan.in_repo or _starts_commit_proof(plan, repo):
         with _hooks_lock(repo):
             plan = _plan_add(repo, _state(repo), piece_ids, mode, sets, version, good, bad)
             report = _write(plan, expect)
+            if _starts_commit_proof(plan, repo):
+                try:
+                    from moxi_repo.proof_record import start
+
+                    start(repo.root)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise Failure(f"could not start the commit proof record in {repo.root}: "
+                                  f"{exc}", partial=True) from None
+                report.lines.append(f"started the commit proof record in {repo.root}")
     else:
         # A plan that writes nothing in the repo takes no lock there.
         report = _write(plan, expect)
@@ -755,6 +767,7 @@ def _plan_add(repo: Repo, state: State, piece_ids: tuple, mode: str | None, sets
     except pieces.SetError as exc:
         raise Usage(str(exc)) from None
     named += implied
+    _add_commit_proof_support(state, named, good)
     changes_of = {piece.id: _changes(piece, state, planned) for piece in named}
     mode_set = mode if mode is not None else state.mode_set
     effective = gitconf.pick_mode(mode_set, default_mode(), version)
@@ -836,6 +849,32 @@ def _implied(state: State, named: list[pieces.Piece], good: dict) -> list[pieces
             and not any(p.id == pid for p in named) and everywhere(pid)]
 
 
+def _add_commit_proof_support(state: State, named: list[pieces.Piece], good: dict) -> None:
+    """Add the missing commit-proof companions beside a planned main piece."""
+    if not any(piece.id == COMMIT_PROOF for piece in named):
+        return
+    present = {piece.id for piece in named}
+    for pid in COMMIT_PROOF_SUPPORT:
+        if pid in good and pid not in state.pieces and pid not in present:
+            named.append(good[pid])
+
+
+def _starts_commit_proof(plan: _Plan, repo: Repo) -> bool:
+    """Whether a completed plan needs a new start entry.
+
+    New companions begin a new record. Naming the main piece also repairs an earlier
+    partial add whose companion registrations landed but whose first start did not.
+    """
+    if any(piece["new"] and piece["id"] in COMMIT_PROOF_SUPPORT
+           for piece in plan.pieces):
+        return True
+    if not any(piece["id"] == COMMIT_PROOF for piece in plan.pieces):
+        return False
+    from moxi_repo.proof_record import read
+
+    return not read(repo.root).starts
+
+
 def _changes(piece: pieces.Piece, state: State,
              planned: dict) -> dict[str, list[str] | None]:
     """The settings a call writes for `piece`: its `--set`s, then, on its first
@@ -861,6 +900,10 @@ def remove(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...
     with none, everything repo wrote there. On a path that no longer exists, drop its
     index entry and its records."""
     piece_ids = tuple(_ids(piece_ids, piece))
+    support = set(COMMIT_PROOF_SUPPORT)
+    if support.intersection(piece_ids) and COMMIT_PROOF not in piece_ids:
+        raise Usage(f"a commit-proof support piece goes with {COMMIT_PROOF}; remove it with: "
+                    f"moxi repo git-hooks remove {_arg(path)} {COMMIT_PROOF}")
     report = Report()
     where = Path(path)
     if not where.exists():
@@ -896,6 +939,9 @@ def remove(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...
         return report
     with _hooks_lock(repo):
         state = _state(repo)
+        if COMMIT_PROOF in piece_ids:
+            piece_ids = tuple(dict.fromkeys((*piece_ids, *(pid for pid in
+                COMMIT_PROOF_SUPPORT if pid in state.pieces))))
         for pid in piece_ids:
             if pid not in state.pieces:
                 raise Usage(f"{pid} is not registered in {repo.root}")
@@ -1056,15 +1102,19 @@ def _plan_refresh(repo: Repo, state: State, good: dict, bad: dict, default: str,
     plan.indexed = _is_indexed(repo)
     plan.steps += _index_step(repo)
     after = copy.deepcopy(state)
-    for piece in _implied(state, [], good):
+    implied = _implied(state, [], good)
+    planned = list(implied)
+    _add_commit_proof_support(state, planned, good)
+    for piece in planned:
         changes = _changes(piece, state, {})
         plan.steps += gitconf.plan_register(repo, piece, after)
         plan.steps += gitconf.plan_settings(repo, piece.id, changes, after, event=piece.event,
                                             seeded=set(changes), drawn=_drawn(piece.id))
+        why = EVERYWHERE.get(piece.id) if piece in implied else None
         plan.lines.append(f"added {piece.id} ({piece.event}, {piece.fail}) in "
-                          f"{repo.root} ({EVERYWHERE[piece.id]})")
+                          f"{repo.root}" + (f" ({why})" if why else ""))
         plan.pieces.append({"id": piece.id, "event": piece.event, "new": True,
-                            "implied_by": EVERYWHERE[piece.id], "seeds": sorted(changes)})
+                            "implied_by": why, "seeds": sorted(changes)})
     for pid in sorted(state.pieces):
         if pid in good:
             steps = gitconf.plan_register(repo, good[pid], after)
@@ -1111,6 +1161,20 @@ def _refresh_one(repo: Repo, report: Report, good: dict, bad: dict, default: str
             raise
         report.problems.append(f"{repo.root}: {exc.text}")
         return False
+    if _starts_commit_proof(plan, repo):
+        try:
+            from moxi_repo.proof_record import start
+
+            start(repo.root)
+        except (OSError, RuntimeError, ValueError) as exc:
+            text = f"could not start the commit proof record in {repo.root}: {exc}"
+            if expect is not None:
+                raise Failure(text, partial=True) from None
+            report.lines += done.lines
+            report.problems += done.problems + [f"{repo.root}: {text}"]
+            report.chain += done.chain
+            return False
+        done.lines.append(f"started the commit proof record in {repo.root}")
     report.lines += done.lines
     report.problems += done.problems
     report.chain += done.chain
@@ -1493,6 +1557,27 @@ def rules(path: str | os.PathLike, *, proof: bool = True) -> list[str]:
     return [f"commit rules for {top}", *rule_lines_of(repo, state, top=top, proof=proof)]
 
 
+def proof(path: str | os.PathLike, range_: str, *, within: str | None = None) -> "Proof":
+    """The commit proof of ``range_``, oldest commit first, in the repo holding ``path``."""
+    repo = _resolve(path, within)
+    top = gitconf.work_tree(path)
+    state = _state(repo)
+    present = COMMIT_PROOF in state.pieces
+    needed = [COMMIT_PROOF_REPLAY, COMMIT_PROOF_RECORD]
+    missing = [pid for pid in needed if pid not in state.pieces]
+    problem = None
+    if present and missing:
+        names = ", ".join(missing)
+        problem = (f"commit proof needs {names}; add it with: moxi repo git-hooks add "
+                   f"{_arg(top)} {COMMIT_PROOF}")
+    from moxi_repo.proof_read import read
+
+    try:
+        return read(top, range_, present=present, problem=problem)
+    except (RuntimeError, ValueError) as exc:
+        raise Usage(str(exc)) from None
+
+
 def rule_lines_of(repo: Repo, state: State, *, top: Path, proof: bool = True) -> list[str]:
     """The lines `rules` prints under its heading, from a repo and the `State` already
     read from it: each registered piece's of `RULE_LINES`, for the work tree `top`. With
@@ -1763,7 +1848,8 @@ REEXPORTS = {**_PACKAGE_EXPORTS, "SpecError": "moxi_repo.committer",
              "resolve_project": "moxi_repo.projects",
              "ProjectUnavailable": "moxi_repo.projects", "resolve_repo": "moxi_repo.gitconf",
              "NotARepo": "moxi_repo.gitconf", "comment_prefix": "moxi_repo.commit_rules",
-             "quote_arg": "moxi_repo.run"}
+             "quote_arg": "moxi_repo.run", "CommitProof": "moxi_repo.proof_read",
+             "Proof": "moxi_repo.proof_read"}
 
 
 def __getattr__(name):
@@ -1781,7 +1867,7 @@ def __dir__():
 
 __all__ = ["Failure", "Usage", "Refused", "Busy", "Changed", "IndexUnreadable", "Report", "Problem", "PROBLEM_CODES", "REFUSAL_CODES", "SEEDS", "SETTING_CHECKS",
            "RULE_LINES", "EVERYWHERE", "available", "add", "plan_add", "remove", "enable", "plan_enable", "disable",
-           "refresh", "plan_refresh", "rules", "rule_lines_of", "own_hooks", "status",
+           "refresh", "plan_refresh", "rules", "proof", "rule_lines_of", "own_hooks", "status",
            "indexed", "indexed_repos", "open_indexed", "default_mode", "everywhere", "specs",
            "forget_spec", "module_of", "install_module", "uninstall_module",
            "chain_holders", "teardown", "Teardown", *sorted(REEXPORTS)]
