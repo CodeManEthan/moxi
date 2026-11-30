@@ -18,7 +18,9 @@ Tunnel authenticates nothing. The module behind the address checks every call it
 
 Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). tunnel also has
 macOS and Windows code (see Platforms below), which the repository's CI tests without
-gating and nobody runs yet: treat macOS and Windows as untested.
+gating. On Windows, `moxi tunnel add`, `status`, `remove` and `moxi doctor tunnel` have
+been run by hand with Tailscale Serve as a standard Windows user; treat macOS as
+untested.
 
 ```sh
 uv tool install moxi
@@ -259,13 +261,14 @@ your tailnet (on mobile data):
 
 ## Platforms
 
-Linux is the platform tunnel supports. The macOS and Windows columns describe code that
-nobody runs yet: treat them as untested.
+Linux is the platform tunnel supports. The macOS column describes code that nobody runs
+yet: treat it as untested. The Windows column has been run by hand with Tailscale Serve,
+as a standard Windows user.
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | `tailscale` CLI | on `PATH` | the app's CLI in `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, or `PATH` | `C:\Program Files\Tailscale\tailscale.exe`, or `PATH` |
-| who may change serve config | root, or the operator set once with sudo | the app runs as you | may need an Administrator prompt |
+| who may change serve config | root, or the operator set once with sudo | the app runs as you | a standard Windows user, when Tailscale runs for that user; another account on the same PC is untested |
 | `cloudflared` daemon | a systemd user unit | a LaunchAgent | a Task Scheduler task |
 
 The `tailscale.binary` setting overrides the search.

@@ -15,6 +15,9 @@
   `notices --resolve MESSAGE-ID RECIPIENT --as NAME` timestamps a resolution without
   deleting history. `comms.db` moves to schema step 7 at its next write; an older comms
   cannot open it afterwards, so a downgrade needs the store's backup.
+- A comms launch nested under another harness session waits for its own turns endpoint
+  instead of taking the ancestor's. If its Codex adapter fails during startup, its
+  adapter log names the cause before the host stops.
 - With launcher installed, a closed row whose top case is mail and that no session holds
   links `Launch`, which opens Home's box on that name and applies no preset, or on the
   seat whose identity that name is, with its preset. Without
