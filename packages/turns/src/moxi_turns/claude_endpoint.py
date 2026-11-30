@@ -716,7 +716,8 @@ class ClaudeHarness(Harness):
         ep = self.endpoint
         tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                   record_path=self.record_path, env=ep.env,
-                                  launch_cwd=self.cwd)
+                                  launch_cwd=self.cwd,
+                                  turn_started_at=ep.turn_started_at())
         return self.guards.ask(tc, ids, step).to_leg()
 
     def _after_tool(self, body: dict[str, Any]) -> str | None:
@@ -871,7 +872,8 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
 
 
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
-              env: dict[str, str], launch_cwd: str) -> tuple[ToolCall, list[str], str]:
+              env: dict[str, str], launch_cwd: str,
+              turn_started_at: float | None = None) -> tuple[ToolCall, list[str], str]:
     """An `/ask/guard` body as the call to judge, the guard ids named, and the step.
     The call's `transcript_path` is its record path, else `record_path`. The call runs in
     its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd` moves the
@@ -894,7 +896,8 @@ def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str 
     tc = ToolCall(ClaudeHarness.name, session_id, _opt_str(call, "agentId"), call["tool"],
                   _opt_str(call, "tool_use_id"), dict(given or {}),
                   cwd if cwd is not None and os.path.isabs(cwd) else launch_cwd,
-                  record_path, env, prompts_of(call.get("prompts")), mode)
+                  record_path, env, prompts_of(call.get("prompts")), mode,
+                  turn_started_at)
     return tc, ids, step
 
 
@@ -1042,6 +1045,8 @@ class GuardsOnly:
             self.guards.seen_path = guards_seen.record_path(self.env)
         #: The session's id, once a `session` report names it.
         self.session_id: str | None = None
+        #: The wall-clock start of the open main turn, while one was reported.
+        self.turn_started_at: float | None = None
         self.server: leg.LegServer | None = None
         #: The directory `mod.sock` was made in by `make_dir`, removed at `close`.
         self.endpoint_dir: Path | None = None
@@ -1083,11 +1088,17 @@ class GuardsOnly:
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_GUARD:
             tc, ids, step = guard_ask(body, session_id=self.session_id, record_path=None,
-                                      env=self.env, launch_cwd=self.cwd)
+                                      env=self.env, launch_cwd=self.cwd,
+                                      turn_started_at=self.turn_started_at)
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_REPORT:
-            if body.get("kind") == leg.R_SESSION:
+            kind = body.get("kind")
+            if kind == leg.R_SESSION:
                 self.session_id = _opt_str(body, "session_id") or self.session_id
+            elif kind == leg.R_TURN_START:
+                self.turn_started_at = time.time()
+            elif kind == leg.R_TURN_COMPLETE:
+                self.turn_started_at = None
             return {}
         raise leg.BadRequest(f"{path} is not served by a guards-only endpoint")
 

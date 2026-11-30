@@ -921,6 +921,15 @@ describe('a headless session', () => {
     expect(w.reads).toContain(RECORD)
   })
 
+  test('a stamped run limit reports a headless turn start and end', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
+    await headless($)
+    await w.hello({ guards: [] })
+    await turnStart($, 't1')
+    await turnEnd($, 't1')
+    expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
+  })
+
   test('a call a removal entry covers is judged, and a subagent\'s Agent call meets no-nested-agents', async ($: E, on) => {
     const w = world(on)
     await headless($)

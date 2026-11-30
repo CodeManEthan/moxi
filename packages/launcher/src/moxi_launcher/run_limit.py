@@ -8,7 +8,6 @@ kind, and two zeroes write no stamp.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 
 from . import catalog
@@ -49,23 +48,18 @@ def refuse(harness: str, settings: Mapping[str, object]) -> None:
                               f"leave {LIMIT_S} and {LIMIT_CALLS} out of this launch")
 
 
-def stamp_value(settings: Mapping[str, object]) -> str:
-    """turns' compact JSON stamp for `settings`; both numbers are always present."""
-    seconds, calls = values(settings)
-    return json.dumps({"s": seconds, "calls": calls}, separators=(",", ":"))
-
-
 def stamps(settings: Mapping[str, object]) -> dict[str, str]:
     """The run-limit stamp for a limited launch, or empty for no limit."""
     if not is_limited(settings):
         return {}
     turns = _turns()
     name = getattr(turns, "RUN_LIMIT_ENV", None) if turns is not None else None
-    if not isinstance(name, str) or not name:
+    make = getattr(turns, "run_limit_stamp", None) if turns is not None else None
+    if not isinstance(name, str) or not name or not callable(make):
         raise RunLimitRefused(LIMIT_S, "run limits need turns' run-limit guard",
                               "install or upgrade moxi-turns, or leave the run limits out")
-    return {name: stamp_value(settings)}
+    return {name: str(make(*values(settings)))}
 
 
 __all__ = ["LIMIT_S", "LIMIT_CALLS", "LIMITS", "RunLimitRefused", "is_limited",
-           "refuse", "stamp_value", "stamps", "values"]
+           "refuse", "stamps", "values"]

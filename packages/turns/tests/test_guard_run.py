@@ -1215,6 +1215,23 @@ def test_a_guards_only_endpoint_sends_the_unwatched_table_and_writes_the_record(
         runner.lines.get(timeout=0.2)
 
 
+def test_a_guards_only_endpoint_counts_each_reported_turn(turns_env, guards_only):
+    from moxi_turns import run_limit
+
+    env = {**os.environ, run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(0, 1)}
+    harness, runner = guards_only(env=env)
+    assert [entry["id"] for entry in runner.first["guards"]
+            if entry["id"] == run_limit.GUARD_ID] == [run_limit.GUARD_ID]
+    runner.session("s-limited")
+    runner.turn_start("t1")
+    body = {"call": {"tool": "Read"}, "guards": [run_limit.GUARD_ID]}
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
+    assert runner.post(leg.PATH_GUARD, body)["deny"].startswith("run limit reached")
+    runner.turn_complete("t1")
+    runner.turn_start("t2")
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
+
+
 def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_env):
     write_config(turns_env, SHIPPED_ON)
     rd, w = pipe_pair()

@@ -1325,6 +1325,12 @@ class Endpoint:
         with self._lock:
             return self.ledger.read()
 
+    def turn_started_at(self) -> float | None:
+        """The open turn's wall-clock start, or None while no turn is open."""
+        with self._lock:
+            turn = self.ledger.open
+            return turn.started_at if turn is not None else None
+
     async def live_async(self) -> Live | None:
         """`read_live` on the loop, never blocking it."""
         return await self._live_read.wait_async(self.harness.live_wait_s)

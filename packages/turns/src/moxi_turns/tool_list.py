@@ -336,7 +336,7 @@ def _report_admitted(command: object, entries: Iterable[str]) -> bool:
             and one.words[3].quote == "single")
 
 
-def _report_attempt(command: object, entries: Iterable[str]) -> bool:
+def report_attempt(command: object, entries: Iterable[str]) -> bool:
     """Whether text appears to invoke the listed report command."""
     if not isinstance(command, str):
         return False
@@ -352,7 +352,7 @@ def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bo
     if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
         return False
     entries = list(entries)
-    if _report_attempt(tool_input.get("command"), entries):
+    if report_attempt(tool_input.get("command"), entries):
         return _report_admitted(tool_input.get("command"), entries)
     commands = plain_pipeline(tool_input.get("command"))
     if commands is None:
@@ -417,7 +417,7 @@ def judge(call):
     column = tool_map(call.harness, env=call.env)
     if column is None or not admits(call, the_stamp, column):
         if column is not None and call.tool == column.shell \
-                and _report_attempt((call.input or {}).get("command"), the_stamp.entries):
+                and report_attempt((call.input or {}).get("command"), the_stamp.entries):
             return Deny(REPORT_REFUSAL)
         return Deny(REFUSAL.format(tool=call.tool))
     return None
@@ -428,4 +428,5 @@ __all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ
            "REPORT_REFUSAL", "BAD_STAMP",
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
            "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
-           "read_stamp", "stamped", "plain_pipeline", "shell_admits", "admits", "judge"]
+           "read_stamp", "stamped", "plain_pipeline", "report_attempt", "shell_admits",
+           "admits", "judge"]

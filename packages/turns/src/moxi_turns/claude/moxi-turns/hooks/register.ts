@@ -1773,6 +1773,10 @@ export function coverAskDeny(e: Json, facts: LastTable): string | null {
 /** Whether this session's launch stamped a tool list (`MOXI_TURNS_TOOLS`), read once at
  *  the first session.start; a blank value counts as unset. */
 let toolsStamped = false
+/** Whether this session's launch stamped a run limit (`MOXI_TURNS_RUN_LIMIT`), read once
+ *  at the first session.start. A stamped headless session reports its turn bounds to the
+ *  guards-only endpoint so the guard can count from the turn's start. */
+let runLimitStamped = false
 
 /** Whether `value`, the stamp's read, stamps a tool list: text that is not blank. */
 export function toolListStamped(value: unknown): boolean {
@@ -1786,6 +1790,16 @@ async function readToolsStamp($: Dollar): Promise<boolean> {
     return toolListStamped(await $.env.get('MOXI_TURNS_TOOLS'))
   } catch (err) {
     log($, `the tool-list stamp could not be read: ${String(err)}`)
+    return false
+  }
+}
+
+/** Read the run-limit stamp. A read that throws counts as unset and is logged. */
+async function readRunLimitStamp($: Dollar): Promise<boolean> {
+  try {
+    return toolListStamped(await $.env.get('MOXI_TURNS_RUN_LIMIT'))
+  } catch (err) {
+    log($, `the run-limit stamp could not be read: ${String(err)}`)
     return false
   }
 }
@@ -2101,7 +2115,11 @@ export const register: Register = on => {
       const first = headless === undefined
       const took = first ? takeDecision($, (e as Json).isInteractive) : null
       // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
-      const reading = first ? Promise.all([readLastTable($).then(t => { lastTable = t }), readToolsStamp($).then(t => { toolsStamped = t })]) : undefined
+      const reading = first ? Promise.all([
+        readLastTable($).then(t => { lastTable = t }),
+        readToolsStamp($).then(t => { toolsStamped = t }),
+        readRunLimitStamp($).then(t => { runLimitStamped = t }),
+      ]) : undefined
       // Spawned before `next`, so the endpoint's start overlaps the session's.
       await spawn($)
       await reading
@@ -2157,8 +2175,12 @@ export const register: Register = on => {
       // Only the main loop opens a turn: a subagent's or teammate's start (`agentId`)
       // leaves the open turn and its prompts as they are.
       if (e.agentId === undefined && headless !== true) openList(e.text)
-      if (e.agentId !== undefined || headless === true || ended) return behind(hook, performance.now(), await next(e))
+      if (e.agentId !== undefined || ended || (headless === true && !runLimitStamped)) return behind(hook, performance.now(), await next(e))
       turnOpen = e.turnId
+      if (headless === true) {
+        await reportAndWait($, 'turn.start', { turn_id: e.turnId })
+        return behind(hook, performance.now(), await next(e))
+      }
       steers = []
       if (pointed !== null && pointed.turnId === null) pointed.turnId = e.turnId
       stopTimer(win)
@@ -2174,8 +2196,12 @@ export const register: Register = on => {
     try {
       if (e.agentId === undefined && e.isAborted) dropMainLoopCalls()
       if (e.agentId !== undefined) noteForkEnd(held, e.agentId, e)
-      if (e.agentId !== undefined || headless === true || ended) return behind(hook, performance.now(), await next(e))
+      if (e.agentId !== undefined || ended || (headless === true && !runLimitStamped)) return behind(hook, performance.now(), await next(e))
       turnOpen = null
+      if (headless === true) {
+        await reportAndWait($, 'turn.complete', { turn_id: e.turnId, reason: e.reason, is_aborted: e.isAborted, answer: e.answer })
+        return behind(hook, performance.now(), await next(e))
+      }
       const mine = steers
       steers = []
       for (const delivery of await heldSteers($, mine)) {

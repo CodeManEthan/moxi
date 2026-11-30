@@ -16,7 +16,10 @@ SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 @pytest.fixture(autouse=True)
 def turns_api(monkeypatch):
     monkeypatch.setattr(run_limit, "_turns",
-                        lambda: SimpleNamespace(RUN_LIMIT_ENV=RUN_LIMIT_ENV))
+                        lambda: SimpleNamespace(
+                            RUN_LIMIT_ENV=RUN_LIMIT_ENV,
+                            run_limit_stamp=lambda seconds, calls: json.dumps(
+                                {"s": seconds, "calls": calls}, separators=(",", ":"))))
 
 
 def every(_name: str) -> bool:
@@ -58,6 +61,12 @@ def test_a_negative_run_limit_is_refused(name):
 def test_a_limited_launch_stamps_both_numbers():
     got = compose(run_limit_s=60, run_limit_calls=8)
     assert json.loads(got.env[RUN_LIMIT_ENV]) == {"s": 60, "calls": 8}
+
+
+def test_turns_owns_the_stamp_name():
+    import moxi_turns
+
+    assert moxi_turns.RUN_LIMIT_ENV == RUN_LIMIT_ENV
 
 
 def test_an_unlimited_launch_has_no_stamp():
