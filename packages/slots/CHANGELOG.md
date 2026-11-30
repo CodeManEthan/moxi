@@ -32,8 +32,9 @@
   and with no server answering nothing is. `moxi slots list` and `show` print it in the
   state, as `missing, crashed`. slots itself never acts on it. `settle(slot, why)` ends
   a slot's crashed reading by recording why in place of an end, and refuses an occupied
-  slot. The reading needs Linux's boot id (`/proc/sys/kernel/random/boot_id`): on macOS
-  no slot reads crashed.
+  slot. The reading needs the boot's id: `/proc/sys/kernel/random/boot_id` on Linux,
+  `sysctl kern.bootsessionuuid` on macOS, where with no journal of an earlier boot's end
+  only a run with no end recorded reads crashed.
 
 - Each run records how it ended. Every `start` and `respawn` writes a fresh run token
   (`Last.run`) and the tmux server's id (`Last.server`, `<boot id>:<tmux pid>`) into the

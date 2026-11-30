@@ -81,6 +81,7 @@ from moxi import times
 from moxi.config import ConfigError
 from moxi.store import StoreTooNew
 
+from .. import harnesses as harnesses_mod
 from .. import index as index_mod
 from .. import limits as limits_mod
 from .. import reports, store
@@ -90,9 +91,9 @@ from ..windows import (CLAUDE, CODEX, FIVE_HOUR, FRESH, LABELS, MAIN_LIMIT, RESE
 
 log = logging.getLogger("moxi.usage.connector")
 
-HARNESSES = (CLAUDE, CODEX)
+HARNESSES = harnesses_mod.LIMITS
 #: The harnesses a session row names; any other is `OTHER_HARNESS`.
-SESSION_HARNESSES = (CLAUDE, CODEX, index_mod.OPENCODE)
+SESSION_HARNESSES = harnesses_mod.SESSIONS
 OTHER_HARNESS = "other"
 #: A session id that goes out; a row with any other is left out.
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
