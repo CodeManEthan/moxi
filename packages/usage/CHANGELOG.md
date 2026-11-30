@@ -3,6 +3,9 @@
 ## Unreleased
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A reset limits window that newer readings of the same harness and limit no longer name
+  now reads `not reported` with its last-report time. It no longer ages the harness's
+  whole limits line, while room rules still count it as a reset window at 0% used.
 - Chart grid lines and empty heat cells now paint with the quiet `track` theme token.
 - Internal: the harnesses usage reads are named once, in `moxi_usage.harnesses`, and every
   list of them (the `--harness` choices, the page's query values, the connector's, the
