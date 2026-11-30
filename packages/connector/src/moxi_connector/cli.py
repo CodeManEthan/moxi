@@ -11,8 +11,8 @@
 
 `on` sets the switch (the core writes and starts the daemon) and prints the next steps.
 `off` revokes every grant, then sets the switch false. `status` shows the address, the
-line for the Claude app's memory while the process serves `startup`, the ports, the
-process, each provider with its tools and rows, the grants, the last call and
+line for an assistant app's instructions while the process serves `startup`, the ports,
+the process, each provider with its tools and rows, the grants, the last call and
 every row of the doctor that isn't ok. `check` is the one networked check: a probe of the
 public address through the edge, run only when typed. `log` prints the call log. `code`
 mints a one-time sign-in code through the running process, behind the mint gate: each
@@ -167,7 +167,7 @@ def _status(args, out: TextIO) -> int:
         print(f"URL: none yet; moxi tunnel add {TARGET} gives one", file=out)
     answer = snap.answer
     if answer is not None and _serves_startup(answer):
-        print("For the Claude app's memory, word for word:", file=out)
+        print("For an assistant app's instructions, word for word:", file=out)
         print(f"  {startup.MEMORY_LINE}", file=out)
     print(f"loopback port: {snap.port}", file=out)
     if answer is None:

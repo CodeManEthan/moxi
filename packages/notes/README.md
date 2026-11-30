@@ -34,6 +34,7 @@ moxi doctor notes
 |---|---|
 | `moxi notes dir [PATH] [--json]` | print the notes directory for PATH (default: here); when it has none, say why and exit 1 |
 | `moxi notes handoffs dir [PATH]` | print that notes directory's `handoffs/` folder |
+| `moxi notes handoffs migrate --identifier IDENTIFIER PATH... [--apply]` | preview or apply non-destructive copies of checked legacy chat handoffs under one identifier; use `--all` instead of paths for every checked legacy file |
 | `moxi notes snapshot` | run one snapshot pass now and print repo's line |
 | `moxi notes scan [--json]` | what a snapshot would leave out now, with rules and lines; changes nothing; exit 1 when any file would be left out |
 | `moxi notes inbox list [--json]`, `add SLUG`, `rename SLUG NEW` | inbox one-offs: folders of notes for work with no project |
@@ -430,7 +431,8 @@ one of notes' dependencies, so with `connector` alone the tools redact with ever
 set; the `secrets` extra names the personal-data set and adds nothing more. While secrets
 or one of its chat sets can't run (python-stdnum removed, say), every tool refuses
 `redaction-off` and the `notes redaction` row of `moxi doctor connector` says why. The
-section needs connector 0.1.1, which the `connector` extra brings; with an older
+keyed section needs connector 0.1.2 and provider interface 4, which the `connector`
+extra brings; with an older
 connector, notes serves its tools and gives no section.
 
 The tools read only your notes root, the `root` setting, read at each call. Every path
@@ -494,10 +496,12 @@ say it isn't read-only, so a Claude app asks before each call unless you set `ha
 always allow; the prompt confirms that you asked. If you want handoffs filed without
 asking each time, write that into the Claude app's own instructions in your own words;
 Moxi ships no wording for it, and the tool can't tell such a call from one you asked for
-aloud. An instruction to file after every reply in a fast chat can pass the hourly cap
-below, and then every chat's `handoff` is refused until the hour's oldest filing ages
-out. Inputs:
+aloud. An instruction to file after every reply in a fast chat can pass the identifier's
+hourly cap below, and then calls under that identifier are refused until the hour's
+oldest filing ages out. Inputs:
 
+- `identifier` (required): the same validated Moxi identifier the chat passes to
+  `startup`;
 - `request` (optional, up to 300 characters): your own words asking for it, or their
   first 300 characters; empty when the app has none to give;
 - `title` (required, up to 120): what the conversation is about;
@@ -513,8 +517,8 @@ written, and each field but `notes` is made one line first. With projects instal
 key projects doesn't know is named in one line of the note; without projects, no key is
 checked.
 
-The note lands in the **`chat-handoffs` folder** under your base folder (the root, plus
-`prefix` when set; `home/chat-handoffs` with prefix `home`), one folder for every project, named
+The note lands under **`chat-handoffs/by-identifier/id-<identifier>/`** in your base
+folder (the root, plus `prefix` when set), named
 `<YYYY-MM-DD>-<HHMM>Z-<slug>.md` for the time the call began, in UTC, and a slug of the
 title; a name already taken gets `-2`, `-3` and on, and no file is ever overwritten. Every
 handoff's path, relative to the root, is at most 180 characters and one the redaction
@@ -522,7 +526,7 @@ leaves as it is, so a chat's start can show it whole: the slug is cut to fit, or
 (`<YYYY-MM-DD>-<HHMM>Z.md`). A `prefix` so long (more than 143 characters) or so odd
 that even a name with no slug can't pass refuses every call `long-path`; set a shorter,
 plain prefix. Its header holds the usual keys (`description` is the title, `tags` is
-`[handoff]`, `project` the first key), then `projects`, `filed_at`, `filed_by` (the
+`[handoff]`, `project` the first key), then `projects`, `identifier`, `filed_at`, `filed_by` (the
 sign-in's label), `request` when given, and `digest`, a hash of the body;
 its body holds the title, then the lists under `Decided`, `Done`, `Open`, `Follow-ups`
 and `Notes`, an empty one left out. The digest covers the body only, the conversation's
@@ -533,23 +537,24 @@ folder lands there.
 The header's `type` comes from the setting `handoff.type`, empty by default, since the
 types are your own vocabulary. While it is empty the header has no `type`. Set it to a
 type of your types file whose homes cover the chat-handoffs folder, and `moxi notes
-validate` checks handoffs as that type; it still reports `projects`, `filed_at`,
+validate` checks handoffs as that type; it still reports `projects`, `identifier`, `filed_at`,
 `filed_by`, `request` and `digest` as unknown keys, which a types file can't declare.
 
-A call whose state (its digest) is the same as the newest handoff filed in the last
-hour answers that note's path with `already_filed` and writes nothing, whatever its
+A call whose state (its digest) is the same as that identifier's newest handoff filed in
+the last hour answers that note's path with `already_filed` and writes nothing, whatever its
 `request`, so a retried call files once and a second ask with nothing new adds no file. A
 conversation that comes back to an earlier state files a new handoff, so the newest is
 always the latest state.
 
-**One cap, a backstop.** When the chat-handoffs folder already holds 90 handoffs filed in
-the last hour, whatever their title, a call is refused `too-many`, and the refusal says
+**One cap per identifier, a backstop.** When the selected identifier's folder already
+holds 90 handoffs filed in the last hour, whatever their title, a call is refused
+`too-many`, and the refusal says
 when the next can be filed. Nothing a call says of itself (its title or request) changes
 the cap, since any chat can say anything; a call answered `already_filed` or refused isn't
 counted. You ask for a handoff with a message of your own, so asked use, even across
 several chats at once, stays far under it; it holds a chat that calls `handoff` in a
-loop. Such a loop can fill it, and then every chat's `handoff`, your asks included, is
-refused while it keeps calling and for up to an hour after; the call log lists each
+loop. Such a loop can fill it, and then every call under that identifier, your asks
+included, is refused while it keeps calling and for up to an hour after; the call log lists each
 handoff, and nothing filed is lost, since the next handoff restates everything.
 
 The note is put in place only before 15 seconds from the call's start; past that nothing
@@ -557,50 +562,45 @@ is written and the call refuses `too-late`. A `timeout` from the limit below mea
 likely wasn't filed, and calling again files it once. The answer gives the note's `path`,
 which `read_note` takes, the `counts` of each list, `redactions` and `already_filed`.
 
-**The `last-handoff` section.** Each new chat's `startup` shows the newest handoff of
-the last 7 days, under the title `Last handoff`, first among the sections:
+**The keyed `last-handoff` section.** Each `startup` call shows only the newest checked
+handoff from the last 7 days under exactly the identifier the chat passed:
 
 ```text
-Last handoff
 Filed Nov 25, 21:40 UTC: Startup design. Also 3 more open and 2 more follow-ups.
-read_note path: home/chat-handoffs/2026-11-25-2140Z-startup-design.md.
+read_note path: home/chat-handoffs/by-identifier/id-example/2026-11-25-2140Z-startup-design.md.
 Open: who checks the cap
 Open: the voice timing
 Follow-up: tell the lead (user)
 Follow-up: rerun the check
 ```
 
-The first line gives when it was filed, to the minute in UTC, and the title, cut to 120 characters, with a
-count of the items not shown; the second the path `read_note` takes, alone; then up to
-four items, the open ones first, then the follow-ups, each line cut at 200 characters. A
-file counts only when it checks out as `handoff`'s own: directly in the chat-handoffs
-folder, with `filed_at` and a `digest` that matches its body. A note you or an agent wrote or edited
-there by hand is skipped, and the next older handoff is shown. Of those, a file is
-shown only when its path line can be shown whole and as it is (the path at most 180
-characters, and a line the redaction leaves unchanged), the check `handoff` runs on every
-name it files; one that fails is skipped the same way. Counting toward the hourly cap and
-the same-as-newest check takes the same proof as the section, so a file only named like a
-handoff does neither. The section opens at most 20 files, newest first by name, so
-twenty newer files named like handoffs hide the real one until they age out of the 7
-days.
+The first line gives when it was filed, to the minute in UTC, and the title, cut to 120
+characters, with a count of the items not shown; the second gives the `read_note` path;
+then up to four open items and follow-ups appear, each cut at 200 characters. A file
+counts only when it is directly inside the selected identifier's folder and its
+`identifier`, `filed_at` and body digest check out. A hand-edited or misplaced file is
+skipped. The section opens at most 20 candidates, newest first.
 
-The section puts the title and items of the newest handoff into every new chat's start,
-unasked, for up to 7 days or until a newer one is filed. A new session that continues a
-conversation starts from it, and `read_note` reads it whole; the line in the app's memory
-asks a session only to call `startup`, so a session reads no earlier one and files nothing
-at start. The connector can't tell a call you asked for from one a chat makes on its own,
-so a chat steered by hostile text it read can file a handoff that carries that text,
-unless the app's prompt stops it; the connector's security doc names this and what bounds
-it.
+There is no fallback to another identifier, project, agent, seat handoff, the globally
+newest chat handoff, or a legacy flat file. With no exact match, startup says no handoff
+exists for that identifier and to start fresh. `read_note` reads a matching handoff
+whole; startup itself files nothing.
+
+Flat files directly under `chat-handoffs/` are legacy. They remain readable and are
+never deleted or selected by startup. Preview an explicit assignment with
+`moxi notes handoffs migrate --identifier IDENTIFIER PATH...` or `--all`; add `--apply`
+to copy checked files into the keyed folder with the identifier in the header. Existing
+destinations are left alone, matching copies make retries idempotent, and the source
+files remain in place.
 
 **Chat handoffs and seat handoffs.** notes keeps two kinds of handoff, the same thing for
 two kinds of session: what one session leaves for the next. A seat handoff is written by
 an agent session for the next session of its seat, in the `handoffs/` folder of that
 session's notes directory (`moxi notes handoffs dir`), and the launcher points the next
-session at it. A chat handoff is filed by a Claude app chat through the connector's
-`handoff` tool, in the `chat-handoffs/` folder at your base folder, since a chat spans
-projects, and `startup` shows the newest to the next chat. Neither reads the other's
-folder, and `chat-handoffs` is never a session's notes directory.
+session at it. A chat handoff is filed by an assistant-app chat through the connector's
+`handoff` tool under `chat-handoffs/by-identifier/id-<identifier>/` at your base folder,
+since a chat spans projects, and startup returns it only to the same identifier. Neither
+reads the other's folder, and `chat-handoffs` is never a session's notes directory.
 
 **Redaction.** Every text an answer holds goes through secrets' `chat_redact`, which
 redacts with its chat sets (`credentials`, `broad` and `personal-data`) in strict mode,
