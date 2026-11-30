@@ -50,6 +50,11 @@
   or warn on `endpoint.json` with a fix that would skip. Each guard on says it runs
   nowhere on Claude Code, and the `guards` row no longer says it runs there
   (`claude_setup.installed`).
+- `moxi doctor turns` reads the installed OpenCode's version (`opencode --version`): its
+  OpenCode row is ok on 1.x, fails on 2 or later, where OpenCode doesn't load turns'
+  plugin and its tool calls run unguarded, and warns when the version can't be read;
+  each names how to install a 1.x. The README states the versions turns is measured on,
+  OpenCode 1.18 to 1.19.
 
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
   answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are

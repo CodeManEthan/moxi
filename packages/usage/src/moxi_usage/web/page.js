@@ -109,7 +109,7 @@ ${p.get(D.key)??D.key} ${r.partWords(D.value)}`).join(""),W=l==="month"?Gn(f):f=
   svg.ov-curve text.end { fill: var(--moxi-text-faint); }
   svg.ov-curve text.end.chosen { fill: var(--moxi-text); font-weight: 600; }
   svg.ov-curve text.reset { fill: var(--moxi-text-dim); }
-  svg.ov-curve .grid { stroke: var(--moxi-border); stroke-width: 1; }
+  svg.ov-curve .grid { stroke: var(--moxi-track); stroke-width: 1; }
   svg.ov-curve .tick { stroke: var(--moxi-border-strong); stroke-width: 1; }
   svg.ov-curve .even { stroke: var(--moxi-text-faint); stroke-width: 1; stroke-dasharray: 2 4; }
   svg.ov-curve .run { fill: none; stroke: var(--moxi-text); stroke-width: 2; stroke-linejoin: round; }
@@ -607,10 +607,10 @@ ${p.get(D.key)??D.key} ${r.partWords(D.value)}`).join(""),W=l==="month"?Gn(f):f=
   svg .seg.s7 { fill: var(--moxi-border-strong); }
   svg pattern path { stroke-width: 1.5; }
   svg #seg-lines-a path { stroke: var(--moxi-series-5); } svg #seg-lines-b path { stroke: var(--moxi-series-6); }
-  /* The heat map's five steps: the text colour from faint to full; an unused day is a
-     border's shade. */
+  /* The heat map's five steps: the text colour from faint to full; an unused day uses
+     the quiet track. */
   svg .hc { fill: var(--moxi-text); }
-  svg .hc.h0 { fill: var(--moxi-border); fill-opacity: 1; }
+  svg .hc.h0 { fill: var(--moxi-track); fill-opacity: 1; }
   svg .hc.h1 { fill-opacity: 0.16; } svg .hc.h2 { fill-opacity: 0.32; } svg .hc.h3 { fill-opacity: 0.5; }
   svg .hc.h4 { fill-opacity: 0.72; } svg .hc.h5 { fill-opacity: 1; }
   svg.ch.hm { margin: 6px 0 2px; }
@@ -629,7 +629,7 @@ ${p.get(D.key)??D.key} ${r.partWords(D.value)}`).join(""),W=l==="month"?Gn(f):f=
             font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
   .legend svg { display: inline-block; margin-right: 6px; vertical-align: -1px; }
   svg.ch .ax { stroke: var(--moxi-border-strong); stroke-width: 1; }
-  svg.ch .gr { stroke: var(--moxi-border); stroke-width: 1; }
+  svg.ch .gr { stroke: var(--moxi-track); stroke-width: 1; }
   svg.ch .dash { fill: none; stroke: var(--moxi-text-dim); stroke-width: 1; stroke-dasharray: 3 3; }
   svg.ch .hit { fill: none; pointer-events: all; }
   svg.ch .ln { fill: none; stroke: var(--moxi-text); stroke-width: 1.5; stroke-linejoin: round; }

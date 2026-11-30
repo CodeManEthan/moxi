@@ -48,6 +48,9 @@ MINT_GLOBS = ("packages/projects/src/moxi_projects/acts.py",
               "packages/projects/tests/test_browser_page.py")
 
 BROKEN = "INTERFACE = 1\nimport fake_module_that_is_not_there\n"
+#: The step ui's line names to restart the page on a changed environment.
+UI_STEP = ("log out and back in" if sys.platform in ("darwin", "win32")
+           else "moxi ui stop")
 #: The empty list's sentence once every facts component in a test shell has reported.
 FULL_SENTENCE = ("A project is a folder with a short name. "
                  "Its sessions, cost, services and git hooks are then gathered under that name.")
@@ -269,7 +272,7 @@ def test_a_terminal_whose_store_is_elsewhere_refuses_the_add_with_the_store_line
     expect(said).to_have_attribute("data-outcome", "refused")
     expect(said).to_contain_text(line)
     expect(said).to_contain_text(f"Set MOXI_PROJECTS_DATA_HOME to {moved}")
-    expect(said).to_contain_text("moxi ui stop")
+    expect(said).to_contain_text(UI_STEP)
     # Neither store was made, and the panel keeps what was typed.
     assert not os.path.exists(here) and not os.path.exists(there)
     expect(aside.get_by_label("Folder", exact=True)).to_have_value(where_to)

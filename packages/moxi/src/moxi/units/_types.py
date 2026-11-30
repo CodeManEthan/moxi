@@ -118,6 +118,49 @@ class Wrapped:
 
 
 @dataclass(frozen=True)
+class TakenPath:
+    """A PATH taken from the terminal record.
+
+    `value` is the joined PATH, or None. `left_out` holds each omitted entry and the
+    word for its rule, in record order. `problem` says why `value` is None. `case` is
+    `record`, `unreadable` or `path` for a missing value, and None for a value.
+    """
+
+    value: str | None
+    left_out: tuple[tuple[str, str], ...] = ()
+    problem: str | None = None
+    case: str | None = None
+
+
+@dataclass(frozen=True)
+class PathSource:
+    """What gives units their PATH.
+
+    `source` names it. `problem` says why Moxi cannot tell, or is None. `file` is the
+    environment.d file that sets PATH, or the directory or file that cannot be read;
+    it is None for every other source.
+    """
+
+    source: str
+    problem: str | None = None
+    file: Path | None = None
+
+
+@dataclass(frozen=True)
+class SearchPath:
+    """The PATH a written unit starts with.
+
+    `value` is that PATH, or None. `source` names where it came from. `problem` says why
+    `value` is None, or is None. `fix` is that system's way to add a directory.
+    """
+
+    value: str | None
+    source: str
+    problem: str | None = None
+    fix: str | None = None
+
+
+@dataclass(frozen=True)
 class UnitState:
     """What `status` read for one unit. `module` is None for a foreign unit.
 

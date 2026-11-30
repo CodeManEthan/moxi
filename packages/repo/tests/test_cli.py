@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sysconfig
 from pathlib import Path
 
 import pytest
 
-from moxi_repo import cli, gitconf, shim
+from moxi_repo import api, cli, gitconf, shim
 from tests.conftest import POSIX_ONLY, git
 
 pytestmark = POSIX_ONLY
@@ -36,6 +37,30 @@ def test_git_hooks_with_no_verb_lists(demo, capsys):
     assert "    50 demo/watch  open  enabled" in out
     assert run(capsys, "git-hooks", str(repo))[1] == out
     assert run(capsys, "git-hooks", "list", str(repo))[1] == out
+
+
+def test_list_names_a_repo_whose_work_tree_is_gone(demo, capsys):
+    repo = demo.repo()
+    run(capsys, "git-hooks", "add", str(repo), "demo/gate")
+    root = gitconf.resolve(repo).root
+    shutil.rmtree(repo)
+    code, out, _ = run(capsys, "git-hooks", "list")
+    assert code == 0
+    assert out.splitlines()[0] == f"{root}  gone"
+    assert "git unknown" not in out
+    assert "none yet mode" not in out
+    assert f"  problem: {api.gone_text(str(root))}" in out
+
+
+def test_list_names_a_repo_git_cant_read(demo, capsys):
+    repo = demo.repo()
+    run(capsys, "git-hooks", "add", str(repo), "demo/gate")
+    root = gitconf.resolve(repo).root
+    (repo / ".git" / "config").write_text("[core\n\tbroken = \n", encoding="utf-8")
+    code, out, _ = run(capsys, "git-hooks", "list")
+    assert code == 0
+    assert out.splitlines()[0] == f"{root}  git can't read it"
+    assert "git unknown" not in out
 
 
 def test_the_json_forms(demo, capsys):
