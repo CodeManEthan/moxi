@@ -213,7 +213,7 @@ def test_a_wait_with_no_line_progress_reaches_the_stall_limit(fenced, holder):
     assert caught.value.timed_out
     assert caught.value.words == (
         "check line stalled for 0.05 s while waiting for the machine's check lock, "
-        f"held by pid {other.pid}; 0 ahead of you")
+        f"held by pid {other.own_pid}; 0 ahead of you")
     assert check_line.tickets(lock()) == []
     other.stdin.close()
 

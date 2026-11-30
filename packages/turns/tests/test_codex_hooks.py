@@ -18,6 +18,10 @@ from moxi_turns.results import StopFacts
 from conftest import end_endpoint, write_config
 
 SH = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
+needs_unix_sockets = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows: Python has no AF_UNIX, and HookServer uses a Unix socket",
+)
 
 
 class HookHarness(FakeHarness):
@@ -67,6 +71,7 @@ def _ping(monkeypatch, path, event, data, *extra):
     return stdout.getvalue()
 
 
+@needs_unix_sockets
 def test_session_hooks_render_listener_context_through_turns_hook_code(
         monkeypatch, turns_env):
     harness = HookHarness()
@@ -88,6 +93,7 @@ def test_session_hooks_render_listener_context_through_turns_hook_code(
         end_endpoint(endpoint)
 
 
+@needs_unix_sockets
 def test_stop_blocks_only_after_the_ping_prints_the_reason(monkeypatch, turns_env):
     harness = HookHarness()
     endpoint = Endpoint(harness, session_id=harness.session_id).open()
@@ -122,6 +128,7 @@ def test_stop_blocks_only_after_the_ping_prints_the_reason(monkeypatch, turns_en
         end_endpoint(endpoint)
 
 
+@needs_unix_sockets
 def test_an_interrupt_ping_closes_no_turn(monkeypatch, turns_env):
     harness = HookHarness()
     endpoint = Endpoint(harness, session_id=harness.session_id).open()
@@ -187,6 +194,7 @@ def test_the_ping_refuses_the_old_wait_flags(capsys):
         assert f"unrecognized arguments: {old}" in capsys.readouterr().err
 
 
+@needs_unix_sockets
 def test_holder_and_listener_may_answer_after_three_seconds(monkeypatch, turns_env):
     write_config(turns_env, "stop_handler.wait_ms = 4000\nlisten.wait_ms = 4000\n")
 
@@ -219,6 +227,7 @@ def test_holder_and_listener_may_answer_after_three_seconds(monkeypatch, turns_e
         end_endpoint(endpoint)
 
 
+@needs_unix_sockets
 def test_late_hook_answers_produce_no_context_or_block(monkeypatch, turns_env):
     write_config(turns_env, "stop_handler.wait_ms = 50\nlisten.wait_ms = 50\n")
 
@@ -250,6 +259,7 @@ def test_late_hook_answers_produce_no_context_or_block(monkeypatch, turns_env):
         end_endpoint(endpoint)
 
 
+@needs_unix_sockets
 def test_load_hooks_ask_listeners_but_leave_ready_to_the_accepted_load(
         monkeypatch, turns_env):
     import threading
