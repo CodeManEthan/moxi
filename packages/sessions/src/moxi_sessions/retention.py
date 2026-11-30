@@ -222,18 +222,16 @@ def _opencode() -> Retention:
                      brief="OpenCode: no setting read")
 
 
-#: How the lines name a harness that has archive folders.
-_LABELS = {CLAUDE: "Claude Code", CODEX: "Codex"}
-
-
-def _with_archives(item: Retention) -> Retention:
+def _with_archives(item: Retention, env: Mapping[str, str] | None = None) -> Retention:
     """`item` with the archive folders sessions' config names for its harness, named and
     never opened."""
     from moxi.config import ConfigError
 
     from .archives import archive_dirs
 
-    label = _LABELS[item.harness]
+    from moxi import harnesses
+
+    label = harnesses.display_name(item.harness, env)
     try:
         asked_dirs = archive_dirs(item.harness)
     except ConfigError as exc:
@@ -257,7 +255,7 @@ def retention(env: Mapping[str, str] | None = None) -> tuple[Retention, ...]:
     Reads two small files and lists one folder; opens no archive folder and writes
     nothing."""
     env = os.environ if env is None else env
-    return (_with_archives(_claude(env)), _with_archives(_codex(env)), _opencode())
+    return (_with_archives(_claude(env), env), _with_archives(_codex(env), env), _opencode())
 
 
 def lines(env: Mapping[str, str] | None = None) -> list[str]:

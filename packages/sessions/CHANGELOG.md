@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.11 (unreleased)
+
+- Lines and the page name harnesses from the core harness table, including names added
+  or changed in Moxi's settings.
 
 - An opened session's foot and a session's transcript link `Resume`, which opens Home's
   box on that session, where launcher can resume it: launcher's past-sessions entry for

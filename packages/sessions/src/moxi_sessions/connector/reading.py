@@ -68,7 +68,7 @@ from ..find import UNREADABLE, subagents
 from ..locate import locate
 from ..pathcut import cut_local
 from ..shape import CLAUDE, HARNESSES, Record, one_line
-from ..view import HARNESS_LABELS, fits
+from ..view import fits, harness_label
 from ..writer import (CHANNEL, COORDINATOR, HARNESS, HOOK, MODEL, PEER, PERSON, SUMMARY,
                       TASK, UNKNOWN_WRITER, opening, opens_with_output, opens_with_tag,
                       writer)
@@ -212,7 +212,7 @@ def _render_row(row: Mapping[str, Any]) -> str:
 
 def render_read_session(value: Mapping[str, Any]) -> str:
     """`read_session` text rendered only from its structured value."""
-    label = HARNESS_LABELS.get(value["harness"], value["harness"])
+    label = harness_label(value["harness"])
     lines = [f"From a {label} session's transcript on this machine. {value['source']}"]
     if value["heading"] is not None:
         lines.append(value["heading"])
@@ -593,7 +593,7 @@ class Reader:
         kind = "program" if by_program(getattr(header, "entrypoint", None)) is True \
             else "main"
 
-        label = HARNESS_LABELS.get(harness, harness)
+        label = harness_label(harness)
         # Redacted as the joined line, raw title and all: an id beside the title can make
         # a key name before it that neither piece shows alone.
         heading = redact(f"session {session} ({harness}, {kind})"
