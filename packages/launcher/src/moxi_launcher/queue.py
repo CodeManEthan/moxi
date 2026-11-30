@@ -1,8 +1,10 @@
 """The run queue's verbs on jobs: add one, order or show it, hold and release it, take
 it out.
 
-A queued job is a launch waiting its turn: a brief (its text copied in at add, so a later
-edit of the file changes nothing) and the launch settings passed beside it. `add` checks
+A queued job is an agent launch or a command waiting its turn. An agent job keeps a brief
+(its text copied in at add, so a later edit of the file changes nothing) and the launch
+settings passed beside it. A command job keeps its argv and runs it without a shell in its
+folder. `add` checks
 every setting before it writes anything:
 
 - the brief: given and not empty (`no-brief`);
@@ -38,6 +40,11 @@ every setting before it writes anything:
   `pre-merge-failed`;
 - the run limit and `--keep-open` are not built yet (`not-yet`). A slot run stays open
   until someone ends it or its wall-clock bound does.
+
+A command job takes `--command -- ARGV`, a non-empty list of non-empty words. It takes
+none of an agent launch's brief, harness, model, effort, add-dir, target, preset, budget
+or declaration rows. Its work defaults to `command`, its folder defaults to where `add`
+runs, and its harness store column is `command`.
 
 `--after ID` binds at add to the job that holds that id then: the one not yet ended, else
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
@@ -77,6 +84,14 @@ from . import catalog, queue_store, rotation, store
 ONE_PER = ("repo", "folder")
 #: The typed rows a job may set, as the launch's rows.
 TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd")
+#: Agent-only settings refused when explicitly given to a command job, by field and flag.
+COMMAND_TAKES_NO = {
+    "brief_file": "--brief-file", "harness": "--harness", "model": "--model",
+    "effort": "--effort", "add_dir": "--add-dir", "target": "--target",
+    "pre_merge": "--pre-merge", "preset": "--preset", "run_limit_s": "--run-limit-s",
+    "run_limit_calls": "--run-limit-calls", "max_budget_usd": "--max-budget-usd",
+    "keep_open": "--keep-open", "declaration": "--declaration",
+}
 #: The settings not built yet, by their flag.
 NOT_YET = {"run_limit_s": "--run-limit-s",
            "run_limit_calls": "--run-limit-calls", "keep_open": "--keep-open"}
@@ -135,6 +150,8 @@ class Asked:
     wall_clock_s: int | None = None
     again: str | None = None
     declaration: str | None = None
+    command: bool = False
+    argv: Sequence[str] = ()
     caller_cwd: str | None = None
     by: str | None = None
 
@@ -145,15 +162,22 @@ class Asked:
 def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         notify_default: str | None = None) -> Said:
     """Check `asked` and add its job, waiting. Raises a refusal with nothing written."""
-    for name, flag in NOT_YET.items():
-        value = getattr(asked, name)
-        if value not in (None, (), [], False):
-            raise QueueRefused("not-yet", f"{flag} is not built yet",
-                               f"queue the job without {flag}")
     here = asked.caller_cwd or os.getcwd()
     conn = store.connect(env=env)
     try:
         base = _again(conn, asked.again) if asked.again else None
+        command = asked.command or bool(base and base.is_command)
+        if asked.argv and not command:
+            raise QueueRefused("argv-without-command", "an argv was given without --command",
+                               "give --command before -- ARGV", exit_code=codes.USAGE)
+        if command:
+            return _add_command(conn, asked, base, here, env=env, comms=comms,
+                                notify_default=notify_default)
+        for name, flag in NOT_YET.items():
+            value = getattr(asked, name)
+            if value not in (None, (), [], False):
+                raise QueueRefused("not-yet", f"{flag} is not built yet",
+                                   f"queue the job without {flag}")
         brief = _brief(asked.brief_file, here, base)
         settings = {k: v for k, v in (base.settings if base else {}).items()
                     if k not in NOT_COPIED}
@@ -238,6 +262,62 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
     return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead})
 
 
+def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
+                 env: Mapping[str, str] | None, comms: Any,
+                 notify_default: str | None) -> Said:
+    """Check and add one command job while `add` holds the store connection."""
+    for name, flag in COMMAND_TAKES_NO.items():
+        value = getattr(asked, name)
+        if value is not None and value != () and value != []:
+            row = name.removesuffix("_file")
+            raise QueueRefused(f"command-takes-no-{row.replace('_', '-')}",
+                               f"a command job takes no {flag}",
+                               f"leave out {flag}; give the program and its arguments "
+                               "after --", row=row, exit_code=codes.USAGE)
+    inherited = base.command if base is not None and base.is_command else []
+    argv = list(asked.argv or inherited)
+    if not argv or not all(isinstance(word, str) and word for word in argv):
+        raise QueueRefused("no-argv", "a command job needs a non-empty argv",
+                           "give --command -- PROGRAM [ARG ...]", row="argv",
+                           exit_code=codes.USAGE)
+    settings = {k: v for k, v in (base.settings if base and base.is_command else {}).items()
+                if k not in NOT_COPIED}
+    settings.update(command=True, argv=argv, harness=["command"], target="headless")
+    if asked.wall_clock_s is not None:
+        settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
+    one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
+    if one_per not in ONE_PER:
+        raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
+                           f"give {' or '.join(ONE_PER)}", row="one_per",
+                           exit_code=codes.USAGE)
+    settings["one_per"] = one_per
+    cwd = (_cwd_dir(asked.cwd, here) if asked.cwd is not None
+           else _cwd_dir(str(settings["cwd"]), here) if settings.get("cwd") else here)
+    settings.update(cwd=cwd, caller_cwd=here)
+    notify = asked.notify or (base.notify if base else None) or notify_default
+    if notify is None:
+        notify = _notify_default()
+    if not notify and _comms_installed(comms):
+        raise QueueRefused("no-notify", "every queued job names someone to tell of its "
+                           "end, and this one names nobody",
+                           "give --notify NAME, or set queue.notify_default with moxi "
+                           "config set launcher queue.notify_default NAME")
+    work = asked.work or (base.work if base and base.is_command else "command")
+    _name_ok("work", work)
+    if base is not None:
+        settings["again_of"] = base.job_id
+    job_id = asked.job_id or _default_id(conn, None, base, fallback=argv[0])
+    _name_ok("id", job_id)
+    settings["after"] = [_bind(conn, dep) for dep in asked.after]
+    job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env), work=work,
+                          harness="command", chain=asked.chain or job_id,
+                          notify=notify or None, cwd=cwd, brief="", settings=settings)
+    ahead = sum(1 for other in queue_store.jobs(conn, ("waiting", "held", "continuing"))
+                if other.seq < job.seq)
+    line = f"queued {job.job_id} (work {work}, command); {ahead} ahead of it"
+    return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead})
+
+
 def _again(conn, job_id: str) -> queue_store.Job:
     found = queue_store.find(conn, job_id)
     if found is None:
@@ -299,6 +379,13 @@ def harness_list(value: str | Sequence[str] | None) -> list[str] | None:
 def harness_column(harnesses: Sequence[str] | None) -> str:
     """The job store's `harness` column: the list comma-joined in its order, or `any`."""
     return ",".join(harnesses) if harnesses else _ANY
+
+
+def command_line(argv: Sequence[str]) -> str:
+    """`argv` quoted as this system's shell would read it, for display only."""
+    from .cli import command_line as quoted
+
+    return quoted(argv)
 
 
 def _harness_words(harnesses: Sequence[str] | None) -> str:
@@ -526,13 +613,14 @@ def _declaration_ok(declaration: str, preset: str | None, here: str,
     api._check_declaration(declaration, unused, env)
 
 
-def _default_id(conn, brief_file: str | None, base: queue_store.Job | None) -> str:
+def _default_id(conn, brief_file: str | None, base: queue_store.Job | None, *,
+                fallback: str = "job") -> str:
     """The brief's file stem (or the copied job's id without its number), then `-<n>`,
     one past the highest such id the store holds."""
     if brief_file is not None:
         stem = Path(brief_file).stem
     else:
-        stem = re.sub(r"-\d+$", "", base.job_id) if base else "job"
+        stem = re.sub(r"-\d+$", "", base.job_id) if base else Path(fallback).name
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.") or "job"
     if stem.split(".", 1)[0].upper() in DEVICE_NAMES:
         stem = f"job-{stem}"
@@ -625,8 +713,9 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
     handoffs = [handoff_shown(job, run, given_on=later) for run in job.runs]
     by_hand = job.state == "running" and (job.last_run or {}).get("ended_by_hand")
     reason = "ended by hand; its session still runs" if by_hand else job.reason
+    kind = "command" if job.is_command else _harness_words(job.harnesses)
     lines = [f"{job.job_id}  {job.state}" + (f"  ({reason})" if reason else ""),
-             f"  work {job.work}, {_harness_words(job.harnesses)}, chain {job.chain}, "
+             f"  work {job.work}, {kind}, chain {job.chain}, "
              f"notify {job.notify or '-'}",
              f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
     position = walked.get(job.seq)
@@ -640,32 +729,48 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
         order += (f", moved first (rank {job.first_rank})" if job.first_rank is not None
                   else ", added order")
         lines.append(order)
+    if job.is_command:
+        lines.append("  argv: " + command_line(job.command))
     shown = {k: v for k, v in job.settings.items()
              if v not in (None, [], "") and k not in ("caller_cwd", "harness",
-                                                      "first_rank", "wall_clock_s")}
+                                                      "first_rank", "wall_clock_s",
+                                                      "command", "argv",
+                                                      "target", "cwd")}
     if shown:
         lines.append("  settings: " + ", ".join(f"{k} {_word(v)}"
                                                 for k, v in sorted(shown.items())))
     own = job.settings.get("wall_clock_s")
-    lines.append(f"  wall clock: {own} s, the job's own" if own is not None
-                 else "  wall clock: its entry's wall_clock_s")
+    lines.append(f"  wall clock: {own} s, the job's own" if own is not None else
+                 "  wall clock: queue.command_wall_clock_s" if job.is_command else
+                 "  wall clock: its entry's wall_clock_s")
     for run, handoff in zip(job.runs, handoffs):
         lines.append("  run " + ", ".join(f"{k} {_word(v)}" for k, v in run.items()
                                           if v not in (None, "") and k not in BOUND_KEYS))
         if run.get("bound_s") is not None:
             lines.append("    " + bound_words(run))
-        lines.append(f"    hand-off {handoff['path']}: " + (
-            handoff["first_line"] or "written, its first line empty"
-            if handoff["first_line"] is not None else
-            "its id was given to a later job, whose files these are" if later else
-            "none written"))
+        end = run.get("end") or {}
+        if job.is_command and end:
+            status = (f"exit {end['status']}" if end.get("status") is not None else
+                      f"signal {end['signal']}" if end.get("signal") is not None else
+                      str(end.get("outcome") or "unknown"))
+            lines.append(f"    exit status: {status}")
+        if job.is_command and run.get("log"):
+            lines.append(f"    run log: {run['log']}")
+        if not job.is_command:
+            lines.append(f"    hand-off {handoff['path']}: " + (
+                handoff["first_line"] or "written, its first line empty"
+                if handoff["first_line"] is not None else
+                "its id was given to a later job, whose files these are" if later else
+                "none written"))
     lines.append("  events:")
     lines += ["    " + queue_store.event_line(event) for event in events]
-    first_line = job.brief.strip().splitlines()[0] if job.brief.strip() else ""
-    lines.append(f"  brief: {first_line}")
+    if not job.is_command:
+        first_line = job.brief.strip().splitlines()[0] if job.brief.strip() else ""
+        lines.append(f"  brief: {first_line}")
     data = {"outcome": "shown", "job": job.as_json(), "position": position,
             "walked": len(walked), "moved_first": job.first_rank is not None,
-            "events": [event.as_json() for event in events], "handoffs": handoffs}
+            "events": [event.as_json() for event in events],
+            "handoffs": [] if job.is_command else handoffs}
     return Said(tuple(lines), data)
 
 
@@ -701,7 +806,7 @@ def bound_words(run: Mapping[str, Any]) -> str:
     end = run.get("end") or {}
     words = (f"wall clock {run['bound_s']} s from its {run.get('bound_from') or 'entry'}"
              + (f", ends by {str(run['ends_by'])[:19]}Z" if run.get("ends_by") else ""))
-    if end.get("outcome") == "cut-off" and end.get("reason") == "wall-clock":
+    if end.get("reason") == "wall-clock":
         words += "; cut-off (wall-clock)"
     return words
 
@@ -846,8 +951,8 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
     return ended.outcome + (f": {ended.error}" if ended.error else "")
 
 
-__all__ = ["BOUND_KEYS", "DEVICE_NAMES", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
+__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
-           "add", "bound_words", "check_row", "end_run", "harness_column", "harness_list",
+           "add", "bound_words", "check_row", "command_line", "end_run", "harness_column", "harness_list",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
            "show"]

@@ -1,7 +1,7 @@
 """The run queue's store: queued jobs and their events, two tables of the launch log.
 
 `queue_jobs` holds one row per job: its id, who added it, its work, its harnesses (the
-list comma-joined in the job's order, or `any`), chain,
+list comma-joined in the job's order, `any`, or `command` for a command job), chain,
 notify name and folder, its state, the brief text copied at add, the rest of its settings
 as JSON (`settings`), and its runs (`runs`, one mapping per run, oldest first: the run's
 number, the request id minted for it before its launch, its rotation entry, the branch
@@ -131,6 +131,20 @@ class Job:
         text = held if isinstance(held, str) and held else self.harness
         names = [n.strip() for n in str(text or "").split(",") if n.strip()]
         return None if names in ([], ["any"]) else names
+
+    @property
+    def is_command(self) -> bool:
+        """Whether this is a command job, including one written by this version and read
+        by a later one from its store column."""
+        return self.harness == "command" and isinstance(self.settings.get("argv"), list)
+
+    @property
+    def command(self) -> list[str]:
+        """The command job's argv, or an empty list for an agent job or malformed row."""
+        held = self.settings.get("argv")
+        if not self.is_command or not all(isinstance(word, str) for word in held):
+            return []
+        return list(held)
 
     @property
     def last_run(self) -> Mapping[str, Any] | None:

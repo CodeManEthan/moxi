@@ -7,13 +7,14 @@ file; a build in a git repo, on the small flow, with its state and its check fai
 the tip; a build's verdict; a strip card and its stage's tabs, and the card staying
 open with its build when the strip moves; the folds of a many-stage round; a stage's
 name beside its line's rail, never on it; a current step's ▼ clear of the line
-above; a round's card and the key; a round card's newest rulings, each with the operator's
-words and what it answers; an address that opens its popover; a ruling of a round with no
-docket, under its line, its words keeping their line break; a sent correction whose
-replacing ruling was read back already, recorded with who recorded it; a project's
-read-back showing a closed round's found ruling; a new question without a reload; the
-strip's way back to a line a filter hides; a closed round's card; and the phone layout
-at 390 px."""
+above; a round's card and the key; an address that opens its popover; a ruling's view from
+a card's newest rulings, showing the operator's words and what it answers and offering
+its correction; an older ended round's ruling outside the recent strip, from its card
+and its older address, offering its correction; a ruling of a round with no docket, by
+its address and its older one, under its line, its words keeping their line break; a sent
+correction recorded with who recorded it; a sent correction of a closed round's ruling
+finding what replaced it; a new question without a reload; the strip's way back to a
+line a filter hides; a closed round's card; and the phone layout at 390 px."""
 
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import asking, opening, ruling, shown
+from moxi_rounds import asking, opening, ruling
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -80,16 +81,16 @@ def test_the_operator_sees_what_waits_and_walks_it_in_order(shell, ui_page):
     # B1's decision is not put to the operator while B1 is not finished.
     expect(waiting).not_to_contain_text("decision")
     expect(waiting).to_contain_text("1 job")
-    expect(waiting).to_contain_text("1 ruling to read back")
+    expect(waiting).not_to_contain_text("ruling")
     waiting.get_by_role("button", name="Go through in order").click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("Question Q1")
-    expect(pop).to_contain_text("1 of 5")
+    expect(pop).to_contain_text("1 of 4")
     expect(ui_page).to_have_url(re.compile(r"/m/rounds/walk/question/kestrel/billing-export/Q1$"))
     ui_page.keyboard.press("ArrowRight")
-    expect(pop).to_contain_text("2 of 5")
+    expect(pop).to_contain_text("2 of 4")
     ui_page.keyboard.press("j")
-    expect(pop.locator(".title")).to_have_text("Ruling C1, to read back")
+    expect(pop.locator(".title")).to_have_text("Job B1.W1")
     ui_page.keyboard.press("Escape")
     expect(pop).to_have_count(0)
     expect(ui_page).to_have_url(re.compile(r"/m/rounds/$"))
@@ -107,7 +108,7 @@ def test_a_question_opens_from_its_marker_with_its_options_and_passage(shell, ui
     # The answer goes into the tray: nothing is picked yet, so there is nothing to add.
     expect(pop.get_by_role("textbox", name="Or answer in your own words")).to_be_visible()
     expect(pop.get_by_role("button", name="Add to answers")).to_be_disabled()
-    expect(pop).to_contain_text("1 of 3")
+    expect(pop).to_contain_text("1 of 2")
 
 
 def test_the_page_sets_no_style_the_shells_policy_refuses(shell, ui_page):
@@ -409,6 +410,47 @@ def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, ui
     expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=20_000)
 
 
+def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(shell, ui_page):
+    panel = open_panel(ui_page)
+    panel.get_by_role("button", name="billing-export", exact=True).click()
+    pop = popover(panel)
+    expect(pop.locator(".title")).to_have_text("billing-export")
+    pop.get_by_role("button", name="C1", exact=True).click()
+    expect(pop.locator(".title")).to_have_text("Ruling C1")
+    expect(pop.locator(".question")).to_have_text("Exports keep a header row.")
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/ruling/kestrel/billing-export/C1$"))
+    expect(pop.get_by_role("button", name="That's what I said")).to_have_count(0)
+    pop.get_by_role("button", name="Not what I said…").click()
+    pop.get_by_role("textbox", name="What you said").fill("Exports keep no header row.")
+    pop.get_by_role("button", name="Add to answers").click()
+    row = panel.get_by_role("region", name="Your answers").locator(".trow")
+    expect(row).to_contain_text("Not what I said")
+    expect(row).to_contain_text("Exports keep no header row.")
+
+
+def test_an_older_ended_rounds_ruling_opens_from_its_card_and_old_address(
+        ui_shells, ui_shell_options, ui_contexts):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        older = page_kit.seed_older_ended_round(rounds_dir)
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(f'.recent [data-round="{older}"]')).to_have_count(0)
+    panel.get_by_role("button", name=re.compile(r"closed rounds?$")).click()
+    panel.locator(f'.closed [data-name="{older}"]').click()
+    pop = popover(panel)
+    expect(pop.locator(".title")).to_have_text("older")
+    pop.get_by_role("button", name="C1", exact=True).click()
+    expect(pop.locator(".title")).to_have_text("Ruling C1")
+    expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
+
+    panel = open_panel(page, f"shown/{older}/C1")
+    pop = popover(panel)
+    expect(pop.locator(".title")).to_have_text("Ruling C1")
+    expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
+
+
 def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_shell_options,
                                                                  ui_contexts):
     # A shell of its own, so the round it adds changes no other test's counts.
@@ -432,26 +474,30 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
     panel = open_panel(page)
     expect(panel.locator(f'moxi-ui-rail[data-round="{quick}"][data-line="0"] '
                          'moxi-ui-mark[key="docket"]')).to_have_count(0)
-    page.goto(f"/m/rounds/shown/{quick}/C1")
+    page.goto(f"/m/rounds/ruling/{quick}/C1")
     pop = popover(panel)
-    expect(pop.locator(".title")).to_have_text("Ruling C1, to read back")
+    expect(pop.locator(".title")).to_have_text("Ruling C1")
+    expect(pop).to_be_in_viewport()
+    expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
+    # Its older address opens the same view.
+    panel = open_panel(page, f"shown/{quick}/C1")
+    pop = popover(panel)
+    expect(pop.locator(".title")).to_have_text("Ruling C1")
     expect(pop).to_be_in_viewport()
     # The operator's words keep their line break.
     expect(pop.get_by_text("Said: ")).to_have_js_property(
         "innerText", "Said: the operator's words,\nin two lines")
 
 
-def test_a_sent_correction_reads_recorded_once_its_ruling_is_read_back(ui_shells, ui_shell_options,
-                                                                      ui_contexts):
+def test_a_sent_correction_reads_recorded_with_who_recorded_it(ui_shells, ui_shell_options,
+                                                               ui_contexts):
     # A shell of its own, so the rulings it adds change no other test's counts.
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         page_kit.seed(page_kit.shell_home(own) / "notes")
-        # The agent records the correction from the message, and it is read back
-        # elsewhere before the page looks: it never waits to be read back.
+        # The agent records the correction from the message before the page looks.
         ruling.rule(BUSY, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                     record="comms:7000001", by="builder-1")
-        shown.mark(BUSY, "C2", by="lead", record="comms:7000002")
     act = "c" * 43
     sent = {"act": act, "holder": BUSY, "item": "C1", "kind": "correct", "chose": None,
             "text": "No header row.", "tell": None, "about": "Exports keep a header row.",
@@ -470,14 +516,9 @@ def test_a_sent_correction_reads_recorded_once_its_ruling_is_read_back(ui_shells
     expect(row).not_to_contain_text("not recorded yet")
 
 
-#: Whether the tray's first sent answer has its found ruling's shown flag as `shown`.
-SENT_SHOWN = ("shown => JSON.parse(localStorage.getItem(`moxi-rounds-tray:${location.origin}`))"
-              ".sent[0].found?.shown === shown")
-
-
-def test_a_project_read_back_shows_a_closed_rounds_found_ruling(ui_shells, ui_shell_options,
-                                                                ui_contexts):
-    # A shell of its own, so the round and the read-back it adds change no other test.
+def test_a_sent_correction_finds_a_closed_rounds_replacing_ruling(ui_shells, ui_shell_options,
+                                                                  ui_contexts):
+    # A shell of its own, so the round it adds changes no other test.
     own = ui_shells(**ui_shell_options)
     spare = "kestrel/spare"
     with page_kit.under(own):
@@ -502,12 +543,7 @@ def test_a_project_read_back_shows_a_closed_rounds_found_ruling(ui_shells, ui_sh
     panel = open_panel(page)
     row = panel.get_by_role("region", name="Your answers").locator(f'.trow[data-act="{act}"]')
     expect(row).to_contain_text("Recorded as C2: Exports keep no header row.")
-    page.wait_for_function(SENT_SHOWN, arg=False)
-    # The read-back is in the project's log alone: the closed round's log is not written.
-    with page_kit.under(own):
-        ruling.rule("kestrel", item="readback=2026-01-03T00:00:00Z", record="comms:7000002",
-                    by="lead")
-    page.wait_for_function(SENT_SHOWN, arg=True)
+    expect(row).to_contain_text("by builder-1")
 
 
 def test_show_its_line_sets_the_filter_that_hides_it_and_scrolls_to_it(shell, ui_page):

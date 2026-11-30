@@ -15,8 +15,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    switch-off is tried on;
 4. stops here while the switch is off;
 5. picks: `continuing` jobs first, then waiting ones, each by rank and then added order.
-   Those places are the positions `queue list` prints. A job is held, before the walk,
-   by `after <id>`, `after-failed <id>`, `after-unknown <id>`,
+   Those places are the positions `queue list` prints. A command job needs no rotation
+   entry and runs on its own lane, up to `queue.commands_max`; past it the job waits
+   `commands-full`. An agent job follows the rotation walk. Every job is held, before the
+   walk, by `after <id>`, `after-failed <id>`, `after-unknown <id>`,
    `folder-busy <id>`, `person-only <h>`, `harness-not-in-rotation <h>...` (only when no
    harness of its list has an entry in rotation) and `no-entry-accepts <work>`. Otherwise
    the walk: a list's harnesses in its order, each harness's entries in rotation order
@@ -47,7 +49,8 @@ folder, so a job given an ended or swept job's id never reads that job's files),
 sweep removes the folders of the jobs it deletes. Only the file's first line is read:
 `state: done`, `state: left` or `state: blocked: <why>`.
 
-The outcomes, first match wins: off its branch or with its history rewritten, `failed`
+For an agent job the outcomes, first match wins: off its branch or with its history
+rewritten, `failed`
 `off-branch`; ended by `queue remove --end`, `removed`; ended with no end written, the
 first time `continuing` `lost`, the second `failed` `lost`; a hand-off that reads
 `state: blocked`, `failed` `blocked`; ended at its wall-clock bound, `done` when its
@@ -64,6 +67,10 @@ by a live process that saw it end; one gone with no such event and no live waite
 `lost`, headless or slot. A cut-off writes a `cut-off` event naming its reason, `limit`
 or `wall-clock` (with the bound, where it came from, `job` or `entry`, and who ended the
 run).
+
+A command job never continues: status 0 is `done`; non-zero, a signal, `spawn-failed`, a
+wall clock or a lost waiter is `failed`, told with its first argv words and run log. Its
+bound is its `--wall-clock-s`, else `queue.command_wall_clock_s`.
 
 Each run is launched with its wall-clock bound (the job's `--wall-clock-s`, else its
 entry's `wall_clock_s`), which its waiter enforces. A running job whose waiter is gone and
@@ -95,6 +102,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from moxi import exit as codes
@@ -122,6 +130,14 @@ KEEP_DAYS = (1, 365)
 #: The bounds and default of `queue.wall_clock_cutoffs`.
 WALL_CLOCK_CUTOFFS = (1, 20)
 WALL_CLOCK_CUTOFFS_DEFAULT = 3
+#: The bounds and defaults for command-job concurrency and wall-clock time.
+COMMANDS_MAX = (1, 32)
+COMMANDS_MAX_DEFAULT = 4
+COMMAND_WALL_CLOCK_S = (60, 86400)
+COMMAND_WALL_CLOCK_DEFAULT_S = 14400
+#: Characters whose meaning in `cmd.exe` prevents a batch file from preserving an argv
+#: word boundary. Plain spaces are safe because `subprocess.list2cmdline` quotes them.
+BATCH_ARGV_SPECIAL = frozenset('&|<>^%!"()\r\n')
 #: How many ended jobs `queue list` shows.
 LIST_ENDED = 10
 #: How long a quick git read (a branch, a HEAD, an ancestor) may take.
@@ -290,6 +306,11 @@ class _Tick:
                     self.lines.append(f"{job.job_id}: launching again once the queue "
                                       "is on")
                     return
+                if job.is_command:
+                    self.lines.append(f"{job.job_id}: launching command again with its "
+                                      "request id")
+                    self._start_command(job, request_id=request_id)
+                    return
                 item = next((e for e in self.entries if e.name == run.get("entry")), None)
                 if item is None:
                     self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no "
@@ -303,9 +324,17 @@ class _Tick:
             self._settled(new)
             return
         if row.state == "failed":
-            self._fail(job, row.reason or "failed", f"its launch failed: "
-                       f"{row.reason or 'failed'}", expect=("launching", "running"),
-                       request_id=request_id)
+            if job.is_command:
+                self._end_command_tree(row)
+                self._fail_command(job, row.reason or "spawn-failed",
+                                   f"its command could not be started: "
+                                   f"{row.reason or 'spawn-failed'}",
+                                   expect=("launching", "running"),
+                                   request_id=request_id)
+            else:
+                self._fail(job, row.reason or "failed", f"its launch failed: "
+                           f"{row.reason or 'failed'}", expect=("launching", "running"),
+                           request_id=request_id)
             return
         if job.state == "launching":
             job = queue_store.update(self.conn, job.seq, expect=("launching",),
@@ -340,13 +369,30 @@ class _Tick:
             _chain_done(self.conn, new)
         self._settled(new)
 
+    def _fail_command(self, job: queue_store.Job, code: str, words: str, *,
+                      expect: Sequence[str], request_id: str | None = None) -> None:
+        shown = queue.command_line(job.command[:3])
+        log = _run_log(request_id, self.env) if request_id else "-"
+        text = (f"queue: {job.chain}: {job.job_id} command {shown} failed ({code}: "
+                f"{words}). {_held_behind_words(self.conn, job)} Run log: {log}.")
+        new = queue_store.update(
+            self.conn, job.seq, expect=expect, state="failed", reason=code,
+            events=[queue_store.NewEvent("ended", {"state": "failed", "cause": code,
+                                                   "words": words,
+                                                   "request_id": request_id}),
+                    *notices(self.conn, job, text, f"failed:{job.seq}", behind=True)])
+        self._settled(new)
+
     # -- pick ----------------------------------------------------------------------------
 
     def _pick(self) -> None:
         running: dict[str, int] = {}
+        commands_running = 0
         held_places: dict[str, str] = {}
         for job in queue_store.jobs(self.conn, queue_store.HOLDING):
-            if job.state in ("launching", "running") and job.entry:
+            if job.state in ("launching", "running") and job.is_command:
+                commands_running += 1
+            elif job.state in ("launching", "running") and job.entry:
                 running[job.entry] = running.get(job.entry, 0) + 1
             if job.place:
                 held_places[job.place] = job.job_id
@@ -358,6 +404,21 @@ class _Tick:
             if holds:
                 job = self._waits(job, holds)
                 stalled.append((job, holds))
+                continue
+            if job.is_command:
+                most = _clamp(_get(self.settings, "queue.commands_max",
+                                   COMMANDS_MAX_DEFAULT), COMMANDS_MAX,
+                              COMMANDS_MAX_DEFAULT)
+                if commands_running >= most:
+                    reasons = ["commands-full"]
+                    job = self._waits(job, reasons)
+                    stalled.append((job, reasons))
+                    continue
+                started = self._start_command(job)
+                if started is not None and started.state in ("launching", "running"):
+                    commands_running += 1
+                    if started.place:
+                        held_places[started.place] = started.job_id
                 continue
             reasons, item = self._walk(job, running)
             if item is None:
@@ -379,6 +440,8 @@ class _Tick:
         busy = _busy(place, job, held_places) if place else None
         if busy:
             out.append(f"folder-busy {busy}")
+        if job.is_command:
+            return out
         harnesses = job.harnesses
         for name in harnesses or ():
             if rotation.person_only(name):
@@ -496,6 +559,114 @@ class _Tick:
             _add_notices(self.conn, job, text, key)
 
     # -- launch --------------------------------------------------------------------------
+
+    def _start_command(self, job: queue_store.Job, *,
+                       request_id: str | None = None) -> queue_store.Job | None:
+        """Start a command job under the headless waiter, with no rotation entry."""
+        again = request_id is not None
+        request_id = request_id or str(uuid.uuid4())
+        runs = [dict(run) for run in job.runs]
+        if not again:
+            place = held_place(job.cwd, job.settings.get("one_per") or "repo")
+            busy = _busy(place, job, self.held_places)
+            if busy:
+                self._waits(job, [f"folder-busy {busy}"])
+                return None
+            bound_s, bound_from = command_bound_for(job, self.settings)
+            log = _run_log(request_id, self.env)
+            runs.append({"n": 1, "request_id": request_id, "entry": "command",
+                         "harness": "command", "cwd": job.cwd, "bound_s": bound_s,
+                         "bound_from": bound_from, "log": log})
+            stored = queue_store.update(
+                self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
+                reason=None, request_id=request_id, entry="command", place=place,
+                runs=runs, settings={k: v for k, v in job.settings.items()
+                                     if k != "waits_since"},
+                events=[queue_store.NewEvent("launch", {
+                    "request_id": request_id, "entry": "command",
+                    "harness": "command", "run": 1})])
+            if stored is None:
+                return None
+            job = stored
+        bound_s = int((job.last_run or {}).get("bound_s") or
+                      command_bound_for(job, self.settings)[0])
+        child_env = dict(os.environ if self.env is None else self.env)
+        from . import targets
+
+        try:
+            program = targets.find(job.command[0], child_env, cwd=job.cwd)
+        except targets.NoCommand:
+            exc = targets.NoCommand(job.command[0], "the command")
+            self._fail_command(job, exc.code, _words(exc), expect=("launching",),
+                               request_id=request_id)
+            return None
+        command = [program, *job.command[1:]]
+        if program.lower().endswith(targets.BATCH_ENDINGS) and any(
+                BATCH_ARGV_SPECIAL.intersection(word) for word in command[1:]):
+            self._fail_command(
+                job, "batch-argv",
+                f"{program} can't take these words through a batch file safely; "
+                "run an .exe, or pass the words another way",
+                expect=("launching",), request_id=request_id)
+            return None
+        try:
+            inserted = store.insert(
+                self.conn, request_id=request_id, by=job.actor, harness="command",
+                target="headless", cwd=job.cwd, values={waiter.BOUND: bound_s},
+                argv=command, env={}, posture="")
+        except store.TooLarge as exc:
+            self._fail_command(job, "too-large", str(exc), expect=("launching",),
+                               request_id=request_id)
+            return None
+        if not inserted.new:
+            row = inserted.row
+            if row.state == "failed":
+                self._fail_command(job, row.reason or "spawn-failed",
+                                   "its command could not be started",
+                                   expect=("launching",), request_id=request_id)
+                return None
+            if row.state != "spawning":
+                return queue_store.update(self.conn, job.seq, expect=("launching",),
+                                          state="running",
+                                          **_ends_by(self.conn, job, request_id)) or job
+        output = Path(_run_log(request_id, self.env))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        launch = SimpleNamespace(request_id=request_id, deliverer_env=self.env,
+                                 cwd=job.cwd, conn=self.conn, env=child_env)
+        try:
+            pid = waiter.start(launch, command, output)
+        except (OSError, TimeoutError) as exc:
+            targets.fail(self.conn, request_id, targets.SPAWN_FAILED,
+                         f"{program} was not started: {exc}")
+            row = store.get(self.conn, request_id)
+            if row is not None:
+                self._end_command_tree(row)
+            self._fail_command(job, "spawn-failed", str(exc), expect=("launching",),
+                               request_id=request_id)
+            return None
+        if pid is None:
+            row = store.get(self.conn, request_id)
+            self._fail_command(job, (row.reason if row else None) or "spawn-failed",
+                               "its command could not be started", expect=("launching",),
+                               request_id=request_id)
+            return None
+        new = queue_store.update(self.conn, job.seq, expect=("launching",),
+                                 state="running", **_ends_by(self.conn, job, request_id))
+        self.lines.append(f"{job.job_id}: launched command, request {request_id}")
+        self.data["launched"].append({"job": job.job_id, "entry": "command",
+                                      "request_id": request_id})
+        return new
+
+    @staticmethod
+    def _end_command_tree(row: store.LaunchRow) -> None:
+        """End a command launch's recorded process tree before its job releases room."""
+        if row.pid is None or row.pid_started is None:
+            return
+        from moxi import proc
+
+        from . import headless
+
+        headless.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)))
 
     def _start(self, job: queue_store.Job, item: rotation.Entry, *,
                request_id: str | None = None) -> queue_store.Job | None:
@@ -647,6 +818,19 @@ def bound_for(job: queue_store.Job, item: rotation.Entry) -> tuple[int, str]:
     if rotation.wall_clock_ok(own):
         return int(own), "job"
     return item.wall_clock_s, "entry"
+
+
+def command_bound_for(job: queue_store.Job,
+                      settings: Mapping[str, Any] | None = None) -> tuple[int, str]:
+    """A command job's wall-clock bound and its source: its own flag, else the setting."""
+    own = job.settings.get("wall_clock_s")
+    if rotation.wall_clock_ok(own):
+        return int(own), "job"
+    found = settings if settings is not None else _settings()
+    value = _clamp(_get(found, "queue.command_wall_clock_s",
+                        COMMAND_WALL_CLOCK_DEFAULT_S), COMMAND_WALL_CLOCK_S,
+                   COMMAND_WALL_CLOCK_DEFAULT_S)
+    return value, "setting"
 
 
 def row_refused(job: queue_store.Job, item: rotation.Entry,
@@ -924,13 +1108,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     log_words = f" Run log: {_run_log(request_id, env)}." if request_id else ""
     tell, behind = None, False
     cut: dict[str, Any] | None = None
-    moved = off_branch(run)
-    handoff = handoff_result(job, run, env)
+    moved = None if job.is_command else off_branch(run)
+    handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
     if moved:
         state, reason, outcome = "failed", "off-branch", "off-branch"
         tell, behind = f"failed (off-branch: {moved}).", True
     elif run.get("ended_by_hand"):
         state, reason, outcome = "removed", "removed by hand", "removed"
+    elif job.is_command and end.get("lost"):
+        state, reason, outcome = "failed", "lost", "lost"
+        tell, behind = "failed (lost: its waiter ended without writing an end).", True
     elif end.get("lost"):
         outcome = "lost"
         if lost_before:
@@ -940,6 +1127,10 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             state, reason = "continuing", "lost"
             tell = ("was lost: its run ended with no end written; it goes on once more, "
                     "fresh.")
+    elif job.is_command and end.get("cause") == waiter.WALL_CLOCK:
+        state, reason, outcome = "failed", waiter.WALL_CLOCK, waiter.WALL_CLOCK
+        tell, behind = (f"failed ({waiter.WALL_CLOCK}: its {run.get('bound_s')} s bound "
+                        "ended its process tree).", True)
     elif handoff.state == "blocked":
         state, reason, outcome = "failed", "blocked", "blocked"
         why = f": {handoff.why}" if handoff.why else ""
@@ -975,7 +1166,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                                 "without being asked).", True)
     elif status == 0 or end.get("slot"):
         state, reason, outcome = "done", None, "done"
-    elif harness and (limit := room.limit_reached(harness, api=room_api)) is not None:
+    elif not job.is_command and harness and (
+            limit := room.limit_reached(harness, api=room_api)) is not None:
         state, reason, outcome = "continuing", "cut-off", "cut-off"
         cut = {"reason": "limit", "harness": harness}
         when = (f" (expected {room.expected(limit.room_at)})" if limit.room_at else "")
@@ -999,10 +1191,17 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     if cut:
         events.append(queue_store.NewEvent("cut-off", {**cut, "request_id": request_id}))
     if tell:
-        text = f"queue: {job.chain}: {job.job_id} {tell}"
+        if job.is_command:
+            shown = queue.command_line(job.command[:3])
+            status_words = (f"exit {status}" if status is not None else
+                            f"signal {signal}" if signal is not None else outcome)
+            text = (f"queue: {job.chain}: {job.job_id} command {shown} failed "
+                    f"({status_words}). Run log: {_run_log(request_id, env)}.")
+        else:
+            text = f"queue: {job.chain}: {job.job_id} {tell}"
         if behind:
             text += f" {_held_behind_words(conn, job)}"
-        if state == "failed":
+        if state == "failed" and not job.is_command:
             text += log_words
         events += notices(conn, job, text, f"{outcome}:{job.seq}:{request_id}",
                           behind=behind)
@@ -1605,7 +1804,7 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
         entries_data.append({**item.as_json(), "running": count, "answer": answer,
                              "refused": problems})
     if not items:
-        lines.append("  none: no job is launched until presets.toml has a rotation entry")
+        lines.append("  none: agent jobs need a rotation entry; command jobs need none")
     running = [j for j in jobs if j.state in ("launching", "running")]
     waiting = []
     for group in ("continuing", "waiting"):
@@ -1618,7 +1817,8 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
     ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
                    reverse=True)[:LIST_ENDED]
     lines.append("running:")
-    lines += [f"  {j.job_id}  on {j.entry}, folder {j.cwd}, since {j.updated_at[:19]}Z"
+    lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, folder {j.cwd}, "
+              f"since {j.updated_at[:19]}Z"
               + (f", ends by {str(j.last_run['ends_by'])[:19]}Z"
                  if (j.last_run or {}).get("ends_by") else "")
               for j in running] or ["  none"]
@@ -1627,11 +1827,11 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
               + (", first" if j.first_rank is not None else "")
               + (f", position {pos[j.seq]} of {len(pos)}" if j.seq in pos
                  else ", no position")
-              + f", work {j.work}, "
-              f"{queue._harness_words(j.harnesses)}"
+              + f", work {j.work}, {_job_kind(j)}"
               + (f": {j.reason}" if j.reason else "") for j in waiting] or ["  none"]
     lines.append("ended:")
-    lines += [f"  {j.job_id}  {j.state}" + (f" ({j.reason})" if j.reason else "")
+    lines += [f"  {j.job_id}  {j.state}, {_job_kind(j)}"
+              + (f" ({j.reason})" if j.reason else "")
               + f" at {(j.ended_at or '')[:19]}Z" for j in ended] or ["  none"]
     data = {"outcome": "listed", "entries": entries_data,
             "running": [j.as_json() for j in running],
@@ -1640,6 +1840,13 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
             "walked": len(pos),
             "ended": [j.as_json() for j in ended]}
     return queue.Said(tuple(lines), data)
+
+
+def _job_kind(job: queue_store.Job) -> str:
+    """The harness column and command preview one queue-list row shows."""
+    if job.is_command:
+        return "command " + queue.command_line(job.command[:3])
+    return queue._harness_words(job.harnesses)
 
 
 # -- the timer's command -------------------------------------------------------------------

@@ -200,7 +200,7 @@ def test_the_cores_own_schema_passes_with_its_page_fields():
     assert keys["skills.harnesses"].label == "Skills are placed for"
     assert keys["skills.form"].label == "How skills are placed"
     assert keys["skills.form"].choices == {"auto": "auto", "link": "link", "copy": "copy"}
-    assert keys["harnesses"].label == "Harness folders"
+    assert keys["harnesses"].label == "Harnesses"
     assert keys["time.zone"].label == "Time zone"
     assert keys["time.clock"].label == "Clock"
     assert all(key.label and key.line for key in keys.values())

@@ -45,7 +45,8 @@
                         one seat or project preset taken out of the presets file
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
-    GET  /api/events    the stream; topics `sessions`, `launches` and `running`
+    GET  /api/queue     the run queue's unfinished jobs and last ten ended
+    GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
 
 **The page server only translates requests.** Every key a body may carry and every key an
 answer sends is declared here at every depth, so loopback refuses an undeclared key coming
@@ -363,6 +364,14 @@ RUNNING_LAUNCH = _table(
 #: The launches running now, newest first: `count` of them, every one in `sessions`.
 RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNING_LAUNCH)}
 
+#: One run-queue job. `summary` is a command job's first three argv words, quoted for
+#: this system, and null for an agent job.
+QUEUE_JOB = _table(job_id=_text(), state=_text(), reason=_text(nullable=True),
+                   work=_text(), harness=_text(), summary=_text(nullable=True, mark="redact"),
+                   cwd=_text(mark="path"), entry=_text(nullable=True), created_at=_text(),
+                   updated_at=_text(), ended_at=_text(nullable=True))
+QUEUE = {**STANDING, "jobs": Out("list", items=QUEUE_JOB)}
+
 #: One place the user launched in: a project's key, or null for a folder, with the folder
 #: and the time of the newest launch there.
 PLACE = _table(project_key=_text(nullable=True), cwd=_text(mark="path"), at=_text())
@@ -595,12 +604,14 @@ PAGE = lb.Page(
                  returns=PRESET_REMOVED),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
+        lb.Route("/api/queue", "read", _target("read_queue"), returns=QUEUE),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={"sessions": _table(**STANDING,
                                             sessions=Out("list", items=SESSION_STATE)),
                          "launches": _table(**STANDING,
                                             launches=Out("list", items=LAUNCH)),
-                         "running": _table(**RUNNING)}),
+                         "running": _table(**RUNNING),
+                         "queue": _table(**QUEUE)}),
     ),
     assets="web",
 )
@@ -611,7 +622,7 @@ __all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG",
            "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",
            "PRESET_REMOVE", "PRESET_REMOVED", "PRESET_ROWS_MAX", "PRESET_SAVE",
            "PRESET_SAVED", "PRESET_VALUES", "PREVIEW",
-           "PROBLEM", "PROJECT_NAMES", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST",
+           "PROBLEM", "PROJECT_NAMES", "QUEUE", "QUEUE_JOB", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST",
            "RECENT_SHOWS",
            "REFUSAL", "REQUEST", "RUN", "RUNNING", "RUNNING_LAUNCH", "RUNS", "RUN_EVENT",
            "RUN_LINE", "SEAT_NAME", "SESSIONS", "SESSION_STATE", "SLOT",
