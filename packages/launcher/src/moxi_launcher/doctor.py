@@ -174,9 +174,27 @@ def _target_source(target: Any, read: str) -> tuple[str | None, str | None]:
         return "built-in", None
     row = settings[key].get(target.harness)
     kind = "skills" if target.kind == "skill" else "agents"
-    if isinstance(row, Mapping) and kind in row:
+    if (isinstance(row, Mapping) and kind in row
+            and _project_setting_points_to_target(target, read, row[kind])):
         return "setting", key
     return "built-in", None
+
+
+def _project_setting_points_to_target(target: Any, read: str, value: object) -> bool:
+    """Whether a project-relative setting still names the matched placement directory."""
+    if not isinstance(value, str) or not value:
+        return False
+    target_dir = os.path.normpath(os.path.abspath(os.fspath(target.target_dir)))
+    read_dir = os.path.normpath(read).strip(os.sep)
+    target_with_separator = os.path.normcase(target_dir + os.sep)
+    marker = os.path.normcase(os.sep + read_dir + os.sep)
+    position = target_with_separator.rfind(marker)
+    if position < 0:
+        return False
+    project_dir = target_dir[:position] or os.sep
+    configured = value if os.path.isabs(value) else os.path.join(project_dir, value)
+    configured_dir = os.path.normcase(os.path.normpath(os.path.abspath(configured)))
+    return configured_dir == os.path.normcase(target_dir)
 
 
 def _read_location(target: os.PathLike[str], reads: Sequence[str]) -> str | None:

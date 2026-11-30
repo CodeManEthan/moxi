@@ -169,6 +169,16 @@ def test_a_project_relative_read_names_an_explicit_loadout_setting(tmp_path):
                        "folder and run moxi install")
 
 
+def test_an_already_corrected_project_setting_warns_only_to_install(tmp_path):
+    config.set_value("loadout", "project_folders",
+                     {"codex": {"skills": ".codex/skills"}}, by="test")
+    target = tmp_path / "project" / ".agents" / "skills" / "commit"
+    seed_placed(target, owner="loadout", dest=True)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "warn" and str(target) in row.detail
+    assert row.fix == "run moxi install to move them"
+
+
 def test_a_placement_outside_every_read_location_gives_no_warning():
     seed_placed(paths.home() / ".codex" / "skills" / "commit")
     row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]

@@ -111,6 +111,16 @@ def test_every_starter_has_a_judged_example():
     assert STARTER_CASES.keys() == person_guard.STARTERS.keys()
 
 
+def test_every_starter_and_tmux_verb_has_one_disjoint_option_table():
+    assert person_guard._STARTER_OPTIONS.keys() == person_guard.STARTERS.keys()
+    assert person_guard._TMUX_OPTIONS.keys() == set(person_guard.STARTERS["tmux"])
+    for table in (*person_guard._STARTER_OPTIONS.values(),
+                  *person_guard._TMUX_OPTIONS.values()):
+        assert table.no_value.isdisjoint(table.required_value)
+        assert table.no_value.isdisjoint(table.optional_attached_value)
+        assert table.required_value.isdisjoint(table.optional_attached_value)
+
+
 @pytest.mark.parametrize("command", STARTER_CASES.values(), ids=STARTER_CASES.keys())
 def test_every_starter_form_is_refused(command):
     tool = "PowerShell" if command.startswith("Start-Process") else "Bash"
@@ -147,6 +157,32 @@ def test_starter_options_leave_the_handed_command_visible(command):
 ])
 def test_starter_options_do_not_turn_an_ordinary_command_into_agy(command):
     assert decided(command) is None
+
+
+@pytest.mark.parametrize("command", [
+    "tmux new-session -ds demo agy",
+    "tmux new-window -dn demo agy",
+    "tmux new-window -dt demo agy",
+    "ssh -tp 2222 host agy",
+    "systemd-run -u demo agy",
+    "unshare --user agy",
+])
+def test_starter_option_boundaries_keep_the_command_visible(command):
+    assert decided(command) == person_guard.REFUSAL
+
+
+@pytest.mark.parametrize("ordinary,valued,cluster", [
+    ("tmux new-session echo agy", "tmux new-session -s demo agy",
+     "tmux new-session -ds demo agy"),
+    ("ssh host echo agy", "ssh -p 2222 host agy", "ssh -tp 2222 host agy"),
+    ("systemd-run echo agy", "systemd-run -u demo agy", "systemd-run -qu demo agy"),
+    ("unshare echo agy", "unshare --root /tmp agy", "unshare -fr agy"),
+], ids=("tmux", "ssh", "systemd-run", "unshare"))
+def test_each_option_rule_finds_plain_valued_and_clustered_boundaries(
+        ordinary, valued, cluster):
+    assert decided(ordinary) is None
+    assert decided(valued) == person_guard.REFUSAL
+    assert decided(cluster) == person_guard.REFUSAL
 
 
 OPENER_CASES = {

@@ -11,6 +11,7 @@ import binascii
 import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from . import catalog
@@ -104,86 +105,232 @@ OPENERS: Mapping[str, tuple[str, ...]] = {
     "explorer": (), "invoke-item": (), "ii": (),
 }
 
-_TMUX_OPTION_VALUES: Mapping[str, frozenset[str]] = {
-    "new-session": frozenset({"-c", "-e", "-F", "-f", "-n", "-s", "-t", "-x", "-y"}),
-    "new": frozenset({"-c", "-e", "-F", "-f", "-n", "-s", "-t", "-x", "-y"}),
-    "new-window": frozenset({"-c", "-e", "-F", "-n", "-t"}),
-    "neww": frozenset({"-c", "-e", "-F", "-n", "-t"}),
-    "split-window": frozenset({"-c", "-e", "-F", "-l", "-t"}),
-    "splitw": frozenset({"-c", "-e", "-F", "-l", "-t"}),
-    "respawn-pane": frozenset({"-c", "-e", "-t"}),
-    "respawnp": frozenset({"-c", "-e", "-t"}),
-    "respawn-window": frozenset({"-c", "-e", "-t"}),
-    "respawnw": frozenset({"-c", "-e", "-t"}),
-    "send-keys": frozenset({"-N", "-t"}),
-    "send": frozenset({"-N", "-t"}),
-    "run-shell": frozenset({"-d", "-t"}),
-    "run": frozenset({"-d", "-t"}),
-    "display-popup": frozenset({"-b", "-c", "-d", "-e", "-h", "-S", "-s", "-T",
-                                  "-t", "-w", "-x", "-y"}),
-    "displayp": frozenset({"-b", "-c", "-d", "-e", "-h", "-S", "-s", "-T",
-                            "-t", "-w", "-x", "-y"}),
+@dataclass(frozen=True)
+class _OptionTable:
+    """A command's option arity, as its own manual defines it."""
+
+    no_value: frozenset[str] = frozenset()
+    required_value: frozenset[str] = frozenset()
+    optional_attached_value: frozenset[str] = frozenset()
+    short_clusters: bool = False
+    ends_options: bool = True
+
+
+def _options(*, no_value: Iterable[str] = (), required_value: Iterable[str] = (),
+             optional_attached_value: Iterable[str] = (), short_clusters: bool = False,
+             ends_options: bool = True) -> _OptionTable:
+    if isinstance(no_value, str):
+        no_value = tuple(f"-{flag}" for flag in no_value.removeprefix("-"))
+    return _OptionTable(frozenset(no_value), frozenset(required_value),
+                        frozenset(optional_attached_value), short_clusters, ends_options)
+
+
+_EMPTY_OPTIONS = _options()
+
+# tmux's list-commands output is the option table for each command.  Aliases share the
+# same table, just as tmux's own parser does.
+_TMUX_OPTIONS: dict[str, _OptionTable] = {
+    "new-session": _options(no_value="-AdDEPX", short_clusters=True,
+                            required_value=("-c", "-e", "-F", "-f", "-n", "-s", "-t",
+                                            "-x", "-y")),
+    "new-window": _options(no_value="-abdEkPS", short_clusters=True,
+                           required_value=("-c", "-e", "-F", "-n", "-t")),
+    "split-window": _options(no_value="-bdfhIkPvWZ", short_clusters=True,
+                             required_value=("-B", "-c", "-e", "-F", "-l", "-m", "-p",
+                                             "-R", "-s", "-S", "-T", "-t")),
+    "respawn-pane": _options(no_value="-Ek", short_clusters=True,
+                             required_value=("-c", "-e", "-t")),
+    "respawn-window": _options(no_value="-Ek", short_clusters=True,
+                               required_value=("-c", "-e", "-t")),
+    "send-keys": _options(no_value="-FHKlMRX", short_clusters=True,
+                          required_value=("-c", "-N", "-t")),
+    "run-shell": _options(no_value="-bCE", short_clusters=True,
+                          required_value=("-c", "-d", "-t")),
+    "display-popup": _options(no_value="-BCEkN", short_clusters=True,
+                              required_value=("-b", "-c", "-d", "-e", "-h", "-s", "-S",
+                                              "-t", "-T", "-w", "-x", "-y")),
+}
+for _alias, _command in {"new": "new-session", "neww": "new-window",
+                         "splitw": "split-window", "respawnp": "respawn-pane",
+                         "respawnw": "respawn-window", "send": "send-keys",
+                         "run": "run-shell", "displayp": "display-popup"}.items():
+    _TMUX_OPTIONS[_alias] = _TMUX_OPTIONS[_command]
+
+
+# Every declared starter has one table. An option absent from its table is unreadable and
+# fails closed, rather than being guessed to have no value.
+_STARTER_OPTIONS: Mapping[str, _OptionTable] = {
+    program: _EMPTY_OPTIONS for program in STARTERS
+} | {
+    "screen": _options(required_value=("-c", "-e", "-h", "-Logfile", "-S", "-t")),
+    "zellij": _options(required_value=("--cwd", "--direction", "--height", "--name",
+                                        "--width", "--x", "--y")),
+    "systemd-run": _options(
+        no_value=("-h", "--help", "--version", "--no-ask-password", "--user", "--scope",
+                  "--slice-inherit", "--no-block", "-r", "--remain-after-exit", "--wait",
+                  "--send-sighup", "-d", "--same-dir", "-R", "--same-root-dir", "-t",
+                  "--pty", "-T", "--pty-late", "-P", "--pipe", "-q", "--quiet", "-v",
+                  "--verbose", "-G", "--collect", "-S", "--shell", "--ignore-failure",
+                  "--no-pager", "--on-timezone-change", "--on-clock-change"),
+        required_value=("-H", "--host", "-M", "--machine", "-u", "--unit", "-p",
+                        "--property", "--description", "--slice", "--expand-environment",
+                        "--service-type", "--uid", "--gid", "--nice",
+                        "--working-directory", "--root-directory", "-E", "--setenv",
+                        "--json", "--job-mode", "--background", "--path-property",
+                        "--socket-property", "--on-active", "--on-boot", "--on-startup",
+                        "--on-unit-active", "--on-unit-inactive", "--on-calendar",
+                        "--timer-property"),
+        short_clusters=True),
+    "ssh": _options(
+        no_value=tuple(f"-{flag}" for flag in "46AaCfGgKkMNnqsTtVvXxYy"),
+        required_value=tuple(f"-{flag}" for flag in "BbcDEeFIiJLLlmOoPpQRSWw"),
+        short_clusters=True),
+    "script": _options(required_value=("-c", "--command")),
+    "watch": _options(required_value=("-n", "--interval"), short_clusters=True),
+    "xargs": _options(required_value=("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
+                                             "--arg-file", "--delimiter", "--eof", "--max-args",
+                                             "--max-chars", "--max-lines", "--max-procs",
+                                             "--replace"), short_clusters=True),
+    "parallel": _options(required_value=("-a", "-j", "-S", "--arg-file", "--block",
+                                                "--delay", "--jobs", "--sshlogin", "--workdir"),
+                         short_clusters=True),
+    "flock": _options(required_value=("-E", "-w", "--conflict-exit-code", "--timeout"),
+                      short_clusters=True),
+    "su": _options(required_value=("-c", "--command", "-s", "--shell")),
+    "runuser": _options(required_value=("-c", "--command", "-g", "-G", "-u", "--group",
+                                               "--supp-group", "--user"), short_clusters=True),
+    "machinectl": _options(required_value=("-H", "-M", "--host", "--machine", "--uid"),
+                           short_clusters=True),
+    "toolbox": _options(required_value=("-c", "--container")),
+    "wsl": _options(required_value=("-d", "-u", "--cd", "--distribution", "--user")),
+    "uv": _options(required_value=("-m", "-p", "--directory", "--env-file", "--index",
+                                         "--module", "--package", "--project", "--python",
+                                         "--python-platform", "--with", "--with-editable")),
+    "uvx": _options(required_value=("-f", "-p", "--from", "--index", "--python", "--with")),
+    "npx": _options(required_value=("-c", "-p", "--call", "--package", "--script-shell",
+                                          "--userconfig"), short_clusters=True),
+    "pipx": _options(required_value=("--index-url", "--pip-args", "--python", "--spec",
+                                            "--suffix")),
+    "nix": _options(required_value=("--arg", "--argstr", "--file", "--inputs-from",
+                                           "--override-flake", "--store")),
+    "flatpak": _options(required_value=("--arch", "--branch", "--command", "--cwd", "--env",
+                                               "--instance-id-fd")),
+    "ionice": _options(required_value=("-c", "-n", "-p", "-P", "-u", "--class",
+                                              "--classdata", "--pid", "--pgid", "--uid"),
+                       short_clusters=True),
+    "taskset": _options(required_value=("-c", "--cpu-list"), short_clusters=True),
+    "chrt": _options(required_value=("-T", "-P", "-D", "--sched-deadline",
+                                           "--sched-period", "--sched-runtime"),
+                    short_clusters=True),
+    "prlimit": _options(required_value=("-p", "--as", "--core", "--cpu", "--data", "--fsize",
+                                               "--locks", "--memlock", "--msgqueue", "--nice",
+                                               "--nofile", "--nproc", "--pid", "--rss",
+                                               "--rtprio", "--rttime", "--sigpending", "--stack")),
+    "cpulimit": _options(required_value=("-e", "-l", "-p", "--exe", "--limit", "--pid"),
+                        short_clusters=True),
+    "unshare": _options(
+        no_value=("-r", "--map-root-user", "-c", "--map-current-user", "--map-auto", "-f",
+                  "--fork", "--keep-caps", "-h", "--help", "-V", "--version"),
+        required_value=("-l", "--load-interp", "--propagation", "-R", "--root", "-w", "--wd",
+                        "-S", "--setuid", "-G", "--setgid", "--map-user", "--map-group",
+                        "--map-users", "--map-groups", "--setgroups", "--monotonic",
+                        "--boottime"),
+        optional_attached_value=("-m", "--mount", "-u", "--uts", "-i", "--ipc", "-n",
+                                 "--net", "-p", "--pid", "-U", "--user", "-C", "--cgroup",
+                                 "-T", "--time", "--mount-proc", "--mount-binfmt",
+                                 "--kill-child"),
+        short_clusters=True),
+    "firejail": _options(required_value=("--appimage", "--blacklist", "--chroot", "--env",
+                                                "--name", "--net", "--private", "--profile",
+                                                "--whitelist")),
+    "caffeinate": _options(no_value=("-d", "-i", "-m", "-s", "-u"),
+                           required_value=("-t", "-w"), short_clusters=True),
+    "x-terminal-emulator": _options(required_value=("-e",)),
+    "konsole": _options(required_value=("-e",)),
+    "xterm": _options(required_value=("-e",)),
+    "kitty": _options(required_value=("--class", "--directory", "--listen-on", "--name",
+                                             "--session", "--title")),
+    "alacritty": _options(required_value=("-e",)),
+    "wezterm": _options(required_value=("-e",)),
+    "foot": _options(required_value=("-a", "-D", "-d", "-m", "-T", "-t", "-w"),
+                     short_clusters=True),
+    "tilix": _options(required_value=("-e",)),
+    "terminator": _options(required_value=("-x",)),
+    "xfce4-terminal": _options(required_value=("-x",)),
 }
 
-_STARTER_OPTION_VALUES: Mapping[str, frozenset[str]] = {
-    "screen": frozenset({"-c", "-e", "-h", "-Logfile", "-S", "-t"}),
-    "zellij": frozenset({"--cwd", "--direction", "--height", "--name", "--width", "--x",
-                          "--y"}),
-    "systemd-run": frozenset({"-p", "--description", "--expand-environment", "--gid",
-                               "--nice", "--property", "--service-type", "--slice",
-                               "--unit", "--uid", "--working-directory"}),
-    "ssh": frozenset({"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J",
-                       "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S",
-                       "-W", "-w"}),
-    "watch": frozenset({"-n", "--interval"}),
-    "xargs": frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
-                         "--arg-file", "--delimiter", "--eof", "--max-args", "--max-chars",
-                         "--max-lines", "--max-procs", "--replace"}),
-    "parallel": frozenset({"-a", "-j", "-S", "--arg-file", "--block", "--delay",
-                            "--jobs", "--sshlogin", "--workdir"}),
-    "flock": frozenset({"-E", "-w", "--conflict-exit-code", "--timeout"}),
-    "runuser": frozenset({"-g", "-G", "-u", "--group", "--supp-group", "--user"}),
-    "machinectl": frozenset({"-H", "-M", "--host", "--machine", "--uid"}),
-    "toolbox": frozenset({"-c", "--container"}),
-    "wsl": frozenset({"-d", "-u", "--cd", "--distribution", "--user"}),
-    "uv": frozenset({"-m", "-p", "--directory", "--env-file", "--index",
-                      "--module", "--package", "--project", "--python",
-                      "--python-platform", "--with", "--with-editable"}),
-    "uvx": frozenset({"-f", "-p", "--from", "--index", "--python", "--with"}),
-    "npx": frozenset({"-c", "-p", "--call", "--package", "--script-shell",
-                       "--userconfig"}),
-    "pipx": frozenset({"--index-url", "--pip-args", "--python", "--spec", "--suffix"}),
-    "nix": frozenset({"--arg", "--argstr", "--file", "--inputs-from", "--override-flake",
-                       "--store"}),
-    "flatpak": frozenset({"--arch", "--branch", "--command", "--cwd", "--env",
-                           "--instance-id-fd"}),
-    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata",
-                          "--pid", "--pgid", "--uid"}),
-    "taskset": frozenset({"-c", "--cpu-list"}),
-    "chrt": frozenset({"-T", "-P", "-D", "--sched-deadline", "--sched-period",
-                        "--sched-runtime"}),
-    "prlimit": frozenset({"-p", "--as", "--core", "--cpu", "--data", "--fsize",
-                           "--locks", "--memlock", "--msgqueue", "--nice", "--nofile",
-                           "--nproc", "--pid", "--rss", "--rtprio", "--rttime", "--sigpending",
-                           "--stack"}),
-    "cpulimit": frozenset({"-e", "-l", "-p", "--exe", "--limit", "--pid"}),
-    "unshare": frozenset({"-G", "-R", "-S", "--gid", "--kill-child", "--map-group",
-                           "--map-user", "--mount-proc", "--propagation", "--root", "--setgroups",
-                           "--setuid", "--time", "--user", "--wd"}),
-    "firejail": frozenset({"--appimage", "--blacklist", "--chroot", "--env", "--name",
-                            "--net", "--private", "--profile", "--whitelist"}),
-    "caffeinate": frozenset({"-t", "-w"}),
-    "kitty": frozenset({"--class", "--directory", "--listen-on", "--name", "--session",
-                         "--title"}),
-    "foot": frozenset({"-a", "-D", "-d", "-m", "-T", "-t", "-w"}),
+_OPENER_OPTIONS: Mapping[str, _OptionTable] = {
+    program: _EMPTY_OPTIONS for program in OPENERS
+} | {
+    "open": _options(required_value=("-a", "-b"), short_clusters=True),
+    "gio": _options(required_value=("--content-type",)),
+    "gtk-launch": _options(required_value=("--display",)),
+    "dex": _options(required_value=("-a", "-d", "--autostart", "--environment")),
 }
 
-_OPENER_OPTION_VALUES: Mapping[str, frozenset[str]] = {
-    "open": frozenset({"-a", "-b"}),
-    "gio": frozenset({"--content-type"}),
-    "gtk-launch": frozenset({"--display"}),
-    "dex": frozenset({"-a", "-d", "--autostart", "--environment"}),
+
+@dataclass(frozen=True)
+class _StarterRule:
+    options: _OptionTable
+    skip_operands: int = 0
+    command_options: frozenset[str] = frozenset()
+    command_options_anywhere: bool = False
+    command_markers: frozenset[str] = frozenset()
+    no_argv_command: bool = False
+    options_replace_operand: frozenset[str] = frozenset()
+
+
+_STARTER_RULES: dict[str, _StarterRule] = {
+    program: _StarterRule(options) for program, options in _STARTER_OPTIONS.items()
+} | {
+    "ssh": _StarterRule(_STARTER_OPTIONS["ssh"], skip_operands=1),
+    "flock": _StarterRule(_STARTER_OPTIONS["flock"], skip_operands=1),
+    "script": _StarterRule(_STARTER_OPTIONS["script"],
+                           command_options=frozenset({"-c", "--command"})),
+    "su": _StarterRule(_STARTER_OPTIONS["su"],
+                       command_options=frozenset({"-c", "--command"})),
+    "runuser": _StarterRule(
+        _STARTER_OPTIONS["runuser"], skip_operands=1,
+        command_options=frozenset({"-c", "--command"}), command_options_anywhere=True,
+        options_replace_operand=frozenset({"-u", "--user"})),
+    "find": _StarterRule(_STARTER_OPTIONS["find"],
+                         command_markers=frozenset({"-exec", "-execdir"})),
+    "machinectl": _StarterRule(_STARTER_OPTIONS["machinectl"], skip_operands=1),
+    "distrobox": _StarterRule(_STARTER_OPTIONS["distrobox"],
+                              command_markers=frozenset({"--"})),
+    "taskset": _StarterRule(
+        _STARTER_OPTIONS["taskset"], skip_operands=1,
+        options_replace_operand=frozenset({"-c", "--cpu-list"})),
+    "chrt": _StarterRule(_STARTER_OPTIONS["chrt"], skip_operands=1),
+    "at": _StarterRule(_STARTER_OPTIONS["at"], no_argv_command=True),
+    "batch": _StarterRule(_STARTER_OPTIONS["batch"], no_argv_command=True),
+    "osascript": _StarterRule(_STARTER_OPTIONS["osascript"], no_argv_command=True),
 }
+
+_TERMINAL_COMMAND_OPTIONS: Mapping[str, frozenset[str]] = {
+    "x-terminal-emulator": frozenset({"-e"}),
+    "gnome-terminal": frozenset({"--"}),
+    "ptyxis": frozenset({"--"}),
+    "kgx": frozenset({"--"}),
+    "konsole": frozenset({"-e"}),
+    "xterm": frozenset({"-e"}),
+    "alacritty": frozenset({"-e"}),
+    "wezterm": frozenset({"-e"}),
+    "tilix": frozenset({"-e"}),
+    "terminator": frozenset({"-x"}),
+    "xfce4-terminal": frozenset({"-x"}),
+}
+for _program, _command_options in _TERMINAL_COMMAND_OPTIONS.items():
+    _STARTER_RULES[_program] = _StarterRule(
+        _STARTER_OPTIONS[_program], command_options=_command_options)
+
+
+@dataclass(frozen=True)
+class _ParsedOptions:
+    at: int
+    used: frozenset[str]
+    command: tuple[str, ...] | None = None
+    valid: bool = True
 
 
 def on_for(env: Mapping[str, str]) -> bool:
@@ -359,53 +506,27 @@ def _starter_command(program: str, rest: Sequence[str]) -> list[str] | None:
             return None
         verb = words[found].casefold()
         words = words[found + 1:]
-    if program == "tmux":
-        at = _past_options(words, _TMUX_OPTION_VALUES.get(verb or "", frozenset()))
-        return words[at:] if at < len(words) else None
-    if program == "ssh":
-        at = _past_options(words, _STARTER_OPTION_VALUES[program])
-        return words[at + 1:] if at < len(words) else None
-    if program == "flock":
-        at = _past_options(words, _STARTER_OPTION_VALUES[program])
-        return words[at + 1:] if at < len(words) else None
-    if program in {"script", "su", "runuser"}:
-        for index, word in enumerate(words):
-            if word.casefold() in {"-c", "--command"} and index + 1 < len(words):
-                return [words[index + 1]]
-        if program == "runuser":
-            at = _past_options(words, _STARTER_OPTION_VALUES[program])
-            return words[at:] if at < len(words) else None
+    rule = (_StarterRule(_TMUX_OPTIONS.get(verb or "", _EMPTY_OPTIONS))
+            if program == "tmux" else _STARTER_RULES[program])
+    if rule.no_argv_command:
         return None
-    if program == "find":
-        for index, word in enumerate(words):
-            if word.casefold() in {"-exec", "-execdir"}:
-                return words[index + 1:]
-        return None
-    if program == "machinectl":
-        at = _past_options(words, _STARTER_OPTION_VALUES[program])
-        return words[at + 1:] if at < len(words) else None
-    if program == "distrobox":
-        return words[words.index("--") + 1:] if "--" in words else None
-    if program == "taskset":
-        at = _past_options(words, _STARTER_OPTION_VALUES[program])
-        has_list = any((word.startswith("-c") and not word.startswith("--"))
-                       or word.startswith("--cpu-list") for word in words[:at])
-        command_at = at if has_list else at + 1
-        return words[command_at:] if command_at < len(words) else None
-    if program == "chrt":
-        at = _past_options(words, _STARTER_OPTION_VALUES[program])
-        return words[at + 1:] if at < len(words) else None
-    if program in {"x-terminal-emulator", "gnome-terminal", "ptyxis", "kgx", "konsole",
-                   "xterm", "kitty", "alacritty", "wezterm", "foot", "tilix", "terminator",
-                   "xfce4-terminal"}:
-        for index, word in enumerate(words):
-            if word in {"-e", "-c", "-x", "--"} and index + 1 < len(words):
-                return words[index + 1:]
-    if program == "osascript":
-        return None  # another language: handled by _unreadable
-    if program in {"at", "batch"}:
-        return None  # commands arrive on stdin and are handled when present as a redirect
-    at = _past_options(words, _STARTER_OPTION_VALUES.get(program, frozenset()))
+    marker = next((index for index, word in enumerate(words)
+                   if word.casefold() in rule.command_markers), None)
+    if marker is not None:
+        return words[marker + 1:] or None
+    if rule.command_options_anywhere:
+        command = _command_option(words, rule.command_options)
+        if command is not None:
+            return command
+    parsed = _parse_options(words, rule.options, stop_at=rule.command_options)
+    if not parsed.valid:
+        return _unsafe_starter_words(words)
+    if parsed.command is not None:
+        return list(parsed.command)
+    skip = rule.skip_operands
+    if parsed.used & rule.options_replace_operand:
+        skip = 0
+    at = parsed.at + skip
     return words[at:] if at < len(words) else None
 
 
@@ -420,31 +541,119 @@ def _opener_argument(program: str, rest: Sequence[str]) -> str | None:
         if found is None:
             return None
         words = words[found + 1:]
-    if program == "open":
-        for index, word in enumerate(words):
-            if word in {"-a", "-b"} and index + 1 < len(words):
-                return words[index + 1]
-    at = _past_options(words, _OPENER_OPTION_VALUES.get(program, frozenset()))
-    return words[at] if at < len(words) else None
+    target_options = frozenset({"-a", "-b"}) if program == "open" else frozenset()
+    parsed = _parse_options(words, _OPENER_OPTIONS[program], stop_at=target_options)
+    if not parsed.valid:
+        unsafe = _unsafe_starter_words(words)
+        return unsafe[0] if unsafe else None
+    if parsed.command is not None:
+        return parsed.command[0]
+    return words[parsed.at] if parsed.at < len(words) else None
 
 
-def _past_options(words: Sequence[str], valued: frozenset[str]) -> int:
+def _command_option(words: Sequence[str], options: frozenset[str]) -> list[str] | None:
+    for index, word in enumerate(words):
+        lowered = word.casefold()
+        if lowered in options and index + 1 < len(words):
+            return [words[index + 1]]
+        for option in options:
+            if lowered.startswith(option + "="):
+                return [word.partition("=")[2]]
+    return None
+
+
+def _parse_options(words: Sequence[str], table: _OptionTable, *,
+                   stop_at: frozenset[str] = frozenset()) -> _ParsedOptions:
     index = 0
+    used: set[str] = set()
     while index < len(words):
         word = words[index]
-        if word == "--":
-            return index + 1
+        if word == "--" and table.ends_options:
+            if "--" in stop_at:
+                return _ParsedOptions(index + 1, frozenset(used), tuple(words[index + 1:]))
+            return _ParsedOptions(index + 1, frozenset(used))
         if not word.startswith("-") or word == "-":
-            return index
-        if "=" in word:
-            index += 1
-        elif word in valued:
-            index += 2
-        elif any(len(option) == 2 and word.startswith(option) for option in valued):
-            index += 1
-        else:
-            index += 1
-    return index
+            return _ParsedOptions(index, frozenset(used))
+        parsed = _parse_option_word(words, index, table, stop_at)
+        if parsed is None:
+            return _ParsedOptions(index, frozenset(used), valid=False)
+        next_index, flags, command = parsed
+        used.update(flags)
+        if command is not None:
+            return _ParsedOptions(next_index, frozenset(used), command)
+        index = next_index
+    return _ParsedOptions(index, frozenset(used))
+
+
+def _parse_option_word(words: Sequence[str], index: int, table: _OptionTable,
+                       stop_at: frozenset[str]) \
+        -> tuple[int, tuple[str, ...], tuple[str, ...] | None] | None:
+    word = words[index]
+    if word.startswith("--"):
+        flag, separator, attached = word.partition("=")
+        kind = _option_kind(flag, table)
+        if kind is None or (separator and kind == "no-value"):
+            return None
+        if kind == "required-value" and not separator:
+            return _valued_option(words, index, flag, stop_at)
+        if kind == "optional-attached-value" and not separator:
+            return index + 1, (flag,), None
+        if flag in stop_at:
+            return index + 1, (flag,), (attached, *words[index + 1:])
+        return index + 1, (flag,), None
+
+    exact = _option_kind(word, table)
+    if exact is not None:
+        if exact == "required-value":
+            return _valued_option(words, index, word, stop_at)
+        return index + 1, (word,), None
+    if not table.short_clusters:
+        return None
+
+    flags: list[str] = []
+    for offset, letter in enumerate(word[1:], start=2):
+        flag = f"-{letter}"
+        kind = _option_kind(flag, table)
+        if kind is None:
+            return None
+        flags.append(flag)
+        if kind == "no-value":
+            continue
+        attached = word[offset:]
+        if attached:
+            command = (attached, *words[index + 1:]) if flag in stop_at else None
+            return index + 1, tuple(flags), command
+        if kind == "optional-attached-value":
+            return index + 1, tuple(flags), None
+        valued = _valued_option(words, index, flag, stop_at)
+        if valued is None:
+            return None
+        next_index, _ignored, command = valued
+        return next_index, tuple(flags), command
+    return index + 1, tuple(flags), None
+
+
+def _valued_option(words: Sequence[str], index: int, flag: str,
+                   stop_at: frozenset[str]) \
+        -> tuple[int, tuple[str, ...], tuple[str, ...] | None] | None:
+    if index + 1 >= len(words):
+        return None
+    command = tuple(words[index + 1:]) if flag in stop_at else None
+    return index + 2, (flag,), command
+
+
+def _option_kind(flag: str, table: _OptionTable) -> str | None:
+    if flag in table.no_value:
+        return "no-value"
+    if flag in table.required_value:
+        return "required-value"
+    if flag in table.optional_attached_value:
+        return "optional-attached-value"
+    return None
+
+
+def _unsafe_starter_words(words: Sequence[str]) -> list[str] | None:
+    return [next(iter(PERSON_NAMES))] if _has_person_token(words) else None
 
 
 def _has_person_token(values: Iterable[str]) -> bool:
