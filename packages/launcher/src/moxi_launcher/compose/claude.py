@@ -48,6 +48,11 @@ run file holds those settings with the key added (the user's file is read, never
 and the run file's `--settings` takes the place of the user's, so the argv holds one. A
 terminal or headless launch, or one in another mode, carries no key.
 
+**A tool limit** (`tool_limit`, `moxi_launcher.tool_limit`) composes `--permission-mode
+dontAsk` and `--allowedTools` with the tool names its list admits, over whatever the
+launch's rows set, and stamps the list for turns' tool-list guard. The launch records the
+rows as asked, so a fork or a replay composes the limit again.
+
 **No positional word follows a flag.** The opening prompt comes right after the command
 (and `-p`), before every flag, and begins with its header line, so no flag placed later
 can take it as a value. `--remote-control`, whose value is optional, goes out as
@@ -59,7 +64,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import catalog
+from .. import catalog, tool_limit
 from . import common
 from .common import Composition, Context, NoBrief, NotYet, PromptFile
 
@@ -109,6 +114,8 @@ def mode(values: Mapping[str, object], ctx: Context) -> str:
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one Claude launch. Pure: reads only `values` and `ctx`."""
     values = common.with_defaults(HARNESS, values)
+    asked = values
+    values = tool_limit.composed(HARNESS, values)
     if catalog.is_set(values.get("resume")):
         raise catalog.Refused("resume", "resume is not a value a launch sets",
                               "resume a session with moxi launcher resume")
@@ -195,7 +202,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                         notes_dir=str(values.get("notes_dir") or "") or None,
                         granted=common.commands(values),
                         options=ctx.options(values))
-    recorded = common.recorded(HARNESS, values, mode_, fit.not_applied)
+    env.update(tool_limit.stamps(HARNESS, values, cwd))
+    recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,

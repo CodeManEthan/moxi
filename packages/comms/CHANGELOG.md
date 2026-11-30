@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- The group `moxi.turns.report_routes` has comms' entry `session`, the object
+  `moxi_comms.grants:ROUTE`, the route a granted sender's report is posted through.
+  Its `claim(grant)` answers one string carrying the grant id and the credential, and
+  its `deliver(claim, invocation, text)` answers None when posted, else the reason.
+  A post that got no answer answers its reason as a refusal does.
+- `revoke_grant` revokes a granted sender and frees its name. An unknown id does
+  nothing. The daemon's start, the reconcile of send-only names, and `moxi doctor`
+  revoke a grant whose claiming process is gone, whose launch has ended, or which
+  stayed unclaimed past the bound it was given. A launch the launcher does not list
+  is left alone, including one that failed before it had a process.
+- `deliver` posts one message from a granted sender to its recipient, with
+  `[no reply]`, and hands the invocation id to the recipient with the message. It
+  answers once the daemon has accepted the post, with the reason nothing was posted,
+  or that the post left and no answer came back. A revoked grant, a wrong credential,
+  or a send aimed at anyone else is refused `grant-refused` before the post. The
+  daemon's hello lists `granted-senders`, and a refusal of such a send is
+  `grant-refused` (1117).
+- The first `claim` of a granted sender returns its credential once. comms stores only
+  the hash, and the credential is left out of the result's representation. A second
+  claim, an unknown grant, a revoked grant, or one still unclaimed past the bound it
+  was given is refused `grant-refused`. The late one is revoked, which frees the name.
+- Granted senders: `grant_sender` records a launch's sender name, formed as a scoped
+  sender's name is (`builder-subconscious@acme` for `builder@acme` and the word
+  `subconscious`), and returns the grant's id. A name a live session holds, a send-only
+  name, a word a module declares for a scoped sender, or a name an unrevoked grant
+  already holds is refused `grant-conflict`, and the reason names what holds it. While
+  the grant stands, no session binds the name, no program registers it and nobody mails
+  it. comms.db moves to schema step 7 at its next write; a comms older than this one
+  can't open it afterwards, so a downgrade needs the store's backup.
 - A comms launch nested under another harness session waits for its own turns endpoint
   instead of taking the ancestor's. If its Codex adapter fails during startup, its
   adapter log names the cause before the host stops.

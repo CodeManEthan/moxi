@@ -2,14 +2,15 @@
 launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                      [--declaration ID] [catalog flags] [-- extra]
+                      [--child NAME ...] [--declaration ID] [catalog flags] [-- extra]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                          [catalog flags] [--json]
+                          [--child NAME ...] [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
-    moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N]
-                      [--before TIME] [--json]
-    moxi launcher presets [list | show NAME | check] [--project KEY] [--json]
+    moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N] [--before TIME]
+                      [--json]
+    moxi launcher presets [list | show NAME | show child.NAME | check] [--project KEY]
+                          [--json]
     moxi launcher presets set seat|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]
     moxi launcher presets set rotation NAME [KEY=VALUE ...] [--unset KEY ...] [--json]
     moxi launcher presets remove seat|project|rotation NAME [--json]
@@ -18,6 +19,8 @@ launched.
     moxi launcher handoff take [FILE] [--key KEY] [--json]
     moxi launcher handoffs [--key KEY] [--json]
     moxi launcher deliver REQUEST_ID --pid PID
+    moxi launcher fire INVOCATION
+    moxi launcher end-child REQUEST_ID
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
@@ -67,8 +70,9 @@ records a handoff as picked, this session's waiting one when no FILE is named, s
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
 for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal:
 the detached process that sends a terminal launch's
-first turn. `wait` is internal too: a headless launch's waiter, which runs its harness and
-writes its end.
+first turn. `fire` and `end-child` are internal too: the detached process that launches a
+child a prompt fired, and the one that ends a child. `wait` is internal too: a headless
+launch's waiter, which runs its harness and writes its end.
 
 The acts on a launched session: `relaunch` arms a relaunch of this session (`--self`), or
 relaunches another as one of its directors with a handoff for its new session, shows a
@@ -226,6 +230,7 @@ def _request(args: argparse.Namespace):
                              typed=dict(parsed.values), extra=tuple(parsed.extra),
                              tail=parsed.tail,
                              off_posture=args.off_posture, left_out=left_out,
+                             children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
                              declaration=getattr(args, "declaration", None))
 
@@ -454,27 +459,44 @@ def _presets(args: argparse.Namespace, prog: str) -> int:
         if args.kind == "rotation":
             return _rotation_remove(args)
         return _presets_remove(args, presets)
+    from . import children
+
     found = presets.read()
     if args.action == "show":
         return _presets_show(args, found)
+    cat = children.Catalogue.of(found.children)
+    kids = [_child_row(cat, name) for name in cat.names()]
     from . import rotation
 
     entries = rotation.entries(found)
     if args.json:
         print(_dump({"file": str(found.path), "defaults": dict(found.defaults),
                      "presets": [_preset_json(p) for p in found.all()],
+                     "children": kids,
                      "rotation": [e.as_json() for e in entries]}))
         return codes.OK
-    if not found.all() and not entries:
+    if not found.all() and not kids and not entries:
         print(f"no presets in {found.path}", file=sys.stderr)
         return codes.OK
     for preset in found.all():
         print(f"{preset.where:<28} {str(preset.harness or '-'):<8} {_place(preset)}")
+    for kid in kids:
+        print(f"{'child.' + kid['name']:<28} {'-':<8} {kid['origin']}")
     if entries:
         problems = _rotation_problems(found)
         for item in entries:
             print(rotation.line(item, [p for p in problems if p.where == item.where]))
     return codes.OK
+
+
+def _child_row(cat, name: str) -> dict:
+    """A child preset's line: its name and where it came from (`user`, the shipping
+    module, or the modules that ship it twice)."""
+    if name in cat.user:
+        return {"name": name, "origin": "user"}
+    if name in cat.conflicts:
+        return {"name": name, "origin": "conflict: " + ", ".join(cat.conflicts[name])}
+    return {"name": name, "origin": cat.modules[name].origin}
 
 
 def _rotation_problems(found) -> list:
@@ -543,7 +565,23 @@ def _place(preset) -> str:
 def _presets_show(args: argparse.Namespace, found) -> int:
     from . import agent_names, catalog, presets
 
+    from . import children
+
     kind, _, name = args.name.partition(".")
+    if kind == children.TABLE and name:
+        shown_child = children.show(children.Catalogue.of(found.children), name)
+        if args.json:
+            print(_dump(shown_child))
+            return codes.OK
+        print(f"[child.{name}]   # from {shown_child['origin']}")
+        values = dict(shown_child["values"])
+        report = values.pop("report")
+        for key, value in values.items():
+            print(f"{key} = {catalog.toml_literal(value)}")
+        print(f"\n[child.{name}.report]")
+        for key, value in report.items():
+            print(f"{key} = {catalog.toml_literal(value)}")
+        return codes.OK
     if kind == "rotation" and name:
         return _rotation_show(args, found, name)
     if kind in presets.KINDS and name:
@@ -838,6 +876,18 @@ def _deliver(args: argparse.Namespace, prog: str) -> int:
     return first.deliver(args.request_id, pid=args.pid)
 
 
+def _fire(args: argparse.Namespace, prog: str) -> int:
+    from . import firing
+
+    return firing.fire(args.invocation)
+
+
+def _end_child(args: argparse.Namespace, prog: str) -> int:
+    from . import firing
+
+    return firing.end(args.request_id)
+
+
 # -- acts on launched sessions --------------------------------------------------------------
 
 
@@ -1034,6 +1084,8 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "handoff": _handoff,
     "handoffs": _handoffs,
     "deliver": _deliver,
+    "fire": _fire,
+    "end-child": _end_child,
     "wait": _wait,
     "relaunch": _relaunch,
     "exit-session": _exit_session,
@@ -1065,7 +1117,11 @@ def _launch_flags(parser: argparse.ArgumentParser) -> None:
                         help="allow a permission row that differs from your default")
     parser.add_argument("--leave-out", action="append", metavar="ROW",
                         help="leave the catalog row ROW out of this launch, whatever "
-                             "[defaults] or the preset sets; give it once per row")
+                             "[defaults] or the preset sets, or a child preset turned on "
+                             "there as child.NAME; give it once per row")
+    parser.add_argument("--child", action="append", metavar="NAME",
+                        help="turn the child preset NAME on for this launch, with its "
+                             "saved settings; give it once per child")
 
 
 LAUNCH_EPILOG = ("Any flag of the launcher's or the harness's catalog may follow; "
@@ -1206,6 +1262,15 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     deliver.add_argument("request_id", metavar="REQUEST_ID", help="the launch's request id")
     deliver.add_argument("--pid", type=int, required=True, metavar="PID",
                          help="the pid the session runs as")
+    fire = verbs.add_parser("fire", help="internal: launch a child a prompt fired",
+                            description="Internal: launch the child of one firing and tell "
+                                        "its parent how it went.")
+    fire.add_argument("invocation", metavar="INVOCATION", help="the firing's invocation id")
+    end_child = verbs.add_parser("end-child", help="internal: end a child session",
+                                 description="Internal: revoke a child launch's granted "
+                                             "sender and exit its session.")
+    end_child.add_argument("request_id", metavar="REQUEST_ID",
+                           help="the child launch's request id")
     wait = verbs.add_parser("wait", help="internal: run a headless launch's harness and "
                                          "write its end",
                             description="Internal: the waiter of a headless launch. Start "

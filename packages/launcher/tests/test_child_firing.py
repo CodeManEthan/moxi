@@ -1,0 +1,612 @@
+"""A launch's children fired at its prompts and ended: the child rows turns calls, the
+detached firing process against a stand-in turns, the one path that ends a child, the
+child mark in park, restore and crash discovery, and the check against Codex's hook
+limit."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+
+import pytest
+
+from moxi_launcher import (children, firing, first, fork, listen_children, listeners, live,
+                           store)
+
+turns = first.turns_api(quiet=True)
+if turns is None:
+    pytest.skip("turns is not installed", allow_module_level=True)
+
+PARENT_SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
+CHILD_SID = "9a8b7c6d-1111-4222-8333-444455556666"
+REPORT_ENV = turns.REPORT_ENV
+
+
+@dataclass
+class Event:
+    """A session event as turns hands one to a listener."""
+
+    event: str
+    harness: str
+    session_id: str | None
+    env: dict[str, str] = field(default_factory=dict)
+    text: str | None = None
+    own: bool | None = None
+    delivery_by: str | None = None
+    delivery_senders: tuple | None = None
+    cwd: str | None = "/work"
+    invocation: str | None = None
+    child: str | None = None
+    end: str | None = None
+    reason: str | None = None
+
+
+def child(name="sub", **over):
+    """A child as a launch row records it: every key at its default, then `over`."""
+    settings = {k: (list(s.default) if isinstance(s.default, list) else s.default)
+                for k, s in children.KEYS.items()}
+    settings.pop("from", None)
+    settings.update(trigger="prompt-submit", hold="until-report", lifetime="until-report",
+                    target=["slot"], brief="look", hold_cap_s=120)
+    report = {k: s.default for k, s in children.REPORT_KEYS.items()}
+    report["to"] = "parent"
+    settings["report"] = {**report, **over.pop("report", {})}
+    settings["rows"] = {}
+    settings.update(over)
+    return {"preset": name, "origin": "user", **settings}
+
+
+@pytest.fixture
+def conn():
+    conn = store.connect()
+    yield conn
+    conn.close()
+
+
+@pytest.fixture(autouse=True)
+def claimed(monkeypatch):
+    """Every event's endpoint holds the launch its stamp names: the claim itself is
+    `test_listeners`'."""
+    def claim(event, conn):
+        rid = event.env.get(listeners.REQUEST_ENV)
+        return store.get(conn, rid) if rid else None
+    monkeypatch.setattr(listeners, "claim", claim)
+
+
+@pytest.fixture(autouse=True)
+def slots_here(monkeypatch):
+    """Slots run here, whatever this machine has."""
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "CONDITIONS",
+                        {**catalog.CONDITIONS, "slots-here": lambda harness: None})
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """The firings and ends the rows start, in place of detached processes."""
+    seen = {"jobs": [], "ends": []}
+    monkeypatch.setattr(firing, "start",
+                        lambda job, env=None: seen["jobs"].append(job))
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row, env=None: seen["ends"].append(row.request_id))
+    return seen
+
+
+def parent(conn, request_id="p1", kids=(), identity="builder@acme", harness="claude"):
+    return store.insert(conn, request_id=request_id, by="someone", harness=harness,
+                        target="slot", cwd="/work",
+                        values={"mode": "interactive", "children": list(kids)},
+                        argv=["claude"], env={listeners.REQUEST_ENV: request_id},
+                        posture="operator", session_id=PARENT_SID if harness == "claude"
+                        else None, identity=identity).row
+
+
+def child_launch(conn, request_id="c1", *, invocation="inv-1", name="sub",
+                 lifetime="until-report", grant="g-1", parent_sid=PARENT_SID,
+                 session_id=CHILD_SID):
+    duty = json.dumps({"invocation": invocation, "grant": grant, "child": name})
+    return store.insert(conn, request_id=request_id, by="someone", harness="claude",
+                        target="slot", cwd="/work", values={"mode": "interactive"},
+                        argv=["claude"], env={listeners.REQUEST_ENV: request_id,
+                                              REPORT_ENV: duty},
+                        posture="operator", session_id=session_id, child_of=parent_sid,
+                        child=name, lifetime=lifetime).row
+
+
+def prompt(request_id="p1", **over):
+    base = {"text": "fix the bug", "own": True}
+    base.update(over)
+    return Event("prompt", "claude", PARENT_SID, {listeners.REQUEST_ENV: request_id}, **base)
+
+
+# -- wait_ms ------------------------------------------------------------------------------
+
+
+def test_wait_ms_is_the_longest_hold_with_the_flight_bound(conn):
+    parent(conn, kids=[child("a", hold_cap_s=50), child("b", hold_cap_s=200),
+                       child("c", trigger="none", hold_cap_s=900)])
+    assert listen_children.wait_ms({listeners.REQUEST_ENV: "p1"}) == 210_000
+
+
+def test_wait_ms_is_none_for_no_launch_or_no_child(conn):
+    parent(conn)
+    assert listen_children.wait_ms({listeners.REQUEST_ENV: "p1"}) is None
+    assert listen_children.wait_ms({}) is None
+    assert listen_children.wait_ms({listeners.REQUEST_ENV: "nope"}) is None
+
+
+# -- the prompt row -----------------------------------------------------------------------
+
+
+def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
+    parent(conn, kids=[child("sub"), child("quiet", trigger="none")])
+    out = listen_children.prompt(prompt())
+    assert len(out) == 1 and isinstance(out[0], turns.Fired)
+    fired = out[0]
+    assert (fired.child, fired.hold, fired.wait_s, fired.lifetime) \
+        == ("sub", "until-report", 120.0, "until-report")
+    assert fired.launch_s >= 120 + 10
+    [job] = started["jobs"]
+    assert job.invocation == fired.invocation and job.parent == PARENT_SID
+    assert (job.parent_request, job.prompt, job.name, job.failed) \
+        == ("p1", "fix the bug", "sub", None)
+    second = listen_children.prompt(prompt())
+    assert second[0].invocation != fired.invocation
+
+
+def test_a_prompt_not_the_persons_fires_only_own_and_deliveries(conn, started):
+    parent(conn, kids=[child("own"), child("all", trigger_prompts="own-and-deliveries")])
+    out = listen_children.prompt(prompt(own=False, delivery_by="comms",
+                                        delivery_senders=("someone@acme",)))
+    assert [f.child for f in out] == ["all"]
+    assert listen_children.prompt(prompt(own=False)) is None
+
+
+def test_a_delivery_from_the_launchs_own_children_fires_nothing(conn, started):
+    parent(conn, kids=[child("all", trigger_prompts="own-and-deliveries")])
+    mine = prompt(own=False, delivery_by="comms", delivery_senders=("builder-all@acme",))
+    assert listen_children.prompt(mine) is None
+    mixed = prompt(own=False, delivery_by="comms",
+                   delivery_senders=("builder-all@acme", "someone@acme"))
+    assert [f.child for f in listen_children.prompt(mixed)] == ["all"]
+
+
+def test_a_reason_at_the_trigger_is_told_once_without_starting_a_firing(conn, started):
+    parent(conn, kids=[child("sub")], identity=None)
+    out = listen_children.prompt(prompt())
+    line = "[child sub not started: the session has no comms name for its report to reach]"
+    assert out == [line] and started["jobs"] == []
+    assert listen_children.prompt(prompt()) is None and started["jobs"] == []
+
+
+def test_a_changed_trigger_reason_is_told_once_and_a_cleared_reason_fires(
+        conn, started, monkeypatch):
+    parent(conn, kids=[child("sub")])
+    reasons = iter(["first reason", "first reason", "second reason", None])
+    monkeypatch.setattr(listen_children, "trigger_problem", lambda child, row: next(reasons))
+    assert listen_children.prompt(prompt()) == ["[child sub not started: first reason]"]
+    assert listen_children.prompt(prompt()) is None
+    assert listen_children.prompt(prompt()) == ["[child sub not started: second reason]"]
+    fired = listen_children.prompt(prompt())
+    assert len(fired) == 1 and fired[0].child == "sub" and len(started["jobs"]) == 1
+
+
+def test_a_prompt_of_no_launch_fires_nothing(conn, started):
+    assert listen_children.prompt(prompt(request_id="nope")) is None
+    assert started["jobs"] == []
+
+
+# -- the ending rows ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def alive(monkeypatch):
+    monkeypatch.setattr(live, "alive", lambda row: True)
+
+
+def test_a_childs_turn_ends_an_until_report_child(conn, started):
+    child_launch(conn, "c1")
+    child_launch(conn, "c2", lifetime="with-parent", session_id="other-sid")
+    parent(conn)
+    for rid in ("c1", "c2", "p1"):
+        listen_children.turn(Event("turn", "claude", CHILD_SID,
+                                   {listeners.REQUEST_ENV: rid}))
+    assert started["ends"] == ["c1"]
+
+
+def test_an_invocation_end_ends_its_until_report_child(conn, started, alive):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1")
+    child_launch(conn, "c2", invocation="inv-2", session_id="other-sid")
+    listen_children.invocation(Event("invocation", "claude", PARENT_SID,
+                                     {listeners.REQUEST_ENV: "p1"}, invocation="inv-2",
+                                     child="sub", end="capped"))
+    assert started["ends"] == ["c2"]
+
+
+def test_a_parents_end_ends_each_child_still_running(conn, started, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1")
+    child_launch(conn, "c2", session_id="other-sid", invocation="inv-2")
+    child_launch(conn, "c3", session_id="third-sid", parent_sid="someone-else")
+    monkeypatch.setattr(live, "alive", lambda row: row.request_id != "c2")
+    listen_children.gone(Event("gone", "claude", PARENT_SID, {listeners.REQUEST_ENV: "p1"},
+                               reason="exit"))
+    assert started["ends"] == ["c1"]
+
+
+def _run_ends_in_place(monkeypatch):
+    ended = []
+
+    class Comms:
+        def revoke_grant(self, grant):
+            pass
+
+    def exit_session(sid, *, mode):
+        ended.append((sid, mode))
+        return type("R", (), {"data": {"outcome": "exited"}})()
+
+    monkeypatch.setattr(
+        firing, "start_end",
+        lambda row, env=None: firing.end_child(row, turns=FakeTurns(), comms=Comms(),
+                                                exit_session=exit_session))
+    return ended
+
+
+def test_a_cap_ends_its_mid_turn_child_without_waiting_for_quiet(conn, monkeypatch, alive):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1")
+    ended = _run_ends_in_place(monkeypatch)
+    listen_children.invocation(Event("invocation", "claude", PARENT_SID,
+                                     {listeners.REQUEST_ENV: "p1"}, invocation="inv-1",
+                                     child="sub", end="capped"))
+    assert ended == [(CHILD_SID, "child")]
+
+
+def test_a_parents_end_ends_its_mid_turn_child_without_waiting_for_quiet(
+        conn, monkeypatch, alive):
+    parent(conn)
+    child_launch(conn, "c1")
+    ended = _run_ends_in_place(monkeypatch)
+    listen_children.gone(Event("gone", "claude", PARENT_SID,
+                               {listeners.REQUEST_ENV: "p1"}, reason="exit"))
+    assert ended == [(CHILD_SID, "child")]
+
+
+# -- the firing process -------------------------------------------------------------------
+
+
+class FakeSession:
+    def __init__(self, turns):
+        self.turns = turns
+
+    def report_ended(self, invocation, end, reason=None, *, by=None):
+        self.turns.calls.append(("ended", invocation, end, reason))
+        return self.turns.answer(invocation)
+
+    def launched(self, invocation, launch, *, session_id=None):
+        self.turns.calls.append(("launched", invocation, launch, session_id))
+        return self.turns.answer(invocation)
+
+    def invocation(self, invocation):
+        self.turns.calls.append(("state", invocation))
+        return self.turns.states.pop(0) if self.turns.states else {"state": "ended",
+                                                                   "end": "superseded"}
+
+    def close(self):
+        pass
+
+
+class FakeTurns:
+    REPORT_ENV = REPORT_ENV
+    Duty = turns.Duty
+
+    def __init__(self, *, gone=False, unknown=0, state="open"):
+        self.calls: list = []
+        self.gone = gone
+        self.unknown = unknown
+        self.state = state
+        self.states: list = []
+
+    def find(self, *, session_id):
+        return None if self.gone else FakeSession(self)
+
+    def answer(self, invocation):
+        if self.unknown:
+            self.unknown -= 1
+            return {"taken": False, "state": "unknown", "end": None}
+        return {"taken": self.state == "open", "state": self.state, "end": None}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def job(invocation="inv-9", **over):
+    base = dict(invocation=invocation, parent=PARENT_SID, parent_request="p1",
+                harness="claude", cwd="/work", prompt="fix the bug", child=child("sub"),
+                launch_s=30.0, flight_s=10.0)
+    base.update(over)
+    return firing.Job(**base)
+
+
+def run(turns, the_job, **kw):
+    clock = Clock()
+    firing.write_job(the_job)
+    code = firing.fire(the_job.invocation, turns=turns, clock=clock, sleep=clock.sleep, **kw)
+    assert not firing.job_path(the_job.invocation).exists()
+    return code
+
+
+def test_the_firing_launches_and_tells_launched(conn):
+    parent(conn)
+    turns = FakeTurns()
+    seen = []
+
+    def launch(the_job, brief):
+        seen.append(brief)
+        return firing.Launched("c9", CHILD_SID)
+
+    assert run(turns, job(), launch=launch, ending=lambda row: "x") == 0
+    assert seen == ["look"]
+    assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
+
+
+def test_a_grant_comms_refuses_ends_the_firing_launch_failed(conn, monkeypatch):
+    parent(conn)
+    comms = FakeComms(refuse="builder-sub@acme can't be granted: a binding holds it")
+    monkeypatch.setattr(firing, "_comms", lambda given: comms)
+    turns = FakeTurns()
+    assert run(turns, job()) == 0
+    [call] = turns.calls
+    assert call == ("ended", "inv-9", "launch-failed",
+                    "builder-sub@acme can't be granted: a binding holds it")
+    assert comms.calls == [("grant", "builder@acme", "sub", comms.calls[0][3], 30.0)]
+
+
+def test_a_declining_builder_ends_declined(conn, monkeypatch):
+    parent(conn)
+    monkeypatch.setattr(children, "build_brief",
+                        lambda c, f: children.Brief(children.DECLINED))
+    turns = FakeTurns()
+    run(turns, job())
+    assert turns.calls == [("ended", "inv-9", "declined", None)]
+
+
+def test_a_failure_at_the_trigger_is_told_and_nothing_launches(conn):
+    turns = FakeTurns()
+    run(turns, job(failed="no slot"), launch=lambda j, b: pytest.fail("launched"))
+    assert turns.calls == [("ended", "inv-9", "launch-failed", "no slot")]
+
+
+def test_a_word_answered_unknown_is_asked_again_until_registered(conn):
+    parent(conn)
+    turns = FakeTurns(unknown=3)
+    run(turns, job(failed="no slot"))
+    assert [c[0] for c in turns.calls] == ["ended"] * 4
+
+
+def test_a_parent_gone_launches_nothing(conn):
+    turns = FakeTurns(gone=True)
+    run(turns, job(), launch=lambda j, b: pytest.fail("launched"))
+    assert turns.calls == []
+
+
+def test_a_launch_whose_invocation_ended_is_ended(conn):
+    parent(conn)
+    child_launch(conn, "c9", invocation="inv-9")
+    turns = FakeTurns(state="ended")
+    ended = []
+    run(turns, job(), launch=lambda j, b: firing.Launched("c9", CHILD_SID),
+        ending=lambda row: ended.append(row.request_id))
+    assert ended == ["c9"]
+
+
+def test_an_earlier_child_in_flight_is_waited_out_then_ended(conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    turns.states = [{"state": "in-flight", "end": None}] * 2
+    order = []
+    run(turns, job(), launch=lambda j, b: order.append("launch") or firing.Launched("c9"),
+        ending=lambda row: order.append(("end", row.request_id)))
+    assert [c for c in turns.calls if c[0] == "state"] == [("state", "inv-1")] * 3
+    assert order == [("end", "c1"), "launch"]
+
+
+# -- launching a child ---------------------------------------------------------------------
+
+
+class FakeComms:
+    """comms' granted senders, recorded: `refuse` makes the grant raise."""
+
+    def __init__(self, refuse=None):
+        self.refuse = refuse
+        self.calls: list = []
+
+    def grant_sender(self, recipient, word, launch, *, unclaimed_s):
+        self.calls.append(("grant", recipient, word, launch, unclaimed_s))
+        if self.refuse:
+            raise ValueError(self.refuse)
+        return "g-new"
+
+    def revoke_grant(self, grant):
+        self.calls.append(("revoke", grant))
+
+
+class Started:
+    """`fork.start`, recorded: answers a launch `outcome`, or raises `error`."""
+
+    def __init__(self, exit_code=0, error=None, reason=None):
+        self.exit_code, self.error, self.reason = exit_code, error, reason
+        self.calls: list = []
+
+    def __call__(self, session_id, **kw):
+        self.calls.append((session_id, kw))
+        if self.error is not None:
+            raise self.error
+        result = type("Result", (), {"exit_code": self.exit_code,
+                                     "request_id": kw["request_id"],
+                                     "session_id": CHILD_SID, "reason": self.reason,
+                                     "line": "launch failed"})()
+        return result, session_id
+
+
+def named_parent(conn):
+    return store.insert(conn, request_id="p1", by="someone", harness="claude",
+                        target="slot", cwd="/work",
+                        values={"mode": "interactive", "name": "lead", "children": []},
+                        argv=["claude"], env={listeners.REQUEST_ENV: "p1"},
+                        posture="operator", session_id=PARENT_SID,
+                        identity="builder@acme").row
+
+
+def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(conn):
+    named_parent(conn)
+    comms, start = FakeComms(), Started()
+    the_job = job(child=child("sub", report={"fields": ["Found"], "tries": 2},
+                              rows={"tool_limit": "read-only"}))
+    got = firing.launch_child(the_job, "the brief", turns=FakeTurns(), comms=comms,
+                              start=start)
+    [(sid, kw)] = start.calls
+    assert sid == PARENT_SID and kw["target"] == "slot" and kw["brief"] == "the brief"
+    assert got == firing.Launched(kw["request_id"], CHILD_SID)
+    assert comms.calls == [("grant", "builder@acme", "sub", kw["request_id"], 30.0)]
+    mark = kw["child"]
+    assert (mark.of, mark.name, mark.lifetime, mark.session_name) == (
+        PARENT_SID, "sub", "until-report", "sub-lead")
+    assert mark.rows["tool_limit"] == "listed"
+    assert "command:moxi turns report" in mark.rows["tool_limit_list"]
+    duty = json.loads(mark.stamps[REPORT_ENV])
+    assert (duty["invocation"], duty["grant"], duty["child"], duty["parent"]) == (
+        "inv-9", "g-new", "sub", PARENT_SID)
+    assert (duty["fields"], duty["tries"], duty["target"]) == (["Found"], 2, "parent")
+
+
+def test_a_child_that_reports_to_no_one_is_granted_nothing_and_stamped_no_duty(conn):
+    named_parent(conn)
+    comms, start = FakeComms(), Started()
+    firing.launch_child(job(child=child("sub", report={"to": "none"})), "b",
+                        turns=FakeTurns(), comms=comms, start=start)
+    assert comms.calls == [] and dict(start.calls[0][1]["child"].stamps) == {}
+
+
+@pytest.mark.parametrize("start", [Started(error=RuntimeError("slot 3 is held")),
+                                   Started(exit_code=1, reason="the harness did not start")])
+def test_a_launch_that_fails_revokes_the_grant_it_was_given(conn, start):
+    named_parent(conn)
+    comms = FakeComms()
+    with pytest.raises(firing.LaunchFailed) as caught:
+        firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
+    assert str(caught.value) in ("slot 3 is held", "the harness did not start")
+    assert comms.calls[-1] == ("revoke", "g-new")
+
+
+def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn):
+    named_parent(conn)
+    comms = FakeComms()
+    with pytest.raises(firing.LaunchFailed, match="target headless"):
+        firing.launch_child(job(child=child("sub", target=["headless"])), "b",
+                            turns=FakeTurns(), comms=comms, start=Started())
+    assert comms.calls == []
+
+
+def test_a_comms_that_grants_nothing_fails_the_launch(conn):
+    named_parent(conn)
+    with pytest.raises(firing.LaunchFailed, match="grants no senders"):
+        firing.launch_child(job(), "b", turns=FakeTurns(), comms=object(),
+                            start=Started())
+
+
+# -- ending a child -----------------------------------------------------------------------
+
+
+def test_ending_a_child_revokes_its_grant_then_exits_it(conn):
+    row = child_launch(conn, "c1", grant="g-7")
+    order = []
+
+    class Comms:
+        def revoke_grant(self, grant):
+            order.append(("revoke", grant))
+
+    def exit_session(sid, *, mode):
+        order.append(("exit", sid, mode))
+        return type("R", (), {"data": {"outcome": "exited"}})()
+
+    assert firing.end_child(row, turns=FakeTurns(), comms=Comms(),
+                            exit_session=exit_session) == "exited"
+    assert order == [("revoke", "g-7"), ("exit", CHILD_SID, "child")]
+
+
+def test_a_comms_with_no_revoke_leaves_the_grant_to_its_sweep(conn):
+    row = child_launch(conn, "c1")
+    assert firing.revoke_grant(row, turns=FakeTurns(), comms=object()) is False
+    plain = parent(conn)
+    assert firing.revoke_grant(plain, turns=FakeTurns(), comms=object()) is False
+
+
+def test_end_child_refuses_a_launch_that_is_no_child(conn):
+    parent(conn)
+    assert firing.end("p1") == 1
+    assert firing.end("nope") == 1
+
+
+def test_the_firing_process_env_drops_the_launchers_stamps():
+    env = {listeners.REQUEST_ENV: "p1", listeners.RELAUNCH_ENV: "1", "KEEP": "x"}
+    assert firing.process_env(env) == {"KEEP": "x"}
+
+
+def test_start_writes_the_job_and_spawns_fire(conn):
+    spawned = []
+    firing.start(job("inv-s"), env=dict(os.environ),
+                 spawn=lambda argv, **kw: spawned.append((argv, kw)))
+    [(argv, kw)] = spawned
+    assert argv[1:] == ["launcher", "fire", "inv-s"] and kw["detached"] is True
+    assert firing.read_job("inv-s").name == "sub"
+
+
+# -- the child mark -----------------------------------------------------------------------
+
+
+def test_a_child_launch_is_marked_and_no_other(conn):
+    assert fork.child_launch(child_launch(conn, "c1")) is True
+    assert fork.child_launch(parent(conn)) is False
+    assert fork.child_launch(None) is False
+
+
+# -- Codex's hook limit -------------------------------------------------------------------
+
+
+def _check(harness, **over):
+    values = {"trigger": "prompt-submit", "hold": "until-report", "lifetime": "until-report",
+              "delivery": "with-prompt",
+              "target": ["slot"], "brief": "look", "report": {"to": "parent"}, **over}
+    return children.check_child("sub", values, harness, available=lambda m: True,
+                                conditions=lambda n: True,
+                                hook_bounds=lambda: (10.0, 600.0))
+
+
+def test_a_codex_hold_reaching_the_hook_limit_is_refused(monkeypatch):
+    monkeypatch.setattr(children, "_check_tools", lambda *a: None)
+    assert _check("codex", hold_cap_s=588).settings["hold_cap_s"] == 588
+    with pytest.raises(children.ChildRefused) as caught:
+        _check("codex", hold_cap_s=589)
+    assert caught.value.code == "child-key"
+    assert "Codex's limit on a hook of 600 s" in caught.value.problem
+    assert "588 or less" in caught.value.hint
+    assert _check("claude", hold_cap_s=3000).settings["hold_cap_s"] == 3000
+
+
+def test_the_hook_bounds_come_from_turns():
+    bounds = children.codex_hook_bounds()
+    assert bounds is not None and bounds[1] == float(turns.CODEX_HOOK_LIMIT_S)
