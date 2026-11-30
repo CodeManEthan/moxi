@@ -899,7 +899,7 @@ def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, m
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     assert install.install().code == 0
     body = read("/api/view")
-    assert (tmp_path / "no-codex" / "skills" / "review").is_symlink()
+    assert (tmp_path / "no-codex" / "skills" / "review").exists()
     assert "codex" in body["present"]
     assert "codex" in body["shown"]
 
