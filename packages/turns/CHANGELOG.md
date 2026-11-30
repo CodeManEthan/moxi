@@ -38,10 +38,14 @@
   covers `shell` as well as `bash`, no-nested-agents `subagent` as well as `task`, and
   `touched_files` reads OpenCode 2's `write` and `edit` by their `path` field.
 - The doctor's "OpenCode plugin" row names a plugin that is missing, or whose settings
-  name a ping that isn't there, and fails a placed plugin OpenCode can't load (a
-  named-export-only plugin OpenCode 2 refuses, or one that isn't valid JavaScript).
-  A guard on reads as running "opencode in the plugin" while the plugin is in place
-  and OpenCode is installed.
+  name a ping that isn't there, and passes only when OpenCode reports the guard plugin
+  active by its id `moxi.turns.guards`, asked by a short dry run whose log names loaded
+  and failed plugins. It fails a placed plugin OpenCode reports failed (its setup
+  throws, a named-export-only plugin OpenCode 2 refuses, or one that isn't valid
+  JavaScript), naming OpenCode's reason. When OpenCode can't be asked, the Node module
+  parse is only a fallback: it can fail such a module, but at best the row warns that
+  activation is unconfirmed, and never passes. A guard on reads as running "opencode
+  in the plugin" while the plugin is in place and OpenCode is installed.
 - `moxi doctor turns` reads the installed OpenCode's version (`opencode --version`): its
   OpenCode row is ok on 1.x, fails on 2 or later, where turns' host doesn't run on
   OpenCode 2 yet (turns' guards still hold there through its plugin), and warns when

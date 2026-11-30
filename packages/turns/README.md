@@ -273,9 +273,12 @@ with `--pure` (or `OPENCODE_PURE=1`) loads no plugin and is unguarded. `moxi uni
 turns` takes the two files out and leaves the folder and the files OpenCode writes into
 its config folder (`package.json`, `node_modules` and the rest). Where OpenCode is
 installed, `moxi doctor turns` names a plugin that is missing, or whose settings name a
-ping that isn't there. On OpenCode 2, turns' guard plugin loads and refuses covered
-calls; turns' host doesn't run on OpenCode 2 yet, and the doctor's OpenCode binary row
-fails there.
+ping that isn't there. Its plugin row passes only when a short dry run of OpenCode
+reports the guard plugin active by its id `moxi.turns.guards`; a plugin OpenCode
+reports failed fails the row with OpenCode's reason, and when OpenCode can't be asked
+the row warns that activation is unconfirmed at best, never passes. On OpenCode 2,
+turns' guard plugin loads and refuses covered calls; turns' host doesn't run on
+OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
 
 ## Settings
 

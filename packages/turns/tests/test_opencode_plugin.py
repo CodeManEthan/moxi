@@ -6,8 +6,9 @@ And where turns places it: setup puts it and its settings file in the user's Ope
 plugin folder and removal takes them out; a session typed by hand and one under turns'
 host each load it from there, by OpenCode's loading rule under node and, where an
 OpenCode program is on this machine, by that OpenCode's own resolved config. The doctor
-asks OpenCode whether it loads the plugin, then falls back to importing the module with
-node. Where an OpenCode program is on PATH, a run of it whose model is a local stand-in
+asks OpenCode, by a short dry run, whether the guard plugin is active by its id, then
+falls back to importing the module with node, which can only warn that activation is
+unconfirmed. Where an OpenCode program is on PATH, a run of it whose model is a local stand-in
 that makes one shell call shows the placed plugin refusing that call, on OpenCode 1 and
 OpenCode 2 alike."""
 
@@ -299,7 +300,7 @@ def some_opencode(monkeypatch):
 
 @pytest.fixture
 def opencode_cli(monkeypatch):
-    """A stand-in OpenCode whose plugin and config reports speak the current contract."""
+    """A stand-in OpenCode whose dry run and config reports speak the current contract."""
     original_run = subprocess.run
     report = {"outcome": "loaded", "commands": []}
 
@@ -308,25 +309,28 @@ def opencode_cli(monkeypatch):
             return original_run(argv, *args, **kwargs)
         report["commands"].append(list(argv[1:]))
         if argv[1:] == ["--version"]:
-            return subprocess.CompletedProcess(argv, 0, "1.19.6\n", "")
-        if argv[1:3] == ["plugin", "list"]:
+            return subprocess.CompletedProcess(argv, 0, "opencode v2.4.3\n", "")
+        if argv[1] == "run":
             target = plugins_dir() / opencode_plugin.PLUGIN_FILE
             loading = (f'timestamp=x level=INFO msg="loading plugin" id={target} '
                        f'entrypoint={target.as_uri()}\n')
             if report["outcome"] == "loaded":
-                return subprocess.CompletedProcess(argv, 0, "No plugins found\n", loading)
+                return subprocess.CompletedProcess(argv, 1, "", loading)
             if report["outcome"] == "named":
                 reason = ("Plugin must export a default definition with an id and an "
                           "effect or setup function.")
                 failed = (f'timestamp=x level=WARN message="failed to load plugin" '
                           f'target={target} cause="Cause([Fail({reason})])"\n')
-                return subprocess.CompletedProcess(argv, 0, "No plugins found\n",
-                                                   loading + failed)
+                return subprocess.CompletedProcess(argv, 1, "", loading + failed)
             if report["outcome"] == "invalid":
                 failed = (f'timestamp=x level=WARN message="failed to load plugin" '
                           f'target={target} cause="Cause([Die(BuildMessage: Unexpected ,)])"\n')
-                return subprocess.CompletedProcess(argv, 0, "No plugins found\n",
-                                                   loading + failed)
+                return subprocess.CompletedProcess(argv, 1, "", loading + failed)
+            if report["outcome"] == "setup-throws":
+                failed = ('timestamp=x level=WARN message="failed to load plugin" '
+                          'plugin.id=moxi.turns.guards '
+                          'cause="Cause([Die(Error: setup-failed-test)])"\n')
+                return subprocess.CompletedProcess(argv, 1, "", loading + failed)
             return subprocess.CompletedProcess(argv, 2, "", "no plugin report\n")
         if argv[1:] == ["debug", "config"]:
             if report["outcome"] == "config":
@@ -707,7 +711,7 @@ def test_the_row_names_a_missing_plugin_where_opencode_is(some_opencode):
     assert row.fix == "moxi install turns"
 
 
-def test_the_row_passes_once_opencode_reports_it_loaded_without_node(
+def test_the_row_passes_once_opencode_reports_it_active_without_node(
         some_opencode, opencode_cli, monkeypatch):
     opencode_plugin.place()
     monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
@@ -716,8 +720,8 @@ def test_the_row_passes_once_opencode_reports_it_loaded_without_node(
     assert row.detail == f"in {plugins_dir()}; every OpenCode run loads it but one started with --pure"
     assert [r.name for r in opencode.rows()] == ["OpenCode binary (experimental host)",
                                                  "OpenCode plugin"]
-    assert opencode_cli["commands"][0] == [
-        "plugin", "list", "--standalone", "--print-logs", "--log-level", "info"]
+    assert ["run", "--standalone", "--print-logs", "--log-level", "info", "--model",
+            "nonexistent/no", "hello"] in opencode_cli["commands"]
 
 
 @pytest.mark.parametrize("settings", [None, "not json", {"ping": []},
@@ -754,6 +758,31 @@ def test_the_row_fails_on_a_named_export_only_plugin_opencode_2_reports_rejected
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be loaded" in row.detail
     assert "must export a default definition" in row.detail and "unguarded" in row.detail
+    assert row.fix == "moxi install turns"
+
+
+def test_the_row_fails_when_opencode_reports_its_setup_threw(
+        some_opencode, opencode_cli, monkeypatch):
+    opencode_plugin.place()
+    (plugins_dir() / opencode_plugin.PLUGIN_FILE).write_text(
+        'export default { id: "moxi.turns.guards", '
+        'setup() { throw new Error("setup-failed-test") } }\n')
+    opencode_cli["outcome"] = "setup-throws"
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "can't be loaded" in row.detail
+    assert "setup-failed-test" in row.detail and "unguarded" in row.detail
+    assert row.fix == "moxi install turns"
+
+
+@needs_node
+def test_the_row_only_warns_when_opencode_cant_be_asked_and_node_confirms_the_shape(
+        some_opencode, opencode_cli):
+    opencode_plugin.place()
+    opencode_cli["outcome"] = "silent"
+    row = opencode_plugin.row()
+    assert row.state == "warn" and "unconfirmed" in row.detail
+    assert "moxi.turns.guards" in row.detail and "active" in row.detail
     assert row.fix == "moxi install turns"
 
 

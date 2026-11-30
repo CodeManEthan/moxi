@@ -716,7 +716,7 @@ def test_the_plugin_row_is_ok_on_opencode_2(turns_env, monkeypatch, tmp_path):
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
-    monkeypatch.setattr(opencode_plugin, "_opencode_loadability",
+    monkeypatch.setattr(opencode_plugin, "_opencode_activation",
                         lambda binary, target, env: (True, ""))
     opencode_plugin.place()
     plugin = opencode.rows()[1]
