@@ -17,6 +17,9 @@
   1,048,576-token window) from Meta's docs; and `muse-wonder-1.0-contributor`, Muse Code's
   Contributor-mode Muse Wonder, with its 1,048,576-token window and no price, since Meta
   publishes none. Muse Wonder Full has no published id or window and stays unknown.
+- `refresh_usage` now renders its text from its structured value alone. The value gains
+  `history_days` and `own_zone`, and usage publishes the tool's render for the
+  connector contract check.
 - The page is rebuilt as tabs: Overview, Windows, Sessions, Projects (Folders without
   projects) and Prices, a tab for each session you open (`+ Open…` or `/`), and Compare
   for two of them. The one-column page, its filter line, its chart and its sections that
