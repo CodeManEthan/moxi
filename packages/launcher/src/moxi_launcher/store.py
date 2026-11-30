@@ -839,12 +839,21 @@ def set_state(conn: sqlite3.Connection, request_id: str, state: str, *,
         allowed = leaving
     at = at or now()
     with _writing(conn):
-        _write_facts(conn, request_id, facts, at)
-        cursor = conn.execute(
-            f"UPDATE launches SET state = ?, reason = ?, updated_at = ? "
-            f"WHERE request_id = ? AND state IN ({', '.join('?' * len(allowed))})",
-            (state, reason, at, request_id, *allowed))
-        return cursor.rowcount == 1
+        return _move_state(conn, request_id, state, reason=reason, leaving=allowed,
+                           at=at, **facts)
+
+
+def _move_state(conn: sqlite3.Connection, request_id: str, state: str, *,
+                reason: str | None, leaving: Iterable[str], at: str,
+                **facts: Any) -> bool:
+    """Move a launch row while the caller holds its store's write transaction."""
+    allowed = tuple(leaving)
+    _write_facts(conn, request_id, facts, at)
+    cursor = conn.execute(
+        f"UPDATE launches SET state = ?, reason = ?, updated_at = ? "
+        f"WHERE request_id = ? AND state IN ({', '.join('?' * len(allowed))})",
+        (state, reason, at, request_id, *allowed))
+    return cursor.rowcount == 1
 
 
 def set_facts(conn: sqlite3.Connection, request_id: str, *, at: str | None = None,

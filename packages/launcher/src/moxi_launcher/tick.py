@@ -115,6 +115,9 @@ COMMANDS_MAX = (1, 32)
 COMMANDS_MAX_DEFAULT = 4
 COMMAND_WALL_CLOCK_S = (60, 86400)
 COMMAND_WALL_CLOCK_DEFAULT_S = 14400
+#: Characters whose meaning in `cmd.exe` prevents a batch file from preserving an argv
+#: word boundary. Plain spaces are safe because `subprocess.list2cmdline` quotes them.
+BATCH_ARGV_SPECIAL = frozenset('&|<>^%!"()\r\n')
 #: How many ended jobs `queue list` shows.
 LIST_ENDED = 10
 GIT_WAIT_S = 10.0
@@ -295,6 +298,7 @@ class _Tick:
             return
         if row.state == "failed":
             if job.is_command:
+                self._end_command_tree(row)
                 self._fail_command(job, row.reason or "spawn-failed",
                                    f"its command could not be started: "
                                    f"{row.reason or 'spawn-failed'}",
@@ -560,10 +564,33 @@ class _Tick:
         bound_s = int((job.last_run or {}).get("bound_s") or
                       command_bound_for(job, self.settings)[0])
         child_env = dict(os.environ if self.env is None else self.env)
-        inserted = store.insert(
-            self.conn, request_id=request_id, by=job.actor, harness="command",
-            target="headless", cwd=job.cwd, values={waiter.BOUND: bound_s},
-            argv=job.command, env={}, posture="")
+        from . import targets
+
+        try:
+            program = targets.find(job.command[0], child_env)
+        except targets.NoCommand:
+            exc = targets.NoCommand(job.command[0], "the command")
+            self._fail_command(job, exc.code, _words(exc), expect=("launching",),
+                               request_id=request_id)
+            return None
+        command = [program, *job.command[1:]]
+        if program.lower().endswith(targets.BATCH_ENDINGS) and any(
+                BATCH_ARGV_SPECIAL.intersection(word) for word in command[1:]):
+            self._fail_command(
+                job, "batch-argv",
+                f"{program} can't take these words through a batch file safely; "
+                "run an .exe, or pass the words another way",
+                expect=("launching",), request_id=request_id)
+            return None
+        try:
+            inserted = store.insert(
+                self.conn, request_id=request_id, by=job.actor, harness="command",
+                target="headless", cwd=job.cwd, values={waiter.BOUND: bound_s},
+                argv=command, env={}, posture="")
+        except store.TooLarge as exc:
+            self._fail_command(job, "too-large", str(exc), expect=("launching",),
+                               request_id=request_id)
+            return None
         if not inserted.new:
             row = inserted.row
             if row.state == "failed":
@@ -580,8 +607,13 @@ class _Tick:
         launch = SimpleNamespace(request_id=request_id, deliverer_env=self.env,
                                  cwd=job.cwd, conn=self.conn, env=child_env)
         try:
-            pid = waiter.start(launch, job.command, output)
+            pid = waiter.start(launch, command, output)
         except (OSError, TimeoutError) as exc:
+            targets.fail(self.conn, request_id, targets.SPAWN_FAILED,
+                         f"{program} was not started: {exc}")
+            row = store.get(self.conn, request_id)
+            if row is not None:
+                self._end_command_tree(row)
             self._fail_command(job, "spawn-failed", str(exc), expect=("launching",),
                                request_id=request_id)
             return None
@@ -597,6 +629,17 @@ class _Tick:
         self.data["launched"].append({"job": job.job_id, "entry": "command",
                                       "request_id": request_id})
         return new
+
+    @staticmethod
+    def _end_command_tree(row: store.LaunchRow) -> None:
+        """End a command launch's recorded process tree before its job releases room."""
+        if row.pid is None or row.pid_started is None:
+            return
+        from moxi import proc
+
+        from . import headless
+
+        headless.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)))
 
     def _start(self, job: queue_store.Job, item: rotation.Entry, *,
                request_id: str | None = None) -> queue_store.Job | None:

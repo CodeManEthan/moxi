@@ -103,19 +103,36 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
     """Start the harness detached, its output appended to `output`, and write its
     `started`; or end the row `failed`, `spawn-failed`, and return None. A row no longer
     `spawning` (its target gave up waiting) gets no harness: one started is ended."""
-    from . import targets
+    from . import headless, targets
 
-    try:
-        pid = targets._spawn(list(command), detached=True, output=output,
-                             env=dict(os.environ if env is None else env), cwd=cwd)
-    except OSError as exc:
+    start_exc = None
+    pid = None
+    moved = False
+    with store._writing(conn):
+        row = store.get(conn, request_id)
+        if row is None or row.state != "spawning":
+            return None
+        try:
+            pid = targets._spawn(list(command), detached=True, output=output,
+                                 env=dict(os.environ if env is None else env), cwd=cwd)
+        except OSError as exc:
+            start_exc = exc
+        else:
+            ident = proc.identity(pid)
+            moved = store._move_state(
+                conn, request_id, "started", reason=None, leaving=("spawning",),
+                at=store.now(), pid=pid,
+                pid_started=ident.started if ident is not None else None)
+    if start_exc is not None:
         targets.fail(conn, request_id, targets.SPAWN_FAILED,
-                     f"{command[0]} could not be started: {exc}")
+                     f"{command[0]} could not be started: {start_exc}")
         return None
-    targets._on_started(conn, request_id, pid)
-    row = store.get(conn, request_id)
-    if row is None or row.pid != pid:
-        targets._end_process(pid)
+    if not moved or pid is None:
+        ident = proc.identity(pid) if pid is not None else None
+        if ident is not None:
+            headless.end_tree(ident)
+        elif pid is not None:
+            targets._end_process(pid)
         return None
     return pid
 

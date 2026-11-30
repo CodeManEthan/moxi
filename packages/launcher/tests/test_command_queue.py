@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import exit as codes
 from moxi import proc
 from moxi_dev.testing import wait_for
 
@@ -94,6 +95,26 @@ def test_a_command_refuses_every_agent_only_row(tmp_path, field, value, code):
         conn.close()
 
 
+@pytest.mark.parametrize(("flag", "code"), [
+    ("--max-budget-usd", "command-takes-no-max-budget-usd"),
+    ("--run-limit-s", "command-takes-no-run-limit-s"),
+    ("--run-limit-calls", "command-takes-no-run-limit-calls"),
+])
+def test_the_cli_refuses_zero_for_an_agent_only_command_flag(
+        tmp_path, capsys, monkeypatch, flag, code):
+    monkeypatch.chdir(tmp_path)
+    assert cli.main([
+        "queue", "add", "--command", flag, "0", "--",
+        sys.executable, "-c", "pass",
+    ]) == codes.USAGE
+    assert f"[{code}]" in capsys.readouterr().err
+    conn = store.connect()
+    try:
+        assert queue_store.jobs(conn) == []
+    finally:
+        conn.close()
+
+
 def test_a_command_needs_argv_and_argv_needs_command(tmp_path):
     with pytest.raises(queue.QueueRefused) as no_argv:
         queue.add(queue.Asked(command=True, caller_cwd=str(tmp_path)))
@@ -147,7 +168,7 @@ def test_nonzero_fails_and_keeps_a_notice_with_argv_status_and_log(tmp_path):
     assert "seven command" in text and "exit 7" in text and "Run log:" in text
 
 
-def test_a_missing_program_ends_spawn_failed(tmp_path):
+def test_a_missing_program_ends_not_found(tmp_path):
     work_dir = tmp_path / "missing"
     work_dir.mkdir()
     queue.add(queue.Asked(command=True, argv=(str(tmp_path / "not-a-program"),),
@@ -155,7 +176,122 @@ def test_a_missing_program_ends_spawn_failed(tmp_path):
                           notify="lead"))
     run_tick()
     ended = find("missing")
-    assert ended.state == "failed" and ended.reason == "spawn-failed"
+    assert ended.state == "failed" and ended.reason == "not-found"
+    conn = store.connect()
+    try:
+        [notice] = [event for event in queue_store.events(conn, ended.seq)
+                    if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert "the command can't be started" in notice.detail["text"]
+
+
+def test_a_waiter_start_timeout_fails_the_launch_before_a_late_waiter_can_run(
+        tmp_path, monkeypatch):
+    ran = tmp_path / "ran.txt"
+    program = script(tmp_path, "import pathlib, sys\npathlib.Path(sys.argv[1]).write_text('ran')\n")
+    add_command(tmp_path, "late", program, str(ran))
+
+    def timed_out(*args, **kwargs):
+        raise TimeoutError("late waiter")
+
+    monkeypatch.setattr(waiter, "start", timed_out)
+    run_tick()
+    ended = find("late")
+    conn = store.connect()
+    try:
+        launch = store.get(conn, ended.request_id)
+        assert ended.state == "failed" and ended.reason == "spawn-failed"
+        assert launch is not None and launch.state == "failed"
+        assert waiter.begin(conn, ended.request_id, ended.command, cwd=ended.cwd,
+                            output=tmp_path / "late.log") is None
+    finally:
+        conn.close()
+    assert not ran.exists()
+
+
+def test_an_argv_past_the_launch_store_cap_fails_and_the_next_job_runs(tmp_path):
+    oversized_dir = tmp_path / "oversized"
+    oversized_dir.mkdir()
+    queue.add(queue.Asked(
+        command=True, argv=(sys.executable, "-c", "pass", "x" * store.CAP),
+        job_id="oversized", cwd=str(oversized_dir), caller_cwd=str(tmp_path),
+        notify="lead"))
+    program = script(tmp_path, "pass\n")
+    add_command(tmp_path, "valid", program)
+
+    tick.tick(room_api=None, teller=None)
+    oversized = find("oversized")
+    assert oversized.state == "failed" and oversized.reason == "too-large"
+    conn = store.connect()
+    try:
+        notices = [event for event in queue_store.events(conn, oversized.seq)
+                   if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert len(notices) == 1 and "argv_json" in notices[0].detail["text"]
+    assert wait_ended("valid").state == "done"
+    run_tick()
+
+
+def test_a_command_runs_the_resolved_batch_path_and_plain_spaces_stay_one_word(
+        tmp_path, monkeypatch):
+    work_dir = tmp_path / "resolved-work"
+    work_dir.mkdir()
+    resolved = tmp_path / "only-on-path.CMD"
+    queue.add(queue.Asked(command=True, argv=("only-on-path", "two words"),
+                          job_id="resolved", cwd=str(work_dir),
+                          caller_cwd=str(tmp_path), notify="lead"))
+    seen = {}
+    monkeypatch.setattr(targets, "find", lambda command, env: str(resolved))
+
+    def start(launch, command, output):
+        seen["command"] = list(command)
+        store.set_state(launch.conn, launch.request_id, "started",
+                        leaving=("spawning",), pid=999999, pid_started=1.0)
+        return 999999
+
+    monkeypatch.setattr(waiter, "start", start)
+    run_tick()
+    running = find("resolved")
+    conn = store.connect()
+    try:
+        launch = store.get(conn, running.request_id)
+    finally:
+        conn.close()
+    assert running.state == "running"
+    assert seen["command"] == [str(resolved), "two words"]
+    assert launch is not None and launch.argv == [str(resolved), "two words"]
+
+
+@pytest.mark.parametrize("character", tuple('&|<>^%!"()\r\n'))
+def test_a_batch_command_refuses_words_cmd_cannot_pass_safely(
+        tmp_path, monkeypatch, character):
+    work_dir = tmp_path / "batch-work"
+    work_dir.mkdir()
+    resolved = tmp_path / "unsafe.bat"
+    queue.add(queue.Asked(command=True, argv=("unsafe", f"left{character}right"),
+                          job_id="unsafe", cwd=str(work_dir),
+                          caller_cwd=str(tmp_path), notify="lead"))
+    monkeypatch.setattr(targets, "find", lambda command, env: str(resolved))
+
+    def must_not_start(*args, **kwargs):
+        raise AssertionError("an unsafe batch argv was started")
+
+    monkeypatch.setattr(waiter, "start", must_not_start)
+    run_tick()
+    ended = find("unsafe")
+    conn = store.connect()
+    try:
+        notices = [event for event in queue_store.events(conn, ended.seq)
+                   if event.kind == "notice"]
+        assert store.get(conn, ended.request_id) is None
+    finally:
+        conn.close()
+    assert ended.state == "failed" and ended.reason == "batch-argv"
+    assert len(notices) == 1
+    text = notices[0].detail["text"]
+    assert str(resolved) in text and "run an .exe, or pass the words another way" in text
 
 
 @pytest.mark.parametrize("check_status", [0, 9])

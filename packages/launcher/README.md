@@ -1187,13 +1187,17 @@ settings, each a flag of `queue add`:
 
 ### Command jobs
 
-`--command -- ARGV` queues a command instead of an agent launch. Its argv runs as given,
-with no shell, in `--cwd` (the folder where `queue add` runs by default). It needs no
+`--command -- ARGV` queues a command instead of an agent launch. Its program is resolved
+on the child's PATH at run time, then its argv runs with no shell in `--cwd` (the folder
+where `queue add` runs by default). It needs no
 brief, harness, model, effort, preset, target, add-dir, budget or declaration; giving one
 is refused. Its work defaults to `command`. At most `queue.commands_max` command jobs run
 at once (1 to 32, default 4); they take no room from rotation entries, and agent jobs take
 no command room. With no `--wall-clock-s`, `queue.command_wall_clock_s` supplies the
-bound (60 to 86400 seconds, default 14400).
+bound (60 to 86400 seconds, default 14400). A program resolved as a Windows `.cmd` or
+`.bat` file may take plain spaces in an argument, but a word containing `cmd.exe` syntax
+is refused (`batch-argv`) because a batch file cannot preserve that argv safely; use an
+`.exe`, or pass those words another way.
 
 A merge, check and finish are three jobs joined by `--after`:
 
@@ -1208,8 +1212,9 @@ A merge, check and finish are three jobs joined by `--after`:
 conflicting merge fails `mrg-x`, tells the lead and holds the check. `rounds check` exits
 non-zero when the check fails, so `fin-x` waits with the failed dependency until someone
 removes it and `chk-x` tells the lead. A clean chain needs no lead turn. The argv has no
-shell interpretation, so a pipe or `&&` is passed as an ordinary argument, not run as
-syntax.
+shell interpretation for native executables, so a pipe or `&&` is passed as an ordinary
+argument, not run as syntax. Batch files are refused when an argument contains such
+syntax, as described above.
 
 A job's settings hold on every harness it may run on: each harness of its list, or, for
 `any`, each harness with a rotation entry in rotation that takes its work. A row one of

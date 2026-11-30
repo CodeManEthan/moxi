@@ -238,7 +238,7 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
     """Check and add one command job while `add` holds the store connection."""
     for name, flag in COMMAND_TAKES_NO.items():
         value = getattr(asked, name)
-        if value not in (None, (), [], False):
+        if value is not None and value != () and value != []:
             row = name.removesuffix("_file")
             raise QueueRefused(f"command-takes-no-{row.replace('_', '-')}",
                                f"a command job takes no {flag}",
