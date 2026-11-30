@@ -1411,6 +1411,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
+| `defaults.brief` | `[]` | lines every build's commission block carries, in every project, before the project's own `brief` lines; a project's `brief` adds to them, it doesn't replace them; shipped empty, and the config check refuses a value that is not a list of strings |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), and `lanes`, the lanes it sends checks to (see Lanes) |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
@@ -1431,7 +1432,8 @@ you move them.
 
 The file also takes `worktree_dir`, where `commission` puts a build's worktree, and in
 a project's table `into`, the branch its builds land on, `brief`, lines added to every
-commission block for a build in it, and `check`, `{ command = "...", timeout_s = N }`,
+commission block for a build in it after the `defaults.brief` lines every build carries,
+and `check`, `{ command = "...", timeout_s = N }`,
 the command `moxi rounds check` runs at a build's tip. The command is split as a shell
 would split it and run with no shell; its words may hold `{round}`, `{stage}`,
 `{repo}`, `{root}`, `{branch}`, `{tip}` and `{into}`, filled in for the build. With no
@@ -1926,7 +1928,7 @@ round has marks or a project it is weighed against has a checklist: the design g
 lists the items to mark; the design's verification gives the marks, the skills they
 name and every item to check the marks against; a build, its verification and a report
 step of your own give the marks and their skills. The commission block carries the same
-line above the repo's `brief` lines. A mark whose item the checklist no longer has is
+line above the brief lines. A mark whose item the checklist no longer has is
 said so and names no skill. A round with no design step that builds in another project,
 and marked none of its items, is told that project's items in the commission block and
 the build's verification. In `next --json` a group's `checklist` holds `marked`,

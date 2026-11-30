@@ -22,6 +22,11 @@
 - The moxi-rounds skill's "Writing a ruling" says to give the operator's words in
   `--said`, to ask back for an ask that is missing, and, reading a ruling, to ask which
   where its sentence and the words kept with it read differently.
+- New setting `defaults.brief`: lines every build's commission block carries, in every
+  project, printed before the project's own `brief` lines. A project's `brief` adds to
+  them rather than replacing them, and `build_setting(..., "brief")` gives both, the
+  defaults first. It ships empty, and the config check refuses a value that is not a list
+  of strings, as it does a project's `brief`.
 - A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
   one string, split with no shell, and names the packages a change reaches: every
   unit whose own checks the change could alter, dependents included. It prints one
