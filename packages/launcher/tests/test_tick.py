@@ -1145,14 +1145,16 @@ def test_a_rate_limited_brief_retries_after_backoff_then_completes(
             for e in retries] == [(1, 60, "429 Too Many Requests")]
 
 
-def test_five_rate_limited_briefs_fail_with_the_last_error(usage, brief, tmp_path):
+def test_six_rate_limited_attempts_fail_and_hold_the_lane_at_the_cap(
+        usage, brief, tmp_path):
     write_rotation(("c1", HARNESS_B, 1))
     add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--harness", HARNESS_B)
     launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
     now = datetime.now(timezone.utc)
     run_tick(usage, launcher, at=now)
-    delays = [60, 120, 240, 480]
-    for attempt in range(1, 6):
+    delays = [60, 120, 240, 480, 900]
+    for attempt in range(1, 7):
         job = find("j")
         error = f"HTTP 429 Too Many Requests, attempt {attempt}"
         write_brief_result(job.request_id, "error", error)
@@ -1160,9 +1162,10 @@ def test_five_rate_limited_briefs_fail_with_the_last_error(usage, brief, tmp_pat
         comms = Comms()
         run_tick(usage, launcher, comms=comms, at=now)
         job = find("j")
-        if attempt == 5:
+        if attempt == 6:
             assert (job.state, job.reason) == ("failed", "brief-failed")
             assert error in comms.sent[0][2]
+            assert find("k").state == "waiting"
             break
         assert job.state == "waiting"
         now += timedelta(seconds=delays[attempt - 1])
@@ -1171,9 +1174,57 @@ def test_five_rate_limited_briefs_fail_with_the_last_error(usage, brief, tmp_pat
     conn = store.connect()
     try:
         retries = [e for e in queue_store.events(conn, job.seq) if e.kind == "retry"]
+        backoffs = [e for e in queue_store.events(conn, job.seq)
+                    if e.kind == "lane-backoff"]
+        until = tick.lane_backoff(conn, "c1", at=now)
     finally:
         conn.close()
     assert [e.detail["delay_s"] for e in retries] == delays
+    assert [e.detail["delay_s"] for e in backoffs] == [*delays, 900]
+    assert until == now + timedelta(seconds=900)
+    run_tick(usage, launcher, at=now + timedelta(seconds=899))
+    assert find("k").state == "waiting"
+    run_tick(usage, launcher, at=now + timedelta(seconds=900))
+    assert find("k").state == "running"
+
+
+def test_answer_error_answer_through_the_adapter_settles_failed(
+        usage, brief, tmp_path, monkeypatch):
+    from moxi_comms.adapters.codex import CodexAdapter
+    from moxi_launcher.listeners import REQUEST_ENV
+
+    job = launched(usage, brief, tmp_path)
+    monkeypatch.setenv(REQUEST_ENV, job.request_id)
+    writer = SimpleNamespace(
+        agent=SimpleNamespace(qualified="worker@project"),
+        log=SimpleNamespace(warning=lambda *args: None))
+    CodexAdapter._record_turn_result(
+        writer, "answer", phase="brief", brief_completed=True)
+    CodexAdapter._record_turn_result(
+        writer, "error", "the tool server crashed", phase="later",
+        brief_completed=True)
+    CodexAdapter._record_turn_result(
+        writer, "answer", phase="later", brief_completed=True)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["error"]) == (
+        "failed", "turn-failed", "the tool server crashed")
+
+
+@pytest.mark.parametrize("handoff_state", ["done", "left"])
+def test_a_plain_harness_error_takes_precedence_over_its_hand_off(
+        usage, brief, tmp_path, handoff_state):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text(f"state: {handoff_state}\n")
+    write_run_log(job.request_id, "API Error: 529 overloaded\n")
+    end_row(job.request_id, 1)
+    now = datetime.now(timezone.utc)
+    run_tick(usage, at=now)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "waiting", "backoff a1 until " + store.stamp(now + timedelta(seconds=60)),
+        "rate-limited")
 
 
 def test_a_wrapped_host_stopped_before_its_brief_fails(usage, brief, tmp_path):

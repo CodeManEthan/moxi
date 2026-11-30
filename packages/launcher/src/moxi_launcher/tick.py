@@ -64,7 +64,7 @@ third such hand-off in a row that no wrap-up asked for `failed` `hand-off-loop`;
 error before the session ends, `failed` with the turn's error; a turn error reported as
 HTTP 429 or 529, `server_overloaded`, at capacity, overloaded, or the harness's own
 rate-limit error, `waiting` for another launch under the same job id and a fresh brief,
-through five attempts; non-zero
+through five retries after the first attempt; non-zero
 while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
 non-zero, `failed` `exit <n>` (or `signal <n>`). A continuation starts fresh with the
 brief and the last run's hand-off when it wrote one. A run is ended only by its one
@@ -73,11 +73,13 @@ no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event n
 reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or `entry`, and
 who ended the run).
 
-Each retry writes an event with the attempt, error and delay. Its rotation entry launches
-nothing new during that delay: 60 seconds for the first rate-limited attempt, doubling
-to at most 900 seconds. A launch whose brief turn completes resets the entry's delay. An
-adapter that cannot identify a turn error as rate-limited reports an ordinary failure,
-which is never retried and never releases jobs waiting with `--after`.
+Each retry writes an event with the attempt, error and delay. Every rate-limited attempt
+also writes the lane's backoff, including the final attempt after the job exhausts its
+retries. Its rotation entry launches nothing new during that delay: 60 seconds for the
+first rate-limited attempt, doubling to at most 900 seconds. A launch whose brief turn
+completes resets the entry's delay. An adapter that cannot identify a turn error as
+rate-limited reports an ordinary failure, which is never retried and never releases jobs
+waiting with `--after`.
 
 A command job never continues: status 0 is `done`; non-zero, a signal, `spawn-failed`, a
 wall clock or a lost waiter is `failed`, told with its first argv words and run log. Its
@@ -146,9 +148,9 @@ COMMANDS_MAX = (1, 32)
 COMMANDS_MAX_DEFAULT = 4
 COMMAND_WALL_CLOCK_S = (60, 86400)
 COMMAND_WALL_CLOCK_DEFAULT_S = 14400
-#: A rate-limited brief gets this many total attempts. Its lane waits from the first
-#: delay, doubling to the cap until a brief completes on that lane.
-BRIEF_ATTEMPTS = 5
+#: A rate-limited brief gets this many retries after its first attempt. Its lane waits
+#: from the first delay, doubling to the cap until a brief completes on that lane.
+BRIEF_RETRIES = 5
 BRIEF_BACKOFF_S = 60
 BRIEF_BACKOFF_MAX_S = 900
 #: Characters whose meaning in `cmd.exe` prevents a batch file from preserving an argv
@@ -1145,15 +1147,13 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         recorded = brief.read(str(request_id), env=env)
         if recorded is not None:
             turn_result = recorded
-        elif handoff.state is not None and (row is None or not brief.wrapped_headless(row.argv)):
-            turn_result = brief.Result(completed=True, brief_completed=True)
         elif not end.get("lost") or (row is not None and brief.wrapped_headless(row.argv)):
             turn_result = brief.from_end(
                 str(request_id), argv=row.argv if row is not None else (), status=status,
                 signal=signal, slot=bool(end.get("slot")), env=env)
     retry_attempt = 0
-    retry_delay = 0
-    retry_until: datetime | None = None
+    backoff_delay = 0
+    backoff_until: datetime | None = None
     if moved:
         state, reason, outcome = "failed", "off-branch", "off-branch"
         tell, behind = f"failed (off-branch: {moved}).", True
@@ -1169,13 +1169,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             if (prior.get("end") or {}).get("outcome") == "rate-limited")
         failure_cause = ("brief-failed" if turn_result.phase == "brief"
                          else "turn-failed")
-        if turn_result.rate_limited and retry_attempt < BRIEF_ATTEMPTS:
-            state, reason, outcome = "waiting", "rate-limited", "rate-limited"
+        if turn_result.rate_limited:
             entry = str(run.get("entry") or job.entry or "")
             streak = 0 if turn_result.brief_completed else lane_retry_streak(conn, entry)
-            retry_delay = min(BRIEF_BACKOFF_S * (2 ** streak),
-                              BRIEF_BACKOFF_MAX_S)
-            retry_until = moment + timedelta(seconds=retry_delay)
+            backoff_delay = min(BRIEF_BACKOFF_S * (2 ** streak),
+                                BRIEF_BACKOFF_MAX_S)
+            backoff_until = moment + timedelta(seconds=backoff_delay)
+        if turn_result.rate_limited and retry_attempt <= BRIEF_RETRIES:
+            state, reason, outcome = "waiting", "rate-limited", "rate-limited"
         else:
             state, reason, outcome = "failed", failure_cause, failure_cause
             tell, behind = f"failed ({failure_cause}: {turn_result.error}).", True
@@ -1256,11 +1257,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     if turn_result is not None and turn_result.brief_completed:
         events.append(queue_store.NewEvent("brief-completed", {
             "entry": run.get("entry") or job.entry, "request_id": request_id}))
-    if retry_until is not None:
-        events.append(queue_store.NewEvent("retry", {
+    if backoff_until is not None:
+        backoff = {
             "entry": run.get("entry") or job.entry, "request_id": request_id,
             "attempt": retry_attempt, "error": turn_result.error,
-            "delay_s": retry_delay, "until": store.stamp(retry_until)}))
+            "delay_s": backoff_delay, "until": store.stamp(backoff_until)}
+        if state == "waiting":
+            events.append(queue_store.NewEvent("retry", backoff))
+        events.append(queue_store.NewEvent("lane-backoff", backoff))
     if cut:
         events.append(queue_store.NewEvent("cut-off", {**cut, "request_id": request_id}))
     if tell:
@@ -1296,16 +1300,17 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
 
 
 def lane_retry_streak(conn, entry: str) -> int:
-    """The retries on `entry` since its latest completed brief."""
-    count = 0
+    """The rate-limited attempts on `entry` since its latest completed brief."""
+    attempts: set[str] = set()
     for event in queue_store.events_log(conn):
         if event.detail.get("entry") != entry:
             continue
         if event.kind == "brief-completed":
             break
-        if event.kind == "retry":
-            count += 1
-    return count
+        if event.kind in ("lane-backoff", "retry"):
+            request_id = event.detail.get("request_id")
+            attempts.add(str(request_id) if request_id else f"event:{event.id}")
+    return len(attempts)
 
 
 def lane_backoff(conn, entry: str, *, at: datetime | None = None) -> datetime | None:
@@ -1313,7 +1318,7 @@ def lane_backoff(conn, entry: str, *, at: datetime | None = None) -> datetime | 
     moment = at or datetime.now(timezone.utc)
     for event in queue_store.events_log(conn):
         if event.detail.get("entry") != entry \
-                or event.kind not in ("brief-completed", "retry"):
+                or event.kind not in ("brief-completed", "lane-backoff", "retry"):
             continue
         if event.kind == "brief-completed":
             return None

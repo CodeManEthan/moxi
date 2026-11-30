@@ -583,7 +583,8 @@ class CodexAdapter(HarnessAdapter):
 
     def _record_turn_result(self, outcome: str, error: str | None = None, *,
                             phase: str, brief_completed: bool) -> None:
-        """Write the launcher's latest-turn record when this adapter belongs to one."""
+        """Write the launcher's turn record, keeping its first error, when this adapter
+        belongs to one."""
         from moxi import files, modules
 
         found = modules.load("launcher", interface=4)
@@ -591,6 +592,13 @@ class CodexAdapter(HarnessAdapter):
             return
         path = found.api.turn_result_path()
         if path is None:
+            return
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("outcome") in (
+                "aborted", "error", "refusal"):
             return
         record = {"outcome": outcome, "error": error, "turn": phase,
                   "brief_completed": brief_completed}

@@ -1,6 +1,7 @@
 """A queued launch's harness-turn result.
 
-The comms headless adapter writes the authoritative latest turn for a wrapped launch.
+The comms headless adapter writes each answer until the authoritative first turn error
+for a wrapped launch.
 Plain headless harnesses report their one turn through their exit status and run log.
 This is the queue's one adapter over both forms: it returns a completed turn, an ordinary
 turn failure, or a rate-limited turn failure.
@@ -27,7 +28,7 @@ _RATE_LIMIT = re.compile(
 
 @dataclass(frozen=True)
 class Result:
-    """The latest harness turn: completed, or failed with one-line `error`."""
+    """The recorded harness turn: completed, or failed with one-line `error`."""
 
     completed: bool
     error: str | None = None
@@ -38,7 +39,7 @@ class Result:
 
 
 def result_path(request_id: str, env: Mapping[str, str] | None = None) -> Path:
-    """The latest-turn adapter record for `request_id`, whether or not it exists."""
+    """The harness-turn adapter record for `request_id`, whether or not it exists."""
     return targets.runs_dir(env) / f"{request_id}{RESULT_SUFFIX}"
 
 
@@ -77,7 +78,7 @@ def read(request_id: str, *, env: Mapping[str, str] | None = None) -> Result | N
 
 def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: object,
              slot: bool = False, env: Mapping[str, str] | None = None) -> Result:
-    """Adapt a launch end to its latest harness-turn result.
+    """Adapt a launch end to its harness-turn result.
 
     A wrapped headless launch must have written its authoritative record. A plain
     harness's zero exit (and a slot's observed end) means its opening turn completed;
@@ -93,6 +94,10 @@ def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: ob
                           rate_limited=is_rate_limited(error), reported=True)
         return Result(completed=False,
                       error="host stopped before its first turn completed", reported=True)
+    error = _log_error(request_id, env=env, fallback=False)
+    if error:
+        return Result(completed=False, error=error,
+                      rate_limited=is_rate_limited(error), reported=True)
     if status == 0 or slot:
         return Result(completed=True, brief_completed=True)
     fallback = (f"signal {signal}" if signal else
@@ -110,7 +115,8 @@ def wrapped_headless(argv: Sequence[str]) -> bool:
         for index in range(max(0, len(argv) - 1)))
 
 
-def _log_error(request_id: str, *, env: Mapping[str, str] | None = None) -> str | None:
+def _log_error(request_id: str, *, env: Mapping[str, str] | None = None,
+               fallback: bool = True) -> str | None:
     path = targets.run_log(request_id, env)
     try:
         with path.open("rb") as log_fh:
@@ -132,7 +138,7 @@ def _log_error(request_id: str, *, env: Mapping[str, str] | None = None) -> str 
     for line in reversed(lines):
         if is_rate_limited(line) or "error" in line.casefold() or "failed" in line.casefold():
             return one_line(line)
-    return one_line(lines[-1]) if lines else None
+    return one_line(lines[-1]) if fallback and lines else None
 
 
 def _json_error(value: Any) -> object | None:

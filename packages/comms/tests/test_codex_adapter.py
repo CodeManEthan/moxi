@@ -796,7 +796,7 @@ def test_a_brief_turn_error_keeps_the_harness_error(rig, headless):
     assert adapter.ended[0][2] == "429 Too Many Requests"
 
 
-def test_a_later_turn_error_replaces_the_completed_brief_result(rig, headless):
+def test_a_later_turn_error_is_reported_after_the_completed_brief(rig, headless):
     adapter = headless()
     recorded = []
     adapter._record_turn_result = lambda outcome, error=None, **facts: recorded.append(
@@ -809,6 +809,35 @@ def test_a_later_turn_error_replaces_the_completed_brief_result(rig, headless):
         ("answer", None, {"phase": "brief", "brief_completed": True}),
         ("error", "server_overloaded", {"phase": "later", "brief_completed": True}),
     ]
+
+
+def test_the_first_turn_error_survives_a_later_answer(
+        rig, headless, monkeypatch):
+    from moxi_launcher import brief as launcher_brief
+    from moxi_launcher.listeners import REQUEST_ENV
+
+    request_id = "answer-error-answer"
+    monkeypatch.setenv(REQUEST_ENV, request_id)
+    launcher_brief.result_path(request_id).parent.mkdir(parents=True, exist_ok=True)
+    adapter = headless()
+    recorded = []
+    record = adapter._record_turn_result
+
+    def record_and_count(outcome, error=None, **facts):
+        recorded.append((outcome, error, facts))
+        record(outcome, error, **facts)
+
+    monkeypatch.setattr(adapter, "_record_turn_result", record_and_count)
+    brief_turn_ends(adapter)
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("error", error="server_overloaded")
+    assert wait_until(lambda: len(recorded) == 2)
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("answer")
+    assert wait_until(lambda: len(recorded) == 3)
+    result = launcher_brief.read(request_id)
+    assert (result.completed, result.error, result.phase,
+            result.brief_completed) == (False, "server_overloaded", "later", True)
 
 
 def test_a_session_not_found_within_the_ready_bound_fails_the_brief(rig, headless):

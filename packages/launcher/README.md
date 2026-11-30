@@ -1343,16 +1343,17 @@ An agent job ends `done` only after its brief turn completes and no later harnes
 ends in error before the session ends. A headless session that ends `brief-failed`, whose
 host stops before its first turn completes, or whose later turn ends in a harness error
 ends `failed`; its notice gives the turn's error in one line, and jobs waiting with
-`--after` stay waiting. Claude, Codex, Grok and Muse report the latest turn through the
-same queued-run adapter. If an adapter cannot tell a rate limit from another turn error,
-the job fails without a retry.
+`--after` stay waiting. Claude, Codex, Grok and Muse report each answer through the same
+queued-run adapter until the first turn error, which later answers do not replace. If an
+adapter cannot tell a rate limit from another turn error, the job fails without a retry.
 
 HTTP 429 or 529, `server_overloaded`, "at capacity", another overloaded report, and a
 harness's own rate-limit error are retried. The job goes back to `waiting` under the same
 id and starts its brief afresh. Its rotation entry launches nothing new for 60 seconds,
 then 120, 240, 480 and at most 900 seconds for later failures in the same row. A brief
-turn that completes resets the entry's delay. Each retry is a queue event. Five
-rate-limited attempts end the job `failed` with the last error; until then a rate-limited
+turn that completes resets the entry's delay. Each retry is a queue event. The lane keeps
+its backoff after the sixth rate-limited attempt ends the job `failed`, capped at 900
+seconds. A job gets at most five retries after its first attempt, and a rate-limited
 attempt never releases a job waiting with `--after`.
 
 Every job ever added under a chain belongs to it until it ends, whatever later job
