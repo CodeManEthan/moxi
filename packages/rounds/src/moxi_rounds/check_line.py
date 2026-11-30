@@ -459,11 +459,13 @@ class Taken:
 
 class NotFree(Exception):
     """No place of the check lock can be taken now, and the run does not wait: `words`
-    says who holds it, how many wait, and the memory reading when it is short."""
+    says who holds it, how many wait, and the memory reading when it is short.
+    `timed_out` says a wait reached its time limit rather than refusing immediately."""
 
-    def __init__(self, words: str):
+    def __init__(self, words: str, *, timed_out: bool = False):
         super().__init__(words)
         self.words = words
+        self.timed_out = timed_out
 
 
 def _look(lock_path: Path, stack: ExitStack, *, at_once: int) -> tuple[list[Held],
@@ -603,9 +605,20 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int, at_once: 
     return words
 
 
+def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
+                   at_once: int, timeout_s: float) -> str:
+    """Why a wait ended at its time limit, naming the lock or memory it waited for."""
+    if decision is None or decision.reason == "held":
+        words = _held_words(lock_path, at_once, waiting)
+    else:
+        words = _why_words(decision, at_once=at_once)
+    return f"timed out after {timeout_s:g} s waiting for {words}"
+
+
 @contextmanager
 def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          at_once: int = 1, need_mib: int = 0, wait: bool = True, first: bool = False,
+         timeout_s: float | None = None,
          say: Callable[[str], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
@@ -616,6 +629,8 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     none. With `wait` false it takes a place only when no live ticket waits and one can
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
     and again only when its reason changes. `available` reads the free memory, in MiB.
+    A waiting run ends with `NotFree(timed_out=True)` after `timeout_s` seconds; callers
+    pass the check's effective time limit so a lock wait cannot outlive its check.
     The holder record is written before the block, with the run's tag, and removed after
     it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -635,7 +650,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
                 taken = _hold(lock_path, decision, record, at_once, tag)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
-                          options=options)
+                          timeout_s=timeout_s, options=options)
         try:
             yield taken
         finally:
@@ -651,13 +666,14 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, at_once: int,
 
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
-          options: dict) -> Taken:
+          timeout_s: float | None, options: dict) -> Taken:
     """Take a ticket and wait until it is first and a place can be taken, then take it
     into `stack`. The ticket is removed however the wait ends; one a killed waiter
     leaves is removed by the next poll of another."""
     at_once = options["at_once"]
     ticket = take(lock_path, {**record, **({"first": True} if first else {})})
     started = time.monotonic()
+    deadline = None if timeout_s is None else started + timeout_s
     said: str | None = None
     orphans: set = set()
     taken = None
@@ -681,6 +697,9 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                 say(_held_words(lock_path, at_once, len(ahead)) if reason == "held"
                     else _why_words(decision, at_once=at_once, own_mib=options["own_mib"]))
                 said = reason
+            if deadline is not None and time.monotonic() >= deadline:
+                raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
+                                             timeout_s), timed_out=True)
             time.sleep(LINE_POLL_S)
     finally:
         if taken is None:

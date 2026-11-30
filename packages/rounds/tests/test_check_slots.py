@@ -201,6 +201,20 @@ def test_no_wait_with_one_place_says_what_it_said_before(fenced, holder):
                      f"held by pid {other.pid}; 0 waiting")
 
 
+def test_a_wait_that_reaches_the_check_time_limit_is_refused(fenced, holder):
+    other = hold(holder, 1, record=False)
+
+    with pytest.raises(check_line.NotFree) as caught:
+        with check_line.slot(lock(), fields(), timeout_s=0.05):
+            pass
+
+    assert caught.value.timed_out
+    assert "timed out after 0.05 s waiting for" in caught.value.words
+    assert "machine's check lock" in caught.value.words
+    assert check_line.tickets(lock()) == []
+    other.stdin.close()
+
+
 def test_a_place_whose_holder_was_killed_reads_free_in_the_waiting_line(fenced, holder):
     hold(holder, 1, memory_mib=100)
     killed = hold(holder, 2, memory_mib=100, name="proj-a/killed")

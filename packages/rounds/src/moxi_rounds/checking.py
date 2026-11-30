@@ -794,17 +794,21 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     if now:
         with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
                              need_mib=held.need_mib, wait=False, say=held.say,
+                             timeout_s=found.timeout_s,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
         return
     try:
         with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
                              need_mib=held.need_mib, wait=held.wait, say=held.say,
+                             timeout_s=found.timeout_s,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
-        raise Refused([Unmet(exc.words, f"run it again once those are done: {held.again}, "
-                             "or leave --no-wait out to wait in line")]) from None
+        fix = (f"run the check again: {held.again}" if exc.timed_out else
+               f"run it again once those are done: {held.again}, or leave --no-wait out "
+               "to wait in line")
+        raise Refused([Unmet(exc.words, fix)]) from None
 
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,

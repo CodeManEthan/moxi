@@ -735,8 +735,11 @@ class _Session:
             return stack.enter_context(check_line.slot(
                 lock_path, fields, memory_mib=request.memory_mib, at_once=at_once,
                 need_mib=checking.lock_setting(self.settings, "need_mib"),
+                timeout_s=request.timeout_s,
                 wait=request.wait, say=self.wait_line))
         except check_line.NotFree as exc:
+            if exc.timed_out:
+                raise self.refuse(exc.words, fix_line(host_name())) from None
             raise self.final(frames.BUSY, {"reason": exc.words}, code=1) from None
 
     def wait_line(self, line: str) -> None:
