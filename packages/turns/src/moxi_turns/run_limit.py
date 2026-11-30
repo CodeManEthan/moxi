@@ -4,6 +4,9 @@ A launcher stamps `RUN_LIMIT_ENV` with `{"s": seconds, "calls": calls}`. Zero me
 limit of that kind. The `turns.run-limit` guard counts calls for the open turn in the
 endpoint process and refuses every call after either bound with `REFUSAL`. A reporting
 child's listed `moxi turns report` shell command remains available so it can finish.
+The guard fails closed: `on_error = "deny"`, and a stamped session whose table lacks the
+guard refuses every call other than that safe report command by its stand-in
+(`guards.run.GuardRunner`, and the Claude runner's own copy).
 """
 
 from __future__ import annotations
@@ -21,12 +24,17 @@ from . import tool_list
 RUN_LIMIT_ENV = "MOXI_TURNS_RUN_LIMIT"
 #: The run-limit guard's table id.
 GUARD_ID = "turns.run-limit"
+#: The stand-in's name on the leg (`stand_in`) for a stamped session whose table lacks the
+#: guard.
+STAND_IN = "run_limit"
 #: The listed command that remains available after a limit is reached.
 REPORT_COMMAND = "command:moxi turns report"
 #: A refusal after a limit is reached: calls already admitted and whole elapsed seconds.
 REFUSAL = "run limit reached ({calls} calls, {seconds} s): finish now"
 BAD_STAMP = "this session's run limit does not read, so every call is refused"
 NO_TURN = "this session's turn start is not known, so its run limit cannot be checked"
+NO_GUARD = ("turns' run-limit guard didn't load, so this session's run limit can't be "
+            "checked; nothing ran")
 
 
 @dataclass(frozen=True)
@@ -116,11 +124,30 @@ def judge(call):
     return None
 
 
+def stand_in_admits(call) -> bool:
+    """Whether `call` is the reporting child's listed safe `moxi turns report` command,
+    which stays available even when the run-limit guard did not load."""
+    tools = tool_list.read_stamp((call.env or {}).get(tool_list.TOOLS_ENV))
+    if tools is None or REPORT_COMMAND not in tools.entries:
+        return False
+    column = tool_list.tool_map(call.harness, env=call.env)
+    return (column is not None and call.tool == column.shell
+            and tool_list.report_admitted(call.input or {}, tools.entries))
+
+
+def stand_in_judge(call):
+    """The stand-in judge for a stamped session whose table lacks `turns.run-limit`."""
+    from .guards import Deny
+
+    return None if stand_in_admits(call) else Deny(NO_GUARD)
+
+
 def _reset() -> None:
     """Clear the endpoint-process counts (tests)."""
     with _lock:
         _counts.clear()
 
 
-__all__ = ["RUN_LIMIT_ENV", "GUARD_ID", "REPORT_COMMAND", "REFUSAL", "BAD_STAMP",
-           "NO_TURN", "Stamp", "run_limit_stamp", "read_stamp", "stamped", "judge"]
+__all__ = ["RUN_LIMIT_ENV", "GUARD_ID", "STAND_IN", "REPORT_COMMAND", "REFUSAL",
+           "BAD_STAMP", "NO_TURN", "NO_GUARD", "Stamp", "run_limit_stamp", "read_stamp",
+           "stamped", "stand_in_admits", "stand_in_judge", "judge"]

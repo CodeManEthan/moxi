@@ -7,7 +7,8 @@ import pytest
 import moxi_turns
 from moxi_turns import run_limit as rl
 from moxi_turns import tool_list
-from moxi_turns.guards import GUARDS, Deny, ToolCall
+from moxi_turns.guards import GUARDS, Deny, Found, Loaded, On, ToolCall
+from moxi_turns.guards.run import GuardRunner, decide
 
 
 @pytest.fixture(autouse=True)
@@ -100,3 +101,122 @@ def test_the_shipped_guard_covers_claude_calls_and_runs_by_the_stamp():
     assert guard.calls == {"claude": ("*",)}
     assert (guard.judge, guard.on_error, guard.sessions, guard.switch) == (
         "moxi_turns.run_limit:judge", "deny", "moxi_turns.run_limit:stamped", None)
+
+
+def _runner(harness: str, env: dict[str, str], loaded: Loaded, tmp_path) -> GuardRunner:
+    return GuardRunner(harness, env=env, settings=lambda: ([], 1000),
+                       load=lambda _on: loaded, record=lambda *a: None,
+                       clear=lambda *a: None, seen_path=tmp_path / "seen.json")
+
+
+def test_a_stamped_session_whose_table_lacks_the_guard_gets_its_stand_in(tmp_path):
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1)}
+    read_call = ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Read",
+                         env=env, turn_started_at=100.0)
+    for harness in ("claude", "codex"):
+        runner = _runner(harness, env, Loaded(), tmp_path)
+        try:
+            # Before any table loads, a stamped session still fails closed.
+            before = runner.ask(ToolCall(**{**read_call.__dict__, "harness": harness}),
+                                [rl.GUARD_ID])
+            assert before.deny == rl.NO_GUARD
+            table = runner.reload()
+            if harness == "claude":
+                assert rl.STAND_IN in runner.stand_in and table == []
+            else:
+                assert [e["id"] for e in table] == ["stand-in:run_limit"]
+                assert table[0]["deny"] == rl.NO_GUARD and table[0]["calls"] == ["*"]
+                assert decide(runner.entries, "Read", None, {}).deny == rl.NO_GUARD
+            after = runner.ask(ToolCall(**{**read_call.__dict__, "harness": harness}),
+                               [rl.GUARD_ID])
+            assert after.deny == rl.NO_GUARD
+        finally:
+            runner.close()
+
+
+def test_a_stamped_session_with_the_guard_and_an_unstamped_one_get_no_stand_in(tmp_path):
+    guard = {item.name: item for item in GUARDS}["run-limit"]
+    found = Found(rl.GUARD_ID, guard, "module", module="turns")
+    on = Loaded(on=(On(found, ("sessions",)),))
+    stamped = _runner("claude", {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(10, 2)}, on, tmp_path)
+    plain = _runner("codex", {}, Loaded(), tmp_path)
+    for runner in (stamped, plain):
+        try:
+            table = runner.reload()
+            assert rl.STAND_IN not in runner.stand_in
+            assert not any(e["id"].startswith("stand-in:run_limit") for e in table)
+        finally:
+            runner.close()
+
+
+def test_the_run_limit_stand_in_preserves_only_a_listed_safe_report_command(tmp_path):
+    tl_guard = {item.name: item for item in GUARDS}["tool-list"]
+    tl_loaded = Loaded(on=(On(Found(tool_list.GUARD_ID, tl_guard, "module", module="turns"),
+                              ("sessions",)),))
+    env = {
+        rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1),
+        tool_list.TOOLS_ENV: tool_list.stamp(["read", rl.REPORT_COMMAND], "/work"),
+    }
+    runner = _runner("claude", env, tl_loaded, tmp_path)
+    try:
+        runner.reload()
+        assert rl.STAND_IN in runner.stand_in
+        assert tool_list.STAND_IN not in runner.stand_in
+        read = ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Read",
+                        env=env, turn_started_at=100.0)
+        assert runner.ask(read, [tool_list.GUARD_ID]).deny == rl.NO_GUARD
+        ls = ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Bash",
+                      input={"command": "ls"}, env=env, turn_started_at=100.0)
+        assert runner.ask(ls, [tool_list.GUARD_ID]).deny == rl.NO_GUARD
+        report = ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Bash",
+                          input={"command": "moxi turns report 'done\nline 2'"},
+                          env=env, turn_started_at=100.0)
+        assert runner.ask(report, [tool_list.GUARD_ID]).deny is None
+        for bad_input in (
+            {"command": "moxi turns report 'ok'; rm -rf x"},
+            {"command": 'moxi turns report "$(touch x)"'},
+            {"command": "moxi turns report 'ok' extra"},
+            {"command": "moxi turns report 'ok'", "run_in_background": True},
+            {"command": "moxi turns report 'ok'", "timeout": 5000},
+        ):
+            bad = ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Bash",
+                           input=bad_input, env=env, turn_started_at=100.0)
+            assert runner.ask(bad, [tool_list.GUARD_ID]).deny is not None, bad_input
+    finally:
+        runner.close()
+
+    unlisted_env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(1, 1)}
+    unlisted = _runner("claude", unlisted_env, Loaded(), tmp_path)
+    try:
+        unlisted.reload()
+        report = ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Bash",
+                          input={"command": "moxi turns report 'done'"},
+                          env=unlisted_env, turn_started_at=100.0)
+        assert unlisted.ask(report, [rl.GUARD_ID]).deny == rl.NO_GUARD
+    finally:
+        unlisted.close()
+
+    codex = _runner("codex", env, Loaded(), tmp_path)
+    try:
+        table = codex.reload()
+        assert any(e["id"] == "stand-in:run_limit" for e in table)
+        ok_call = ToolCall(harness="codex", session_id="s1", agent_id=None, tool="Bash",
+                           input={"command": "moxi turns report 'done'"}, env=env)
+        bad_call = ToolCall(harness="codex", session_id="s1", agent_id=None, tool="Bash",
+                            input={"command": "moxi turns report 'ok'; ls"}, env=env)
+        assert codex.ask(ok_call, ["stand-in:run_limit"]).deny is None
+        assert codex.ask(bad_call, ["stand-in:run_limit"]).deny == rl.NO_GUARD
+    finally:
+        codex.close()
+
+
+def test_the_runners_copy_of_the_run_limit_stand_in_is_the_guards():
+    import re
+    from pathlib import Path
+
+    source = (Path(moxi_turns.__file__).parent / "claude" / "moxi-turns" / "hooks"
+              / "register.ts").read_text()
+    found = re.search(r'export const NO_RUN_LIMIT_DENY = "([^"]*)"', source)
+    assert found is not None and found.group(1) == rl.NO_GUARD
+    assert f"'{rl.GUARD_ID}'" in source and f"'{rl.STAND_IN}'" in source
+    assert f"'{rl.REPORT_COMMAND}'" in source

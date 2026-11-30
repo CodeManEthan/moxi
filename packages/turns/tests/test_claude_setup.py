@@ -256,6 +256,26 @@ def test_setup_updates_a_plugin_installed_at_another_version(turns_env, claude_r
     assert [line for line in _log(fake_claude) if "--json" not in line] == []
 
 
+def test_install_plugins_updates_a_user_cache_holding_the_previous_runner_version(
+        turns_env, fake_claude):
+    package = Path(claude_setup.__file__).resolve().parent / "claude"
+    gate_version = claude_setup._manifest_version(
+        claude_setup.plugin_dir(claude_setup.GATE, package))
+    runner_version = claude_setup._manifest_version(
+        claude_setup.plugin_dir(claude_setup.RUNNER, package))
+    (fake_claude / "markets.json").write_text(json.dumps(
+        [{"name": "moxi-turns", "source": "directory", "path": str(package)}]))
+    (fake_claude / "plugins.json").write_text(json.dumps([
+        {"id": "moxi-turns@moxi-turns", "scope": "user", "version": "0.3.4"},
+        {"id": "moxi-turns-gate@moxi-turns", "scope": "user", "version": gate_version},
+    ]))
+    lines = claude_setup.install_plugins(package)
+    calls = [line for line in _log(fake_claude) if "--json" not in line]
+    assert calls == ["plugin update moxi-turns@moxi-turns --scope user"]
+    assert f"updated moxi-turns@moxi-turns from 0.3.4 to {runner_version}" in lines
+    assert "moxi-turns-gate@moxi-turns is already installed" in lines
+
+
 SKIPPED_LINE = ("turns: Claude Code not found; skipped its plugin. Run moxi install turns "
                 "again after installing it.")
 

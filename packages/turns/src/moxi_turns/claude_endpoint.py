@@ -1025,9 +1025,10 @@ class GuardsOnly:
     """The endpoint of a session nobody attends: the guards' half alone (`--guards-only`).
 
     It loads the guards that are on once, at its first line, with nobody watching, and
-    answers `/ask/guard` on `mod.sock`. A `/report` is answered and changes nothing but the
-    session id a `session` report names, which the guards' calls carry; every other path
-    but the leg's own `/hook-times` is refused. With no `guards` given it makes its runner
+    answers `/ask/guard` on `mod.sock`. A `/report` is answered in sequence order and
+    records the session id from `session` and the open main turn's id and start time from
+    `turn.start` and `turn.complete`, which the guards' calls carry; every other path but
+    the leg's own `/hook-times` is refused. With no `guards` given it makes its runner
     with `watched` false."""
 
     name = ClaudeHarness.name
@@ -1045,8 +1046,12 @@ class GuardsOnly:
             self.guards.seen_path = guards_seen.record_path(self.env)
         #: The session's id, once a `session` report names it.
         self.session_id: str | None = None
+        #: The open main turn's id, while one was reported.
+        self.turn_id: str | None = None
         #: The wall-clock start of the open main turn, while one was reported.
         self.turn_started_at: float | None = None
+        self._lock = threading.Lock()
+        self._last_seq = 0
         self.server: leg.LegServer | None = None
         #: The directory `mod.sock` was made in by `make_dir`, removed at `close`.
         self.endpoint_dir: Path | None = None
@@ -1087,18 +1092,34 @@ class GuardsOnly:
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_GUARD:
-            tc, ids, step = guard_ask(body, session_id=self.session_id, record_path=None,
+            with self._lock:
+                session_id = self.session_id
+                turn_started_at = self.turn_started_at
+            tc, ids, step = guard_ask(body, session_id=session_id, record_path=None,
                                       env=self.env, launch_cwd=self.cwd,
-                                      turn_started_at=self.turn_started_at)
+                                      turn_started_at=turn_started_at)
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_REPORT:
             kind = body.get("kind")
-            if kind == leg.R_SESSION:
-                self.session_id = _opt_str(body, "session_id") or self.session_id
-            elif kind == leg.R_TURN_START:
-                self.turn_started_at = time.time()
-            elif kind == leg.R_TURN_COMPLETE:
-                self.turn_started_at = None
+            seq = body.get("seq")
+            with self._lock:
+                if isinstance(seq, int) and not isinstance(seq, bool):
+                    if seq <= self._last_seq:
+                        return {}
+                    self._last_seq = seq
+                if kind == leg.R_SESSION:
+                    self.session_id = _opt_str(body, "session_id") or self.session_id
+                elif kind == leg.R_TURN_START:
+                    turn_id = _opt_str(body, "turn_id")
+                    if turn_id is None or turn_id != self.turn_id \
+                            or self.turn_started_at is None:
+                        self.turn_id = turn_id
+                        self.turn_started_at = time.time()
+                elif kind == leg.R_TURN_COMPLETE:
+                    turn_id = _opt_str(body, "turn_id")
+                    if turn_id is None or self.turn_id is None or turn_id == self.turn_id:
+                        self.turn_id = None
+                        self.turn_started_at = None
             return {}
         raise leg.BadRequest(f"{path} is not served by a guards-only endpoint")
 

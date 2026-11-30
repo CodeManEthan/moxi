@@ -346,6 +346,14 @@ def report_attempt(command: object, entries: Iterable[str]) -> bool:
     return command.lstrip().startswith("moxi turns report")
 
 
+def report_admitted(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
+    """Whether a shell call with `tool_input` is the listed report command in its one safe
+    single-quoted form, with no backgrounding or custom timeout."""
+    if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
+        return False
+    return _report_admitted(tool_input.get("command"), entries)
+
+
 def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
     """Whether a shell call with input `tool_input` is admitted by the shell part of the
     list `entries`."""
@@ -428,5 +436,5 @@ __all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ
            "REPORT_REFUSAL", "BAD_STAMP",
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
            "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
-           "read_stamp", "stamped", "plain_pipeline", "report_attempt", "shell_admits",
-           "admits", "judge"]
+           "read_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
+           "shell_admits", "admits", "judge"]
