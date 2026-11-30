@@ -14,7 +14,9 @@ import time
 import pytest
 
 from conftest import LAUNCHES, clock_reads_warm, cursor_of, frame_kinds, wait_until
+import moxi_turns
 from moxi_comms import claimfile, codex_threads, owed, paths
+from moxi_comms.adapters import codex
 from moxi_comms.adapters.codex import CodexAdapter, HostGone, layer_one_hash
 from moxi_comms.adapters.codex_roster import CodexAgent
 from moxi_dev.testing import PROC_WAIT_S
@@ -120,6 +122,28 @@ def test_the_look_for_the_session_waits_while_the_host_runs(rig, launch):
     adapter._find = find
     adapter.start()
     assert looks == [0.01, 0.01, 0.01] and adapter.thread_id == "thread-1"
+
+
+def test_the_look_ignores_an_ancestor_session_until_the_hosts_own_appears(
+        rig, launch, monkeypatch):
+    ancestor = FakeSession("ancestor")
+    own = FakeSession("own")
+    looks = []
+
+    def wait_ready(**kwargs):
+        looks.append(kwargs)
+        if "pid" in kwargs:
+            return ancestor
+        if len(looks) < 3:
+            raise TimeoutError("the host endpoint is not ready")
+        return own
+
+    monkeypatch.setattr(moxi_turns, "wait_ready", wait_ready)
+    adapter = launch(start=False, find_step=0.01, session=own)
+    adapter._find = codex._turns_find
+    adapter.start()
+    assert looks == [{"harness_pid": 4242, "timeout_s": 0.01}] * 3
+    assert adapter.session is own and adapter.thread_id == "own"
 
 
 def test_a_host_that_ends_before_its_session_is_ready_ends_the_look(rig, launch):

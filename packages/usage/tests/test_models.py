@@ -343,3 +343,74 @@ def test_the_newer_rows_come_from_the_supplement_with_its_source_and_date():
         assert provenance["source"] == "supplement" and rows[model]["provider"] == provider
         (cited,) = provenance["supplement"]
         assert cited["source"] and cited["as_of"] == "2026-11-20"
+
+
+# --- Grok Build's and Muse Code's models ------------------------------------------------
+
+#: Each model id a Grok or Muse session records, with the window and the input, cached
+#: input and output prices the table gives it, and the row it is found under. A price of
+#: None is one nobody publishes.
+HARNESS_MODELS = {
+    "grok-4.7": (500000, (2.0, 0.5, 6.0), "xai/grok-4.7"),
+    "grok-4.7-build": (500000, (2.0, 0.5, 6.0), "xai/grok-4.7-build"),
+    "grok-4.7-build-fast": (500000, (4.0, 1.0, 12.0), "xai/grok-4.7-build-fast"),
+    "grok-4.6": (500000, (2.0, 0.5, 6.0), "xai/grok-4.6"),
+    "grok-4.5": (500000, (2.0, 0.3, 6.0), "xai/grok-4.5"),
+    "muse-wonder-1.0": (1048576, (4.0, 0.2, 20.0), "meta/muse-wonder-1.0"),
+    "muse-wonder-1.0-contributor": (1048576, None, "muse-wonder-1.0-contributor"),
+    "muse-ember-1.0": (1048576, (0.1, 0.004, 0.5), "meta/muse-ember-1.0"),
+    "muse-spark-1.3": (1048576, (1.25, 0.15, 4.25), "meta/muse-spark-1.3"),
+    "muse-spark-1.3-contributor": (1048576, (0.1, 0.002, 0.2),
+                                   "meta/muse-spark-1.3-contributor"),
+    "muse-spark-1.2": (1048576, (1.25, 0.15, 4.25), "meta/muse-spark-1.2"),
+    "muse-spark-1.2-contributor": (1048576, (0.1, 0.002, 0.2),
+                                   "meta/muse-spark-1.2-contributor"),
+}
+
+
+@pytest.mark.parametrize("model", sorted(HARNESS_MODELS))
+def test_grok_and_muse_ids_resolve_to_their_window_and_price(model):
+    """The bare ids Grok and Muse record are found with no provider given."""
+    window, prices, row = HARNESS_MODELS[model]
+    table = models.Table(models.shipped())
+    facts = table.lookup(model)
+    assert facts.provenance.row == row
+    assert facts.window == window
+    assert models.context_window(model) == window
+    if prices is None:
+        assert facts.provenance.step == 6
+        assert facts.input is UNKNOWN and facts.output is UNKNOWN
+        assert not facts.priced
+    else:
+        assert facts.provenance.step == 3
+        assert (facts.input, facts.cache_read, facts.output) == prices
+
+
+def test_the_long_context_tiers_of_the_grok_and_muse_rows():
+    table = models.Table(models.shipped())
+    want = {"grok-4.7-build": (4.0, 1.0, 12.0), "grok-4.7-build-fast": (6.0, 1.5, 18.0),
+            "muse-ember-1.0": (0.3, 0.012, 1.5)}
+    for model, (inp, read, out) in want.items():
+        tier = table.lookup(model).tiers["above_200k"]
+        assert tier == {"above_tokens": 200000, "input": inp, "cache_read": read,
+                        "output": out}, model
+
+
+def test_the_grok_and_muse_rows_come_from_the_supplement_with_their_source_and_date():
+    shipped = models.shipped()
+    for key in ("xai/grok-4.7-build", "xai/grok-4.7-build-fast", "meta/muse-ember-1.0"):
+        provenance = shipped["models"][key]["provenance"]
+        (cited,) = provenance["supplement"]
+        assert provenance["source"] == "supplement" and cited["as_of"] == "2026-11-29"
+        assert "docs.x.ai" in cited["source"] or "dev.meta.ai" in cited["source"]
+    (cited,) = shipped["prefixes"]["muse-wonder-1.0-contributor"]["provenance"]["supplement"]
+    assert "dev.meta.ai" in cited["source"] and cited["fields"] == ["provider", "window"]
+
+
+def test_a_request_provider_still_comes_before_the_xai_and_meta_prefixes():
+    table = models.Table(doc({
+        "xai/grok-z-1": {"input": 2.0, "output": 6.0, "provider": "xai"},
+        "kyma/grok-z-1": {"input": 3.0, "output": 9.0, "provider": "kyma"},
+    }))
+    assert step(table.lookup("grok-z-1")) == (3, "xai/grok-z-1")
+    assert step(table.lookup("grok-z-1", provider="kyma")) == (3, "kyma/grok-z-1")

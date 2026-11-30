@@ -326,6 +326,40 @@ def test_on_windows_a_child_that_cannot_start_ends_the_row_failed(work, harness,
     assert "Permission denied" in event.detail["why"]
 
 
+@pytest.mark.parametrize("argv", [
+    (r"C:\env\Scripts\moxi-turns-codex-host.exe", "--model", "o3"),
+    (r"C:\env\Scripts\moxi.exe", "comms", "codex", "--name", "worker",
+     "--model", "o3"),
+])
+def test_on_windows_the_codex_host_runs_the_composed_command(work, monkeypatch, argv):
+    seen = {}
+
+    class Child:
+        pid = os.getpid() + 7919
+
+        def __init__(self, argv, env, cwd):
+            seen.update(argv=argv, env=env, cwd=cwd)
+
+        def wait(self):
+            return 0
+
+    composition = common.Composition(
+        harness="codex", mode="host", target="terminal",
+        argv=argv,
+        env={}, values={}, first=BRIEF)
+    launch = targets.Launch(
+        conn=None, request_id="r1", composition=composition, argv=composition.argv,
+        command=composition.argv[0], env={}, cwd=str(work))
+    monkeypatch.setattr(targets, "_popen", Child)
+    monkeypatch.setattr(targets, "_on_started", lambda conn, rid, pid: None)
+    monkeypatch.setattr(targets, "_start_deliverer", lambda launch, pid: None)
+
+    result = targets.Terminal()._start_child(launch)
+
+    assert seen["argv"] == list(argv)
+    assert result.pid == Child.pid
+
+
 def test_on_windows_a_deliverer_that_fails_to_start_fails_the_launch_as_its_row(
         work, harness, monkeypatch, turns):
     class Child:
@@ -441,7 +475,8 @@ def test_a_headless_spawn_that_fails_ends_the_row_failed(work, harness, monkeypa
 
 def test_the_row_is_inserted_with_full_sync_before_the_start(work, harness, monkeypatch):
     """The insert is written with `synchronous = FULL`, and every later write is back at
-    NORMAL; nothing starts before the insert."""
+    NORMAL; nothing starts before the insert, though the start may run inside a later
+    NORMAL write."""
     real = store._writing
     writes = []
 
@@ -459,8 +494,10 @@ def test_the_row_is_inserted_with_full_sync_before_the_start(work, harness, monk
     api.launch(request(work, target="headless", brief=BRIEF))
     full, normal = 2, 1
     assert writes[0] == ("write", full)
-    assert writes[1] == ("spawn", None)
-    assert writes[2:] and all(w == ("write", normal) for w in writes[2:])
+    spawned = writes.index(("spawn", None))
+    assert spawned > 0
+    rest = [w for i, w in enumerate(writes) if i and w[0] == "write"]
+    assert rest and all(w == ("write", normal) for w in rest)
 
 
 def test_a_duplicate_request_starts_nothing_and_gives_the_stored_outcome(work, harness,

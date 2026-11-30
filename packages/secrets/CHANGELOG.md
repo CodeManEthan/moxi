@@ -5,6 +5,10 @@
 - On Windows the engine's platform facts (for the `re2` wheel) are read through
   `moxi.paths.uname`, which makes no WMI query: CPython 3.12's query, given up under
   load, left a thread that later closed a handle the process held or crashed it.
+- Private names fold the 28 case pairs Unicode 17 added (three rare Latin pairs and the
+  Beria Erfe script), so a name written with one of those letters is found in its other
+  case too, on every Python and both engines. The fold table is generated on CPython
+  3.15 (Unicode 17.0.0).
 - `names_fingerprint(names=None)`: a sha256 hex digest over the four private-names lists
   (words, anywhere, emails, allowed) and the author's name and email, which count among
   the allowed entries since they cut a match as one does; each entry normalised as the
@@ -17,6 +21,9 @@
   OpenRouter's `sk-or-v1-` that no vendor rule knows. OpenSSH's `sk-ecdsa-...` and
   `sk-ssh-...` type names are allowed. Callers that judge with credentials (notes,
   publishing) now refuse such keys.
+- credentials gains `xai-api-key` and `meta-ai-api-key`. Callers that judge with
+  credentials (notes, publishing) now refuse these keys, and memory and chat redact
+  them. This changes rule data only, so `REDACT_VERSION` stays at 3.
 - `url-credential` allows a placeholder only as the whole password (letters and
   underscores holding `pass`, `changeme` or `xxx`, optionally bracketed) or one holding
   `${`. A real password that merely contains one of those words is now a hit.

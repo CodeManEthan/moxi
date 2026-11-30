@@ -102,10 +102,15 @@ configure, before collection, before any fixture and before xdist starts a worke
 kit removes from its own process's environment what a harness or a Moxi program stamps
 into an agent's session, so a run started in one sees what a run in CI sees
 (`clear_run_env`). It removes every name starting with a harness's prefix
-(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`), the harness names outside them
-(`AGENT_ENV_NAMES`), and every `MOXI_` name but those the run needs: the kit's own
-`MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
-`MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`), and the run's inputs. A run's input is a
+(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_`), and Claude
+Code's names outside its prefix (`AGENT_ENV_NAMES`). If the environment has a non-empty
+Grok or Muse marker (`HARNESS_MARKER_ENV`), it also removes the generic names those
+harnesses set (`MARKED_HARNESS_ENV`): Grok's pagers, color switches, git prompt,
+sequence editor and progress settings, and Muse's trace context. It removes every
+`MOXI_` name too, except those the run needs: the kit's own `MOXI_TEST_` names, the start
+mark `MOXI_STARTED_BY`,
+the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`), and the
+run's inputs. A run's input is a
 name the command starting the run sets for it and a plugin of the run reads: that plugin
 lists it in a module-level tuple, `RUN_INPUT_ENV`, which the kit reads from every plugin
 pytest has registered by then (`-p` plugins, `pytest11` entry points, the conftests'
@@ -218,9 +223,10 @@ runs as `disk` and says so). Only the controlling process of a top-level run cho
 at its configure, after a sweep of what earlier runs left (`moxi_dev.temp.sweep`). It
 puts its root in `PYTEST_DEBUG_TEMPROOT` for pytest and hands the whole choice to each
 xdist worker through `workerinput`, so a worker never reads the setting, and the
-`--basetemp` xdist gives it never counts as one given to the run. A `--basetemp` given
-to the controller leaves the run to pytest: no root is set, nothing of pytest's is
-removed and nothing is swept. A run is nested when a fence is active in its process
+`--basetemp` xdist gives it never counts as one given to the run. A safe `--basetemp`
+given to the controller leaves the run to pytest: no root is set, nothing of pytest's
+is removed and nothing is swept. One that could clear a shared temp root stops with a
+usage error before pytest uses it. A run is nested when a fence is active in its process
 (pytester's in-process run) or its environment carries `MOXI_TEST_FENCED` (a child a
 fenced test, or a fixture under the run's environment, started): it chooses nothing,
 records nothing, sweeps nothing and puts its short directories in the outer test's short
@@ -559,13 +565,34 @@ WINDOWS = os.name == "nt"
 
 #: The prefixes of the variables a harness keeps in an agent's session, which the
 #: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
-#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's and OpenCode's, the three
-#: harnesses the core's agent test knows.
-AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE")
-#: The names a harness sets outside its prefix, which the clear removes too: Claude Code
-#: sets `AI_AGENT`, and on its tool commands the other three.
+#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's, OpenCode's, Grok's
+#: (`GROK_AGENT`, `GROK_SESSION_ID` on its shell commands, and its settings such as
+#: `GROK_SANDBOX`) and Muse's (`MUSE_SESSION_ID`, `MUSE_THREAD_ID`,
+#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher):
+#: the harnesses whose session variables the kit knows, each one the core's agent
+#: test knows. Every tool mark a built-in harness row ships starts with one of them.
+AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
+#: Claude Code's names outside its prefix, which the clear removes on every run. It sets
+#: `AI_AGENT`, and on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN` and
+#: `NoDefaultCurrentDirectoryInExePath`.
 AGENT_ENV_NAMES = ("AI_AGENT", "GIT_EDITOR", "COREPACK_ENABLE_AUTO_PIN",
                    "NoDefaultCurrentDirectoryInExePath")
+#: The non-empty names that mark a run as started inside Grok or Muse. The clear reads
+#: them before it removes either harness's prefix.
+HARNESS_MARKER_ENV = ("GROK_AGENT", "GROK_SESSION_ID", "MUSE_SESSION_ID", "MUSE_THREAD_ID")
+#: Generic names Grok and Muse set outside their prefixes. The clear removes them only
+#: when one of `HARNESS_MARKER_ENV` is non-empty. Grok sets the pagers, color switches,
+#: git prompt, sequence editor and cargo, npm and pip progress settings. Muse passes its
+#: trace context. Grok's `GIT_EDITOR` is already in the always-cleared `AGENT_ENV_NAMES`.
+#: Left alone: `TERM` and `GPG_TTY`, which describe the terminal, and the build options
+#: `GRADLE_OPTS` and `MAVEN_OPTS`, which may hold a person's settings and credentials.
+MARKED_HARNESS_ENV = (
+    "PAGER", "GIT_PAGER", "GH_PAGER", "MANPAGER", "SYSTEMD_PAGER", "AWS_PAGER",
+    "NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE",
+    "GIT_TERMINAL_PROMPT", "GIT_SEQUENCE_EDITOR",
+    "CARGO_TERM_PROGRESS_WHEN", "CARGO_TERM_PROGRESS_WIDTH",
+    "NPM_CONFIG_PROGRESS", "PIP_PROGRESS_BAR", "TRACEPARENT", "TRACESTATE",
+)
 #: The prefix of every variable a Moxi program or module sets, which the clear removes
 #: but for `KEPT_MOXI_ENV`, the locators and the run's inputs.
 MOXI_ENV_PREFIX = "MOXI_"
@@ -1505,15 +1532,20 @@ def run_inputs(plugins: Iterable[object]) -> frozenset[str]:
 def cleared_names(env: Mapping[str, str], inputs: Iterable[str] = (), *,
                   fold: bool | None = None) -> list[str]:
     """The names in `env` the run-level clear removes: every name under a harness's prefix
-    (`AGENT_ENV_PREFIXES`), `AGENT_ENV_NAMES`, and every `MOXI_` name the kit doesn't keep
-    (`is_kept_moxi_name`) and no plugin lists among the run's `inputs`. With `fold`
-    (None: `WINDOWS`) names match without case, as Windows reads them."""
+    (`AGENT_ENV_PREFIXES`), `AGENT_ENV_NAMES`, `MARKED_HARNESS_ENV` when a non-empty
+    `HARNESS_MARKER_ENV` is present, and every `MOXI_` name the kit doesn't keep
+    (`is_kept_moxi_name`) and no plugin lists among the run's `inputs`. With `fold` (None:
+    `WINDOWS`) names match without case, as Windows reads them."""
     fold = WINDOWS if fold is None else fold
 
     def norm(name: str) -> str:
         return name.upper() if fold else name
 
+    markers = {norm(name) for name in HARNESS_MARKER_ENV}
+    marked = any(value and norm(name) in markers for name, value in env.items())
     names = {norm(name) for name in AGENT_ENV_NAMES}
+    if marked:
+        names.update(norm(name) for name in MARKED_HARNESS_ENV)
     prefixes = tuple(norm(prefix) for prefix in AGENT_ENV_PREFIXES)
     kept = {norm(name) for name in inputs}
     found = []

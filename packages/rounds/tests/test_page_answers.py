@@ -20,7 +20,7 @@ from moxi_rounds import (actors, asking, corrections, folders, listing, log, mar
                          opening, pageacts, pointers, questions, ruling, settling, state,
                          write)
 from moxi_rounds.pageacts import (ACCEPT, CORRECT, DONE, EACH, EXPLAIN, KEPT, NOT_TOLD,
-                                  PARK, PICK, READ_BACK, RECORDED, REFUSED, REJECT, SENT,
+                                  PARK, PICK, RECORDED, REFUSED, REJECT, SENT,
                                   UNPARK, WORDS, Draft, Receipts)
 
 #: A second round of atlas, with a lead of its own.
@@ -73,7 +73,7 @@ def rounds(kit):
     opening.open_round(LEADLESS, description="run the payroll", by="builder-1", flow="fix")
     asking.ask(LEADLESS, "Is the payroll weekly?", by="builder-1", origin=SAID,
                options=["a=weekly", "b=monthly"])
-    ruling.rule(ROUND, text="The export is a CSV file.", record=SAID, by="atlas-lead",
+    ruling.rule(ROUND, text="The export is a CSV file.", said="the operator's words", record=SAID, by="atlas-lead",
                 at=C1_AT)
     return kit
 
@@ -110,11 +110,9 @@ PAGE_DRAFTS = [
     (PICK, ROUND, "Q1", {"chose": "a"}, "ruling.recorded"),
     (ACCEPT, ROUND, "B1.M1", {}, "ruling.recorded"),
     (REJECT, ROUND, "B1.M1", {}, "ruling.recorded"),
-    (READ_BACK, ROUND, "C1", {}, "ruling.shown"),
     (DONE, ROUND, "B1.W1", {"text": "checked on two phones"}, "wait.marked"),
     (PARK, ROUND, "Q2", {}, "ruling.recorded"),
     (PICK, PROJECT, "P1", {"chose": "b"}, "ruling.recorded"),
-    (READ_BACK, PROJECT, "S1", {}, "ruling.shown"),
 ]
 
 
@@ -158,9 +156,9 @@ def test_a_done_note_is_in_the_message_and_nowhere_in_rounds(rounds, comms):
 
 
 @pytest.mark.parametrize(("kind", "item", "says"), [
-    (WORDS, "Q1", "moxi rounds rule atlas/billing-export Q1 --text TEXT "
+    (WORDS, "Q1", "moxi rounds rule atlas/billing-export Q1 --text TEXT --said SAID "
                   "--record comms:<this message>"),
-    (CORRECT, "C1", "--text TEXT --supersedes C1 --record comms:<this message>"),
+    (CORRECT, "C1", "--text TEXT --said SAID --supersedes C1 --record comms:<this message>"),
     (EXPLAIN, "Q1", "- atlas/billing-export Q1: When does the export run?"),
 ])
 def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kind, item,
@@ -178,6 +176,9 @@ def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kin
     assert "    > nightly, at two" in message
     if kind != EXPLAIN:
         assert receipt["command"].endswith(f"--record comms:{receipt['message']['id']}")
+        # The message tells the agent that SAID is the quoted words, copied unchanged.
+        assert ("TEXT in each command is your wording of the words quoted above it, and "
+                "SAID is those words, copied unchanged:") in message
 
 
 SHELL_WORDS = 'costs $5 and `date` too, "quoted" and \\ a backslash\nline two'
@@ -214,7 +215,7 @@ def test_a_refused_record_keeps_its_draft_out_of_the_message_and_the_rest_go_on(
     assert "--supersedes" in first["fix"]
     assert second["state"] == RECORDED
     [message] = comms.to("atlas-lead")
-    assert "Q2" in message and "Q1" not in message
+    assert f"- {ROUND} Q2:" in message and f"- {ROUND} Q1:" not in message
 
 
 def test_the_page_records_before_it_sends(rounds):
@@ -289,7 +290,7 @@ def test_a_batch_over_two_rounds_is_one_message_per_lead(rounds, comms):
           draft(WORDS, OTHER, text="the year before too")], comms=comms)
 
     assert [to for _m, _n, to, _t in comms.sent] == [("atlas-lead",), ("tax-lead",)]
-    assert "Q2" in comms.to("atlas-lead")[0]
+    assert f"- {ROUND} Q2:" in comms.to("atlas-lead")[0]
     assert "the year before too" in comms.to("tax-lead")[0]
 
 
@@ -309,7 +310,7 @@ LEADLESS_DRAFTS = [
 ]
 #: A draft of every kind, for a round with no lead.
 EVERY_LEADLESS_DRAFT = LEADLESS_DRAFTS + [
-    (ACCEPT, "B1.M1", {}), (REJECT, "B1.M1", {}), (READ_BACK, "C1", {}),
+    (ACCEPT, "B1.M1", {}), (REJECT, "B1.M1", {}),
     (DONE, "B1.W1", {"text": "done by hand"}), (UNPARK, "Q1", {}),
     (CORRECT, "C1", {"text": "monthly, not weekly"}),
 ]
@@ -375,7 +376,8 @@ def test_with_no_comms_own_words_are_kept_with_the_command_a_lead_runs(rounds):
     [receipt] = send([draft(WORDS, text="nightly")], comms=None)["receipts"]
 
     assert receipt["state"] == KEPT
-    assert receipt["fix"] == "moxi rounds rule atlas/billing-export Q1 --text TEXT --record PTR"
+    assert receipt["fix"] == ("moxi rounds rule atlas/billing-export Q1 --text TEXT --said SAID "
+                              "--record PTR")
     assert everything_logged(rounds) == before
 
 
@@ -434,7 +436,7 @@ def test_send_again_refused_again_runs_again_on_its_next_try(rounds, comms):
 # -- an act posted twice runs once --------------------------------------------------------
 
 def every_kind() -> list[Draft]:
-    return [draft(PICK, chose="a"), draft(ACCEPT, item="B1.M1"), draft(READ_BACK, item="C1"),
+    return [draft(PICK, chose="a"), draft(ACCEPT, item="B1.M1"),
             draft(DONE, item="B1.W1"), draft(PARK, item="Q2"),
             draft(WORDS, item="Q3", text="yes"), draft(CORRECT, item="C1", text="a TSV"),
             draft(EXPLAIN, item="Q3"), draft(PICK, OTHER, chose="a")]
@@ -496,7 +498,7 @@ def test_a_repeat_that_comes_while_the_first_runs_waits_for_it(rounds, comms):
 # -- after a restart ----------------------------------------------------------------------
 
 @pytest.mark.parametrize(("kind", "item", "more"), [
-    (PICK, "Q1", {"chose": "a"}), (READ_BACK, "C1", {}), (DONE, "B1.W1", {}),
+    (PICK, "Q1", {"chose": "a"}), (DONE, "B1.W1", {}),
     (PARK, "Q2", {}), (ACCEPT, "B1.M1", {})])
 def test_after_a_restart_a_recorded_act_reads_recorded_with_no_second_event(
         rounds, comms, kind, item, more):

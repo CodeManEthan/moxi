@@ -20,6 +20,112 @@
   process of this machine has its pid, or when the process that has it started after the
   lock was taken (`moxi.proc.identity`). On Windows it never cleared one, and on POSIX a
   pid given to another process since kept the lock.
+- New project setting `batches_at_once`, also available under `[defaults]`, sets how
+  many merge-queue batches may run at once. It is a whole number of at least 1 and
+  defaults to 1. With a higher value, a pass eagerly builds one batch on the newest
+  running candidate when that batch has been pushed and has no red, cancelled or
+  absent reading. The stacked batch records the batch below as `on`, uses its candidate
+  as the base in its id and branch, and lands only after older batches. A fast-forwarded
+  lower batch lets it land with no new run; a carried lower batch sends it through the
+  carry rule.
+- A batch stacked above one that ends without landing ends too, removes its ref and
+  branch, and puts its members back in their queue places. The cascade resumes from the
+  queue file after a killed lander. A red stacked batch reruns first, then waits for its
+  lower batch; it continues normally after a fast-forward landing and ends as moved
+  after a carried landing. Split halves run alone and do not count against the cap.
+  `moxi rounds queue` names a stacked batch's lower batch and shows the stack count when
+  members wait at the cap.
+- `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
+  deleting the queue log. Queue output ignores refusals before the lander's last
+  successful send and notices held for a cold session.
+- A check-line waiter is refused after six hours with no ticket, holder or run progress,
+  naming the place or lane it waited for and how to retry. Progress restarts the clock,
+  so a moving line has no total wait limit. This bounds the check line here and on a
+  lane's machine; the near side's wait for lane frames and the far side's wait for its
+  `shared_lock` remain unbounded.
+- `moxi rounds line --first ROUND STAGE` raises a waiting ticket's priority, records who
+  set it, orders higher priorities first and keeps equal priorities FIFO. Waiters
+  already running older code keep their old order until they end.
+
+- `moxi rounds claim [ROUND B<n>] [--role ROLE]`: a worker records itself on a build, in
+  a role the round's flow gives a stage's step from `build` on (`builder` by default). It
+  records the session turns finds above the command and whether only the session's main
+  loop could have run it, as `build.claimed`, and prints the act's line last. A
+  commission records its own session the same way, as `started_in` on
+  `build.commissioned`. The commission block names `claim` as the builder's first
+  command, and `next` names it, with the checker's role, where it says who verifies a
+  build.
+- Each claim and each commission run in a session starts the act's settler: one
+  detached process, alive at most 60 s, that reads the session's records through
+  sessions and records which agent ran the act (`act.agent`), a subagent by its own
+  record's id, or the main loop only when no subagent was busy at the act. The optional
+  `sessions` extra brings it.
+- A build's workers: each claim is a worker, whose record ends when its role is claimed
+  again (`superseded`), when the agent that started the build claims a role another
+  agent holds (`yielded`, at once), when the same known agent claims another build of
+  any open round (`moved`), or when the build ends (`build`). The page's board serves
+  each line's `workers` and `started_in`, each round's `started_in` and a stage step's
+  record's two; `moxi rounds show` lists them for each open build, and `--json` for
+  every build.
+- Each step's times: every cell of the page's board carries `from_at`, when its step
+  last became due, and `done_at`, when it last became settled, each null where rounds
+  can't name it. A build's step settles when its first commit past its base was
+  committed, read from git while its branch is there; `check.ran` and `finish.done`
+  record that time as `first_commit_at`, so it stays known once the branch is gone.
+- Ruling showing is retired: `mark --shown`, `rule PROJECT readback=TIME`, the
+  read-back correction kind, shown-state counts and data (`not_shown`, `read_back`,
+  `shown`, `shown_record`), and the page's read-back act are gone. A ruling can still
+  be corrected everywhere it could be before. Old `ruling.shown` events and
+  `readback=` rulings still load and are listed as recorded.
+- With the optional `repo` extra installed, `moxi rounds check` reads commit proof for
+  the build's commits before any check suite starts. A repo with the commit-proof piece
+  refuses an unproved commit and names each repair; a missing repo module or a repo
+  without the piece keeps the existing check behaviour.
+- A ruling keeps the operator's words. `rule --said SAID` stores, with any ruling, what
+  the operator said, and the ask it answered where no question on record holds it, as
+  whoever heard the operator wrote them down; rounds writes none itself. Up to 2,000
+  characters; past that, or blank, it is refused with the fix. A ruling given with
+  `--text` is refused without `--said`, and the refusal names the fix. A pick (`--chose
+  K`, a decision's `accept` or `reject`, the page's pick, accept and reject) keeps its
+  question and option in its record and needs none; an act on the process takes `--said`
+  when the words are at hand and is never refused for lacking them.
+- Every print of a ruling gives, under its sentence, the operator's words kept with it
+  (`said:`) and the question or decision it answers with the option it chose (`answers
+  Q<n>:`, `chose K:`): `rule`'s own print, `show`, the round note, `rulings.md`, the
+  commission block, `next`'s `changed since your block` lines, the questions export and
+  the Rounds page. `show --json`, `next --json`'s `changed`, the export's rows of
+  rulings not yet shown and the page's ruling records carry `said` and `answers`. `rule`
+  prints `answers Q<n>:` where it printed `in answer to Q<n>:`.
+- The command a lead runs for the page's own-words answer or correction gains `--said
+  SAID`, and the message says to put the quoted words there unchanged.
+- The moxi-rounds skill's "Writing a ruling" says to give the operator's words in
+  `--said`, to ask back for an ask that is missing, and, reading a ruling, to ask which
+  where its sentence and the words kept with it read differently.
+- New setting `defaults.brief`: lines every build's commission block carries, in every
+  project, printed before the project's own `brief` lines. A project's `brief` adds to
+  them rather than replacing them, and `build_setting(..., "brief")` gives both, the
+  defaults first. It ships empty, and the config check refuses a value that is not a list
+  of strings, as it does a project's `brief`.
+- A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
+  one string, split with no shell, and names the packages a change reaches: every
+  unit whose own checks the change could alter, dependents included. It prints one
+  JSON object with `packages`, a list of strings. `{base}` in the command is an
+  ancestor of the commit the command runs at. `timeout_s` defaults to 300 seconds
+  and must be a number above 0. With no `reach`, a moved target ends a batch as
+  before. A carry also reads `shared_paths` and the path of every workflow `ci`
+  names, and does not read `drift_ignore`.
+- A green batch whose target moved is carried onto the new head and landed with
+  no new CI run when `ci.reach` is set and the batch's change is disjoint from
+  main's: no shared path, no path in both, and no package in both reaches. The
+  merges are git's own, on `<branch>-carry`, and any conflict or a hook that
+  refuses a merge ends the carry. So does a reach that fails, a rewritten
+  target, or a `ci.local` that fails at the merge. The batch then ends because
+  the target moved and is built again. A red batch is never carried. The
+  landing records the head it was carried onto and the candidate whose run was
+  read; the member's check records keep naming that candidate. `moxi rounds
+  queue` says `carrying onto` while that landing is still to do, and `carried
+  onto` on the landing line. A red spell's notice names each carried landing
+  first, with the two reaches.
 - The page needs moxi-ui 0.2.9, the first to define the kit's popover that its record
   box hangs in, so the `ui` extra asks for moxi-ui 0.2.9 or later.
 - New project setting `generated_files = { paths, commands, timeout_s }`: the files a
@@ -167,11 +273,11 @@
 - The read API gains `operator_items()`: what waits on the operator's answer, read with
   no git and no other process. It gives the open questions and the unruled major
   decisions as items, each with its project, round, id, text and time, and the open
-  waiting items, rulings not yet shown and logs that can't be read as counts.
+  waiting items and logs that can't be read as counts.
 - The `connector` extra, which brings the new `secrets` and `sessions` extras with it,
   gives the connector's `startup` tool its `questions` section, `Questions and decisions for you`: the counts,
-  one line counting the open waiting items and the rulings not yet shown, which says the
-  waits may be agents' own work, the rounds with questions and with decisions, most first, a line when logs couldn't
+  one line counting the open waiting items, which says they may be agents' own work,
+  the rounds with questions and with decisions, most first, a line when logs couldn't
   be read, and the newest items, in at most six lines. Every line passes secrets' chat
   redaction with each local path cut to its last segment; while either can't run the
   section is off and its status row says why. rounds serves no tool there.
@@ -180,11 +286,11 @@
   moxi-ui that defines it.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
-  an unpark, a ruling read back or corrected, a decision accepted or rejected, a job
-  done. Answers wait in a tray, `Your answers`, kept in the browser's storage, and
+  an unpark, a ruling corrected, a decision accepted or rejected, a job done. Answers
+  wait in a tray, `Your answers`, kept in the browser's storage, and
   `Send` sends it, or `Send now` one row. The page records the picks, decisions,
-  read-backs, done jobs, parks and unparks itself through rounds' own calls, each with a
-  page pointer; own words and corrections go in the message to the agent chosen in the
+  done jobs, parks and unparks itself through rounds' own calls, each with a page
+  pointer; own words and corrections go in the message to the agent chosen in the
   To picker (each round's lead by default, a project's lead marked `(the project's)`),
   who words and records them, and the row reads recorded once the agent's ruling
   appears. The message quotes the words as written and gives the command with
@@ -211,13 +317,10 @@
   there, and the parked questions, which the foot's count opens.
 - A sent correction's row finds the ruling that replaced the corrected one through the
   record route's new `what=ruling` record, which gives a ruling of a round or project
-  from its log, shown or not, with the newest ruling that replaces it: the row reads
-  `Recorded as C<n>` with who recorded it, also when that ruling was read back
-  elsewhere first, and `Ruled as C<n> from <pointer>, not from this message` for a
-  ruling recorded from another pointer. Every sent row, a round's as a project's, is
-  read again at each new board value the page takes, so a read-back in the project's log
-  updates a round's row too. A closed round the strip holds is read again when the
-  project's log changes.
+  from its log, with the newest ruling that replaces it: the row reads `Recorded as
+  C<n>` with who recorded it, and `Ruled as C<n> from <pointer>, not from this message`
+  for a ruling recorded from another pointer. Every sent row, a round's as a project's,
+  is read again at each new board value the page takes.
 - New page routes, none open to the phone gateway: `GET /api/agents`, `GET /api/drop`,
   `POST /api/answers` and `POST /api/drop/build`. Nothing acts at phone width.
 - `pointers.page_act` gives the act id a page pointer holds.

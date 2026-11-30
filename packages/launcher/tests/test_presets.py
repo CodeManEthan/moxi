@@ -1341,6 +1341,7 @@ cwd = {toml_string(rooted("/srv/there"))}
 instructions = "inline"
 """
 
+#: The place rows offered without notes, as every test here runs.
 PLACE_ROWS = ("cwd", "project", "scratch")
 
 

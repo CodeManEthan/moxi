@@ -54,7 +54,7 @@ def test_the_announcement_names_rows():
 def test_rules_ok_counts_the_pinned_sets():
     row = doctor.rules_row()
     assert row.state == "ok"
-    assert row.detail == ("credentials 232 rules (221 from gitleaks v8.30.1, 11 local), "
+    assert row.detail == ("credentials 234 rules (221 from gitleaks v8.30.1, 13 local), "
                           "broad 4, 0 dropped")
     assert row.fix is None
 
@@ -110,7 +110,7 @@ def test_rules_warn_when_a_rule_is_dropped(rules_copy):
     target.write_text(json.dumps(data))
     row = doctor.rules_row()
     assert row.state == "warn"
-    assert row.detail.startswith("credentials 232 rules (221 from gitleaks v8.30.1, 11 "
+    assert row.detail.startswith("credentials 234 rules (221 from gitleaks v8.30.1, 13 "
                                  "local), broad 3, 1 dropped: ")
     assert f"broad/{gone['id']}" in row.detail
 

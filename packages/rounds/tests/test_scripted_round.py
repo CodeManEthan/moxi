@@ -265,7 +265,6 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
          "comms:1234567")
     s.read("proj-a/scripted")
     s.names(f"round {FULL}   flow full   stage B2   step commission")
-    s.do("moxi rounds mark proj-a/scripted C1 --shown --record PTR", "comms:1234568")
 
     s.read("proj-a/scripted")
     made = s.do("moxi rounds commission proj-a/scripted B2 --builder NAME", BUILDER)
@@ -297,7 +296,6 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.read("proj-a/scripted")
     s.names(f"round {FULL}   flow full   step retro   by worker, tier third",
             "numbers:")
-    s.do("moxi rounds mark proj-a/scripted C2 --shown --record PTR", "comms:1234570")
     closed = s.do("moxi rounds verdict proj-a/scripted <your report>",
                   report(reports, "retro-report.md", "The round went as planned.",
                          'kind = "retro"', f'by = "{WORKER}"', 'model = "a-model"'),

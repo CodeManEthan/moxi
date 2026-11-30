@@ -52,6 +52,17 @@
   run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
   inside a run's loop (pytester's) no longer clears the harness homes the outer fence
   points, so the outer run's environment is as it was when the inner run ends.
+- The test kit's run-level clear also removes every name starting `GROK_` or `MUSE_`.
+  When `GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID` is
+  non-empty, it removes Grok's pagers, color switches, git prompt, sequence editor and
+  progress settings and Muse's trace context. It leaves those generic names alone
+  without a marker. The clear always removes Claude Code's `AI_AGENT`, `GIT_EDITOR`,
+  `COREPACK_ENABLE_AUTO_PIN` and `NoDefaultCurrentDirectoryInExePath`. `TERM`, `GPG_TTY`,
+  `GRADLE_OPTS` and `MAVEN_OPTS` remain untouched.
+- `moxi-dev check`'s touched pick ignores a page's generated `build-stamp.txt`.
+  `--with-dependents`, `--full` and the build-stamp check keep their wider coverage.
+- The touched pick limits `tools/web/client.d.ts` to `ui` and `moxi-dev`, while
+  `--with-dependents` continues to pick every package for it.
 - The contract check counts the core's `times` among the core modules another module
   may import, so a module shows its times through `moxi.times`.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root

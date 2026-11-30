@@ -671,6 +671,13 @@ def test_the_watchdog_refuses_bad_arguments(capsys):
     assert "usage" in capsys.readouterr().err
 
 
+def test_spawn_refuses_a_windows_command_off_windows():
+    if sys.platform == "win32":
+        return
+    with pytest.raises(ValueError, match="windows_command is a Windows command line"):
+        proc.spawn([PY, "-c", "pass"], windows_command='cmd.exe /d /s /c "x"')
+
+
 def test_spawn_refuses_what_does_not_fit():
     with pytest.raises(ValueError, match="one of stdin, fd, watch"):
         proc.spawn([PY, "-c", "pass"], lifeline="pipe")

@@ -660,7 +660,7 @@ def test_a_question_no_version_carried_is_not_taken_away_by_a_block_without_it(r
 def test_a_question_since_ruled_and_left_out_is_not_pending(round_dir):
     design(round_dir, question("Q1"), question("Q2", OTHER))
     fold()
-    ruling.rule(ROUND, item="Q1", text="They do.", record="comms:12", by="planner")
+    ruling.rule(ROUND, item="Q1", text="They do.", said="the operator's words", record="comms:12", by="planner")
     ruling.rule(ROUND, item="park:Q2", record="comms:13", by="planner")
     design(round_dir, prose="No question is left.")
 
@@ -888,7 +888,7 @@ def test_the_id_of_a_question_since_ruled_or_withdrawn_is_refused_at_its_line(
     design(round_dir, question("Q1"), question("Q2", OTHER))
     fold()
     ruling.rule(ROUND, item=item, record="comms:12", by="planner",
-                text="They do." if item == "Q1" else None)
+                text="They do." if item == "Q1" else None, said="the operator's words")
     design(round_dir, question("Q2", OTHER), question("Q1", "Is it so?"))
     before = log.round_log(round_dir).read_bytes()
 
@@ -1118,7 +1118,7 @@ def test_a_question_may_hold_up_a_stage_the_record_has_and_the_block_leaves_out(
 def test_every_problem_with_the_record_is_named_in_one_refusal(round_dir):
     design(round_dir, question("Q1"))
     fold()
-    ruling.rule(ROUND, item="Q1", text="They do.", record="comms:12", by="planner")
+    ruling.rule(ROUND, item="Q1", text="They do.", said="the operator's words", record="comms:12", by="planner")
     design(round_dir, question("Q1"), question("Q2", OTHER, blocks='["B7"]'))
 
     with pytest.raises(BadBlock) as refused:

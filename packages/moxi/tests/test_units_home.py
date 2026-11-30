@@ -113,6 +113,14 @@ def test_the_default_home_keeps_todays_names_on_every_backend(tmp_path, monkeypa
     assert dropin_name("comms") == "50-moxi-comms.conf"
 
 
+def test_the_default_home_keeps_the_test_anchor_and_starts_without_a_record(tmp_path):
+    anchor = Path(os.environ[moxi.paths.ANCHOR_HOME_ENV])
+    record = moxi.paths.terminal_record()
+    assert anchor.is_relative_to(tmp_path)
+    assert record.is_relative_to(anchor)
+    assert not record.exists()
+
+
 def test_a_set_home_gives_the_tagged_name_on_every_backend(tmp_path, monkeypatch):
     home = tmp_path / "scratch-home"
     monkeypatch.setenv("MOXI_HOME", str(home))
@@ -408,4 +416,3 @@ def test_a_wrap_drop_in_is_per_home_and_tells_its_gate_the_home(w):
     assert not refused.ok
     assert f"of another Moxi home (50-moxi-{tag}-demo.conf)" in refused.lines[0]
     assert sorted(p.name for p in dropin.parent.iterdir()) == [dropin.name]
-

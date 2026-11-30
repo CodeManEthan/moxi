@@ -578,7 +578,8 @@ def test_a_harness_row_is_added_to_the_cores_table(tmp_path, monkeypatch):
                                           "agents": ""}, by="cli")
     s = config.load("moxi", config._core_schema())
     assert [row["name"] for row in s["harnesses"]] == ["claude", "codex", "opencode"]
-    assert "{name = \"opencode\"" in config._config_file("moxi").read_text()
+    text = config._config_file("moxi").read_text()
+    assert text.count("[[harnesses]]") == 3 and 'name = "opencode"' in text
 
 
 def test_the_cores_settings_and_history_follow_only_moxi_home(tmp_path, monkeypatch,

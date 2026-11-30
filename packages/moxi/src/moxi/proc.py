@@ -412,7 +412,8 @@ def _sig(name: str) -> int:
 def spawn(argv: Argv, *, lifeline: str | None = None,
           env: Mapping[str, str] | None = None, cwd: str | os.PathLike | None = None,
           stdout=None, stderr=None, detached: bool = False,
-          output: str | os.PathLike | None = None) -> subprocess.Popen | int:
+          output: str | os.PathLike | None = None,
+          windows_command: str | None = None) -> subprocess.Popen | int:
     """Start `argv` without waiting for it.
 
     Without `detached`, the child holds a lifeline and ends when this process goes, by
@@ -456,29 +457,53 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
     could read, so it must not see a value meant for its parent: its `lifeline_kind()`
     answers None, as a child of a parent outside Moxi does. The start mark,
     `MOXI_STARTED_BY`, is added when `env` lacks it, as `run` adds it.
+
+    `windows_command` is one Windows command line, passed to `Popen` as that string on
+    every lifeline, so `Popen` does not rebuild it. The caller builds the line. On any
+    other system a set value raises `ValueError`. None starts `argv` as a sequence. A
+    string `argv` raises `TypeError`.
     """
     if detached:
         if lifeline is not None:
             raise ValueError("a detached child has no lifeline")
         if stdout is not None or stderr is not None:
             raise ValueError("a detached child writes to output=, not stdout= or stderr=")
-        return _spawn_detached(argv, env=env, cwd=cwd, output=output)
+        return _spawn_detached(argv, env=env, cwd=cwd, output=output,
+                               windows_command=windows_command)
     if output is not None:
         raise ValueError("output= is for a detached child; pass stdout= and stderr=")
     kind = "stdin" if lifeline is None else lifeline
     if kind == "stdin":
-        proc = subprocess.Popen(_argv(argv), stdin=subprocess.PIPE, stdout=stdout,
-                                stderr=stderr, env=_lifeline_env(env, "0"), cwd=cwd)
+        proc = subprocess.Popen(_command(argv, windows_command), stdin=subprocess.PIPE,
+                                stdout=stdout, stderr=stderr, env=_lifeline_env(env, "0"),
+                                cwd=cwd)
         proc.lifeline = proc.stdin
         return proc
     if kind == "fd":
-        return _spawn_fd(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr)
+        return _spawn_fd(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
+                         windows_command=windows_command)
     if kind == "watch":
-        return _spawn_watched(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr)
+        return _spawn_watched(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
+                              windows_command=windows_command)
     raise ValueError(f"lifeline must be one of {', '.join(LIFELINES)}, not {kind!r}")
 
 
-def _spawn_fd(argv: Argv, *, env, cwd, stdout, stderr) -> subprocess.Popen:
+def _command(argv: Argv, windows_command: str | None):
+    """What `Popen` is given: `windows_command` on Windows, otherwise the argv list.
+
+    A set `windows_command` off Windows raises `ValueError`.
+    """
+    if windows_command is None:
+        return _argv(argv)
+    if not _WINDOWS:
+        raise ValueError("windows_command is a Windows command line")
+    if not isinstance(windows_command, str):
+        raise TypeError("windows_command is one command line")
+    return windows_command
+
+
+def _spawn_fd(argv: Argv, *, env, cwd, stdout, stderr,
+              windows_command: str | None = None) -> subprocess.Popen:
     read_end, write_end = os.pipe()
     try:
         options: dict = {}
@@ -494,8 +519,8 @@ def _spawn_fd(argv: Argv, *, env, cwd, stdout, stderr) -> subprocess.Popen:
         else:
             child_env = _lifeline_env(env, str(read_end))
             options["pass_fds"] = (read_end,)
-        proc = subprocess.Popen(_argv(argv), stdout=stdout, stderr=stderr, env=child_env,
-                                cwd=cwd, **options)
+        proc = subprocess.Popen(_command(argv, windows_command), stdout=stdout,
+                                stderr=stderr, env=child_env, cwd=cwd, **options)
     except BaseException:
         os.close(write_end)
         raise
@@ -527,11 +552,13 @@ def exec_env(lifeline_fd: int, env: Mapping[str, str] | None = None) -> dict[str
     return _lifeline_env(env, str(lifeline_fd))
 
 
-def _spawn_watched(argv: Argv, *, env, cwd, stdout, stderr) -> subprocess.Popen:
+def _spawn_watched(argv: Argv, *, env, cwd, stdout, stderr,
+                   windows_command: str | None = None) -> subprocess.Popen:
     if _WINDOWS:
         from . import _win
 
-        proc = subprocess.Popen(_argv(argv), stdout=stdout, stderr=stderr,
+        proc = subprocess.Popen(_command(argv, windows_command), stdout=stdout,
+                                stderr=stderr,
                                 env=_lifeline_env(env, None), cwd=cwd,
                                 creationflags=_CREATE_SUSPENDED)
         job = None
@@ -549,8 +576,8 @@ def _spawn_watched(argv: Argv, *, env, cwd, stdout, stderr) -> subprocess.Popen:
     # The child stays in this process's group and session, as a plain child does, so
     # the terminal treats the two alike: a stop, Ctrl-C, a resize or a background read
     # reaches both. Nothing here moves the terminal's foreground group.
-    proc = subprocess.Popen(_argv(argv), stdout=stdout, stderr=stderr,
-                            env=_lifeline_env(env, None), cwd=cwd)
+    proc = subprocess.Popen(_command(argv, windows_command), stdout=stdout,
+                            stderr=stderr, env=_lifeline_env(env, None), cwd=cwd)
     try:
         watchdog = _start_watchdog(proc)
     except BaseException:
@@ -673,23 +700,25 @@ def _kill_tree(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def _spawn_detached(argv: Argv, *, env, cwd, output) -> int:
+def _spawn_detached(argv: Argv, *, env, cwd, output,
+                    windows_command: str | None = None) -> int:
     out = os.open(os.devnull, os.O_WRONLY) if output is None else _output_file(output)
     try:
         common = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                       env=_lifeline_env(env, None), cwd=cwd)
+        command = _command(argv, windows_command)
         if not _WINDOWS:
-            proc = subprocess.Popen(_argv(argv), start_new_session=True, **common)
+            proc = subprocess.Popen(command, start_new_session=True, **common)
         else:
             flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
             try:
                 proc = subprocess.Popen(
-                    _argv(argv), creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+                    command, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB,
                     **common)
             except PermissionError:
                 # This process is in a job that forbids breaking away; the child then
                 # stays in that job, as any child of this process would.
-                proc = subprocess.Popen(_argv(argv), creationflags=flags, **common)
+                proc = subprocess.Popen(command, creationflags=flags, **common)
     finally:
         os.close(out)
     # The new child is started before the old ones are polled: a pid is free for reuse

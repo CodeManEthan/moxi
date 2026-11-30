@@ -392,6 +392,19 @@ def codex_adapter(rig, tmp_path):
                         status_sink=lambda text: None, exit_hook=lambda: None)
 
 
+def test_an_adapter_startup_failure_names_its_cause(caplog):
+    from moxi_comms.adapters import word
+
+    cause = RuntimeError("stops.handle refused: another connection handles this session")
+    said = []
+    adapter = SimpleNamespace(agent=SimpleNamespace(qualified="planner@proj-a"))
+    code = codex_wrapper._startup_failure(
+        adapter, cause, lambda kind, why: said.append((kind, why)))
+    assert code == moxi_exit.ERROR
+    assert said == [(word.FAILED, str(cause))]
+    assert f"Codex adapter for planner@proj-a failed during startup: {cause}" in caplog.text
+
+
 @LAUNCHES
 def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig, tmp_path):
     """The wrapper gave up waiting and ended: `BOUND` reaches nobody, so the adapter

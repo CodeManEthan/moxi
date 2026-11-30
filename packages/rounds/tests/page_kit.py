@@ -4,7 +4,7 @@ browser tests share: seeding under a test shell's home, and a short wait.
 In the project `kestrel`:
 
 - `billing-export` on the `staged` flow (a step of the user's own): stages B1 to B6, so
-  its other stages fold; a question with options and a huge one, a ruling not yet shown,
+  its other stages fold; a question with options and a huge one, a ruling,
   B1 commissioned with its check failed, CI red, a verdict sent back with an open finding,
   a major decision that forecloses and a job for the operator; B2 commissioned and dropped.
 - `ledger`, fresh: no stage in its plan.
@@ -141,7 +141,7 @@ def seed(notes_root: Path) -> Path:
                options=("old=the old name", "new=the new name"))
     asking.ask(BUSY, "Why? " * 900, by="scout", origin=PTR)
     asking.ask("kestrel", "Which repo keeps the ledgers?", by="scout", origin=PTR)
-    ruling.rule(BUSY, text="Exports keep a header row.", record=PTR, by="lead",
+    ruling.rule(BUSY, text="Exports keep a header row.", said="the operator's words", record=PTR, by="lead",
                 at="2026-01-02T00:00:00Z")
     for one in ("B1", "B2"):
         append(busy, "build.commissioned", stage=one, repo="kestrel",
@@ -191,6 +191,28 @@ def seed_small(notes_root: Path) -> str:
     append(nest, "check.ran", stage="B1", step="check", commit=tip, argv=["false"],
            exit_code=1, duration_s=1.5, output="/scratch/check-2.log")
     return tip
+
+
+def seed_older_ended_round(rounds_dir: Path) -> str:
+    """Make an ended round with a ruling older than the ten-build recent strip."""
+    name = "kestrel/older"
+    opening.open_round(name, description="an older ended round", by="planner")
+    ruling.rule(name, text="Older rulings stay correctable.",
+                said="the operator's older words", record=PTR, by="lead")
+    append(rounds_dir / "older", "round.closed")
+    old_log = log.round_log(rounds_dir / "older")
+    os.utime(old_log, (946684800, 946684800))
+
+    for number in range(10):
+        slug = f"newer-{number}"
+        newer = f"kestrel/{slug}"
+        opening.open_round(newer, description="a newer ended round", by="planner")
+        append(rounds_dir / slug, "build.commissioned", stage="B1", repo="kestrel",
+               branch=f"newer-{number}-b1", base=BASE, target="main", builder="builder-1",
+               build=f"{number:016x}", worktree=f"/w/newer-{number}")
+        append(rounds_dir / slug, "finish.done", stage="B1", tip=TIP)
+        append(rounds_dir / slug, "round.closed")
+    return name
 
 
 #: A Moxi locator variable the test kit sets for this process; the shell sets its own.

@@ -5,6 +5,8 @@ nothing written on a refusal, the id taken from the brief, `--after` bound at ad
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 
 import pytest
 from moxi import exit as codes
@@ -101,7 +103,6 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
 
 @pytest.mark.parametrize("argv, code, exit_code", [
     (["--target", "terminal"], "no-terminal", codes.USAGE),
-    (["--pre-merge", "main"], "not-yet", codes.REFUSED),
     (["--run-limit-s", "60"], "not-yet", codes.REFUSED),
     (["--run-limit-calls", "9"], "not-yet", codes.REFUSED),
     (["--keep-open"], "not-yet", codes.REFUSED),
@@ -130,9 +131,51 @@ def test_a_missing_or_empty_brief_is_refused(tmp_path, capsys):
     refused(capsys, "add", "--brief-file", str(empty), code="no-brief")
 
 
+def test_pre_merge_needs_git_and_is_kept(brief, tmp_path, capsys):
+    refused(capsys, "add", "--brief-file", str(brief), "--cwd", str(tmp_path),
+            "--pre-merge", "topic", code="pre-merge-needs-git")
+    refused(capsys, "add", "--brief-file", str(brief), "--pre-merge=--strategy=ours",
+            code="bad-value", exit_code=codes.USAGE)
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init", "-q"], check=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t"})
+    job = added(capsys, "--brief-file", str(brief), "--cwd", str(repo_dir),
+                "--pre-merge", "one", "--pre-merge", "two")
+    assert job["settings"]["pre_merge"] == ["one", "two"]
+
+
+def test_pre_merge_with_no_cwd_is_checked_at_the_pick_not_at_add(
+        brief, tmp_path, capsys):
+    outside = tmp_path / "not-git"
+    outside.mkdir()
+    said = queue.add(queue.Asked(brief_file=str(brief), pre_merge=("topic",),
+                                 caller_cwd=str(outside)))
+    assert said.data["job"]["settings"]["pre_merge"] == ["topic"]
+
+
+@pytest.mark.parametrize("job_id", [".", "..", "job.", "CON", "nul", "Aux.txt", "com1",
+                                    "LPT9.log", "COM0"])
+def test_an_id_that_cant_name_a_path_everywhere_is_refused(brief, capsys, job_id):
+    refused(capsys, "add", "--brief-file", str(brief), "--id", job_id, code="bad-value",
+            exit_code=codes.USAGE)
+
+
+def test_a_minted_id_is_safe_as_a_path_name(tmp_path, capsys):
+    for name in ("con.md", "nul.x.md", "trail..md"):
+        path = tmp_path / name
+        path.write_text("Do it.\n")
+        job = added(capsys, "--brief-file", str(path))
+        assert not job["job_id"].endswith(".")
+        assert job["job_id"].split(".", 1)[0].upper() not in queue.DEVICE_NAMES
+    assert [j.job_id for j in jobs()] == ["job-con-1", "job-nul.x-1", "trail-1"]
+
+
 def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):
     added(capsys, "--brief-file", str(brief), "--id", "one")
     refused(capsys, "add", "--brief-file", str(brief), "--id", "one", code="id-in-use")
+    # Windows and macOS name folders without case, so the hand-off folder is shared.
+    refused(capsys, "add", "--brief-file", str(brief), "--id", "ONE", code="id-in-use")
     assert run("remove", "one") == codes.OK
     capsys.readouterr()
     assert added(capsys, "--brief-file", str(brief), "--id", "one")["job_id"] == "one"
@@ -221,6 +264,25 @@ def test_hold_release_and_show(brief, capsys):
     assert out.startswith("j  waiting\n")
     assert "held  waiting on review" in out and "brief: Fix the typo" in out
     refused(capsys, "show", "nope", code="no-job")
+
+
+def test_removing_a_waiting_job_keeps_its_end_and_chain_notices(brief, capsys):
+    job = added(capsys, "--brief-file", str(brief), "--id", "j", "--notify", "lead")
+    assert run("remove", "j") == codes.OK
+    capsys.readouterr()
+
+    conn = store.connect()
+    try:
+        events = queue_store.events(conn, job["seq"])
+    finally:
+        conn.close()
+    removed = [event for event in events if event.kind == "removed"]
+    notices = [event for event in events if event.kind == "notice"]
+    assert len(removed) == 1 and len(notices) == 1
+    assert [event.detail for event in notices] == [
+        {"to": ["lead"], "text": "queue: j: j ended removed."},
+    ]
+    assert removed[0].id < notices[0].id
 
 
 def test_a_running_job_is_removed_only_with_end(brief, capsys, monkeypatch):
@@ -361,6 +423,32 @@ def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
     out = capsys.readouterr().out
     assert ("wall clock 600 s from its entry, ends by 2026-01-01T00:10:00Z; "
             "cut-off (wall-clock)") in out
+
+
+def test_show_prints_each_runs_hand_off_and_its_first_line(brief, capsys):
+    from moxi_launcher import tick
+
+    added(capsys, "--brief-file", str(brief), "--id", "j")
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        job = queue_store.update(conn, job.seq, state="continuing", runs=[
+            {"n": 1, "request_id": "r-1", "entry": "e"},
+            {"n": 2, "request_id": "r-2", "entry": "e"}])
+    finally:
+        conn.close()
+    first = tick.handoff_path(job, job.runs[0])
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_text("\ufeffstate: left\n\nThe rest.\n", encoding="utf-8")
+    assert run("show", "j") == codes.OK
+    out = capsys.readouterr().out
+    assert f"    hand-off {first}: state: left\n" in out
+    second = tick.handoff_path(job, job.runs[1])
+    assert f"    hand-off {second}: none written\n" in out
+    assert run("show", "j", "--json") == codes.OK
+    shown = json.loads(capsys.readouterr().out)["handoffs"]
+    assert shown == [{"run": 1, "path": str(first), "first_line": "state: left"},
+                     {"run": 2, "path": str(second), "first_line": None}]
 
 
 def test_a_run_limit_the_bound_would_cut_short_is_refused(tmp_path):

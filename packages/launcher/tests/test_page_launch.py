@@ -565,7 +565,14 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
     if row.type in ("int", "float"):
         return 3, {}
     if row.values:
-        return next(v for v in row.values if v != row.default), {}
+        # One that every harness's row of the name takes, where there is one, so a
+        # [defaults] value is no error for another harness: Muse's effort takes none,
+        # Claude's doesn't.
+        others = [catalog.row(harness, row.name) for harness in catalog.HARNESSES]
+        values = [v for v in row.values if v != row.default]
+        shared = [v for v in values
+                  if all(o is None or not o.values or v in o.values for o in others)]
+        return (shared or values)[0], {}
     if row.name == catalog.EXTRA:
         return ["--verbose"], {}
     if row.type == "list" or row.repeatable:
@@ -605,7 +612,7 @@ def test_every_row_a_layer_sets_is_kept_as_filled_and_left_out_when_emptied(
     (work / "b").mkdir()
     value, beside = _sample(catalog.row(harness, name), work)
     rows = {name: value, **beside}
-    defaults = {} if {"cwd", "scratch"} & set(rows) else {"cwd": str(work)}
+    defaults = {} if set(presets.PLACE_ROWS) & set(rows) else {"cwd": str(work)}
     seat = {"harness": harness}
     (defaults if layer == "defaults" else seat).update(rows)
     write_presets("[defaults]\n" + "".join(f"{k} = {catalog.toml_literal(v)}\n" for k, v in defaults.items())
@@ -729,7 +736,7 @@ def test_the_presets_file_is_written_only_through_save_and_remove():
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
                "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
-               "PresetChanged"}
+               "PresetChanged", "PLACE_ROWS"}
     writers = {"save", "remove"}
     for module in (page, pagehandlers):
         text = Path(module.__file__).read_text(encoding="utf-8")
@@ -769,6 +776,19 @@ def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):
     assert said["expires_at"].endswith("Z")
     # The preview starts and writes nothing of the launch.
     assert harness.runs() == [] and row(rid) is None
+
+
+def test_a_preview_names_what_the_launch_takes_out_of_the_harness_env(work):
+    grok = previewed({"values": {"harness": "grok", "target": "terminal", "cwd": str(work)}})
+    assert grok["harness"] == "grok" and grok["argv"][:1] == ["grok"]
+    assert grok["removes"] == ["GROK_SANDBOX"]
+    claude = previewed({"values": {"harness": "claude", "target": "terminal", "cwd": str(work)}})
+    assert claude["harness"] == "claude" and claude["removes"] == []
+
+
+def test_every_preview_answer_holds_each_key_the_page_declares():
+    assert list(pagehandlers._previewed()) == list(page.PREVIEW)
+    assert page.PREVIEW["removes"].type == "list"
 
 
 def test_a_value_the_page_sends_overrides_the_preset_even_the_shipped_default(work, harness):

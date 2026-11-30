@@ -15,8 +15,8 @@ Roots, by system:
   the system temp directory on Windows. `ram` runs as `disk` and says that this system
   has no RAM filesystem.
 
-Who chooses (`choose`), in this order, the first that holds deciding: a `--basetemp`
-given to the run leaves it to pytest; a set `MOXI_TEST_TEMP` decides, over any
+Who chooses (`choose`), in this order, the first that holds deciding: a safe
+`--basetemp` given to the run leaves it to pytest; a set `MOXI_TEST_TEMP` decides, over any
 `PYTEST_DEBUG_TEMPROOT`; a `PYTEST_DEBUG_TEMPROOT` naming another root than the
 default's is honoured; else the default, `disk`. Only a top-level run chooses
 (`top_level`): a run inside a fenced test, in process or as a child carrying the fence's
@@ -198,7 +198,47 @@ def _writable_dir(path: str) -> bool:
 
 
 def _same_path(one: str, other: str) -> bool:
-    return os.path.realpath(one) == os.path.realpath(other)
+    if os.path.exists(one) and os.path.exists(other):
+        try:
+            return os.path.samefile(one, other)
+        except OSError:
+            pass
+    return _path_identity(one) == _path_identity(other)
+
+
+def _normalized_path(path: str) -> str:
+    """`path` made absolute with symlinks resolved and Windows case normalized."""
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _path_identity(path: str) -> tuple[int, int, tuple[str, ...]] | tuple[str]:
+    """The existing ancestor's identity and the path below it, if any."""
+    current = os.path.realpath(path)
+    remaining: list[str] = []
+    while not os.path.exists(current):
+        parent, name = os.path.split(current)
+        if parent == current:
+            return (_normalized_path(path),)
+        remaining.append(os.path.normcase(name))
+        current = parent
+    try:
+        found = os.stat(current)
+    except OSError:
+        return (_normalized_path(path),)
+    return found.st_dev, found.st_ino, tuple(reversed(remaining))
+
+
+def _contains_path(parent: str, child: str) -> bool:
+    """Whether `parent` is `child` or one of its ancestors, by identity."""
+    parent = os.path.realpath(parent)
+    current = os.path.realpath(child)
+    while True:
+        if _same_path(parent, current):
+            return True
+        ancestor = os.path.dirname(current)
+        if ancestor == current:
+            return False
+        current = ancestor
 
 
 # --- room for a ram run ------------------------------------------------------------------
@@ -388,6 +428,42 @@ def _is_default_root(value: str, where: Places) -> bool:
     return _same_path(value, usual)
 
 
+def shared_temp_roots(env: Mapping[str, str], where: Places) -> list[str]:
+    """Shared roots an explicit basetemp must not remove.
+
+    These are the system temp directory, pytest's configured root, and the roots
+    `Places` names when they exist on this system.
+    """
+    roots = [where.system_temp]
+    configured = env.get(TEMPROOT_ENV) or None
+    if configured:
+        roots.append(configured)
+    for root in (where.disk_root, where.ram_root, where.macos_short_root):
+        if os.path.isdir(root):
+            roots.append(root)
+    return _distinct(roots)
+
+
+def _check_basetemp(basetemp: str, env: Mapping[str, str], where: Places) -> None:
+    """Refuse an explicit basetemp that could clear shared pytest temp."""
+    alternative = ("leave --basetemp off, or give it a fresh directory belonging only "
+                   "to this run")
+    roots = shared_temp_roots(env, where)
+    for root in roots:
+        if _same_path(basetemp, root):
+            raise TempError(f"--basetemp {basetemp} is the shared temp root {root}; "
+                            f"{alternative}")
+        if _contains_path(basetemp, root):
+            raise TempError(f"--basetemp {basetemp} contains the shared temp root {root}; "
+                            f"{alternative}")
+    for parent in basetemp_parents(where, env.get(TEMPROOT_ENV) or None,
+                                   all_shared=True):
+        if _same_path(basetemp, parent):
+            root = os.path.dirname(parent)
+            raise TempError(f"--basetemp {basetemp} is pytest's shared container under "
+                            f"{root}; {alternative}")
+
+
 def choose(env: Mapping[str, str], *, basetemp: str | None = None, workers: int = 1,
            where: Places | None = None) -> Choice:
     """Where a top-level run whose controller started with `env` keeps its temp
@@ -398,6 +474,7 @@ def choose(env: Mapping[str, str], *, basetemp: str | None = None, workers: int 
     root, short, why = _default_disk(where)
     can_ram = where.is_linux
     if basetemp is not None:
+        _check_basetemp(str(basetemp), env, where)
         if asked == RAM and can_ram and _ram_serves(where) is None:
             short = where.ram_root
         return Choice(mode=DISK, root=None, short_root=short, is_in_memory=False,
@@ -884,15 +961,24 @@ def short_roots(where: Places) -> list[str]:
     return _distinct(found)
 
 
-def basetemp_parents(where: Places, own_root: str | None = None) -> list[str]:
-    """The `pytest-of-<user>` directories a sweep looks in for memory basetemps: under
-    `/dev/shm` (Linux), under the system temp directory when that is in memory, and
-    under `own_root`, the sweeping run's own root when it is in memory."""
-    roots = [where.ram_root] if where.is_linux else []
-    if in_memory(where.system_temp, where):
-        roots.append(where.system_temp)
-    if own_root and in_memory(own_root, where):
-        roots.append(own_root)
+def basetemp_parents(where: Places, own_root: str | None = None, *,
+                     all_shared: bool = False) -> list[str]:
+    """The `pytest-of-<user>` directories a sweep looks in for memory basetemps.
+
+    They are under `/dev/shm` on Linux, the system temp directory when it is in
+    memory, and `own_root` when it is in memory. With `all_shared`, return the
+    containers under every shared temp root instead, including `own_root`.
+    """
+    if all_shared:
+        roots = shared_temp_roots({}, where)
+        if own_root:
+            roots.append(own_root)
+    else:
+        roots = [where.ram_root] if where.is_linux else []
+        if in_memory(where.system_temp, where):
+            roots.append(where.system_temp)
+        if own_root and in_memory(own_root, where):
+            roots.append(own_root)
     user = _user()
     return _distinct([os.path.join(root, f"pytest-of-{user}") for root in roots])
 

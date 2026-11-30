@@ -329,6 +329,16 @@ def test_a_window_that_has_reset_is_under_however_old_the_reading_is():
     assert "under its pace of 2.8" in paced.why
 
 
+def test_a_window_no_longer_reported_still_counts_as_reset_room():
+    put(codex(100.0, 300, NOW - HOUR, NOW - 2 * HOUR),
+        codex(20.0, 10080, NOW + DAY, NOW - MIN))
+    answer = ask("codex", {"marks": [percent("5h", 90)]})
+    assert answer.has_room is True and answer.reason == "under"
+    assert answer.age_s is UNKNOWN
+    assert answer.windows[0].state == "reset" and answer.windows[0].over is False
+    assert "counts as 0%" in answer.why
+
+
 def test_a_window_with_no_reading_is_unread_and_names_the_history():
     five = ask("claude", {"marks": [percent("5h", 90)]})
     assert five.reason == "unread" and five.has_room is False and five.window == "5h"

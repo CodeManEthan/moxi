@@ -21,9 +21,13 @@
 // Over the turns the page draws its own header, from the header's model
 // (`transcript.ts`): the link back to the list, the session's name as the list names it
 // and `Refresh` on one line; under it the harness, the model and from when to when, with
-// `Details`, which shows and hides the header's other facts. A session the list does not
-// hold (a subagent, a thread another one started) keeps the view's own heading, in the
-// name's place, and its facts in the open. The name and the facts come from the answer an
+// `Details`, which shows and hides the header's other facts. At the desk, where launcher
+// can resume the session (`running.ts`, asked when the route opens and at each `Refresh`),
+// the same line
+// links `Resume`, which opens Home's box on this session and sends nothing until that
+// box's button is pressed. A subagent's transcript has no such link. A session the list
+// does not hold (a subagent, a thread another one started) keeps the view's own heading,
+// in the name's place, and its facts in the open. The name and the facts come from the answer an
 // opened row of the list reads (`/api/session`), asked for the route's one session when it
 // opens, when its tab is shown again and on `Refresh`, beside the turns.
 //
@@ -36,14 +40,14 @@
 // read that fails each show the page server's reason, and only that.
 
 import { css, html, nothing } from "lit";
-import { api, installed, navigate } from "/m/ui/client.js";
+import { api, gateway, installed, navigate } from "/m/ui/client.js";
 
 import { Feed } from "./feed.ts";
 import { parseSession } from "./list-feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
 import { openedStatus } from "./opened.ts";
 import { BASE, VIEW } from "./styles.ts";
-import { notLaunched, statePath } from "./running.ts";
+import { canResume, notLaunched, pastPath, statePath } from "./running.ts";
 import { detailFields, headPath, headView, startedLine } from "./transcript.ts";
 import { SessionView } from "./view.ts";
 import { headerFields, headingOf, parseRoute, routeOf, windowView } from "./views.ts";
@@ -66,6 +70,7 @@ const STYLES = [BASE, VIEW, css`
   .crumb .wh { margin-left: 8px; font-size: 13px; }
   .vhead { font-size: 13px; line-height: 18px; padding: 5px 2px 0; }
   .vhead .f { min-width: 0; overflow-wrap: anywhere; }
+  .crumb .acts { display: flex; flex: none; align-items: baseline; gap: 14px; }
   .crumb a, .crumb button, .vhead button { flex: none; padding: 0; border: 0; border-radius: 0; background: none;
                                            color: inherit; font: inherit; text-decoration: none; cursor: pointer; }
   .crumb button:hover:not(:disabled), .vhead button:hover:not(:disabled) { background: none; }
@@ -97,6 +102,10 @@ export class SessionsPage extends SessionView {
   #details = false;
   /** Whether launcher refused the route's session as never launched, for that route. */
   #byHand: { route: string; yes: boolean } | null = null;
+  /** Whether launcher can resume the route's session, for that route, as its last answer
+   * said; and the number of the read asked last. */
+  #resumable: { route: string; yes: boolean } | null = null;
+  #resumeAsked = 0;
 
   protected willUpdate(): void {
     if (this.route === this.#loadedFor) return;
@@ -113,6 +122,8 @@ export class SessionsPage extends SessionView {
     if (path !== null && target !== null && target.harness === "claude" && installed("launcher")) {
       void this.#readLaunched(this.route, target.session);
     }
+    this.#resumable = null;
+    if (path !== null && target !== null) void this.#readResumable(this.route, target.session);
     if (target !== null) this.setAttribute("data-view", "session");
     else this.removeAttribute("data-view");
     this.openSession(target);
@@ -127,6 +138,19 @@ export class SessionsPage extends SessionView {
   protected refreshSession(): void {
     super.refreshSession();
     void this.#head?.refresh();
+    const route = parseRoute(this.route);
+    if (this.#head !== null && route.view === "session") void this.#readResumable(this.route, route.target.session);
+  }
+
+  /** Launcher's answer for the session `route` opened: whether it can resume it now; only
+   * with launcher installed, at the desk: on the phone Home seats no box. */
+  async #readResumable(route: string, session: string): Promise<void> {
+    if (!installed("launcher") || gateway()) return;
+    const asked = (this.#resumeAsked += 1);
+    const answer = await api("launcher", pastPath(session));
+    if (!this.isConnected || this.route !== route || asked !== this.#resumeAsked) return;
+    this.#resumable = { route, yes: canResume(answer, session) };
+    this.requestUpdate();
   }
 
   /** Launcher's one answer for the session `route` opened: whether no launch holds it. */
@@ -164,7 +188,8 @@ export class SessionsPage extends SessionView {
     if (this.sessionGone || feed === null || status?.state === "gone") {
       return html`<p class="st" data-line="gone" role="status">${status?.line ?? "sessions is no longer installed."}</p>`;
     }
-    const head = headView(target, this.#head);
+    const resumable = this.#resumable !== null && this.#resumable.route === this.route && this.#resumable.yes;
+    const head = headView(target, this.#head, { resumable });
     const answer = feed.value;
     const fields = answer === null ? null
       : head.mode === "plain" ? headerFields(answer)
@@ -174,6 +199,12 @@ export class SessionsPage extends SessionView {
       event.preventDefault();
       navigate("sessions", head.back.route + location.search);
     };
+    const box = head.box;
+    const openBox = (event: MouseEvent): void => {
+      if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate("ui", box.route);
+    };
     return html`<div data-part="head">
         <div class="crumb" data-line="crumb"><span class="c"><a href=${`/m/sessions/${head.back.route}${location.search}`} data-action="back"
           @click=${back}>${head.back.text}</a>${head.name !== null ? html`<span class="sep" aria-hidden="true">›</span><span
@@ -181,8 +212,9 @@ export class SessionsPage extends SessionView {
             ? html`<span class="wh" data-line="where">${head.where}</span>` : nothing}`
           : head.mode === "plain" ? html`<span class="sep" aria-hidden="true">›</span><span class="nm"
             data-line="heading">${headingOf(answer, target)}</span>` : nothing}</span>
-          <button type="button" data-action="refresh" ?disabled=${feed.reading}
-            @click=${() => this.refreshSession()}>${head.refresh}</button></div>
+          <span class="acts">${box !== null ? html`<a href=${`/m/ui/${box.route}`} data-action="box"
+            @click=${openBox}>${box.text}</a>` : nothing}<button type="button" data-action="refresh" ?disabled=${feed.reading}
+            @click=${() => this.refreshSession()}>${head.refresh}</button></span></div>
         ${head.facts !== null || head.details !== null ? html`<div class="vhead" data-line="session">
           <span class="f" data-line="facts">${head.facts ?? ""}</span>
           ${head.details !== null ? html`<button type="button" data-action="details"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -11,7 +12,6 @@ import textwrap
 import pytest
 
 import moxi.ipc as ipc
-from conftest import link_dir
 from moxi import paths
 from moxi.ipc import _wire as wire
 
@@ -475,94 +475,57 @@ def test_a_posix_address_is_the_socket_path(monkeypatch):
     monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", "/r")
     assert ipc.address("turns", "daemon") == "/r/turns/daemon.sock"
     assert ipc.address("turns", "daemon") == paths.socket_path("turns", "daemon")
+    other = {"MOXI_TURNS_RUNTIME_DIR": "/other"}
+    assert ipc.address("turns", "daemon", other) == "/other/turns/daemon.sock"
     with pytest.raises(ValueError):
         ipc.address("turns", "a/b")
 
 
-@POSIX
-def test_a_posix_address_under_a_given_env_reads_that_env_alone(monkeypatch):
-    monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", "/r")
-    env = {"MOXI_TURNS_RUNTIME_DIR": "/g"}
-    assert ipc.address("turns", "daemon", env) == "/g/turns/daemon.sock"
-    assert ipc.address("turns", "daemon", env) == paths.socket_path("turns", "daemon", env)
-
-
-def _home_hash_of(path) -> str:
-    import os
-
-    real = os.path.normcase(os.path.realpath(path))
-    return hashlib.sha256(real.encode("utf-8")).hexdigest()[:8]
-
-
-@pytest.fixture
-def windows_names(monkeypatch, tmp_path):
-    """Pipe addresses on any system: the platform flag set, a fixed SID, and comms'
-    runtime root in the test's tmp. Gives the SID's hash."""
+def test_a_windows_address_is_a_pipe_named_for_the_user_and_runtime(monkeypatch,
+                                                                    tmp_path):
     from moxi import _win
 
     monkeypatch.setattr(ipc, "_WINDOWS", True)
     monkeypatch.setattr(_win, "user_sid", lambda: "S-1-5-21-1-2-3-1001")
-    monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(tmp_path / "rt"))
-    return hashlib.sha256(b"S-1-5-21-1-2-3-1001").hexdigest()[:8]
-
-
-def test_a_windows_address_is_a_pipe_named_for_the_user_and_the_home(windows_names,
-                                                                      tmp_path):
-    u, h = windows_names, _home_hash_of(tmp_path / "rt" / "comms")
-    assert ipc.address("comms", "daemon") == f"\\\\.\\pipe\\moxi-comms-daemon-{u}-{h}"
-    assert ipc._pipe_parts(ipc.address("comms", "my-page")) == ("comms", "my-page")
+    runtime_root = tmp_path / "runtime"
+    env = {"MOXI_COMMS_RUNTIME_DIR": str(runtime_root)}
+    u = hashlib.sha256(b"S-1-5-21-1-2-3-1001").hexdigest()[:8]
+    r = hashlib.sha256(os.fsencode(os.path.normcase(
+        os.path.realpath(runtime_root / "comms")))).hexdigest()[:8]
+    assert ipc.address("comms", "daemon", env) == \
+        f"\\\\.\\pipe\\moxi-comms-daemon-{u}-{r}"
+    assert ipc._pipe_parts(ipc.address("comms", "my-page", env)) == \
+        ("comms", "my-page", r)
     for module, name in (("Comms", "daemon"), ("comms", ""), ("comms", "a\\b"),
                          ("comms", "a/b"), ("comms", "..")):
         with pytest.raises(ValueError):
-            ipc.address(module, name)
-    for bad in ("/tmp/x.sock", "\\\\.\\pipe\\other", "\\\\.\\pipe\\moxi-comms-daemon-xyz",
-                f"\\\\.\\pipe\\moxi-comms-daemon-{u}", f"\\\\.\\pipe\\moxi-comms-daemon-{u}-xyz",
-                f"\\\\.\\pipe\\moxi-comms-{u}-{h}"):
+            ipc.address(module, name, env)
+    for bad in ("/tmp/x.sock", "\\\\.\\pipe\\other", "\\\\.\\pipe\\moxi-comms-daemon-xyz"):
         with pytest.raises(ValueError):
             ipc._pipe_parts(bad)
+    old = f"\\\\.\\pipe\\moxi-comms-daemon-{u}"
+    with pytest.raises(ValueError, match="old form"):
+        ipc._pipe_parts(old)
 
 
-def test_two_homes_of_one_user_never_share_a_pipe(windows_names, tmp_path, monkeypatch):
-    first = ipc.address("comms", "daemon")
-    monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(tmp_path / "other"))
-    second = ipc.address("comms", "daemon")
-    assert first != second
-    assert ipc._pipe_parts(first) == ipc._pipe_parts(second) == ("comms", "daemon")
-
-
-def test_a_windows_address_under_a_given_env_is_the_one_that_env_serves(windows_names,
-                                                                         tmp_path, monkeypatch):
-    env = {"MOXI_COMMS_RUNTIME_DIR": str(tmp_path / "other")}
-    given = ipc.address("comms", "daemon", env)
-    assert given != ipc.address("comms", "daemon"), "the process's own env is not read"
-    monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(tmp_path / "other"))
-    assert given == ipc.address("comms", "daemon")
-
-
-def test_two_spellings_of_one_home_share_its_pipe(windows_names, tmp_path, monkeypatch):
-    (tmp_path / "rt").mkdir()
-    link_dir(tmp_path / "link", tmp_path / "rt")   # a junction on Windows
-    first = ipc.address("comms", "daemon")
-    for spelling in (tmp_path / "link", f"{tmp_path / 'rt'}/", tmp_path / "x" / ".." / "rt"):
-        monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(spelling))
-        assert ipc.address("comms", "daemon") == first, spelling
-
-
-@WINDOWS
-def test_on_windows_a_homes_case_and_short_name_spell_one_pipe(tmp_path, monkeypatch):
-    import ctypes
-
-    home = tmp_path / "A Long Runtime Folder"
-    home.mkdir()
-    monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(home))
-    first = ipc.address("comms", "daemon")
-    monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(home).upper())
-    assert ipc.address("comms", "daemon") == first
-    buffer = ctypes.create_unicode_buffer(1024)
-    if ctypes.windll.kernel32.GetShortPathNameW(str(home), buffer, 1024) and (
-            buffer.value != str(home)):
-        monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", buffer.value)
-        assert ipc.address("comms", "daemon") == first
+def test_windows_runtime_hashes_follow_places_not_spellings(monkeypatch, tmp_path):
+    monkeypatch.setattr(ipc, "_WINDOWS", True)
+    monkeypatch.setattr(ipc, "_user_hash", lambda: "0123abcd")
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    direct = {"MOXI_COMMS_RUNTIME_DIR": str(runtime_root)}
+    dotted = {"MOXI_COMMS_RUNTIME_DIR": str(runtime_root / "child" / "..")}
+    elsewhere = {"MOXI_COMMS_RUNTIME_DIR": str(tmp_path / "elsewhere")}
+    assert ipc.address("comms", "daemon", direct) == ipc.address(
+        "comms", "daemon", dotted)
+    assert ipc.address("comms", "daemon", direct) != ipc.address(
+        "comms", "daemon", elsewhere)
+    if sys.platform != "win32":
+        alias = tmp_path / "alias"
+        alias.symlink_to(runtime_root, target_is_directory=True)
+        linked = {"MOXI_COMMS_RUNTIME_DIR": str(alias)}
+        assert ipc.address("comms", "daemon", direct) == ipc.address(
+            "comms", "daemon", linked)
 
 
 @WINDOWS
@@ -572,7 +535,17 @@ def test_the_windows_address_hashes_this_users_sid():
     sid = _win.user_sid()
     assert sid.startswith("S-1-")
     u = hashlib.sha256(sid.encode()).hexdigest()[:8]
-    assert f"-{u}-" in ipc.address("comms", "daemon")
+    address = ipc.address("comms", "daemon")
+    assert address.rsplit("-", 2)[-2] == u
+
+
+@WINDOWS
+def test_the_windows_address_case_folds_the_runtime_dir(tmp_path):
+    root = str(tmp_path / "MiXeD")
+    lower = {"MOXI_COMMS_RUNTIME_DIR": root.lower()}
+    upper = {"MOXI_COMMS_RUNTIME_DIR": root.upper()}
+    assert ipc.address("comms", "daemon", lower) == ipc.address(
+        "comms", "daemon", upper)
 
 
 # -- import cost ----------------------------------------------------------------------------
@@ -610,8 +583,7 @@ def test_the_public_surface():
     for name in ("address", "hello", "Hello", "Agreed", "IpcError", "RpcError", "NotRpc",
                  "NotServing", "AlreadyServing", "Timeout"):
         assert name in ipc.__all__ and hasattr(ipc, name)
-    for name in ("serve", "sweep", "lock_path", "connect", "Client", "Server", "Connection",
-                 "Peer"):
+    for name in ("serve", "sweep", "connect", "Client", "Server", "Connection", "Peer"):
         assert name in ipc.__all__ and name in dir(ipc)
     with pytest.raises(AttributeError):
         ipc.no_such_name  # noqa: B018

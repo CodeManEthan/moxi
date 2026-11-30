@@ -559,9 +559,16 @@ said; the `Session` line (the harness, the model, from the start to the last cha
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to
 run it in where the harness needs one, and `Copy`, which puts the command on the
 clipboard. A folder under your home folder is written with `~`, here and in the Folder
-menu; any other folder is written whole. A piece the record does not give is not drawn. Under them `Read the
-transcript` goes to the session's address and `Copy id` copies its id. An opened row is
-read again after a newer list only when that list shows the session changed.
+menu; any other folder is written whole. A piece the record does not give is not drawn. Under them,
+where launcher can resume the session, `Resume` opens Home's box on it (`/m/ui/box/resume/<session
+id>`); the harness's command line above stays, its label then `Resume command`, so the two read
+apart. Then `Read the transcript` goes to the session's address and `Copy id` copies its id. The
+row asks launcher for its past-sessions entry of the session (`/api/sessions?session=<id>`) when it
+is opened, and again when the sessions launcher runs change. Launcher can resume only a session it
+launched, and not while it runs: a session started by hand, a live one, every session without
+launcher, and every session on the phone, where Home seats no box, draw no `Resume` link, and
+nothing stands in its place. An opened row is read again after
+a newer list only when that list shows the session changed.
 
 **The list's address.** The list keeps its state in the query of its own address,
 `/m/sessions/`: `folder` (an absolute path), `harness`, `when` (`today`, `7d`, `30d`, or a
@@ -597,7 +604,10 @@ On a machine with no session the page says so in place of the list.
 a Codex subagent thread each open at their own id. Over the session, the first line has
 `Sessions`, which goes back to the list (as it was left, when the session was opened from
 it), the session's name as the list names it (a name
-typed for it, else its folder and when it started) and `Refresh`. The second has the
+typed for it, else its folder and when it started), `Resume` and `Refresh`. `Resume` shows only where
+launcher can resume the session, asked as an opened row asks, when the address opens and at each
+`Refresh`: it opens Home's box on that session. A Claude Code subagent's transcript draws none. The
+second has the
 harness, the model and from when to when, and `Details`, which shows and hides the rest:
 the harness's name, the session's id, its title, directory, last activity, version,
 parent session, entrypoint and the file it was read from. Where the turns reach a Claude Code
@@ -724,9 +734,8 @@ zero and no greyed control stands in for it. What is left out, and what each nee
   rows: OpenCode's record has no such mark to read.
 - Find over names and typed prompts: it needs an index of them in sessions, which is a
   store with what was typed in it. Find takes an id or a folder's name.
-- The template a running session was started from, the effort on the `Session` line, and
-  `Resume` that starts the session from the page: they need more of launcher's read of
-  what it launched than `/api/running` gives.
+- The template a running session was started from, and the effort on the `Session` line:
+  they need more of launcher's read of what it launched than `/api/running` gives.
 - A session that waits for an answer: it needs turns to say when a session asks you
   something.
 - A Project filter in place of Folder, and the project beside a row's name: the

@@ -337,8 +337,10 @@ the catalogue line is the one thing left to add by hand.
 
 A module with a web page commits the files `npm run build` makes beside its sources, with
 `build-stamp.txt`, a hash of the build's inputs. `moxi-dev stamp` recomputes that hash in
-Python, with no Node, and fails a page whose sources changed without a rebuild; `moxi-dev
-check` runs it on the packages a change picks, then, where Node and the root's
+Python, with no Node, and fails a page whose sources changed without a rebuild. A page's
+`build-stamp.txt` picks no package in the touched pick; with `--with-dependents` it picks
+that page's package, and `--full` picks every package. `moxi-dev check` checks every page's
+stamp, whatever the pick, then, where Node and the root's
 `node_modules` are present, `npm run check`, which compares the built files byte for byte
 with a fresh build, so a hand-edited built file fails too. As a pre-commit hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never
@@ -357,17 +359,31 @@ A test run started in an agent's session sees what a run in CI sees, in two part
 wider scope, collection and the processes they start see the run's own. So when a run
 starts, before collection, any fixture or any xdist worker, the test kit removes from its
 own environment what a harness or a Moxi module stamps into an agent's session: every
-name starting `CLAUDE`, `CODEX_` or `OPENCODE`, the harness names outside those prefixes
-(`AI_AGENT`, `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`,
-`NoDefaultCurrentDirectoryInExePath`), and every `MOXI_` name but the kit's own
-`MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
-`MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. A run's input is a
+name starting `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_` or `MUSE_`, Claude Code's names
+outside those prefixes, and every `MOXI_` name but the kit's own `MOXI_TEST_` names, the
+start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or
+`MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. If the environment has a non-empty
+`GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID`, the clear also
+removes the generic names Grok and Muse set outside their prefixes. Without one of those
+markers, it leaves the generic names alone. A run's input is a
 name the command starting the run sets for a pytest plugin of the run: the plugin lists
 it in a module-level tuple, `RUN_INPUT_ENV`, and the kit keeps every name a plugin loaded
 by then lists. The contract check refuses a `MOXI_` read in a module's plugin file
 (a `src/` file that defines a top-level `pytest_*` function) that its `RUN_INPUT_ENV`
 doesn't name. On Windows names match without case. A variable a test or fixture sets
 later is left alone.
+
+The names outside the prefixes:
+
+| harness | sets | clear rule |
+|---|---|---|
+| Claude Code | `AI_AGENT`; on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`, `NoDefaultCurrentDirectoryInExePath` | every run (`AGENT_ENV_NAMES`) |
+| Grok | on its shell commands `PAGER`, `GIT_PAGER`, `GH_PAGER`, `MANPAGER`, `SYSTEMD_PAGER`, `AWS_PAGER`, `GIT_EDITOR`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `GIT_TERMINAL_PROMPT`, `GIT_SEQUENCE_EDITOR`, `CARGO_TERM_PROGRESS_WHEN`, `CARGO_TERM_PROGRESS_WIDTH`, `NPM_CONFIG_PROGRESS`, `PIP_PROGRESS_BAR` | `GIT_EDITOR` on every run; the rest when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+| Muse | on its shell commands `TRACEPARENT`, `TRACESTATE` | when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+
+Grok also sets `TERM`, `GPG_TTY`, `GRADLE_OPTS` and `MAVEN_OPTS` on its shell commands.
+The clear leaves those four alone: the first two describe the terminal, and the build
+options may hold your own settings and credentials.
 
 **The run's name.** The core's agent test (`moxi.terminal.agent`) also walks up the
 process tree for a harness. So right after the clear, the run's controlling process sets

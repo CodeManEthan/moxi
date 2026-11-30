@@ -19,7 +19,8 @@ NAMES = ("git", "changes", "Change", "literal_pathspec", "Spec", "save_spec", "r
          "commit", "commit_saved", "CommitResult", "PrepareContext", "Prepared",
          "HookContext", "Outcome", "PATHSPEC_VARS", "SpecError", "saved_spec",
          "last_commit_time", "commit_rules_problems", "interpreter", "resolve_project",
-         "ProjectUnavailable", "resolve_repo", "NotARepo", "comment_prefix", "quote_arg")
+         "ProjectUnavailable", "resolve_repo", "NotARepo", "comment_prefix", "quote_arg",
+         "CommitProof", "Proof")
 
 #: The package's own modules that `import moxi_repo.api` loaded before the API handed out
 #: any of these names. It loads no other module outside the standard library.

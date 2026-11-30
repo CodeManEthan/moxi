@@ -398,10 +398,10 @@ def _minted(chain, found: dict) -> set:
 
 
 def renew(name: str, *, chain=None, env=None, target=None, clock=time.time) -> Result:
-    """Mint a fresh token for the reserved name `name` into the first writable step of
-    this process's chain, and commit its hash: the one repair for a token a context
-    can't read. Raises `KeyError` when `name` isn't reserved for a module, and
-    `Refused` when a program registered it (`renew_program` renews that one)."""
+    """Remove the reserved name `name`'s old token from every reachable step, mint a
+    fresh one into the first writable step, and commit its hash. Raises `KeyError` when
+    `name` isn't reserved for a module, and `Refused` when a program registered it
+    (`renew_program` renews that one)."""
     chain = _chain(chain, env)
     result = Result()
     with _Held(target, env) as conn:
@@ -411,24 +411,39 @@ def renew(name: str, *, chain=None, env=None, target=None, clock=time.time) -> R
                           f"moxi comms send-only renew {name}")
         if row is None or row["state"] != ACTIVE:
             raise KeyError(name)
+        unreached = _remove_everywhere(
+            chain, secret_id(name), owner(row["module"]))
         _mint(conn, chain, name, row["module"], clock, result, renew=True)
-    if not result.failed:
-        trace_send(row["module"], name, credential=False, sent=True)
+    if result.failed:
+        return result
+    for where in unreached:
+        result.lines.append(f"{name}: {where} couldn't be reached from here; a copy of "
+                            "the old token there stays, and is refused")
+    trace_send(row["module"], name, credential=False, sent=True)
     return result
 
 
 def renew_word(word: str, *, chain=None, env=None, target=None,
                clock=time.time) -> Result:
-    """Mint a fresh token for `word`, a word one module declares for scoped senders,
-    into the first writable step of this process's chain, and commit its hash: the
-    repair for a word token a context can't read. Raises `KeyError` when no one module
+    """Remove `word`'s old token from every reachable step, mint a fresh one into the
+    first writable step, and commit its hash. Raises `KeyError` when no one module
     declares `word`."""
     from . import scoped
 
     chain = _chain(chain, env)
     result = Result()
     with _Held(target, env) as conn:
+        row = scoped.word_row(conn, word)
+        if row is None or row["state"] != scoped.ACTIVE:
+            raise KeyError(word)
+        unreached = _remove_everywhere(
+            chain, scoped.secret_id(word), owner(row["module"]))
         scoped.renew(conn, chain, word, clock, result)
+    if result.word_failed:
+        return result
+    for where in unreached:
+        result.lines.append(f"{word}: {where} couldn't be reached from here; a copy of "
+                            "the old token there stays, and is refused")
     return result
 
 
@@ -441,9 +456,10 @@ INSIDE, UNPLACED = "inside", "unplaced"
 
 def session_place(proc=None) -> str | None:
     """Where this process stands against the live sessions, walked as the daemon walks a
-    sender under a send-only name: `INSIDE` a live session, `UNPLACED` when its ancestry
-    can't be read up to a process with no parent, or None outside every session. Reads
-    the claim files only, so it answers with the daemon down."""
+    sender under a send-only name: `INSIDE` a live session, `UNPLACED` when a live process
+    can't be read, or None outside every session. A gone parent, or one that started after
+    its child, is the top of the walk. Reads the claim files only, so it answers with the
+    daemon down."""
     from . import claimfile, membership
 
     try:
@@ -583,7 +599,8 @@ def renew_program(name: str, *, chain=None, env=None, target=None,
             if row["state"] == ACTIVE:
                 raise Refused(f"{module_words(row)}: moxi comms reserved renew {name}")
             raise Refused(f"{module_words(row)}: no token sends under it")
-        unreached = _remove_everywhere(chain, name)
+        unreached = _remove_everywhere(
+            chain, program_secret_id(name), program_owner())
         token = _secrets.token_urlsafe(32)
         try:
             step = chain.put(program_secret_id(name), token, owner=program_owner())
@@ -631,7 +648,7 @@ def remove_program(name: str, *, chain=None, env=None, target=None,
             _free_row(c, name, stamp(clock()))
     result.freed.append((name, None))
     result.lines.append(f"{name} removed: it is an ordinary name again")
-    for where in _remove_everywhere(chain, name):
+    for where in _remove_everywhere(chain, program_secret_id(name), program_owner()):
         result.lines.append(f"{name}: {where} couldn't be reached from here; a copy of "
                             "its token there stays, and sends nothing")
     trace_send(None, name, credential=False, sent=True, holder=PROGRAM_HOLDER)
@@ -646,17 +663,18 @@ def _not_registered(name: str, row) -> str:
             f"{name}")
 
 
-def _remove_everywhere(chain, name: str) -> list[str]:
-    """Remove the token of `name`, a program's send-only name, from every step of
-    `chain` that holds it. Returns the steps that couldn't be reached, in a sentence's
-    words: a keychain with no usable backend, and a step that broke."""
+def _remove_everywhere(chain, secret_id: str, holder) -> list[str]:
+    """Remove `secret_id` for `holder` from every step of `chain` that holds it.
+
+    Returns the steps that couldn't be reached, in a sentence's words: a keychain with
+    no usable backend, and a step that broke.
+    """
     from .secrets import STEP_KEYCHAIN, SecretStepFailed
 
-    sid, holder = program_secret_id(name), program_owner()
     unreached = []
     for step in getattr(chain, "steps", (chain,)):
         try:
-            if step.delete(sid, owner=holder):
+            if step.delete(secret_id, owner=holder):
                 continue
         except SecretStepFailed as exc:
             unreached.append(f"the {step.name} step ({exc})")

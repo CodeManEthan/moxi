@@ -44,7 +44,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "finish": [{"do": "merge", "id": "merge"}],
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "keep_branch": False,
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
-        "generated_files": None,
+        "generated_files": None, "batches_at_once": 1,
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                        ".mypy_cache", "node_modules", "*.egg-info"]}
 
@@ -157,7 +157,8 @@ def test_two_tables_that_name_one_project_in_two_cases_are_refused():
 
 def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
-    assert set(settings.ROUND_KEYS) | {"check_on", "disposable", "director"} >= {
+    assert set(settings.ROUND_KEYS) | {
+        "check_on", "disposable", "director", "brief", "batches_at_once"} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}
 
@@ -172,6 +173,31 @@ def test_a_builds_key_is_not_read_for_a_round(key):
 def test_a_rounds_key_is_not_read_for_a_build(key):
     with pytest.raises(KeyError):
         settings.build_setting(settings.load(), "proj-a", key)
+
+
+def test_a_projects_brief_adds_to_the_default_lines_and_does_not_replace_them(
+        write_config):
+    write_config('''\
+        [defaults]
+        brief = ["Leave nothing running.", "Run tests in place."]
+
+        [projects.proj-a]
+        brief = ["Run only your own tests."]
+        ''')
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "brief") == [
+        "Leave nothing running.", "Run tests in place.", "Run only your own tests."]
+    assert settings.build_setting(read, "proj-b", "brief") == [
+        "Leave nothing running.", "Run tests in place."]
+    settings.build_setting(read, "proj-a", "brief").append("changed")
+    assert settings.build_setting(read, "proj-a", "brief")[-1] == "Run only your own tests."
+
+
+@pytest.mark.parametrize("value", ['"Leave nothing running."', "[1]",
+                                   '["Leave nothing running.", 2]'])
+def test_a_default_brief_that_is_not_a_list_of_strings_is_refused(value):
+    error = refusal(f"[defaults]\nbrief = {value}\n")
+    assert error.key == "defaults.brief"
 
 
 def test_a_value_as_read_is_the_callers_own_copy(write_config):
@@ -594,3 +620,13 @@ def test_moxi_config_check_names_the_key_a_project_table_is_refused_for(
     err = capsys.readouterr().err
     assert str(path) in err and "key 'projects.proj-a.finish[0].id'" in err
     assert "fix: name the action" in err
+
+
+def test_moxi_config_rounds_check_refuses_a_default_brief_line_by_its_key(write_config,
+                                                                         capsys):
+    from moxi import cli
+
+    path = write_config("[defaults]\nbrief = [1]\n")
+    assert cli.main(["config", "rounds", "check"]) == 1
+    err = capsys.readouterr().err
+    assert str(path) in err and "key 'defaults.brief'" in err

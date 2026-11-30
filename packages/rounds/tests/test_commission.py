@@ -738,7 +738,7 @@ def test_a_question_on_every_stage_holds_the_stage_declaring_would_make(repo, op
 
     assert unmet.reason == ("Q1 holds every stage, so it holds B1 the moment commission "
                             "declares it: Which name?")
-    for way in (f"moxi rounds rule {ROUND} Q1 --text TEXT --record PTR",
+    for way in (f"moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
                 "withdraw:Q1", "park:Q1 --until WHAT", "narrow:Q1=LIST|none"):
         assert way in unmet.fix
     assert path.read_bytes() == before

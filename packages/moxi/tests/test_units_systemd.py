@@ -16,8 +16,9 @@ from pathlib import Path
 import pytest
 
 import moxi.paths
-from moxi import units
-from moxi.units import _backend, _systemd
+from moxi import terminal, units
+from moxi.doctor import _run
+from moxi.units import _backend, _path, _systemd
 from moxi.units._backend import (
     Backend, ReadError, RenderError, Schedule, Socket, Spec, UnitRef)
 from moxi.units._fence import Fence
@@ -41,6 +42,12 @@ read = "use"
 type = "bool"
 default = false
 doc = "Take snapshots."
+read = "use"
+
+[tick.enabled]
+type = "bool"
+default = false
+doc = "Run the tick."
 read = "use"
 
 [port]
@@ -346,6 +353,28 @@ def test_systemd_analyze_verifies_every_generated_file(tmp_path, unit_root, bin_
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
 
 
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="no systemd-analyze")
+def test_systemd_analyze_reads_the_path_line(tmp_path, unit_root, bin_dir):
+    tool = _script(bin_dir / "moxi-demo-path")
+    value = ":".join(("/a b/bin", "/a$b", "/50%/bin", "/a\\b", '/a"b',
+                      "/a\\nb", "/a\\tb", "/a\\x41b", "/a\\\\nb"))
+    [group] = SystemdBackend().render(spec(module="demo", name="path",
+                                             command=(str(tool),),
+                                             env=(("PATH", value),)))
+    [(path, text)] = group.files
+    path.write_text(text)
+    runtime = tempfile.mkdtemp(prefix="moxi-sa-")
+    try:
+        env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "XDG_RUNTIME_DIR": runtime, "PATH": "/usr/bin:/bin",
+               "SYSTEMD_LOG_LEVEL": "notice"}
+        done = subprocess.run(["systemd-analyze", "--user", "verify", str(path)], env=env,
+                              capture_output=True, text=True, timeout=60)
+    finally:
+        shutil.rmtree(runtime, ignore_errors=True)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
 # -- marks and the marked units ---------------------------------------------------------------
 
 def test_marked_reads_this_modules_units_from_their_files(unit_root, bin_dir):
@@ -429,6 +458,138 @@ def w(site, tmp_path, unit_root, bin_dir, monkeypatch):
 DAEMON = "{'relay': {'command': 'moxi-demo-relay', 'doc': 'the relay'}}"
 TIMER = ("{'snap': {'command': 'moxi-demo-snap', 'every': '5m', 'doc': 'take a snapshot', "
          "'switch': 'snapshot.enabled'}}")
+
+
+@pytest.fixture
+def path_dirs(monkeypatch):
+    existing: set[str] = set()
+    monkeypatch.setattr(_path, "_is_dir", existing.__contains__)
+    monkeypatch.setattr(_path, "_is_venv_scripts", lambda entry: False)
+    return existing
+
+
+@pytest.fixture
+def path_anchor(fence, monkeypatch):
+    monkeypatch.setenv(moxi.paths.ANCHOR_HOME_ENV, str(fence.anchor_home))
+
+
+def test_each_service_carries_the_recorded_path_after_moxi_home(
+        w, path_dirs, path_anchor, monkeypatch):
+    monkeypatch.setenv("MOXI_HOME", str(w.tmp / "tagged"))
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    for name in ("moxi-demo-relay", "moxi-demo-snap"):
+        w.script(name)
+    w.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'socket': {'setting': "
+                            "'port', 'addresses': ['127.0.0.1']}}}", TIMERS=TIMER)
+    changes = units.plan("demo")
+    services = [text for change in changes for path, text in zip(change.paths, change.texts)
+                if path.suffix == ".service"]
+    assert len(services) == 2
+    for text in services:
+        assert text.index('Environment="MOXI_HOME=') < text.index(
+            'Environment="PATH=/opt/a b/bin:/opt/50%%/bin"')
+    for change in changes:
+        for path, text in zip(change.paths, change.texts):
+            if path.suffix in (".timer", ".socket"):
+                assert "Environment=" not in text
+
+
+def test_a_service_is_byte_identical_with_no_record_when_environment_d_sets_path(  # noqa: MX3 -- pinned test name
+        w, path_dirs, path_anchor):
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    without = units.plan("demo")[0].text
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    env_d_dir = w.tmp / "cfg" / "environment.d"
+    env_d_dir.mkdir()
+    (env_d_dir / "50-path.conf").write_text("PATH=/usr/bin\n")
+    assert units.plan("demo")[0].text == without
+
+
+def test_environment_d_gaining_and_losing_path_changes_the_service(  # noqa: MX3 -- pinned test name
+        w, path_dirs, path_anchor):
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    w.apply(units.plan("demo"))
+    env_d_dir = w.tmp / "cfg" / "environment.d"
+    env_d_dir.mkdir()
+    path = env_d_dir / "50-path.conf"
+    path.write_text("PATH=/x\n")
+    [change] = units.plan("demo")
+    assert change.action == "change" and 'Environment="PATH=' not in change.text
+    w.apply([change])
+    path.unlink()
+    [change] = units.plan("demo")
+    assert change.action == "change" and 'Environment="PATH=' in change.text
+
+
+def test_a_transient_environment_d_read_error_leaves_a_written_line_unchanged(  # noqa: MX3 -- pinned test name
+        w, path_dirs, path_anchor, monkeypatch):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(first.split(":"))
+    terminal.write({"PATH": first})
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    w.apply(units.plan("demo"))
+    env_d_dir = w.tmp / "cfg" / "environment.d"
+    env_d_dir.mkdir()
+    (env_d_dir / "50-a.conf").write_text("FOO=1\n")
+    monkeypatch.setattr(_systemd, "_read_conf",
+                        lambda path: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+    second = first + ":/opt/new"
+    path_dirs.add("/opt/new")
+    terminal.write({"PATH": second})
+    [change] = units.plan("demo")
+    assert change.action == "keep"
+    before = list(w.sup.calls)
+    w.apply([change])
+    assert w.sup.calls == before
+    w.script("moxi-demo-new")
+    w.module(DAEMONS=("{'relay': {'command': 'moxi-demo-relay'}, "
+                      "'new': {'command': 'moxi-demo-new'}}"))
+    changes = {change.name: change for change in units.plan("demo")}
+    assert changes["new"].action == "add"
+    assert 'Environment="PATH=' not in changes["new"].text
+
+
+def test_the_linux_write_case_end_to_end(w, path_dirs, path_anchor):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    second = first + ":/opt/new"
+    path_dirs.update(second.split(":"))
+    terminal.write({"PATH": first})
+    w.script("moxi-demo-queue")
+    w.module(TIMERS="{'queue': {'command': 'moxi-demo-queue', 'every': '1m', "
+                    "'doc': 'the queue', 'switch': 'tick.enabled'}}")
+    config_file = moxi.paths.Layout("demo").config_file()
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    config_file.write_text("[tick]\nenabled = true\n")
+
+    [change] = units.plan("demo")
+    units._state.record("demo", "queue", change.digest)
+    w.apply([change])
+    service = w.root / "moxi-demo-queue.service"
+    assert 'Environment="PATH=/opt/a b/bin:/opt/50%%/bin"' in service.read_text()
+    assert units.plan("demo")[0].action == "keep"
+
+    terminal.write({"PATH": second})
+    [change] = units.plan("demo")
+    assert change.action == "change"
+    assert _run._unit_row(change, None).detail.startswith(
+        "PATH written from an older terminal record")
+
+    env_d_dir = w.tmp / "cfg" / "environment.d"
+    env_d_dir.mkdir()
+    (env_d_dir / "50-path.conf").write_text("PATH=/usr/bin\n")
+    [change] = units.plan("demo")
+    assert change.action == "change"
+    assert 'Environment="PATH=' not in change.text
 
 
 def test_a_new_daemon_is_written_reloaded_and_enabled_now(w):

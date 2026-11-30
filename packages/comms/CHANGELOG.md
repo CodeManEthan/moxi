@@ -42,6 +42,32 @@
   holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
   is named for this comms' runtime folder, refuses any other pipe stamped there by its
   name without opening it, and removes its lock file from that folder.
+- A comms launch nested under another harness session waits for its own turns endpoint
+  instead of taking the ancestor's. If its Codex adapter fails during startup, its
+  adapter log names the cause before the host stops.
+- The keychain credential step now runs only from the account's default comms home, so
+  a test, probe or other moved home cannot replace the installed comms tokens. Renewing
+  a reserved name or scoped sender word also removes old copies from every reachable
+  credential step before writing the new token.
+- If your comms home was already moved for good, upgrading can leave its tokens in a
+  keychain that comms no longer reads. Run `moxi comms reserved renew NAME` once for
+  each reserved name, `moxi comms reserved renew --word NAME` for each word, and
+  `moxi comms send-only renew NAME` for each program name. Instead, you can set
+  `[credentials] keychain_home` to that home's state directory to keep using the
+  keychain. Keychain entries carry no home in their key, so the opted-in home shares
+  entries with the account's default home; use `[credentials] keychain_home` only when
+  that home is the comms home in use.
+- On Windows, a shell outside every session can run `moxi comms send-only add --take`,
+  `moxi comms send-only renew` and `moxi comms send-only remove`, and the connector can
+  mint a sign-in code.
+- On Windows, an exited parent no longer makes comms refuse a send under a reserved name
+  from outside every session. An exited parent, or a newer process reusing its pid, is
+  now the top of the ancestry walk on every system.
+- With launcher installed, a closed row whose top case is mail and that no session holds
+  links `Launch`, which opens Home's box on that name and applies no preset, or on the
+  seat whose identity that name is, with its preset. Without
+  launcher, and on the phone, where Home seats no box, the link is absent. `Message`
+  stays.
 - Rings. With the connector 0.1.2, when a verified agent's mail reaches comms' name in the
   Claude apps and a chat has passed its session id to `startup`, comms starts a turn in
   that chat with the mail: one `claude -p --cloud` run, at most one a minute per chat,
