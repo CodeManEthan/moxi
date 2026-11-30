@@ -3660,6 +3660,7 @@ repo	packages/repo/tests/test_projects.py	Projects.held	name	holder	holder_conn
 repo	packages/repo/tests/test_projects.py	functools.partial(moxi.store.connect, timeout=0.05))	use	timeout=	timeout_s=
 rounds	packages/rounds/src/moxi_rounds/api.py	"own_commits", "hand_merge", "idle", "shares", "problem"}`. `state` is `gone`,	use	"own_commits"	"has_own_commits"
 rounds	packages/rounds/src/moxi_rounds/api.py	-	name	round	round_data
+rounds	packages/rounds/src/moxi_rounds/api.py	left out. Both keep `{"project", "round", "id", "text", "at"}`: `round` is the	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/api.py	_CLOSED = "closed"	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/api.py	__all__ = ["rounds", "round", "waiting", "questions", "builds"]	use	"round"	"round_data"
 rounds	packages/rounds/src/moxi_rounds/api.py	`folder`, `notice`, `status`, `ended`, `description`, `lead`, `parent`,	keep	folder	folder
@@ -4989,6 +4990,8 @@ rounds	packages/rounds/tests/test_log.py	test_the_cores_append_with_no_size_limi
 rounds	packages/rounds/tests/test_mark.py	rounds	name	folder	rounds_dir
 rounds	packages/rounds/tests/test_moving.py	@pytest.mark.parametrize("which", ["round", "project"])	keep	round	round
 rounds	packages/rounds/tests/test_moving.py	path = (write.round_lock("proj-a", "a-round") if which == "round" else	keep	round	round
+rounds	packages/rounds/tests/test_moving.py	assert (A, "Q1") not in [(one["round"], one["id"]) for one in items["open"]]	keep	round	round
+rounds	packages/rounds/tests/test_moving.py	assert (A, "Q1") in [(one["round"], one["id"]) for one in items["answered"]]	keep	round	round
 rounds	packages/rounds/tests/test_moving.py	rounds	name	folder	rounds_dir
 rounds	packages/rounds/tests/test_next.py	"round": ROUND, "folder": str(round_dir), "notice": None, "status": "open",	keep	folder	folder
 rounds	packages/rounds/tests/test_next.py	-	name	folder	round_dir_fixture
@@ -8073,7 +8076,8 @@ rounds	packages/rounds/tests/test_connector.py	{"round": A, "id": "B1.M3", "text
 rounds	packages/rounds/tests/test_connector.py	"misfiled": [{"round": C, "id": "B2.W1", "text": "Fix the docs", "at": T4}],	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1,	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	{"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2,	keep	round	round
-rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3},	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M2", "text": "Which way?", "at": T2}]	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "Q3", "text": "Which way?", "at": T1}]	keep	round	round
 rounds	packages/rounds/tests/test_connector_open_questions.py	return {"project": holder.partition("/")[0], "round": holder if "/" in holder else None,	keep	round	round
 rounds	packages/rounds/tests/test_connector_open_questions.py	return {"project": holder.partition("/")[0], "round": holder, "id": key,	keep	round	round
