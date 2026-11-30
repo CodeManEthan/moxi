@@ -310,28 +310,41 @@ def opencode_cli(monkeypatch):
         report["commands"].append(list(argv[1:]))
         if argv[1:] == ["--version"]:
             return subprocess.CompletedProcess(argv, 0, "opencode v2.4.3\n", "")
-        if argv[1] == "run":
+        if argv[1] == "models":
             target = plugins_dir() / opencode_plugin.PLUGIN_FILE
             loading = (f'timestamp=x level=INFO msg="loading plugin" id={target} '
                        f'entrypoint={target.as_uri()}\n')
+            shutdown = 'timestamp=x level=INFO message="shutdown started" signal=SIGTERM\n'
             if report["outcome"] == "loaded":
-                return subprocess.CompletedProcess(argv, 1, "", loading)
+                return subprocess.CompletedProcess(argv, 0, "models\n", loading + shutdown)
             if report["outcome"] == "named":
                 reason = ("Plugin must export a default definition with an id and an "
                           "effect or setup function.")
                 failed = (f'timestamp=x level=WARN message="failed to load plugin" '
                           f'target={target} cause="Cause([Fail({reason})])"\n')
-                return subprocess.CompletedProcess(argv, 1, "", loading + failed)
+                return subprocess.CompletedProcess(argv, 0, "", loading + failed + shutdown)
             if report["outcome"] == "invalid":
                 failed = (f'timestamp=x level=WARN message="failed to load plugin" '
                           f'target={target} cause="Cause([Die(BuildMessage: Unexpected ,)])"\n')
-                return subprocess.CompletedProcess(argv, 1, "", loading + failed)
+                return subprocess.CompletedProcess(argv, 0, "", loading + failed + shutdown)
             if report["outcome"] == "setup-throws":
                 failed = ('timestamp=x level=WARN message="failed to load plugin" '
                           'plugin.id=moxi.turns.guards '
                           'cause="Cause([Die(Error: setup-failed-test)])"\n')
-                return subprocess.CompletedProcess(argv, 1, "", loading + failed)
-            return subprocess.CompletedProcess(argv, 2, "", "no plugin report\n")
+                return subprocess.CompletedProcess(argv, 0, "", loading + failed + shutdown)
+            if report["outcome"] == "wrong-id-throws":
+                failed = ('timestamp=x level=WARN message="failed to load plugin" '
+                          'plugin.id=different.guard '
+                          'cause="Cause([Die(Error: wrong-id-failed-test)])"\n')
+                return subprocess.CompletedProcess(argv, 0, "", loading + failed + shutdown)
+            if report["outcome"] == "transport":
+                return subprocess.CompletedProcess(
+                    argv, 1, "", loading + "\x1b[91mError: \x1b[0mTransport: ECONNRESET\n")
+            if report["outcome"] == "early":
+                return subprocess.CompletedProcess(argv, 0, "", loading)
+            if report["outcome"] == "unavailable":
+                raise OSError("dry run unavailable")
+            return subprocess.CompletedProcess(argv, 0, "", shutdown)
         if argv[1:] == ["debug", "config"]:
             if report["outcome"] == "config":
                 target = plugins_dir() / opencode_plugin.PLUGIN_FILE
@@ -720,8 +733,8 @@ def test_the_row_passes_once_opencode_reports_it_active_without_node(
     assert row.detail == f"in {plugins_dir()}; every OpenCode run loads it but one started with --pure"
     assert [r.name for r in opencode.rows()] == ["OpenCode binary (experimental host)",
                                                  "OpenCode plugin"]
-    assert ["run", "--standalone", "--print-logs", "--log-level", "info", "--model",
-            "nonexistent/no", "hello"] in opencode_cli["commands"]
+    assert ["models", "--standalone", "--print-logs", "--log-level", "info"] \
+        in opencode_cli["commands"]
 
 
 @pytest.mark.parametrize("settings", [None, "not json", {"ping": []},
@@ -739,13 +752,15 @@ def test_the_row_fails_when_the_plugin_cant_start_its_ping(
     assert row.state == "fail" and "by the record alone" in row.detail
 
 
-def test_the_row_warns_on_a_loadable_plugin_other_than_this_turns_ships(
+def test_the_row_fails_on_a_loadable_plugin_other_than_this_turns_ships(
         some_opencode, opencode_cli):
     opencode_plugin.place()
     with open(plugins_dir() / opencode_plugin.PLUGIN_FILE, "a") as fh:
         fh.write("// edited\n")
     row = opencode_plugin.row()
-    assert row.state == "warn" and "differs" in row.detail
+    assert row.state == "fail" and "differs" in row.detail
+    assert "identity is not confirmed" in row.detail
+    assert row.fix == "moxi install turns"
 
 
 def test_the_row_fails_on_a_named_export_only_plugin_opencode_2_reports_rejected(
@@ -775,11 +790,46 @@ def test_the_row_fails_when_opencode_reports_its_setup_threw(
     assert row.fix == "moxi install turns"
 
 
+def test_the_row_fails_when_any_plugin_setup_throws(
+        some_opencode, opencode_cli, monkeypatch):
+    opencode_plugin.place()
+    (plugins_dir() / opencode_plugin.PLUGIN_FILE).write_text(
+        'export default { id: "different.guard", '
+        'setup() { throw new Error("wrong-id-failed-test") } }\n')
+    opencode_cli["outcome"] = "wrong-id-throws"
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "can't be loaded" in row.detail
+    assert "wrong-id-failed-test" in row.detail and "unguarded" in row.detail
+    assert row.fix == "moxi install turns"
+
+
+def test_the_row_fails_when_opencodes_dry_run_ends_abnormally(
+        some_opencode, opencode_cli, monkeypatch):
+    opencode_plugin.place()
+    opencode_cli["outcome"] = "transport"
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "can't be loaded" in row.detail
+    assert "Transport: ECONNRESET" in row.detail and "unguarded" in row.detail
+    assert row.fix == "moxi install turns"
+
+
+def test_the_row_does_not_promote_a_loading_line_without_opencodes_end(
+        some_opencode, opencode_cli, monkeypatch):
+    opencode_plugin.place()
+    opencode_cli["outcome"] = "early"
+    monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "shutdown report" in row.detail
+    assert row.fix == "moxi install turns"
+
+
 @needs_node
 def test_the_row_only_warns_when_opencode_cant_be_asked_and_node_confirms_the_shape(
         some_opencode, opencode_cli):
     opencode_plugin.place()
-    opencode_cli["outcome"] = "silent"
+    opencode_cli["outcome"] = "unavailable"
     row = opencode_plugin.row()
     assert row.state == "warn" and "unconfirmed" in row.detail
     assert "moxi.turns.guards" in row.detail and "active" in row.detail
@@ -805,7 +855,7 @@ def test_the_row_fails_on_invalid_javascript_through_the_node_fallback(
     opencode_plugin.place()
     (plugins_dir() / opencode_plugin.PLUGIN_FILE).write_text(
         "export default { id: , setup() {} }\n")
-    opencode_cli["outcome"] = "silent"
+    opencode_cli["outcome"] = "unavailable"
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be confirmed loadable" in row.detail
     assert "SyntaxError:" in row.detail and "unguarded" in row.detail
@@ -817,7 +867,7 @@ def test_the_node_fallback_reads_the_module_not_a_commented_default_export(
     opencode_plugin.place()
     (plugins_dir() / opencode_plugin.PLUGIN_FILE).write_text(
         "// export default\nexport const MoxiTurnsGuards = async () => ({})\n")
-    opencode_cli["outcome"] = "silent"
+    opencode_cli["outcome"] = "unavailable"
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be confirmed loadable" in row.detail
     assert "no default export" in row.detail and "unguarded" in row.detail
@@ -826,11 +876,11 @@ def test_the_node_fallback_reads_the_module_not_a_commented_default_export(
 def test_the_row_fails_when_neither_opencode_nor_node_can_confirm_the_plugin(
         some_opencode, opencode_cli, monkeypatch):
     opencode_plugin.place()
-    opencode_cli["outcome"] = "silent"
+    opencode_cli["outcome"] = "unavailable"
     monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be confirmed loadable" in row.detail
-    assert "plugin origins" in row.detail and "node is not installed" in row.detail
+    assert "dry run couldn't run" in row.detail and "node is not installed" in row.detail
     assert row.fix == "moxi install turns"
 
 

@@ -177,6 +177,7 @@ def _read_bytes(path: Path) -> bytes | None:
 
 def _opencode_failure(line: str) -> str:
     """The useful reason in OpenCode's one-line failed-plugin report."""
+    line = re.sub(r"\x1b\[[0-9;]*m", "", line)
     missing = "Plugin must export a default definition with an id and an effect or setup function."
     if missing in line:
         return missing
@@ -192,60 +193,65 @@ def _opencode_failure(line: str) -> str:
     return "OpenCode reports it failed to load"
 
 
+def _opencode_run_failure(lines: list[str], returncode: int) -> str:
+    """OpenCode's first stated reason for an abnormally ended dry run."""
+    for line in lines:
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        transport = re.search(r"Transport: (.+?)(?: \(cause:|\)\]\)|$)", plain)
+        if transport:
+            return f"Transport: {transport.group(1).strip()}"
+    for line in lines:
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        if plain.startswith("Error:"):
+            return plain.removeprefix("Error:").strip()
+    return f"OpenCode's dry run exited {returncode}"
+
+
 def _opencode_activation(binary: str, target: Path,
                          env: Mapping[str, str]) -> tuple[bool | None, str]:
     """Whether OpenCode reports the guard plugin active, and why when it can't answer.
 
-    The most authoritative report the CLI offers is a short dry run, `opencode run
-    --standalone --print-logs --log-level info --model nonexistent/no hello` on
-    OpenCode 2 (without `--standalone` and with `INFO` on OpenCode 1): starting a
-    session waits for plugin activation, so its log names a failed plugin by
-    plugin.id (PLUGIN_ID, when its setup throws) or by this exact target (when the
-    module itself is refused), after a `loading plugin` line for the target. The
-    deliberately nonexistent model ends the run with no provider request, after
-    activation has settled. `plugin list` is not the authority: on OpenCode 2.4.3
-    it logs the same loading line without running setup, and lists no local plugin.
-    A loading line with no failure for this target or id is the active report.
-    When the dry run names neither, OpenCode 1's `debug config` `plugin_origins`
-    is the tiebreak, since a successful OpenCode 1 run logs nothing per plugin.
-    True is active, False is failed or not reported active, and None means
-    OpenCode can't be asked.
+    On OpenCode 2 the dry run is `opencode models --standalone --print-logs
+    --log-level info`. It waits for plugin activation without contacting a model.
+    A loading line alone proves only an attempt. The report is active only when the
+    command exits zero, reaches OpenCode's shutdown marker, names this exact target
+    in a loading line, and names no failed plugin of any id. Any plugin failure is
+    authoritative because one failing plugin can stop later plugins from loading.
+    OpenCode 1 instead reports active plugin origins through `debug config`.
+    True is active, False is a completed negative report or abnormal run, and None
+    means OpenCode couldn't be asked.
     """
     from . import opencode
 
     major = opencode.major_version(opencode.version_text(binary))
-    argv = [binary, "run", "--print-logs", "--log-level",
-            "INFO" if major == 1 else "info", "--model", "nonexistent/no", "hello"]
     if major != 1:
-        argv[2:2] = ["--standalone"]
-    unanswered = []
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True, check=False,
-                              timeout=30, env=env, cwd=target.parent,
-                              stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as exc:
-        unanswered.append(f"OpenCode's dry run couldn't run ({exc})")
-    else:
+        argv = [binary, "models", "--standalone", "--print-logs", "--log-level", "info"]
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, check=False,
+                                  timeout=30, env=env, cwd=target.parent,
+                                  stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, f"OpenCode's dry run couldn't run ({exc})"
         lines = (done.stderr + "\n" + done.stdout).splitlines()
-        failed = next((line for line in lines
-                       if 'failed to load plugin' in line
-                       and (f"plugin.id={PLUGIN_ID}" in line or str(target) in line
-                            or target.as_uri() in line)), None)
+        failed = next((line for line in lines if "failed to load plugin" in line), None)
         if failed is not None:
             return False, _opencode_failure(failed)
+        if done.returncode != 0:
+            return False, _opencode_run_failure(lines, done.returncode)
+        if not any('message="shutdown started"' in line for line in lines):
+            return False, "OpenCode's dry run ended without its shutdown report"
         named = [line for line in lines
                  if str(target) in line or target.as_uri() in line]
-        if any('loading plugin' in line for line in named):
-            return True, ""
-        unanswered.append(f"OpenCode's dry run exited {done.returncode} without "
-                          "reporting this plugin active or failed")
+        if not any("loading plugin" in line for line in named):
+            return False, "OpenCode's dry run did not report this plugin loading"
+        return True, ""
 
     try:
         done = subprocess.run([binary, "debug", "config"], capture_output=True, text=True,
                               check=False, timeout=10, env=env, cwd=target.parent,
                               stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
-        unanswered.append(f"OpenCode's config report couldn't run ({exc})")
+        return None, f"OpenCode's config report couldn't run ({exc})"
     else:
         try:
             config = json.loads(done.stdout) if done.returncode == 0 else None
@@ -258,9 +264,8 @@ def _opencode_activation(binary: str, target: Path,
             if target.as_uri() in specs:
                 return True, ""
             return False, "its debug config does not report this plugin active"
-        unanswered.append(f"OpenCode's config report exited {done.returncode} without "
-                          "plugin origins")
-    return None, "; ".join(unanswered)
+        return None, (f"OpenCode's config report exited {done.returncode} without "
+                      "plugin origins")
 
 
 _NODE_LOADABILITY = r"""
@@ -339,12 +344,13 @@ def _read_json(path: Path):
 def row(env: Mapping[str, str] | None = None):
     """The plugin row passes only when OpenCode reports the guard plugin ACTIVE by its id (moxi.turns.guards).
 
-    OpenCode is asked by the short dry run `_opencode_activation` runs, which is
-    the most authoritative report its CLI offers for activation: `plugin list`
-    never runs a plugin's setup on OpenCode 2.4.3, so a loading line there is
-    only an attempt. A placed plugin OpenCode reports failed, by that id or by
-    its file, fails here, naming OpenCode's own reason where it gives one and
-    the fix. The Node module parse (`_node_loadability`) stays only as a
+    OpenCode 2 is asked by the short dry run `_opencode_activation` runs. The
+    row passes only when that run exits zero, reaches OpenCode's shutdown report,
+    names this exact path in a loading line, names no failed plugin of any id,
+    and the placed file byte-for-byte equals turns' shipped plugin. A loading
+    line alone is never active. A failed or abnormal run fails here, naming
+    OpenCode's own reason where it gives one and the fix. The Node module parse
+    (`_node_loadability`) stays only as a
     fallback when OpenCode can't be asked: it imports the module without
     calling its setup, so it can fail a module OpenCode refuses (no default
     export, or invalid JavaScript), but when it confirms only the shape the
@@ -386,6 +392,9 @@ def row(env: Mapping[str, str] | None = None):
     if state in ("unloadable", "unknown"):
         return Row(MODULE, ROW, "fail", f"{target} can't be confirmed loadable: "
                    f"{reason}, so OpenCode runs every call unguarded", _FIX)
+    if placed != plugin_source().read_bytes():
+        return Row(MODULE, ROW, "fail", f"{target} differs from the plugin this turns "
+                   "ships, so its moxi.turns.guards identity is not confirmed", _FIX)
     settings = _read_json(plugins_dir / SETTINGS_FILE)
     ping = settings.get("ping") if isinstance(settings, dict) else None
     if not (isinstance(ping, list) and ping and all(isinstance(a, str) for a in ping)):
@@ -400,8 +409,6 @@ def row(env: Mapping[str, str] | None = None):
         warns.append(f"OpenCode doesn't report {PLUGIN_ID} active here ({reason}); "
                      "Node confirms only that it imports as a plugin, so its "
                      "activation is unconfirmed")
-    if placed != plugin_source().read_bytes():
-        warns.append(f"{target} differs from the plugin this turns ships")
     try:
         here = ping_argv()
     except FileNotFoundError:
