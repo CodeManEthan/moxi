@@ -89,9 +89,7 @@ def _start(machines) -> Row:
         return Row(MODULE, "start line", "off",
                    "turns is not installed, so no session's start names your machines",
                    needs=TURNS)
-    import moxi_turns
-
-    plan = moxi_turns.start_plan(PLAN_HARNESS)
+    plan = turns.api.start_plan(PLAN_HARNESS)
     if any(e.name == MODULE for e in plan.entries):
         return Row(MODULE, "start line", "ok", "on turns' start list")
     why = dict(plan.skipped).get(MODULE)

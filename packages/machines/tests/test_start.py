@@ -3,15 +3,18 @@ break, the row turns asks, and `list --start-line`."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 
-import moxi_turns
 import pytest
-from moxi_turns import listeners as turns_listeners
+from moxi import modules
 
 from machines_kit import write_record
 from moxi_machines import api, cli, listeners, record, start
+
+moxi_turns = modules.load("turns").api
+turns_listeners = importlib.import_module("moxi_turns.listeners")
 
 FIRST = ('Your machines (moxi machines list). This machine runs Linux. A check that needs '
          'Windows runs on a Windows test machine below, and a Linux check asked to run off '
