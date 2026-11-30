@@ -7,7 +7,7 @@ the seats, the project presets and `[defaults]`:
     preset = "project.codex-queue"   # the preset each run on this entry starts from
     off_posture = true               # the preset's posture rows differ from [defaults]
     max_running = 1
-    accepts = ["build", "check", "recheck", "draft", "bookkeeping", "trial"]
+    accepts = ["build", "check", "recheck", "draft", "bookkeeping", "trial", "command"]
 
     [rotation.codex.limit]           # the limit rule: its keys and shape are usage's
     marks = [{ window = "5h", percent = 90 }, { window = "7d", percent = 97 }]
@@ -46,7 +46,7 @@ from .catalog import BadValue, Refused
 from .presets import ERROR, WARNING, Problem
 
 #: The work names Moxi ships; any other name is the person's own.
-WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial")
+WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command")
 #: A rotation entry's keys.
 KEYS = ("harness", "in_rotation", "preset", "off_posture", "max_running", "accepts",
         "target", "wall_clock_s", "limit")

@@ -293,7 +293,7 @@ def launch(session_id: str | None, name: str, *, target: str = "slot", slot: str
     return {
         "request_id": f"r-{session_id}", "harness": "claude", "session_id": session_id, "name": name,
         "identity": None, "where": {"target": target, "slot": slot, "project_key": project, "folder": segment},
-        "started_at": at, "cache": None, "waits": None, "covered": False, "coverable": None,
+        "started_at": at, "cache": None, "waits": None, "covered": False,
         "activity": None,
     }
 

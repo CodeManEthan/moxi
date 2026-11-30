@@ -54,7 +54,7 @@ test("the sessions read: every live row launcher gives no where, once each", () 
   assert.deepEqual(wantedSessions(rows, null).map(keyOf), ["claude/s-planner", "claude/s-builder-1"]);
   const entry = (request, sessionId, where) => ({
     request_id: request, harness: "claude", session_id: sessionId, name: request, identity: null, where,
-    cache: null, waits: null, covered: false, coverable: null,
+    cache: null, waits: null, covered: false,
   });
   const launched = joinRunning({ state: "up", detail: null, count: 2, sessions: [
     entry("r1", "s-planner", { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api" }),

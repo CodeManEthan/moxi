@@ -7,7 +7,7 @@ const UP = { state: "up", detail: null };
 const entry = (request) => ({
   request_id: request, harness: "claude", session_id: `${request}-sid`, name: request, identity: null,
   where: { target: "headless", slot: null, project_key: "proj", folder: "proj" }, started_at: "2026-11-19T18:00:00Z",
-  cache: null, waits: null, covered: false, coverable: null, activity: null,
+  cache: null, waits: null, covered: false, activity: null,
 });
 const runningOf = (...requests) => ({ ...UP, count: requests.length, sessions: requests.map(entry) });
 const ANSWERS = {

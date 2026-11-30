@@ -55,9 +55,6 @@ entry of its own. `waiting` gives
 those rows, and is the one function anything that lists what waits in a project takes
 its question rows from.
 
-Each export ends with the project's list of rulings not yet shown to the operator,
-headed with the time it runs through. That list is no entry and takes no answer.
-
 **A later kind of row** (a decision, say) joins in two places: its kind in the index's
 `ITEMS`, and here in `ENTRIES` the function that makes an entry from the index's item.
 **A later field of an entry** is added to the body the index keeps for the item, to
@@ -74,7 +71,7 @@ from pathlib import Path
 
 from moxi import files
 
-from . import decisions, folders, index, log, questions, report_block, shown
+from . import answering, decisions, folders, index, log, questions, report_block
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, SharedFolder,
@@ -214,8 +211,8 @@ class Rows:
 class Export:
     """One export: `name` is the round or the project it is of, `round` the round's name
     or None for a project's, `view` the view of a round's export, None for both views
-    and for a project's, `computed` the second it was computed in, and `read_back` the
-    project's list of rulings not yet shown. `unreadable` says, a line each, which
+    and for a project's, and `computed` the second it was computed in. `unreadable`
+    says, a line each, which
     logs could not be read. For a round that has ended, `ended` says how (`how`, `by`,
     `record`, `at`) and `left` holds its questions that wait for a new round, which
     are no entries. An export that holds the ratification gives the project's `ratify`
@@ -230,7 +227,6 @@ class Export:
     view: str | None
     computed: str
     entries: tuple[Entry, ...]
-    read_back: shown.ReadBack
     unreadable: tuple[str, ...] = ()
     ended: Mapping | None = None
     left: tuple[Entry, ...] = ()
@@ -269,7 +265,6 @@ class Export:
 
     def data(self) -> dict:
         """The export as data: what `as_markdown` writes, for a program to read."""
-        back = self.read_back
         return {"of": self.name, "project": self.project, "round": self.round,
                 "view": self.view, "computed": self.computed,
                 "entries": [entry.data() for entry in self.entries],
@@ -279,18 +274,7 @@ class Export:
                 "not_ratified": self.not_ratified,
                 "ended": None if self.ended is None else dict(self.ended),
                 "left": [entry.data() for entry in self.left],
-                "unreadable": list(self.unreadable),
-                "read_back": read_back_data(back)}
-
-
-def read_back_data(back: shown.ReadBack) -> dict:
-    """A project's list of rulings not yet shown, as data: the time it runs through
-    and its rows, oldest first."""
-    return {"through": back.through,
-            "rows": [{"holder": row.holder, "id": row.id, "text": row.text,
-                      "rules": row.rules, "record": row.record,
-                      "supersedes": row.supersedes, "revokes": row.revokes,
-                      "at": row.at} for row in back.rows]}
+                "unreadable": list(self.unreadable)}
 
 
 # -- the rows ----------------------------------------------------------------------------
@@ -489,8 +473,7 @@ def questions_of(name: str, *, view: str | None = None, settings=None,
       project's export has no view.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
-    - `now`: the second the export is computed in, as a log writes a time; a ruling
-      recorded in it is left off the list of rulings not yet shown.
+    - `now`: the second the export is computed in, as a log writes a time.
 
     Raises `BadName` or `BadArgument` for a name or a view that can't be used,
     `UnknownProject` or `NoFolder` for a project with no rounds folder, `NoRound` for
@@ -516,15 +499,12 @@ def questions_of(name: str, *, view: str | None = None, settings=None,
     now = log.stamp() if now is None else now
     rows = (waiting(home, settings=settings) if slug is None
             else of_round(home, slug, view=view, settings=settings))
-    back = shown.unshown(home.project, settings=settings, now=now)
-    # One line for a log, whichever of the two readings could not read it.
-    unreadable = tuple(dict.fromkeys(
-        error.reason for error in (*rows.unreadable, *back.unreadable)))
+    unreadable = tuple(dict.fromkeys(error.reason for error in rows.unreadable))
     return Export(name=home.project if slug is None else f"{home.project}/{slug}",
                   project=home.project,
                   round=None if slug is None else f"{home.project}/{slug}",
                   view=view, computed=now,
-                  entries=rows.entries, read_back=back, unreadable=unreadable,
+                  entries=rows.entries, unreadable=unreadable,
                   ended=rows.ended, left=rows.left,
                   ratify=(own.round_setting(settings, home.project, "ratify")
                           if slug is not None and view != DOCKET else None),
@@ -543,7 +523,7 @@ def as_markdown(export: Export) -> str:
     """The export as plain markdown, ending in a line break: the open questions, the
     parked ones under their own heading, then a round's ratification, those of a
     round that has ended under their own heading, the logs that could not be read
-    when there are any, and last the rulings not yet shown."""
+    when there are any."""
     opened, parked = export.open, export.parked
     what = f"{export.view}, computed" if export.view else "computed"
     counts = []
@@ -581,7 +561,6 @@ def as_markdown(export: Export) -> str:
         lines += ["## Logs that can't be read", "",
                   "What these hold is not in this export.", ""]
         lines += [f"- {reason}" for reason in export.unreadable] + [""]
-    lines += _read_back_lines(export)
     return "\n".join(lines) + "\n"
 
 
@@ -668,29 +647,6 @@ def _entry_lines(entry: Entry) -> list[str]:
                   for line in said[1:]]
     return lines
 
-
-def _read_back_lines(export: Export) -> list[str]:
-    back = export.read_back
-    lines = ["## Rulings not yet shown to the operator", ""]
-    if not back.rows:
-        return [*lines, f"none, of the rulings of {export.project} that could be read",
-                ""]
-    lines += [back.heading, "",
-              "This list is read, not answered, and is none of the questions above. "
-              "Once the operator has read it:", "",
-              f"    moxi rounds rule {export.project} {shown.READBACK}{back.through} "
-              "--record PTR", ""]
-    for row in back.rows:
-        line = f"- {row.holder} {row.id}: {row.rules if row.text is None else row.text}"
-        line += f" (record: {row.record}"
-        if row.supersedes is not None:
-            line += f"; replaces {row.supersedes}"
-        if row.revokes is not None:
-            line += f"; takes back {row.revokes}"
-        lines.append(line + ")")
-    return [*lines, ""]
-
-
 def write(export: Export, export_dir: Path | str, *, settings=None) -> tuple[Path, Path]:
     """Write the export into `export_dir` as `questions.md` and `questions.json`, both from
     the one export given, and give the two paths. The folder is made when it is not
@@ -740,5 +696,5 @@ def _kept_there(export_dir: Path, settings) -> str | None:
 
 __all__ = ["DOCKET", "RATIFY", "VIEWS", "MAJORS", "MAJORS_AND_MINORS", "OFF", "MINORS",
            "MARKDOWN_FILE", "JSON_FILE", "Option", "Entry", "Rows",
-           "Export", "ENTRIES", "read_back_data", "of_log", "waiting", "of_round",
+           "Export", "ENTRIES", "of_log", "waiting", "of_round",
            "questions_of", "as_json", "as_markdown", "write"]

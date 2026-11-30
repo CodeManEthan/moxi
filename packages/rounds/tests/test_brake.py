@@ -479,6 +479,8 @@ def test_a_change_of_records_only_is_compared_with_the_version_before_not_the_re
 
 def settle(item: str, **more):
     """Record the operator's ruling `item` on the round."""
+    if more.get("text") is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(ROUND, item=item, record="comms:1234567", by="planner", **more)
 
 

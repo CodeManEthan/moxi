@@ -745,11 +745,26 @@ def test_on_windows_the_clear_matches_names_without_case(monkeypatch):
 
 
 def test_the_clear_has_a_prefix_for_each_harness_the_agent_test_knows_and_grok_s_and_muse_s():
-    from moxi.terminal import _walk
+    harnesses = pytest.importorskip("moxi.harnesses")
 
-    harnesses = {prefix.rstrip("_").lower() for prefix in testing.AGENT_ENV_PREFIXES}
-    assert harnesses >= {*_walk.HARNESSES, "grok", "muse"}
+    prefixes = {prefix.rstrip("_").lower() for prefix in testing.AGENT_ENV_PREFIXES}
+    marked = {name for name, facts in harnesses.built_in().items() if facts.tool_marks}
+    assert prefixes >= {*marked, "grok", "muse"}
 
+
+def test_each_prefix_the_clear_takes_is_a_harness_the_agent_test_knows():
+    harnesses = pytest.importorskip("moxi.harnesses")
+
+    assert {prefix.rstrip("_").lower() for prefix in testing.AGENT_ENV_PREFIXES} <= set(
+        harnesses.built_in())
+
+
+def test_the_clear_takes_every_tool_mark_a_built_in_harness_ships():
+    harnesses = pytest.importorskip("moxi.harnesses")
+
+    marks = {mark for facts in harnesses.built_in().values() for mark in facts.tool_marks}
+    assert marks
+    assert sorted(testing.cleared_names({mark: "1" for mark in marks})) == sorted(marks)
 
 def test_a_plugin_s_inputs_are_its_declared_names():
     class Plugin:

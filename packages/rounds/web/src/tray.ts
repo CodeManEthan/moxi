@@ -4,21 +4,21 @@
 // server's address. No DOM and no Lit here, so the Node tests drive it with a stub
 // storage.
 //
-// On Send the page records an option picked, a decision accepted or rejected, a ruling
-// read back, a job done, a park and an unpark itself; the operator's own words, a
+// On Send the page records an option picked, a decision accepted or rejected, a job
+// done, a park and an unpark itself; the operator's own words, a
 // correction and a request to explain go in the message to the chosen agent, who words
 // and records them. A draft whose round has no recipient stays in the tray.
 
-import { timeWord } from "./model.ts";
+import { rulingWords, timeWord } from "./model.ts";
 import type { Clock } from "./model.ts";
 import type { RecordValue, RulingFields } from "./feed.ts";
 
 /** The kinds of draft, as the answers route takes them. */
-export type Kind = "pick" | "accept" | "reject" | "read-back" | "done" | "park" | "unpark"
+export type Kind = "pick" | "accept" | "reject" | "done" | "park" | "unpark"
   | "words" | "correct" | "explain";
 
 /** The kinds the page records on Send. */
-export const PAGE_KINDS: readonly Kind[] = ["pick", "accept", "reject", "read-back", "done", "park", "unpark"];
+export const PAGE_KINDS: readonly Kind[] = ["pick", "accept", "reject", "done", "park", "unpark"];
 /** The kinds the chosen agent words and records, or that need no record. */
 export const AGENT_KINDS: readonly Kind[] = ["words", "correct", "explain"];
 
@@ -41,7 +41,6 @@ export interface Receipt {
   record?: string | null;
   at?: string | null;
   ruling?: { id: string | null; text: string | null } | null;
-  marked?: string[];
   already?: boolean;
   done?: string | null;
   closed?: boolean;
@@ -148,7 +147,6 @@ export function kindWords(draft: Pick<Draft, "kind" | "chose">): string {
     case "pick": return `Pick ${draft.chose ?? ""}`.trim();
     case "accept": return "Accept";
     case "reject": return "Reject";
-    case "read-back": return "That's what I said";
     case "done": return "I've done it";
     case "park": return "Park";
     case "unpark": return "Unpark";
@@ -184,10 +182,10 @@ export function eachLeadWords(drafts: readonly Draft[], reach: Reach): string {
 }
 
 /** The one line over the drafts that says who records what. */
-export const RULE_LINE = "On Send the page records picks, decisions, read-backs, done jobs, parks and unparks at once. "
+export const RULE_LINE = "On Send the page records picks, decisions, done jobs, parks and unparks at once. "
   + "Your own words and explain requests go to the agent to word and record.";
 /** The rule line with no comms installed. */
-export const RULE_LINE_ALONE = "The page records picks, decisions, read-backs, done jobs, parks and unparks. "
+export const RULE_LINE_ALONE = "The page records picks, decisions, done jobs, parks and unparks. "
   + "Nothing sends your own words: a lead records them with the command shown.";
 
 /** The words for a draft with no recipient. */
@@ -213,11 +211,14 @@ export function leadsKnown(leadOf: Reach["leadOf"], drafts: readonly Draft[]): R
 }
 
 /** The command a lead runs to record an own-words answer or a correction, `PTR` its
- * pointer and `TEXT` the lead's wording of the operator's words, which the row shows
- * above it. The words are never put in the command, so it reads the same in any shell. */
+ * pointer, `TEXT` the lead's wording of the operator's words, which the row shows above
+ * it, and `SAID` those words, copied unchanged. The words are never put in the command, so
+ * it reads the same in any shell. */
 export function leadCommand(draft: Pick<Draft, "holder" | "item" | "kind">): string | null {
-  if (draft.kind === "words") return `moxi rounds rule ${draft.holder} ${draft.item} --text TEXT --record PTR`;
-  if (draft.kind === "correct") return `moxi rounds rule ${draft.holder} --text TEXT --supersedes ${draft.item} --record PTR`;
+  if (draft.kind === "words") return `moxi rounds rule ${draft.holder} ${draft.item} --text TEXT --said SAID --record PTR`;
+  if (draft.kind === "correct") {
+    return `moxi rounds rule ${draft.holder} --text TEXT --said SAID --supersedes ${draft.item} --record PTR`;
+  }
   return null;
 }
 
@@ -502,8 +503,10 @@ export function isAnswerable(kind: string, state: string, row: Pick<Draft, "rece
 export interface ReceiptLine {
   text: string;
   mono?: boolean;
+  /** Its text's line breaks are kept, as for the operator's words. */
+  keepsBreaks?: boolean;
   tone?: "done" | "failed" | "dim";
-  offer?: "send-again" | "read-back";
+  offer?: "send-again" | "correct";
 }
 
 /** The receipt's lines, for the popover and the tray's row alike. */
@@ -533,9 +536,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
     const ruled = receipt.ruling;
     if (draft.kind === "pick" || draft.kind === "accept" || draft.kind === "reject") {
       if (ruled?.id) lines.push({ text: `Recorded as ${ruled.id}: ${ruled.text ?? ""}`.trim(), tone: "done",
-                                  offer: "read-back" });
-    } else if (draft.kind === "read-back") {
-      lines.push({ text: `${(receipt.marked ?? [draft.item]).join(", ")} marked as read back`, tone: "done" });
+                                  offer: "correct" });
     } else if (draft.kind === "park") {
       lines.push({ text: `${draft.item} parked`, tone: "done" });
     } else if (draft.kind === "unpark") {
@@ -563,11 +564,12 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   const found = draft.found;
   const pointer = message?.id ? `comms:${message.id}` : null;
   if (found && pointer && found.record === pointer) {
-    lines.push({ text: `Recorded as ${found.id}: ${found.text ?? ""}`.trim(), tone: "done", offer: "read-back" });
+    lines.push({ text: `Recorded as ${found.id}: ${found.text ?? ""}`.trim(), tone: "done", offer: "correct" });
+    lines.push(...rulingWords(found.said, found.answers).map((text) => ({ text, tone: "dim" as const, keepsBreaks: true })));
     if (found.actor) lines.push({ text: `by ${found.actor}`, tone: "dim" });
   } else if (found) {
     lines.push({ text: `Ruled as ${found.id} from ${found.record ?? "no pointer"}, not from this message`,
-                 offer: "read-back" });
+                 offer: "correct" });
   } else {
     lines.push({ text: `With ${to}, not recorded yet` });
     if (receipt.command) lines.push({ text: receipt.command, mono: true });
@@ -575,24 +577,25 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   return lines;
 }
 
-/** The ruling a receipt's read-back marks: the ruling recorded, or the one the agent
+/** The ruling a receipt offers to correct: the ruling recorded, or the one the agent
  * recorded; null for none. */
-export function readBackOf(draft: Draft): string | null {
+export function correctableRuling(draft: Draft): string | null {
   if (draft.kind === "words" || draft.kind === "correct") return draft.found?.id ?? null;
   return draft.receipt?.ruling?.id ?? null;
 }
 
 /** For a sent correction, the ruling that supersedes the one it corrects, as the corrected
- * ruling's record gives it (`replaced_by`): the newest that replaces it, read from its log
- * whether or not it was read back; null for none yet, or for a draft of another kind. */
+ * ruling's record gives it (`replaced_by`): the newest that replaces it, read from its log;
+ * null for none yet, or for a draft of another kind. */
 export function correctionFound(draft: Draft, record: RecordValue): RulingOf | null {
   if (draft.kind !== "correct") return null;
   return record.replaced_by ?? null;
 }
 
-/** Whether two found rulings say the same: each field, the actor and shown state included. */
+/** Whether two found rulings say the same: each field of the ruling's own, the actor
+ * and the operator's words included. */
 export function sameRuling(one: RulingOf | null, other: RulingOf | null): boolean {
   if (one === null || other === null) return one === other;
   return one.id === other.id && one.text === other.text && one.record === other.record && one.actor === other.actor
-    && one.at === other.at && one.shown === other.shown;
+    && one.at === other.at && (one.said ?? null) === (other.said ?? null);
 }

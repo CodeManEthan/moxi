@@ -156,6 +156,14 @@ def test_preset_with_identity_and_seat_preset_have_no_sequence():
         assert list(agent_names.candidates(item, _project("kestrel"))) == []
 
 
+def test_a_project_preset_on_a_plain_harness_has_no_sequence():
+    grok = _project_preset("kestrel-grok", project="kestrel", harness="grok")
+    claude = _project_preset("kestrel-claude", project="kestrel", harness="claude")
+    assert not agent_names.has_sequence(grok)
+    assert list(agent_names.candidates(grok, _project("kestrel"))) == []
+    assert agent_names.has_sequence(claude)
+
+
 def test_two_project_presets_of_one_project_share_one_sequence():
     proj = _project("kestrel", lead="kestrel-lead", associated=("kestrel-review",))
     one = _project_preset("kestrel", project="kestrel")
@@ -210,6 +218,54 @@ def test_sequence_records_running_entry_between_next_and_then():
     ]
     assert seq.next_name == "kestrel-lead"
     assert seq.then_name == "kestrel-worker-1"
+
+
+def test_next_name_skips_a_name_a_live_launch_holds_before_comms_binds_it():
+    # A launch made a moment ago holds its name in the launch log while comms still calls
+    # it free: its wrapper has not bound it yet.
+    preset = _project_preset("kestrel", project="kestrel")
+    proj = _project("kestrel", lead="kestrel-lead")
+    comms = _comms_of({})
+    assert agent_names.next_name(preset, project=proj, comms=comms,
+                                 running=("kestrel-lead",)) == ("kestrel-helper", True)
+    assert agent_names.next_name(preset, project=proj, comms=comms,
+                                 running=("kestrel-lead@kestrel",),
+                                 scope="kestrel") == ("kestrel-helper", True)
+    # A launch holding the bare name holds it in the global scope, not in `kestrel`.
+    assert agent_names.next_name(preset, project=proj, comms=comms,
+                                 running=("kestrel-lead",),
+                                 scope="kestrel") == ("kestrel-lead", True)
+
+    seq = agent_names.for_preset(preset, project=proj, comms=comms,
+                                 running=("kestrel-lead",))
+    assert seq is not None and seq.checked is True
+    assert [(e.name, e.state) for e in seq.entries] == [
+        ("kestrel-lead", "running"),
+        ("kestrel-helper", "next"),
+        ("kestrel-worker-1", "then"),
+    ]
+
+
+def test_next_name_skips_names_comms_holds_and_names_a_live_launch_holds():
+    preset = _project_preset("kestrel", project="kestrel")
+    proj = _project("kestrel", lead="kestrel-lead")
+    comms = _comms_of({"kestrel-lead": "held"})
+    assert agent_names.next_name(preset, project=proj, comms=comms,
+                                 running=("kestrel-helper",)) == ("kestrel-worker-1", True)
+    seq = agent_names.for_preset(preset, project=proj, comms=comms,
+                                 running=("kestrel-helper",))
+    assert seq is not None and seq.checked is True
+    assert (seq.next_name, seq.then_name) == ("kestrel-worker-1", "kestrel-worker-2")
+
+
+def test_a_live_launch_never_frees_a_name_comms_refuses():
+    preset = _project_preset("kestrel", project="kestrel")
+    proj = _project("kestrel", lead="kestrel-lead")
+    comms = _comms_of({"kestrel-lead": "reserved"})
+    seq = agent_names.for_preset(preset, project=proj, comms=comms,
+                                 running=("kestrel-lead",))
+    assert seq is not None
+    assert seq.entries[0].state == "taken"
 
 
 @pytest.mark.parametrize("comms_case", ["offline", "daemon-error", "raises"])
@@ -447,6 +503,26 @@ def test_snapshot_reads_project_names_in_the_scope_their_launch_binds_them_in(mo
     assert by_proj["kestrel"].next_name == "kestrel-lead"
     # `[defaults]` puts atlas's launches in the atlas scope, where its lead is held.
     assert by_proj["atlas"].next_name == "atlas-helper"
+
+
+def test_snapshot_counts_a_name_a_live_launch_holds_that_comms_has_not_bound():
+    found = presets.Presets(
+        path=presets.path(), defaults=MappingProxyType({}),
+        seats=MappingProxyType({"planner": _seat_preset("planner", identity="planner")}),
+        projects=MappingProxyType({
+            "sandbox": _project_preset("sandbox"),
+            "scoped": _project_preset("scoped", scope="atlas"),
+        }),
+    )
+    snap = agent_names.snapshot(found, available=lambda m: m == "comms", comms=_roster_of(),
+                                running=("sandbox-lead", "scoped-lead@atlas", "planner"))
+    assert snap.checked is True
+    by_proj = dict(snap.projects)
+    assert [(e.name, e.state) for e in by_proj["sandbox"].entries] == [
+        ("sandbox-lead", "running"), ("sandbox-helper", "next"),
+        ("sandbox-worker-1", "then")]
+    assert by_proj["scoped"].next_name == "scoped-helper"
+    assert [(s.preset, s.state) for s in snap.seats] == [("planner", "running")]
 
 
 # -- a preset that names no project ---------------------------------------------------------

@@ -474,7 +474,9 @@ WINDOWS = os.name == "nt"
 #: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's, OpenCode's, Grok's
 #: (`GROK_AGENT`, `GROK_SESSION_ID` on its shell commands, and its settings such as
 #: `GROK_SANDBOX`) and Muse's (`MUSE_SESSION_ID`, `MUSE_THREAD_ID`,
-#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher).
+#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher):
+#: the harnesses whose session variables the kit knows, each one the core's agent
+#: test knows. Every tool mark a built-in harness row ships starts with one of them.
 AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
 #: Claude Code's names outside its prefix, which the clear removes on every run. It sets
 #: `AI_AGENT`, and on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN` and

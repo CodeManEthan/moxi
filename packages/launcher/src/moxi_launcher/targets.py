@@ -727,12 +727,36 @@ def get(name: str) -> Target:
 
 # -- what the targets share -------------------------------------------------------------
 
-def find(command: str, env: Mapping[str, str]) -> str:
-    """`command` as the child's PATH finds it; `NoCommand` when it is not there."""
-    found = shutil.which(command, path=env.get("PATH", os.defpath))
+def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str:
+    """`command` as the child finds it; `NoCommand` when it is not there.
+
+    With `cwd`, relative program paths and PATH entries start there, and the result is
+    absolute. Without it, lookup keeps the launcher's process-relative behavior.
+    """
+    path = env.get("PATH", os.defpath)
+    if cwd is None:
+        found = shutil.which(command, path=path)
+    else:
+        cwd = cwd if os.path.isabs(cwd) else os.path.join(os.getcwd(), cwd)
+        command_dir = os.path.dirname(command)
+        if command_dir:
+            candidate = command if os.path.isabs(command) else os.path.join(cwd, command)
+            found = shutil.which(candidate, path=path)
+        else:
+            found = None
+            path_dirs = path.split(os.pathsep)
+            if sys.platform == "win32":
+                found = shutil.which(os.path.join(cwd, command), path=path)
+            for path_dir in path_dirs if found is None else ():
+                if not os.path.isabs(path_dir):
+                    path_dir = os.path.join(cwd, path_dir)
+                found = shutil.which(os.path.join(path_dir, command), path=path)
+                if found is not None:
+                    break
     if found is None:
         raise NoCommand(command)
-    return found
+    return (found if os.path.isabs(found) else os.path.join(cwd, found)) \
+        if cwd is not None else found
 
 
 def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
