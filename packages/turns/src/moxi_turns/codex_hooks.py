@@ -172,7 +172,7 @@ def hooks_socket(endpoint_dir) -> Path:
     return Path(protocol.endpoint_socket(endpoint_dir, protocol.CODEX_HOOKS_SOCK))
 
 
-def key_source(windows: bool | None = None) -> str:  # noqa: FBT001 -- mirrors Codex by system
+def key_source(*, windows: bool | None = None) -> str:
     """The synthetic session-flags file Codex keys on this system.
 
     Codex resolves it against ``/`` on Linux and macOS and the literal ``C:\\`` on
