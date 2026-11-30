@@ -8033,3 +8033,9 @@ sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"changed_shown", "name", "folder"],	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"changed_shown", "folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	newest, _ = fake_newest([{**ROW, "name": "deploy this", "folder": None}])	keep	folder	folder
+comms	packages/comms/tests/test_harness_homes.py	{"HOME": "/agent", "CODEX_HOME": "~/alt"}) == str(	keep	HOME	HOME
+launcher	packages/launcher/tests/test_harness_homes.py	base_env={"HOME": "/launch", "CLAUDE_CONFIG_DIR": "~/claude",	keep	HOME	HOME
+loadout	packages/loadout/tests/test_harness_homes.py	env = {"HOME": "/supplied", "CLAUDE_CONFIG_DIR": "~/claude",	keep	HOME	HOME
+turns	packages/turns/tests/test_harness_homes.py	env = {"HOME": str(tmp_path), "CODEX_HOME": "~/link"}	keep	HOME	HOME
+cache	packages/cache/tests/test_harness_homes.py	assert watch.sessions_dir({"HOME": "/h"}) == Path("/h/.claude/sessions")	keep	HOME	HOME
+cache	packages/cache/tests/test_harness_homes.py	{"HOME": "/h", "CLAUDE_CONFIG_DIR": "~/alt"}) == Path(	keep	HOME	HOME
