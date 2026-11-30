@@ -196,7 +196,7 @@ class Notes:
         kw = {}
         if hasattr(api, "Section"):
             kw["section"] = api.Section(lasthandoff.KIND, lasthandoff.TITLE,
-                                        self.read_section)
+                                        self.read_section, keyed=True)
         return api.Provider(tools=tools, start=self.start, stop=self.stop,
                             status=self.status, **kw)
 

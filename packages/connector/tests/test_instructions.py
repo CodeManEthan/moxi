@@ -112,6 +112,24 @@ def test_every_scan_must_complete_unchanged(monkeypatch, tmp_path):
         instructions.read(path)
 
 
+def test_a_display_value_must_pass_both_scans_unchanged(monkeypatch):
+    class Found:
+        ok = True
+
+        api = SimpleNamespace(chat_redact=lambda text: text)
+
+    monkeypatch.setattr(instructions.modules, "load", lambda *args, **kwargs: Found())
+    instructions.scan_display("alpha")
+    Found.api.chat_redact = lambda _text: "[REDACTED:personal-data]"
+    with pytest.raises(instructions.InstructionError, match="scan-changed"):
+        instructions.scan_display("4111111111111111")
+    Found.api.chat_redact = lambda _text: instructions.UNSCANNED
+    with pytest.raises(instructions.InstructionError, match="scan-failed"):
+        instructions.scan_display("alpha")
+    monkeypatch.setattr(instructions, "scrub_text", lambda _text: "changed")
+    with pytest.raises(instructions.InstructionError, match="display-unsafe"):
+        instructions.scan_display("alpha")
+
 def test_a_changed_descriptor_snapshot_is_refused(monkeypatch, tmp_path):
     path = write(tmp_path / "global.md", b"ordinary words\n")
     real = instructions.os.fstat

@@ -255,11 +255,15 @@ def _error(text: str, refusal: str | None = None) -> types.CallToolResult:
 
 
 class Tools:
-    """The MCP handlers over one table of tools (`Registry.tools()`)."""
+    """The MCP handlers over the registry's live table of tools."""
 
     def __init__(self, host: Host):
         self.host = host
-        self.table = host.registry.tools()
+
+    @property
+    def table(self):
+        """The current table, so live settings affect listings and call lookup."""
+        return self.host.registry.tools()
 
     async def list_tools(self, ctx, params) -> types.ListToolsResult:
         return types.ListToolsResult(tools=[_listed(tool) for _, tool in self.table.values()])

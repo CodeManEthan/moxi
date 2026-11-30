@@ -11,7 +11,8 @@ gives a section loads interface 2 or later; when only interface 1 is offered, it
 its `Provider` without `section` and serves its tools as before. A provider that takes the
 chat's session id or gives a note loads interface 3, and without it builds its `Provider`
 without them. A provider built against interface 1 or 2 works unchanged.
-Interface 4 adds the identifier contract shared by connector calls and providers:
+Interface 4 adds keyed sections and the identifier contract shared by connector calls
+and providers:
 `IDENTIFIER_PATTERN`, `IDENTIFIER_MAX_CHARS`, `check_identifier` and
 `identifier_component`.
 
@@ -54,7 +55,8 @@ A provider gives:
 - `note`, optional (interface 3): one line of fixed text `startup` shows above its
   sections.
 
-`startup` takes an optional `session`, the calling chat's own Claude Code session id. The
+`startup` requires `identifier` and takes an optional `session`, the calling chat's own
+Claude Code session id. The
 connector checks its form, and hands an id that passes, never one that fails, to the
 `on_chat_session` of every started provider that declares one, each in a thread of its own
 started with the call's section reads. It waits for each at most 1 second and never past
@@ -76,10 +78,10 @@ A section is declared up front. Its `kind` (`[a-z][a-z0-9-]*`, at most 32 charac
 no data) are known when the provider loads, so the connector places, names and labels the
 section before any read returns, and whether or not one succeeds. A kind or title out of
 bounds is refused when the provider loads: its status row says so, and it gives no
-section. `read` is a plain function of no arguments that returns a `Reading`, or None
-for nothing to show. The connector runs it in a thread of its own, so it calls nothing of
-the event loop, and runs at most one read of a section at a time: every `startup` call
-that wants the section while a read runs waits on that read.
+section. An unkeyed `read` is a plain function of no arguments; a `keyed=True`
+`last-handoff` read takes the already validated identifier. Both return a `Reading`, or
+None for nothing to show. The connector runs reads in threads, joins only an identical
+module/kind/identifier key, and bounds all live reads in aggregate.
 
 A `Reading` holds only what the data says: `lines`, `counts` (short names to whole
 numbers), `state` (`ok`, or `off` with `why`, one line of fixed text of at most 120
@@ -92,9 +94,9 @@ answer. The connector shows neither `counts` nor `why`. A line is one line of at
 200 characters, and a reading at most 6 lines: the connector cuts a longer line to 200
 characters and drops lines past the sixth.
 
-`SECTION_KINDS` is the order `startup` shows kinds in: `last-handoff` first, since it is
-where a new session picks up the conversation the user left, and it is never dropped for
-length; then what waits on the user, the most urgent first. A kind not in it comes after
+`SECTION_KINDS` is the order `startup` reads kinds in. The keyed `last-handoff` is framed
+in its own Handoff block; ordinary kinds follow in Start-up context, with what waits on
+the user most urgent first. A kind not in the tuple comes after
 them, and two providers of one kind both show, in module-name order.
 A kind more than one module may give keeps one shape, written here, so a module that
 later gives the kind finds the contract in the module it loads anyway:
@@ -294,12 +296,15 @@ class Reading:
 @dataclass(frozen=True)
 class Section:
     """A provider's part of `startup`, declared when the provider is built: its `kind`,
-    its fixed `title`, and `read`, a plain function of no arguments returning a `Reading`
-    or None. The connector checks the kind and title when the provider loads."""
+    its fixed `title`, and `read`, a plain function returning a `Reading` or None. A
+    `keyed` interface-4 section takes the already validated startup identifier; an
+    unkeyed section takes no arguments. The connector checks the declaration when the
+    provider loads."""
 
     kind: str
     title: str
-    read: Callable[[], Reading | None]
+    read: Callable[..., Reading | None]
+    keyed: bool = False
 
 
 async def _nothing(*_args: Any) -> None:
@@ -361,6 +366,10 @@ def section_problem(section: object) -> str | None:
         return f"its title isn't one line of at most {TITLE_MAX_CHARS} characters"
     if not callable(section.read):
         return "its read can't be called"
+    if type(section.keyed) is not bool:
+        return "its keyed flag isn't true or false"
+    if section.keyed and section.kind != "last-handoff":
+        return "only the last-handoff section can be keyed"
     return None
 
 

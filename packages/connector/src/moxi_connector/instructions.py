@@ -105,6 +105,14 @@ def _scan_exact(text: str) -> None:
         raise InstructionError("scan-changed")
 
 
+def scan_display(text: str) -> None:
+    """Require a dynamic value that startup will display to survive both output scans
+    unchanged. Raises a fixed `InstructionError`, never transformed text."""
+    if scrub_text(text) != text:
+        raise InstructionError("display-unsafe")
+    _scan_exact(text)
+
+
 def read(path: Path) -> Snapshot:
     """Read `path` as one exact stable instruction snapshot.
 
@@ -299,5 +307,5 @@ def accept_method(registry, calls):
 __all__ = ["BAD_PARAMS", "GLOBAL_NAME", "IDENTIFIERS_DIR", "InstructionError",
            "InstructionMissing", "MAX_BYTES", "MAX_CHARS", "NO_GATE", "NO_GATE_TEXT",
            "PENDING_DIR", "REFUSED", "Snapshot", "UNSCANNED", "VERSION_PATTERN", "accept",
-           "accept_method", "directory", "propose", "read", "read_target", "status",
-           "target_fields", "target_path"]
+           "accept_method", "directory", "propose", "read", "read_target",
+           "scan_display", "status", "target_fields", "target_path"]
