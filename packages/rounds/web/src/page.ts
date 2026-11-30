@@ -62,9 +62,9 @@ import {
 } from "./model.ts";
 import type { Address, Context, DropFacts, Filter, GroupView, Held, Item, ItemView, Piece, Section, ViewKind } from "./model.ts";
 import {
-  chipOf, correctionFound, draftOf, EACH, eachLeadWords, isAnswerable, isPageKind, kindWords, messageWords,
+  chipOf, correctionFound, draftOf, EACH, eachLeadWords, goesOnSend, isAnswerable, kindWords, messageWords,
   correctableRuling, leadsKnown, mintId, overCap, recipientWords, RULE_LINE, RULE_LINE_ALONE,
-  sameRuling, sendable, sendWords, sharedTray, Tray, trayKey,
+  sameRuling, sendable, sendNowWords, sendWords, sharedTray, Tray, trayKey,
 } from "./tray.ts";
 import type { Draft, Kind, Reach, Receipt, RulingOf, Store } from "./tray.ts";
 import { receiptView, sentRow, trayRow } from "./tray-view.ts";
@@ -1292,14 +1292,12 @@ export class RoundsPage extends LitElement {
         ? box("A note for the lead (optional)") : nothing}`;
     }
     const draft = answerable ? this.#formDraft(item, record) : null;
-    const to = draft ? recipientWords(draft, reach) : null;
-    const canNow = draft !== null && (comms ? to !== null : isPageKind(draft.kind));
     const parkedNow = item.kind === "question" && state === "parked";
     const acts = answerable ? html`<div class="acts">
         <button type="button" class="btn accent" ?disabled=${draft === null} @click=${() => this.#add(item, record)}>
           ${parkedNow ? "Unpark" : "Add to answers"}</button>
-        ${canNow ? html`<button type="button" class="btn" ?disabled=${this.#sending}
-          @click=${() => void this.#sendNow(item, record)}>${comms ? `Send now to ${to}` : "Record now"}</button>`
+        ${draft !== null && goesOnSend(draft, reach) ? html`<button type="button" class="btn" ?disabled=${this.#sending}
+          @click=${() => void this.#sendNow(item, record)}>${sendNowWords(draft, reach)}</button>`
           : nothing}
         ${item.kind === "question" && state === "open" ? html`${comms ? html`<button type="button" class="btn"
             @click=${() => this.#add(item, record, draftOf(item.holder, item.id, "explain",

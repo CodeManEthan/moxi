@@ -195,9 +195,9 @@ export const RULE_LINE = "On Send the page records picks, decisions, done jobs, 
   + "questions an earlier ruling answers at once. "
   + "Your own words and explain requests go to the agent to word and record.";
 /** The rule line with no comms installed. */
-export const RULE_LINE_ALONE = "The page records picks, decisions, done jobs, parks, unparks and "
-  + "questions an earlier ruling answers. "
-  + "Nothing sends your own words: a lead records them with the command shown.";
+export const RULE_LINE_ALONE = "The page records picks, decisions, done jobs, parks, unparks, "
+  + "questions an earlier ruling answers, and an answer in your own words, with nobody told. "
+  + "A correction is recorded with the command shown.";
 
 /** The words for a draft with no recipient. */
 export function noLeadWords(holder: string): string {
@@ -236,6 +236,11 @@ export function leadCommand(draft: Pick<Draft, "holder" | "item" | "kind">): str
 /** What a tray row says under the draft's words of who records it. */
 export function chipOf(draft: Draft, reach: Reach): string {
   if (draft.receipt?.state === "recorded-not-told") return "recorded, not told: Send again";
+  if (draft.kind === "words") {
+    if (!reach.comms) return "page records it";
+    const agent = recipientWords(draft, reach);
+    return agent === null ? "page records it on Send" : `${agent} words and records it`;
+  }
   if (!reach.comms) return isPageKind(draft.kind) ? "page records it" : leadCommand(draft) ?? "nothing to record";
   const agent = recipientWords(draft, reach);
   if (agent === null) return noLeadWords(draft.holder);
@@ -244,11 +249,27 @@ export function chipOf(draft: Draft, reach: Reach): string {
   return `${agent} words and records it`;
 }
 
-/** The drafts a Send carries: with comms, each with a recipient; with none, the page's
- * kinds alone; neither a draft the answers route would refuse as too long. */
+/** Whether Send carries `draft`. An own-words answer always goes, so the page can record
+ * it when nobody can be told. With no comms, the page's kinds go. With comms, a draft
+ * goes when it has a recipient. */
+export function goesOnSend(draft: Pick<Draft, "kind" | "holder">, reach: Reach): boolean {
+  if (draft.kind === "words") return true;
+  if (!reach.comms) return isPageKind(draft.kind);
+  return recipientOf(draft, reach) !== null;
+}
+
+/** The button that sends one draft now: `Record now` when nothing would be told, else
+ * `Send now to` the recipient. */
+export function sendNowWords(draft: Pick<Draft, "holder">, reach: Reach): string {
+  const to = recipientWords(draft, reach);
+  if (!reach.comms || to === null) return "Record now";
+  return `Send now to ${to}`;
+}
+
+/** The drafts a Send carries: `goesOnSend`, and not one the answers route would refuse
+ * as too long. */
 export function sendable(drafts: readonly Draft[], reach: Reach): Draft[] {
-  return drafts.filter((one) => overCap(one) === null
-    && (reach.comms ? recipientOf(one, reach) !== null : isPageKind(one.kind)));
+  return drafts.filter((one) => overCap(one) === null && goesOnSend(one, reach));
 }
 
 /** The Send button's words. */

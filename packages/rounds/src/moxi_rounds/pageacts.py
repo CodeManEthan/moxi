@@ -25,16 +25,17 @@ its own wording in place of `TEXT` and the quoted words, copied unchanged, in pl
 comms' `send_as`. A draft's recipient is its round's lead (its own, else its project's),
 a project's item its project's lead, or the one agent the operator picked. A draft with
 no recipient goes through nothing: nothing is recorded for it and no message names it,
-and it is answered `KEPT`. With comms not installed nothing is sent, so no recipient is
-needed: the page records its own kinds, and the agent's kinds are kept with the command
+and it is answered `KEPT`. An own-words answer on a question is the exception: it is
+marked answered whether or not a recipient is known. With comms not installed nothing
+is sent, so no recipient is needed: the page records its own kinds and an own-words
+answer on a question, and a correction or an explain request is kept with the command
 a lead would run.
 
-Words on a question go to the one picked; with `EACH` they go to the question's asker,
-else its round's lead, else its project's lead, the first comms takes
-(`answering.chain`). With nobody to tell, or comms not installed, the question is still
-marked answered with the words, nobody told. A picked agent comms refuses is answered
-`REFUSED`, and nothing is recorded. They go after the page's other messages, in
-messages of their own, one per name.
+Words on a question go to the agent picked, then to the question's asker, else its
+round's lead, else its project's lead, the first comms takes (`answering.chain`).
+With `EACH` they start at the asker. With nobody to tell, or comms not installed, the
+question is still marked answered with the words, nobody told. They go after the
+page's other messages, in messages of their own, one per name.
 
 **In this order:** the page records its drafts, in the order given; then it sends the
 messages. A record refused leaves that draft out of its message and answered `REFUSED`
@@ -603,10 +604,10 @@ _QUESTION = re.compile(r"[QP][1-9][0-9]*")
 
 def _words_answered(listed: Sequence[_Done], to: str, *, comms: Any, at: str, by: str, settings, page: str) -> None:
     """Mark each question of `listed`, words drafts, answered with the act's pointer and
-    the operator's words, and tell one name for each: the one picked, or with `EACH` the
-    first of the question's chain comms takes, one message per name. Each receipt is
-    set: `RECORDED` with who was told (None for nobody), `REFUSED` when the question
-    takes no mark or the one picked could not be told."""
+    the operator's words, and tell one name for each: the agent picked, then the first
+    of the question's chain comms takes, one message per name. With `EACH` the chain
+    starts at the asker. Each receipt is set: `RECORDED` with who was told (None for
+    nobody), `REFUSED` when the question takes no mark."""
     chains: dict[str, list[str]] = {}
     asked: dict[str, tuple[str, states.Question, str]] = {}
     for one in listed:
@@ -633,8 +634,10 @@ def _words_answered(listed: Sequence[_Done], to: str, *, comms: Any, at: str, by
                            "fix": "write the answer, or pick an option"}
             continue
         asked[draft.key] = (name, question, pointer(draft.act, at, page))
-        chains[draft.key] = ([to] if to and to != EACH
-                             else answering.chain(question, state, project_lead))
+        names = answering.chain(question, state, project_lead)
+        if to and to != EACH:
+            names = [to, *names]
+        chains[draft.key] = list(dict.fromkeys(names))
     by_key = {one.draft.key: one for one in listed}
 
     def text(_name: str, keys: list[str]) -> str:
@@ -642,16 +645,10 @@ def _words_answered(listed: Sequence[_Done], to: str, *, comms: Any, at: str, by
             answering.answer_text(asked[key][0], asked[key][1], asked[key][2],
                                   by_key[key].draft.text) for key in keys)
 
-    told, tries = answering.tell_each(comms, chains, text)
-    refusals = {one["to"]: one["refused"] for one in tries}
-    for key, (name, question, ptr) in asked.items():
+    told, _tries = answering.tell_each(comms, chains, text)
+    for key, (name, _question, ptr) in asked.items():
         one = by_key[key]
         draft = one.draft
-        if told[key] is None and comms is not None and to and to != EACH:
-            one.receipt = {**_base(draft), "state": REFUSED, "to": to,
-                           "reason": f"comms did not send it: {refusals.get(to)}",
-                           "fix": None}
-            continue
         try:
             marked = answering.write_marks(
                 name, [{"id": draft.item, "record": ptr, "words": draft.text,

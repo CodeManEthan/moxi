@@ -16,7 +16,7 @@ from test_page_answers import (  # noqa: F401 -- the fixtures
 from moxi_rounds import (answering, asking, cli, folders, index, marking, pageacts, paths,
                          questions, ruling)
 from moxi_rounds.errors import BadArgument, Refused
-from moxi_rounds.pageacts import ANSWERED_BY, EACH, RECORDED, REFUSED, WORDS
+from moxi_rounds.pageacts import ANSWERED_BY, EACH, RECORDED, WORDS
 
 OPERATOR_SAID = "comms:7654321"
 
@@ -348,14 +348,31 @@ def test_words_go_to_the_agent_picked(asked, comms):
     assert receipt["to"] == "kestrel" and question(ROUND, "Q4").answered.told == "kestrel"
 
 
-def test_words_the_picked_agent_cant_take_record_nothing(asked, comms):
+def test_a_picked_agent_that_refuses_falls_back_to_the_asker(asked, comms):
     comms.refuse["kestrel"] = "the daemon is down"
 
     [receipt] = send([draft(WORDS, item="Q4", text="yes")], comms=comms,
                      to="kestrel")["receipts"]
 
-    assert receipt["state"] == REFUSED
-    assert question(ROUND, "Q4").answered is None
+    assert receipt["state"] == RECORDED and receipt["to"] == "asker-1"
+    found = question(ROUND, "Q4")
+    assert found.answered.words == "yes" and found.answered.told == "asker-1"
+    assert comms.to("kestrel") == []
+    assert len(comms.to("asker-1")) == 1
+
+
+def test_words_every_name_refuses_are_marked_with_nobody_told(asked, comms):
+    comms.refuse["kestrel"] = "the daemon is down"
+    comms.refuse["asker-1"] = "never bound"
+    comms.refuse["atlas-lead"] = "the daemon is down"
+
+    [receipt] = send([draft(WORDS, item="Q4", text="yes")], comms=comms,
+                     to="kestrel")["receipts"]
+
+    assert receipt["state"] == RECORDED and receipt["to"] is None
+    assert receipt["nobody"] == "recorded; nobody to tell"
+    found = question(ROUND, "Q4")
+    assert found.answered.words == "yes" and found.answered.told is None
 
 
 def test_words_with_no_comms_are_marked_with_nobody_told(asked):
