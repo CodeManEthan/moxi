@@ -860,7 +860,8 @@ class Endpoint:
         fired = Fired(invocation, child, hold=hold, wait_s=wait_s, launch_s=launch_s,
                       lifetime=lifetime, delivery=delivery, late_report=late_report)
         taken = self.invocations.register(
-            invocation, child, launch_s=launch_s if launch_s is not None else wait_s,
+            invocation, child,
+            launch_s=launch_s if launch_s is not None else max(wait_s, 30.0),
             lifetime=lifetime)
         if taken:
             with self._lock:
