@@ -392,7 +392,7 @@ def test_a_short_socket_path_is_in_the_runtime_dir(monkeypatch, tmp_path):
 
 
 @POSIX
-def test_a_socket_path_follows_the_given_environment(monkeypatch, tmp_path):
+def test_a_socket_path_follows_the_given_env(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "_SHORT_ROOT", str(tmp_path / "t"))
     monkeypatch.setenv("MOXI_CACHE_RUNTIME_DIR", "/process")
     given = {"MOXI_CACHE_RUNTIME_DIR": "/given"}
