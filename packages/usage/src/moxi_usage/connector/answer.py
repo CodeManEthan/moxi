@@ -950,14 +950,14 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
     else:
         sessions, sessions_off = None, INDEX_OFF
     moment = local_moment(now, shown)
-    from moxi import harnesses
+    from moxi.harnesses import known
 
     value: dict[str, Any] = {
         "now": utc(now), "zone": zone_name(moment),
         "utc_offset": offset_text(moment.utcoffset()), "own_zone": tz is None,
         "history_days": history_days,
         "harness_names": {name: facts.display_name
-                          for name, facts in harnesses.known(env).items()},
+                          for name, facts in known(env).items()},
         "limits": rows, "limits_off": off, "today": today,
         "sessions": sessions, "sessions_off": sessions_off,
     }
