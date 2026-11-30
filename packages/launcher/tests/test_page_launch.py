@@ -594,6 +594,7 @@ EVERY_ROW = [(harness, name, layer)
              for harness in catalog.HARNESSES
              for name in catalog.offered(harness, _every_module_but_projects)
              if name not in ("harness", "project")
+             if name != catalog.EXTRA or catalog.passes_on(harness)
              for layer in ("defaults", "seat")
              if not (layer == "defaults" and name in presets.PER_SEAT)]
 

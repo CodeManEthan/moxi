@@ -42,7 +42,7 @@ COPIED = "Copied. Paste it in your terminal."
 NOTHING_TO_DO = "A headless launch needs something to do. Type what the agent should do, then launch."
 #: Each harness by the name the chip's menu gives it.
 HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok",
-                 "muse": "muse"}
+                 "muse": "muse", "antigravity": "Antigravity"}
 #: A time of day as a browser's locale writes it.
 HOUR = r"\d{1,2}[:.]\d{2}.*"
 
