@@ -17,6 +17,7 @@ import pytest
 
 import moxi.paths
 from moxi import terminal, units
+from moxi.doctor import _run
 from moxi.units import _backend, _path, _systemd
 from moxi.units._backend import (
     Backend, ReadError, RenderError, Schedule, Socket, Spec, UnitRef)
@@ -41,6 +42,12 @@ read = "use"
 type = "bool"
 default = false
 doc = "Take snapshots."
+read = "use"
+
+[tick.enabled]
+type = "bool"
+default = false
+doc = "Run the tick."
 read = "use"
 
 [port]
@@ -550,6 +557,39 @@ def test_a_transient_environment_d_read_error_leaves_a_written_line_unchanged(  
     changes = {change.name: change for change in units.plan("demo")}
     assert changes["new"].action == "add"
     assert 'Environment="PATH=' not in changes["new"].text
+
+
+def test_the_linux_write_case_end_to_end(w, path_dirs, path_anchor):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    second = first + ":/opt/new"
+    path_dirs.update(second.split(":"))
+    terminal.write({"PATH": first})
+    w.script("moxi-demo-queue")
+    w.module(TIMERS="{'queue': {'command': 'moxi-demo-queue', 'every': '1m', "
+                    "'doc': 'the queue', 'switch': 'tick.enabled'}}")
+    config_file = moxi.paths.Layout("demo").config_file()
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    config_file.write_text("[tick]\nenabled = true\n")
+
+    [change] = units.plan("demo")
+    units._state.record("demo", "queue", change.digest)
+    w.apply([change])
+    service = w.root / "moxi-demo-queue.service"
+    assert 'Environment="PATH=/opt/a b/bin:/opt/50%%/bin"' in service.read_text()
+    assert units.plan("demo")[0].action == "keep"
+
+    terminal.write({"PATH": second})
+    [change] = units.plan("demo")
+    assert change.action == "change"
+    assert _run._unit_row(change, None).detail.startswith(
+        "PATH written from an older terminal record")
+
+    env_d_dir = w.tmp / "cfg" / "environment.d"
+    env_d_dir.mkdir()
+    (env_d_dir / "50-path.conf").write_text("PATH=/usr/bin\n")
+    [change] = units.plan("demo")
+    assert change.action == "change"
+    assert 'Environment="PATH=' not in change.text
 
 
 def test_a_new_daemon_is_written_reloaded_and_enabled_now(w):
