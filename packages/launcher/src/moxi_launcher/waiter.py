@@ -32,6 +32,10 @@ parent, so it watches the row's pid and start time, and when it sees the harness
 while the slot's tmux server still answers it writes the run's `ended` event with no
 status; with the server gone too it writes nothing, and the run reads lost. It ends a run
 at its bound as this waiter does.
+
+A queued command job uses the headless path unchanged: its argv is the child command, so
+the waiter provides the same detached no-shell spawn, log, pid, exit event, wall clock and
+tree end as it does for a headless harness.
 """
 
 from __future__ import annotations

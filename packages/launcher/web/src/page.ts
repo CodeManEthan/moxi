@@ -27,7 +27,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, place, readLater, subscribe } from "/m/ui/client.js";
+import { api, place, readLater, subscribe } from "./client.ts";
 import type { FieldDescriptor, FormElement, FormSubmit, FormValue } from "/m/ui/client.js";
 
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
@@ -40,6 +40,7 @@ import {
   parseCatalog, parseForm, parsePasts, parsePresets, parsePreview, pastView, presetLines, presetProblems,
   presetsOf, refusalLine, requestOf, resumeBody, slotMadeWords,
 } from "./panel.ts";
+import "./queue.ts";
 import type {
   Catalog, Choice, Followed, Form, LaunchBody, LaunchItem, Outcome, Past, PastItem, Pasts, Presets, Preview,
 } from "./panel.ts";
@@ -529,6 +530,7 @@ export class LauncherPage extends LitElement {
   render() {
     return html`<h1>Launcher</h1>
       ${this.#launchPart()}
+      <section class="queue" data-part="queue"><moxi-launcher-queue open></moxi-launcher-queue></section>
       <div class="sessions" data-part="sessions"></div>
       ${this.#sessionsMissing ? html`<p class="warn" data-line="sessions-missing">The running sessions' state could not be shown.</p>` : nothing}
       ${this.#launchesPart()}

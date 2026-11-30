@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi launcher queue add --command -- ARGV` queues a no-shell command in its working
+  folder. Command jobs need no rotation entry, have their own `queue.commands_max` lane
+  (default 4), use the headless waiter for logs, PID, exit and process-tree wall clocks,
+  and default to `queue.command_wall_clock_s` (14400 seconds). Exit 0 is done; every other
+  end fails and tells the notify name. Queue list, show, Home and the launcher page show
+  command jobs, and `--again` copies their argv and settings.
+
 - Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
   (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders
   launched in, a typed path), `Projects`, `Topics` (projects rows of kind `topic`, with

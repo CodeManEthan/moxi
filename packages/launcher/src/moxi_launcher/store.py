@@ -86,7 +86,11 @@ FILE = "launcher.db"
 #: The largest brief, `values_json` or `argv_json` the store keeps, in bytes.
 CAP = 64 * 1024
 
+#: Harnesses the launch command offers.
 HARNESSES = ("claude", "codex", "grok")
+#: Harness-shaped run kinds the launch log can keep. `command` is the run queue's
+#: headless command process, not a harness the launch command offers.
+ROW_HARNESSES = (*HARNESSES, "command")
 TARGETS = ("terminal", "headless", "slot")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
@@ -720,7 +724,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     write lock is held past the timeout, and `ValueError` for a harness, target or preset
     kind the store doesn't know, or a Claude launch with no session id.
     """
-    if harness not in HARNESSES:
+    if harness not in ROW_HARNESSES:
         raise ValueError(f"unknown harness {harness!r}")
     if target not in TARGETS:
         raise ValueError(f"unknown target {target!r}")
@@ -1265,10 +1269,12 @@ def places(conn: sqlite3.Connection, by: str, limit: int = 5) -> list[Place]:
 
 
 def running(conn: sqlite3.Connection) -> list[LaunchRow]:
-    """Launches that may still run, newest first: every row not `failed` that records a
-    process or an endpoint to look at. Whether that process runs is the caller's look."""
-    cursor = conn.execute(f"{_SELECT} WHERE state != 'failed' AND (pid IS NOT NULL OR "
-                          "endpoint IS NOT NULL) ORDER BY created_at DESC, rowid DESC")
+    """Agent launches that may still run, newest first: every non-command row not
+    `failed` that records a process or endpoint to look at. Whether that process runs is
+    the caller's look. Queue command rows are read through the queue store instead."""
+    cursor = conn.execute(f"{_SELECT} WHERE harness != 'command' AND state != 'failed' "
+                          "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
+                          "ORDER BY created_at DESC, rowid DESC")
     return [_row(cursor, values) for values in cursor.fetchall()]
 
 

@@ -1,0 +1,293 @@
+"""Command jobs in the run queue: admission, the independent command lane, waiter
+execution and ends, dependencies, presentation and tree-ending wall clocks."""
+
+from __future__ import annotations
+
+import os
+import sys
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from moxi import proc
+from moxi_dev.testing import wait_for
+
+from moxi_launcher import cli, presets, queue, queue_store, store, targets, tick, waiter
+
+
+@pytest.fixture(autouse=True)
+def command_settings(monkeypatch):
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    monkeypatch.setattr(tick, "_settings", lambda: {
+        "queue.enabled": True,
+        "queue.commands_max": 4,
+        "queue.command_wall_clock_s": 14400,
+    })
+
+
+def script(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / f"command-{uuid.uuid4().hex}.py"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def add_command(tmp_path: Path, job_id: str, program: Path, *args: str,
+                cwd: Path | None = None, after: tuple[str, ...] = ()) -> queue_store.Job:
+    work_dir = cwd or tmp_path / job_id
+    work_dir.mkdir(parents=True, exist_ok=True)
+    said = queue.add(queue.Asked(
+        command=True, argv=(sys.executable, str(program), *args), job_id=job_id,
+        cwd=str(work_dir), caller_cwd=str(tmp_path), after=after, notify="lead"))
+    return queue_store.Job(**{**said.data["job"], "settings": said.data["job"]["settings"],
+                              "runs": said.data["job"]["runs"]})
+
+
+def find(job_id: str) -> queue_store.Job:
+    conn = store.connect()
+    try:
+        found = queue_store.find(conn, job_id)
+        assert found is not None
+        return found
+    finally:
+        conn.close()
+
+
+def wait_ended(job_id: str) -> queue_store.Job:
+    wait_for(lambda: find(job_id).ended, timeout=30)
+    return find(job_id)
+
+
+def run_tick(**kwargs):
+    """Run once the previous command waiter's settling has released the queue lock."""
+    def available():
+        done = tick.tick(room_api=None, teller=None, **kwargs)
+        return done if done.data["outcome"] != "busy" else None
+
+    return wait_for(available, timeout=30)
+
+
+@pytest.mark.parametrize(("field", "value", "code"), [
+    ("brief_file", "brief.md", "command-takes-no-brief"),
+    ("harness", "codex", "command-takes-no-harness"),
+    ("model", "a-model", "command-takes-no-model"),
+    ("effort", "high", "command-takes-no-effort"),
+    ("add_dir", ("more",), "command-takes-no-add-dir"),
+    ("target", "headless", "command-takes-no-target"),
+    ("pre_merge", ("main",), "command-takes-no-pre-merge"),
+    ("preset", "seat.worker", "command-takes-no-preset"),
+    ("run_limit_s", 60, "command-takes-no-run-limit-s"),
+    ("run_limit_calls", 1, "command-takes-no-run-limit-calls"),
+    ("max_budget_usd", 1.0, "command-takes-no-max-budget-usd"),
+    ("keep_open", True, "command-takes-no-keep-open"),
+    ("declaration", "d1", "command-takes-no-declaration"),
+])
+def test_a_command_refuses_every_agent_only_row(tmp_path, field, value, code):
+    with pytest.raises(queue.QueueRefused) as refused:
+        queue.add(queue.Asked(command=True, argv=(sys.executable, "-c", "pass"),
+                              caller_cwd=str(tmp_path), **{field: value}))
+    assert refused.value.code == code
+    conn = store.connect()
+    try:
+        assert queue_store.jobs(conn) == []
+    finally:
+        conn.close()
+
+
+def test_a_command_needs_argv_and_argv_needs_command(tmp_path):
+    with pytest.raises(queue.QueueRefused) as no_argv:
+        queue.add(queue.Asked(command=True, caller_cwd=str(tmp_path)))
+    assert no_argv.value.code == "no-argv"
+    with pytest.raises(queue.QueueRefused) as no_command:
+        queue.add(queue.Asked(argv=(sys.executable, "-c", "pass"),
+                              caller_cwd=str(tmp_path)))
+    assert no_command.value.code == "argv-without-command"
+
+
+def test_the_cli_keeps_every_word_after_the_command_separator(tmp_path, capsys):
+    work_dir = tmp_path / "cli-work"
+    work_dir.mkdir()
+    program = script(tmp_path, "pass\n")
+    assert cli.main([
+        "queue", "add", "--command", "--id", "from-cli", "--cwd", str(work_dir),
+        "--json", "--", sys.executable, str(program), "--a-command-flag", "two words",
+    ]) == 0
+    capsys.readouterr()
+    queued = find("from-cli")
+    assert queued.command == [
+        sys.executable, str(program), "--a-command-flag", "two words",
+    ]
+
+
+def test_a_command_runs_without_a_rotation_entry_and_zero_ends_done(tmp_path):
+    ran = tmp_path / "ran.txt"
+    program = script(tmp_path, "import pathlib, sys\npathlib.Path(sys.argv[1]).write_text('yes')\n")
+    job = add_command(tmp_path, "zero", program, str(ran))
+    assert job.work == "command" and job.harness == "command"
+    run_tick()
+    ended = wait_ended("zero")
+    assert ended.state == "done" and ran.read_text() == "yes"
+    assert ended.last_run["end"]["status"] == 0
+
+
+def test_nonzero_fails_and_keeps_a_notice_with_argv_status_and_log(tmp_path):
+    program = script(tmp_path, "raise SystemExit(7)\n")
+    add_command(tmp_path, "seven", program)
+    run_tick()
+    ended = wait_ended("seven")
+    assert ended.state == "failed" and ended.reason == "exit 7"
+    conn = store.connect()
+    try:
+        notices = [event for event in queue_store.events(conn, ended.seq)
+                   if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert len(notices) == 1
+    text = notices[0].detail["text"]
+    assert "seven command" in text and "exit 7" in text and "Run log:" in text
+
+
+def test_a_missing_program_ends_spawn_failed(tmp_path):
+    work_dir = tmp_path / "missing"
+    work_dir.mkdir()
+    queue.add(queue.Asked(command=True, argv=(str(tmp_path / "not-a-program"),),
+                          job_id="missing", cwd=str(work_dir), caller_cwd=str(tmp_path),
+                          notify="lead"))
+    run_tick()
+    ended = find("missing")
+    assert ended.state == "failed" and ended.reason == "spawn-failed"
+
+
+@pytest.mark.parametrize("check_status", [0, 9])
+def test_after_runs_the_finish_only_after_a_done_check(tmp_path, check_status):
+    checked = tmp_path / "checked.txt"
+    finished = tmp_path / "finished.txt"
+    check = script(tmp_path, "import pathlib, sys, time\npathlib.Path(sys.argv[1]).write_text('checked')\ntime.sleep(.2)\nraise SystemExit(int(sys.argv[2]))\n")
+    finish = script(tmp_path, "import pathlib, sys\npathlib.Path(sys.argv[1]).write_text('finished')\n")
+    add_command(tmp_path, "check", check, str(checked), str(check_status),
+                cwd=tmp_path / "check-work")
+    add_command(tmp_path, "finish", finish, str(finished), cwd=tmp_path / "finish-work",
+                after=("check",))
+    run_tick()
+    assert find("finish").state == "waiting" and not finished.exists()
+    wait_ended("check")
+    run_tick()
+    if check_status == 0:
+        assert wait_ended("finish").state == "done" and finished.read_text() == "finished"
+    else:
+        held = find("finish")
+        assert held.state == "waiting" and held.reason == "after-failed check"
+        assert not finished.exists()
+
+
+def test_commands_max_holds_the_next_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: {
+        "queue.enabled": True, "queue.commands_max": 1,
+        "queue.command_wall_clock_s": 14400,
+    })
+    sleeper = script(tmp_path, "import time\ntime.sleep(60)\n")
+    add_command(tmp_path, "first", sleeper, cwd=tmp_path / "first-work")
+    add_command(tmp_path, "second", sleeper, cwd=tmp_path / "second-work")
+    run_tick()
+    try:
+        assert find("first").state == "running"
+        assert find("second").reason == "commands-full"
+        conn = store.connect()
+        try:
+            assert all(row.harness != "command" for row in store.running(conn))
+        finally:
+            conn.close()
+    finally:
+        queue.remove("first", end=True)
+        wait_ended("first")
+        queue.remove("second")
+
+
+def test_the_wall_clock_ends_a_command_process_tree(tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "COMMAND_WALL_CLOCK_S", (1, 86400))
+    monkeypatch.setattr(tick, "_settings", lambda: {
+        "queue.enabled": True, "queue.commands_max": 4,
+        "queue.command_wall_clock_s": 1,
+    })
+    child_pid = tmp_path / "child.pid"
+    tree = script(tmp_path, "import pathlib, subprocess, sys, time\n"
+                  "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                  "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
+                  "time.sleep(60)\n")
+    add_command(tmp_path, "bounded", tree, str(child_pid))
+    run_tick()
+    wait_for(child_pid.exists, timeout=10)
+    ended = wait_ended("bounded")
+    assert ended.state == "failed" and ended.reason == "wall-clock"
+    pid = int(child_pid.read_text())
+    wait_for(lambda: proc.identity(pid) is None, timeout=30)
+
+
+class AgentLauncher:
+    """An agent launch that records a running row without starting a process."""
+
+    def __call__(self, request, *, env=None):
+        conn = store.connect()
+        try:
+            store.insert(conn, request_id=request.request_id, by="queue", harness="codex",
+                         target="headless", cwd=request.cwd, values={}, argv=["codex"],
+                         env={}, posture="go")
+            targets._on_started(conn, request.request_id, os.getpid())
+        finally:
+            conn.close()
+        return SimpleNamespace(state="started", target="headless", reason=None)
+
+
+@pytest.mark.parametrize("command_first", [False, True])
+def test_command_jobs_and_agent_entries_take_no_room_from_each_other(
+        tmp_path, command_first):
+    presets.path().parent.mkdir(parents=True, exist_ok=True)
+    presets.path().write_text("\n[rotation.codex]\nharness = \"codex\"\nmax_running = 1\n")
+    sleeper = script(tmp_path, "import time\ntime.sleep(60)\n")
+    brief = tmp_path / "brief.md"
+    brief.write_text("Do the work.\n")
+    acts = [lambda: add_command(tmp_path, "command-job", sleeper,
+                                cwd=tmp_path / "command-work"),
+            lambda: queue.add(queue.Asked(brief_file=str(brief), job_id="agent-job",
+                                           harness="codex", cwd=str(tmp_path / "agent-work"),
+                                           caller_cwd=str(tmp_path), notify="lead"))]
+    (tmp_path / "agent-work").mkdir()
+    if not command_first:
+        acts.reverse()
+    for act in acts:
+        act()
+    run_tick(launch=AgentLauncher())
+    try:
+        assert find("command-job").state == "running"
+        assert find("agent-job").state == "running"
+    finally:
+        queue.remove("command-job", end=True)
+        wait_ended("command-job")
+
+
+def test_show_and_list_print_command_argv_status_and_log(tmp_path):
+    program = script(tmp_path, "raise SystemExit(4)\n")
+    add_command(tmp_path, "shown", program, "an argument")
+    run_tick()
+    wait_ended("shown")
+    shown = queue.show("shown")
+    text = "\n".join(shown.lines)
+    assert "command" in text and "argv:" in text and "an argument" in text
+    assert "exit status: exit 4" in text and "run log:" in text
+    listed = tick.listing()
+    ended_line = next(line for line in listed.lines if "shown" in line)
+    assert "command" in ended_line and Path(sys.executable).name in ended_line
+
+
+def test_again_copies_a_command_argv_and_settings(tmp_path):
+    program = script(tmp_path, "pass\n")
+    original = add_command(tmp_path, "original", program)
+    conn = store.connect()
+    try:
+        queue_store.update(conn, original.seq, expect=("waiting",), state="done")
+    finally:
+        conn.close()
+    copied = queue.add(queue.Asked(again="original", job_id="copied",
+                                   caller_cwd=str(tmp_path), notify="lead"))
+    assert copied.data["job"]["harness"] == "command"
+    assert copied.data["job"]["settings"]["argv"] == [sys.executable, str(program)]

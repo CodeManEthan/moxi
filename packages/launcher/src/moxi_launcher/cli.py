@@ -37,7 +37,8 @@ launched.
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
     moxi launcher show [SESSION_ID] [--json]
-    moxi launcher queue add --brief-file FILE [--id ID] [--harness H[,H...]|any]
+    moxi launcher queue add [--brief-file FILE | --command -- ARGV...] [--id ID]
+                      [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
@@ -89,9 +90,10 @@ takes its reads and writes nothing. `keep-warm hold`, `release` and `holds` open
 and list this session's named holds. `show` shows a launched session's relaunch, recycle
 and keep-warm state, and whether it needs a look.
 
-`queue add` queues a launch to wait its turn: a brief, copied in, and the launch's settings
-beside it. `queue show` shows one job, `queue hold` and `release` hold a waiting job by hand
-and let it go, and `queue remove` takes a job out (`--end` ends a running job's run first).
+`queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
+without a shell, to wait its turn. `queue show` shows one job, `queue hold` and `release`
+hold a waiting job by hand and let it go, and `queue remove` takes a job out (`--end` ends
+a running job's run first).
 
 `run` and `preview` keep what this parser does not know as `rest`, and read it again
 against the catalog of the harness the launch starts: the one `--harness` names, else the
@@ -969,6 +971,9 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
     from . import queue
 
     if args.action == "add":
+        command_argv = tuple(args.argv or ())
+        if command_argv[:1] == ("--",):
+            command_argv = command_argv[1:]
         asked = queue.Asked(
             brief_file=args.brief_file, job_id=args.id, harness=args.harness,
             model=args.model, effort=args.effort, cwd=args.cwd,
@@ -979,7 +984,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
-            declaration=args.declaration, caller_cwd=os.getcwd())
+            declaration=args.declaration, command=args.command, argv=command_argv,
+            caller_cwd=os.getcwd())
         return _said(queue.add(asked), args)
     if args.action == "tick":
         from . import tick
@@ -1386,10 +1392,12 @@ def _queue_parsers(verbs) -> None:
                     "timer on a rotation entry with room.")
     actions = queue.add_subparsers(dest="action", metavar="ACTION", required=True)
     add = actions.add_parser(
-        "add", help="queue a launch", allow_abbrev=False,
-        description="Queue a launch: the brief's text is copied in at add, and the launch "
-                    "settings are kept beside it. Every setting is checked now; a refusal "
-                    "writes nothing.")
+        "add", help="queue an agent launch or command", allow_abbrev=False,
+        description="Queue an agent launch, or with --command -- ARGV a command run as "
+                    "given without a shell. The brief or argv and settings are kept beside "
+                    "it. Every setting is checked now; a refusal writes nothing.")
+    add.add_argument("--command", action="store_true",
+                     help="queue the argv after -- as a command, with no shell")
     add.add_argument("--brief-file", metavar="FILE", help="the brief (required unless "
                      "--again copies one)")
     add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
@@ -1438,6 +1446,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--declaration", metavar="ID",
                      help="the mark moxi launcher declare gave; its first run uses it")
     add.add_argument("--json", action="store_true", help="print one JSON object")
+    add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
+                     help="the command and its arguments after --")
     for action, what in (("tick", "run one tick now: settle ended runs, tell what they "
                                   "owe, and with the switch on launch what has room"),
                          ("list", "the rotation entries, then the jobs running, waiting "
