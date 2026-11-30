@@ -4,6 +4,7 @@ the doctor's "Codex binary" row run."""
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -79,11 +80,12 @@ def test_with_a_full_path_set_the_host_and_the_pull_run_it(turns_env, stub):
         assert Recording.argvs[0][0] == str(path)
     finally:
         endpoint.stop("the test ended")
+    assert (_binary_row().state, _binary_row().detail) == ("ok", str(path))
+    if sys.platform == "win32":
+        pytest.skip("Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
     reading = moxi_turns.codex_rate_limits(timeout_s=10)
     assert reading is not None and reading.via == "app-server"
     assert len(fake_codex.events(records, "app-server")) == 1
-    row = _binary_row()
-    assert (row.state, row.detail) == ("ok", str(path))
 
 
 def test_a_bare_name_is_looked_up_on_path(turns_env, stub, monkeypatch):
