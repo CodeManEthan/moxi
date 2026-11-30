@@ -4,6 +4,8 @@
 
 - Ending a child because its invocation or parent ended now exits it while its turn is
   still running. Its granted sender remains revoked before the exit starts.
+- Crash discovery ends a live child whose parent endpoint is gone. `moxi doctor` also
+  warns about such a child and gives its `moxi launcher end-child` repair command.
 - `subconscious_route`'s `slot` value is retired, pointing to the subconscious child
   preset (`--child subconscious`), which runs a fork in a slot; a stored launch with it
   replays with the row unset and a warning. The catalog's `when` tables no longer take

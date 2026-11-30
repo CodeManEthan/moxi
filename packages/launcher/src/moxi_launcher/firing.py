@@ -282,6 +282,33 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
     return str((getattr(result, "data", None) or {}).get("outcome") or "exited")
 
 
+def orphaned_children(conn) -> list[store.LaunchRow]:
+    """Live child launches whose parent endpoint has ended or is no longer recorded."""
+    from . import live
+
+    found = []
+    for row in store.running(conn):
+        if not row.child_of or not live.alive(row):
+            continue
+        parent = store.resolve(conn, row.child_of)
+        if parent is None or (parent.endpoint and store.endpoint_gone(parent.endpoint)):
+            found.append(row)
+    return found
+
+
+def end_orphaned_children(conn, *, ending: Callable[[store.LaunchRow], Any] | None = None) \
+        -> list[tuple[store.LaunchRow, str]]:
+    """End each live child whose parent endpoint is gone and return its outcome."""
+    ending = ending or end_child
+    ended = []
+    for row in orphaned_children(conn):
+        outcome = str(ending(row))
+        ended.append((row, outcome))
+        log.info("firing.ended-orphan launch=%s parent=%s outcome=%s", row.request_id,
+                 row.child_of, outcome)
+    return ended
+
+
 def _comms(comms: Any) -> Any:
     """comms' API with granted senders, or None when comms can't be loaded here."""
     if comms is not None:
@@ -493,6 +520,7 @@ def end(request_id: str) -> int:
 
 
 __all__ = ["BY", "DECLINED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
-           "STEP_S", "duty_of", "end", "end_child", "fire", "job_path", "launch_child",
+           "STEP_S", "duty_of", "end", "end_child", "end_orphaned_children", "fire",
+           "job_path", "launch_child", "orphaned_children",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
            "tell", "write_job"]

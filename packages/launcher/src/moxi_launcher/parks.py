@@ -378,6 +378,10 @@ def discover(conn: sqlite3.Connection, api: Any, *, by: str, write: bool = True,
     tmux server answering (nothing reads crashed), it finds nothing. `chain` is the launch
     chain a relaunch repair brings back: a crashed slot whose last launch is of that chain
     is settled, not reserved, since the repair itself brings its session back."""
+    if write:
+        from . import firing
+
+        firing.end_orphaned_children(conn)
     if api is None:
         return []
     listing = listing if listing is not None else api.list_slots()

@@ -18,7 +18,7 @@ import pytest
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import api, compose, first, parks, resume, slots, store, targets
+from moxi_launcher import api, compose, firing, first, live, parks, resume, slots, store, targets
 from moxi_launcher.api import LaunchRequest
 
 TESTS = Path(__file__).resolve().parent
@@ -194,6 +194,26 @@ def test_a_crashed_slot_whose_launch_was_a_child_is_settled(conn, rig):
     assert found.action == "settle"
     assert found.why == "launch r3 was a child of session parent-sid, which nothing brings back"
     assert store.open_entries(conn) == [] and rig.calls("hold") == []
+
+
+def test_discovery_ends_a_live_child_whose_parent_endpoint_crashed(
+        conn, rig, monkeypatch):
+    parent = launch_row(conn, "parent", "parent-sid")
+    child = launch_row(conn, "child", "child-sid", child_of="parent-sid", child="sub",
+                       lifetime="until-report")
+    conn.execute("UPDATE launches SET endpoint = CASE request_id "
+                 "WHEN 'parent' THEN '100@1' ELSE '200@2' END "
+                 "WHERE request_id IN ('parent', 'child')")
+    conn.commit()
+    monkeypatch.setattr(live, "alive", lambda row: row.request_id == "child")
+    monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
+    ended = []
+    monkeypatch.setattr(firing, "end_child",
+                        lambda row: ended.append(row.request_id) or "exited")
+    rig.plan(slots={})
+    assert discover(conn) == []
+    assert ended == ["child"] and parent.request_id == "parent" and child.child_of == \
+        "parent-sid"
 
 
 def test_a_session_whose_liveness_cant_be_read_is_reserved_all_the_same(conn, rig):
