@@ -650,16 +650,17 @@ def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
     return f"check line stalled for {stall_s:g} s: {words}"
 
 
-def _holder_progress(lock_path: Path, decision: Decision | None) -> tuple:
-    """The holder and run identities at this poll, for the stall clock. A holder's
-    record changes when its run starts, and disappears when the holder or run ends."""
-    if decision is None:
-        return ()
-    return tuple(
-        (one.k, (one.record or {}).get("pid"), (one.record or {}).get("created"),
-         (one.record or {}).get("run_pid"), (one.record or {}).get("run_started"),
-         (one.record or {}).get("run_tag"), lock_pid(slot_path(lock_path, one.k)))
-        for one in decision.held)
+def _shared_state(lock_path: Path, live_tickets: frozenset[int], at_once: int) -> tuple:
+    """The shared line state a waiter's stall clock reads at one poll: every live
+    ticket, and each place's holder and run record."""
+    held = []
+    for k in places(lock_path, at_once):
+        path = slot_path(lock_path, k)
+        record = read_holder(path) or {}
+        held.append((k, lock_pid(path), record.get("pid"), record.get("since"),
+                     record.get("run_pid"), record.get("run_started"),
+                     record.get("run_tag")))
+    return live_tickets, tuple(held)
 
 
 @contextmanager
@@ -677,8 +678,8 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
     and again only when its reason changes. `available` reads the free memory, in MiB.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
-    ticket ahead removed and no holder or run change. Progress restarts that clock, so a
-    moving line has no total wait limit.
+    live ticket added or removed, no holder changed, and no run started or ended.
+    Progress restarts that clock, so a moving line has no total wait limit.
     The holder record is written before the block, with the run's tag, and removed after
     it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -715,15 +716,22 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, at_once: int,
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
           stall_s: float, options: dict) -> Taken:
-    """Take a ticket and wait until it is first and a place can be taken, then take it
-    into `stack`. The ticket is removed however the wait ends; one a killed waiter
-    leaves is removed by the next poll of another."""
+    """The line has made progress whenever anything a waiter can read from the line's
+    shared state has changed since its last poll: the set of live tickets (one removed
+    or added), any lock place's holder (its pid or its since), or any run's start or end
+    record. Every waiter, first in line or not, reads all of these on every poll, and
+    any change resets its stall clock. A waiter is refused only when none of them has
+    changed for the stall limit. Waiting behind a moving line is never refused.
+
+    Take a ticket and wait until it is first and a place can be taken, then take it into
+    `stack`. The ticket is removed however the wait ends; one a killed waiter leaves is
+    removed by the next poll of another.
+    """
     at_once = options["at_once"]
     ticket = take(lock_path, {**record, **({"first": True} if first else {})})
     started = time.monotonic()
     last_progress = started
-    previous_ahead: frozenset[int] | None = None
-    previous_holders: tuple | None = None
+    previous_state: tuple | None = None
     said: str | None = None
     orphans: set = set()
     taken = None
@@ -732,6 +740,8 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             decision = None
             with changing(lock_path):
                 ahead = _remove_dead(lock_path, own=ticket)
+                live_tickets = frozenset(one.n for one in tickets(lock_path)
+                                         if not one.dead)
                 if not ahead:
                     decision = _try(lock_path, stack, **options)
                     if decision.k is not None:
@@ -739,13 +749,10 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                         remove(ticket)
                         break
             now = time.monotonic()
-            ahead_now = frozenset(one.n for one in ahead)
-            holders_now = _holder_progress(lock_path, decision)
-            if ((previous_ahead is not None and previous_ahead - ahead_now)
-                    or (previous_holders is not None and holders_now != previous_holders)):
+            state = _shared_state(lock_path, live_tickets, at_once)
+            if previous_state is not None and state != previous_state:
                 last_progress = now
-            previous_ahead = ahead_now
-            previous_holders = holders_now
+            previous_state = state
             for one in () if decision is None else decision.held:
                 if one.orphan and (one.k, (one.record or {}).get("run_pid")) not in orphans:
                     orphans.add((one.k, (one.record or {}).get("run_pid")))

@@ -217,29 +217,50 @@ def test_a_wait_with_no_line_progress_reaches_the_stall_limit(fenced, holder):
     other.stdin.close()
 
 
-def test_a_line_that_keeps_moving_can_wait_longer_than_the_stall_limit(
-        fenced, monkeypatch):
+def test_a_third_waiter_reads_holder_and_run_progress_past_the_stall_limit(
+        fenced, holder, monkeypatch):
     first = check_line.take(lock(), fields("proj-a/first"))
     second = check_line.take(lock(), fields("proj-a/second"))
+    other = hold(holder, 1, memory_mib=100)
     now = 0.0
     polls = 0
 
     def sleep(_seconds):
         nonlocal now, polls
         polls += 1
-        now += 0.6
+        now += 0.4
         if polls == 1:
-            check_line.remove(first)
+            record = check_line.read_holder(lock())
+            assert record is not None
+            check_line.holder_file(lock()).write_text(json.dumps({
+                **record, "since": "2026-11-30T01:00:00Z",
+            }), encoding="utf-8")
         elif polls == 2:
+            record = check_line.read_holder(lock())
+            ident = proc.identity(other.pid)
+            assert record is not None and ident is not None
+            check_line.holder_file(lock()).write_text(json.dumps({
+                **record, "run_pid": other.pid, "run_started": ident.started,
+            }), encoding="utf-8")
+        elif polls == 3:
+            record = check_line.read_holder(lock())
+            assert record is not None
+            record.pop("run_pid")
+            record.pop("run_started")
+            check_line.holder_file(lock()).write_text(json.dumps(record), encoding="utf-8")
+        elif polls == 4:
+            check_line.remove(first)
+        elif polls == 5:
             check_line.remove(second)
 
     monkeypatch.setattr(check_line.time, "monotonic", lambda: now)
     monkeypatch.setattr(check_line.time, "sleep", sleep)
 
-    with check_line.slot(lock(), fields(), stall_s=1.0) as taken:
-        assert taken.k == 1
+    with check_line.slot(lock(), fields(), memory_mib=100, at_once=2, available=plenty,
+                         stall_s=1.0) as taken:
+        assert taken.k == 2
 
-    assert now > 1.0 and polls == 2
+    assert now > 1.0 and polls == 5
 
 
 def test_a_place_whose_holder_was_killed_reads_free_in_the_waiting_line(fenced, holder):
