@@ -2,6 +2,10 @@
 
 ## 0.1.1 (unreleased)
 
+- Private names fold the 28 case pairs Unicode 17 added (three rare Latin pairs and the
+  Beria Erfe script), so a name written with one of those letters is found in its other
+  case too, on every Python and both engines. The fold table is generated on CPython
+  3.15 (Unicode 17.0.0).
 - `names_fingerprint(names=None)`: a sha256 hex digest over the four private-names lists
   (words, anywhere, emails, allowed) and the author's name and email, which count among
   the allowed entries since they cut a match as one does; each entry normalised as the
