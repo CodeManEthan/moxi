@@ -162,6 +162,28 @@ Developer Mode on. `can_symlink()` tries a real one once per process and keeps t
 answer; a test that needs one asks for the `needs_symlinks` fixture, or calls
 `need_symlinks()` at the point it needs one, and is skipped where the account may not.
 
+Shown times. `time_settings(zone, clock)` sets the core's `time.zone` and `time.clock`
+in the test's own Moxi home, so a test checks a shown time under settings of its choice.
+It also has the C library read the machine's zone again, since the fence took away a `TZ`
+the run may have started with. `far_zone()` names a zone far from this process's own
+(Asia/Kolkata, or America/St_Johns on a machine near Kolkata's offset) and `far_clock()`
+the clock opposite the machine's, so a time formatted outside `moxi.times` reads wrong
+on any machine. `change_time_settings()` temporarily chooses a zone offset different
+from both the current one and `far_zone()` and chooses the other clock. `move_wall_clock`
+temporarily moves bound wall-clock functions forward by one day and seven hours in the
+modules and clock-bearing instances a test gives it; it also moves `moxi.times`, but not
+monotonic clocks. It does not move an import made inside a render's own body or a clock
+bound in a default argument, so those remain review checks.
+`pin_machine_time(monkeypatch, zone, clock, fell_back=...)` has the core
+read `zone` and `clock` as the machine's own for one test, the zone as a fallback to a
+fixed offset when `fell_back` is set, so `moxi.times.read()` answers the same on any
+machine; where the C library has `tzset`, a time shown in the machine's zone still
+follows the process's own. Where it has none (Windows), the core decides once per process
+whether the library's zone is the machine's; the helper gives that decision back at the
+test's end, so a pinned zone can't settle it for later tests. `assert_no_raw_times(text, clock)` refuses an ISO stamp, a
+time with `Z` or ` UTC`, and under `12-hour` a 24-hour time (an hour from 13 or with a
+leading zero and no AM or PM), under `24-hour` any AM or PM.
+
 The fsync seam: `os.fsync` (and `os.fdatasync`) is a no-op in every test that is not
 marked `honest_fsync`; the no-op still refuses a closed descriptor. Code must call
 `os.fsync(...)` through the module for the seam to reach it.
@@ -2316,6 +2338,238 @@ def _statements(script: str) -> Iterator[str]:
         yield pending
 
 
+# --- shown times ------------------------------------------------------------------------
+
+#: A zone far from most machines' own, and the one used on a machine near it.
+FAR_ZONES = ("Asia/Kolkata", "America/St_Johns")
+_SETTINGS_CONTEXT_ZONES = ("Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Kathmandu",
+                           "Africa/Nairobi")
+_WALL_CLOCK_MOVE_S = 31 * 60 * 60
+_ISO_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+_UTC_TIME = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z\b|\s?UTC\b)")
+_CLOCK_TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?::\d{2})?(?![\d:])(\s*[AaPp][Mm]\b)?")
+
+
+def time_settings(zone: str, clock: str) -> None:
+    """Set the core's `time.zone` to `zone` and `time.clock` to `clock` in the test's
+    Moxi home (module doc)."""
+    import time
+
+    from moxi import config
+
+    os.environ.pop("TZ", None)
+    if hasattr(time, "tzset"):
+        time.tzset()
+    config.set_value("moxi", "time.zone", zone, by="test")
+    config.set_value("moxi", "time.clock", clock, by="test")
+
+
+def far_zone() -> str:
+    """A zone whose offset now is at least three hours from this process's own."""
+    import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    if hasattr(time, "tzset"):
+        os.environ.pop("TZ", None)
+        time.tzset()
+    now = time.time()
+    own = time.localtime(now).tm_gmtoff
+    for name in FAR_ZONES:
+        offset = datetime.fromtimestamp(now, ZoneInfo(name)).utcoffset().total_seconds()
+        if abs(offset - own) >= 3 * 3600:
+            return name
+    return FAR_ZONES[-1]
+
+
+def far_clock() -> str:
+    """The clock opposite the machine's own (`moxi.times`'s reader of it)."""
+    from moxi import _machine
+
+    return "24-hour" if _machine.readers()[1].read().value == "12-hour" else "12-hour"
+
+
+@contextlib.contextmanager
+def change_time_settings() -> Iterator[None]:
+    """Temporarily change the core's shown zone and clock to different values.
+
+    The chosen zone's current offset differs from both the offset in use and
+    `far_zone()`'s. The chosen clock is the other of 12-hour and 24-hour. Earlier file
+    values are restored on exit, and keys that were unset are unset again.
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from moxi import config, times
+
+    before = config.load("moxi", config._core_schema())
+    shown = times.read()
+    now = time.time()
+    shown_zone = times.zone()
+    shown_offset = (datetime.fromtimestamp(now).astimezone().utcoffset()
+                    if shown_zone is None
+                    else datetime.fromtimestamp(now, shown_zone).utcoffset())
+    distant = far_zone()
+    distant_offset = datetime.fromtimestamp(now, ZoneInfo(distant)).utcoffset()
+    blocked = {shown_offset, distant_offset}
+    zone = next(name for name in _SETTINGS_CONTEXT_ZONES
+                if datetime.fromtimestamp(now, ZoneInfo(name)).utcoffset() not in blocked)
+    clock = "12-hour" if shown.clock == "24-hour" else "24-hour"
+    try:
+        time_settings(zone, clock)
+        yield
+    finally:
+        for key in ("time.zone", "time.clock"):
+            if before.source(key) == config.FILE:
+                config.set_value("moxi", key, before[key], by="test")
+            else:
+                config.unset("moxi", key, by="test")
+
+
+@contextlib.contextmanager
+def move_wall_clock(modules: Iterable[Any], *, instances: Iterable[Any] = ()) \
+        -> Iterator[None]:
+    """Temporarily move wall-clock bindings forward by one day and seven hours.
+
+    `modules` holds modules whose bound `time`, `datetime` and `date` functions or
+    classes move. `moxi.times` moves too. Each object in `instances` must have a `clock`
+    attribute, which is set to the moved `time.time`. Every binding is restored on exit,
+    and `time.monotonic` is unchanged. An import made inside the body under test and a
+    clock bound in a default argument do not move, so those uses remain review checks.
+    """
+    import datetime as datetime_module
+    import types
+
+    from moxi import times
+
+    real_time = time.time
+    real_time_ns = time.time_ns
+    real_localtime = time.localtime
+    real_gmtime = time.gmtime
+    real_strftime = time.strftime
+    real_datetime = datetime_module.datetime
+    real_date = datetime_module.date
+    def moved_time() -> float:
+        return real_time() + _WALL_CLOCK_MOVE_S
+
+    def moved_time_ns() -> int:
+        return real_time_ns() + _WALL_CLOCK_MOVE_S * 1_000_000_000
+
+    def moved_localtime(*args):
+        return real_localtime(*args) if args else real_localtime(moved_time())
+
+    def moved_gmtime(*args):
+        return real_gmtime(*args) if args else real_gmtime(moved_time())
+
+    def moved_strftime(pattern, *args):
+        return real_strftime(pattern, *args) if args else real_strftime(
+            pattern, moved_localtime())
+
+    class MovedDateTime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(moved_time(), tz)
+
+        @classmethod
+        def utcnow(cls):
+            return cls.fromtimestamp(real_time() + _WALL_CLOCK_MOVE_S,
+                                     datetime_module.UTC).replace(tzinfo=None)
+
+    class MovedDate(real_date):
+        @classmethod
+        def today(cls):
+            moved = real_datetime.fromtimestamp(moved_time())
+            return cls(moved.year, moved.month, moved.day)
+
+    time_shim = types.ModuleType(time.__name__)
+    time_shim.__dict__.update(vars(time))
+    time_shim.time = moved_time
+    time_shim.time_ns = moved_time_ns
+    time_shim.localtime = moved_localtime
+    time_shim.gmtime = moved_gmtime
+    time_shim.strftime = moved_strftime
+
+    datetime_shim = types.ModuleType(datetime_module.__name__)
+    datetime_shim.__dict__.update(vars(datetime_module))
+    datetime_shim.datetime = MovedDateTime
+    datetime_shim.date = MovedDate
+
+    replacements = (
+        (time, time_shim),
+        (real_time, moved_time),
+        (real_time_ns, moved_time_ns),
+        (real_localtime, moved_localtime),
+        (real_gmtime, moved_gmtime),
+        (real_strftime, moved_strftime),
+        (datetime_module, datetime_shim),
+        (real_datetime, MovedDateTime),
+        (real_date, MovedDate),
+    )
+    targets, seen = [], set()
+    for module in (*modules, times):
+        if id(module) not in seen:
+            targets.append(module)
+            seen.add(id(module))
+
+    with pytest.MonkeyPatch.context() as moved:
+        for module in targets:
+            for name, value in tuple(vars(module).items()):
+                replacement = next((new for old, new in replacements if value is old), None)
+                if replacement is not None:
+                    moved.setattr(module, name, replacement)
+        for instance in instances:
+            if not hasattr(instance, "clock"):
+                raise AttributeError("a clock-bearing instance has no clock attribute")
+            moved.setattr(instance, "clock", moved_time)
+        yield
+
+
+class _PinnedReader:
+    """A machine reader of the core's that answers `value` whatever machine runs it."""
+
+    def __init__(self, value: str, *, fell_back: bool):
+        self.value, self.fell_back = value, fell_back
+
+    def marker(self) -> tuple:
+        return (self.value, self.fell_back)
+
+    def offsets(self) -> None:
+        return None
+
+    def read(self):
+        from moxi import _machine
+
+        return _machine.Answer(self.value, "the test's", fell_back=self.fell_back)
+
+
+def pin_machine_time(monkeypatch: pytest.MonkeyPatch, zone: str, clock: str = "24-hour",
+                     *, fell_back: bool = False) -> None:
+    """Have the core read `zone` and `clock` as the machine's own for one test, through
+    pytest's `monkeypatch`; `fell_back` says no source named the zone (module doc)."""
+    from moxi import _machine, times
+
+    pinned = (_PinnedReader(zone, fell_back=fell_back),
+              _PinnedReader(clock, fell_back=False))
+    monkeypatch.setattr(_machine, "readers", lambda: pinned)
+    monkeypatch.setattr(times, "_loaded", list(times._loaded))
+
+
+def assert_no_raw_times(text: str, clock: str) -> None:
+    """Refuse a time in `text` that `moxi.times` didn't format under `clock` (module
+    doc)."""
+    found = _ISO_STAMP.search(text) or _UTC_TIME.search(text)
+    if found is not None:
+        raise AssertionError(f"a raw time {found.group(0)!r} in {text!r}")
+    for found in _CLOCK_TIME.finditer(text):
+        hour, half = found.group(1), found.group(3)
+        if clock == "24-hour" and half:
+            raise AssertionError(f"a 12-hour time {found.group(0)!r} under 24-hour in "
+                                 f"{text!r}")
+        if clock == "12-hour" and not half and (int(hour) >= 13 or hour.startswith("0")):
+            raise AssertionError(f"a 24-hour time {found.group(0)!r} under 12-hour in "
+                                 f"{text!r}")
+
+
 __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "GATE_CHAIN_S", "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Fence",
            "FenceError", "Gauge", "GaugeReading", "HARNESS_HOMES", "IDLE_ENV", "Idle",
@@ -2324,7 +2578,10 @@ __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "PROC_WAIT_S", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
            "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS", "TIERS_ENV",
            "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV", "TIMED_SLACK_ENV",
-           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "console_script", "fence",
-           "findings_of", "idle", "param_id", "selection", "served", "short_dir",
-           "stat_counts", "terminal_record", "timed_reading", "timed_slack",
-           "touches_match", "uv_env", "wait_for", "watch_parent", "write_sqlite"]
+           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "FAR_ZONES", "arm_stacks",
+           "assert_no_raw_times", "change_time_settings", "console_script", "far_clock",
+           "far_zone", "fence", "findings_of", "idle", "move_wall_clock", "param_id",
+           "pin_machine_time", "selection", "served", "short_dir", "stat_counts",
+           "terminal_record", "timed_reading", "timed_slack", "time_settings",
+           "touches_match", "uv_env", "wait_for", "watch_parent",
+           "write_sqlite"]

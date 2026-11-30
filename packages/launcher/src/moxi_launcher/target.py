@@ -103,7 +103,8 @@ class Unclaimed(catalog.Refused):
         super().__init__(None, f"launch {request_id} was never claimed by a turns endpoint; "
                                "turns never saw its session",
                          "a launch made without turns, or one whose session never started, "
-                         "can't be acted on")
+                         "can't be acted on by the launcher; send this, with its session "
+                         "id, to the launcher's owner rather than waking the session")
 
 
 class Changed(catalog.Refused):
@@ -128,7 +129,9 @@ class Changed(catalog.Refused):
         else:
             problem = (f"launch {request_id} was claimed by endpoint {claimed}, but its "
                        f"session is served by {serving or 'an endpoint that names no process'}")
-            hint = "the session is not the one the launcher started; nothing was done"
+            hint = ("the session is not the one the launcher started, so the launcher can't "
+                    "act on it; nothing was done. Send this, with its session id, to the "
+                    "launcher's owner; don't wake the session")
         super().__init__(None, problem, hint)
 
 
@@ -151,7 +154,8 @@ class TurnsFailed(catalog.Refused):
     def __init__(self, error: BaseException):
         self.error = error
         super().__init__(None, f"turns could not be asked for the session: {error}",
-                         "check `moxi doctor`, then try again")
+                         "check `moxi doctor`, then try again; if it repeats, send this "
+                         "and `moxi doctor`'s output to the launcher's owner")
 
 
 @dataclass

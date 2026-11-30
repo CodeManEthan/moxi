@@ -16,7 +16,8 @@
 // An opened row (`opened-model.ts`) speaks for one address, the lead or the one pressed: the
 // addresses it can speak for, `Cache`, the address's queue in full (`Held`, `Waiting`,
 // `Unread`, each message cut at four lines with `Show all`), `Waits on` with `Thread`,
-// `Directs`, `Directed by`, the send box (`box-model.ts`), and `Details` folded at its foot.
+// `Directs`, `Directed by`, the send box (comms' `send` block, `send.ts`, on `box-model.ts`),
+// and `Details` folded at its foot.
 // The box checks how a message would go as it opens and when its posture or `Deliver`
 // changes, sends once, and offers `Take back` on each of the operator's messages the books
 // can still take back; after either act the mail state and the queue are read again. A box set to
@@ -41,10 +42,7 @@
 // With launcher installed it reads launcher's `/api/running` when it opens, when the roster
 // changes, when its tab is shown again and every 30 s while the tab is visible, and joins
 // each running launch to its bound address (`launched-model.ts`): where it runs, its cache
-// fact, the `Session` line with the model and effort the launch was started with, and
-// `Keep warm` on a row launcher would let a press cover. A press posts to launcher's
-// `/api/keep-warm` and disables the button until the answer and the next value of `running`
-// have come, or for 20 s; a refusal's note leads line three until the next value.
+// fact, and the `Session` line with the model and effort the launch was started with.
 //
 // With sessions installed it reads sessions' `/api/session` for each live address with a
 // session id and a harness that launcher gives no where (`session-model.ts`), once
@@ -75,10 +73,7 @@ import { addressWrite, NOTHING_OPEN, parseAddress, sameAddress, threadAddress } 
 import type { Address } from "./address-model.ts";
 import { operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
 import type { Act, MailState, Owed, PageRoster } from "./agents-model.ts";
-import {
-  CHECK_AGAIN, DELIVER, FROM, OPERATOR, REPLY_WANTED, SEND, SendBox, TAKE_BACK, TEXT_MAX_CHARS,
-} from "./box-model.ts";
-import type { Choice } from "./box-model.ts";
+import { SendBox, TAKE_BACK } from "./box-model.ts";
 import { failureWhy, Feed, parseRoster } from "./feed.ts";
 import type { RosterRow } from "./feed.ts";
 import {
@@ -87,11 +82,8 @@ import {
 } from "./frame-model.ts";
 import type { Down, Empty, Frame, FrameRow, Placed } from "./frame-model.ts";
 import type { OtherName } from "./agents-model.ts";
-import {
-  answered, expired, joinRunning, KEEP_WARM_PATH, NO_PRESSES, parseRunning, pressBody, pressed, pressNote, PRESS_WAIT_MS,
-  RUNNING_PATH, runningLine, SESSIONS_LINK, valueCame,
-} from "./launched-model.ts";
-import type { Presses, Running } from "./launched-model.ts";
+import { joinRunning, parseRunning, RUNNING_PATH, runningLine, SESSIONS_LINK } from "./launched-model.ts";
+import type { Running } from "./launched-model.ts";
 import { byHim, parseQueue } from "./messages-model.ts";
 import { headerOf, isDue, keyOf, parseSessionHeader, rereadable, rereadAnswered, sessionLine, sessionOf, sessionPath,
   sessionWhere, wantedSessions } from "./session-model.ts";
@@ -109,6 +101,7 @@ import { ALL_MAIL_WITH, between, COPY_LAST_ID, SHOW_EARLIER, ThreadReads, thread
 import { openTurns, TURNS_PATH, workingIn } from "./turns-model.ts";
 import { projectsLedBy, leadsWords, PROJECTS_PATH, wantsLeads } from "./leads-model.ts";
 import { newestDay, whenWords } from "./words.ts";
+import { CommsSend, SAID_STYLES, saidLine } from "./send.ts";
 
 const TAG = "moxi-comms-page";
 const TICK_MS = 1000;
@@ -136,7 +129,6 @@ const STYLES = css`
   .grp .gl { grid-column: 2; min-width: 0; }
   moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
   .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .do:disabled { cursor: default; }
   /* The last rows read while the daemon isn't answering: every word dim. */
   .stale moxi-ui-row { --moxi-text: var(--moxi-text-dim); }
 
@@ -178,40 +170,6 @@ const STYLES = css`
   .thr .tm .msg { font-size: 14px; line-height: 20px; margin-top: 2px; max-width: 540px; }
   .thr .tm > button { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
 
-  /* The send box: the text, then one line of controls with Send at its right, the only
-     piece in the accent; the line under it says how the message would go or went. */
-  .send { position: relative; border: 1px solid var(--moxi-border-strong); border-radius: 10px; padding: 10px 12px 9px;
-          margin-top: 10px; font-size: 14px; line-height: 20px; }
-  .send textarea { display: block; width: 100%; min-height: 40px; resize: vertical; border: 0; outline: 0; padding: 0;
-                   margin: 0; background: none; color: var(--moxi-text); font: 14px/20px var(--moxi-font-sans); }
-  .send textarea::placeholder { color: var(--moxi-text-dim); opacity: 1; }
-  .send .quote { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--moxi-border); font-size: 13px;
-                 line-height: 18px; }
-  .send .quote .ql { color: var(--moxi-text-dim); }
-  .send .ctl { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 14px;
-               margin-top: 8px; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
-  .send .ctl .k { margin-right: 7px; }
-  .send .ctl .sep { margin: 0 10px; }
-  .send .ctl .pick { color: var(--moxi-text); }
-  .send .ctl .v { margin-left: 5px; color: var(--moxi-text-dim); }
-  .send .ctl .is { color: var(--moxi-text); }
-  .send .go { flex: none; padding: 8px 16px; border-radius: 7px; background: var(--moxi-accent); color: var(--moxi-on-accent);
-              font: 600 13px/1 var(--moxi-font-sans); }
-  .send .go.off { background: none; color: var(--moxi-text-dim); box-shadow: inset 0 0 0 1px var(--moxi-border);
-                  cursor: default; }
-  .menu { position: absolute; z-index: 2; left: 0; bottom: calc(100% + 6px); width: min(430px, 100%); padding: 6px 0;
-          background: var(--moxi-bg-raised); border: 1px solid var(--moxi-border); border-radius: 10px;
-          color: var(--moxi-text); font-size: 14px; line-height: 20px; }
-  .menu button { display: grid; grid-template-columns: 20px minmax(0, 1fr); width: 100%; padding: 5px 14px; }
-  .menu button:hover { background: var(--moxi-bg-hover); }
-  .menu .d { display: block; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
-  .dry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 10px; padding: 8px 2px 0;
-         align-items: baseline; }
-  .dry .k, .dry .d { color: var(--moxi-text-dim); }
-  .dry b { font-weight: 600; }
-  .dry button { padding-left: 18px; color: var(--moxi-text); }
-  .dry .t { min-width: 0; overflow-wrap: anywhere; }
-
   .msgs moxi-ui-row + moxi-ui-row { margin-top: 2px; }
   .one { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 7px 0;
          color: var(--moxi-text-dim); }
@@ -247,7 +205,7 @@ function mailKey(value: PageRoster): string {
 }
 
 export class CommsPage extends LitElement {
-  static styles = STYLES;
+  static styles = [SAID_STYLES, STYLES];
 
   static properties = {
     route: { type: String },
@@ -289,12 +247,10 @@ export class CommsPage extends LitElement {
   #placed: Placed | null = null;
   /** The first read's wait, for its `Reading…`. */
   #waited = new WaitClock(READING_AFTER_MS);
-  /** The opened row's send box, the message the frame set it to answer, and which of its
-   * menus is open. */
+  /** The opened row's send box, and the message the frame set it to answer. */
   #box: SendBox | null = null;
   #boxReplyId: string | null = null;
   #drawnReply: Owed | null = null;
-  #menu: "posture" | "deliver" | null = null;
   /** The box takes the focus once it is drawn: the row was opened by `Message` or `Reply`. */
   #focusBox = false;
   /** Launcher's running launches and the line of its read that failed, with launcher
@@ -328,9 +284,6 @@ export class CommsPage extends LitElement {
   #leadsAsked = false;
   #leadsOut = false;
   #leadsAgain = false;
-  /** The presses of `Keep warm`, and each press's longest wait, by request id. */
-  #presses: Presses = NO_PRESSES;
-  #pressWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /** Which copy act reads `Copied`. */
   #copied: string | null = null;
   #stop: (() => void) | null = null;
@@ -377,7 +330,6 @@ export class CommsPage extends LitElement {
         this.#running = value;
         this.#runningLine = runningLine(result.status, value);
         this.#runningAnswered = true;
-        if (value !== null) this.#presses = valueCame(this.#presses, value);
         this.requestUpdate();
       } while (this.#runningAgain);
     } finally {
@@ -474,29 +426,6 @@ export class CommsPage extends LitElement {
     }
   }
 
-  /** A press of `Keep warm`: posts the launch's request id to launcher and waits, its
-   * button disabled, for the answer and the next value of `running`, or `PRESS_WAIT_MS`;
-   * a press that went reads that value at once. */
-  async #press(request: string): Promise<void> {
-    if (this.#presses.waiting[request] !== undefined) return;
-    this.#presses = pressed(this.#presses, request);
-    clearTimeout(this.#pressWaits.get(request));
-    this.#pressWaits.set(request, setTimeout(() => {
-      this.#pressWaits.delete(request);
-      this.#presses = expired(this.#presses, request);
-      this.requestUpdate();
-    }, PRESS_WAIT_MS));
-    this.requestUpdate();
-    const answer = await api("launcher", KEEP_WARM_PATH, pressBody(request));
-    if (!this.isConnected) return;
-    const note = pressNote(answer);
-    this.#presses = answered(this.#presses, request, note);
-    this.requestUpdate();
-    // A press that went reads the next value at once; a refusal's note stays until the next
-    // read brings one.
-    if (note === null) void this.#readRunning();
-  }
-
   /** Reads again each message the page shows of the days before today, so their read
    * states and `taken back` follow the books as today's do. One at a time. */
   async #rereadDays(): Promise<void> {
@@ -583,9 +512,6 @@ export class CommsPage extends LitElement {
     clearInterval(this.#mailTimer);
     clearTimeout(this.#copyTimer);
     this.#waited.stop();
-    for (const wait of this.#pressWaits.values()) clearTimeout(wait);
-    this.#pressWaits.clear();
-    this.#presses = NO_PRESSES;
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -691,7 +617,7 @@ export class CommsPage extends LitElement {
       roster: feed, kept: this.#kept, mail, now: feed.now(), today: this.#today, hasCache: installed("cache"),
       hasLauncher: installed("launcher"), waitedMs: this.#waited.waitedMs(), at: this.#at, placed: this.#placed,
       launched: installed("launcher") ? joinRunning(this.#running, this.#kept?.value.rows ?? [], this.#when) : null,
-      presses: this.#presses, runningLine: installed("launcher") ? this.#runningLine : null,
+      runningLine: installed("launcher") ? this.#runningLine : null,
       // The box that sent keeps its row, and so its answer, until the next act in it.
       keep: this.#box !== null && this.#box.lineFrom === "send" ? this.#box.to : null,
       messagesRead: this.#messages !== null && !this.#messages.loading,
@@ -943,12 +869,8 @@ export class CommsPage extends LitElement {
           data-action="message" @click=${() => this.#act({ kind: "message", to: item.to as string })}>${ACT_WORDS.message
           }</button>` : nothing}<button type="button" slot="acts" class="do" data-action="close" aria-expanded="true"
           @click=${toggle}>${CLOSE}</button>`
-        : row.acts.map((act) => act.kind === "keep-warm"
-          ? html`<button type="button" slot="acts" class="do" data-action="keep-warm" title=${act.title}
-            aria-description=${act.title} ?disabled=${item.pressing}
-            @click=${() => void this.#press(act.request_id)}>${ACT_WORDS[act.kind]}</button>`
-          : html`<button type="button" slot="acts" class="do" data-action=${act.kind} @click=${() => this.#act(act)}>${
-            ACT_WORDS[act.kind]}</button>`)}
+        : row.acts.map((act) => html`<button type="button" slot="acts" class="do" data-action=${act.kind}
+          @click=${() => this.#act(act)}>${ACT_WORDS[act.kind]}</button>`)}
       ${item.open && item.to !== null ? mail ? this.#mailPart() : this.opened(item, item.to) : nothing}
     </moxi-ui-row>`;
   }
@@ -999,7 +921,7 @@ export class CommsPage extends LitElement {
           }}>${SHOW_ALL}</button>` : nothing}</span>${this.queueAct(one, to)}</div>`))}
       ${view.more !== null ? html`<p class="note" data-line="more">${view.more}</p>` : nothing}
       ${view.queueNote !== null ? html`<p class="note" data-line="queue-note">${view.queueNote}</p>` : nothing}
-      ${this.#box?.to === to ? this.#said(this.#box.view({ when: this.#when }).taken, "taken") : nothing}
+      ${this.#box?.to === to ? saidLine(this.#box.view({ when: this.#when }).taken, "taken") : nothing}
       ${view.after.map((line) => this.#line(line))}
       ${this.box(item, to)}
       <div class="foot"><button type="button" class="d" data-action="all-mail"
@@ -1029,59 +951,15 @@ export class CommsPage extends LitElement {
     return installed("sessions") ? sessionWhere(headerOf(this.#sessionReads, lead), this.#today) : null;
   }
 
-  /** The send box of an opened row, written to `to`, and the line under it. */
+  /** The send box of an opened row, written to `to`, and the line under it: comms' `send`
+   * block, drawing this page's box. */
   protected box(_item: FrameRow | null, to: string): unknown {
     const box = this.#box;
     if (box === null || box.to !== to) return nothing;
     const queue = this.#queueFor === to ? this.#queue?.value ?? null : null;
     const view = box.view({ when: this.#when, queue,
                             working: workingIn(this.#kept?.value.rows ?? [], this.#openTurns) });
-    const quote = view.quote;
-    const quoteId = `quote:${box.reply?.message_id ?? ""}`;
-    const deliver = view.deliver;
-    return html`<div class="send" data-part="box" data-to=${to}>
-        ${quote !== null ? html`<div class="quote" data-line="quote"><p class="ql">${quote.lead}</p><p
-          class=${this.#whole.has(quoteId) ? "msg" : "msg cut"} data-message=${quoteId}>${quote.text}</p>${
-          this.#cut.has(quoteId) && !this.#whole.has(quoteId) ? html`<button type="button" class="d" data-action="show-all"
-            @click=${() => { this.#whole.add(quoteId); this.requestUpdate(); }}>${SHOW_ALL}</button>` : nothing}</div>`
-          : nothing}
-        <textarea data-field="text" aria-label=${view.placeholder} placeholder=${view.placeholder}
-          maxlength=${TEXT_MAX_CHARS} .value=${box.text} ?readonly=${view.sending}
-          @input=${(event: Event) => box.setText((event.target as HTMLTextAreaElement).value)}></textarea>
-        <div class="ctl"><span class="cl"><span class="k">${FROM}</span><span class="is" data-line="from">${OPERATOR}</span><span
-          class="sep">·</span><span class="k">${REPLY_WANTED}</span>${this.#pick("posture", view.posture.word,
-            view.posture.menu, (value) => box.setPosture(value))}${deliver !== null ? html`<span class="sep">·</span><span
-          class="k">${DELIVER}</span>${deliver.menu !== null ? this.#pick("deliver", deliver.word, deliver.menu,
-            (value) => box.setHeld(value)) : html`<span class="is" data-line="deliver">${deliver.word}</span>`}` : nothing}</span>
-          <button type="button" class=${view.ready ? "go" : "go off"} data-action="send" ?disabled=${!view.ready}
-            @click=${() => void box.send(queue)}>${SEND}</button></div>
-      </div>
-      ${this.#said(view.line, "dry", () => void box.check())}`;
-  }
-
-  /** A control of the box that opens a menu: its word and `▾`, and the menu while open. */
-  #pick<V>(which: "posture" | "deliver", word: string, menu: Choice<V>[], set: (value: V) => void) {
-    const open = this.#menu === which;
-    const close = (): void => { this.#menu = null; this.requestUpdate(); };
-    return html`<button type="button" class="pick" data-action=${which} aria-haspopup="menu"
-        aria-expanded=${open ? "true" : "false"} @click=${() => { this.#menu = open ? null : which; this.requestUpdate(); }}
-        >${word}<span class="v" aria-hidden="true">▾</span></button>${open ? html`<div class="menu" role="menu"
-        data-menu=${which} @keydown=${(event: KeyboardEvent) => { if (event.key === "Escape") close(); }}>${
-        menu.map((choice) => html`<button type="button" role="menuitemradio" aria-checked=${choice.current ? "true" : "false"}
-          data-choice=${String(choice.value)} @click=${() => { this.#menu = null; set(choice.value); this.requestUpdate(); }}
-          ><span aria-hidden="true">${choice.current ? "✓" : ""}</span><span>${choice.label}${choice.says !== null
-            ? html`<span class="d">${choice.says}</span>` : nothing}</span></button>`)}</div>` : nothing}`;
-  }
-
-  /** One act's line: its key, the heavy lead, the words in the text colour, the dim part, and
-   * `Check again` when it follows. */
-  #said(said: Said | null, key: string, again?: () => void) {
-    if (said === null) return nothing;
-    return html`<div class="dry" data-line=${key} role="status"><span class="k">${said.key ?? ""}</span><span class="t">${
-      said.heavy !== null ? html`<b>${said.heavy}</b> ` : nothing}${said.text}${said.dim !== null
-      ? html` <span class="d">${said.dim}</span>` : nothing}</span>${said.again && again !== undefined
-      ? html`<button type="button" data-action="check-again" @click=${again}>${CHECK_AGAIN}</button>`
-      : html`<span></span>`}</div>`;
+    return html`<moxi-comms-send to=${to} .box=${box} .view=${view} .queue=${queue}></moxi-comms-send>`;
   }
 
   /** After Send or `Take back` answered: the mail and the queue are read again. A reply that
@@ -1154,7 +1032,6 @@ export class CommsPage extends LitElement {
     }
     if ((this.#box?.to ?? null) !== to) {
       this.#box?.close();
-      this.#menu = null;
       const reply = this.#drawnReply;
       this.#boxReplyId = reply?.message_id ?? null;
       if (to === null) this.#box = null;
@@ -1167,6 +1044,7 @@ export class CommsPage extends LitElement {
           },
           onChange: () => this.requestUpdate(),
           onActed: () => this.#acted(box), now: () => this.#feed?.now() ?? Date.now() / 1000, hasCache: installed("cache"),
+          offersTakeBack: true,
         });
         this.#box = box;
         void box.check();
@@ -1176,11 +1054,10 @@ export class CommsPage extends LitElement {
       this.#box.answer(this.#drawnReply);
     }
     if (this.#focusBox && this.#box !== null) {
-      const area = this.renderRoot.querySelector<HTMLTextAreaElement>(
-        `[data-part="box"][data-to="${CSS.escape(this.#box.to)}"] textarea`);
-      if (area !== null) {
+      const sender = this.renderRoot.querySelector<CommsSend>(`moxi-comms-send[to="${CSS.escape(this.#box.to)}"]`);
+      if (sender !== null) {
         this.#focusBox = false;
-        area.focus();
+        void sender.updateComplete.then(() => sender.focusText());
       }
     }
     let grew = false;

@@ -136,8 +136,8 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at")
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
-              "keep_branch", "lock_ref", "brief", "disposable", "director",
-              "private_files")
+              "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
+              "private_files", "generated_files")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -175,8 +175,15 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: project's table leaves it out. No `into` means the branch checked out at the repo's
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None, "ci": None, "finish": DEFAULT_FINISH,
-                 "shared_paths": (), "keep_branch": False, "lock_ref": None, "brief": (),
-                 "private_files": ()}
+                 "shared_paths": (), "drift_ignore": (), "keep_branch": False, "lock_ref": None,
+                 "brief": (), "private_files": (), "generated_files": None}
+
+#: The keys of a project's `generated_files` table: the globs of the paths its commands
+#: write, the command lines that remake them, and how long all of them together may run.
+GENERATED_KEYS = ("paths", "commands", "timeout_s")
+#: How long a rebuild's commands may run in all where `generated_files` gives no
+#: `timeout_s`, in seconds.
+GENERATED_TIMEOUT_S = 300
 
 
 def round_setting(settings, project: str, key: str):
@@ -195,6 +202,16 @@ def build_setting(settings, repo: str, key: str):
         raise KeyError(f"{key!r} is not a setting read for a build")
     value = _setting(settings, repo, key)
     return finish_actions(value) if key == "finish" else value
+
+
+def generated_files(settings, repo: str) -> dict | None:
+    """The project `repo`'s `generated_files` table with `timeout_s` filled in where it
+    is left out, or None when the project names no generated files."""
+    found = build_setting(settings, repo, "generated_files")
+    if not found:
+        return None
+    return {"paths": list(found["paths"]), "commands": list(found["commands"]),
+            "timeout_s": found.get("timeout_s", GENERATED_TIMEOUT_S)}
 
 
 def project_setting(settings, project: str, key: str) -> list:
@@ -607,6 +624,63 @@ def _check_strings(file, where, value) -> None:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ConfigError(file, where, "is not a list of strings",
                           "give each item as a string")
+
+
+def _check_drift_ignore(file, where, value, *,
+                        every: str = "so the drift gate would read none") -> None:
+    """Refuse a `drift_ignore` value that is not a list of path globs relative to the
+    repo's root, written with `/`: an entry that is empty, holds a backslash, starts with
+    `/` or `./`, or has no character besides `/` outside `*`, `?` and bracket
+    expressions, which would match every path (`every` says what that would do).
+    `generated_files.paths` is held to the same rules."""
+    _check_strings(file, where, value)
+    for entry in value:
+        if not entry:
+            problem = "which is empty"
+        elif "\\" in entry:
+            problem = "which holds a \\"
+        elif entry.startswith(("/", "./")):
+            problem = "which is not relative to the repo's root"
+        elif not _fixed_part(entry.replace("/", "")):
+            problem = f"which matches every path, {every}"
+        else:
+            continue
+        raise ConfigError(file, where, f"holds {entry!r}, {problem}",
+                          "write paths relative to the repo's root, with /, such as "
+                          "docs/ledger.tsv or *.tsv")
+
+
+def _check_generated_files(file, where, value) -> None:
+    """Refuse a `generated_files` value that is not a table of `paths`, a non-empty list
+    of path globs held to `drift_ignore`'s rules, `commands`, a non-empty list of
+    command lines that each split into a command, and an optional `timeout_s`."""
+    example = ('generated_files = { paths = ["build/*"], commands = ["make build"], '
+               "timeout_s = 300 }")
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          f"write it as {example}")
+    for other in value:
+        if other not in GENERATED_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of generated_files",
+                              "remove it; generated_files takes "
+                              + ", ".join(f"`{key}`" for key in GENERATED_KEYS))
+    for key, what in (("paths", "the globs of the paths the commands write"),
+                      ("commands", "the command lines that remake them")):
+        found = value.get(key)
+        if not isinstance(found, list) or not found:
+            raise ConfigError(file, f"{where}.{key}",
+                              "is missing" if found is None else "is not a non-empty list",
+                              f"give {what} as a list with at least one item: {example}")
+    _check_drift_ignore(file, f"{where}.paths", value["paths"],
+                        every="so every conflict would read as generated")
+    for command in value["commands"]:
+        if not isinstance(command, str) or not command.strip():
+            raise ConfigError(file, f"{where}.commands",
+                              f"holds {command!r}, which is not a command line",
+                              "give each command as one non-empty string, such as "
+                              '"make build"')
+        _check_command_line(file, f"{where}.commands", command)
+    flows.check_timeout(file, f"{where}.timeout_s", value.get("timeout_s"))
 
 
 def _check_private_files(file, where, value) -> None:
@@ -1051,9 +1125,11 @@ _ACTION_KEYS = {MERGE: ("do", "id"), PUSH: ("do", "id", "remote"),
 _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "ci": _check_ci, "finish": _check_finish,
-    "shared_paths": _check_strings, "keep_branch": _check_bool,
+    "shared_paths": _check_strings, "drift_ignore": _check_drift_ignore,
+    "keep_branch": _check_bool,
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
     "brief": _check_strings, "private_files": _check_private_files,
+    "generated_files": _check_generated_files,
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}
 
@@ -1062,6 +1138,7 @@ _KIND_WORDS = {"string": "a string", "bool": "a boolean", "int": "an int"}
 
 __all__ = ["MODULE", "SCHEMA_RESOURCE", "schema", "load", "check_text", "check",
            "ROUND_KEYS", "BUILD_KEYS", "PROJECT_KEYS", "GUARD_SWITCH", "LAND_FINISH", "LAND_QUEUE", "BASE_FIELD", "MEMORY_FIELD", "MEMORY_MIB_MIN", "MERGE", "PUSH", "COMMAND", "DEFAULT_FINISH",
+           "GENERATED_KEYS", "GENERATED_TIMEOUT_S", "generated_files",
            "round_setting", "build_setting", "project_setting", "project_table",
            "finish_actions", "has_notes_dir", "memory_mib", "fill_memory",
            "LANES_KEY", "LANE_KEYS", "PROJECT_LANE_KEYS", "LANE_DEFAULTS", "lane",

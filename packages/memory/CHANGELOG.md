@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- The connector's `search_memory` and `recall` answers now carry every displayed fact
+  in their structured values and render their text from those values. Search hits add
+  `at_shown` and `line`; both answers add `source` and `unscanned`. Raw hit times use ISO
+  8601 with the shown zone's offset, while `at_shown` follows the configured zone and
+  clock. The recall sentences that turn the chat recall on or say the next call will try
+  again now travel in `notes`. `moxi memory search --since` now reads a time with no zone
+  in the `time.zone` setting. The connector dependencies now require the releases that
+  provide these time and answer checks.
+- `moxi memory search` looks for rows holding every word first. When fewer than the
+  limit do, it fills the list with rows holding any of the words, in their own order,
+  and prints `fewer than N hits had every word; the rest have any word` where those
+  begin. With no row holding every word the list is the any-word one, with no line. A
+  one-word search is unchanged. `--json` adds `widened` and, on each hit, `every_word`;
+  the library's `Result` gains `widened` and `Hit` gains `every_word`. The chat's
+  `search_memory` now follows the same order and carries the same flags and line.
 - Delivered messages are indexed again: what a plugin (every comms message), a channel,
   a peer, a coordinator or a background task put into a session enters tier 1 with its
   writer (`hook`, `channel`, `peer`, `coordinator`, `task`), also when Claude Code

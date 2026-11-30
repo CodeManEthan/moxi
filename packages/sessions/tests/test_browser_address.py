@@ -48,6 +48,8 @@ ALL = RECENT + DAY + 3 + 2 + 1
 #: The module's one today, read when the first shell is seeded: the seed's days and the
 #: day keys the tests look for both come from it, so they agree across midnight.
 DAYS = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days()
+#: Where a signed-in page lands before a test opens anything.
+LANDING_PATH = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").LANDING_PATH
 #: The atlas day is `DAYS.key(2)`; its newest session, and one 35 rows down, which has a
 #: subagent.
 TOP = sid(300 + DAY - 1)
@@ -331,7 +333,7 @@ def test_typing_and_picking_add_no_history_entry_and_one_back_leaves_the_list(fr
     at(page, "?harness=claude&when=7d&find=0190b000")
     assert page.evaluate("history.length") == length
     page.go_back()
-    expect(page).to_have_url(re.compile(r"/m/ui/$"))
+    expect(page).to_have_url(re.compile(re.escape(LANDING_PATH) + "$"))
 
 
 def test_the_plain_address_has_no_query_and_clear_and_an_empty_find_give_it_back(fresh):

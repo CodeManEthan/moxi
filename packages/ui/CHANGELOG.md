@@ -1,12 +1,41 @@
 # Changelog
 
-## Unreleased
+## 0.2.9 (unreleased)
 
+- A row component held open may report `bare: true`: Home then draws no line for it, and
+  the component, shown at the row's full width, draws its own heading.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
   to the shell, its page servers and the `moxi` commands they run, so inside a test run
   the core's agent test answers there as it does in the test: a save that turns a timer
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
+- New colour tokens `kind-1` to `kind-5`: five muted colours in every colour set, light
+  and dark, `plain` included, for the marks and labels of up to five kinds of item in one
+  list. They are told apart from each other, from the state colours and from the text and
+  accent colours, and each holds 4.5:1 on every background, so a kind's label can be
+  written in its colour. The two `plain` sets' descriptions name them.
+- For module authors, the signed-in page `moxi_ui.testing` gives (`ui_page`, and the
+  first page of a `ui_contexts` context) opens on the shell's document at the new
+  `LANDING_PATH`, `/m/ui/blank`, instead of on Home. That page places no module's
+  component, and the kit's own sign-in refuses every request for another module, so a
+  test shell starts a module's page server only when a test opens something of that
+  module. A test that read Home from the page it was given now opens `/m/ui/` first.
+- `/m/ui/client.js` defines `<moxi-ui-popover>`, a box of the page's content that hangs
+  under, over or beside its `anchor`, kept in the window, and sends `moxi-popover-close`
+  for Escape or a press outside it; and `<moxi-ui-switch>` with its `<moxi-ui-segment>`
+  children, a segmented switch that is a radio group with one tab stop, its arrow keys
+  stepping the choice, and sends `moxi-switch-change`. The README's "The popover and the
+  switch" has their attributes and events.
+- The Settings page draws a `choices` control as `<moxi-ui-switch>`: its chosen value is
+  outlined in the accent, and the arrow keys step it.
+- `/m/ui/client.js` defines `<moxi-ui-meter>`, a small bar with its used part, a tick and
+  a label beside it, and `<moxi-ui-spark>`, a sparkline with a dot on its last value. The
+  README's "The meter and the spark" has their attributes.
+- `/m/ui/client.js` defines `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip
+  of fixed and closable tabs with an action slot after them and an end slot, the arrow
+  keys with Home and End, and sideways scrolling when the tabs don't fit; it sends
+  `moxi-tab-select` and `moxi-tab-close`. The README's "The strip of tabs" has its
+  attributes and events.
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line
@@ -22,6 +51,8 @@
 - An enum key whose value is not among its `values` keeps that value as the chosen one,
   so choosing it again is no change. A text key holding a bool shows `true` or `false`.
   An empty `path` value reads as unset, as an empty default does.
+- A rail mark's count stays on one line: a count of two or more digits no longer breaks
+  into a column of single digits beside its marker.
 
 ## 0.2.8 (2026-11-23)
 

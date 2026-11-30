@@ -45,7 +45,7 @@ from typing import Any, BinaryIO
 from . import claude, codex
 from .errors import Unreadable
 from .reader import LIMIT, START, read_back
-from .shape import CLAUDE, CODEX, OPENCODE, UNKNOWN, Record, Request, known
+from .shape import CLAUDE, CODEX, OPENCODE, UNKNOWN, Marker, Record, Request, known
 from .source import Header, Source, file_header, opencode_header, unpack
 
 #: The cursor format this reader writes. A cursor with a newer version is refused, and
@@ -500,14 +500,20 @@ class _Pushback:
         return not self.back and getattr(self.items, "ended", None) == START
 
 
+def _own_prompt(raw: bytes) -> str | None:
+    """The `promptId` a Claude line writes for itself, None when it writes none (or an
+    empty one, or one that is not a string, or the line does not decode)."""
+    if b'"promptId"' not in raw:
+        return None
+    entry = claude.parse_line(raw)
+    prompt = entry.get("promptId") if entry is not None else None
+    return prompt if isinstance(prompt, str) and prompt else None
+
+
 def _claude_anchor(raw: bytes) -> bool:
     """A line that writes its own `promptId`: the turn of every line after it, up to the
     next such line, is known from it."""
-    if b'"promptId"' not in raw:
-        return False
-    entry = claude.parse_line(raw)
-    prompt = entry.get("promptId") if entry is not None else None
-    return isinstance(prompt, str) and bool(prompt)
+    return _own_prompt(raw) is not None
 
 
 def _codex_anchor(raw: bytes) -> bool:
@@ -1202,6 +1208,184 @@ def window(source: Any, *, turns: int = 5, before: Any = None,
                   before=earliest if has_earlier else None, ended=ended, header=back._header)
 
 
+def typed_title(records: Iterable[Record]) -> str | None:
+    """The newest name typed for a session among `records` (oldest first): the title of
+    the last `title` marker whose `source` is `custom` and whose title is a string with
+    something in it; None when no marker is. A title the harness made up (`ai`) is not
+    one."""
+    found = None
+    for record in records:
+        if (isinstance(record, Marker) and record.marker == "title"
+                and record.fields.get("source") == "custom"):
+            title = record.fields.get("title")
+            if isinstance(title, str) and title:
+                found = title
+    return found
+
+
+#: The bytes a Claude line must hold to give a typed `title` marker.
+_TYPED_TITLE = b'"custom-title"'
+
+#: What `_scan_title` gives when the lines it read cannot settle the answer.
+_UNSETTLED = object()
+
+
+def last_turn_title(source: Any, *, limit: int = WINDOW_LIMIT) -> str | None:
+    """The newest name typed for a session in its last turn: `typed_title` of the records
+    `window(source, turns=1, limit=limit)` gives, the same answer from less work.
+
+    A Claude transcript is read backward over the window's own lines, but a line is
+    decoded only when it can give a typed `title` marker (a `custom-title` line), when
+    the `promptId` it writes settles the window's turn or its edge, or where that edge
+    falls (`_scan_title`). So the long tool results and replies of a last turn are passed
+    over, and a name written after the last turn's newest `promptId` ends the read where
+    it stands. Where the lines read cannot settle the answer, the window gives it, as it
+    does for every Codex and OpenCode session. Raises Unreadable when the source cannot
+    be read.
+    """
+    src, bound = unpack(source)
+    if src.harness != CLAUDE:
+        return typed_title(window(source, turns=1, limit=limit).records)
+    try:
+        reader = read_back(src.path, block=BLOCK, limit=limit, end=bound, offsets=True)
+    except OSError as exc:
+        raise _cannot(src, exc) from exc
+    try:
+        found = _scan_title(src, reader)
+    except OSError as exc:
+        raise _cannot(src, exc) from exc
+    finally:
+        reader.close()
+    if found is _UNSETTLED:
+        return typed_title(window(source, turns=1, limit=limit).records)
+    return found
+
+
+def _gives_record(raw: bytes) -> bool:
+    """Whether a line surely gives a record, read from its head alone: one whose `type`
+    is neither `user` nor `assistant` gives a marker, an `other` or a `malformed` record,
+    whatever else it holds. False means the line must be decoded to tell."""
+    kind = claude.line_head(raw)[0]
+    return kind is None or (isinstance(kind, bytes) and kind not in (b"user", b"assistant"))
+
+
+def _head_prompt(raw: bytes) -> tuple[str | None, bool]:
+    """The `promptId` a Claude line writes for itself (`_own_prompt`), and whether the
+    line was decoded to say so.
+
+    A line that holds `"promptId"` once, in its head (`claude.line_head`), is read from
+    the head: a string there with something in it is the line's own unless the line does
+    not decode, which only decoding it tells, so the answer is not sure. An empty value
+    or one that is not a string there is none, sure either way. Any other line holding
+    `"promptId"` is decoded."""
+    first = raw.find(b'"promptId"')
+    if first < 0:
+        return None, True
+    if raw.find(b'"promptId"', first + 10) < 0:
+        prompt = claude.line_head(raw)[1]
+        if prompt is None:
+            return None, True
+        if isinstance(prompt, bytes):
+            try:
+                return prompt.decode("utf-8"), False
+            except UnicodeDecodeError:
+                pass
+    return _own_prompt(raw), True
+
+
+def _first_record(run: list[tuple[bytes, bool, int]],
+                  mapped: Callable[..., tuple[Any, list[Record], Any]], prompt: str,
+                  *, seen_none: bool) -> Any:
+    """Whether a run of `prompt` gives a record, its lines newest first: True, False, or
+    `_UNSETTLED`. A line that gives only a request gives one when no newer run gave that
+    request; `seen_none` says no newer run gave any, else it is unsettled."""
+    for raw, unterminated, offset in run:
+        if _gives_record(raw):
+            return True
+        request, records, _ = mapped(raw, offset, prompt, unterminated=unterminated)
+        if records:
+            return True
+        if request is not None:
+            return True if seen_none else _UNSETTLED
+    return False
+
+
+def _scan_title(src: Source, lines: Iterable[tuple[bytes, bool, int]]) -> Any:
+    """`last_turn_title` over a Claude transcript's lines, newest first: the name, None,
+    or `_UNSETTLED`.
+
+    The window's rule, line by line. Its lines fall into runs, each ended (at its oldest)
+    by a line that writes its own `promptId`, which is the turn of every record of the
+    run; the lines older than the oldest such line read are of no known turn. The
+    window's turn is that of its newest record, which comes from the newest run (unless
+    that run gives no record), and it runs back to the first record of another known
+    turn. So the runs of the window's turn and the lines of no known turn are in it, and
+    the first run of another turn that gives a record ends it. A name is looked for in
+    each run of the window, newest line first.
+
+    A line whose `promptId` decides the window's turn or ends the window is decoded. One
+    that writes the window's turn is read from its head (`_head_prompt`), and decoded
+    only when a name older than it would be the answer: if it does not decode, its run
+    belongs to the run before it, and the answer is unsettled."""
+    def mapped(raw: bytes, offset: int, prompt: str | None, *, unterminated: bool):
+        return claude.line_records(raw, position={"line": None, "offset": offset},
+                                   session_id=src.session_id, agent_id=src.agent_id,
+                                   prompt_id=prompt, unterminated=unterminated)
+
+    def title(run: list, prompt: str | None) -> str | None:
+        for raw, unterminated, offset in run:
+            if _TYPED_TITLE in raw:
+                name = typed_title(mapped(raw, offset, prompt, unterminated=unterminated)[1])
+                if name is not None:
+                    return name
+        return None
+
+    def checked(name: str) -> Any:
+        return name if all(_own_prompt(raw) == turn for raw in unsure) else _UNSETTLED
+
+    turn: str | None = None          # the window's turn, once its newest run is read
+    unsure: list[bytes] = []         # lines taken to write `turn` from their heads alone
+    run: list[tuple[bytes, bool, int]] = []
+    for item in lines:
+        raw = item[0]
+        run.append(item)
+        prompt, sure = _head_prompt(raw)
+        if prompt is not None and not sure and prompt != turn:
+            prompt, sure = _own_prompt(raw), True
+        if prompt is None:
+            if turn is None:
+                # The newest run: a name in it is in the window, whatever its turn.
+                name = title([item], None)
+                if name is not None:
+                    return name
+            continue
+        if turn is None:
+            name = title([item], prompt)
+            if name is not None:
+                return name
+            gives = _first_record(run, mapped, prompt, seen_none=True)
+            if gives is not True:
+                return _UNSETTLED
+            turn = prompt
+        elif prompt == turn:
+            if not sure:
+                unsure.append(raw)
+            name = title(run, prompt)
+            if name is not None:
+                return checked(name)
+        else:
+            gives = _first_record(run, mapped, prompt, seen_none=False)
+            if gives is True:
+                return None
+            if gives is _UNSETTLED:
+                return _UNSETTLED
+        run = []
+    if turn is None:
+        return None
+    name = title(run, None)
+    return checked(name) if name is not None else None
+
+
 def _opencode_window(src: Source, turns: int, before: Any) -> Window:
     oc = _opencode()
     session_id = _require_session(src)
@@ -1234,5 +1418,6 @@ def _opencode_window(src: Source, turns: int, before: Any) -> Window:
 __all__ = [
     "CURSOR_VERSION", "FINGERPRINT_BYTES", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT",
     "Read", "Back", "LastRequest", "Batch", "Window",
-    "records", "records_back", "last_request", "records_since", "window",
+    "records", "records_back", "last_request", "records_since", "window", "typed_title",
+    "last_turn_title",
 ]

@@ -60,7 +60,7 @@ def test_every_public_name_loads_on_first_use():
 VALUES = {
     "facts": ("session_id", "turn_number", "turn_open", "turn", "agents", "draft", "at",
               "stale", "ready", "ended_at", "box", "live_error"),
-    "agents": ("entries", "complete", "at"),
+    "agents": ("entries", "complete", "at", "judged"),
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
@@ -328,6 +328,12 @@ def test_the_nested_shapes_on_the_wire():
                                     {"id": None, "why": "unlisted"}], "complete": False}
     assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2", "shells": None}
     assert results.Refused("rate").to_wire() == {"kind": "refused", "reason": "rate"}
+
+
+def test_an_agents_value_with_no_judged_field_reads_judged():
+    old = {"kind": "agents", "entries": [], "complete": True, "at": 1.0}
+    assert results.from_wire(old).judged is True
+    assert results.from_wire({**old, "judged": False}).judged is False
 
 
 def test_malformed_values_and_notifications_are_refused():

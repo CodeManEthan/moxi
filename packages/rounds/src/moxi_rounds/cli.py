@@ -11,6 +11,7 @@
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
+    moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
                     [--option K=TEXT]... [--as NAME]
     moxi rounds ask ROUND TEXT --build B<n> [--blocks LIST|none] [--option K=TEXT]...
@@ -1508,6 +1509,84 @@ def _check(args, out) -> int:
     return codes.OK if ran.passed else codes.ERROR
 
 
+# -- merge-target ------------------------------------------------------------------------
+
+def _declare_merge_target(verbs) -> None:
+    said = ("Merge a build's target into its branch, in the build's worktree, rebuilding "
+            "the generated files the merge left conflicted, in a repo that names "
+            "generated_files. A conflict on generated files alone is rebuilt by the "
+            "repo's commands and committed as the merge. A conflict on a source is left "
+            "under way for you: resolve and stage the sources, then run it again, and it "
+            "rebuilds the generated files and commits the merge. A rebuild that fails "
+            "commits nothing and puts the generated files back as git's merge left them. "
+            "Records nothing; exits 0 when the branch holds the target, 1 when a conflict "
+            "or a failed rebuild is left or the target moved on past the commit merged, "
+            "3 when refused.")
+    parser = verbs.add_parser("merge-target", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose build's branch takes the target, B<n>; "
+                             "given with ROUND")
+    _writes(parser)
+
+
+def _merge_target(args, out) -> int:
+    from . import merging
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="merge-target")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a merge is into one "
+                          "build's branch",
+                          f"moxi rounds merge-target {name} B<n>, or moxi rounds "
+                          "merge-target in the build's worktree")
+    _actor(args)
+    done = merging.merge_target(name, stage)
+    at = f"{done.target} at {(done.merged_commit or done.head)[:12]}"
+    if done.outcome == merging.ALREADY:
+        print(f"the branch already holds {at}; nothing to merge", file=out)
+    elif done.outcome == merging.MERGED:
+        print(f"merged {at}: {str(done.commit)[:12]}", file=out)
+    elif done.outcome == merging.REBUILT:
+        print(f"merged {at}, rebuilding the generated files: {str(done.commit)[:12]}",
+              file=out)
+        print(f"rebuilt: {', '.join(done.rebuilt) or 'nothing changed'}", file=out)
+        if done.no_line is not None:
+            print(f"no Commit-Check line: {done.no_line}", file=out)
+    elif done.outcome == merging.CONFLICT:
+        print(f"merging {at} conflicts on sources; the merge is left under way in "
+              f"{done.worktree}", file=out)
+        print(f"unmerged sources: {', '.join(done.sources)}", file=out)
+        print(f"unmerged generated files: {', '.join(done.generated_paths) or 'none'}", file=out)
+        print("next: resolve the sources and git add them, then run moxi rounds "
+              "merge-target again", file=out)
+    elif done.outcome == merging.FAILED:
+        if done.output:
+            print(done.output, file=out)
+        print(f"the rebuild of the generated files failed: {done.failure}", file=out)
+        print("nothing was committed: the merge is under way as before, your staged "
+              "resolution kept and the generated files as git's merge left them",
+              file=out)
+        print("next: fix the sources and run moxi rounds merge-target again, or git "
+              "merge --abort", file=out)
+    else:
+        if done.output:
+            print(done.output, file=out)
+        print(f"merging {at} stopped with nothing unmerged and was aborted: "
+              f"{done.failure}", file=out)
+    if done.target_moved:
+        print(f"{done.target} has moved on to {done.head[:12]} since that merge began; "
+              "next: run moxi rounds merge-target again to merge it", file=out)
+    return codes.OK if done.holds_target else codes.ERROR
+
+
 # -- finish ------------------------------------------------------------------------------
 
 def _declare_finish(verbs) -> None:
@@ -1592,13 +1671,17 @@ def _finish(args, out) -> int:
                   f"{str(one.target_before)[:12]}")
         print(f"{one.id}: {how}{landed}", file=out)
         if one.kept is not None:
-            print(f"{one.id}: kept the checkout it added, {one.kept}", file=out)
+            print(f"{one.id}: kept the checkout it added, {one.kept.place}: "
+                  f"{one.kept.line()}", file=out)
     print(f"finished {done.stage}" if done.event is not None
           else f"{done.stage} was already recorded as finished", file=out)
     _cleanup_lines(done.removed, done.kept, out, done.unscanned)
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)
     _ref_lines(done.refs, out)
+    if done.unrecorded is not None:
+        print(f"{args.prog} finish: warning: {done.unrecorded}; the finish stands",
+              file=sys.stderr)
     if not done.released:
         print(f"{args.prog} finish: warning: the finish lock no longer pointed at this "
               "finish's own and was left as it is; moxi doctor rounds names it if it "
@@ -2167,7 +2250,7 @@ def _list_questions(args, out) -> int:
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
                                   _declare_commission, _declare_check, _declare_finish,
-                                  _declare_ask,
+                                  _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
                                   _declare_queue, _declare_land, _declare_serve,
@@ -2177,7 +2260,7 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
                                "commission": _commission, "check": _check,
-                               "finish": _finish,
+                               "finish": _finish, "merge-target": _merge_target,
                                "ask": _ask, "rule": _rule,
                                "mark": _mark, "drop": _drop, "next": _next,
                                "queue": _queue, "land": _land,

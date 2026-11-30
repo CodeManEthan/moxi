@@ -1,7 +1,7 @@
 """The one shape: the record kinds every harness's session records map into.
 
 Claude Code transcripts, Codex rollouts and OpenCode's database each map, line by line or
-row by row, into the same record kinds with the same field names. A mapping owns
+row by row, into the same ten record kinds with the same field names. A mapping owns
 which lines exist and what their fields say; which records count for anything is the
 caller's.
 
@@ -327,6 +327,32 @@ class Malformed(Record):
     why: str = UNDECODABLE
 
 
+#: `Hook.outcome` for text a hook added to what the agent read.
+ADDED = "added"
+#: `Hook.outcome` for a hook that refused: a stop it blocked, a permission it denied, a
+#: tool call it refused before the call ran.
+REFUSED = "refused"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Hook(Record):
+    """What a hook gave the agent or refused it, as the harness recorded it.
+
+    `event` is the hook event (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+    `PostToolUse`, `Stop`, `PermissionRequest`, ...). `label` is the harness's own name
+    for the hook run: the event, the event with its matcher (`PostToolUse:Bash`), or a
+    plugin's label; None where the harness wrote none. It does not say which hook wrote
+    the text. `outcome` is `added` or `refused`. `text` is what the hook added, or the
+    refusal's text; empty where the harness recorded none (a denied permission)."""
+
+    kind: ClassVar[str] = "hook"
+
+    event: Any = UNKNOWN
+    label: Any = UNKNOWN
+    outcome: str = ""
+    text: str = ""
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Other(Record):
     """A line or row no other kind maps, yielded rather than dropped. `recognised` says
@@ -411,7 +437,7 @@ class SkillLoad(Record):
 #: Each kind's class, by its `kind`.
 KINDS: Mapping[str, type[Record]] = {
     cls.kind: cls for cls in (Request, Message, ToolCall, ToolResult, Marker, Limits,
-                              Malformed, Other, SkillLoad)}
+                              Hook, Malformed, Other, SkillLoad)}
 
 
 # --- tool summaries ---------------------------------------------------------------------
@@ -617,8 +643,8 @@ __all__ = [
     "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "HARNESSES",
     "UNKNOWN", "known",
     "Record", "Request", "Message", "ToolCall", "ToolResult", "Marker", "MARKERS",
-    "LimitWindow", "Limits", "Malformed", "Other", "SkillLoad", "KINDS",
-    "VIA_SKILL", "VIA_TYPED", "VIA_PRELOAD", "VIA_INJECTED", "VIA_LISTED_READ",
+    "LimitWindow", "Limits", "Hook", "ADDED", "REFUSED", "Malformed", "Other", "SkillLoad",
+    "KINDS", "VIA_SKILL", "VIA_TYPED", "VIA_PRELOAD", "VIA_INJECTED", "VIA_LISTED_READ",
     "VIA_SKILLS_READ", "VIA_UNSURE", "VIAS", "UNSURE_UNPARSED", "UNSURE_NO_LIST",
     "UNSURE_NO_ID", "SKILL_LOAD_VERSION",
     "UNDECODABLE", "NOT_OBJECT", "BAD_STRUCTURE",

@@ -37,9 +37,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .shape import (BAD_STRUCTURE, CLAUDE, NOT_OBJECT, UNDECODABLE, UNKNOWN, VIA_PRELOAD,
-                    VIA_SKILL, VIA_TYPED, Malformed, Marker, Message, Other, Record,
-                    Request, SkillLoad, ToolCall, ToolResult, tool_summary)
+from .shape import (ADDED, BAD_STRUCTURE, CLAUDE, NOT_OBJECT, REFUSED, UNDECODABLE, UNKNOWN,
+                    VIA_PRELOAD, VIA_SKILL, VIA_TYPED, Hook, Malformed, Marker, Message,
+                    Other, Record, Request, SkillLoad, ToolCall, ToolResult, tool_summary)
 from .writer import opening
 
 #: The `type` of an entry for a line that would not decode. It carries `lineno` and `raw`.
@@ -311,6 +311,10 @@ def projects_root(env: Mapping[str, str] | None = None) -> Path:
 # | `system` `compact_boundary`               | marker `compaction`                      |
 # | `system` `turn_duration`                  | marker `turn_end`                        |
 # | `custom-title`, `ai-title`                | marker `title`                           |
+# | `attachment` of a hook kind (`HOOK_ADDED`,| hook, one per text a hook added, or one  |
+# | `HOOK_BLOCKED`, a denied permission)      | for the refusal                          |
+# | a tool result an error, opening           | the tool_result, and a hook `refused`    |
+# | `<Event>:<Tool> hook error`               | after it                                 |
 # | anything else                             | other, `recognised` from `KNOWN_KINDS`   |
 # | a line that is not an object              | malformed                                |
 #
@@ -334,6 +338,20 @@ KNOWN_SYSTEM_SUBTYPES = frozenset({
     "away_summary", "informational", "compact_boundary", "scheduled_task_fire",
     "model_refusal_fallback", "api_error", "agents_killed",
 })
+
+#: The attachment Claude Code writes for text a hook added to what the model reads: its
+#: `content` is a list of texts, one per hook that added one.
+HOOK_ADDED = "hook_additional_context"
+#: The attachment Claude Code writes when a hook blocked (a Stop hook's block): the text
+#: is `blockingError.blockingError`.
+HOOK_BLOCKED = "hook_blocking_error"
+#: The attachment Claude Code writes for a hook's permission decision; only `decision`
+#: `deny` is a refusal. Claude Code writes it no text.
+HOOK_PERMISSION = "hook_permission_decision"
+DENY = "deny"
+#: What a tool result's text opens with when a hook refused the call before it ran:
+#: `<Event>:<Tool> hook error: <the refusal>`. Read only on a result marked as an error.
+HOOK_ERROR = re.compile(r"\A([A-Z][A-Za-z]*):(\S+) hook error(?:: |\Z)")
 
 #: The model a request Claude Code made up itself names (an error turn, an interrupt).
 SYNTHETIC_MODEL = "<synthetic>"
@@ -388,6 +406,8 @@ MARKER_BYTES: dict[str, tuple[bytes, ...]] = {
     "request": (b'"usage"',),
     "marker": (b'"compact_boundary"', b'"turn_duration"', b'"custom-title"',
                b'"ai-title"'),
+    "hook": (b'"hook_additional_context"', b'"hook_blocking_error"',
+             b'"hook_permission_decision"', b' hook error'),
     "limits": (),                            # Claude transcripts hold no limits readings
     # A `Skill` call, its result (`commandName`, or a failure), a meta line (a skill's
     # text, with or without its folder), a typed command and a preload's loading
@@ -428,6 +448,7 @@ def needs_decode(raw: bytes, kinds: frozenset[str] | set[str] | None) -> bool:
 KIND_LINE_TYPES: dict[str, frozenset[str]] = {
     "request": frozenset({"assistant", "system"}),
     "marker": frozenset({"system", "custom-title", "ai-title"}),
+    "hook": frozenset({"attachment", "user"}),
     "limits": frozenset(),
     "skill_load": frozenset({"assistant", "user", "fork-context-ref"}),
 }
@@ -690,9 +711,15 @@ def _content_records(entry: dict, message: dict, role: str, common: dict,
                                     summary=tool_summary(name, tool_input)))
             elif role == "user" and btype in TOOL_RESULT_BLOCKS:
                 output = _result_text(block.get("content"))
+                is_error = block.get("is_error") is True
                 out.append(ToolResult(**common, call_id=_said(block, "tool_use_id"),
-                                      output=output, is_error=block.get("is_error") is True,
+                                      output=output, is_error=is_error,
                                       size_bytes=len(output.encode("utf-8", "replace"))))
+                refused = HOOK_ERROR.match(output) if is_error else None
+                if refused is not None:
+                    out.append(Hook(**common, event=refused.group(1),
+                                    label=f"{refused.group(1)}:{refused.group(2)}",
+                                    outcome=REFUSED, text=output[refused.end():]))
             elif btype in THINKING_BLOCKS:
                 thought = block.get("thinking")
                 out.append(Message(**common, role=role, reasoning=True,
@@ -730,9 +757,40 @@ _NAMED_BY_KIND = {
 }
 _NAMED_FOR = {kind: _NAMED | named for kind, named in _NAMED_BY_KIND.items()}
 
-#: The kinds that come from a line's content blocks. A read that asks for none of them
-#: does not map the blocks.
-CONTENT_KINDS = frozenset({"message", "tool_call", "tool_result"})
+#: The kinds that come from a line's content blocks (a hook's refusal of a tool call is
+#: read from its result). A read that asks for none of them does not map the blocks.
+CONTENT_KINDS = frozenset({"message", "tool_call", "tool_result", "hook"})
+
+
+def _hook_text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def hook_records(entry: dict, common: dict) -> list[Record] | None:
+    """An `attachment` line's hook records, or None when it records no hook that added
+    or refused: text a hook added is one record per text, a blocked stop and a denied
+    permission one record each."""
+    attachment = entry.get("attachment")
+    if not isinstance(attachment, dict):
+        return None
+    kind = attachment.get("type")
+    event, label = _text(attachment, "hookEvent"), _text(attachment, "hookName")
+    if label is UNKNOWN:
+        label = None
+    if kind == HOOK_ADDED:
+        content = attachment.get("content")
+        texts = ([item for item in content if isinstance(item, str)]
+                 if isinstance(content, list) else [_hook_text(content)])
+        return [Hook(**common, event=event, label=label, outcome=ADDED, text=text)
+                for text in texts or [""]]
+    if kind == HOOK_BLOCKED:
+        error = attachment.get("blockingError")
+        text = error.get("blockingError") if isinstance(error, dict) else error
+        return [Hook(**common, event=event, label=label, outcome=REFUSED,
+                     text=_hook_text(text))]
+    if kind == HOOK_PERMISSION and attachment.get("decision") == DENY:
+        return [Hook(**common, event=event, label=label, outcome=REFUSED, text="")]
+    return None
 
 def line_records(raw: bytes | str, *, position: dict, session_id: Any = None,
                  agent_id: str | None = None, prompt_id: str | None = None,
@@ -885,6 +943,10 @@ def _map_line(raw: bytes | str, position: dict, session_id: Any, agent_id: str |
     if kind == "ai-title":
         return None, [Marker(**common, marker="title", fields={
             "title": _said(entry, "aiTitle"), "source": "ai"})], prompt_id, ends
+    if kind == "attachment":
+        hooks = hook_records(entry, common)
+        if hooks is not None:
+            return None, hooks, prompt_id, ends
     if kind == "system":
         recognised = subtype in KNOWN_SYSTEM_SUBTYPES
     else:
@@ -1248,7 +1310,8 @@ class Mapper:
             self.loads = loads if loads is not None else SkillLoads()
         self._entry: tuple[dict, str | None] | None = None
         self._content = self.kinds is None or not self.kinds.isdisjoint(CONTENT_KINDS)
-        self._others = self.kinds is None or not self.kinds.isdisjoint({"marker", "other"})
+        self._others = self.kinds is None or not self.kinds.isdisjoint(
+            {"marker", "hook", "other"})
         # The marker bytes of every kind kept (None when a kept kind can come from any
         # line), and the line types that can give a kept record (None likewise).
         self._markers: tuple[bytes, ...] | None = None

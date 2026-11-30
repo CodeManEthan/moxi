@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex"]
+values = ["claude", "codex", "grok"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -257,6 +257,16 @@ group = "lifecycle"
 sub = "Headless"
 label = "Headless exit"
 shown_with = "comms"
+
+[lead_fleet]
+type = "bool"
+default = false
+requires = ["turns", "fleet"]
+doc = "Launch the fleet lead: the session over the other agents, given its role, its task paths and the Moxi modules installed at every start. fleet's start row gives it that text; no other session's start changes."
+fork = "drop"
+group = "seat"
+sub = "Role"
+label = "Fleet lead"
 
 [subconscious]
 type = "enum"

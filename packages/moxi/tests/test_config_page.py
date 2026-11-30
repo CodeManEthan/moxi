@@ -195,11 +195,14 @@ def test_a_schema_marks_at_most_seven_keys_common():
 def test_the_cores_own_schema_passes_with_its_page_fields():
     config._core.clear()
     keys = config._core_schema().keys
-    assert [name for name, key in keys.items() if key.common] == ["skills.harnesses"]
+    assert [name for name, key in keys.items() if key.common] == ["skills.harnesses",
+                                                                   "time.zone", "time.clock"]
     assert keys["skills.harnesses"].label == "Skills are placed for"
     assert keys["skills.form"].label == "How skills are placed"
     assert keys["skills.form"].choices == {"auto": "auto", "link": "link", "copy": "copy"}
     assert keys["harnesses"].label == "Harness folders"
+    assert keys["time.zone"].label == "Time zone"
+    assert keys["time.clock"].label == "Clock"
     assert all(key.label and key.line for key in keys.values())
 
 
@@ -261,7 +264,8 @@ def test_show_json_lists_choices_in_the_enums_order(site, tmp_path, monkeypatch,
 
 def test_show_json_of_the_core_carries_its_page_fields(capsys):
     keys = show_json(capsys, "moxi")
-    assert list(keys) == ["skills.form", "skills.harnesses", "harnesses"]
+    assert list(keys) == ["skills.form", "skills.harnesses", "harnesses", "time.zone",
+                          "time.clock"]
     assert keys["skills.harnesses"]["common"] is True
     assert keys["skills.form"]["choices"] == [{"value": v, "words": v}
                                               for v in ("auto", "link", "copy")]
