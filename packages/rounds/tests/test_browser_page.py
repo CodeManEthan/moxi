@@ -15,12 +15,11 @@ scrolls; a current step's ▼ clear of the line above; each round in one box; a 
 card and the key; where-it-is codes with their words, and the key's list of them; an
 round card's newest rulings, each with the operator's words and what it answers; an
 address that opens its popover; a ruling of a round with no docket, under its line, its
-words keeping their line break; a sent correction whose replacing ruling was read back
-already, recorded with who recorded it; a sent correction of a closed round's ruling
-finding what replaced it; a project's read-back showing a closed round's found ruling;
-an older ended round's ruling outside the recent strip, from its card and its older
-address, offering its correction; a new question without a reload; the strip's way back
-to a line a filter hides; a closed round's card; and the phone layout at 390 px."""
+words keeping their line break; a sent correction recorded with who recorded it; a sent
+correction of a closed round's ruling finding what replaced it; an older ended round's
+ruling outside the recent strip, from its card and its older address, offering its
+correction; a new question without a reload; the strip's way back to a line a filter
+hides; a closed round's card; and the phone layout at 390 px."""
 
 from __future__ import annotations
 

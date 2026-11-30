@@ -206,7 +206,7 @@
   strip cards and the phone's strip rows wrap, and nothing on the page ends in an
   ellipsis. An unreadable round's reason wraps inside the board's shown width.
 - Where it is reads as short codes, space apart, each in its weight with its words as
-  its hover title and accessible name: `2Q`, `1R`, `1D`, `1J`, `design back`,
+  its hover title and accessible name: `2Q`, `1D`, `1J`, `design back`,
   `B2 CI red`, `B2 back`, `B2 check failed`, `B2 waits`, `design changed`,
   `B7 start L`, `3 start L`, `check B`, `B3 verify C`, `3 check` and `-`. Roles read
   `L`, `B` and `C`, any other in full, and a stage's own line leaves out its stage id.

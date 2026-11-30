@@ -1991,7 +1991,7 @@ of a busy project's length the full flow's board fits a 1280 px window.
 
 Where it is reads as short codes, space apart, each in its weight (bold for the
 operator's, red for what failed); a code's words are its hover title and its accessible
-name. The codes are `2Q` (questions), `1R` (rulings to read back), `1D` (decisions),
+name. The codes are `2Q` (questions), `1D` (decisions),
 `1J` (jobs for the operator), `design back`, `B2 CI red`, `B2 back`, `B2 check failed`
 (any other failed step reads the same way), `B2 waits` (finish waits), `design changed`,
 `B7 start L`, `3 start L`, `check B`, `B3 verify C`, `3 check` (owed on several stages)
