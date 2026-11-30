@@ -1055,6 +1055,23 @@ def test_a_release_problem_fails_the_check_and_stops_it_before_the_packages(repo
     assert runs.suites() == [] and NOT_REACHED in result.line()
     assert "packages/sessions: README.md:1: links to docs/guide.md" in capsys.readouterr().out
 
+
+def test_the_release_step_lists_operating_system_classifier_exceptions(repo, capsys):
+    manifest = repo / "packages/sessions/pyproject.toml"
+    text = manifest.read_text().replace(
+        '    "Operating System :: MacOS",\n'
+        '    "Operating System :: Microsoft :: Windows",\n', "")
+    text += ("\n[tool.moxi-dev.operating-system-classifier-exception]\n"
+             'reason = "Linux is the only supported system."\n'
+             'pointer = "issue-123"\n')
+    manifest.write_text(text)
+    result = run_check(repo, Runs())
+    assert result.code == 0 and result.release == "pass"
+    assert ("moxi-dev check: packages/sessions: operating-system classifier exception: "
+            "Linux is the only supported system.; pointer: issue-123\n") \
+        in capsys.readouterr().out
+
+
 def test_each_lint_command_runs_in_the_check_s_env(repo):
     commit_file(repo, "packages/sessions/x.py")
     seen = []
@@ -1461,10 +1478,13 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     monkeypatch.setattr(check, "worker_args", lambda *a: pytest.fail("read workers"))
     monkeypatch.setattr(check.stamp, "check_stamps", lambda *a, **kw: pytest.fail("stamps"))
     scanned = []
-    for module in (check.tags, check.refs, check.naming, check.ruff_check,
-                   check.release, check.pronouns, check.machine_text):
-        real = module.scan
-        monkeypatch.setattr(module, "scan", lambda root, real=real, name=module.__name__:
+    for module, function in ((check.tags, "scan"), (check.refs, "scan"),
+                             (check.naming, "scan"), (check.ruff_check, "scan"),
+                             (check.release, "audit"), (check.pronouns, "scan"),
+                             (check.machine_text, "scan")):
+        real = getattr(module, function)
+        monkeypatch.setattr(module, function,
+                            lambda root, real=real, name=module.__name__:
                             scanned.append(name) or real(root))
     runs = Runs()
     result = run_check(repo, runs, static=True)

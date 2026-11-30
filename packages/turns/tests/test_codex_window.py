@@ -1,5 +1,6 @@
 """The stable command and terminal pieces of the Codex window."""
 
+import os
 import threading
 import time
 
@@ -15,6 +16,42 @@ def test_window_attaches_to_the_hosts_socket_and_thread():
         "/bin/codex", "-c", "check_for_update_on_startup=false", "resume",
         "thread-1", "--remote", "unix:///run/app.sock",
     ]
+
+
+def test_the_window_passes_the_command_line_only_on_the_direct_spawn(monkeypatch):
+    prepared = ["cmd.exe", "/d", "/s", "/c", '"inner"']
+    monkeypatch.setattr(
+        "moxi_turns.codex_window.window_argv",
+        lambda binary, thread_id, socket_path: list(prepared),
+    )
+    seen = []
+
+    def fake_spawn(argv, **kwargs):
+        seen.append((list(argv), kwargs.get("windows_command")))
+        return type("Proc", (), {"pid": 4})()
+
+    monkeypatch.setattr("moxi_turns.codex_window.moxi_proc.spawn", fake_spawn)
+    monkeypatch.setattr("moxi_turns.codex_window.os.ttyname", lambda fd: "/dev/pts/9")
+    monkeypatch.setattr(
+        "moxi_turns.procs.shutil.which",
+        lambda cmd, mode=os.F_OK, path=None: r"C:\Windows\System32\cmd.exe"
+        if cmd == "cmd.exe" else None,
+    )
+
+    class Generation:
+        thread_id = "thread-1"
+
+    class Host:
+        app_socket = "/run/app.sock"
+
+    direct = WindowSession(Host(), binary="custom.cmd", cwd="/", env={}, fd=0)
+    direct.spawn(Generation())
+    assert seen[0] == (prepared, " ".join(prepared))
+
+    other = WindowSession(Host(), binary="custom.cmd", cwd="/", env={}, fd=7)
+    other.spawn(Generation())
+    assert seen[1][1] is None
+    assert seen[1][0][-len(prepared):] == prepared
 
 
 def test_terminal_restore_leaves_the_alternate_screen_and_shows_the_cursor():

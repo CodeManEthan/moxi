@@ -284,7 +284,8 @@ class Harness:
     name: str = ""
     #: What this session can do: a subset of `results.CAPABILITIES`.
     can: frozenset[str] = frozenset()
-    #: The harness process's pid, which `find(pid=…)` matches.
+    #: The harness process's pid, which `find(harness_pid=…)` matches exactly and
+    #: `find(pid=…)` may meet while walking up.
     pid: int = 0
     #: The session's working directory.
     cwd: str = ""
