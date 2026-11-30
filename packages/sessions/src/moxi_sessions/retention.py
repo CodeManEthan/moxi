@@ -1,8 +1,8 @@
 """How long each harness keeps the transcripts sessions reads: `retention()`.
 
-sessions reads transcripts where each harness keeps them, so nothing outlives a harness's
-own cleanup, and every reader of sessions loses what a harness deletes. `retention()` reads
-each harness's setting as it is set and changes nothing:
+sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
+shell's kept output tail, every reader of sessions loses what a harness deletes.
+`retention()` reads each harness's setting as it is set and changes nothing:
 
 * Claude Code: `cleanupPeriodDays` in `settings.json` under `${CLAUDE_CONFIG_DIR:-~/.claude}`.
   Claude Code deletes transcripts older than that many days; unset, 30.
@@ -44,8 +44,8 @@ CODEX_KEY = "features.local_thread_store_compression"
 #: Where Codex moves an archived thread's rollout, under its home.
 CODEX_ARCHIVE = "archived_sessions"
 #: The line that comes before the harnesses' lines.
-HEAD = ("sessions reads transcripts where each harness keeps them, so nothing outlives a "
-        "harness's own cleanup.")
+HEAD = ("sessions reads transcripts where each harness keeps them; except an ended Claude "
+        "Code shell's kept output tail, nothing outlives a harness's own cleanup.")
 
 
 @dataclass(frozen=True)

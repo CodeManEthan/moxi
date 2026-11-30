@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The page server's new `/api/shells` read gives a Claude Code or Codex session's
+  background shells, including those started by its subagents or spawned threads: the
+  command, start and end, status, exit code and last 4 KiB of output. It reads each
+  harness's own records incrementally. An ended Claude Code shell's tail is copied on the
+  first read into private `shell-tails.jsonl`, capped at 4 MB with one older generation;
+  Codex keeps its tail in the rollout. The module declares that store, doctor reports its
+  size, and the retention note names it. OpenCode answers with no entries.
 - The connector's `list_sessions` and `read_session` answers now carry every displayed
   fact in their structured values and render their text from those values. They add
   `around`, `around_shown`, `turns`, `heading`, `source`, `unscanned`, `changed_shown`

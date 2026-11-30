@@ -10,7 +10,9 @@
     GET  /api/session    one session of the list, opened
     GET  /api/folders    the folders the listed sessions ran in
     GET  /api/projects   the sessions folded into projects, and this week's folders that
-                         no project holds
+                        no project holds
+    GET  /api/shells     one session's background shells, including its subagents' or
+                        spawned threads' shells
 
 All are reads, and none writes anything. A session is named by `harness` and
 `session`, the harness's own id, which `find()` resolves under the harness's root as the
@@ -213,6 +215,7 @@ from __future__ import annotations
 from moxi import modules
 
 from .lists import MAIN, PROGRAM
+from .shells import SHELLS_MAX
 from .shape import HARNESSES
 from .view import TEXT_MAX  # the most of one message's text an answer carries, in bytes
 
@@ -434,6 +437,29 @@ SUBAGENTS = {
     "unreadable_parts": lb.Out("list", items=UNREADABLE_PART),
 }
 
+#: One background shell, from the harness's own records. Agent-written command,
+#: description and output text are redacted on a marked route; a working directory is a
+#: path. An absent fact is null.
+SHELL = lb.Out("table", items={
+    "id": _TEXT,
+    "agent": _MAYBE,
+    "command": _MAYBE_SAYS,
+    "description": _MAYBE_SAYS,
+    "cwd": _MAYBE_PATH,
+    "started_at": _MAYBE_FLOAT,
+    "noted_at": _MAYBE_FLOAT,
+    "status": _TEXT,
+    "ended_at": _MAYBE_FLOAT,
+    "exit_code": _MAYBE_INT,
+    "tail": _MAYBE_SAYS,
+    "tail_cut": _BOOL,
+    "tail_at": _MAYBE_FLOAT,
+})
+
+#: `/api/shells`: at most `SHELLS_MAX` entries, and whether every source and entry was
+#: read.
+SHELLS = {"entries": lb.Out("list", items=SHELL), "complete": _BOOL}
+
 #: `{at, who, text}`: the newest thing said in a session, or null.
 SAID = lb.Out("table", nullable=True,
               items={"at": _MAYBE_FLOAT, "who": _MAYBE, "text": _SAYS})
@@ -599,6 +625,8 @@ MORE_QUERY = {
 }
 SESSION_QUERY = {"harness": _HARNESS, "session": _ID}
 WORK_DIRS_QUERY = dict(_FILTERS)
+SHELLS_QUERY = {"harness": _HARNESS, "session": _ID, "since": _SECONDS,
+                "until": _SECONDS}
 
 
 def _target(name: str) -> str:
@@ -635,6 +663,8 @@ PAGE = lb.Page(
         lb.Route("/api/folders", "read", _target("work_dirs"), query=WORK_DIRS_QUERY,
                  returns=WORK_DIRS),
         lb.Route("/api/projects", "read", _target("projects"), returns=PROJECT_FACTS),
+        lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
+                 returns=SHELLS),
     ),
 )
 
@@ -642,6 +672,7 @@ __all__ = ["AT", "BUDGET", "FIND_MAX", "WORK_DIRS", "WORK_DIRS_QUERY", "WORK_DIR
            "GROUP_MAX", "HEADER", "ID_MAX", "LIMIT_WINDOW", "LIST", "LIST_QUERY",
            "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "PAGE", "PLACE_MAX",
            "PROJECT_FACTS", "RECORD",
-           "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "START_HOOK",
+           "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "SHELL",
+           "SHELLS", "SHELLS_MAX", "SHELLS_QUERY", "START_HOOK",
            "SUBAGENT", "SUBAGENTS", "SUBAGENTS_QUERY", "TEXT_MAX", "TURNS_DEFAULT",
            "TURNS_MAX", "UNREADABLE_PART", "WINDOW", "WINDOW_QUERY"]

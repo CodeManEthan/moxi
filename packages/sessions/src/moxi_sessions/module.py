@@ -53,12 +53,17 @@ QUESTIONS = {
 #: Prints each harness's transcript retention; asks nothing and changes nothing.
 SETUP = "moxi_sessions.setup:setup"
 SEGMENT = None
-# The announcement's version, and the optional names it declares. sessions keeps no state
-# of its own, so it declares no store; it runs no process, so no daemon, timer or health
-# check. Its doctor rows check each harness's root, report each harness's retention and
-# say whether the transcript-read guard is on and enforced.
+# The announcement's version, and the optional names it declares. sessions keeps one
+# bounded copy of ended Claude Code shell tails because their temporary output files can
+# disappear before the transcripts that name their end. It runs no process. Its doctor
+# rows check each harness's root, report retention and that store, and say whether the
+# transcript-read guard is on and enforced.
 ANNOUNCES = 1
-STORES = {}
+STORES = {
+    "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
+                    "private": True, "retention": "8M", "rebuildable": False,
+                    "lazy": True},
+}
 DOCTOR = "moxi_sessions.doctor:rows"
 #: sessions' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_sessions.page:PAGE"

@@ -2,8 +2,9 @@
 
 Moxi's sessions module reads the records Claude Code, Codex and OpenCode keep of their
 own sessions, and turns each into one set of record kinds with one set of field names. It
-only reads: it writes nothing to a record, keeps no state of its own, and leaves what a
-record or a miss means to the caller.
+never changes a harness record. It keeps one bounded state file: an ended Claude Code
+shell's output tail, copied because Claude Code can clean that temporary output file before
+its transcript. It leaves what a record or a miss means to the caller.
 
 It reads from three roots, one per harness:
 
@@ -271,8 +272,10 @@ session or not. It reads the last turn of each session its rows show. Every Code
 rollout's first line is read once, whatever its age, since that line says whether
 another thread spawned it. Asking by `folder` or `find`, or for the folders, reads every
 session's first lines once; `find` also reads the last turn of each Claude Code session
-its id and folder don't match, for the session's name, once until the file changes. What was read is kept in the reading process's memory for as
-long as it runs and read again only when a file changed; nothing is written to disk. So the page server answers from what it
+its id and folder don't match, for the session's name, once until the file changes. What
+was read is kept in the reading process's memory for as long as it runs and read again
+only when a file changed. Apart from ended Claude Code shell tails, nothing is written to
+disk. So the page server answers from what it
 has read, and a module that calls `sessions_list` from another process pays its own first
 reads. The functions take no cache from their caller, and `recent_s` left out is the
 setting `list.recent_s`. A compressed Codex rollout is counted, not
@@ -327,8 +330,9 @@ loses nothing to this cheaper read.
 
 ## How long transcripts last
 
-sessions reads transcripts where each harness keeps them, so nothing outlives a harness's
-own cleanup. `retention()` (interface 3) reads each harness's setting as it is set:
+sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
+shell's kept output tail, nothing outlives a harness's own cleanup. `retention()`
+(interface 3) reads each harness's setting as it is set:
 
 - Claude Code: `cleanupPeriodDays` in `settings.json` under
   `${CLAUDE_CONFIG_DIR:-~/.claude}`. Claude Code deletes transcripts older than that many
@@ -343,6 +347,14 @@ sessions' setup prints these lines at install, and `moxi doctor sessions` shows 
 `retention` row, which warns when Codex compresses rollouts, a settings file can't be
 read, or `cleanupPeriodDays` is not a whole number of days, 1 or more. Neither changes a setting: to keep Claude Code's transcripts longer, raise
 `cleanupPeriodDays` yourself.
+
+When `/api/shells` first reads an ended Claude Code shell, it copies the last 4,096 bytes
+of the shell's output file into sessions' private `shell-tails.jsonl`. The file rolls at
+4 MB and keeps one older generation, so the two use at most about 8 MB. This copy is made
+only on a read. If Claude Code cleans the output file before anyone reads the session's
+shells, no output tail remains to copy. Codex needs no copy because its rollout holds the
+ended command's output. `moxi doctor sessions` reports the kept-tail store's size in its
+`shell tails` row.
 
 Three settings name a root when it is not the usual one: `claude.projects`,
 `codex.sessions` and `opencode.database`. `moxi config sessions` shows them.
@@ -473,6 +485,16 @@ The guard is a nudge, not a boundary. Its known gaps:
 
 With the `ui` extra (`moxi-ui`, Moxi's browser UI shell), sessions has a page in the shell.
 At its own address it lists the sessions; at a session's address it shows that session.
+
+The page server also has `/api/shells?harness=<harness>&session=<id>`, with optional
+`since` and `until` epoch seconds. It reads background shells from each session's own file
+and from its Claude Code subagent files or spawned Codex threads. Claude Code shells come
+from background Bash results and task notifications. Codex shells are commands whose tool
+answer says the process is still running, with their end and final output from the
+rollout's completed command item. OpenCode has no background-shell record, so its answer
+is empty. An answer has at most 200 entries, newest noted first, and `complete` is false
+when a source could not be read whole or more entries were left out. Commands,
+descriptions and output tails carry the `redact` mark; working directories carry `path`.
 
 **The list.** The sessions started in a terminal that changed in the last hour come first,
 under `Active recently` (the setting `list.recent_s`). Then one group per day, for the
