@@ -75,7 +75,7 @@ from moxi import aio, modules
 
 from . import board, builds, by_name, checking, corrections, folders, index
 from . import listing, log
-from . import open_builds, pageacts, paths, questions, showing, workers
+from . import open_builds, pageacts, paths, questions, showing, waits, workers
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, UnfencedTest
@@ -616,7 +616,7 @@ def _waiting(waited: listing.Waiting) -> dict:
     return {"questions": [_entry(one.data()) for one in found["open"]],
             "parked_questions": [_entry(one.data()) for one in found["parked"]],
             "decisions": [_entry(one.data()) for one in found["decisions"]],
-            "waits": [one.data() for one in found["waits"] if board.is_job(one.id)],
+            "waits": [one.data() for one in found["waits"] if waits.is_job(one.id)],
             "parked": len(found["parked"])}
 
 

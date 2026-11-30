@@ -5,7 +5,8 @@
 // storage.
 //
 // On Send the page records an option picked, a decision accepted or rejected, a job
-// done, a park and an unpark itself; the operator's own words, a
+// done, a park, an unpark and a question an earlier ruling answers
+// itself; the operator's own words, a
 // correction and a request to explain go in the message to the chosen agent, who words
 // and records them. A draft whose round has no recipient stays in the tray.
 
@@ -15,10 +16,11 @@ import type { RecordValue, RulingFields } from "./feed.ts";
 
 /** The kinds of draft, as the answers route takes them. */
 export type Kind = "pick" | "accept" | "reject" | "done" | "park" | "unpark"
-  | "words" | "correct" | "explain";
+  | "answered-by" | "words" | "correct" | "explain";
 
 /** The kinds the page records on Send. */
-export const PAGE_KINDS: readonly Kind[] = ["pick", "accept", "reject", "done", "park", "unpark"];
+export const PAGE_KINDS: readonly Kind[] = ["pick", "accept", "reject", "done", "park", "unpark",
+                                            "answered-by"];
 /** The kinds the chosen agent words and records, or that need no record. */
 export const AGENT_KINDS: readonly Kind[] = ["words", "correct", "explain"];
 
@@ -51,6 +53,9 @@ export interface Receipt {
   freed?: string[];
   message?: { to: string | null; at: string | null; id: string | null; delivery: string | null } | null;
   not_told?: string | null;
+  /** The question words marked answered, and why nobody was told when nobody was. */
+  answered?: string | null;
+  nobody?: string | null;
   command?: string | null;
   branch?: string | null;
   tip?: string | null;
@@ -88,6 +93,9 @@ export interface Draft {
   text: string | null;
   /** The id of a send again, minted at the click that sends it again. */
   tell: string | null;
+  /** For `answered-by`, the earlier ruling that answers the question: `C<n>`, `S<n>` or
+   * `<project>/<slug>:C<n>`. */
+  ruling: string | null;
   /** What the item says, for the row. */
   about: string;
   /** The last answer to this draft; null for one never sent. */
@@ -129,11 +137,11 @@ export function mintId(random: (bytes: Uint8Array<ArrayBuffer>) => Uint8Array = 
 
 /** A new draft. */
 export function draftOf(holder: string, item: string, kind: Kind,
-                        { chose = null, text = null, about = "" }: { chose?: string | null; text?: string | null;
-                                                                       about?: string } = {},
+                        { chose = null, text = null, ruling = null, about = "" }: {
+                          chose?: string | null; text?: string | null; ruling?: string | null; about?: string } = {},
                         mint: () => string = mintId): Draft {
-  return { act: mint(), holder, item, kind, chose, text: text?.trim() ? text.trim() : null, tell: null, about,
-           receipt: null, found: null };
+  return { act: mint(), holder, item, kind, chose, text: text?.trim() ? text.trim() : null, tell: null,
+           ruling: ruling?.trim() ? ruling.trim() : null, about, receipt: null, found: null };
 }
 
 /** Whether the page records this draft's kind. */
@@ -142,7 +150,7 @@ export function isPageKind(kind: string): boolean {
 }
 
 /** The draft's kind and answer in words, for its row: `Pick b`, `Your words`. */
-export function kindWords(draft: Pick<Draft, "kind" | "chose">): string {
+export function kindWords(draft: Pick<Draft, "kind" | "chose"> & { ruling?: string | null }): string {
   switch (draft.kind) {
     case "pick": return `Pick ${draft.chose ?? ""}`.trim();
     case "accept": return "Accept";
@@ -150,6 +158,7 @@ export function kindWords(draft: Pick<Draft, "kind" | "chose">): string {
     case "done": return "I've done it";
     case "park": return "Park";
     case "unpark": return "Unpark";
+    case "answered-by": return `Answered by ${draft.ruling ?? ""}`.trim();
     case "words": return "Your words";
     case "correct": return "Not what I said";
     case "explain": return "Ask the lead to explain";
@@ -182,11 +191,13 @@ export function eachLeadWords(drafts: readonly Draft[], reach: Reach): string {
 }
 
 /** The one line over the drafts that says who records what. */
-export const RULE_LINE = "On Send the page records picks, decisions, done jobs, parks and unparks at once. "
+export const RULE_LINE = "On Send the page records picks, decisions, done jobs, parks, unparks and "
+  + "questions an earlier ruling answers at once. "
   + "Your own words and explain requests go to the agent to word and record.";
 /** The rule line with no comms installed. */
-export const RULE_LINE_ALONE = "The page records picks, decisions, done jobs, parks and unparks. "
-  + "Nothing sends your own words: a lead records them with the command shown.";
+export const RULE_LINE_ALONE = "The page records picks, decisions, done jobs, parks, unparks, "
+  + "questions an earlier ruling answers, and an answer in your own words, with nobody told. "
+  + "A correction is recorded with the command shown.";
 
 /** The words for a draft with no recipient. */
 export function noLeadWords(holder: string): string {
@@ -225,6 +236,11 @@ export function leadCommand(draft: Pick<Draft, "holder" | "item" | "kind">): str
 /** What a tray row says under the draft's words of who records it. */
 export function chipOf(draft: Draft, reach: Reach): string {
   if (draft.receipt?.state === "recorded-not-told") return "recorded, not told: Send again";
+  if (draft.kind === "words") {
+    if (!reach.comms) return "page records it";
+    const agent = recipientWords(draft, reach);
+    return agent === null ? "page records it on Send" : `${agent} words and records it`;
+  }
   if (!reach.comms) return isPageKind(draft.kind) ? "page records it" : leadCommand(draft) ?? "nothing to record";
   const agent = recipientWords(draft, reach);
   if (agent === null) return noLeadWords(draft.holder);
@@ -233,11 +249,27 @@ export function chipOf(draft: Draft, reach: Reach): string {
   return `${agent} words and records it`;
 }
 
-/** The drafts a Send carries: with comms, each with a recipient; with none, the page's
- * kinds alone; neither a draft the answers route would refuse as too long. */
+/** Whether Send carries `draft`. An own-words answer always goes, so the page can record
+ * it when nobody can be told. With no comms, the page's kinds go. With comms, a draft
+ * goes when it has a recipient. */
+export function goesOnSend(draft: Pick<Draft, "kind" | "holder">, reach: Reach): boolean {
+  if (draft.kind === "words") return true;
+  if (!reach.comms) return isPageKind(draft.kind);
+  return recipientOf(draft, reach) !== null;
+}
+
+/** The button that sends one draft now: `Record now` when nothing would be told, else
+ * `Send now to` the recipient. */
+export function sendNowWords(draft: Pick<Draft, "holder">, reach: Reach): string {
+  const to = recipientWords(draft, reach);
+  if (!reach.comms || to === null) return "Record now";
+  return `Send now to ${to}`;
+}
+
+/** The drafts a Send carries: `goesOnSend`, and not one the answers route would refuse
+ * as too long. */
 export function sendable(drafts: readonly Draft[], reach: Reach): Draft[] {
-  return drafts.filter((one) => overCap(one) === null
-    && (reach.comms ? recipientOf(one, reach) !== null : isPageKind(one.kind)));
+  return drafts.filter((one) => overCap(one) === null && goesOnSend(one, reach));
 }
 
 /** The Send button's words. */
@@ -264,7 +296,7 @@ export function overCap(draft: Draft): string | null {
     return `Too long to send: ${text.length.toLocaleString("en")} characters, `
       + `and the most is ${DRAFT_TEXT_MAX.toLocaleString("en")}. Edit it shorter.`;
   }
-  const long = [draft.holder, draft.item, draft.chose ?? ""].find((one) => one.length > FIELD_MAX);
+  const long = [draft.holder, draft.item, draft.chose ?? "", draft.ruling ?? ""].find((one) => one.length > FIELD_MAX);
   return long === undefined ? null : `Can't be sent: a name in it is over ${FIELD_MAX} characters.`;
 }
 
@@ -293,7 +325,7 @@ export function bodyOf(drafts: readonly Draft[], to: string): Record<string, str
     act: drafts.map((one) => one.act), holder: drafts.map((one) => one.holder),
     item: drafts.map((one) => one.item), kind: drafts.map((one) => one.kind),
     chose: drafts.map((one) => one.chose ?? ""), text: drafts.map((one) => one.text ?? ""),
-    tell: drafts.map((one) => one.tell ?? ""), to,
+    tell: drafts.map((one) => one.tell ?? ""), ruling: drafts.map((one) => one.ruling ?? ""), to,
   };
 }
 
@@ -363,7 +395,7 @@ export class Tray {
     }
     const list = (items: unknown): Draft[] => (Array.isArray(items) ? items.filter(isDraft)
       .map((one) => ({ ...one, chose: one.chose ?? null, text: one.text ?? null, tell: one.tell ?? null,
-                       about: one.about ?? "", receipt: one.receipt ?? null, found: one.found ?? null })) : []);
+                       ruling: one.ruling ?? null, about: one.about ?? "", receipt: one.receipt ?? null, found: one.found ?? null })) : []);
     this.value = { drafts: list(kept?.drafts), sent: list(kept?.sent),
                    messages: Array.isArray(kept?.messages) ? kept!.messages : [] };
   }
@@ -534,7 +566,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
       lines.push({ text: `Told ${message.to} at ${time(message.at)}, comms ${message.id ?? ""}`.trim(), tone: "dim" });
     }
     const ruled = receipt.ruling;
-    if (draft.kind === "pick" || draft.kind === "accept" || draft.kind === "reject") {
+    if (draft.kind === "pick" || draft.kind === "accept" || draft.kind === "reject" || draft.kind === "answered-by") {
       if (ruled?.id) lines.push({ text: `Recorded as ${ruled.id}: ${ruled.text ?? ""}`.trim(), tone: "done",
                                   offer: "correct" });
     } else if (draft.kind === "park") {
@@ -556,6 +588,14 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   if (draft.kind === "explain") {
     lines.push({ text: `Asked ${to} to explain at ${time(message?.at)}, comms ${message?.id ?? ""}. `
                        + "The question stays open; the reply comes by message." });
+    return lines;
+  }
+  if (draft.kind === "words" && receipt.answered) {
+    lines.push({ text: `"${draft.text ?? ""}"` });
+    lines.push({ text: `${receipt.answered} marked answered at ${time(receipt.at)}`, tone: "done" });
+    if (receipt.record) lines.push({ text: receipt.record, mono: true });
+    lines.push({ text: receipt.to ? `Sent to ${receipt.to} to word and record` : (receipt.nobody ?? "recorded; nobody to tell"),
+                 tone: "dim" });
     return lines;
   }
   lines.push({ text: `"${draft.text ?? ""}"` });
