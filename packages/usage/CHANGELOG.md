@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A reset limits window that newer readings of the same harness and limit no longer name
+  now reads `not reported` with its last-report time. It no longer ages the harness's
+  whole limits line, while room rules still count it as a reset window at 0% used.
 - The page is rebuilt as tabs: Overview, Windows, Sessions, Projects (Folders without
   projects) and Prices, a tab for each session you open (`+ Open…` or `/`), and Compare
   for two of them. The one-column page, its filter line, its chart and its sections that

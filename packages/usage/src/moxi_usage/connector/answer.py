@@ -17,8 +17,8 @@ the machine's zone, just a fixed offset, is it the machine's own as the system n
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
   which never asks a harness for a new reading. A row's state is usage's own
-  (`windows.row_state`); its `why` is worked out from the row's data, never from usage's
-  reason text.
+  (`windows.row_state`); its `why` is worked out from the row's data and the fixed
+  not-reported reason.
 * `today_part(env, now, tz=..., pass_step=...)` gives today's estimated cost from the
   `daily` report over the index as it is, the day cut in the zone `tz` names (the
   machine's own when None, as `reports` cuts days), with the index's state and age. A
@@ -111,10 +111,12 @@ STALE_S = 600
 #: Why a row is not fresh.
 WHY_RESET = "reset"
 WHY_RESET_NO_TIME = "reset-no-time"
+WHY_NOT_REPORTED = "not-reported"
 WHY_NO_READING = "no-reading"
 WHY_NO_TURNS = "no-turns"
 WHY_NO_PERCENT = "no-percent"
-WHYS = (WHY_RESET, WHY_RESET_NO_TIME, WHY_NO_READING, WHY_NO_TURNS, WHY_NO_PERCENT)
+WHYS = (WHY_RESET, WHY_RESET_NO_TIME, WHY_NOT_REPORTED, WHY_NO_READING, WHY_NO_TURNS,
+        WHY_NO_PERCENT)
 
 #: Why a part could not be read.
 TOO_NEW = "too-new"
@@ -331,11 +333,14 @@ def limits_part(env: Mapping[str, str] | None, now: float
 
 def why(row: limits_mod.Row, *, state: str | None = None) -> str | None:
     """Why a row is not fresh, from its data: `reset` with a reset time, `reset-no-time`
-    without one, `no-turns` for Claude with turns absent, `no-reading` with no reading,
-    else `no-percent`. `state` is the row's state as it goes out, its own when None."""
+    without one, `not-reported` when newer readings omit the window, `no-turns` for
+    Claude with turns absent, `no-reading` with no reading, else `no-percent`. `state`
+    is the row's state as it goes out, its own when None."""
     state = row.state if state is None else state
     if state == FRESH:
         return None
+    if row.reason == limits_mod.NOT_REPORTED:
+        return WHY_NOT_REPORTED
     if state == RESET:
         return WHY_RESET if utc(row.resets_at) is not None else WHY_RESET_NO_TIME
     if row.reason == limits_mod.NO_TURNS:
@@ -370,7 +375,8 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     observed = number(row.observed_at) if utc(row.observed_at) is not None else None
     read = seen if seen is not None else observed
     aged = number(row.age_s)
-    age = (whole_s(aged) if aged is not None
+    age = (None if row.reason == limits_mod.NOT_REPORTED
+           else whole_s(aged) if aged is not None
            else None if read is None else whole_s(now - read))
     return {
         "harness": row.harness,
@@ -754,6 +760,8 @@ def row_text(row: Mapping[str, Any], clock: _Clock, *, history_days: int) -> str
         if row["full_at"] is not None:
             said += f"; fills at this rate at {clock(row['full_at'])}, before it resets"
         return said + "."
+    if why_code == WHY_NOT_REPORTED:
+        return f"{name} not reported since {clock(row['read_at'])}."
     if why_code == WHY_RESET:
         return f"{name} has reset since, at {clock(row['resets_at'])}, and hasn't been read since."
     if why_code == WHY_RESET_NO_TIME:
@@ -939,7 +947,8 @@ __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "r
            "SESSIONS_MAX", "SESSIONS_OFFS", "cut_work_dir", "open_redaction", "session_row",
            "sessions_part",
            "HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
-           "STALE_S", "TOO_NEW", "WHYS", "index_state", "last_pass", "limit_id",
+           "STALE_S", "TOO_NEW", "WHYS", "WHY_NOT_REPORTED", "index_state",
+           "last_pass", "limit_id",
            "limit_row", "limits_part", "local_moment", "machine_zone", "money", "number",
            "offset_text", "pass_step", "today_part", "utc", "whole_s", "why", "zone_name",
            "CHILD", "CHILD_ERROR_LOGGED_CHARS", "CHILD_LINES", "GRACE_S", "KILL_S",

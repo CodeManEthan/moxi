@@ -215,6 +215,18 @@ def test_the_example_readings_give_four_whole_rows_with_their_codes_and_ages(env
                           ("codex", "codex", "5h"), ("codex", "codex", "7d")]
 
 
+def test_a_window_no_longer_reported_has_its_code_and_words(env):
+    put(codex(4.0, 300, NOW - 6 * 3600, NOW - 13 * 3600),
+        codex(9.0, 10080, NOW + 3 * 86400, NOW - 60))
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    rows = {(row["harness"], row["window"]): row for row in found.structured["limits"]}
+    five = rows[("codex", "5h")]
+    assert (five["state"], five["why"], five["read_age_s"], five["stale"]) == (
+        "reset", "not-reported", None, False)
+    assert "5-hour not reported since 03:20." in found.text
+    assert "Codex, read 1 min ago:" in found.text
+
+
 #: One reading for each row of the row rule: (limit id, percent, reset from now or None)
 #: and what its row gives: state, why, used_percent, resets_at given, resets_in_s.
 ROW_RULE = [

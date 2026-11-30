@@ -87,6 +87,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from moxi import exit as codes
+from moxi import times
 from moxi.config import ConfigError
 
 #: How many model ids `prices update` names per change before it counts the rest.
@@ -354,7 +355,7 @@ def _cell(row: Any, now: float) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
-    from .limits import dollars, format_reset
+    from .limits import NOT_REPORTED, dollars, format_reset
 
     shown = dollars(row.extra)
     extra = ""
@@ -367,6 +368,8 @@ def _cell(row: Any, now: float) -> str:
             text += f", full by {format_reset(row.full_at, now)}"
         return text + extra
     if row.state == "reset":
+        if row.reason == NOT_REPORTED:
+            return f"{row.label} not reported since {times.near(row.seen_at, now=now)}"
         return f"{row.label} reset since the last reading{extra}"
     return f"{row.label} unavailable ({row.reason}){extra}"
 

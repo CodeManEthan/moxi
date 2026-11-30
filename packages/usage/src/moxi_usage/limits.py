@@ -80,7 +80,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -120,6 +120,8 @@ _WORDS = re.compile(r"[_-]|(?<=[a-z])(?=[A-Z])")
 _MTIME_SLACK = 60.0
 
 NO_TURNS = "turns is not installed"
+NOT_REPORTED = ("not reported since the last reading: newer readings of this limit "
+                "name no such window")
 
 
 # --- results --------------------------------------------------------------------------
@@ -570,6 +572,13 @@ def harness_rows(harness: str, found: list[Reading], *, now: float, days: float,
         by_window.setdefault(reading.window, []).append(reading)
     rows = [window_row(harness, group, now=now, projection_minutes=projection_minutes)
             for group in by_window.values()]
+    newest: dict[str, float] = {}
+    for reading in found:
+        newest[reading.limit_id] = max(newest.get(reading.limit_id, float("-inf")),
+                                       _reported_at(reading))
+    rows = [replace(row, reason=NOT_REPORTED, age_s=UNKNOWN)
+            if row.state == RESET and row.seen_at < newest[row.limit_id] else row
+            for row in rows]
     main = MAIN_LIMIT[harness]
     for minutes in (FIVE_HOUR, SEVEN_DAY):
         if (harness, main, minutes) not in by_window:
@@ -1610,5 +1619,6 @@ def _room_answer(harness: str, *, has_room: bool, reason: str,
 __all__ = ["limits", "window", "readings", "current", "Limits", "Window", "Readings", "Pace",
            "Current", "Row", "Pull", "pick", "row_state",
            "project", "period", "opened", "label", "dollars", "harness_rows", "window_row",
-           "FRESH", "RESET", "UNAVAILABLE", "Rule", "LimitMark", "RuleError", "rule",
+           "FRESH", "RESET", "UNAVAILABLE", "NOT_REPORTED", "Rule", "LimitMark",
+           "RuleError", "rule",
            "check_rule", "room", "Room", "WindowRoom"]
