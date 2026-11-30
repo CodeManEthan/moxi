@@ -27,8 +27,9 @@ A file that can't be written leaves the record as it is; the next write to the l
 writes the file again.
 
 What a file lists is what `showing` gives for the same state: the questions each with
-who asked it and when, and the rulings each with its pointer and what it replaces or
-takes back.
+who asked it and when, the rulings each with its pointer, the operator's words kept
+with it, the question or decision it answers with the option it chose, and what it
+replaces or takes back.
 
 **The register.** `rulings.md` holds the rulings of substance: the ones that say what is
 built. An act on the process (a parking, a withdrawal, a move or a taking back)
@@ -52,7 +53,7 @@ from pathlib import Path
 from moxi import files
 
 from . import questions as asked
-from . import closing, folders, leads, log, ruling, showing
+from . import answering, closing, folders, leads, log, ruling, showing
 from . import numbers as counted
 from . import state as states
 from .errors import RoundsError, UnfencedTest
@@ -260,7 +261,8 @@ def _rulings(shown_as: dict) -> list[str]:
     for one in listed:
         said = one["rules"] if one["text"] is None else one["text"]
         lines += _item(f"{one['id']}: {said}")
-        for line in _ruling_facts(one, kind=True):
+        for line in [*answering.lines(one["said"], one["answers"]),
+                     *_ruling_facts(one, kind=True)]:
             lines += _item(line, indent="  ")
     return lines
 
@@ -450,15 +452,16 @@ def rulings(project: str, project_events: Iterable[dict]) -> str:
              "written again whole after every write to it. Edits to this file are "
              "lost.",
              "", f"# Rulings of {project}", "", count]
-    sentences = {question["id"]: question["text"] for question in shown_as["questions"]}
     for one in entries:
         marks = [f"{called} {one[key]}" for key, called in (
             ("replaced_by", "replaced by"), ("revoked_by", "taken back by"))
             if one[key] is not None]
         lines += ["", f"## {one['id']}{f' ({marks[0]})' if marks else ''}", "",
                   *_lines(one["rules"] if one["text"] is None else one["text"]), ""]
-        if one["rules"] in sentences:
-            lines += _item(f"answers {one['rules']}: {sentences[one['rules']]}")
+        for line in answering.lines(one["said"], one["answers"]):
+            lines += _item(line)
+        if one["answers"] is not None:
+            # The question it answers is named on its own line.
             one = {**one, "rules": None}
         # What replaced it or took it back is in its heading.
         for line in _ruling_facts({**one, "replaced_by": None, "revoked_by": None},

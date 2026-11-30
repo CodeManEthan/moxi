@@ -142,6 +142,9 @@ class Ruling:
     #: while it stands. A ruling with either is read by nothing but a listing.
     replaced_by: str | None = None
     revoked_by: str | None = None
+    #: The operator's words, and the ask they answered, as whoever heard them wrote
+    #: them down; None when none were kept.
+    said: str | None = None
 
 
 @dataclass(frozen=True)
@@ -541,7 +544,8 @@ def _ruling_recorded(state: State, event: dict) -> None:
         scope=tuple(copy.deepcopy(event.get("scope") or [])),
         actor=event["actor"], at=event["at"], chose=event.get("chose"),
         question=event.get("question"), covers=tuple(event.get("covers") or ()),
-        supersedes=event.get("supersedes"), revokes=event.get("revokes")))
+        supersedes=event.get("supersedes"), revokes=event.get("revokes"),
+        said=event.get("said")))
     # A ruling of a question is the whole of its change: nothing else is written for
     # it, so a verb stopped after this event has left the question ruled.
     if event.get("question") is not None:

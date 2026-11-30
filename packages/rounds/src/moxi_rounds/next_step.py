@@ -603,7 +603,8 @@ def _group_lines(said: dict, group: dict) -> list[str]:
     if group.get("stepped") is not None:
         lines.append(f"stepped up: from {group['stepped']['was']} at its opening, by the "
                      f"checklist marks {', '.join(group['stepped']['marked'])}")
-    lines += [commission_block.line(one) for one in group.get("changed", ())]
+    lines += [line for one in group.get("changed", ())
+              for line in commission_block.lines(one)]
     if group["built"]:
         if "pass" in group:
             lines.append(_pass_line(group))

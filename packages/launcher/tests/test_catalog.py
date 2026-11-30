@@ -27,11 +27,11 @@ def nothing(module: str) -> bool:
 CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed_tools",
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
-               "resume"}
+               "resume", "max_budget_usd"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "update_check", "skip_git_check", "trust_cwd"}
-LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "identity", "scope", "director",
-                 "takes_policy_directors",
+LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "identity", "scope",
+                 "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
@@ -92,6 +92,11 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("codex", "approval", "on-request"),
     ("grok", "permission_mode", "default"),
     ("grok", "sandbox_profile", ""),
+    ("muse", "approval_mode", "on-request"),
+    ("muse", "permission_profile", ""),
+    ("muse", "disable_approval", False),
+    ("muse", "disable_sandbox", False),
+    ("muse", "sandbox_network", "proxy-only"),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -104,7 +109,9 @@ def test_only_the_posture_rows_are_posture():
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
                        ("claude", "disallowed_tools"), ("codex", "sandbox"),
                        ("codex", "approval"), ("grok", "permission_mode"),
-                       ("grok", "sandbox_profile")}
+                       ("grok", "sandbox_profile"), ("muse", "approval_mode"),
+                       ("muse", "permission_profile"), ("muse", "disable_approval"),
+                       ("muse", "disable_sandbox"), ("muse", "sandbox_network")}
 
 
 def test_the_owned_rows():
@@ -117,9 +124,9 @@ def test_the_owned_rows():
 
 
 def test_remote_control_is_interactive_only_and_every_other_claude_row_prints_too():
+    only = {"remote_control": {"interactive"}, "max_budget_usd": {"print"}}
     for row in catalog.load("claude"):
-        expected = {"interactive"} if row.name == "remote_control" else {"interactive",
-                                                                           "print"}
+        expected = only.get(row.name, {"interactive", "print"})
         assert set(row.modes) == expected, row.name
 
 

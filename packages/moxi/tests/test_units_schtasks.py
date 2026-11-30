@@ -347,6 +347,14 @@ def test_an_interval_is_written_in_minutes_or_whole_hours(w, every, interval):
     assert root.find(".//t:Repetition/t:Interval", N).text == interval
 
 
+def test_a_timer_with_stop_process_lets_its_detached_children_leave_the_job(w):
+    _, _, root = render(w, spec("timer", stop="process"))
+    line = args(root)
+    assert "--stop process --" in line and "--restart" not in line
+    _, _, plain = render(w, spec("timer"))
+    assert "--stop" not in args(plain)
+
+
 def test_a_switchless_timer_runs_the_gate_without_if(w):
     _, _, root = render(w, spec("timer", switch=None))
     assert "--if" not in args(root)

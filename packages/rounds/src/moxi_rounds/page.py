@@ -117,6 +117,13 @@ WAIT = lb.Out("table", items={
     "report": _s("scrub"), "by": _s(), "at": _s(),
 })
 
+#: What a ruling answers: the question's or decision's id and sentence, the key or
+#: `accept` or `reject` it chose, and that option's line; null for a ruling that answers
+#: none.
+ANSWERED = lb.Out("table", nullable=True, items={
+    "id": TEXT, "text": _s("scrub"), "chose": _s(), "line": _s("scrub"),
+})
+
 #: What waits on the operator. Parked questions are not put to the operator: they are
 #: listed apart, in `parked_questions`, and counted in `parked`.
 WAITING = lb.Out("table", items={
@@ -180,9 +187,11 @@ EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "b
 FINDINGS = lb.Out("table", items={"blocker": INT, "major": INT, "minor": INT,
                                   "note": INT})
 
-#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when.
+#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when,
+#: the operator's words kept with it (`said`), and what it answers.
 RULING = lb.Out("table", nullable=True, items={
-    "id": TEXT, "text": _s("scrub"), "record": _s("scrub"), "actor": _s(), "at": _s()})
+    "id": TEXT, "text": _s("scrub"), "record": _s("scrub"), "actor": _s(), "at": _s(),
+    "said": _s("scrub"), "answers": ANSWERED})
 
 #: A step's record: its head (round, column, stage, the cell's state and word) and each
 #: section, empty or null when it has nothing. Keys of a card and of a waiting item's
@@ -246,7 +255,8 @@ RECORD = lb.Out("table", nullable=True, items={
     "kept": INT,
     "rulings": INT,
     "newest_rulings": _list(lb.Out("table", items={"id": TEXT, "text": _s("scrub"),
-                                                   "at": _s()})),
+                                                   "at": _s(), "said": _s("scrub"),
+                                                   "answers": ANSWERED})),
     "phrase": PHRASE,
     "ended": lb.Out("table", nullable=True, items={"how": _s(), "at": _s()}),
     "ends": _list(lb.Out("table", items={"stage": TEXT, "how": TEXT})),

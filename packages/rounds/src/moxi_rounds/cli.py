@@ -20,8 +20,8 @@
     moxi rounds ask ROUND|PROJECT ID --prepared FILE [--as NAME]
     moxi rounds ask ROUND --adopt P<n> [--blocks LIST [--record PTR]] [--as NAME]
     moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR] [--as NAME]
-    moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--chose K]
-                     [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
+    moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--said SAID]
+                     [--chose K] [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
                      [--until WHAT] [--supersedes C<n>|S<n>] [--as NAME]
     moxi rounds mark ROUND Q<n> --blocks LIST|all | --reopen [--as NAME]
     moxi rounds mark ROUND --flow NAME [--as NAME]
@@ -160,8 +160,9 @@ stopped run, and refuses any other folder at either place, naming it. It prints 
 commission block, which goes first in the builder's brief: the build's folders, the
 commands the builder runs, who finishes and after what, what the build step reads, the
 rulings the design cites for the stage as they stand now, the slices, the operator's
-skips and the repo's `brief` lines. Then it tells the lead which standing rulings name
-the repo in their scope and are cited by no row. `next` prints, with a stage whose
+skips, and the brief lines: `defaults.brief`'s, then the repo's own `brief`. Then it
+tells the lead which standing rulings name the repo in their scope and are cited by no
+row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
@@ -459,7 +460,9 @@ def _left(opened) -> list[str]:
 
 def _declare_rule(verbs) -> None:
     said = ("Record a ruling of the operator's: one plain sentence, with a pointer to "
-            "where the operator said it. On a round it is the round's own; with --standing, or on "
+            "where the operator said it and, in --said, the operator's own words and "
+            "the ask they answered; a sentence given with --text is refused without "
+            "them. On a round it is the round's own; with --standing, or on "
             "a project, it goes in the project's register and outlasts the round. With "
             "an ITEM it rules a question: answers it, parks it, narrows what it holds "
             "up, or withdraws it. A later ruling corrects an earlier one: with "
@@ -504,6 +507,11 @@ def _declare_rule(verbs) -> None:
                              "page; a ruling without one is refused")
     parser.add_argument("--text", metavar="TEXT",
                         help="the ruling, in a sentence or a few that read on their own")
+    parser.add_argument("--said", metavar="SAID", help=(
+        "the operator's words, and the ask they answered where no question on record holds "
+        "it, copied unchanged as whoever heard them wrote them, as "
+        "'Asked: \"...\" Said: \"...\"'; up to 2,000 characters, a quote and not a "
+        "transcript; any ruling takes it, and one given with --text is refused without it"))
     parser.add_argument("--chose", metavar="K",
                         help="with Q<n>, the key of the option the operator chose, one the "
                              "question offers now; with no --text the option's line "
@@ -537,7 +545,7 @@ def _rule(args, out) -> int:
                         text=args.text, reason=args.reason, standing=args.standing,
                         scope=args.scope, stages=args.stages, item=args.item,
                         until=args.until, chose=args.chose,
-                        supersedes=args.supersedes)
+                        supersedes=args.supersedes, said=args.said)
     for line in _recorded(ruled):
         print(line, file=out)
     if ruled.long:
@@ -554,14 +562,16 @@ def _rule(args, out) -> int:
 
 def _recorded(ruled) -> list[str]:
     """What is printed for a ruling just recorded: its id and its sentence, exactly as
-    the log now holds it, or what it rules when it has no sentence; the sentence of
-    the question it answers; and what else the ruling changed."""
-    from . import stages
+    the log now holds it, or what it rules when it has no sentence; the operator's
+    words kept with it, a line break in them indented under its label; the sentence
+    of the question or decision it answers, and the option it chose; and what else the
+    ruling changed."""
+    from . import answering, stages
 
     lines = [f"Recorded as {ruled.id}: "
              f"{ruled.event['rules'] if ruled.text is None else ruled.text}"]
-    if ruled.answers is not None:
-        lines.append(f"in answer to {ruled.answers[0]}: {ruled.answers[1]}")
+    lines += [line.replace("\n", "\n  ")
+               for line in answering.lines(ruled.said, ruled.answers)]
     if "covers" in ruled.event:
         stage = ruled.event["rules"].rpartition(":")[2]
         past = ", ".join(ruled.event["covers"]) or "no question, since none holds it"

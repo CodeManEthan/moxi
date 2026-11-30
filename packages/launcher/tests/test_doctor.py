@@ -38,10 +38,13 @@ def rows_for(read) -> dict[str, Row]:
 def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok"}
+    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok",
+                         "catalog.muse"}
     assert all(row.module == "launcher" and row.state == "ok" for row in rows.values())
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
+    assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
+                                           "--help (muse 2.1.314)")
 
 
 def test_a_removed_flag_fails_with_a_fix():
@@ -98,7 +101,7 @@ def test_the_announcement_names_these_rows():
     from moxi_launcher import module
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
-    assert catalog.HARNESSES == ("claude", "codex", "grok")
+    assert catalog.HARNESSES == ("claude", "codex", "grok", "muse")
 
 
 # -- keep-warm.timer ---------------------------------------------------------------------
@@ -142,7 +145,8 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     monkeypatch.setattr(joiner, "cache_api", lambda: cache())
     helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
-    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "keep-warm.timer"]
+    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
+                     "keep-warm.timer"]
 
 
 def test_the_row_is_absent_without_cache():

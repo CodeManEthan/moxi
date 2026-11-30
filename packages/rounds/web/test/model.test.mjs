@@ -366,10 +366,12 @@ test("a decision's, a job's and a ruling's popover words", () => {
                                                             by: "B1 build checker", report: "build/v1.md", at: null } }, ctx);
   assert.deepEqual([job.title, job.sub, job.lines], ["Job B1.W1", "a", ["Asked by B1 build checker in build/v1.md.",
                                                                        "It holds the round's close."]]);
-  const one = { id: "C1", text: "ruled", record: "abc@2026", actor: "lead", at: "2026-11-21T09:00:00Z" };
+  const one = { id: "C1", text: "ruled", record: "abc@2026", actor: "lead", at: "2026-11-21T09:00:00Z",
+                said: "yes, both", answers: { id: "P1", text: "Both?", chose: null, line: null } };
   const ruling = itemView({ what: "ruling", holder: "kestrel", ruling: one, replaced_by: null }, ctx);
   assert.deepEqual([ruling.title, ruling.sub, ruling.text, ruling.lines],
-                   ["Ruling C1", "kestrel, the project", "ruled", ["Recorded abc@2026.", "Ruled 09:00."]]);
+                   ["Ruling C1", "kestrel, the project", "ruled",
+                    ["Said: yes, both", "Answers P1: Both?", "Recorded abc@2026.", "Ruled 09:00."]]);
   const replaced = itemView({ what: "ruling", holder: "kestrel/a", ruling: one,
                               replaced_by: { ...one, id: "C4", text: "ruled again" } }, ctx);
   assert.deepEqual([replaced.title, replaced.sub, replaced.lines.at(-1)], ["Ruling C1", "a", "Replaced by C4: ruled again"]);
@@ -397,6 +399,25 @@ test("a round's card, open and closed", () => {
   assert.ok(!facts(open).some((one) => one.startsWith("left at finish")));
   const left = cardView({ name: "kestrel/c", project: "kestrel", description: "c", kept: 2, rulings: 0 }, ctx);
   assert.ok(facts(left).includes("left at finish 2 (moxi rounds show lists each)"));
+});
+
+test("a round's card prints each newest ruling with the operator's words and what it answers", () => {
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const card = cardView({ name: "kestrel/a", project: "kestrel", rulings: 3, newest_rulings: [
+    { id: "C3", text: "Times follow the settings in prose.", at: "2026-11-21T09:00:00Z",
+      said: "prose yes,\nparsed rows no", answers: { id: "Q2", text: "Do times follow the settings?", chose: null, line: null } },
+    { id: "C2", text: "new", at: "2026-11-21T08:00:00Z", said: null,
+      answers: { id: "Q1", text: "Which name?", chose: "new", line: "the new name" } },
+    { id: "C1", text: "Exports keep a header row.", at: "2026-11-21T07:00:00Z", said: null, answers: null },
+  ] }, ctx);
+  const rulings = card.sections.find((one) => one.head === "Newest rulings");
+  assert.deepEqual(rulings.rows.map((row) => row.map((one) => one.text).join("")), [
+    "C3 Times follow the settings in prose. 09:00", "Said: prose yes,\nparsed rows no",
+    "Answers Q2: Do times follow the settings?",
+    "C2 new 08:00", "Answers Q1: Which name?", "Chose new: the new name",
+    "C1 Exports keep a header row. 07:00",
+  ]);
+  assert.deepEqual(rulings.rows[1], [{ text: "Said: prose yes,\nparsed rows no", tone: "dim", keepsBreaks: true }]);
 });
 
 test("a strip card: its words and the step it opens", () => {

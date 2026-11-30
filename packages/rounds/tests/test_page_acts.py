@@ -68,7 +68,7 @@ def kit(git_repo, tmp_path, write_config, capsys):
                blocks="B2")
     asking.ask(PROJECT, "Which zone are times shown in?", by="atlas-lead", origin=SAID,
                options=["a=the reader's", "b=UTC"])
-    ruling.rule(PROJECT, text="Times are shown in the reader's zone.", record=SAID,
+    ruling.rule(PROJECT, text="Times are shown in the reader's zone.", said="the operator's words", record=SAID,
                 by="atlas-lead", at=S1_AT)
     made = commissioning.commission(ROUND, "B1", builder="builder-1", by="atlas-lead")
     tree = type(git_repo)(made.worktree)
@@ -87,7 +87,7 @@ def kit(git_repo, tmp_path, write_config, capsys):
                        flow="fix")
     asking.ask(ENDED, "Is the ledger closed monthly?", by="atlas-lead", origin=SAID,
                options=CHOICE)
-    ruling.rule(ENDED, text="The ledger closes on the first.", record=SAID,
+    ruling.rule(ENDED, text="The ledger closes on the first.", said="the operator's words", record=SAID,
                 by="atlas-lead", at=LEDGER_AT)
     dropping.drop(ENDED, by="operator", record=SAID, run_by="atlas-lead",
                   withdraw_questions=True)
@@ -121,6 +121,8 @@ def refused(call, *args, **more) -> list:
 
 def pick(target=ROUND, item="Q1", *, record=None, **more):
     """The page's call for an answer: an option picked, or the operator's own words."""
+    if more.get("text") is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(target, item=item, record=minted() if record is None else record,
                        by=actors.default(), wait_s=more.pop("wait_s", WAIT_S), **more)
 

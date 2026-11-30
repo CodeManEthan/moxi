@@ -7,22 +7,24 @@ launched.
                           [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
-    moxi launcher log [--table runs|exits|holds|declarations] [--limit N] [--before TIME]
-                      [--json]
+    moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N]
+                      [--before TIME] [--json]
     moxi launcher presets [list | show NAME | check] [--project KEY] [--json]
     moxi launcher presets set seat|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]
-    moxi launcher presets remove seat|project NAME [--json]
+    moxi launcher presets set rotation NAME [KEY=VALUE ...] [--unset KEY ...] [--json]
+    moxi launcher presets remove seat|project|rotation NAME [--json]
     moxi launcher catalog [HARNESS] [--json]
     moxi launcher handoff dir [--json]
     moxi launcher handoff take [FILE] [--key KEY] [--json]
     moxi launcher handoffs [--key KEY] [--json]
     moxi launcher deliver REQUEST_ID --pid PID
+    moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
     moxi launcher relaunch --status RUN [--json]
     moxi launcher relaunch --stop RUN [--json]
     moxi launcher relaunch --from-record RUN [--json]
-    moxi launcher exit-session SESSION_ID [--dry-run] [--json]
+    moxi launcher exit-session SESSION_ID|REQUEST_ID [--dry-run] [--json]
     moxi launcher exits [--limit N] [--before TIME] [--json]
     moxi launcher sessions [--limit N] [--before TIME] [--json]
     moxi launcher resume SESSION_ID [--slot N] [--brief TEXT | --brief-file FILE | --plain]
@@ -34,15 +36,26 @@ launched.
     moxi launcher keep-warm --session ID [--dry-run] [--json]
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
-    moxi launcher show [SESSION_ID] [--json]
+    moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
+    moxi launcher queue add --brief-file FILE [--id ID] [--harness H[,H...]|any]
+                      [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
+                      [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
+                      [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
+                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--json]
+    moxi launcher queue tick [--json]
+    moxi launcher queue list [--json]
+    moxi launcher queue show JOB [--json]
+    moxi launcher queue hold JOB [--reason TEXT] [--json]
+    moxi launcher queue release JOB [--json]
+    moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
 nothing. `declare` is the step an agent runs before it launches another agent: it tests
 the name the launch takes, checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
-launches, newest first, or with `--table` the runs, the exits, the holds or the
-declarations. `presets` lists, shows or checks the seats and project presets, and with
+launches, newest first, or with `--table` the runs, the exits, the holds, the
+declarations or the run queue's events. `presets` lists, shows or checks the seats and project presets, and with
 `--project KEY` lists a project's agents beside the seat of each. `presets set` writes the
 rows it is given to one seat or project preset, making it when the file lacks it, and
 removes the rows `--unset` names, keeping every other byte of the file; each value is read
@@ -52,7 +65,8 @@ records a handoff as picked, this session's waiting one when no FILE is named, s
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
 for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal:
 the detached process that sends a terminal launch's
-first turn.
+first turn. `wait` is internal too: a headless launch's waiter, which runs its harness and
+writes its end.
 
 The acts on a launched session: `relaunch` arms a relaunch of this session (`--self`), or
 relaunches another as one of its directors with a handoff for its new session, shows a
@@ -74,6 +88,10 @@ whose current session is ID;
 takes its reads and writes nothing. `keep-warm hold`, `release` and `holds` open, release
 and list this session's named holds. `show` shows a launched session's relaunch, recycle
 and keep-warm state, and whether it needs a look.
+
+`queue add` queues a launch to wait its turn: a brief, copied in, and the launch's settings
+beside it. `queue show` shows one job, `queue hold` and `release` hold a waiting job by hand
+and let it go, and `queue remove` takes a job out (`--end` ends a running job's run first).
 
 `run` and `preview` keep what this parser does not know as `rest`, and read it again
 against the catalog of the harness the launch starts: the one `--harness` names, else the
@@ -106,7 +124,7 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 #: The tables `log --table` lists besides the launches.
-TABLES = ("runs", "exits", "holds", "declarations")
+TABLES = ("runs", "exits", "holds", "declarations", "queue")
 #: The verbs that take the catalog's flags. Their parser is the launcher's rows plus the
 #: chosen harness's catalog, read with `parse_known_args`, so an unknown flag passes on.
 LAUNCH_VERBS = ("run", "preview")
@@ -324,13 +342,14 @@ def _log(args: argparse.Namespace, prog: str) -> int:
         print("no launches", file=sys.stderr)
         return codes.OK
     after = store.stale_after_s()
-    for row in rows:
-        print(log_line(row, stale=row.stale(after)))
+    for row, end in rows:
+        print(log_line(row, stale=row.stale(after), end=end))
     return codes.OK
 
 
-def _log_rows(limit: int | None, before: str | None) -> list:
-    from . import store
+def _log_rows(limit: int | None, before: str | None
+              ) -> list[tuple[store.LaunchRow, str | None]]:
+    from . import live, store
 
     try:
         conn = store.connect(create=False)
@@ -339,13 +358,15 @@ def _log_rows(limit: int | None, before: str | None) -> list:
     except core_store.StoreError:
         return []
     try:
-        return store.log(conn, limit=limit, before=before)
+        return [(row, live.end_words(conn, row))
+                for row in store.log(conn, limit=limit, before=before)]
     finally:
         conn.close()
 
 
 def _log_table(args: argparse.Namespace) -> int:
-    """`log --table runs|exits|holds|declarations`: that table's rows, newest first."""
+    """`log --table runs|exits|holds|declarations|queue`: that table's rows, newest
+    first."""
     from . import store
 
     if args.json:
@@ -374,9 +395,12 @@ def _log_table(args: argparse.Namespace) -> int:
 def table_line(table: str, row) -> str:
     """One row of `log --table` as it prints: a run with when it was made, an exit as
     `exits` prints it, a hold with when it was opened and whether it is still open, a
-    declaration with its name, kind, owner and the launch that used it."""
-    from . import exits, relaunch
+    declaration with its name, kind, owner and the launch that used it, a queue event with
+    its job, kind and words."""
+    from . import exits, queue_store, relaunch
 
+    if table == "queue":
+        return queue_store.event_line(row)
     if table == "declarations":
         used = f"used by {row.request_id}" if row.request_id else "unused"
         new = ", new" if row.new else ""
@@ -390,12 +414,15 @@ def table_line(table: str, row) -> str:
     return f"{row.opened_at[:19]}Z  {row.name}  launch {row.request_id}  {shut}"
 
 
-def log_line(row, *, stale: bool = False) -> str:
+def log_line(row, *, stale: bool = False, end: str | None = None) -> str:
     """One launch as `log` prints it: when, request id, harness and target, the state
-    (its reason, and whether it reads as stale), the preset and the directory."""
+    (its reason, whether it reads as stale, and how its process ended), the preset and
+    the directory."""
     state = row.state + (f" ({row.reason})" if row.reason else "")
     if stale:
         state += ", stale"
+    if end:
+        state += f", {end}"
     preset = f"{row.preset_kind}.{row.preset_name}" if row.preset_name else "-"
     return (f"{row.created_at[:19]}Z  {row.request_id}  {row.harness}/{row.target}  "
             f"{state}  {preset}  {row.cwd}")
@@ -415,22 +442,82 @@ def _presets(args: argparse.Namespace, prog: str) -> int:
     if args.action == "check":
         return _presets_check(args, presets)
     if args.action == "set":
+        if args.kind == "rotation":
+            return _rotation_set(args)
         return _presets_set(args, presets)
     if args.action == "remove":
+        if args.kind == "rotation":
+            return _rotation_remove(args)
         return _presets_remove(args, presets)
     found = presets.read()
     if args.action == "show":
         return _presets_show(args, found)
+    from . import rotation
+
+    entries = rotation.entries(found)
     if args.json:
         print(_dump({"file": str(found.path), "defaults": dict(found.defaults),
-                     "presets": [_preset_json(p) for p in found.all()]}))
+                     "presets": [_preset_json(p) for p in found.all()],
+                     "rotation": [e.as_json() for e in entries]}))
         return codes.OK
-    if not found.all():
+    if not found.all() and not entries:
         print(f"no presets in {found.path}", file=sys.stderr)
         return codes.OK
     for preset in found.all():
         print(f"{preset.where:<28} {str(preset.harness or '-'):<8} {_place(preset)}")
+    if entries:
+        problems = _rotation_problems(found)
+        for item in entries:
+            print(rotation.line(item, [p for p in problems if p.where == item.where]))
     return codes.OK
+
+
+def _rotation_problems(found) -> list:
+    """Every rotation entry's problems, the limit rules checked by usage where it loads."""
+    from . import room, rotation
+
+    return rotation.check(found, check_rule=room.rule_checker())
+
+
+def _rotation_set(args: argparse.Namespace) -> int:
+    from . import room, rotation
+
+    values = {key: rotation.parse_value(key, value)
+              for key, value in (row.split("=", 1) for row in args.rows)}
+    unset = list(dict.fromkeys(args.unset or ()))
+    _set_rows_ok({k: "x" for k in values}, unset)
+    saved = rotation.save(args.name, values, unset, check_rule=room.rule_checker())
+    outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"
+    if args.json:
+        print(_dump({"outcome": outcome, "kind": "rotation", "name": args.name,
+                     "file": str(_presets_path()), "set": list(values), "unset": unset,
+                     "entry": saved.entry.as_json(),
+                     "warnings": [p.as_json() for p in saved.warnings]}))
+    elif not saved.changed:
+        print(f"{saved.entry.where}: unchanged, already as given")
+    else:
+        print(f"{saved.entry.where}: {outcome}")
+    for problem in saved.warnings:
+        print(f"{problem} [{problem.code}]", file=sys.stderr)
+    return codes.OK
+
+
+def _rotation_remove(args: argparse.Namespace) -> int:
+    from . import rotation
+
+    removed = rotation.remove(args.name)
+    if args.json:
+        print(_dump({"outcome": "removed", "file": str(_presets_path()),
+                     "kind": "rotation", **removed.as_json()}))
+    else:
+        print(f"{removed.where}: removed")
+    return codes.OK
+
+
+def _presets_path():
+    from . import presets
+
+    return presets.path()
 
 
 def _preset_json(preset) -> dict:
@@ -452,6 +539,8 @@ def _presets_show(args: argparse.Namespace, found) -> int:
     from . import agent_names, catalog, presets
 
     kind, _, name = args.name.partition(".")
+    if kind == "rotation" and name:
+        return _rotation_show(args, found, name)
     if kind in presets.KINDS and name:
         shown = [found.get(kind, name)]
     else:
@@ -486,8 +575,25 @@ def _presets_show(args: argparse.Namespace, found) -> int:
     return codes.OK
 
 
+def _rotation_show(args: argparse.Namespace, found, name: str) -> int:
+    from . import catalog, rotation
+
+    values = found.rotation.get(name)
+    if values is None:
+        raise rotation.NoEntry(name)
+    item = rotation.entry(name, values)
+    if args.json:
+        print(_dump([{"kind": "rotation", **item.as_json()}]))
+        return codes.OK
+    print(f"[{item.where}]")
+    for key, value in values.items():
+        print(f"{key} = {catalog.toml_literal(value)}")
+    return codes.OK
+
+
 def _presets_check(args: argparse.Namespace, presets) -> int:
     problems = presets.check()
+    problems += _rotation_problems(presets.read())
     errors = [p for p in problems if p.level == presets.ERROR]
     if args.json:
         print(_dump({"file": str(presets.path()), "ok": not errors,
@@ -595,7 +701,10 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
             elif row["name"] == catalog.EXTRA:
                 where = "the words after --"
             elif not row["offered"]:
-                where = row["unoffered"] or f"needs {row['requires']}"
+                needs = row["requires"]
+                if isinstance(needs, list):
+                    needs = " and ".join(needs)
+                where = (row["unoffered"] or (f"needs {needs}" if needs else "retired")) + "."
             else:
                 where = row["option"] or ""
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
@@ -691,6 +800,31 @@ def _picked(key: str) -> list[str]:
 
 
 # -- deliver ------------------------------------------------------------------------------
+
+
+def _wait(args: argparse.Namespace, prog: str) -> int:
+    from . import tick, waiter
+
+    lock = Path(args.db).parent / tick.LOCK_NAME
+
+    def after(conn, request_id: str, detail: dict) -> None:
+        tick.on_run_end(conn, request_id, detail, lock=lock)
+
+    if args.slot:
+        return tick.follow_slot(args.request_id, db=args.db, after=after)
+    if not (args.log and args.cwd and args.argv):
+        print(f"{prog} wait: a headless waiter needs --log, --cwd and --argv",
+              file=sys.stderr)
+        return codes.USAGE
+    try:
+        command = json.loads(args.argv)
+    except ValueError:
+        command = None
+    if not isinstance(command, list) or not all(isinstance(w, str) for w in command):
+        print(f"{prog} wait: --argv is not a JSON list of strings", file=sys.stderr)
+        return codes.USAGE
+    return waiter.run(args.request_id, db=args.db, log=args.log, cwd=args.cwd,
+                      command=command, after=after)
 
 
 def _deliver(args: argparse.Namespace, prog: str) -> int:
@@ -839,6 +973,40 @@ def _declare(args: argparse.Namespace, prog: str) -> int:
                                  approved=args.approved), args)
 
 
+def _queue(args: argparse.Namespace, prog: str) -> int:
+    from . import queue
+
+    if args.action == "add":
+        asked = queue.Asked(
+            brief_file=args.brief_file, job_id=args.id, harness=args.harness,
+            model=args.model, effort=args.effort, cwd=args.cwd,
+            add_dir=tuple(args.add_dir or ()), target=args.target, work=args.work,
+            after=tuple(args.after or ()), pre_merge=tuple(args.pre_merge or ()),
+            one_per=args.one_per, chain=args.chain, notify=args.notify,
+            preset=args.preset, run_limit_s=args.run_limit_s,
+            run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
+            keep_open=True if args.keep_open else None,
+            wall_clock_s=args.wall_clock_s, again=args.again,
+            declaration=args.declaration, caller_cwd=os.getcwd())
+        return _said(queue.add(asked), args)
+    if args.action == "tick":
+        from . import tick
+
+        done = tick.tick()
+        return _said(queue.Said(done.lines, done.data, done.exit_code), args)
+    if args.action == "list":
+        from . import tick
+
+        return _said(tick.listing(), args, shown=True)
+    if args.action == "show":
+        return _said(queue.show(args.job), args, shown=True)
+    if args.action == "hold":
+        return _said(queue.hold(args.job, reason=args.reason), args)
+    if args.action == "release":
+        return _said(queue.release(args.job), args)
+    return _said(queue.remove(args.job, end=args.end), args)
+
+
 def _state(args: argparse.Namespace, prog: str) -> int:
     from . import state
 
@@ -855,6 +1023,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "handoff": _handoff,
     "handoffs": _handoffs,
     "deliver": _deliver,
+    "wait": _wait,
     "relaunch": _relaunch,
     "exit-session": _exit_session,
     "exits": _exits,
@@ -867,6 +1036,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "clear-expired": _clear_expired,
     "keep-warm": _keep_warm,
     "show": _state,
+    "queue": _queue,
 }
 
 
@@ -947,11 +1117,11 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
 
     log = verbs.add_parser("log", help="list launches, newest first",
                            description="List launches from the launch log, newest first, or "
-                                       "with --table the runs, exits, holds or "
-                                       "declarations.")
+                                       "with --table the runs, exits, holds, "
+                                       "declarations or the run queue's events.")
     log.add_argument("--table", choices=("launches", *TABLES), default="launches",
-                     help="the table to list: launches (the default), runs, exits, holds "
-                          "or declarations")
+                     help="the table to list: launches (the default), runs, exits, "
+                          "holds, declarations or queue (the run queue's events)")
     log.add_argument("--limit", type=int, metavar="N", help="list at most N launches")
     log.add_argument("--before", metavar="TIME",
                      help="list launches made before TIME (UTC ISO 8601)")
@@ -966,13 +1136,19 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "makes the preset when the file lacks it; --unset "
                                       "removes a row with its line. The rest of the file "
                                       "is kept as it is. moxi launcher catalog lists the "
-                                      "rows.")
+                                      "rows. set rotation NAME writes a run queue rotation "
+                                      "entry: harness, in_rotation, preset, off_posture, "
+                                      "max_running, accepts, target, and the limit rule as "
+                                      "limit.marks='[...]', limit.wrap_marks='[...]' and "
+                                      "limit.when_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
-                         help="list (the default), show NAME, check, set seat|project NAME "
-                              "ROW=VALUE ..., or remove seat|project NAME")
+                         help="list (the default), show NAME, check, set "
+                              "seat|project|rotation NAME ROW=VALUE ..., or remove "
+                              "seat|project|rotation NAME")
     presets.add_argument("name", nargs="?", metavar="NAME",
-                         help="the preset to show: a name, or seat.NAME or project.NAME; "
-                              "for set and remove, the kind: seat or project")
+                         help="the preset to show: a name, or seat.NAME, project.NAME or "
+                              "rotation.NAME; for set and remove, the kind: seat, project "
+                              "or rotation")
     presets.add_argument("rows", nargs="*", metavar="ROW=VALUE",
                          help="for set and remove, the preset's name; then, for set, each "
                               "row to set")
@@ -1019,6 +1195,22 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     deliver.add_argument("request_id", metavar="REQUEST_ID", help="the launch's request id")
     deliver.add_argument("--pid", type=int, required=True, metavar="PID",
                          help="the pid the session runs as")
+    wait = verbs.add_parser("wait", help="internal: run a headless launch's harness and "
+                                         "write its end",
+                            description="Internal: the waiter of a headless launch. Start "
+                                        "the harness, record it on the launch's row, wait "
+                                        "for it to end and write that end; a queued run's "
+                                        "waiter then settles its job. With --slot, wait "
+                                        "on a queued slot run's session and settle its "
+                                        "job when it ends.")
+    wait.add_argument("request_id", metavar="REQUEST_ID", help="the launch's request id")
+    wait.add_argument("--db", required=True, metavar="FILE", help="the launch log")
+    wait.add_argument("--log", metavar="FILE", help="the launch's run log")
+    wait.add_argument("--cwd", metavar="DIR", help="the harness's folder")
+    wait.add_argument("--argv", metavar="JSON",
+                      help="the harness's command and its arguments, as a JSON list")
+    wait.add_argument("--slot", action="store_true",
+                      help="wait on a queued slot run's session instead")
     _act_parsers(verbs)
     return parser
 
@@ -1059,8 +1251,12 @@ def _act_parsers(verbs) -> None:
         "exit-session", help="exit a launched session", allow_abbrev=False,
         description="Exit a session the launcher launched, once it is quiet: Claude Code "
                     "through turns, its exit dialog answered too in a slot; Codex under "
-                    "turns' Codex host by stopping the host.")
-    exit_session.add_argument("session_id", metavar="SESSION_ID", help="the session to exit")
+                    "turns' Codex host by stopping the host. A plain harness's launch "
+                    "(Grok) has no turns session: its process tree is ended at once, "
+                    "TERM then KILL after 2 s.")
+    exit_session.add_argument("session_id", metavar="SESSION_ID|REQUEST_ID",
+                              help="the session to exit: its session id, or its launch's "
+                                   "request id")
     exit_session.add_argument("--dry-run", action="store_true",
                               help="take the checks and the quiet read; exit nothing")
     exit_session.add_argument("--json", action="store_true", help="print one JSON object")
@@ -1180,13 +1376,103 @@ def _act_parsers(verbs) -> None:
                                             "and the launches it replaced.")
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
+    _queue_parsers(verbs)
+
     state = verbs.add_parser(
         "show", help="show a launched session's state", allow_abbrev=False,
         description="Show a launched session's relaunch, recycle and keep-warm state, and "
-                    "whether it needs a look. With no SESSION_ID, this session's.")
-    state.add_argument("session_id", nargs="?", metavar="SESSION_ID",
-                       help="the session; this one when left out")
+                    "whether it needs a look. A launch with no session id is named by its "
+                    "request id. With no SESSION_ID, this session's.")
+    state.add_argument("session_id", nargs="?", metavar="SESSION_ID|REQUEST_ID",
+                       help="the session: its session id, or its launch's request id (a "
+                            "launch with no session id, such as a Grok launch, is named by "
+                            "its request id); this one when left out")
     state.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+def _queue_parsers(verbs) -> None:
+    """The parsers of `queue` and its actions."""
+    from . import rotation
+
+    queue = verbs.add_parser(
+        "queue", help="queue a launch, or show, hold, release or remove a queued job",
+        allow_abbrev=False,
+        description="The run queue: launches waiting their turn, started by the queue's "
+                    "timer on a rotation entry with room.")
+    actions = queue.add_subparsers(dest="action", metavar="ACTION", required=True)
+    add = actions.add_parser(
+        "add", help="queue a launch", allow_abbrev=False,
+        description="Queue a launch: the brief's text is copied in at add, and the launch "
+                    "settings are kept beside it. Every setting is checked now; a refusal "
+                    "writes nothing.")
+    add.add_argument("--brief-file", metavar="FILE", help="the brief (required unless "
+                     "--again copies one)")
+    add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
+                     "and '-'; default the brief's file stem, then -<n>")
+    add.add_argument("--harness", metavar="H[,H...]",
+                     help="the harnesses it may run on, in the order you prefer them, "
+                          "comma-separated; or any (the default), every rotation entry")
+    add.add_argument("--model", metavar="M", help="the model; needs a one-harness --harness")
+    add.add_argument("--effort", metavar="E", help="reasoning effort, as the catalog takes it")
+    add.add_argument("--cwd", metavar="DIR", help="the working folder; default the "
+                     "preset's place")
+    add.add_argument("--add-dir", metavar="DIR", action="append",
+                     help="another folder the session may reach (repeatable)")
+    add.add_argument("--target", metavar="T", help="headless or slot; default the "
+                     "rotation entry's")
+    add.add_argument("--work", metavar="W",
+                     help=f"what kind of work it is: {', '.join(rotation.WORKS)}, or a "
+                          "name of your own; default build")
+    add.add_argument("--after", metavar="ID", action="append",
+                     help="launch only once that job ended done (repeatable)")
+    add.add_argument("--pre-merge", metavar="REF", action="append",
+                     help="merge these into the folder before the first run; refused "
+                          "for now (not-yet)")
+    add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
+                     "(the default) or folder")
+    add.add_argument("--chain", metavar="C", help="the chain its end notices count in; "
+                     "default the job's id")
+    add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "
+                     "a cut-off and its chain's end; default queue.notify_default")
+    add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
+                     "rotation entry's")
+    add.add_argument("--run-limit-s", metavar="N", type=int,
+                     help="seconds each turn may run; refused for now (not-yet)")
+    add.add_argument("--run-limit-calls", metavar="N", type=int,
+                     help="tool calls each turn may make; refused for now (not-yet)")
+    add.add_argument("--max-budget-usd", metavar="N", type=float,
+                     help="Claude's own dollar stop for a headless run")
+    add.add_argument("--keep-open", action="store_true",
+                     help="a slot run stays open after its first turn; refused "
+                          "for now (not-yet)")
+    add.add_argument("--wall-clock-s", metavar="N", type=int,
+                     help="seconds each run may last, 60 to 86400, before its waiter ends "
+                          "it; default its rotation entry's wall_clock_s")
+    add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
+                     "settings, then lay the flags given over them")
+    add.add_argument("--declaration", metavar="ID",
+                     help="the mark moxi launcher declare gave; its first run uses it")
+    add.add_argument("--json", action="store_true", help="print one JSON object")
+    for action, what in (("tick", "run one tick now: settle ended runs, tell what they "
+                                  "owe, and with the switch on launch what has room"),
+                         ("list", "the rotation entries, then the jobs running, waiting "
+                                  "and last ended")):
+        one = actions.add_parser(action, help=what, allow_abbrev=False,
+                                 description=what[0].upper() + what[1:] + ".")
+        one.add_argument("--json", action="store_true", help="print one JSON object")
+    for action, what in (("show", "show one job: settings, state, runs and events"),
+                         ("hold", "hold a waiting job by hand"),
+                         ("release", "let a held job go"),
+                         ("remove", "take a job out")):
+        one = actions.add_parser(action, help=what, allow_abbrev=False,
+                                 description=what[0].upper() + what[1:] + ".")
+        one.add_argument("job", metavar="JOB", help="the job's id")
+        if action == "hold":
+            one.add_argument("--reason", metavar="TEXT", help="why it is held")
+        if action == "remove":
+            one.add_argument("--end", action="store_true",
+                             help="end a running job's run first, then take it out")
+        one.add_argument("--json", action="store_true", help="print one JSON object")
 
 
 def _check_relaunch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -1220,9 +1506,10 @@ def _check_presets(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         if args.unset:
             parser.error("--unset goes with presets set")
         return
-    kinds = ("seat", "project")
+    kinds = ("seat", "project", "rotation")
     if args.name not in kinds or not args.rows:
-        parser.error(f"presets {action} needs seat or project, then the preset's NAME")
+        parser.error(f"presets {action} needs seat, project or rotation, then the "
+                     "preset's or entry's NAME")
     if args.project is not None:
         parser.error(f"presets {action} takes no --project")
     args.kind, args.name, args.rows = args.name, args.rows[0], args.rows[1:]

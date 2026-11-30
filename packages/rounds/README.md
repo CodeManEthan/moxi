@@ -82,9 +82,9 @@ lower-case letters, digits and `-`.
 | `moxi rounds ask ROUND\|PROJECT ID --prepared FILE` | record an answer prepared for a question on record, from the `answer` block in FILE (see Questions); anyone may, and no gate reads it |
 | `moxi rounds ask ROUND --adopt P<n> [--record PTR]` | bring a question of the project's list into the round |
 | `moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR]` | put a round's question on the project's list |
-| `moxi rounds rule ROUND --text TEXT --record PTR [--reason TEXT] [--stages B<n>[,...]]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all |
-| `moxi rounds rule ROUND --standing --text TEXT --record PTR [--scope SPEC]`, `rule PROJECT --text TEXT --record PTR [--scope SPEC]` | record a standing ruling in the project's register, as `S<n>` |
-| `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> (--text TEXT \| --chose K) --record PTR` | answer a question |
+| `moxi rounds rule ROUND --text TEXT --said SAID --record PTR [--reason TEXT] [--stages B<n>[,...]]` | record a ruling of the round, as `C<n>`; `--stages` names the stages it applies to, when not all |
+| `moxi rounds rule ROUND --standing --text TEXT --said SAID --record PTR [--scope SPEC]`, `rule PROJECT --text TEXT --said SAID --record PTR [--scope SPEC]` | record a standing ruling in the project's register, as `S<n>` |
+| `moxi rounds rule ROUND\|PROJECT Q<n>\|P<n> (--text TEXT --said SAID \| --chose K) --record PTR` | answer a question |
 | `moxi rounds rule ROUND\|PROJECT park:Q<n> --record PTR [--until round:ROUND]` | park a question, so it is not put to the operator until it is reopened; `--until` names another round it waits for |
 | `moxi rounds rule ROUND park:Q<n> --record PTR --until B<n>` | park a question until a stage is finished |
 | `moxi rounds rule ROUND narrow:Q<n>=B<n>[,...]\|none --record PTR` | make a question hold up fewer stages, or nothing |
@@ -95,7 +95,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds rule ROUND skip-action:B<n>=ID --record PTR` | say that the finish action `ID` is not run for one stage: `finish` treats it as done and writes no record of it; the way out of a command that ran but whose result was lost, or that can't pass again |
 | `moxi rounds rule ROUND flow:NAME --record PTR` | move the round to another flow, whichever it is |
 | `moxi rounds rule ROUND credit:B<n> --record PTR` | credit to a stage's open build what its target gained by a fast-forward no reading of the build's explains: the build then reads `merged`, until `revoke:` takes the credit back |
-| `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
+| `moxi rounds rule ROUND B<n>.M<k>=accept\|reject --record PTR [--text TEXT --said SAID]` | rule a decision a build's report declared; a rejected one is a waiting item until its fix is marked done |
 | `moxi rounds rule ROUND unstage:B<n> --record PTR` | take a stage out of the plan |
 | `moxi rounds rule ROUND unafter:B<n>=B<m> --record PTR` | make a stage wait for one stage fewer |
 | `moxi rounds mark ROUND Q<n> --blocks B<n>[,...]\|all`, `mark ROUND Q<n> --reopen` | make a question hold up more stages, or reopen a parked one |
@@ -772,12 +772,31 @@ separated by commas.
 A second ruling of one thing is refused without `--supersedes`, and `revoke:` takes a
 ruling back. A question whose answer was revoked is open again.
 
-Every ruling is printed as it was recorded:
+**The operator's words.** `--said SAID` keeps, with any ruling, what the operator said,
+as whoever heard it wrote it down, copied unchanged; where the ruling answers no question
+on record, it holds the ask too, as `Asked: "<the ask>" Said: "<the words>"`. rounds
+never writes it itself. It holds up to 2,000 characters: a quote of the ask and the
+answer, not a transcript, and past that it is refused. A ruling given with `--text` is
+worded by whoever records it, so it is refused without `--said`, and the refusal names
+the fix. A pick (`--chose K`, or a decision's `accept` or `reject`, with no `--text`)
+keeps its ask and answer in its record, the question and the option, and needs none. An
+act on the process (a park, a withdrawal, a skip and the like) takes `--said` when the
+words are at hand, and is never refused for lacking them.
+
+Every ruling is printed as it was recorded, with the operator's words kept with it and
+the question it answers:
 
 ```text
 Recorded as C1: No, live notes only
-in answer to Q1: Should search read archived notes too?
+said: "No, just the live ones; nobody reads the archive"
+answers Q1: Should search read archived notes too?
 ```
+
+The same lines go under a ruling wherever rounds prints one: `show` (and `show --json`,
+as `said` and `answers`, the question's or decision's `id`, `text`, the key it `chose`
+and that option's `line`), the round note and the project's `rulings.md`, the commission
+block and `next`'s `changed since your block` lines, the questions export, and the Rounds
+page.
 
 ## The trace check
 
@@ -823,7 +842,8 @@ no `build` step the close waits for:
 ```text
 $ moxi rounds rule alpha/ranking Q1 --chose b --record comms:21
 Recorded as C1: Only an exact title match
-in answer to Q1: Should a title match always rank above a body match?
+answers Q1: Should a title match always rank above a body match?
+chose b: Only an exact title match
 closed alpha/ranking: nothing is left for its close to wait for
 $ moxi rounds list --closed
 alpha/ranking   closed at 2026-11-10T10:00:33Z   flow design   design: publishable@v1   open questions: 0   parked: 0
@@ -983,9 +1003,20 @@ five failed reads in a row. A repo with no `ci` setting pauses its queue. When t
 green and `ci.local` passed, the lander takes the repo's finish lock and reads again:
 the target still at the candidate's base, the checkout that has it clean, and each
 member still in the batch at its tip with every finish gate but the check, drift and
-target. A target that moved rebuilds the batch on it; a member that fails leaves with
+target. A target that moved, when the project declares `reach`, is carried: the batch
+is merged onto the new head and fast-forwarded there with no new CI run, when main's
+change and the batch's share no path, main's change holds no shared path, and the two
+reaches name no package in common. Shared paths are the drift globs (`drift_ignore`
+does not apply) and the path of every workflow `ci` names. The batch's reach runs once
+at the candidate and is reused; main's reach runs at the new head over the whole of
+main's change. The merges are git's own, on `<batch branch>-carry`, and any conflict
+or a hook that refuses a merge ends the carry, as does a `ci.local` that fails at the
+merge where one is declared. Anything short of that, a project with no `reach`, and a
+red batch, rebuild the batch on the new head with a new run. A red batch is never
+carried. A member that fails the re-read leaves with
 the gate, and the rest are rebuilt; a checkout not clean is waited on. Then it
-fast-forwards that checkout to the candidate (`git merge --ff-only`), writes each
+fast-forwards that checkout to the candidate, or to the merge when the batch was
+carried (`git merge --ff-only`), writes each
 member's `ci.read` and `check.local` records at its joined tip naming the candidate,
 which meet the check gate, and finishes each one with its own merge found as its
 landing. A lander that dies after the fast-forward is finished by the next one from the
@@ -1000,7 +1031,10 @@ the packages `moxi-dev check --pick --with-dependents` picks on a `picked:` line
 browser matrix on a `picked for browser (*):` line, and hands them on; the matrix runs
 only theirs and is skipped when there are none; `scoped` runs `moxi-dev check
 --with-dependents --base` that head; `web` runs as on any `ci/` branch. No job of it is named `linux`, so a
-candidate's run never meets the check `main` waits for. The project reads it with a
+candidate's run never meets the check `main` waits for. `reach`, when set, is that
+same scope: the command whose packages are what a candidate's run checks. For moxi it
+is the pick command `queue.yml` already runs, `moxi-dev check --pick
+--with-dependents --base {base}`. A project with no `reach` never carries. The project reads it with a
 second entry, whose `stands_for` says that the scoped job's failures are compared with
 the full run's `linux` job:
 
@@ -1028,7 +1062,8 @@ any job; a job of that run failing with no test named excuses no test. A job nam
 naming no test either, so a red target never excuses a candidate's whole-tree failure
 for a test it fails, nor a candidate's new test for a whole-tree failure of its own. A
 base whose full run was read already is taken from the queue file. Else, if the target
-moved off the base, the batch is rebuilt on it and nothing is pushed; otherwise the base
+moved off the base, the batch is rebuilt on it and nothing is pushed. A red batch is
+never carried onto that head. Otherwise the base
 is pushed to the target's `ci` ref for its full run, only now that the rerun stayed red,
 since a rerun that goes green would have spent a full run for nothing. Until the target's
 run is known the batch waits, and `queue` says on what; if the target moves meanwhile,
@@ -1046,7 +1081,10 @@ known red (the newest full run read on it is red) and the target's head is a lan
 pushed, so the fix's landing gets a run whose green read ends the spell. A green landing
 pushes nothing, and nothing in rounds gives a full run after every landing: the queue
 never pushes the target, so a project that wants one pushes its target after each landing
-itself. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
+itself. A landing that was carried is a landing like any other. While main is red its
+head is pushed for one run, and that run's `covers` names the landing carried. The
+notice that starts a red spell names each carried landing first, with the batch's
+reach and main's reach, so a red main can be traced to a carry. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
 not while a run pushed there earlier is still going (or red and awaiting its rerun),
 since a newer push cancels it; when several landings come while one runs, only the newest
 head is pushed after it. A push that shows no run after ten minutes is made once more
@@ -1097,10 +1135,12 @@ said. Without comms nothing is sent, and `next` and `queue` are where the news s
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
-running is named), the members still in the queue in the order they are taken, the
+running is named; a batch carried and not yet landed says `carrying onto` the head),
+the members still in the queue in the order they are taken, the
 target's last full run (with the ref of the candidate whose run it was, where it was
 one; it is only as new as the last run something needed, and a red spell's line says how
-many landings came after it unread), the last landing with its candidate's run, and the
+many landings came after it unread), the last landing with its candidate's run (one
+that was carried says `carried onto` the head), and the
 messages no
 name received, each send named, with a fix for a name comms has never seen bound and for
 a refused credential. `--resume` lifts a pause.
@@ -1353,6 +1393,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
+| `defaults.brief` | `[]` | lines every build's commission block carries, in every project, before the project's own `brief` lines; a project's `brief` adds to them, it doesn't replace them; shipped empty, and the config check refuses a value that is not a list of strings |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), and `lanes`, the lanes it sends checks to (see Lanes) |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
@@ -1373,7 +1414,8 @@ you move them.
 
 The file also takes `worktree_dir`, where `commission` puts a build's worktree, and in
 a project's table `into`, the branch its builds land on, `brief`, lines added to every
-commission block for a build in it, and `check`, `{ command = "...", timeout_s = N }`,
+commission block for a build in it after the `defaults.brief` lines every build carries,
+and `check`, `{ command = "...", timeout_s = N }`,
 the command `moxi rounds check` runs at a build's tip. The command is split as a shell
 would split it and run with no shell; its words may hold `{round}`, `{stage}`,
 `{repo}`, `{root}`, `{branch}`, `{tip}` and `{into}`, filled in for the build. With no
@@ -1404,6 +1446,18 @@ the job of the target's full run its failures are compared with
 (`stands_for = { scoped = "linux" }`; a job it leaves out is compared with the job of
 its own name). A build's check and the target's full run are read by the
 workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
+Its words take the build placeholders above. When the lander runs `ci.local`, it also
+fills `{base}` with the candidate's base, or with the new head for a carried candidate.
+A build's own `ci.local` run leaves `{base}` as written.
+`reach`, left out by default, is the command that names the packages a change reaches,
+so a green batch can land on a target that moved without a new CI run (see The merge
+queue). It is `{ command, timeout_s }`, shaped as `local` is: `command` is one string,
+split with no shell, and `{base}` in it is filled with an ancestor of the commit the
+command runs at; `timeout_s` bounds the run and defaults to 300 seconds. The command
+prints one JSON object whose `packages` is a list of strings. That list holds every
+unit whose own checks the change could alter, dependents included, and a change to a
+file every unit's checks read names every unit. A path no unit's checks read may name
+no unit. With no `reach`, a moved target ends the batch and it is built again.
 `remote`, when set, is where `check` pushes the tip before it reads, as a plain push to
 the build's own branch name; where `git ls-remote` shows the branch already at the tip
 at every push URL of the remote (`git remote get-url --push --all`), it pushes nothing,
@@ -1502,9 +1556,12 @@ and nothing in this version reads them. The `[sweep]` table is this machine's an
 (false: every sweep of leftover folders is a dry run), `at_start` (false) and
 `grace_hours` (2, at least 1). A project's `shared_paths` lists globs of paths every build of its repo shares,
 beside the common lockfiles: a change to one on the target owes a build a re-check.
+A carry reads the same globs, and also the path of every workflow the project's `ci`
+names, which counts as shared for the carry without being listed in `shared_paths`.
+`drift_ignore` does not apply to a carry, so a lockfile on that list still blocks one.
 A project's `drift_ignore` lists globs of paths the drift rule leaves out, such as a
 ledger every build appends to: `drift_ignore = ["docs/ledger.tsv"]`. A path on the
-list wins over the lockfiles and `shared_paths`. Each entry is relative to the repo's
+list wins over the lockfiles and `shared_paths` for the drift gate. Each entry is relative to the repo's
 root, written with `/`; one that is empty, holds a backslash, starts with `/` or `./`,
 or would match every path is refused.
 
@@ -1853,7 +1910,7 @@ round has marks or a project it is weighed against has a checklist: the design g
 lists the items to mark; the design's verification gives the marks, the skills they
 name and every item to check the marks against; a build, its verification and a report
 step of your own give the marks and their skills. The commission block carries the same
-line above the repo's `brief` lines. A mark whose item the checklist no longer has is
+line above the brief lines. A mark whose item the checklist no longer has is
 said so and names no skill. A round with no design step that builds in another project,
 and marked none of its items, is told that project's items in the commission block and
 the build's verification. In `next --json` a group's `checklist` holds `marked`,
@@ -2045,10 +2102,12 @@ Who records each answer:
 - **The agent the message goes to**: an answer in the operator's own words and a
   correction of a ruling. The page records nothing for them. The message quotes the
   words as written, line by line, and gives the command that records the agent's wording
-  of them, `--text TEXT`, with that message as the pointer. The words never go into the
+  of them, `--text TEXT`, and the words themselves, `--said SAID`, copied unchanged from
+  the quote, with that message as the pointer. The words never go into the
   command, so it reads the same in any shell it is pasted into. The
   row reads `not recorded yet` until the round or project holds the agent's ruling, then
-  `Recorded as C<n>` with who recorded it; a ruling recorded from
+  `Recorded as C<n>` with the operator's words kept with it, the question it answers,
+  and who recorded it; a ruling recorded from
   another pointer reads `Ruled as C<n> from <pointer>, not from this message`. For a
   correction, that ruling is the newest one that replaces the corrected ruling.
 - **Nobody**: a request to explain. The question stays open; the reply comes by message.

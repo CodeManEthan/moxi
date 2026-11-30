@@ -79,9 +79,9 @@ def rounds(tmp_path, add_project, capsys, monkeypatch):
     ask("proj-a", text=THIRD, at=T3)
     ask(C, at=T2)
     rule(item="park:Q2", until="B2", at=T4)
-    rule(item="Q3", text="It does.", at=T4)
-    rule(text=RULED, at=T5)
-    rule("proj-a", text=RULED, at=T5)
+    rule(item="Q3", text="It does.", said="the operator's words", at=T4)
+    rule(text=RULED, said="the operator's words", at=T5)
+    rule("proj-a", text=RULED, said="the operator's words", at=T5)
     dropping.drop(D, by="operator", record="comms:30", run_by="planner", at=T6)
     capsys.readouterr()
     real = log.stamp

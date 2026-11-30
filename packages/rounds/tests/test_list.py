@@ -89,7 +89,7 @@ def test_the_open_rounds_of_every_project_are_listed_with_flow_and_counts(
     ask(text=OTHER, at=T2)
     ask(text=THIRD, at=T3)
     rule(item="park:Q2", until="B2", at=T4)
-    rule(text=RULED, at=T5)
+    rule(text=RULED, said="the operator's words", at=T5)
     ask(C, at=T2)
 
     assert printed(capsys) == (
@@ -103,7 +103,7 @@ def test_the_open_rounds_of_every_project_are_listed_with_flow_and_counts(
 
 def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
     ask()
-    rule(text=RULED, at=T5)
+    rule(text=RULED, said="the operator's words", at=T5)
 
     found = data(capsys)
 
@@ -162,7 +162,7 @@ def numbers_of(rounds, slug):
 
 def test_a_dropped_round_is_listed_only_among_the_ended_with_how_and_when(
         rounds, capsys):
-    rule(B, text=RULED)
+    rule(B, text=RULED, said="the operator's words")
     dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T6)
 
     assert [one["name"] for one in data(capsys)["rounds"]] == [A, C]
@@ -191,7 +191,7 @@ def test_nothing_of_a_dropped_round_waits_on_the_operator(rounds, capsys):
     # A question left open in a round that has ended: its answer was taken back
     # after the drop, which reopens nothing.
     ask(B)
-    rule(B, item="Q1", text="They do.", at=T3)
+    rule(B, item="Q1", text="They do.", said="the operator's words", at=T3)
     dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T4)
     rule(B, item="revoke:C1", at=T5)
     ask(A, OTHER)
@@ -259,7 +259,7 @@ def test_a_log_that_opened_no_round_is_listed_as_unreadable_and_not_as_a_round(
 def test_a_project_whose_own_log_cant_be_read_is_named(
         rounds, capsys):
     ask()
-    rule("proj-a", text=RULED, at=T2)
+    rule("proj-a", text=RULED, said="the operator's words", at=T2)
     with log.project_log(rounds).open("ab") as fh:
         fh.write(b"not an event\n")
 
@@ -296,9 +296,9 @@ def waiting_setup():
     ask(text=OTHER, at=T2, blocks="B2")
     ask("proj-a", text=THIRD, at=T3, by="critic")
     rule(item="park:Q2", until="B2", at=T4)
-    rule(text=RULED, at=T5)
+    rule(text=RULED, said="the operator's words", at=T5)
     ask(C, at=T2, by="helper", origin="https://example.test/q")
-    rule("proj-b", text=RULED, at=T3, record="https://example.test/said")
+    rule("proj-b", text=RULED, said="the operator's words", at=T3, record="https://example.test/said")
 
 
 def test_what_waits_is_every_open_and_parked_question(rounds, capsys):
@@ -425,7 +425,7 @@ builds idle, gone, empty, unclear, sharing or not read:
 
 def test_a_question_ruled_waits_no_longer(rounds, capsys):
     ask()
-    rule(item="Q1", text=RULED, at=T2)
+    rule(item="Q1", text=RULED, said="the operator's words", at=T2)
     assert data(capsys, "--waiting")["open"] == []
 
 

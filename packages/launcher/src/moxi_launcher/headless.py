@@ -130,9 +130,10 @@ def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> En
     return Ended(ENDED) if not proc.alive(root) else Ended(FAILED, "it still runs")
 
 
-def end_tree(root: proc.ProcId) -> None:
+def end_tree(root: proc.ProcId, *, reap: bool = True) -> None:
     """End the process `root` names and every descendant, TERM first and KILL to what is
-    left after `KILL_GRACE_S`; nothing when its pid no longer names that process."""
+    left after `KILL_GRACE_S`; nothing when its pid no longer names that process. With
+    `reap` false, a root that is this process's child is left for its caller to read."""
     import psutil
 
     if not proc.alive(root):
@@ -155,7 +156,8 @@ def end_tree(root: proc.ProcId) -> None:
         _signal_group(root.pid, signal.SIGKILL)
     for item in ([top] if top is not None and proc.alive(root) else []) + below:
         _quiet(item.kill)
-    _reap(root.pid)
+    if reap:
+        _reap(root.pid)
 
 
 def _signal_group(pgid: int, signum: int) -> None:
