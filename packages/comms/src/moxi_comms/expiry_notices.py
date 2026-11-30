@@ -2,14 +2,63 @@
 
 from __future__ import annotations
 
+import dataclasses
+import sqlite3
+import time
+
+from moxi.store import transaction
+
 from . import config, teller
-from .store.books import Books, ExpiryNotice
+from .store import open_read, open_write, path
+from .store.books import Books, ExpiryNotice, stamp
 
 MODULE = "comms"
 SENDER = "comms-notices"
 KEY_PREFIX = "expiry"
 
 _DELIVERED = frozenset({"live", "unchecked"})
+
+
+def listed(*, env=None, include_resolved: bool = False) -> list[ExpiryNotice]:
+    """Read expiry obligations newest first, without making a missing store."""
+    target = path(env)
+    try:
+        conn = open_read(target, env=env, check_step=True)
+    except sqlite3.OperationalError:
+        if not target.exists():
+            return []
+        raise
+    try:
+        sql = ("SELECT message_id, expired_recipient, source_author, source_sent_at, "
+               "expired_at, state, owner, attempted_at, delivery, reason, resolved_at, "
+               "resolved_by FROM expiry_notices")
+        if not include_resolved:
+            sql += " WHERE resolved_at IS NULL"
+        sql += " ORDER BY expired_at DESC, message_id DESC, expired_recipient"
+        return [ExpiryNotice(str(row[0]), *row[1:]) for row in conn.execute(sql)]
+    finally:
+        conn.close()
+
+
+def rows(*, env=None) -> list[dict]:
+    """The unresolved list's serializable rows, shared by the CLI and page."""
+    return [dataclasses.asdict(notice) for notice in listed(env=env)]
+
+
+def resolve(message_id, expired_recipient: str, *, by: str, env=None) -> bool:
+    """Mark one open obligation resolved, keeping it as durable history."""
+    target = path(env)
+    if not target.exists():
+        return False
+    conn = open_write(target, env=env)
+    try:
+        with transaction(conn):
+            return conn.execute(
+                "UPDATE expiry_notices SET resolved_at = ?, resolved_by = ? "
+                "WHERE message_id = ? AND expired_recipient = ? AND resolved_at IS NULL",
+                (stamp(time.time()), by, int(message_id), expired_recipient)).rowcount > 0
+    finally:
+        conn.close()
 
 
 def key(notice: ExpiryNotice) -> tuple[str, str, str]:
@@ -70,4 +119,5 @@ def _attempt_state(told) -> tuple[str, str | None, str | None]:
     return "refused", None, send.why or send.code or send.state
 
 
-__all__ = ["KEY_PREFIX", "MODULE", "SENDER", "dispatch", "key", "text"]
+__all__ = ["KEY_PREFIX", "MODULE", "SENDER", "dispatch", "key", "listed", "resolve", "rows",
+           "text"]

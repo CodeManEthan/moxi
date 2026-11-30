@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -92,3 +93,33 @@ def test_a_raise_cannot_erase_the_pending_obligation(books, monkeypatch):
     with pytest.raises(RuntimeError, match="record unavailable"):
         expiry_notices.dispatch(books)
     assert books.expiry_notices()[0].state == "pending"
+
+
+def test_the_cli_lists_and_explicitly_resolves_without_deleting(rig):
+    books = rig.daemon.books
+    books.drop_gone("reviewer@proj-a", ["101"], "expired")
+    books.drop_gone("planner@proj-a", ["102"], "expired")
+    books.note_expiry_attempt("101", "reviewer@proj-a", state="refused",
+                              owner="queue-lead", reason="credential missing")
+
+    code, out = rig.cli(["notices", "--json"])
+    rows = json.loads(out)["notices"]
+    assert code == 0 and [(r["message_id"], r["state"]) for r in rows] == [
+        ("102", "pending"), ("101", "refused")]
+
+    code, out = rig.cli(["notices", "--resolve", "101", "reviewer@proj-a",
+                         "--as", "operator"])
+    assert (code, out.strip()) == (
+        0, "resolved expiry notice for message 101 to reviewer@proj-a as operator")
+    assert [(n.message_id, n.resolved_by) for n in books.expiry_notices(
+        include_resolved=True)] == [("102", None), ("101", "operator")]
+    assert [n.message_id for n in books.expiry_notices()] == ["102"]
+
+
+def test_resolution_requires_an_audit_identity_and_an_open_row(rig):
+    code, out = rig.cli(["notices", "--resolve", "101", "reviewer@proj-a"])
+    assert (code, out.strip()) == (2, "--resolve and --as go together")
+    code, out = rig.cli(["notices", "--resolve", "101", "reviewer@proj-a",
+                         "--as", "operator"])
+    assert (code, out.strip()) == (
+        3, "no unresolved expiry notice for message 101 to reviewer@proj-a")

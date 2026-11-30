@@ -8056,3 +8056,12 @@ comms	packages/comms/src/moxi_comms/store/schema.py	EXPIRY_NOTICE_STATES = ("pen
 comms	packages/comms/tests/test_expiry_notices.py	("live", "delivered"), ("unchecked", "delivered"),	keep	delivered	delivered
 comms	packages/comms/tests/test_expiry_notices.py	calls.append(args) or result("refused", why="credential missing")))	keep	refused	refused
 comms	packages/comms/tests/test_expiry_notices.py	assert notice.state == "refused" and notice.reason == "credential missing"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/cli.py	n.add_argument("--as", dest="as_name", metavar="NAME",	keep	NAME	NAME
+comms	packages/comms/tests/test_browser_page.py	"refused", "fleet-lead", "2027-01-16T08:01:00Z", None,	keep	refused	refused
+comms	packages/comms/tests/test_expiry_notices.py	books.note_expiry_attempt("101", "reviewer@proj-a", state="refused",	keep	refused	refused
+comms	packages/comms/tests/test_expiry_notices.py	("102", "pending"), ("101", "refused")]	keep	refused	refused
+comms	packages/comms/tests/test_page_notices.py	("103", "gamma", None, None, "2027-01-17T08:00:00Z", "delivered",	keep	delivered	delivered
+comms	packages/comms/tests/test_page_notices.py	("104", "delta", None, None, "2027-01-18T08:00:00Z", "refused",	keep	refused	refused
+comms	packages/comms/tests/test_page_notices.py	("105", "resolved", None, None, "2027-01-19T08:00:00Z", "delivered",	keep	delivered	delivered
+comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	refused	refused
+comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	delivered	delivered

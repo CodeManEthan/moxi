@@ -8,8 +8,9 @@ served (spans), and `meta`. `schema.py` has the tables.
 
 Who writes what:
 
-  * the daemon is the only message writer: `messages`, `queue`, `digests`, `cursors`,
-    `bindings`, `dropped`, `expiry_notices`, `mcp_tokens`, `spans` and `meta.next_id`;
+  * the daemon writes `messages`, `queue`, `digests`, `cursors`, `bindings`, `dropped`,
+    expiry-notice attempts, `mcp_tokens`, `spans` and `meta.next_id`; `moxi comms notices`
+    writes only an expiry notice's explicit resolution;
   * provisioning writes `identities`, `operators` and `rooms`;
   * the reserved-names listener and the `send-only` verbs write `reserved`, with the
     `bindings` row of kind `reserved` that goes with each send-only name;
