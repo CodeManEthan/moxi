@@ -983,7 +983,10 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     if (ruling.record) lines.push(`Recorded ${ruling.record}.`);
     if (ruling.at) lines.push(`Ruled ${timeWord(ruling.at, ctx.today, ctx.clock)}.`);
     const newer = record.replaced_by;
-    if (newer) lines.push(`Replaced by ${newer.id}: ${newer.text ?? ""}`.trim());
+    if (newer) {
+      lines.push(`Replaced by ${newer.id}: ${newer.text ?? ""}`.trim());
+      lines.push(...rulingWords(newer.said, newer.answers));
+    }
   }
   const id = ruling ? ruling.id : item.id;
   return { title: `${ITEM_NOUNS[kind]} ${id}`, sub: holder.includes("/") ? slugOf(holder) : `${holder}, the project`,

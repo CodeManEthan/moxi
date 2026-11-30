@@ -373,8 +373,14 @@ test("a decision's, a job's and a ruling's popover words", () => {
                    ["Ruling C1", "kestrel, the project", "ruled",
                     ["Said: yes, both", "Answers P1: Both?", "Recorded abc@2026.", "Ruled 09:00."]]);
   const replaced = itemView({ what: "ruling", holder: "kestrel/a", ruling: one,
-                              replaced_by: { ...one, id: "C4", text: "ruled again" } }, ctx);
-  assert.deepEqual([replaced.title, replaced.sub, replaced.lines.at(-1)], ["Ruling C1", "a", "Replaced by C4: ruled again"]);
+                              replaced_by: { ...one, id: "C4", text: "ruled again",
+                                             said: "replacement words,\nin two lines",
+                                             answers: { id: "Q4", text: "Which form?", chose: "new",
+                                                        line: "the new form" } } }, ctx);
+  assert.deepEqual([replaced.title, replaced.sub, replaced.lines.slice(-4)],
+                   ["Ruling C1", "a", ["Replaced by C4: ruled again",
+                                          "Said: replacement words,\nin two lines",
+                                          "Answers Q4: Which form?", "Chose new: the new form"]]);
 });
 
 test("a round's card, open and closed", () => {
