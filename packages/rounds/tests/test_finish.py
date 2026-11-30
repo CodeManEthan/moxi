@@ -735,7 +735,8 @@ def test_show_lists_what_a_finish_kept_a_merge_checkout_included(
     assert main(["show", ROUND, "--json"]) == 0
     (build,) = json.loads(capsys.readouterr().out)["builds"]
     assert [(one["what"], one["where"]) for one in build["kept"]] == [
-        ("checkout", str(place)), ("worktree", made["worktree"]), ("branch", "work")]
+        ("checkout", str(place)), ("worktree", places.expand_home(made["worktree"])),
+        ("branch", "work")]
 
 
 def test_show_s_history_gives_a_kept_worktree_as_the_place_it_names_here(
