@@ -3,6 +3,31 @@
 ## 0.1.12 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The config writer keeps a list of tables as an array of tables. A list whose items are
+  all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
+  file holds no value for the key yet or holds it empty (`key = []`, what removing the
+  last row leaves), where it was written as one inline array. A key the file holds as
+  `[[key]]` tables is changed row by row: a row that stays keeps its comments and layout
+  (3 and 3.0 match as one number); a row changed where it stands keeps its table and
+  comments, its keys changed in place, unless a row beside it changed, came in or went
+  too, when it is written as a new table; a new row is written as a new table, after the
+  last row's own comments; a removed row goes with its own comments (for the first row,
+  not the comments above the array); and the text around the array stays. `add_item` on
+  such a key, which raised `ConfigError` ("cannot be written as TOML"), now adds the
+  row, and `set_many` and `draft_text` no longer rewrite the tables inline. A key
+  written inline stays inline.
+- `moxi.config.add_item` and `remove_item` take `base=`, as `set_many` does: given, they
+  raise `ConfigChanged` and write nothing when the file has changed since the stamp was
+  taken.
+- `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
+  list written inline, so a module writes an inline table without the core's vendored
+  tomlkit. An array inside an inline table now stays on one line, as TOML requires.
+- A timer takes `stop`, as a daemon does: with `stop = "process"` what its run starts
+  detached (`moxi.proc.spawn(detached=True)`) outlives the run. systemd writes
+  `KillMode=process` on the timer's service, launchd `AbandonProcessGroup`, and Task
+  Scheduler's gate runs with `--stop process`. The key comes with announcement schema 3
+  (`moxi.modules.ANNOUNCES`); a module that announces less and gives a timer `stop` is
+  broken with the reason.
 - Codex's built-in skills folder in the harness table is `$CODEX_HOME/skills`, else
   `~/.codex/skills`, beside its agents folder; it was `~/.agents/skills`, which other
   harnesses (Antigravity among them) read too. The next `moxi install` places each

@@ -15,6 +15,9 @@
   OpenRouter's `sk-or-v1-` that no vendor rule knows. OpenSSH's `sk-ecdsa-...` and
   `sk-ssh-...` type names are allowed. Callers that judge with credentials (notes,
   publishing) now refuse such keys.
+- credentials gains `xai-api-key` and `meta-ai-api-key`. Callers that judge with
+  credentials (notes, publishing) now refuse these keys, and memory and chat redact
+  them. This changes rule data only, so `REDACT_VERSION` stays at 3.
 - `url-credential` allows a placeholder only as the whole password (letters and
   underscores holding `pass`, `changeme` or `xxx`, optionally bracketed) or one holding
   `${`. A real password that merely contains one of those words is now a hit.

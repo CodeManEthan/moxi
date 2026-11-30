@@ -41,6 +41,12 @@ DEFAULTS = {
     "declare.rules": [],
     "declare.new_name": "note",
     "declare_guard.enabled": False,
+    "queue.enabled": False,
+    "queue.on_switch_off": "wrap",
+    "queue.stall_notice_minutes": 60,
+    "queue.keep_days": 90,
+    "queue.wall_clock_cutoffs": 3,
+    "queue.notify_default": "",
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -100,6 +106,8 @@ GROUPS = {
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
                   "keep_warm.directing_texts"],
     "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
+    "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
+              "queue.keep_days", "queue.wall_clock_cutoffs", "queue.notify_default"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
@@ -139,7 +147,7 @@ def test_show_json_gives_every_key_but_the_templates_a_label(capsys):
     assert keys["keep_warm.subagent_cap"]["label"] == "Nudges in a row, waiting on subagents"
     for name, key in keys.items():
         assert key["pick"] is False and key["terminal"] is None
-        assert key["choices"] is None or name == "declare.new_name"
+        assert key["choices"] is None or name in ("declare.new_name", "queue.on_switch_off")
     assert keys["declare.new_name"]["label"] == "A name never launched"
     assert keys["declare.new_name"]["choices"] == [
         {"value": "note", "words": "give the mark, with a note"},
@@ -163,19 +171,22 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] == "seconds", name
         elif name.endswith("_days"):
             assert key["unit"] == "days", name
+        elif name.endswith("_minutes"):
+            assert key["unit"] == "minutes", name
         elif name.endswith("_cap"):
             assert key["unit"] == "nudges", name
         else:
             assert key["unit"] is None, name
 
 
-def test_show_json_marks_the_seven_changes_that_can_hurt(capsys):
+def test_show_json_marks_the_eight_changes_that_can_hurt(capsys):
     keys = show_json(capsys)
     hurts = {name: key["hurts"] for name, key in keys.items() if key["hurts"]}
     assert set(hurts) == {"startup.trust_dialog", "startup.dev_channels_dialog",
                           "startup.bypass_warning", "relaunch.pass_env",
                           "relaunch.director_pass_env", "wake_guard.enabled",
-                          "declare_guard.enabled"}
+                          "declare_guard.enabled", "queue.enabled"}
+    assert hurts["queue.enabled"]["when"] == "on"
     trust = hurts["startup.trust_dialog"]
     assert (trust["when"], trust["stays"]) == ("on", True)
     assert trust["says"] == "trusts the folder of every slot launch"
