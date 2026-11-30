@@ -257,8 +257,8 @@ def verified_hash(label, one, matcher=None):
     ident = {"event_name": label, "hooks": [one]}
     if matcher is not None:
         ident["matcher"] = matcher
-    blob = json.dumps(ident, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
+    blob = json.dumps(ident, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def test_the_trust_hash_is_the_verified_form_with_and_without_a_matcher():
@@ -271,6 +271,18 @@ def test_the_trust_hash_is_the_verified_form_with_and_without_a_matcher():
         codex_hooks.trusted_hash("pre_tool_use", one)
     assert codex_hooks.hook_key("pre_tool_use") == \
         f"{codex_hooks.key_source()}:pre_tool_use:0:0"
+
+
+@pytest.mark.parametrize("shell", (SH, PWSH, CMD), ids=("posix", "powershell", "cmd"))
+def test_a_non_ascii_hook_command_has_codexs_trust_hash_for_every_shell_form(shell):
+    command = codex_hooks.command(
+        ["C:\\users\\ü\\moxi-turns-ping.exe"], "C:\\run\\hooks.sock",
+        codex_hooks.PRE_TOOL, shell=shell,
+    )
+    one = codex_hooks.handler(command, codex_hooks.PRE_TOOL.timeout)
+    assert "ü" in command
+    assert codex_hooks.trusted_hash("pre_tool_use", one, "Bash") == \
+        verified_hash("pre_tool_use", one, "Bash")
 
 
 def test_the_session_flags_key_is_formed_as_codex_forms_it_on_each_system():

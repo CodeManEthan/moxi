@@ -208,8 +208,8 @@ def trusted_hash(label: str, one: dict, matcher: str | None = None) -> str:
     ident: dict = {"event_name": label, "hooks": [one]}
     if matcher is not None:
         ident["matcher"] = matcher
-    blob = json.dumps(ident, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
+    blob = json.dumps(ident, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def matcher(patterns) -> str | None:
