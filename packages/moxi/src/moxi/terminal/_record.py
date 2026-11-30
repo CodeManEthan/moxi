@@ -4,11 +4,11 @@ The record holds every variable of the core set that is set in the recording run
 environment, with its exact value, and nothing else. An empty value is kept as empty; a
 name absent from the record was unset. Values compare as strings.
 
-The core set is every name read by the resolvers a page's check may use: the core's own,
+The core set is every name read by the resolvers a page's check may use (the core's own,
 `Layout`'s methods, `paths.core()`, `paths.core_lock`, `paths.home`, `place.harness_dirs`
-and `paths.which`, and each harness's own home variable, which a module's page may resolve
-though no core resolver reads it (`OPENCODE_CONFIG_DIR`). `in_set(name)` matches it by
-name, so recording needs no module discovery:
+and `paths.which`), and, as its harness names, every home variable of a harness row the
+core ships (`moxi._harness_rows`), read with no config read: a harness of a person's own
+row adds none. `in_set(name)` matches it by name, so recording needs no module discovery:
 
 - `MOXI_HOME`, `MOXI_DEVICE`, and `MOXI_<P>_<S>` for any prefix `<P>` and `<S>` one of
   `paths.LOCATORS` or `DEVICE`, but not `MOXI_ANCHOR_HOME`, which places the record
@@ -16,7 +16,7 @@ name, so recording needs no module discovery:
 - `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
   `XDG_RUNTIME_DIR`, `HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`,
   `WIN_PD_OVERRIDE_APPDATA` and `WIN_PD_OVERRIDE_LOCAL_APPDATA`;
-- `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `OPENCODE_CONFIG_DIR`;
+- `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR` and `GROK_HOME`;
 - `PATH` and `PATHEXT`.
 
 What the core reads for other purposes (the stray check's `UV_TOOL_DIR` and `APPDATA`)
@@ -46,23 +46,23 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from .. import files, paths
+from .. import _harness_rows, files, paths
 
 _WINDOWS = sys.platform == "win32"
 
 #: The record's format this core writes and reads.
 FORMAT = 1
 
-#: The names of the set that no prefix makes.
+#: The names of the set that no prefix makes: the resolvers' and each shipped harness
+#: row's home variable.
 FIXED = frozenset({
     "MOXI_HOME", "MOXI_DEVICE",
     "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
     "XDG_RUNTIME_DIR",
     "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
     "WIN_PD_OVERRIDE_APPDATA", "WIN_PD_OVERRIDE_LOCAL_APPDATA",
-    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR",
     "PATH", "PATHEXT",
-})
+}) | frozenset(row["own_dir_env"] for row in _harness_rows.ROWS if row["own_dir_env"])
 
 #: A module's (or any prefix's) locator or device variable.
 _PREFIXED = re.compile(r"MOXI_[A-Z0-9_]+_(?:%s)" % "|".join((*paths.LOCATORS, "DEVICE")))
