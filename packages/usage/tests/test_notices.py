@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from moxi.config import ConfigError, check_text
-from moxi_usage import limits, notices, readings, settings
+from moxi_usage import doctor, limits, notices, readings, settings
 from moxi_usage.readings import Reading
 
 from conftest import write_config
@@ -363,3 +363,64 @@ def test_time_words_follow_the_cores_non_utc_setting():
     notices.run(now=NOW)
     text = notices.read_record()["firings"][0]["text"]
     assert "Sun 2026-11-01 10:20" in text and "04:50" not in text
+
+
+def doctor_row(monkeypatch, *, comms=True, cache=True):
+    states = {"comms": comms, "cache": cache}
+    monkeypatch.setattr(doctor, "_optional_module",
+                        lambda name, **kw: (states[name], "is absent"))
+    return doctor.notices_row()
+
+
+def test_doctor_says_notices_are_off(monkeypatch):
+    found = doctor_row(monkeypatch)
+    assert found.state == "off" and "off" in found.detail
+
+
+def test_doctor_says_comms_absent_means_recorded_not_sent(monkeypatch):
+    write_config("[notices]\nenabled = true\n")
+    found = doctor_row(monkeypatch, comms=False)
+    assert found.state == "warn" and "recorded but not sent" in found.detail
+
+
+def test_doctor_says_cache_absent_may_wake_a_cold_session(monkeypatch):
+    write_config("[notices]\nenabled = true\n")
+    found = doctor_row(monkeypatch, cache=False)
+    assert found.state == "warn" and "wake a cold session" in found.detail
+
+
+def write_notice_record(*firings):
+    notices.path().parent.mkdir(parents=True, exist_ok=True)
+    notices.path().write_text(json.dumps({"v": 1, "checks": [],
+                                          "firings": list(firings)}))
+
+
+def test_doctor_names_a_refused_send(monkeypatch):
+    write_config("[notices]\nenabled = true\n")
+    write_notice_record({"harness": "claude", "window": "7d", "kind": "mark",
+                         "delivery": {"state": "incomplete", "reached": [], "sends": [
+                             {"state": "refused", "outcomes": ["refused"]}]}})
+    found = doctor_row(monkeypatch)
+    assert found.state == "warn" and "refused" in found.detail
+
+
+def test_doctor_names_a_firing_with_no_outcome(monkeypatch):
+    write_config("[notices]\nenabled = true\n")
+    write_notice_record({"harness": "codex", "window": "5h", "kind": "reset"})
+    found = doctor_row(monkeypatch)
+    assert found.state == "warn" and "no outcome" in found.detail
+
+
+def test_doctor_names_a_configured_window_the_reader_does_not_give(monkeypatch):
+    configured(GOOD.replace('window = "7d"', 'window = "60m"'))
+    found = doctor_row(monkeypatch)
+    assert found.state == "warn" and "claude 60m" in found.detail
+
+
+def test_doctor_is_ok_when_delivery_is_ready(monkeypatch):
+    configured(GOOD)
+    write_notice_record({"harness": "claude", "window": "7d", "kind": "mark",
+                         "delivery": {"state": "sent", "reached": ["one"], "sends": [
+                             {"state": "sent", "outcomes": ["sent"]}]}})
+    found = doctor_row(monkeypatch)
+    assert found.state == "ok" and "1 row" in found.detail and "1 firing" in found.detail
