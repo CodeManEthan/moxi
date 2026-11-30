@@ -242,11 +242,12 @@ class Guard:
 #: Codex patch, an update with `*** Move to:` giving two.
 TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 
-#: Each write tool's path field and text field, per harness.
-_WRITE_FIELDS = {("claude", "Write"): ("file_path", "content"),
-                 ("claude", "Edit"): ("file_path", "new_string"),
-                 ("opencode", "write"): ("filePath", "content"),
-                 ("opencode", "edit"): ("filePath", "newString")}
+#: Each write tool's path fields, the first its input holds counting, and its text field,
+#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`.
+_WRITE_FIELDS = {("claude", "Write"): (("file_path",), "content"),
+                 ("claude", "Edit"): (("file_path",), "new_string"),
+                 ("opencode", "write"): (("filePath", "path"), "content"),
+                 ("opencode", "edit"): (("filePath", "path"), "newString")}
 _PATCH_SECTION = re.compile(r"\*\*\* (Add File|Update File|Delete File|Move to): (.*)")
 _PATCH_KINDS = {"Add File": "add", "Update File": "update", "Delete File": "delete"}
 
@@ -267,7 +268,8 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
     """The files `call` (a `ToolCall`) touches, in the call's order.
 
     Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one `write`
-    entry. A Codex `apply_patch` gives one entry per section of its `command`: `add`,
+    entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`. A Codex
+    `apply_patch` gives one entry per section of its `command`: `add`,
     `update` or `delete`, and an update with `*** Move to:` gives `moved-from` for its old
     path and `moved-to` for the target, each with the section's added lines. A line of a
     patch it does not place is skipped. A tool it does not know, or input of the wrong
@@ -282,7 +284,9 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
         fields = _WRITE_FIELDS.get((harness, tool))
         if fields is None:
             return ()
-        path, text = tool_input.get(fields[0]), tool_input.get(fields[1])
+        path_fields, text_field = fields
+        path = next((tool_input[f] for f in path_fields if f in tool_input), None)
+        text = tool_input.get(text_field)
         if not isinstance(path, str) or not path or not isinstance(text, str):
             return ()
         return (TouchedFile(path, "write", text),)
@@ -905,10 +909,13 @@ NO_NESTED_AGENTS_DENY = (
 #: subagent spawn `collaborationspawn_agent` (its namespace and name joined), and its own
 #: alias table names the spawn tool `spawn_agent`; no-nested-agents names both, and judges
 #: by the call's `agent_id` (none on the main loop). On OpenCode a subagent runs in a child
-#: session, whose id is the call's agent id.
+#: session, whose id is the call's agent id. OpenCode 1 names the shell call `bash` and a
+#: spawn `task`, OpenCode 2 `shell` and `subagent`; the names don't collide, so each guard
+#: names both.
 GUARDS = (
     Guard(name="removal",
-          calls={"claude": ("Bash",), "codex": ("Bash",), "opencode": ("bash",)},
+          calls={"claude": ("Bash",), "codex": ("Bash",),
+                 "opencode": ("bash", "shell")},
           match={"command": REMOVAL_MATCH}, match_flags="i",
           judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
           doc="Refuse a shell command with a cd, an rm and a *, which Claude Code would stop "
@@ -917,7 +924,7 @@ GUARDS = (
     Guard(name="no-nested-agents",
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
-                 "opencode": ("task",)}, who="agents",
+                 "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
     Guard(name="question-mode", calls={"claude": ("AskUserQuestion",)},

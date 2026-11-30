@@ -700,8 +700,8 @@ def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text,
     assert row.state == state
     assert detail in row.detail
     if state == "fail":
-        assert "OpenCode 2 doesn't load turns' plugin" in row.detail
-        assert "unguarded" in row.detail
+        assert "host doesn't run on OpenCode 2 yet" in row.detail
+        assert "guards still hold" in row.detail
     if state != "ok":
         assert row.fix == "install an OpenCode 1.x: npm install -g opencode-ai@1"
     else:
@@ -710,23 +710,21 @@ def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text,
 
 @pytest.mark.skipif(sys.platform == "win32",
                     reason="a shell-script stand-in for opencode is not portable on Windows")
-def test_the_plugin_row_fails_when_opencode_2_wont_load_it(turns_env, monkeypatch,
-                                                            tmp_path):
+def test_the_plugin_row_is_ok_on_opencode_2(turns_env, monkeypatch, tmp_path):
     binary = tmp_path / "opencode"
     binary.write_text("#!/bin/sh\necho 2.4.3\n")
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
+    monkeypatch.setattr(opencode_plugin, "_opencode_activation",
+                        lambda binary, target, env: (True, ""))
     opencode_plugin.place()
     plugin = opencode.rows()[1]
-    assert plugin.state == "fail" and "unguarded" in plugin.detail
-    assert plugin.fix == "install an OpenCode 1.x: npm install -g opencode-ai@1"
-    binary.write_text("#!/bin/sh\necho 1.19.6\n")
-    assert opencode.rows()[1] == opencode_plugin.row()
+    assert plugin.state == "ok", plugin
+    assert plugin == opencode_plugin.row()
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="a shell-script stand-in for opencode is not portable on Windows")
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell-script stand-in for opencode")
 def test_the_version_comes_from_opencode_itself(monkeypatch, tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

@@ -14,7 +14,7 @@ from conftest import POSIX_ONLY, change, commit, git, head
 
 from moxi_repo import api, cli, commit_proof, gitconf, settings
 from moxi_repo.commit_proof import (check_message, proof_line, proof_value, read_lines,
-                                    replay_pass, without_lines)
+                                   replay_pass, without_lines)
 from moxi_repo.run import quote_arg
 
 pytestmark = POSIX_ONLY

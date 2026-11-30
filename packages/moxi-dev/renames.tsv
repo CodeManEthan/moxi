@@ -7692,7 +7692,7 @@ turns	packages/turns/tests/test_guard_run.py	runner.lines.get(timeout=0.2)	keep	
 turns	packages/turns/tests/test_guards_ping.py	who="any", match={"command": r"\brm\b"}, judge=judge)	keep	any	any
 turns	packages/turns/tests/test_guards_ping.py	release.set()	keep	set	set
 turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=True)	keep	exist_ok	exist_ok
-turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
+turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash", "shell")} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
 usage	packages/usage/src/moxi_usage/connector/__init__.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",	keep	NAME	NAME
