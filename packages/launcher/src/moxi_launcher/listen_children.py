@@ -34,6 +34,8 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
+from moxi import modules
+
 from . import listeners
 
 log = logging.getLogger("moxi.launcher.listen_children")
@@ -75,10 +77,9 @@ def _wait_s(child: Mapping[str, Any], flight_s: float) -> float:
 
 
 def _flight_s(env: Mapping[str, str] | None) -> float:
-    import moxi_turns
-
     try:
-        return float(moxi_turns.report_flight_s(env))
+        found = modules.load("turns")
+        return float(found.api.report_flight_s(env))
     except Exception:  # noqa: BLE001 -- turns' own default stands in
         return 10.0
 
@@ -162,10 +163,9 @@ def _launch_s(child: Mapping[str, Any], flight_s: float) -> float:
 def prompt(event):
     """The `prompt` row: fire the launch's children this prompt admits. Answers a list of
     `Fired` and lines, or None when nothing fired."""
-    from moxi_turns import Fired
-
     from . import firing
 
+    fired_type = modules.load("turns").api.Fired
     conn = listeners.open_store()
     if conn is None:
         return None
@@ -213,8 +213,8 @@ def prompt(event):
         hold = str(child.get("hold") or "none")
         wait_s = (float(child.get("hold_cap_s") or 0) if hold == UNTIL_REPORT
                   else float(child.get("hold_s") or 0) if hold == "timed" else 0.0)
-        out.append(Fired(invocation, name, hold=hold, wait_s=wait_s, launch_s=launch_s,
-                         lifetime=str(child.get("lifetime") or UNTIL_REPORT)))
+        out.append(fired_type(invocation, name, hold=hold, wait_s=wait_s, launch_s=launch_s,
+                              lifetime=str(child.get("lifetime") or UNTIL_REPORT)))
     return out or None
 
 

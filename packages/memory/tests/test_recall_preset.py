@@ -1,14 +1,14 @@
 """The shipped child preset and the session reference kind its report asks for."""
 
+import json
 import re
 import tomllib
 from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
 
+import moxi_turns as turns
 import pytest
-from moxi_turns import report as turns_report
-from moxi_turns import tool_list
 
 from moxi_memory import index, recall_brief, references
 
@@ -78,7 +78,7 @@ def test_the_brief_example_is_not_itself_a_reference():
     assert "[session <id>]" in text
 
 
-def test_the_briefs_report_form_passes_the_shipped_guard_and_report_check(tmp_path):
+def test_the_briefs_report_form_matches_turns_public_contract(tmp_path):
     notes = tmp_path / "notes"
     notes.mkdir()
     (notes / "handoff.md").write_text("source", encoding="utf-8")
@@ -91,17 +91,15 @@ def test_the_briefs_report_form_passes_the_shipped_guard_and_report_check(tmp_pa
             conn.close()
     report = ('Recalled from past sessions and notes for "the lock":\n'
               '- The lock is held in `notes/handoff.md`. [session sess-proof]')
-    command = f"moxi turns report '{report}'"
     entries = tomllib.loads(_preset_text())["child"]["subconscious"]["tool_limit_list"]
-    assert tool_list.shell_admits({"command": command}, entries)
-    entry = SimpleNamespace(name="session", load=lambda: references.SESSION)
-    known = turns_report.kinds(entries=[entry])
-    duty = turns_report.Duty(child="subconscious", parent="p", invocation="i",
-                             references=("path", "session"))
-    assert turns_report.check(report, duty, str(tmp_path), known).verdict == "passed"
-    missing = report.replace("notes/handoff.md", "notes/missing.md")
-    assert turns_report.check(missing, duty, str(tmp_path), known).reason == \
-        "path reference not found: notes/missing.md"
+    column = turns.tool_map("claude")
+    assert column is not None and column.problems(entries) == []
+    assert "Bash" in column.allowed_tools(entries)
+    duty = turns.Duty(child="subconscious", parent="p", invocation="i",
+                      references=("path", "session"))
+    assert json.loads(duty.stamp())["references"] == ["path", "session"]
+    assert re.compile(references.SESSION.pattern).findall(report) == ["sess-proof"]
+    assert references.SESSION.resolve("sess-proof", str(tmp_path)) is True
 
 
 def _preset_text() -> str:

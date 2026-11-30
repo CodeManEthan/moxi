@@ -11,13 +11,16 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from moxi_launcher import children, firing, fork, listen_children, listeners, live, store
+from moxi_launcher import (children, firing, first, fork, listen_children, listeners, live,
+                           store)
 
-moxi_turns = pytest.importorskip("moxi_turns")
+turns = first.turns_api(quiet=True)
+if turns is None:
+    pytest.skip("turns is not installed", allow_module_level=True)
 
 PARENT_SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 CHILD_SID = "9a8b7c6d-1111-4222-8333-444455556666"
-REPORT_ENV = "MOXI_TURNS_REPORT"
+REPORT_ENV = turns.REPORT_ENV
 
 
 @dataclass
@@ -138,11 +141,9 @@ def test_wait_ms_is_none_for_no_launch_or_no_child(conn):
 
 
 def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
-    from moxi_turns import Fired
-
     parent(conn, kids=[child("sub"), child("quiet", trigger="none")])
     out = listen_children.prompt(prompt())
-    assert len(out) == 1 and isinstance(out[0], Fired)
+    assert len(out) == 1 and isinstance(out[0], turns.Fired)
     fired = out[0]
     assert (fired.child, fired.hold, fired.wait_s, fired.lifetime) \
         == ("sub", "until-report", 120.0, "until-report")
@@ -300,7 +301,7 @@ class FakeSession:
 
 class FakeTurns:
     REPORT_ENV = REPORT_ENV
-    Duty = moxi_turns.Duty
+    Duty = turns.Duty
 
     def __init__(self, *, gone=False, unknown=0, state="open"):
         self.calls: list = []
@@ -607,7 +608,5 @@ def test_a_codex_hold_reaching_the_hook_limit_is_refused(monkeypatch):
 
 
 def test_the_hook_bounds_come_from_turns():
-    import moxi_turns
-
     bounds = children.codex_hook_bounds()
-    assert bounds is not None and bounds[1] == float(moxi_turns.CODEX_HOOK_LIMIT_S)
+    assert bounds is not None and bounds[1] == float(turns.CODEX_HOOK_LIMIT_S)

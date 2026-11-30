@@ -34,10 +34,9 @@ row named has passed.
 
 **Ending a child** (`end_child`) is one path, whatever noticed the end: the child's
 granted sender is revoked (comms' `revoke_grant`, when comms offers it), then the
-launcher's `exit_session` ends the session once it is quiet. A launch already ended is
-left as it is. Revoking first frees the child's name for a newer firing even while the
-earlier child's turn still runs, which holds its exit; its turn's end then exits it
-through its own `turn` row.
+launcher's `exit_session` ends the session without waiting for its turn to become quiet.
+A launch already ended is left as it is. Revoking first frees the child's name for a
+newer firing even while the earlier child's turn still runs.
 """
 
 from __future__ import annotations

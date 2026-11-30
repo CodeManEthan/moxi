@@ -521,11 +521,11 @@ cut the held prompt.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. Each end runs `moxi
-launcher end-child`: the child's granted sender is revoked, then the session exits once
-it is quiet, and a child already ended is left as it is. A child's launch row records
-`child_of` (its parent's session id), `child` and `lifetime`; park leaves a child's slot
-alone, restore drops its entry, and crash discovery settles its slot, since nothing
-brings a child back.
+launcher end-child`: the child's granted sender is revoked, then the session exits
+without waiting for an active turn to end, and a child already ended is left as it is. A
+child's launch row records `child_of` (its parent's session id), `child` and `lifetime`;
+park leaves a child's slot alone, restore drops its entry, and crash discovery settles
+its slot, since nothing brings a child back.
 
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
 where it came from (`user`, or the shipping module); `moxi launcher presets show
