@@ -8,6 +8,7 @@
     moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
                            [--as NAME]
+    moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
@@ -41,7 +42,8 @@
     moxi rounds drop ROUND B<n> --by lead|operator --record PTR [--as NAME]
     moxi rounds drop --leftovers [--refs] [--remove] [--json]
     moxi rounds next [ROUND] [--json]
-    moxi rounds queue [--repo KEY] [--resume] [--as NAME]
+    moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
+    moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds land --repo KEY
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
@@ -290,7 +292,6 @@ from moxi import exit as codes
 from moxi.config import ConfigError
 
 from .errors import BadArgument, Refused, RoundsError, UnfencedTest, Unmet
-
 
 # -- what every writing verb shares ------------------------------------------------------
 
@@ -1380,6 +1381,50 @@ def _commission(args, out) -> int:
     for one in made.oversized:
         print(sizing.oversized_line(one, made.slice_minutes), file=out)
     _warn_of(made.failed, args.prog, args.verb)
+    if made.act_line is not None:
+        print(made.act_line, file=out, flush=True)
+    return codes.OK
+
+
+# -- claim -------------------------------------------------------------------------------
+
+def _declare_claim(verbs) -> None:
+    said = ("Record that you work on a build, in a role: run it first, from the build's "
+            "worktree. It records the session turns finds above the command and prints "
+            "the act's line last; with no session found it still records the claim, "
+            "and the build shows no session for it.")
+    parser = verbs.add_parser("claim", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose open build you work on, B<n>; given "
+                             "with ROUND")
+    parser.add_argument("--role", metavar="ROLE",
+                        help="the role you work in, one the round's flow gives a "
+                             "stage's step from build on (default: builder)")
+    _writes(parser)
+
+
+def _claim(args, out) -> int:
+    from . import acts, claiming
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="claim")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a claim is of one build",
+                          f"moxi rounds claim {name} B<n>, or moxi rounds claim in the "
+                          "build's worktree")
+    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role)
+    _warn_of(claimed.failed, args.prog, args.verb)
+    if not claimed.caller.has_session:
+        print(acts.no_session_line("claim"), file=out)
+    print(claimed.line, file=out, flush=True)
     return codes.OK
 
 
@@ -2019,15 +2064,21 @@ def _declare_queue(verbs) -> None:
                              "queue")
     parser.add_argument("--resume", action="store_true",
                         help="lift the repo's pause, once what paused it is dealt with")
+    parser.add_argument("--drop-undelivered", action="store_true",
+                        help="record stale undelivered notices as dropped, without deleting "
+                             "the queue log")
     _writes(parser)
 
 
 def _queue(args, out) -> int:
-    from . import lander, queue_file, queue_view
+    from . import lander, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
     repos = [args.repo] if args.repo else lander.queue_repos(settings)
+    if args.resume and args.drop_undelivered:
+        raise BadArgument("--resume and --drop-undelivered each change the queue",
+                          "give one of them")
     if args.resume:
         if len(repos) != 1:
             raise BadArgument("--resume lifts one repo's pause, and none is named",
@@ -2043,6 +2094,18 @@ def _queue(args, out) -> int:
         print("no project lands through a queue: set land = \"queue\" in its table",
               file=out)
     for repo in repos:
+        if args.drop_undelivered:
+            actor = _actor(args)
+            queue = queue_file.read(repo)
+            old = telling.stale(queue)
+            for one in old:
+                queue_file.append(repo, {
+                    "event": queue_file.TOLD, "key": one.get("key"), "to": one.get("to"),
+                    "about": one.get("about"), "text": one.get("text"),
+                    "delivery": telling.DROPPED, "by": actor,
+                })
+            if old:
+                print(f"dropped {len(old)} undelivered notice(s) from {repo}", file=out)
         started = lander.ensure(repo)
         queue = queue_file.read(repo)
         for line in queue_view.lines(queue, lander_runs=started is not None
@@ -2051,6 +2114,36 @@ def _queue(args, out) -> int:
                                      batches_at_once=own.build_setting(
                                          settings, repo, "batches_at_once")):
             print(line, file=out)
+    return codes.OK
+
+
+def _declare_line(verbs) -> None:
+    from . import write
+
+    said = ("Raise a waiting check ticket above its peers in the machine's check line. "
+            "A running check is not changed.")
+    parser = verbs.add_parser("line", help=said, description=said)
+    parser.add_argument("--first", action="store_true",
+                        help="raise the ticket's priority above the other waiting checks")
+    parser.add_argument(write.ROUND, metavar="ROUND", help="the round naming the ticket")
+    parser.add_argument("stage", metavar="STAGE", help="the stage naming the ticket")
+    _writes(parser)
+
+
+def _line(args, out) -> int:
+    from . import check_line, checking, write
+
+    if not args.first:
+        raise BadArgument("name the line action with --first",
+                          "moxi rounds line --first ROUND STAGE")
+    actor = _actor(args)
+    round_name = getattr(args, write.ROUND)
+    try:
+        ticket = check_line.prioritize(checking.lock_file(), round_name, args.stage, by=actor)
+    except ValueError as exc:
+        raise BadArgument(str(exc), "wait until that check has a live ticket") from None
+    print(f"prioritized {round_name} {args.stage} in the check line at priority "
+          f"{ticket.fields['priority']} (by {actor})", file=out)
     return codes.OK
 
 
@@ -2207,21 +2300,23 @@ def _list_questions(args, out) -> int:
 
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
-                                  _declare_commission, _declare_check, _declare_finish,
-                                  _declare_merge_target, _declare_ask,
+                                  _declare_commission, _declare_claim, _declare_check,
+                                  _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
-                                  _declare_queue, _declare_land, _declare_serve,
+                                  _declare_queue, _declare_line, _declare_land, _declare_serve,
                                   _declare_show,
                                   _declare_list)
 
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
-                               "commission": _commission, "check": _check,
+                               "commission": _commission, "claim": _claim,
+                               "check": _check,
                                "finish": _finish, "merge-target": _merge_target,
                                "ask": _ask, "rule": _rule,
                                "mark": _mark, "drop": _drop, "next": _next,
                                "queue": _queue, "land": _land,
+                               "line": _line,
                                "serve": _serve, "show": _show,
                                "list": _list}
 
