@@ -219,7 +219,9 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
                  "/api/job outcome.kept[].id", "/api/job outcome.kept[].back",
                  "/api/replace-preview problem", "/api/replace-preview diff"):
         assert marks[said] == "redact", said
-    plain = {"/api/view harnesses[]", "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
+    plain = {"/api/view harnesses[]", "/api/view harness_names.claude",
+             "/api/view harness_names.codex", "/api/view harness_names.opencode",
+             "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
              "/api/view items[].kind", "/api/view items[].name", "/api/view items[].harnesses[]",
              "/api/view items[].disabled[]", "/api/view rows[].kind",
              "/api/view rows[].harness", "/api/view rows[].state",
@@ -389,6 +391,8 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
 
     monkeypatch.setattr(install, "_plan", counted)
     body = read("/api/view")
+    assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
+                                      "opencode": "OpenCode"}
     assert len(built) == 1
     assert body["problem"] is None
     status = read("/api/status")

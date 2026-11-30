@@ -71,9 +71,9 @@ Places = Callable[[Mapping[str, str]], dict[str, Path]]
 
 def _harness_name(name: str, env: Mapping[str, str] | None = None) -> str:
     """Harness `name` as the core's harness table names it."""
-    from moxi import harnesses
+    from moxi.harnesses import display_name
 
-    return harnesses.display_name(name, env)
+    return display_name(name, env)
 
 
 def on_page() -> bool:

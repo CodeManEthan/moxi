@@ -24,7 +24,13 @@ export function kindFolded(kind: string): string {
   return Object.hasOwn(KIND_WORDS, kind) ? KIND_WORDS[kind].folded : kind;
 }
 
-const HARNESS_WORDS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+let HARNESS_WORDS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+
+export function setHarnessWords(value: unknown): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  HARNESS_WORDS = Object.fromEntries(Object.entries(value).filter(
+    (row): row is [string, string] => typeof row[1] === "string"));
+}
 
 /** Each harness as the Cache and Usage pages name one: `Claude Code`, `Codex`,
  * `OpenCode`; any other by its own name. */
