@@ -77,7 +77,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import log
+from . import log, write
 
 _WINDOWS = sys.platform == "win32"
 
@@ -151,9 +151,6 @@ def slot_path(lock_path: Path, k: int) -> Path:
 
 
 _SLOT_NAME = re.compile(r"check-([0-9]+)\.lock")
-_ROUND_FIELD = "r" + "ound"
-
-
 def places(lock_path: Path, at_once: int) -> list[int]:
     """Every place of the check lock to read: 1 to the higher of `at_once` and the
     highest `check-<k>.lock` beside `lock_path`."""
@@ -229,7 +226,7 @@ def prioritize(lock_path: Path, round_name: str, stage: str, *, by: str) -> Tick
     with changing(lock_path):
         _remove_dead(lock_path)
         found = next((one for one in tickets(lock_path)
-                      if one.fields.get(_ROUND_FIELD) == round_name
+                      if one.fields.get(write.ROUND) == round_name
                       and one.fields.get("stage") == stage), None)
         if found is None:
             raise ValueError(f"no live ticket for {round_name} {stage}")

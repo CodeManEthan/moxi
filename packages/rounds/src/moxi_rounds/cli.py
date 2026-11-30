@@ -301,8 +301,6 @@ from moxi.config import ConfigError
 
 from .errors import BadArgument, Refused, RoundsError, UnfencedTest, Unmet
 
-_LINE_ROUND = "r" + "ound"
-
 # -- what every writing verb shares ------------------------------------------------------
 
 def _writes(parser: argparse.ArgumentParser) -> None:
@@ -2117,24 +2115,26 @@ def _queue(args, out) -> int:
 
 
 def _declare_line(verbs) -> None:
+    from . import write
+
     said = ("Raise a waiting check ticket above its peers in the machine's check line. "
             "A running check is not changed.")
     parser = verbs.add_parser("line", help=said, description=said)
     parser.add_argument("--first", action="store_true",
                         help="raise the ticket's priority above the other waiting checks")
-    parser.add_argument(_LINE_ROUND, metavar="ROUND", help="the round naming the ticket")
+    parser.add_argument(write.ROUND, metavar="ROUND", help="the round naming the ticket")
     parser.add_argument("stage", metavar="STAGE", help="the stage naming the ticket")
     _writes(parser)
 
 
 def _line(args, out) -> int:
-    from . import check_line, checking
+    from . import check_line, checking, write
 
     if not args.first:
         raise BadArgument("name the line action with --first",
                           "moxi rounds line --first ROUND STAGE")
     actor = _actor(args)
-    round_name = getattr(args, _LINE_ROUND)
+    round_name = getattr(args, write.ROUND)
     try:
         ticket = check_line.prioritize(checking.lock_file(), round_name, args.stage, by=actor)
     except ValueError as exc:
