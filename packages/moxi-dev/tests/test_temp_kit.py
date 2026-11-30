@@ -221,13 +221,14 @@ def test_a_shared_basetemp_stops_before_pytest_deletes_it(pytester, machine,
 # --- nested runs -------------------------------------------------------------------------
 
 NESTED_TESTS = '''
+import os
 from pathlib import Path
 from moxi_dev import testing
 
 def test_short_dirs_go_in_the_outer_tests(fence):
-    assert Path(fence.short).parent == Path(OUTER)
+    assert os.path.samefile(Path(fence.short).parent, Path(OUTER))
     with testing.short_dir() as where:
-        assert where.parent == Path(fence.short)
+        assert os.path.samefile(where.parent, Path(fence.short))
 '''
 
 
