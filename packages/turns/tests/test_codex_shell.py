@@ -266,7 +266,10 @@ def test_b3s_form_fails_under_powershell(tmp_path):
     data = json.loads(path.read_text())
     data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = subprocess.list2cmdline(argv)
     path.write_text(json.dumps(data))
-    assert not codex_user.run_check()[0]
+    ok, said = codex_user.run_check()
+    assert not ok
+    assert codex_shell.hook_shell().program in said
+    assert "exit " in said
 
 
 @pytest.mark.skipif(
@@ -281,4 +284,7 @@ def test_the_powershell_form_fails_under_sh(tmp_path):
     data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = \
         codex_shell.command_line(argv, codex_shell.POWERSHELL)
     path.write_text(json.dumps(data))
-    assert not codex_user.run_check()[0]
+    ok, said = codex_user.run_check()
+    assert not ok
+    assert codex_shell.hook_shell().program in said
+    assert "exit " in said
