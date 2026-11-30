@@ -2,6 +2,40 @@
 
 ## 0.1.6 (unreleased)
 
+- Ruling showing is retired: `mark --shown`, `rule PROJECT readback=TIME`, the
+  read-back correction kind, shown-state counts and data (`not_shown`, `read_back`,
+  `shown`, `shown_record`), and the page's read-back act are gone. A ruling can still
+  be corrected everywhere it could be before. Old `ruling.shown` events and
+  `readback=` rulings still load and are listed as recorded.
+- With the optional `repo` extra installed, `moxi rounds check` reads commit proof for
+  the build's commits before any check suite starts. A repo with the commit-proof piece
+  refuses an unproved commit and names each repair; a missing repo module or a repo
+  without the piece keeps the existing check behaviour.
+- A ruling keeps the operator's words. `rule --said SAID` stores, with any ruling, what
+  the operator said, and the ask it answered where no question on record holds it, as
+  whoever heard the operator wrote them down; rounds writes none itself. Up to 2,000
+  characters; past that, or blank, it is refused with the fix. A ruling given with
+  `--text` is refused without `--said`, and the refusal names the fix. A pick (`--chose
+  K`, a decision's `accept` or `reject`, the page's pick, accept and reject) keeps its
+  question and option in its record and needs none; an act on the process takes `--said`
+  when the words are at hand and is never refused for lacking them.
+- Every print of a ruling gives, under its sentence, the operator's words kept with it
+  (`said:`) and the question or decision it answers with the option it chose (`answers
+  Q<n>:`, `chose K:`): `rule`'s own print, `show`, the round note, `rulings.md`, the
+  commission block, `next`'s `changed since your block` lines, the questions export and
+  the Rounds page. `show --json`, `next --json`'s `changed`, the export's rows of
+  rulings not yet shown and the page's ruling records carry `said` and `answers`. `rule`
+  prints `answers Q<n>:` where it printed `in answer to Q<n>:`.
+- The command a lead runs for the page's own-words answer or correction gains `--said
+  SAID`, and the message says to put the quoted words there unchanged.
+- The moxi-rounds skill's "Writing a ruling" says to give the operator's words in
+  `--said`, to ask back for an ask that is missing, and, reading a ruling, to ask which
+  where its sentence and the words kept with it read differently.
+- New setting `defaults.brief`: lines every build's commission block carries, in every
+  project, printed before the project's own `brief` lines. A project's `brief` adds to
+  them rather than replacing them, and `build_setting(..., "brief")` gives both, the
+  defaults first. It ships empty, and the config check refuses a value that is not a list
+  of strings, as it does a project's `brief`.
 - A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
   one string, split with no shell, and names the packages a change reaches: every
   unit whose own checks the change could alter, dependents included. It prints one
@@ -169,11 +203,11 @@
 - The read API gains `operator_items()`: what waits on the operator's answer, read with
   no git and no other process. It gives the open questions and the unruled major
   decisions as items, each with its project, round, id, text and time, and the open
-  waiting items, rulings not yet shown and logs that can't be read as counts.
+  waiting items and logs that can't be read as counts.
 - The `connector` extra, which brings the new `secrets` and `sessions` extras with it,
   gives the connector's `startup` tool its `questions` section, `Questions and decisions for you`: the counts,
-  one line counting the open waiting items and the rulings not yet shown, which says the
-  waits may be agents' own work, the rounds with questions and with decisions, most first, a line when logs couldn't
+  one line counting the open waiting items, which says they may be agents' own work,
+  the rounds with questions and with decisions, most first, a line when logs couldn't
   be read, and the newest items, in at most six lines. Every line passes secrets' chat
   redaction with each local path cut to its last segment; while either can't run the
   section is off and its status row says why. rounds serves no tool there.
@@ -182,11 +216,11 @@
   moxi-ui that defines it.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
-  an unpark, a ruling read back or corrected, a decision accepted or rejected, a job
-  done. Answers wait in a tray, `Your answers`, kept in the browser's storage, and
+  an unpark, a ruling corrected, a decision accepted or rejected, a job done. Answers
+  wait in a tray, `Your answers`, kept in the browser's storage, and
   `Send` sends it, or `Send now` one row. The page records the picks, decisions,
-  read-backs, done jobs, parks and unparks itself through rounds' own calls, each with a
-  page pointer; own words and corrections go in the message to the agent chosen in the
+  done jobs, parks and unparks itself through rounds' own calls, each with a page
+  pointer; own words and corrections go in the message to the agent chosen in the
   To picker (each round's lead by default, a project's lead marked `(the project's)`),
   who words and records them, and the row reads recorded once the agent's ruling
   appears. The message quotes the words as written and gives the command with
@@ -213,13 +247,10 @@
   there, and the parked questions, which the foot's count opens.
 - A sent correction's row finds the ruling that replaced the corrected one through the
   record route's new `what=ruling` record, which gives a ruling of a round or project
-  from its log, shown or not, with the newest ruling that replaces it: the row reads
-  `Recorded as C<n>` with who recorded it, also when that ruling was read back
-  elsewhere first, and `Ruled as C<n> from <pointer>, not from this message` for a
-  ruling recorded from another pointer. Every sent row, a round's as a project's, is
-  read again at each new board value the page takes, so a read-back in the project's log
-  updates a round's row too. A closed round the strip holds is read again when the
-  project's log changes.
+  from its log, with the newest ruling that replaces it: the row reads `Recorded as
+  C<n>` with who recorded it, and `Ruled as C<n> from <pointer>, not from this message`
+  for a ruling recorded from another pointer. Every sent row, a round's as a project's,
+  is read again at each new board value the page takes.
 - New page routes, none open to the phone gateway: `GET /api/agents`, `GET /api/drop`,
   `POST /api/answers` and `POST /api/drop/build`. Nothing acts at phone width.
 - `pointers.page_act` gives the act id a page pointer holds.

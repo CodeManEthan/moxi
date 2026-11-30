@@ -61,8 +61,8 @@ COMMANDS = {
 def rounds(tmp_path, add_project, capsys, monkeypatch):
     """Two projects with two rounds each, holding one of everything a read gives: open
     and parked questions with and without options, a question on a project's list,
-    rulings shown to nobody, and a round that was dropped. Returns the rounds folder
-    of `proj-a`. Every reading the test computes is computed at `NOW`."""
+    rulings, and a round that was dropped. Returns the rounds folder of `proj-a`.
+    Every reading the test computes is computed at `NOW`."""
     add_project("proj-a", notes_root=tmp_path / "notes-a")
     add_project("proj-b", notes_root=tmp_path / "notes-b")
     for name in (A, B, C, D):
@@ -79,9 +79,9 @@ def rounds(tmp_path, add_project, capsys, monkeypatch):
     ask("proj-a", text=THIRD, at=T3)
     ask(C, at=T2)
     rule(item="park:Q2", until="B2", at=T4)
-    rule(item="Q3", text="It does.", at=T4)
-    rule(text=RULED, at=T5)
-    rule("proj-a", text=RULED, at=T5)
+    rule(item="Q3", text="It does.", said="the operator's words", at=T4)
+    rule(text=RULED, said="the operator's words", at=T5)
+    rule("proj-a", text=RULED, said="the operator's words", at=T5)
     dropping.drop(D, by="operator", record="comms:30", run_by="planner", at=T6)
     capsys.readouterr()
     real = log.stamp
@@ -149,7 +149,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "name": A, "project": "proj-a", "folder": str(rounds / "a-round"),
         "status": "open", "flow": "fix", "lead": None,
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
-        "counts": {"open": 1, "parked": 1, "not_shown": 3}, "standing": None,
+        "counts": {"open": 1, "parked": 1}, "standing": None,
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
@@ -164,7 +164,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
     assert [(entry["holder"], entry["id"]) for entry in waits["open"]] == [
         ("proj-a", "P1"), (A, "Q1"), (C, "Q1")]
     assert [(entry["holder"], entry["id"]) for entry in waits["parked"]] == [(A, "Q2")]
-    assert [back["project"] for back in waits["not_shown"]] == ["proj-a"]
+    assert "not_shown" not in waits
 
     assert [entry["id"] for entry in api.questions(A)["entries"]] == ["Q1", "Q2"]
     assert api.questions("proj-a")["entries"] == [*waits["open"][:2], *waits["parked"]]

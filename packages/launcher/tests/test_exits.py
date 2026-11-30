@@ -190,6 +190,14 @@ def test_a_slot_session_exits_through_turns_and_its_pane_ending(conn):
     assert kinds[:3] == ["exit", "exit-result", "pane-ended"] and kinds[-1] == "ended"
 
 
+def test_a_launch_is_exited_by_its_request_id(conn):
+    session, slots_api = FakeSession(), FakeSlots(ended=True)
+    result = go(conn, "r1", session=session, slots_api=slots_api)
+    assert result.exit_code == 0 and result.data["outcome"] == "exited"
+    [row] = logged(conn)
+    assert row.session_id == SID
+
+
 def test_the_exit_dialog_is_answered_after_two_full_reads(conn):
     slots_api = FakeSlots(ended=False, answer="ended")
     result = go(conn, session=FakeSession(exits=(Result("failed", "not-exited"),)),
@@ -443,6 +451,16 @@ def test_a_session_no_launch_holds_is_not_launched_and_logged_nowhere(conn):
     assert logged(conn) == [] and store.runs(conn) == []
 
 
+def test_a_launch_with_no_session_id_is_refused_by_its_request_id(conn):
+    launched(conn, request_id="r2", target_name="headless", session_id=None,
+             claimed=False, harness="codex")
+    with pytest.raises(exits.Refused) as caught:
+        go(conn, "r2")
+    assert caught.value.code == "no-session-id"
+    [row] = [one for one in logged(conn) if one.request_id == "r2"]
+    assert (row.verdict, row.word) == ("refused", "no-session-id")
+
+
 def test_an_unclaimed_launch_is_refused_and_logged_without_a_run(tmp_path):
     conn = store.connect(tmp_path / "launcher.db")
     launched(conn, claimed=False)
@@ -469,6 +487,13 @@ def test_a_harness_that_offers_no_exit_is_refused(conn):
         go(conn, session=session)
     assert caught.value.code == "no-exit" and session.commands == []
     assert logged(conn)[0].word == "no-exit"
+
+
+def test_an_exit_line_of_a_launch_with_no_session_id_names_the_launch_alone():
+    row = store.ExitRow(1, "2026-01-01T00:00:00Z", None, "r1", "", "exited",
+                        "ended", "its process tree was ended", "3", None)
+    line = exits.exit_line(row)
+    assert " launch r1" in line and "session ," not in line
 
 
 # -- Codex under the host ---------------------------------------------------------------

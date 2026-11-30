@@ -32,7 +32,7 @@ const GIVEN = [
 const entry = (request, project, more = {}) => ({
   request_id: request, harness: "claude", session_id: `${request}-sid`, name: `${request}-name`, identity: null,
   where: { target: "slot", slot: "3", project_key: project, folder: project ?? "loose" },
-  started_at: local(18, 0), cache: null, waits: null, covered: false, coverable: null,
+  started_at: local(18, 0), cache: null, waits: null, covered: false,
   activity: { at: local(18, 52), by: "agent", text: null }, ...more,
 });
 const running = (sessions, state = "up") =>

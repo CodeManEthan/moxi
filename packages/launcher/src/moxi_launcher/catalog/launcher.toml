@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex", "grok"]
+values = ["claude", "codex", "grok", "muse"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -129,6 +129,15 @@ doc = "A handoff file, sent as the session's first turn."
 fork = "drop"
 group = "seat"
 label = "Handoff file as first turn"
+carry = false
+
+[handoff_to]
+type = "path"
+default = ""
+doc = "The file the session writes its hand-off to before it stops."
+fork = "drop"
+group = "seat"
+label = "Write hand-off to"
 carry = false
 
 [posture]
