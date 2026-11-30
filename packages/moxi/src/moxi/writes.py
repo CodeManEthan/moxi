@@ -117,6 +117,10 @@ def install_open_wrapper() -> None:
             stack.pop()
 
     os.open = guarded_open
+    for supported in (os.supports_dir_fd, os.supports_effective_ids, os.supports_fd,
+                      os.supports_follow_symlinks):
+        if _ORIGINAL_OS_OPEN in supported:
+            supported.add(guarded_open)
     _OS_OPEN_WRAPPED = True
 
 

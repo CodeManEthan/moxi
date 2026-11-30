@@ -159,6 +159,13 @@ def test_every_event_with_a_reader_is_in_events():
         assert writes.from_event(event, ("x",)) is None
 
 
+def test_the_open_wrapper_keeps_the_platforms_capability_sets():
+    assert writes._OS_OPEN_WRAPPED
+    for supported in (os.supports_dir_fd, os.supports_effective_ids, os.supports_fd,
+                      os.supports_follow_symlinks):
+        assert (os.open in supported) is (writes._ORIGINAL_OS_OPEN in supported)
+
+
 # --- SQLite and sockets ------------------------------------------------------------------
 
 def test_a_read_only_or_in_memory_connect_writes_nothing(tmp_path):

@@ -21,6 +21,7 @@ from moxi_dev import testing
 
 WINDOWS = sys.platform == "win32"
 POSIX = pytest.mark.skipif(WINDOWS, reason="the user database, Unix sockets and HOME")
+ON_WINDOWS = pytest.mark.skipif(not WINDOWS, reason="the Windows shell gives these places")
 LINUX = sys.platform.startswith("linux")
 
 #: The variables a row's child never inherits (Proof): the kit's marker and run name,
@@ -314,6 +315,64 @@ def test_a_place_is_kept_resolved_and_matched_by_whole_components(tmp_path, monk
     assert _guard.place_of(write.upper(), places).path == config
 
 
+@ON_WINDOWS
+def test_on_windows_default_places_use_the_shell_dirs(tmp_path, monkeypatch):
+    from moxi import _win
+
+    shell = {"profile": tmp_path / "profile", "roaming": tmp_path / "roaming",
+             "local": tmp_path / "local"}
+    monkeypatch.setattr(_win, "known_folder", lambda name: str(shell[name]))
+    places = _guard.places_of({}, account=True)
+    roots = {place.path for place in places if place.group == _guard.MOXI}
+    assert real(shell["roaming"] / "moxi/config") in roots
+    for kind in ("data", "state", "cache", "runtime"):
+        assert real(shell["local"] / "moxi" / kind) in roots
+    assert where(places, "the core's anchor") == [real(shell["local"] / "moxi/data/moxi")]
+    assert where(places, "Claude Code's folder") == [real(shell["profile"] / ".claude")]
+    assert where(places, "Codex's home") == [real(shell["profile"] / ".codex")]
+    assert all(place.why == "the folder the shell gives this account" for place in places)
+
+
+@ON_WINDOWS
+def test_on_windows_overrides_and_home_fallbacks_place_every_clean_root(tmp_path,
+                                                                        monkeypatch):
+    from moxi import _win
+
+    monkeypatch.setattr(_win, "known_folder", lambda _name: (_ for _ in ()).throw(OSError()))
+    local, roaming = tmp_path / "local", tmp_path / "roaming"
+    base = {"WIN_PD_OVERRIDE_LOCAL_APPDATA": str(local),
+            "WIN_PD_OVERRIDE_APPDATA": str(roaming)}
+    for home_env, home in (({"USERPROFILE": str(tmp_path / "profile")},
+                            tmp_path / "profile"),
+                           ({"HOMEDRIVE": "C:", "HOMEPATH": "\\stand-in"},
+                            Path("C:\\stand-in"))):
+        places = _guard.places_of({**base, **home_env}, account=False)
+        roots = {place.path for place in places if place.group == _guard.MOXI}
+        assert real(roaming / "moxi/config") in roots
+        assert real(local / "moxi/data") in roots
+        assert where(places, "Claude Code's folder") == [real(home / ".claude")]
+        assert where(places, "Codex's home") == [real(home / ".codex")]
+    assert _guard.places_of({}, account=True) == []
+
+
+@ON_WINDOWS
+def test_on_windows_a_test_snapshot_uses_handed_places_not_its_own(tmp_path, monkeypatch):
+    from moxi import _win
+
+    shell = {"profile": tmp_path / "account", "roaming": tmp_path / "account-roaming",
+             "local": tmp_path / "account-local"}
+    monkeypatch.setattr(_win, "known_folder", lambda name: str(shell[name]))
+    given_env = stand_in(tmp_path / "given")
+    given = handed(given_env)
+    own = stand_in(tmp_path / "own")
+    places = _guard.real_places(own, clean=False, account=_guard.account_env(), handed=given)
+    paths_of = {place.path for place in places}
+    assert real(Path(given_env["WIN_PD_OVERRIDE_APPDATA"]) / "moxi/config") in paths_of
+    assert real(Path(own["WIN_PD_OVERRIDE_APPDATA"]) / "moxi/config") not in paths_of
+    handed_path = next(path for path in paths_of if "given" in path)
+    assert _guard.place_of(handed_path.upper(), places) is not None
+
+
 # --- what a test's child is refused --------------------------------------------------------
 
 REFUSALS = """\
@@ -465,8 +524,7 @@ print(json.dumps(results))
 """
 
 
-@pytest.mark.skipif(writes._ORIGINAL_OS_OPEN not in os.supports_dir_fd
-                    or os.unlink not in os.supports_dir_fd,
+@pytest.mark.skipif(os.open not in os.supports_dir_fd or os.unlink not in os.supports_dir_fd,
                     reason="this platform exposes no directory-relative open or unlink")
 def test_dir_relative_open_and_unlink_are_refused_from_the_descriptors_path(root):
     env = stand_in(root)
