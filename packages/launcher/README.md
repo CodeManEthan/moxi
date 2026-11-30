@@ -88,8 +88,10 @@ launch to choose otherwise. Grok starts subagents unless you pass `--no-subagent
 lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
 as JSON. A plain launch carries no comms name, seat instructions or start posture (each
 refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
-relaunch, exit-session, keep-warm and clear-expired refuse it (`plain-harness`: use the
-harness itself), and park leaves it alone. A first turn on the command line of a command
+relaunch, keep-warm and clear-expired refuse it (`plain-harness`: use the harness itself),
+and park leaves it alone. `moxi launcher show` and `exit-session` take the launch's
+request id; exit-session ends a plain launch's process tree at once. A first turn on the
+command line of a command
 found as a Windows `.cmd` or `.bat` file is refused (`batch-prompt`); launch headless
 there. `moxi launcher preview` prints a `removes:` line naming the environment names a
 launch takes out.
@@ -744,7 +746,12 @@ when the session itself is still live. A run left at the exit dialog (`exit-pend
 be repaired too, once a person has answered the dialog and the session has exited.
 
 **Exit-session** exits one launched session, once it is quiet: `moxi launcher
-exit-session SESSION_ID`. Anyone with a shell may run it. A Claude Code session is exited
+exit-session SESSION_ID|REQUEST_ID`. Anyone with a shell may run it. Both `show` and
+`exit-session` take a launch's request id. A plain harness has no turns session, so
+exit-session ends its process tree at once, TERM then KILL after 2 seconds. A non-plain
+launch with no session id is refused `no-session-id`. A plain exit with no recorded
+process is refused `no-process`, and one whose process is gone is refused `not-live`. A
+Claude Code session is exited
 through turns, and the consent is the launch's own, the commands it granted turns. A
 background shell or Monitor the session runs holds the exit (`held`, `shells`) until the
 session has been idle an hour, as cache reads its last request; with cache not installed
@@ -1043,8 +1050,9 @@ cache would go cold: at most 5 short `moxi-launcher-job keep-warm` runs per idle
 stretch, each ending at its read of the launch log when the launch is neither on nor
 covered.
 
-**State.** `moxi launcher show [SESSION_ID]` shows a launched session's relaunch,
-recycle and keep-warm state (this session's when none is named). It reads red, with
+**State.** `moxi launcher show [SESSION_ID|REQUEST_ID]` shows a launched session's
+relaunch, recycle and keep-warm state (this session's when none is named). Once a
+launch's process has ended, a `process:` line says how. It reads red, with
 `failed` or `blocked` and why, when the latest run on the launch failed or was blocked
 and nothing has gone well since; a session merely waiting is never red.
 
@@ -1652,7 +1660,7 @@ and the `launcher section` row says so.
 | `moxi launcher run [--seat N \| --project-preset N] [flags] [--leave-out ROW ...] [-- extra]` | launch a session |
 | `moxi launcher preview ... [--json]` | print the command, resolved comms identity and environment a launch would use |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
-| `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; `--json` prints one row per line |
+| `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; each line ends with how the launch's process ended once it has, in `end` under `--json` |
 | `moxi launcher log --table runs\|exits\|holds\|declarations\|queue [...]` | the runs (with their events), the exit log, every hold, the declarations, or the run queue's events, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
 | `--declaration ID`, on `run` | the mark `declare` printed for this launch |
@@ -1669,7 +1677,7 @@ and the `launcher section` row says so.
 | `moxi launcher relaunch --status RUN [--json]` | a run and its events |
 | `moxi launcher relaunch --stop RUN [--json]` | stop an armed relaunch run |
 | `moxi launcher relaunch --from-record RUN [--json]` | start again the session a failed relaunch exited |
-| `moxi launcher exit-session SESSION_ID [--dry-run] [--json]` | exit a launched session |
+| `moxi launcher exit-session SESSION_ID\|REQUEST_ID [--dry-run] [--json]` | exit a launched session |
 | `moxi launcher exits [--limit N] [--before TIME] [--json]` | the exit log, newest first |
 | `moxi launcher sessions [--limit N] [--before TIME] [--json]` | past launches, and which can be resumed |
 | `moxi launcher resume SESSION_ID [--slot N] [--brief TEXT \| --brief-file FILE \| --plain]` | launch a past session again, resumed, the brief its first turn; with `--plain`, none |
@@ -1680,7 +1688,7 @@ and the `launcher section` row says so.
 | `moxi launcher clear-expired [--session ID] [--dry-run] [--json]` | the expiry ask of every live launch that recycles on expiry, or of the one whose current session is ID, now |
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
-| `moxi launcher show [SESSION_ID] [--json]` | a launched session's state, and whether it needs a look |
+| `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
 | `moxi launcher queue list [--json]` | the rotation entries, then the jobs running, waiting and last ended |

@@ -485,6 +485,8 @@ PRESET_REMOVE = {key: PRESET_SAVE[key] for key in ("kind", "name", "was", "was_r
 #: binds it in, null for the global scope; `identity_filled` is true when a project
 #: preset's name sequence filled it (the ticket then signs the launch body with that same
 #: `identity` in `values` and `"identity"` in `filled`).
+#: `removes` names the environment variables the launch takes out of the harness's
+#: environment (a plain harness's `env_remove`), empty when it takes none.
 PREVIEW = {
     "refused": Out("list", items=REFUSAL),
     "harness": _text(nullable=True), "mode": _text(nullable=True),
@@ -495,6 +497,7 @@ PREVIEW = {
     "stamps": Out("list", items=_table(name=_text(), value=_text())),
     "first_turn": _text(nullable=True, mark="redact"),
     "not_applied": _texts(), "warnings": _texts(), "left_out": _texts(),
+    "removes": _texts(),
     "command": _text(nullable=True, mark="redact"),
     "request_id": _text(nullable=True), "ticket": _text(nullable=True),
     "expires_at": _text(nullable=True),

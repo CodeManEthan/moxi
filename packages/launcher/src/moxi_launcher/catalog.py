@@ -440,7 +440,7 @@ class NoPassthrough(Refused):
 
 class PlainHarness(Refused):
     """An act on a plain harness's launch (`plain`): the launcher knows no session of
-    one, so it can't resume, fork, relaunch, continue, exit, keep warm or recycle it.
+    one, so it can't resume, fork, relaunch, continue, keep warm or recycle it.
     `act` is the act's words, after "the launcher doesn't"."""
 
     code = "plain-harness"
@@ -2098,6 +2098,21 @@ def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
 
 # -- describing -----------------------------------------------------------------------
 
+def not_offered(row_: Row, available: Callable[[str], bool] | None = None,
+                harness: str | None = None) -> tuple[str, str] | None:
+    """Why a live row is not offered for a `harness` launch on this install, as a
+    refusal's problem and hint, or None when it is: `Row.unoffered`'s reason (a module
+    absent, or outside the harness's `links`, or a condition), else, for a launcher row
+    of a plain harness, the reason a plain launch can't carry it
+    (`compose.plain.not_carried`)."""
+    why = row_.unoffered(available, harness)
+    if why is None and row_.harness is None and plain(harness):
+        from .compose import plain as plain_compose
+
+        why = plain_compose.not_carried(str(harness), row_.name)
+    return why
+
+
 def describe(row_: Row, available: Callable[[str], bool] | None = None,
              harness: str | None = None) -> dict:
     """One row as plain data, for `moxi launcher catalog --json`. `option` is the
@@ -2107,11 +2122,7 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None,
     `requires` is a module's name, or a list of several. With a `harness`, a launcher
     row is described for that harness's launches: one outside its `links`, or one a
     plain launch can't carry (`compose.plain.NOT_CARRIED`), is not offered."""
-    why = None if row_.owned else row_.unoffered(available, harness)
-    if why is None and not row_.owned and row_.harness is None and plain(harness):
-        from .compose import plain as plain_compose
-
-        why = plain_compose.not_carried(str(harness), row_.name)
+    why = None if row_.owned else not_offered(row_, available, harness)
     return {
         "name": row_.name,
         "harness": row_.harness or LAUNCHER,

@@ -91,6 +91,11 @@ def test_a_session_no_launch_holds_is_refused(conn):
         read(conn, NEW, turns=SimpleNamespace(find=lambda **kw: None))
 
 
+def test_a_launch_is_found_by_its_request_id(conn):
+    got = read(conn, "r1", turns=SimpleNamespace(find=lambda **kw: None))
+    assert got.request_id == "r1" and got.session_id == SID
+
+
 def test_a_launch_with_no_runs_is_not_red_and_shows_its_options(conn):
     got = read(conn)
     assert (got.red, got.word, got.since, got.why) == (False, None, None, None)
@@ -398,6 +403,29 @@ def test_show_prints_the_state_and_its_json_carries_the_outcome(conn):
     assert got.lines[0].startswith(f"session {SID} (launch r1): red, blocked since ")
     assert got.data["outcome"] == "blocked" and got.data["red"] is True
     assert got.data["keep_warm"]["on"] is False
+
+
+def test_a_launch_with_no_session_id_is_shown_by_its_request_id(conn):
+    store.insert(conn, request_id="r2", by="ann", harness="codex", target="headless",
+                 cwd="/work", values={"mode": "exec"}, argv=["codex", "exec", "b"], env={},
+                 posture="")
+    got = state.show("r2", conn=conn, slots_api=FakeSlots(), cache=None,
+                     turns=SimpleNamespace(find=lambda **kw: None))
+    assert got.exit_code == codes.OK
+    assert got.lines[0] == "launch r2 (no session id): ok"
+    assert got.data["end"] is None
+
+
+def test_show_says_how_the_launch_ended(conn):
+    store.insert(conn, request_id="r2", by="ann", harness="codex", target="headless",
+                 cwd="/work", values={"mode": "exec"}, argv=["codex", "exec", "b"], env={},
+                 posture="")
+    store.set_state(conn, "r2", "started", pid=os.getpid(), pid_started=1.0)
+    store.add_event(conn, "ended", {"status": 0, "signal": None}, request_id="r2")
+    got = state.show("r2", conn=conn, slots_api=FakeSlots(), cache=None,
+                     turns=SimpleNamespace(find=lambda **kw: None))
+    assert got.lines[-1] == "process: ended, status 0"
+    assert got.data["end"] == "ended, status 0"
 
 
 def test_show_with_no_session_reads_the_caller_s_own(conn):
