@@ -150,6 +150,11 @@ line through them says when it reaches 100%, given only when that comes after no
 before the reset. Of what else a reading says, the line prints only a spend limit's
 dollars; `--json` keeps all of it.
 
+After a window resets, it reads `not reported` when a newer reading of the same harness
+and limit no longer names that window. Its last-report time says since when, but does not
+make the harness's limits line look older; for room rules it remains a reset window and
+counts as 0% used.
+
 A row also says when its window opened (`opened` in `--json` and from Python): the reset
 time less the window's duration. It is null when either is unknown, when that time is
 not earlier than the first reading of the period, and for a window at 0% with one
