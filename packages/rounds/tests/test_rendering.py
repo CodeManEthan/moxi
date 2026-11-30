@@ -82,6 +82,10 @@ def stamps(*paths):
     return [(path.read_bytes(), path.stat().st_mtime_ns) for path in paths]
 
 
+def test_every_exported_name_exists():
+    assert all(hasattr(rendering, name) for name in rendering.__all__)
+
+
 # -- a round's note ----------------------------------------------------------------------
 
 def test_a_round_just_opened_has_a_note_with_its_header_and_its_flow(rounds):

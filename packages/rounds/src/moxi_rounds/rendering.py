@@ -543,5 +543,5 @@ def _scope(scope: Iterable[dict]) -> list[str] | None:
             else str(one.get("repo")) for one in scope] or None
 
 
-__all__ = ["NOTE_FILE", "RETRO_FILE", "RULINGS_FILE", "QUESTIONS_FILE", "NOTE_WAIT_S",
-           "Part", "PARTS", "on_append", "note", "retro", "rulings", "questions"]
+__all__ = ["NOTE_FILE", "RETRO_FILE", "RULINGS_FILE", "QUESTIONS_FILE", "Part", "PARTS",
+           "on_append", "note", "retro", "rulings", "questions"]
