@@ -434,7 +434,7 @@ export function launchBody(choice: Choice, request: FormRequest, offPosture: boo
 
 /** The rows of which a launch takes one: the place rows, and each text's two spellings. */
 export const GROUPS: readonly (readonly string[])[] = [
-  ["cwd", "project", "scratch"], ["brief", "brief_file"], ["instructions", "instructions_file"],
+  ["cwd", "project", "scratch", "inbox"], ["brief", "brief_file"], ["instructions", "instructions_file"],
 ];
 
 /** What a field shows before the user touches it, as the form would send it. */
@@ -512,6 +512,12 @@ export interface Preview {
   harness: string | null;
   mode: string | null;
   target: string | null;
+  /** The comms name the launch binds, as the ticket signs it, null when it binds none. */
+  identity: string | null;
+  /** The comms scope it binds `identity` in, null for the global scope. */
+  scope: string | null;
+  /** True when a project preset's name sequence filled `identity`. */
+  identity_filled: boolean;
   argv: string[];
   stamps: { name: string; value: string }[];
   first_turn: string | null;
@@ -534,10 +540,26 @@ export function parsePreview(data: unknown): Preview | null {
   return {
     refused: data.refused.filter(isRefusal).map(refusal),
     harness: text(data.harness), mode: text(data.mode), target: text(data.target),
+    identity: text(data.identity), scope: text(data.scope), identity_filled: data.identity_filled === true,
     argv: texts(data.argv), stamps, first_turn: text(data.first_turn),
     not_applied: texts(data.not_applied), warnings: texts(data.warnings), left_out: texts(data.left_out),
     command: text(data.command), request_id: text(data.request_id), ticket: text(data.ticket),
     expires_at: text(data.expires_at),
+  };
+}
+
+/** The launch body `/api/launch` expects for a ticket issued by `preview`: when a project
+ * preset's name sequence filled `identity`, the ticket signed `identity` in `values` and
+ * `"identity"` in `filled` (never in `leave_out`). */
+export function launchBodyForPreview(body: LaunchBody, preview: Preview): LaunchBody {
+  if (!preview.identity_filled || preview.identity === null) return body;
+  const filled = [...(body.filled ?? [])];
+  if (!filled.includes("identity")) filled.push("identity");
+  return {
+    ...body,
+    values: { ...body.values, identity: preview.identity },
+    leave_out: body.leave_out.filter((name) => name !== "identity"),
+    filled,
   };
 }
 

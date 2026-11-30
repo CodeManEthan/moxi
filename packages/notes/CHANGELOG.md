@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Connector tool values now add `skip`, `next_skip`, `entries_total`, `modified_shown`,
+  `source` and `unscanned`. Raw `modified` times use ISO 8601 with the shown zone's
+  offset, while `modified_shown` follows the configured zone and clock. Every tool's
+  text is rendered from its structured value.
 - `handoff` in the Claude apps files a handoff of a chat into a new `chat-handoffs` folder
   under the base folder when the user asks for one. Its description tells the app to call
   it only when the user asks, in the chat or in the user's own instructions to the app,

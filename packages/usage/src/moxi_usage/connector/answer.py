@@ -1,15 +1,19 @@
 """`refresh_usage`'s answer: where usage stands now on this machine, built from usage's own
 functions and nothing else.
 
-The structured value is for an agent to parse: every time in it is ISO 8601 UTC ending
-in `Z`, every duration whole seconds in a field whose name ends in _s, every amount US
+The structured value is for an agent to parse: every time in it is ISO 8601 UTC ending in
+`Z`, every duration whole seconds in a field whose name ends in _s, every amount US
 dollars in a field whose name ends in _usd. Every string in it is a fixed word of this
 module, a value it formats, or an id that matches its pattern (`LIMIT_ID`, `SESSION_ID`),
-but a session's name and folder; no text of usage's reasons or notes, no exception, path
-or model id reaches it. A session's name and folder are text from records: each goes out
-only through secrets' chat redaction, the name with each local path in it cut to its last
-part and the folder cut to its last part, the cut run between the redaction's two passes,
-as sessions' `list_sessions` sends them.
+but the zone's name and a session's name and folder; no text of usage's reasons or notes,
+no exception, path or model id reaches it. A session's name and folder are text from
+records: each goes out only through secrets' chat redaction, the name with each local path
+in it cut to its last part and the folder cut to its last part, the cut run between the
+redaction's two passes, as sessions' `list_sessions` sends them. The zone's name is the
+zone the text's times are in, as `zone_name` gives it: an IANA key, or the name the zone
+gives itself. When the caller names no zone it is the core's (`machine_zone`), the zone
+every other Moxi time is shown in, by its IANA name; only where the core has no name for
+the machine's zone, just a fixed offset, is it the machine's own as the system names it.
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
   which never asks a harness for a new reading. A row's state is usage's own
@@ -35,11 +39,16 @@ as sessions' `list_sessions` sends them.
   running is ended (terminated, then killed `KILL_S` seconds later) and is `cut`; one that
   ended with no outcome line, or couldn't start, is `failed`. It reaps the child in every
   case before it returns.
+* `machine_zone()` is the zone used when the caller names none: the core's
+  (`moxi.times.read()`), from the time settings, the run or the machine, as a
+  `ZoneInfo`, so a time past a daylight-saving change gets that day's offset. It is None,
+  the machine's own as the system gives it, where the core fell back to a fixed offset.
 * `text(value, now=..., tz=..., history_days=...)` writes the text part, to be read
-  aloud, from the structured value alone. A time in it is in the zone `tz` names (the
-  machine's when None), 24-hour, a time on today's local day alone and another day's
-  led by its weekday and date; its first line names the zone. A percent and an age are
-  rounded down, so it never says more is used than is.
+  aloud, from the structured value alone. A time in it is in the zone `tz` names
+  (`machine_zone`'s when None), each at its own offset, 24-hour, a time on today's local
+  day alone and another day's led by its weekday and date; its first line names the zone
+  and today's offset. A percent and an age are rounded down, so it never says more is
+  used than is.
 * `sessions_part(env, day, tz=..., redaction=...)` gives today's `SESSIONS_MAX`
   dearest sessions from the `sessions` report, rows whose id doesn't match `SESSION_ID`
   left out first. `redaction()` opens the chat redaction for the call
@@ -47,7 +56,10 @@ as sessions' `list_sessions` sends them.
   off, `redaction-off`, while the rest of the answer still goes out.
 * `build(env, now=..., tz=..., pass_step=..., redaction=...)` reads usage's config
   first, so a config it can't read raises `moxi.config.ConfigError` before anything is
-  read, then gives the `Answer`: the structured value under `OUTPUT` and its text.
+  read, then gives the `Answer`: the structured value under `OUTPUT` and its text. The
+  value's top level names the zone `tz` names (`machine_zone`'s when None, which then
+  cuts today's day and the sessions' too), `zone` and `utc_offset`, so a reader of the
+  value alone can give its times in that zone.
 """
 
 from __future__ import annotations
@@ -60,10 +72,12 @@ import subprocess
 import sys
 import threading
 import time
+import zoneinfo
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from moxi import times
 from moxi.config import ConfigError
 from moxi.store import StoreTooNew
 
@@ -145,6 +159,8 @@ OUTPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "now": {**_TIME, "type": "string"},
+        "zone": {"type": "string", "minLength": 1},
+        "utc_offset": {"type": "string", "pattern": r"^[+-]\d{2}:\d{2}$"},
         "limits": {"type": ["array", "null"], "items": {
             "type": "object",
             "properties": {
@@ -212,7 +228,8 @@ OUTPUT: dict[str, Any] = {
             "additionalProperties": False,
         },
     },
-    "required": ["now", "limits", "limits_off", "today", "sessions", "sessions_off"],
+    "required": ["now", "zone", "utc_offset", "limits", "limits_off", "today", "sessions",
+                 "sessions_off"],
 }
 
 
@@ -257,11 +274,35 @@ def offset_text(offset: dt.timedelta | None) -> str:
     return f"{sign}{total // 3600:02d}:{total % 3600 // 60:02d}"
 
 
+def machine_zone() -> dt.tzinfo | None:
+    """The zone Moxi shows times in when none is named, as the core resolves it
+    (`moxi.times.read()`): a `ZoneInfo` under the IANA name the time settings, the run or
+    the machine give. None when the core fell back to a fixed offset because the machine
+    names no zone, or the name doesn't load; then the machine's own zone is used, as the
+    system gives it."""
+    shown = times.read()
+    if shown.zone_source == times.FALLBACK:
+        return None
+    try:
+        return zoneinfo.ZoneInfo(shown.zone_name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return None
+
+
 def local_moment(now: float, tz: dt.tzinfo | None) -> dt.datetime:
     """`now` as an aware time in the zone `tz` names, the machine's own when None."""
     if tz is None:
         return dt.datetime.fromtimestamp(now).astimezone()
     return dt.datetime.fromtimestamp(now, tz)
+
+
+def zone_name(moment: dt.datetime) -> str:
+    """The name of `moment`'s zone: its IANA key when the zone has one (a `ZoneInfo`),
+    else the name `tzname()` gives, else its offset as `UTC+02:00`."""
+    key = getattr(moment.tzinfo, "key", None)
+    if isinstance(key, str) and key:
+        return key
+    return moment.tzname() or f"UTC{offset_text(moment.utcoffset())}"
 
 
 def limit_id(value: Any) -> str:
@@ -307,7 +348,7 @@ def why(row: limits_mod.Row, *, state: str | None = None) -> str | None:
 def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     """One window as it goes out: `used_percent` only on a fresh row, `resets_at`
     whenever the reading gives one and `resets_in_s` only while it is to come, `full_at`
-    only on a fresh row and before the reset, and the reading's time and age.
+    only on a fresh row and before the reset, and when the figures were last reported.
 
     A percent that is not a finite number, or a reset time that is not a time, goes out
     as none, and a fresh row with either is given the state usage's `row_state` gives
@@ -325,8 +366,12 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     full = number(row.full_at) if fresh and utc(row.full_at) is not None else None
     if full is not None and resets is not None and full >= resets:
         full = None
+    seen = number(row.seen_at)
     observed = number(row.observed_at) if utc(row.observed_at) is not None else None
-    age = None if observed is None else whole_s(now - observed)
+    read = seen if seen is not None else observed
+    aged = number(row.age_s)
+    age = (whole_s(aged) if aged is not None
+           else None if read is None else whole_s(now - read))
     return {
         "harness": row.harness,
         "limit": limit_id(row.limit_id),
@@ -340,7 +385,7 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
                         else None),
         "full_at": utc(full),
         "full_in_s": None if full is None else whole_s(full - now),
-        "read_at": utc(observed),
+        "read_at": utc(read),
         "read_age_s": age,
         "stale": age is not None and age > STALE_S,
     }
@@ -809,10 +854,18 @@ def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str 
 
 def text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None = None,
          history_days: int) -> str:
-    """The text part of the structured value `value`, built from it alone."""
+    """The text part of the structured value `value`, built from it alone. Its times are
+    in the zone `tz` names, the one `machine_zone` gives when None."""
+    shown = tz if tz is not None else machine_zone()
+    return _text(value, now=now, tz=shown, own=tz is None, history_days=history_days)
+
+
+def _text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None, own: bool,
+          history_days: int) -> str:
+    """`text` in the zone `tz`, its first line naming the zone this machine's when `own`."""
     clock = _Clock(now, tz)
-    offset = value["today"]["utc_offset"]
-    zone = f"this machine's, UTC{offset}" if tz is None else f"UTC{offset}"
+    offset = value["utc_offset"]
+    zone = f"this machine's, UTC{offset}" if own else f"UTC{offset}"
     lines = [f"Usage on this machine, from Moxi usage's records. Times are {zone}."]
     rows = value["limits"]
     if rows is None:
@@ -861,18 +914,22 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
     can't be read, before anything else is read. The sessions are read after today's
     cost, over the index that read, and only when that read succeeded."""
     history_days = int(settings_mod.current(env)["limits.history_days"])
+    shown = tz if tz is not None else machine_zone()
     rows, off = limits_part(env, now)
-    today = today_part(env, now, tz=tz, pass_step=pass_step)
+    today = today_part(env, now, tz=shown, pass_step=pass_step)
     if today["index"]["state"] == INDEX_OK:
-        sessions, sessions_off = sessions_part(env, today["day"], tz=tz,
+        sessions, sessions_off = sessions_part(env, today["day"], tz=shown,
                                                redaction=redaction)
     else:
         sessions, sessions_off = None, INDEX_OFF
+    moment = local_moment(now, shown)
     value: dict[str, Any] = {
-        "now": utc(now), "limits": rows, "limits_off": off, "today": today,
-        "sessions": sessions, "sessions_off": sessions_off,
+        "now": utc(now), "zone": zone_name(moment),
+        "utc_offset": offset_text(moment.utcoffset()), "limits": rows, "limits_off": off,
+        "today": today, "sessions": sessions, "sessions_off": sessions_off,
     }
-    return Answer(value, text(value, now=now, tz=tz, history_days=history_days))
+    return Answer(value, _text(value, now=now, tz=shown, own=tz is None,
+                               history_days=history_days))
 
 
 __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "row_text",
@@ -883,7 +940,7 @@ __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "r
            "sessions_part",
            "HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
            "STALE_S", "TOO_NEW", "WHYS", "index_state", "last_pass", "limit_id",
-           "limit_row", "limits_part", "local_moment", "money", "number", "offset_text",
-           "pass_step", "today_part", "utc", "whole_s", "why",
+           "limit_row", "limits_part", "local_moment", "machine_zone", "money", "number",
+           "offset_text", "pass_step", "today_part", "utc", "whole_s", "why", "zone_name",
            "CHILD", "CHILD_ERROR_LOGGED_CHARS", "CHILD_LINES", "GRACE_S", "KILL_S",
            "child_command", "end_child", "run_pass"]

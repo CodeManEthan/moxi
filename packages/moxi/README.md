@@ -71,9 +71,14 @@ commands:
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
   <module> <key> <value>` changes one, keeping the file's comments, and `moxi config unset`
-  removes one. `moxi config <module> path` prints the file's path, `check` exits non-zero
-  when the file can't be read or the module refuses it, and `init` writes the file with
-  every key commented out at its default. `moxi config moxi` is the core's own.
+  removes one. A list of tables is written as `[[key]]` tables, and one the file already
+  holds that way is changed row by row: a row that stays keeps its comments, and so does
+  a row changed where it stands unless a row beside it changed, came in or went too
+  (then it is written as a new table); a removed row's comments go with it, but for
+  those above the first row's header, which are the array's and stay. One written inline
+  stays inline. `moxi config <module> path` prints the file's path, `check` exits
+  non-zero when the file can't be read or the module refuses it, and `init` writes the
+  file with every key commented out at its default. `moxi config moxi` is the core's own.
   `moxi config <module> show --json` prints every key as JSON, with the page fields its
   schema gives (how a settings page shows the key: its label, its one line, whether it
   shows first, its group, unit, words for an enum's values, and whether a change can hurt
@@ -120,7 +125,7 @@ behalf, and `moxi uninstall` removes what it wrote:
 
 - Skills and agent files a module ships, placed where each agent reads them: Claude Code's
   `~/.claude/skills` and `~/.claude/agents` (under `$CLAUDE_CONFIG_DIR` when that is
-  set), and Codex's `~/.agents/skills`, and `~/.codex/agents` (`$CODEX_HOME/agents` when
+  set), and Codex's `~/.codex/skills` and `~/.codex/agents` (under `$CODEX_HOME` when
   that is set). `moxi install` asks before it places a module's skills; `--skills` and
   `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
@@ -128,8 +133,10 @@ behalf, and `moxi uninstall` removes what it wrote:
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
-  `--replace` moves it aside. A skill or agent file in the way is first compared with the
-  module's: equal, it is replaced; different, `moxi install` asks at a terminal, refuses
+  `--replace` moves it aside. A link already pointing at the module's own skill (one you
+  moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file
+  in the way is first compared with the module's: equal, it is replaced; different,
+  `moxi install` asks at a terminal, refuses
   without one, and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
