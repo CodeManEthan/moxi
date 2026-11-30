@@ -103,7 +103,7 @@ configure, before collection, before any fixture and before xdist starts a worke
 kit removes from its own process's environment what a harness or a Moxi program stamps
 into an agent's session, so a run started in one sees what a run in CI sees
 (`clear_run_env`). It removes every name starting with a harness's prefix
-(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`), the harness names outside them
+(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_`), the harness names outside them
 (`AGENT_ENV_NAMES`), and every `MOXI_` name but those the run needs: the kit's own
 `MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
 `MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`), and the run's inputs. A run's input is a
@@ -471,9 +471,10 @@ WINDOWS = os.name == "nt"
 
 #: The prefixes of the variables a harness keeps in an agent's session, which the
 #: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
-#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's and OpenCode's, the three
-#: harnesses the core's agent test knows.
-AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE")
+#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's, OpenCode's, Grok's and
+#: Muse's: the harnesses whose session variables the kit knows, each one the core's agent
+#: test knows. Every tool mark a built-in harness row ships starts with one of them.
+AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
 #: The names a harness sets outside its prefix, which the clear removes too: Claude Code
 #: sets `AI_AGENT`, and on its tool commands the other three.
 AGENT_ENV_NAMES = ("AI_AGENT", "GIT_EDITOR", "COREPACK_ENABLE_AUTO_PIN",

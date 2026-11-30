@@ -537,7 +537,7 @@ def home(env: Mapping[str, str] | None = None) -> Path:
 
 def claude_home(env: Mapping[str, str] | None = None) -> Path:
     """Claude Code's folder, `$CLAUDE_CONFIG_DIR`, else `~/.claude`, placed by `env`
-    (`os.environ` without one) alone.
+    (`os.environ` without one) alone: `_own_dir` over the `claude` row the core ships.
 
     An empty `CLAUDE_CONFIG_DIR` reads as unset. A value that is `~` or starts `~/` is
     under the home folder `env` places (`home(env)`), never this process's own; `~user`
@@ -548,12 +548,34 @@ def claude_home(env: Mapping[str, str] | None = None) -> Path:
     Raises `LookupError`, as `home` does, when the home is needed and nothing places one.
     """
     _arm()
+    from ._harness_rows import ROWS
+
+    row = next(row for row in ROWS if row["name"] == "claude")
+    found = _own_dir(row["own_dir_env"], row["own_dir"], env)
+    assert found is not None  # the row ships a default folder
+    return found
+
+
+def _own_dir(variable: str, default: str, env: Mapping[str, str] | None = None
+             ) -> Path | None:
+    """A harness's own folder in `env` (`os.environ` without one): `variable`'s value when
+    `variable` is named and its value is set and not empty, else `default`; None when
+    neither gives one.
+
+    A value or default that is `~` or starts `~/` (also `~\\` on Windows) is placed under
+    `home(env)`, never this process's home; `~user` is that user's home, as
+    `os.path.expanduser` finds it; any other is taken as given, a relative one too.
+    Raises `LookupError`, as `home` does, when the home is needed and nothing places one.
+    """
     effective_env = _env(env)
-    given = effective_env.get("CLAUDE_CONFIG_DIR")
+    given = (effective_env.get(variable) if variable else None) or default
     if not given:
-        return home(effective_env) / ".claude"
+        return None
     if _home_relative(given):
-        return Path(str(home(effective_env)) + given[1:])
+        base = str(home(effective_env))
+        if len(given) > 1 and base.endswith(("/", "\\")):
+            base = base[:-1]
+        return Path(base + given[1:])
     return Path(os.path.expanduser(given))
 
 

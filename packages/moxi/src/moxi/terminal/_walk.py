@@ -11,16 +11,17 @@ run's process tree and returns the first thing it finds:
     or `-m moxi_<module>[...]` (on Windows a script is its `.exe` launcher, and the
     Python launchers `py` and `pyw` count as interpreters);
   - `"E2"`, an agent: its program, the base name of its first argument (which a harness
-    may set as its process title), is `claude`, `codex` or `opencode`, alone or followed
-    by `-` and more, since a harness names its own helpers after itself (Codex's Linux
-    tool sandbox runs under `codex-linux-sandbox`); on Windows the name is matched after
-    dropping a trailing `.exe` and without case. Two more signs name a harness whose
-    sandbox's first process carries no such name: that first process (no visible parent)
-    is a program run from a file descriptor, its first argument `/proc/self/fd/<n>` (as
-    Claude Code's Linux sandbox runs it), or the run's own start environment holds a
-    harness's tool mark (`CLAUDECODE`). E2 can only stop a record, so it errs wide: a
-    person's own `codex-x` stops it too, and so does that person's terminal that
-    inherited `CLAUDECODE`;
+    may set as its process title), is one of a harness's programs in the harness table
+    (`moxi.harnesses`: `claude`, `codex`, `opencode`, `grok`, `muse`, `agy` and any a
+    person's row adds), alone or followed by `-` and more, since a harness names its own
+    helpers after itself (Codex's Linux tool sandbox runs under `codex-linux-sandbox`); on
+    Windows the name is matched after dropping a trailing `.exe` and without case. Two
+    more signs name a harness whose sandbox's first process carries no such name: that
+    first process (no visible parent) is a program run from a file descriptor, its first
+    argument `/proc/self/fd/<n>` (as Claude Code's Linux sandbox runs it), or the run's
+    own start environment holds one of the table's tool marks (`CLAUDECODE`). E2 can only
+    stop a record, so it errs wide: a person's own `codex-x` stops it too, and so does
+    that person's terminal that inherited `CLAUDECODE`;
   - `"E3"`, a Moxi unit: on Linux its cgroup is a `moxi-<module>-<name>.service`, on
     macOS it is the running process of a `moxi.<module>.<name>` launchd job;
   - `"E4"`, the start mark: `MOXI_STARTED_BY` is in the environment it started with
@@ -57,14 +58,19 @@ pid with no process. A parent the system hides (Linux `hidepid`) ends the walk t
 whose parent ends the walk in any of these ways is judged first, a shielded one by its
 command line, so a pid namespace's first process is judged before the walk ends there.
 
-`agent(view, run)` is the agent test: the harness (`claude`, `codex` or `opencode`) whose
-session the run was started in, or None. It looks for E2 alone, by the same signs, and
-climbs past what would stop `walk` (a Moxi program, a unit, the start mark, a tmux
-server), since a session a Moxi launcher started carries the start mark. A tool mark names
-the harness `TOOL_MARKS` gives it, and a namespace top run from a file descriptor names
-`claude`, whose Linux sandbox runs so. Where the walk can't go on (a process it can't read,
-past `LIMIT`, a loop) it names no harness. It is a fence, not a lock: a process that clears
-its environment and runs outside the harness's process tree is not caught.
+`agent(view, run)` is the agent test: the name of the harness whose session the run was
+started in (`claude`, `codex`, `antigravity` for an `agy` process, a person's own row's
+name), or None. It looks for E2 alone, by the same signs, and climbs past what would stop
+`walk` (a Moxi program, a unit, the start mark, a tmux server), since a session a Moxi
+launcher started carries the start mark. A program or a tool mark names the first row of
+the table that gives it, and a namespace top run from a file descriptor names `claude`,
+whose Linux sandbox runs so. Where the walk can't go on (a process it can't read, past
+`LIMIT`, a loop) it names no harness. It is a fence, not a lock: a process that clears its
+environment and runs outside the harness's process tree is not caught.
+
+`walk` and `agent` read the harness table once per call (`moxi.harnesses.known`): the
+shipped rows joined with the `harnesses` setting's, or the shipped rows alone when the
+settings can't be read, never none.
 
 The agent test answers as above for every process but one kind: a process inside a pytest
 run that a test kit has named, by its pid, in `MOXI_TEST_RUN_PID` (`TEST_RUN_PID_ENV`), so
@@ -102,10 +108,6 @@ from ._view import Gone, Proc, Unread
 #: The most processes a walk reads, the run's own included; one more is N1.
 LIMIT = 64
 
-#: The agents' programs. A program named one of these, alone or followed by `-` and more,
-#: is that agent or a helper it names after itself.
-HARNESSES = ("claude", "codex", "opencode")
-
 E1, E2, E3, E4 = "E1", "E2", "E3", "E4"
 N1, N2 = "N1", "N2"
 ENDED, UNREAD, DEEP, LOOP, TMUX = "ended", "unread", "deep", "loop", "tmux"
@@ -131,8 +133,8 @@ _LONG_VALUED = ("--check-hash-based-pycs",)
 class Run:
     """The run the walk starts from: its pid, `sys.executable`, `sys.argv[0]`, the
     mark's value in the environment it started with (None: it had none),
-    `sys.orig_argv`, the interpreter's own command line, the harness tool marks the
-    environment it started with holds, and `MOXI_TEST_RUN_PID`'s value in the environment
+    `sys.orig_argv`, the interpreter's own command line, the harness table's tool marks
+    the environment it started with holds, and `MOXI_TEST_RUN_PID`'s value in the environment
     it started with (`test_run_pid`) and in its environment as it asks
     (`test_run_pid_now`), each None when unset."""
 
@@ -146,12 +148,19 @@ class Run:
     test_run_pid_now: str | None = None
 
     @classmethod
-    def here(cls) -> "Run":
+    def here(cls, facts: Mapping | None = None) -> "Run":
+        """This process, its tool marks those of `facts` (the harness table's rows by
+        name; `moxi.harnesses.known()` without them) that its start environment holds,
+        matched without case on Windows."""
         from moxi import _mark
 
+        if facts is None:
+            facts = _known()
+        marks = dict.fromkeys(mark for row in facts.values() for mark in row.tool_marks)
         argv = getattr(sys, "argv", None) or [""]
         return cls(os.getpid(), sys.executable or "", argv[0] or "", _mark.started_by,
-                   tuple(getattr(sys, "orig_argv", None) or ()), _mark.tool_marks,
+                   tuple(getattr(sys, "orig_argv", None) or ()),
+                   _mark.present(_mark.start_names, marks),
                    _mark.test_run_pid, _mark.current_test_run_pid())
 
 
@@ -192,9 +201,10 @@ def walk(view=None, run: Run | None = None) -> Found:
     """Walk up from `run` (default: this process) through `view` (default: this
     system's reader) and return what was found (module doc)."""
     view = _view.default_view() if view is None else view
-    run = Run.here() if run is None else run
+    facts = _known()
+    run = Run.here(facts) if run is None else run
     windows = bool(getattr(view, "windows", False))
-    return _Walk(view, run, is_windows=windows).go()
+    return _Walk(view, run, is_windows=windows, facts=facts).go()
 
 
 #: The harness a namespace top run from a file descriptor is: Claude Code's Linux sandbox
@@ -207,9 +217,26 @@ def agent(view=None, run: Run | None = None) -> str | None:
     (module doc). Inside the pytest run a test kit names in `MOXI_TEST_RUN_PID`, and only
     there, it names none; a pytest run's name alone stops nothing."""
     view = _view.default_view() if view is None else view
-    run = Run.here() if run is None else run
+    facts = _known()
+    run = Run.here(facts) if run is None else run
     windows = bool(getattr(view, "windows", False))
-    return _Walk(view, run, is_windows=windows).harness_above()
+    return _Walk(view, run, is_windows=windows, facts=facts).harness_above()
+
+
+def _known() -> Mapping:
+    from moxi import harnesses
+
+    return harnesses.known()
+
+
+def owners(facts: Mapping, key: str) -> dict[str, str]:
+    """Each program (`key` "programs") or tool mark (`key` "tool_marks") of the harness
+    table's rows `facts`, with the name of the first row in table order that gives it."""
+    found: dict[str, str] = {}
+    for row in facts.values():
+        for value in getattr(row, key):
+            found.setdefault(value, row.name)
+    return found
 
 
 def pytest_run_named(value: str | None, view=None) -> int | None:
@@ -230,25 +257,28 @@ def pytest_run_named(value: str | None, view=None) -> int | None:
 
 
 class _Walk:
-    def __init__(self, view, run: Run, *, is_windows: bool):
+    def __init__(self, view, run: Run, *, is_windows: bool, facts: Mapping | None = None):
         self.view, self.run, self.windows = view, run, is_windows
         self.seen: set[int] = set()
+        facts = {} if facts is None else facts
+        self.programs = owners(facts, "programs")
+        self.shipped_marks = owners(
+            {name: row for name, row in facts.items() if row.built_in}, "tool_marks")
+        self.personal_marks = owners(
+            {name: row for name, row in facts.items() if not row.built_in}, "tool_marks")
 
     def harness_above(self) -> str | None:
         """The agent test: E2's signs alone, from the run's own start environment up,
         stopping only at the pytest run `MOXI_TEST_RUN_PID` names (module doc)."""
-        from moxi import _mark
-
         own = self.run.orig_argv or (self.run.executable, self.run.argv0)
         if _pid(self.run.test_run_pid_now) == self.run.pid and self.pytest_run(own):
             return None
-        for mark in _mark.TOOL_MARKS:
-            if mark in self.run.tool_marks:
-                return _mark.TOOL_MARKS[mark]
+        if (harness := self.marked(self.shipped_marks)) is not None:
+            return harness
         try:
             above = self.view.read(self.run.pid)
         except (Gone, Unread):
-            return None
+            return self.marked(self.personal_marks)
         named = _pid(self.run.test_run_pid)
         self.seen.add(above.pid)
         above = self.up(above)
@@ -260,7 +290,11 @@ class _Walk:
             top, above = above, self.up(above)
             if above is None and self.fd_top(top) is not None:
                 return FD_HARNESS
-        return None
+        return self.marked(self.personal_marks)
+
+    def marked(self, marks: Mapping[str, str]) -> str | None:
+        """The first tool mark this run holds that `marks` gives to a harness."""
+        return next((marks[mark] for mark in self.run.tool_marks if mark in marks), None)
 
     def go(self) -> Found:
         if (found := self.own_env()) is not None:
@@ -291,14 +325,11 @@ class _Walk:
     def own_env(self) -> Evidence | None:
         """E4's mark, then E2's tool marks, in the run's own start environment as noted at
         import; read before any process is."""
-        from moxi import _mark
-
         program = self.own_program()
         if self.run.started_by is not None:
             return Evidence(E4, self.run.pid, program, self.run.started_by)
-        for mark in _mark.TOOL_MARKS:
-            if mark in self.run.tool_marks:
-                return Evidence(E2, self.run.pid, program, mark)
+        if self.run.tool_marks:
+            return Evidence(E2, self.run.pid, program, self.run.tool_marks[0])
         return None
 
     def own_program(self) -> str:
@@ -521,13 +552,21 @@ class _Walk:
         return "script", args[at]
 
     def harness(self, argv) -> str | None:
-        """The harness a program is, or is a helper of: its name is the harness's alone
-        or followed by `-` and more. On Windows `base` has already dropped `.exe` and
-        folded case."""
-        for name in self.names(argv):
-            for harness in HARNESSES:
-                if name == harness or name.startswith(harness + "-"):
-                    return harness
+        """The harness a program is, or is a helper of: its name is one of the harness's
+        programs alone or followed by `-` and more. On Windows `base` has already dropped
+        `.exe` and folded case, and the program is folded too."""
+        return self.owner(argv, self.programs)
+
+    def owner(self, argv, owners: Mapping[str, str]) -> str | None:
+        """The value `owners` gives the first program, in its order, that a command line
+        runs: its name is that program alone or followed by `-` and more. On Windows the
+        program is matched without case too."""
+        names = self.names(argv)
+        for program, owner in owners.items():
+            if self.windows:
+                program = program.casefold()
+            if any(name == program or name.startswith(program + "-") for name in names):
+                return owner
         return None
 
     def tmux(self, argv) -> bool:
@@ -546,6 +585,30 @@ class _Walk:
         if kind == "module":
             return target == PYTEST_MODULE
         return kind == "script" and self.base(target) in PYTEST_PROGRAMS
+
+
+def held_programs(programs, view=None, pid: int | None = None) -> tuple[str, ...]:
+    """The `programs` that the process `pid` (default: this one) or a process above it
+    runs, matched as the agent test matches a harness's program, in the order given. The
+    climb stops where the walk's would: no visible parent, a process it can't read, past
+    `LIMIT`, a loop."""
+    view = _view.default_view() if view is None else view
+    climb = _Walk(view, Run(os.getpid() if pid is None else pid, "", "", None),
+                  is_windows=bool(getattr(view, "windows", False)))
+    wanted = {program: program for program in programs}
+    found: set[str] = set()
+    try:
+        above = view.read(climb.run.pid)
+    except (Gone, Unread):
+        return ()
+    climb.seen.add(above.pid)
+    while isinstance(above, Proc):
+        if above.argv:
+            for program in wanted:
+                if program not in found and climb.owner(above.argv, {program: program}):
+                    found.add(program)
+        above = climb.up(above)
+    return tuple(program for program in wanted if program in found)
 
 
 def _pid(value: str | None) -> int | None:
