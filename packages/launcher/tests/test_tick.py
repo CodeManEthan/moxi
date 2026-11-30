@@ -606,6 +606,7 @@ def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
     assert (job.state, job.reason) == ("failed", "bad-value")
     texts = [e.detail["text"] for e in queue_store_events(job.seq) if e.kind == "notice"]
     assert texts and "j failed (bad-value: no such model)" in texts[0]
+    assert texts[-1] == "queue: j done: 1 job(s): j failed."
 
 
 def test_pre_merge_runs_before_the_first_launch_only(usage, brief, tmp_path):
@@ -656,6 +657,8 @@ def test_a_pre_merge_failure_ends_the_job_without_launching(usage, brief, tmp_pa
     assert (job.state, job.reason) == ("failed", "pre-merge-failed")
     assert any("pre-merge-failed" in text and "missing-ref" in text
                for _, _, text in comms.sent)
+    assert comms.sent[-1][1:] == (["lead"],
+                                  "queue: j done: 1 job(s): j failed.")
 
 
 def test_a_pre_merge_conflict_is_left_for_the_run(usage, brief, tmp_path):
@@ -753,18 +756,17 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
 
     job = find(new_id)
     assert job.state == "done"
-    same_chain = new_id == "j"
-    summary = (f"queue: {new_id} done: 2 job(s): j removed; {new_id} done."
-               if same_chain else
-               f"queue: {new_id} done: 1 job(s): {new_id} done.")
     assert [(to[0], text) for _, to, text in teller.sent] == [
+        ("old-lead", "queue: j: j ended removed."),
+        ("old-lead", "queue: j done: 1 job(s): j removed."),
         ("new-lead", f"queue: {new_id}: {new_id} ended done."),
-        *(([("old-lead", summary)] if same_chain else [])),
-        ("new-lead", summary),
+        ("new-lead", f"queue: {new_id} done: 1 job(s): {new_id} done."),
     ]
     conn = store.connect()
     try:
         assert queue_store.get(conn, removed.seq).state == "removed"
+        removed_notices = [event for event in queue_store.events(conn, removed.seq)
+                           if event.kind == "notice"]
         events = queue_store.events(conn, job.seq)
         notices = [event for event in events
                    if event.kind == "notice"]
@@ -772,6 +774,8 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
         conn.close()
     assert "launch" in [event.kind for event in events]
     assert "ended" in [event.kind for event in events]
+    assert len(removed_notices) == 2
+    assert all(event.told["state"] == "sent" for event in removed_notices)
     assert len(notices) == 2 and all(event.told["state"] == "sent" for event in notices)
     assert queue.show(new_id).data["job"]["seq"] == job.seq
     ended_seqs = {row["seq"] for row in tick.listing().data["ended"]}
@@ -824,8 +828,10 @@ def test_each_chain_member_end_is_told_and_the_chain_announces_after_the_last(
                   queue_store.events(conn, job.seq)]
     finally:
         conn.close()
-    chain_notices = [event for event in events
-                     if (event.once_key or "").startswith("chain-done:shared:")]
+    chain_notices = sorted(
+        (event for event in events
+         if (event.once_key or "").startswith("chain-done:shared:")),
+        key=lambda event: event.id)
     ends = [event for event in events if event.kind == "ended"]
     assert len(chain_notices) == 1 and chain_notices[0].id > max(event.id for event in ends)
     sent = list(teller.sent)
@@ -840,9 +846,16 @@ def test_readded_members_keep_independent_end_notices_until_the_chain_ends(
     write_rotation(("a1", HARNESS_A, 2))
     add(brief, tmp_path, "--id", "A", "--chain", "shared", "--notify", "old-lead")
     queue.remove("A")
-    add(brief, tmp_path, "--id", "B", "--chain", "shared", "--notify", "b-lead")
 
     teller = Teller()
+    run_tick(usage, comms=teller)
+    assert [(to[0], text) for _, to, text in teller.sent] == [
+        ("old-lead", "queue: shared: A ended removed."),
+        ("old-lead", "queue: shared done: 1 job(s): A removed."),
+    ]
+    first_cycle_sends = len(teller.sent)
+
+    add(brief, tmp_path, "--id", "B", "--chain", "shared", "--notify", "b-lead")
     run_tick(usage, comms=teller)
     b = find("B")
     readded = []
@@ -864,22 +877,23 @@ def test_readded_members_keep_independent_end_notices_until_the_chain_ends(
     first = b if failure_last else a3
     end_row(first.request_id, 3 if first is a3 else 0)
     run_tick(usage, comms=teller)
-    assert not any("queue: shared done:" in text for _, _, text in teller.sent)
+    assert not any("queue: shared done:" in text
+                   for _, _, text in teller.sent[first_cycle_sends:])
     end_row(last.request_id, 3 if last is a3 else 0)
     run_tick(usage, comms=teller)
 
-    end_sends = [(to[0], text) for _, to, text in teller.sent
+    cycle_sends = teller.sent[first_cycle_sends:]
+    end_sends = [(to[0], text) for _, to, text in cycle_sends
                  if "queue: shared done:" not in text]
     assert [to for to, _ in end_sends] == [
         "a1-lead", "a2-lead", *( ["b-lead", "a3-lead"] if failure_last
                                   else ["a3-lead", "b-lead"])]
     assert sum("failed" in text for _, text in end_sends) == 1
-    summary = ("queue: shared done: 5 job(s): A removed; B done; A done; A done; "
-               "A failed.")
-    assert [(to[0], text) for _, to, text in teller.sent
+    summary = "queue: shared done: 4 job(s): B done; A done; A done; A failed."
+    assert [(to[0], text) for _, to, text in cycle_sends
             if "queue: shared done:" in text] == [
         (name, summary) for name in
-        ("old-lead", "b-lead", "a1-lead", "a2-lead", "a3-lead")]
+        ("b-lead", "a1-lead", "a2-lead", "a3-lead")]
 
     conn = store.connect()
     try:
@@ -889,10 +903,13 @@ def test_readded_members_keep_independent_end_notices_until_the_chain_ends(
         events += queue_store.events(conn, old.seq)
     finally:
         conn.close()
-    chain_notices = [event for event in events
-                     if (event.once_key or "").startswith("chain-done:shared:")]
+    chain_notices = sorted(
+        (event for event in events
+         if (event.once_key or "").startswith("chain-done:shared:")),
+        key=lambda event: event.id)
     ends = [event for event in events if event.kind in ("ended", "removed")]
-    assert len(chain_notices) == 1 and chain_notices[0].id > max(event.id for event in ends)
+    assert len(chain_notices) == 2
+    assert chain_notices[-1].id > max(event.id for event in ends)
     sent = list(teller.sent)
     run_tick(usage, comms=teller)
     assert teller.sent == sent
@@ -912,6 +929,31 @@ def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_pat
     comms2 = Comms()
     run_tick(usage, comms=comms2)
     assert comms2.sent == []
+
+
+def test_a_running_job_removed_by_hand_has_its_end_and_chain_told(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    conn = store.connect()
+    try:
+        job = queue_store.mark_last_run(conn, job.seq, expect=("running",),
+                                        ended_by_hand=True)
+    finally:
+        conn.close()
+    end_row(job.request_id, 0)
+    teller = Teller()
+    run_tick(usage, comms=teller)
+
+    assert find("j").state == "removed"
+    assert [(to[0], text) for _, to, text in teller.sent] == [
+        ("lead", "queue: j: j ended removed."),
+        ("lead", "queue: j done: 1 job(s): j removed."),
+    ]
+    events = queue_store_events(job.seq)
+    removed = [event for event in events if event.kind == "ended"]
+    notices = [event for event in events if event.kind == "notice"]
+    assert len(removed) == 1 and len(notices) == 2
+    assert removed[0].id < notices[0].id < notices[1].id
 
 
 def test_a_blocked_hand_off_fails_before_other_outcomes(usage, brief, tmp_path):

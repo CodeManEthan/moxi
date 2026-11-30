@@ -985,8 +985,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 f"exit {status}" if status is not None else "exit unknown")
         state, reason, outcome = "failed", word, word
         tell, behind = f"failed ({word}).", True
-    if state == "done":
-        tell = "ended done."
+    if state in ("done", "removed"):
+        tell = f"ended {state}."
     if run:
         run["end"] = {"outcome": outcome, "status": status, "signal": signal,
                       "at": end.get("at") or store.now(),
