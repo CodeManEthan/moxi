@@ -34,6 +34,22 @@ def test_launch_record_homes_expand_under_the_recorded_home():
     assert recycle.codex_sessions(row, {}) == "/launch/codex/sessions"
 
 
+def test_an_empty_recorded_codex_home_falls_through_to_the_launch(tmp_path):
+    launch_home = tmp_path / "launch-codex"
+    row = SimpleNamespace(base_env={"CODEX_HOME": ""},
+                          env={"CODEX_HOME": str(launch_home)})
+
+    assert Path(recycle.codex_sessions(row, {})) == launch_home / "sessions"
+
+
+def test_an_empty_launch_codex_home_falls_through_to_the_process(tmp_path):
+    process_home = tmp_path / "process-codex"
+    row = SimpleNamespace(base_env={}, env={"CODEX_HOME": ""})
+
+    assert Path(recycle.codex_sessions(row, {"CODEX_HOME": str(process_home)})) == (
+        process_home / "sessions")
+
+
 def test_every_shipped_catalog_has_an_agent_test_row():
     rows = doctor.harness_table.built_in()
     assert all(name in rows and (rows[name].programs or rows[name].tool_marks)

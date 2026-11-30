@@ -657,12 +657,20 @@ def claude_projects(cache: Any, row: store.LaunchRow) -> str | None:
 
 
 def codex_sessions(row: store.LaunchRow, env: Mapping[str, str]) -> str:
-    """The Codex home's sessions directory a Codex launch writes to: `CODEX_HOME` from the
-    launch's recorded environment, else this process's, else `~/.codex`."""
+    """The Codex home's sessions directory a Codex launch writes to: the first nonempty
+    `CODEX_HOME` from its recorded base environment, launch environment, or this process,
+    else the platform's default Codex home."""
+    variable = harness_table.built_in()["codex"].own_dir_env
+    recorded = {name: value for name, value in (row.base_env or {}).items()
+                if value is not None}
+    selected = recorded.get(variable) or row.env.get(variable) or env.get(variable)
     launch_env = dict(env)
     launch_env.update(row.env)
-    launch_env.update({name: value for name, value in (row.base_env or {}).items()
-                       if value is not None})
+    launch_env.update(recorded)
+    if selected:
+        launch_env[variable] = selected
+    else:
+        launch_env.pop(variable, None)
     home = harness_table.own_dir("codex", launch_env)
     assert home is not None
     return str(home / "sessions")
