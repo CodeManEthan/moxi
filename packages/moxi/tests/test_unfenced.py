@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import _guard, paths, writes
+from moxi import _guard, _guard_impl, paths, writes
 from moxi_dev import testing
 
 WINDOWS = sys.platform == "win32"
@@ -156,6 +156,36 @@ files.atomic_write(target, "written\\n")
 print(json.dumps({"installed": _guard.INSTALLED, "clean": _guard.STATE.clean,
                   "text": target.read_text()}))
 """
+
+
+IMPORTS_CORE_THEN_WRITES = """\
+import sys
+import moxi
+heavy = [name for name in ("dataclasses", "inspect", "json", "moxi._guard_impl")
+         if name in sys.modules]
+import json, os
+os.environ["PYTEST_CURRENT_TEST"] = "test_first_write.py::test_write (call)"
+from pathlib import Path
+try:
+    Path(sys.argv[1]).write_text("changed\\n")
+except Exception as exc:
+    print(json.dumps({"heavy": heavy, "type": type(exc).__name__, "text": str(exc)}))
+else:
+    print(json.dumps({"heavy": heavy, "type": None}))
+"""
+
+
+@POSIX
+def test_importing_the_core_stays_light_and_its_first_real_write_is_refused(root):
+    env = stand_in(root)
+    target = root / "acct" / ".config" / "moxi" / "launcher" / "config.toml"
+    target.parent.mkdir(parents=True)
+    target.write_text("sentinel\n")
+    found = child(IMPORTS_CORE_THEN_WRITES, built(**env), str(target))
+    assert found["heavy"] == []
+    assert found["type"] == "UnfencedTest"
+    assert str(target) in found["text"]
+    assert target.read_text() == "sentinel\n"
 
 
 @POSIX
@@ -309,9 +339,9 @@ def test_a_place_is_kept_resolved_and_matched_by_whole_components(tmp_path, monk
     write = real(tmp_path / "link/.config/moxi/launcher/config.toml")
     assert _guard.place_of(write, places).path == config
     assert _guard.place_of(config + "-other/x", places) is None
-    monkeypatch.setattr(_guard, "_CASELESS", False)
+    monkeypatch.setattr(_guard_impl, "_CASELESS", False)
     assert _guard.place_of(write.upper(), places) is None
-    monkeypatch.setattr(_guard, "_CASELESS", True)
+    monkeypatch.setattr(_guard_impl, "_CASELESS", True)
     assert _guard.place_of(write.upper(), places).path == config
 
 

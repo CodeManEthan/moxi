@@ -69,9 +69,9 @@ resolver here returns its path as it would outside a test. A read is never refus
   `PYTEST_VERSION` set, `MOXI_TEST_RUN_PID` naming a live process whose command line is a
   pytest run, or a frame of pytest's entry function or session wrapper on any thread's
   stack. An imported pytest alone is no run.
-- The hook is installed once when this module is imported. It does nothing unless a
-  pytest run is active, so a process that later acquires its first run signal has no
-  unguarded write window.
+- The hook is installed once when the core is imported. It does nothing unless a pytest
+  run is active, so a process that later acquires its first run signal has no unguarded
+  write window.
 - A write is what `moxi.writes` reads as one. The guard lets through making a folder and
   setting a folder's mode, owner or times; it refuses, in a real place, `open` for
   writing, creating, appending or truncating, a rename or replace with either end real, a
@@ -835,12 +835,7 @@ def _arm() -> None:
         return
     _ARMED = True
     from . import _guard
-
-    install = getattr(_guard, "install", None)
-    if install is None:                 # `_guard` is being imported: it arms at its end
-        _ARMED = False
-        return
-    install()
+    _guard.install()
 
 
 __all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",
