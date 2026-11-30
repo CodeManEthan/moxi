@@ -1,4 +1,4 @@
-"""`Resume` on an opened row and on its transcript opens Home's box on that session.
+"""`Resume` on an opened row and on its session page opens Home's box on that session.
 
 The link is drawn only where launcher says it can resume the session: launcher's one
 past-sessions entry for it (`/api/sessions?session=`) is there and resumable. A session
@@ -85,8 +85,8 @@ def opened_box(page, posts: list[str]) -> None:
     assert posts == []
 
 
-def transcript_head(page):
-    """The transcript's header, once launcher has answered about its session."""
+def session_head(page):
+    """The session page's header, once launcher has answered about its session."""
     asked(page, lambda: page.goto(f"/m/sessions/claude/{SID}"))
     return page.locator(PANEL).locator('[data-part="head"]')
 
@@ -122,11 +122,11 @@ def test_a_session_launcher_never_launched_draws_no_resume(seeded, ui_page):
     asked(ui_page, open_it)
     expect(detail.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {SID}")
     expect(detail.locator('[data-line="resume"] .k')).to_have_text("Resume")
-    expect(detail.locator(".foot > *")).to_have_text(["Read the transcript", "Copy id"])
+    expect(detail.locator(".foot > *")).to_have_text(["Open", "Copy id"])
     expect(detail.locator('[data-action="box"]')).to_have_count(0)
 
-    head = transcript_head(ui_page)
-    expect(head.locator(".acts > *")).to_have_text(["Refresh"])
+    head = session_head(ui_page)
+    expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
     expect(ui_page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
 
 
@@ -141,9 +141,9 @@ def test_a_live_session_draws_no_resume(seeded, ui_page):
         _, detail = open_row(view, "claude", SID)
 
     asked(ui_page, open_it)
-    expect(detail.locator(".foot > *")).to_have_text(["Read the transcript", "Copy id"])
-    head = transcript_head(ui_page)
-    expect(head.locator(".acts > *")).to_have_text(["Refresh"])
+    expect(detail.locator(".foot > *")).to_have_text(["Open", "Copy id"])
+    head = session_head(ui_page)
+    expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
 
 
 @with_launcher
@@ -157,12 +157,12 @@ def test_a_session_launcher_can_resume_links_the_box_from_the_row_and_the_transc
     expect(detail.locator('[data-line="resume"] .k')).to_have_text("Resume command")
     link = detail.get_by_role("link", name="Resume", exact=True)
     expect(link).to_have_attribute("href", f"/m/ui/box/resume/{SID}")
-    expect(detail.locator(".foot > *")).to_have_text(["Resume", "Read the transcript", "Copy id"])
+    expect(detail.locator(".foot > *")).to_have_text(["Resume", "Open", "Copy id"])
     link.click()
     opened_box(ui_page, posts)
 
-    head = transcript_head(ui_page)
-    expect(head.locator(".acts > *")).to_have_text(["Resume", "Refresh"])
+    head = session_head(ui_page)
+    expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
     link = head.get_by_role("link", name="Resume", exact=True)
     expect(link).to_have_attribute("href", f"/m/ui/box/resume/{SID}")
     link.click()
@@ -174,13 +174,13 @@ def test_without_launcher_neither_place_draws_resume(small_shell, ui_contexts):
     view = open_list(page)
     _, detail = open_row(view, "claude", SID)
     expect(detail.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {SID}")
-    expect(detail.locator(".foot > *")).to_have_text(["Read the transcript", "Copy id"])
+    expect(detail.locator(".foot > *")).to_have_text(["Open", "Copy id"])
     expect(detail.locator('[data-action="box"]')).to_have_count(0)
     expect(page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
 
     page.goto(f"/m/sessions/claude/{SID}")
     head = page.locator(PANEL).locator('[data-part="head"]')
-    expect(head.locator(".acts > *")).to_have_text(["Refresh"])
+    expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
     expect(head.locator('[data-action="box"]')).to_have_count(0)
     expect(page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
     expect(page.locator("moxi-launcher-prompt")).to_have_count(0)

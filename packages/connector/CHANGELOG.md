@@ -38,6 +38,7 @@
 
 ## 0.1.1 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Every refused tool answer carries its code as `refusal` and its sentence as `message`
   in the structured value. The connector widens each listed output schema so the
   provider's success value or that refusal shape validates.

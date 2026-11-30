@@ -2,6 +2,70 @@
 
 ## Unreleased
 
+- The package metadata records why its operating-system support remains Linux-only.
+- Queue notices can name one generic owner with `[policy] queue_owner`, whose shipped
+  default is empty. Comms API interface 5 adds `api.queue_owner` and the teller's
+  `to_queue_owner`: the configured standing identity is always included, named copies
+  remain, duplicates collapse, and the owner's copy never expires. `moxi comms doctor`
+  reports an empty, invalid, unprovisioned or ready owner without naming one in Moxi's
+  defaults.
+- Every recipient copy dropped as expired now creates one durable, owner-only obligation
+  in the same store transaction. The recoverable consumer sends it under
+  `comms-notices` without expiry and records `pending`, `queued`, `delivered` or
+  `refused`; `moxi comms notices` and the page list unresolved rows newest first, and
+  `notices --resolve MESSAGE-ID RECIPIENT --as NAME` timestamps a resolution without
+  deleting history. `comms.db` moves to schema step 8 at its next write; an older comms
+  cannot open it afterwards, so a downgrade needs the store's backup.
+- The group `moxi.turns.report_routes` has comms' entry `session`, the object
+  `moxi_comms.grants:ROUTE`, the route a granted sender's report is posted through.
+  Its `claim(grant)` answers one string carrying the grant id and the credential, and
+  its `deliver(claim, invocation, text)` answers None when posted, else the reason.
+  A post that got no answer answers its reason as a refusal does.
+- `revoke_grant` revokes a granted sender and frees its name. An unknown id does
+  nothing. The daemon's start, the reconcile of send-only names, and `moxi doctor`
+  revoke a grant whose claiming process is gone, whose launch has ended, or which
+  stayed unclaimed past the bound it was given. A launch the launcher does not list
+  is left alone, including one that failed before it had a process.
+- `deliver` posts one message from a granted sender to its recipient, with
+  `[no reply]`, and hands the invocation id to the recipient with the message. It
+  answers once the daemon has accepted the post, with the reason nothing was posted,
+  or that the post left and no answer came back. A revoked grant, a wrong credential,
+  or a send aimed at anyone else is refused `grant-refused` before the post. The
+  daemon's hello lists `granted-senders`, and a refusal of such a send is
+  `grant-refused` (1117).
+- The first `claim` of a granted sender returns its credential once. comms stores only
+  the hash, and the credential is left out of the result's representation. A second
+  claim, an unknown grant, a revoked grant, or one still unclaimed past the bound it
+  was given is refused `grant-refused`. The late one is revoked, which frees the name.
+- Granted senders: `grant_sender` records a launch's sender name, formed as a scoped
+  sender's name is (`builder-subconscious@acme` for `builder@acme` and the word
+  `subconscious`), and returns the grant's id. A name a live session holds, a send-only
+  name, a word a module declares for a scoped sender, or a name an unrevoked grant
+  already holds is refused `grant-conflict`, and the reason names what holds it. While
+  the grant stands, no session binds the name, no program registers it and nobody mails
+  it. comms.db moves to schema step 7 at its next write; a comms older than this one
+  can't open it afterwards, so a downgrade needs the store's backup.
+- A comms launch nested under another harness session waits for its own turns endpoint
+  instead of taking the ancestor's. If its Codex adapter fails during startup, its
+  adapter log names the cause before the host stops.
+- The keychain credential step now runs only from the account's default comms home, so
+  a test, probe or other moved home cannot replace the installed comms tokens. Renewing
+  a reserved name or scoped sender word also removes old copies from every reachable
+  credential step before writing the new token.
+- If your comms home was already moved for good, upgrading can leave its tokens in a
+  keychain that comms no longer reads. Run `moxi comms reserved renew NAME` once for
+  each reserved name, `moxi comms reserved renew --word NAME` for each word, and
+  `moxi comms send-only renew NAME` for each program name. Instead, you can set
+  `[credentials] keychain_home` to that home's state directory to keep using the
+  keychain. Keychain entries carry no home in their key, so the opted-in home shares
+  entries with the account's default home; use `[credentials] keychain_home` only when
+  that home is the comms home in use.
+- On Windows, a shell outside every session can run `moxi comms send-only add --take`,
+  `moxi comms send-only renew` and `moxi comms send-only remove`, and the connector can
+  mint a sign-in code.
+- On Windows, an exited parent no longer makes comms refuse a send under a reserved name
+  from outside every session. An exited parent, or a newer process reusing its pid, is
+  now the top of the ancestry walk on every system.
 - With launcher installed, a closed row whose top case is mail and that no session holds
   links `Launch`, which opens Home's box on that name and applies no preset, or on the
   seat whose identity that name is, with its preset. Without

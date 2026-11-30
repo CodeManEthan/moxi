@@ -313,6 +313,25 @@ def test_a_stage_whose_repo_declares_no_check_has_no_check_cell(kit):
     assert ("check", "B1") not in board.cells(made, board.Items())
 
 
+def test_a_cell_carries_when_its_step_became_due_and_was_settled(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    history = log.read(log.round_log(round_dir))
+    verified_at = next(one["at"] for one in history if one["type"] == "verdict.recorded")
+    commissioned = next(one["at"] for one in history
+                        if one["type"] == "build.commissioned")
+    made = part(seen=seen_of("B1", first_commit_at=None))
+
+    found = cell_of(made, "commission", "B1")
+    assert (found["from_at"], found["done_at"]) == (verified_at, commissioned)
+    building = cell_of(made, "build", "B1")
+    assert (building["from_at"], building["done_at"]) == (commissioned, None)
+    assert cell_of(made, "retro")["from_at"] is None
+    closed = board.close_cell(made, board.Items())
+    assert (closed["from_at"], closed["done_at"]) == (None, None)
+
+
 def test_close_holds_the_operators_jobs_then_a_fix_owed(kit):
     kit()
     made = part()
@@ -408,6 +427,62 @@ def test_a_stage_with_an_open_build_has_its_own_line(kit):
     assert [(one["kind"], one["stage"]) for one in found] == [("round", "B1"),
                                                               ("build", "B2")]
     assert found[1]["branch"] == "branch-b2"
+
+
+SESSION = "5f0c7b2e-0000-4000-8000-00000000c1a1"
+STARTED = {"harness": "claude", "session": SESSION, "act": "c" * 16, "sole": False}
+
+
+def test_a_line_and_its_step_s_record_carry_the_build_s_workers_and_start(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    append(round_dir, "build.commissioned", stage="B1", repo="kestrel", branch="branch-b1",
+           base=BASE, target="main", builder="builder-1", build="0123456789abcdef",
+           started_in=STARTED)
+    append(round_dir, "build.claimed", stage="B1", build="0123456789abcdef",
+           role="builder", harness="claude", session="other", act="1" * 16, sole=False)
+    append(round_dir, "act.agent", act="1" * 16, agent="sub-1")
+    made = part(seen=seen_of("B1"))
+    columns = board.columns([made.state.steps])
+    value = board.round_value(made, columns, board.Items(), step=None, counts={})
+    first = next(one for one in value["lines"] if one["stage"] == "B1")
+    assert [(one["role"], one["session"], one["agent"], one["known"], one["ended"])
+            for one in first["workers"]] == [("builder", "other", "sub-1", True, None)]
+    assert first["started_in"]["session"] == SESSION
+    assert first["started_in"]["known"] is False
+    assert value["started_in"] == first["started_in"]
+    other = next(one for one in value["lines"] if one["stage"] == "B2")
+    assert other["workers"] == [] and other["started_in"] is None
+    assert "1" * 16 not in repr(value) and "c" * 16 not in repr(value)
+    found = board.record(made, "check", "B1", board.Items())
+    assert found["workers"] == first["workers"]
+    assert found["started_in"] == first["started_in"]
+    assert board.record(made, "design", None, board.Items())["workers"] == []
+
+
+def test_a_claim_in_another_round_moves_a_worker_on_the_board(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir, "B1")
+    append(round_dir, "build.claimed", stage="B1", build="0123456789abcdef",
+           role="builder", harness="claude", session="other", act="1" * 16, sole=False)
+    append(round_dir, "act.agent", act="1" * 16, agent="sub-1")
+    made = part(seen=seen_of("B1"))
+    elsewhere = [{"v": 1, "n": 1, "at": "2999-01-01T00:00:00Z", "actor": "lead",
+                  "type": "build.commissioned", "stage": "B1", "build": "f" * 16},
+                 {"v": 1, "n": 2, "at": "2999-01-01T00:00:01Z", "actor": "lead",
+                  "type": "build.claimed", "stage": "B1", "build": "f" * 16,
+                  "role": "builder", "harness": "claude", "session": "other",
+                  "act": "2" * 16, "sole": False},
+                 {"v": 1, "n": 3, "at": "2999-01-01T00:00:02Z", "actor": "lead",
+                  "type": "act.agent", "act": "2" * 16, "agent": "sub-1"}]
+    from moxi_rounds import workers
+
+    known = workers.read({made.name: made.state.history, "kestrel/other": elsewhere})
+    found, _folds = board.lines(made, board.columns([made.state.steps]), board.Items(),
+                                known=known)
+    assert found[0]["workers"][0]["ended"] == {"why": "moved",
+                                               "at": "2999-01-01T00:00:01Z"}
 
 
 # -- groups ------------------------------------------------------------------------------

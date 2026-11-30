@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A session's address opens its own page. Its head names the session by the name comms
+  bound to it, else by the list's name, with where it runs, launcher's state of a running
+  launch, and its facts: `Session` (with the launch's effort, how many prompts a person
+  typed in it where sessions counts them, and usage's cost and context), turns' `Now` with the open questions that don't block it, the `Round` step,
+  `Cache`, and `Mail from`, who mailed the name, what it sent and the mail held for it,
+  each name opening its latest message. Under it, the Activity line counts the thread's
+  items in five kinds, with `Just the chat`; the levels are kept in the browser for
+  every session. The thread sets hooks, comms' mail, rounds' events and questions and
+  subagents' starts and ends by time among the session's messages, with the tool calls
+  between two messages folded, each kind's card bordered in its kind's colour. At the
+  desk a dock holds rounds' answers, the busy agents and comms' message box while the
+  session holds its name. Each module's pieces are read and drawn only where it is
+  installed.
+- On a session's page, `Resume` says what resuming costs while the session's cache is
+  cold: usage's figure for writing the context to the cache again, with the cache-write
+  price it used as its hover. Without usage or cache it is not shown.
+- The Activity line's chips open a `Levels` row: a `Hidden` / `Minimal` / `Shown` switch
+  per kind, `Show only` and `Hide only`. It starts open at a desk's width and closed on a
+  narrow screen.
+- A session's page has ui's reading pane. A Claude Code subagent opens there from the
+  dock, its Background card and the subagents list, and its address
+  `claude/<session>/<agent>` now opens the parent's page with the pane on it. At the desk,
+  `Questions N` opens the one answer place in the pane, rounds' answers for every running
+  session's open questions, and a question that arrives in another running session raises
+  ui's toast, whose `Show` opens it.
+- A session's page lists launcher's running sessions beside it, a `Running` column at a
+  desk's width and a `Session` picker on a narrow screen, each with where it runs, what
+  turns says is busy, its held mail, its open questions and launcher's state, opening its
+  page. The list's running rows show launcher's state too, a row whose session comms
+  binds shows the mail held for the name, and an opened row's `Read the transcript` is now
+  `Open`, to the session's page.
+- With the `projects` extra, the list's `Project` filter stands in `Folder`'s place, its
+  menu the projects that hold the listed sessions' folders, and the address keeps it as
+  `project`. A row, and a session's page, name where the session ran by the project that
+  holds its folder, else by the folder. The Projects page's `Sessions` link opens the
+  list narrowed to that project. Rows of `/api/list`, `/api/more` and `/api/session`
+  carry `project`, and `/api/folders` answers `projects` and `projects_detail`.
 - An opened session's foot and a session's transcript link `Resume`, which opens Home's
   box on that session, where launcher can resume it: launcher's past-sessions entry for
   the session says so (`/api/sessions?session=<id>`). A session launcher never launched,
