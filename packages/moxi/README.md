@@ -186,6 +186,11 @@ behalf, and `moxi uninstall` removes what it wrote:
   `skills.harnesses` and `harnesses` choose the agents and folders.
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
+  On Windows a task runs with your user and system PATH, read at each start. On Linux and
+  macOS a unit runs with the PATH your terminal last recorded, written into each unit and
+  refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets
+  PATH, Moxi writes none and your units use that. `moxi doctor` says when a program is
+  missing from a unit's PATH.
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
   `--replace` moves it aside. A link already pointing at the module's own skill (one you
   moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file

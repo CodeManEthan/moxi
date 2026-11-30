@@ -622,6 +622,8 @@ comms	packages/comms/src/moxi_comms/secrets.py	StoreResolver.get	name	e	exc
 comms	packages/comms/src/moxi_comms/secrets.py	StoreResolver.put	name	e	exc
 comms	packages/comms/src/moxi_comms/sender.py	-	name	OPERATOR_VAR	OPERATOR_ENV
 comms	packages/comms/src/moxi_comms/sender.py	_bounded	name	e	exc
+comms	packages/comms/src/moxi_comms/grants.py	POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/grants.py	answer = client.send(row["name"], credential, content, report=invocation)	keep	fail	fail
 comms	packages/comms/src/moxi_comms/sending.py	"sent", "would-send", "refused", "cache-unread")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/sending.py	"withdrawn": list(self.withdrawn), "delivered": list(self.delivered),	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/sending.py	#: Each outcome's exit code. A `refused` send exits `REFUSED`, or `USAGE` when what was	keep	refused	refused
@@ -931,6 +933,12 @@ comms	packages/comms/tests/test_frame.py	-	name	test_a_live_frame_in_a_mixed_bat
 comms	packages/comms/tests/test_frame.py	-	name	test_a_live_single_message_STILL_GETS_ITS_COUNT	test_a_live_single_message_still_gets_its_count
 comms	packages/comms/tests/test_frame.py	-	name	test_the_body_treatment_IS_the_card_treatment_and_never_a_second_copy	test_the_body_treatment_is_the_card_treatment_and_never_a_second_copy
 comms	packages/comms/tests/test_frame.py	-	name	test_the_header_note_SUPPRESSES_the_per_frame_marks_inside_that_digest	test_the_header_note_suppresses_the_per_frame_marks_inside_that_digest
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, "not-the-secret", right, report="inv-1")	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, both, report="inv-1")	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, line, report="inv-1")	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, right)	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, right, report="   ")	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, right, report="inv-1")	keep	fail	fail
 comms	packages/comms/tests/test_guards.py	-	name	test_a_cursor_folder_an_earlier_build_left_beside_the_store_is_not_read	test_a_cursor_dir_an_earlier_build_left_beside_the_store_is_not_read
 comms	packages/comms/tests/test_guards.py	-	name	test_a_full_delivery_writes_nothing_under_the_cursor_folder	test_a_full_delivery_writes_nothing_under_the_cursor_dir
 comms	packages/comms/tests/test_guards.py	-	name	test_no_comms_source_names_the_cursor_folder_but_the_move	test_no_comms_source_names_the_cursor_dir_but_the_move
@@ -1330,6 +1338,7 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	handoff_dir, launch = read.f
 launcher	packages/launcher/src/moxi_launcher/cli.py	key, handoff_dir, launch = here.key, here.folder, None	use	folder	handoff_dir
 launcher	packages/launcher/src/moxi_launcher/cli.py	main	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/cli.py	one.add_argument("name", metavar="NAME", help="the hold's name: the work it stands for")	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/cli.py	parser.add_argument("--child", action="append", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	preset.add_argument("--project-preset", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	preset.add_argument("--seat", metavar="NAME", help="launch the seat NAME")	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	presets.add_argument("name", nargs="?", metavar="NAME",	keep	NAME	NAME
@@ -2456,6 +2465,9 @@ moxi	packages/moxi/src/moxi/doctor/_run.py	_placement_row	kwonly	present	present
 moxi	packages/moxi/src/moxi/doctor/_run.py	_unwritable	name	folder	check_dir
 moxi	packages/moxi/src/moxi/doctor/_run.py	f"the record at {record} can't be read ({_record._reason(held.exc)})",	use	held.exc	held.error
 moxi	packages/moxi/src/moxi/doctor/_run.py	terminal_row	name	no	exc
+moxi	packages/moxi/src/moxi/doctor/_run.py	f"{'folder' if count == 1 else 'folders'}")	keep	folder	folder
+moxi	packages/moxi/src/moxi/doctor/_run.py	f"{'folder' if count == 1 else 'folders'}")	keep	folders	folders
+moxi	packages/moxi/src/moxi/doctor/_run.py	"record": (f"type {RECORD_COMMAND} in your own terminal, then moxi install each "	keep	record	record
 moxi	packages/moxi/src/moxi/files.py	"""Append `record` to the log `path` as one JSON line.	keep	record	record
 moxi	packages/moxi/src/moxi/files.py	-	name	CLAIM_VARIABLE	LOCK_FD_ENV
 moxi	packages/moxi/src/moxi/files.py	Collapse._take	kwonly	durable	durable
@@ -2661,11 +2673,15 @@ moxi	packages/moxi/src/moxi/units/_home.py	locators_set	name	environ	effective_e
 moxi	packages/moxi/src/moxi/units/_launchd.py	_load	name	handle	fh
 moxi	packages/moxi/src/moxi/units/_launchd.py	body["EnvironmentVariables"] = {"MOXI_LOG_FILE": log, **dict(spec.environment)}	use	environment	env
 moxi	packages/moxi/src/moxi/units/_launchd.py	body["EnvironmentVariables"] = {LOG_FILE_ENV: log, **dict(spec.environment)}	use	spec.environment	spec.env
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), "there is no terminal record", "record")	keep	record	record
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), f"there is no terminal record: {exc.cause}", "record")	keep	record	record
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), problem, "record")	keep	record	record
 moxi	packages/moxi/src/moxi/units/_plan.py	_Planner.__init__	name	environ	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	_Planner.__init__	name	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	env=self.environment)	use	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	self.environment = tuple(sorted((unit_env or {}).items()))	use	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_schtasks.py	-	name	FOLDER	TASK_DIR
+moxi	packages/moxi/src/moxi/units/_schtasks.py	USER_PATH_KEY = "Environment"	keep	Environment	Environment
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend	name	home_folder	home_dir
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend.__init__	name	folder	task_dir
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend.marked	name	folder	task_dir
@@ -2683,6 +2699,7 @@ moxi	packages/moxi/src/moxi/units/_systemd.py	effective_env.get("HOME") or os.pa
 moxi	packages/moxi/src/moxi/units/_systemd.py	return [environment_line(name, value) for name, value in spec.environment]	use	spec.environment	spec.env
 moxi	packages/moxi/src/moxi/units/_systemd.py	unit_dir	name	environ	effective_env
 moxi	packages/moxi/src/moxi/units/_types.py	"""One backend unit that `stop(..., record=...)` stopped, so `resume` can start it	use	record=...	stopped=...
+moxi	packages/moxi/src/moxi/units/_types.py	`record`, `unreadable` or `path` for a missing value, and None for a value.	keep	record	record
 moxi	packages/moxi/tests/conftest.py	-	name	FOLDER_LINK	DIR_LINK
 moxi	packages/moxi/tests/conftest.py	-	name	link_folder	link_dir
 moxi	packages/moxi/tests/fake_backend.py	env = [f"env = {name}={value}" for name, value in spec.environment]	use	spec.environment	spec.env
@@ -2901,6 +2918,7 @@ moxi	packages/moxi/tests/test_paths.py	-	name	test_a_created_runtime_directory_g
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_created_runtime_directory_is_private	test_a_created_runtime_dir_is_private
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_long_socket_path_is_hashed_into_a_private_directory	test_a_long_socket_path_is_hashed_into_a_private_dir
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_short_socket_path_is_in_the_runtime_directory	test_a_short_socket_path_is_in_the_runtime_dir
+moxi	packages/moxi/tests/test_paths.py	-	name	test_a_socket_path_follows_the_given_environment	test_a_socket_path_follows_the_given_env
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_windows_account_with_no_local_folder_has_no_anchor	test_a_windows_account_with_no_local_dir_has_no_anchor
 moxi	packages/moxi/tests/test_paths.py	-	name	test_an_old_host_folder_is_read_in_place_until_moved	test_an_old_host_dir_is_read_in_place_until_moved
 moxi	packages/moxi/tests/test_paths.py	-	name	test_python_without_one_in_the_scripts_directory_is_this_interpreter	test_python_without_one_in_the_scripts_dir_is_this_interpreter
@@ -3180,6 +3198,12 @@ moxi	packages/moxi/tests/test_units_launchd.py	installed	name	timer	include_time
 moxi	packages/moxi/tests/test_units_launchd.py	monkeypatch.setenv("HOME", "/Users/ana")	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_launchd.py	test_a_failed_domain_read_stops_nothing_and_records_nothing	name	record	stopped
 moxi	packages/moxi/tests/test_units_launchd.py	test_stop_with_replace_takes_an_unmarked_job_by_its_label_and_resume_starts_it	name	record	stopped
+moxi	packages/moxi/tests/test_units_path.py	None, (), "there is no terminal record", "record")	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	None, (), "there is no terminal record: cause words", "record")	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	assert newer.case == "record"	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"HOME": str(home)}) \	keep	HOME	HOME
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"XDG_CONFIG_HOME": "relative/cfg", "HOME": str(home)}) \	keep	HOME	HOME
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"XDG_CONFIG_HOME": str(absolute), "HOME": str(home)}) \	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_ported.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_schtasks.py	-	name	test_a_real_task_under_a_test_folder_is_created_run_read_ended_and_deleted	test_a_real_task_under_a_test_dir_is_created_run_read_ended_and_deleted
 moxi	packages/moxi/tests/test_units_schtasks.py	-	name	test_cwd_is_the_working_directory_and_text_is_escaped	test_cwd_is_the_working_dir_and_text_is_escaped
@@ -6025,6 +6049,8 @@ sessions	packages/sessions/tests/test_browser_running.py	"where": {"target": "sl
 sessions	packages/sessions/tests/test_browser_running.py	route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))	keep	refused	refused
 sessions	packages/sessions/tests/test_browser_transcript.py	-	name	test_a_folder_under_the_home_folder_is_written_with_a_tilde_in_the_list	test_a_dir_under_the_home_dir_is_written_with_a_tilde_in_the_list
 sessions	packages/sessions/tests/test_browser_transcript.py	-	name	test_an_unnamed_session_is_named_by_its_folder_and_when_it_started	test_an_unnamed_session_is_named_by_its_dir_and_when_it_started
+sessions	packages/sessions/tests/test_browser_switcher.py	"where": {"target": "slot", "slot": "3", "project_key": "atlas", "folder": "/work/atlas"},	keep	folder	folder
+sessions	packages/sessions/tests/test_browser_thread.py	"identity": None, "where": {"target": "slot", "slot": "2", "project_key": "atlas", "folder": "/work/atlas"},	keep	folder	folder
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_codex_session_gives_its_folder_start_and_model_and_no_name	test_a_codex_session_gives_its_work_dir_start_and_model_and_no_name
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_project_folder_that_cannot_be_listed_is_counted_as_an_unread_part	test_a_project_dir_that_cannot_be_listed_is_counted_as_an_unread_part
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_root_the_environment_names_that_does_not_exist_is_absent	test_a_root_the_env_names_that_does_not_exist_is_absent
@@ -7887,7 +7913,7 @@ turns	packages/turns/tests/test_guard_run.py	runner.lines.get(timeout=0.2)	keep	
 turns	packages/turns/tests/test_guards_ping.py	who="any", match={"command": r"\brm\b"}, judge=judge)	keep	any	any
 turns	packages/turns/tests/test_guards_ping.py	release.set()	keep	set	set
 turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=True)	keep	exist_ok	exist_ok
-turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
+turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash", "shell")} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
 usage	packages/usage/src/moxi_usage/connector/__init__.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",	keep	NAME	NAME
@@ -8264,7 +8290,17 @@ launcher	packages/launcher/tests/test_page.py	assert found.ok and set(found.comp
 launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")	keep	opened	opened
 comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
 comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/lists.py	"""For each of `rows` (a list's rows, each with its `folder`), the key of the project	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	as the `folder` filter compares it. `for_paths` (projects' read API's) is called once	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	wheres = [_work_dir(row.get("folder")) for row in rows]	keep	folder	folder
+sessions	packages/sessions/tests/test_browser_project_filter.py	expect(filter_button(view, "folder")).to_have_count(0)	keep	folder	folder
+sessions	packages/sessions/tests/test_browser_project_filter.py	filter_button(view, "folder").click()	keep	folder	folder
+sessions	packages/sessions/tests/test_page_list.py	assert (work_dirs["shape"], work_dirs["folders"], work_dirs["more"]) == (answer["shape"], [], 0)	keep	folders	folders
+sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in answer["folders"]][:2] == ["/work/moxi",	keep	folder	folder
+sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in answer["folders"]][:2] == ["/work/moxi",	keep	folders	folders
+sessions	packages/sessions/tests/test_page_projects.py	assert len(answer["folders"]) == 4	keep	folders	folders
 moxi-dev	packages/moxi-dev/tests/test_shown_times.py	@pytest.mark.parametrize("prior", [None, ("UTC", "12-hour")], ids=["unset", "set"])	keep	set	set
+moxi	packages/moxi/tests/test_units_path.py	for name in ("HOME", "USERPROFILE", "MOXI_HOME", "MOXI_ANCHOR_HOME",	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"required": ["session", "harness", "agent", "kind", "title", "folder", "heading",	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	if value["folder"]:	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	lines.append(f"folder: {value['folder']}")	keep	folder	folder
@@ -8272,3 +8308,19 @@ sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"changed_shown", "name", "folder"],	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"changed_shown", "folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	newest, _ = fake_newest([{**ROW, "name": "deploy this", "folder": None}])	keep	folder	folder
+comms	packages/comms/src/moxi_comms/expiry_notices.py	return ("delivered" if delivery in _DELIVERED else "queued",	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/expiry_notices.py	return "refused", None, send.why or send.code or send.state	keep	refused	refused
+comms	packages/comms/src/moxi_comms/store/schema.py	EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/store/schema.py	EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")	keep	refused	refused
+comms	packages/comms/tests/test_expiry_notices.py	("live", "delivered"), ("unchecked", "delivered"),	keep	delivered	delivered
+comms	packages/comms/tests/test_expiry_notices.py	calls.append(args) or result("refused", why="credential missing")))	keep	refused	refused
+comms	packages/comms/tests/test_expiry_notices.py	assert notice.state == "refused" and notice.reason == "credential missing"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/cli.py	n.add_argument("--as", dest="as_name", metavar="NAME",	keep	NAME	NAME
+comms	packages/comms/tests/test_browser_page.py	"refused", "fleet-lead", "2027-01-16T08:01:00Z", None,	keep	refused	refused
+comms	packages/comms/tests/test_expiry_notices.py	books.note_expiry_attempt("101", "reviewer@proj-a", state="refused",	keep	refused	refused
+comms	packages/comms/tests/test_expiry_notices.py	("102", "pending"), ("101", "refused")]	keep	refused	refused
+comms	packages/comms/tests/test_page_notices.py	("103", "gamma", None, None, "2027-01-17T08:00:00Z", "delivered",	keep	delivered	delivered
+comms	packages/comms/tests/test_page_notices.py	("104", "delta", None, None, "2027-01-18T08:00:00Z", "refused",	keep	refused	refused
+comms	packages/comms/tests/test_page_notices.py	("105", "resolved", None, None, "2027-01-19T08:00:00Z", "delivered",	keep	delivered	delivered
+comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	refused	refused
+comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	delivered	delivered

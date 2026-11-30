@@ -29,6 +29,8 @@ TASK = {"description": "d", "prompt": "p", "subagent_type": "general"}
 #: Each harness's shell and spawn tool, and the spawn's input.
 TOOLS = {"codex": ("Bash", "collaborationspawn_agent", SPAWN),
          "opencode": ("bash", "task", TASK)}
+#: OpenCode 2's shell and spawn tool, and the spawn's input.
+OPENCODE_2 = ("shell", "subagent", {"agent": "general", "description": "d", "prompt": "p"})
 
 
 def payload(tool, tool_input=None, **extra) -> dict:
@@ -75,6 +77,17 @@ def test_it_refuses_a_covered_rm_and_a_subagents_spawn_with_the_guards_reason(
     assert refusal(harness, ping(harness, payload(spawn, given))) is None
     assert refusal(harness, ping(harness, payload(shell, {"command": "ls"}))) is None
     assert refusal(harness, ping(harness, payload("read", {"filePath": "/x"}))) is None
+
+
+def test_it_refuses_opencode_2s_shell_and_subagent_calls_as_opencode_1s(turns_env):
+    write_config(turns_env, "[guards]\nremoval = true\nno_nested_agents = true\n")
+    shell, spawn, given = OPENCODE_2
+    assert refusal("opencode", ping("opencode", payload(shell, {"command": RM}))) == \
+        removal.HARNESS_REASONS["opencode"]["T"]
+    assert refusal("opencode", ping("opencode", payload(spawn, given, agent_id="sub-1"))) \
+        == NO_NESTED_AGENTS_DENY
+    assert refusal("opencode", ping("opencode", payload(spawn, given))) is None
+    assert refusal("opencode", ping("opencode", payload(shell, {"command": "ls"}))) is None
 
 
 def test_a_pass_prints_nothing_on_codex_and_an_empty_object_on_opencode(turns_env):

@@ -1,6 +1,6 @@
 """comms' teller: a module's message sent under the send-only name reserved for that
 module, once per key the caller gives, each try recorded, tried again while comms can't
-be reached (`api.tell`, `api.retry_told`, `api.told_records`).
+be reached or the sender raises (`api.tell`, `api.retry_told`, `api.told_records`).
 
 **Keys.** A key is a tuple of one or more segments (a bare string is a key of one
 segment). Each segment is a non-empty string with no control characters, and the
@@ -16,8 +16,8 @@ threads queue for it). Every line is a JSON object `{"v": 1, "kind", "key": [seg
 
 | kind | fields |
 |---|---|
-| `key` | `name`, `text`, `named`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody` |
-| `resolved` | `sends`: a list of name lists, one per send |
+| `key` | `name`, `text`, `named`, `to_queue_owner`, `to_live_agents`, `to_directors`, `split`, `expires`, `interrupt`, `bound_s`, `keep_days`, `retry_reserved`, `fields`, `why_nobody` |
+| `resolved` | `sends`: a list of name lists, one per send; `owner_sends`: their owner-copy indexes |
 | `try` | `send` (its index; null for the recipients' own read), `n`, `pid`, `fields` when a recheck changed them |
 | `outcome` | `send`, `n`, `outcome`, `code`, `why`, `message_id`, `deliveries` |
 | `ended` | `send`, `state` (`unsent`), `why` |
@@ -291,6 +291,7 @@ class _Fold:
     recipient_end: dict | None = None
     recipients_newest: dict | None = None
     sends: list | None = None                      # None before `resolved`
+    owner_sends: set = field(default_factory=set)
     resolved: dict | None = None
 
 
@@ -308,6 +309,9 @@ def _fold_lines(gen: list) -> _Fold:
                 fold.resolved = line
                 fold.sends = [_SendFold(to=tuple(str(name) for name in names), newest=line)
                               for names in line["sends"] if isinstance(names, list)]
+                fold.owner_sends = {item for item in line.get("owner_sends") or ()
+                                    if isinstance(item, int) and not isinstance(item, bool)
+                                    and 0 <= item < len(fold.sends)}
             continue
         if index is None:
             if fold.sends is not None:
@@ -343,7 +347,7 @@ def _fold_lines(gen: list) -> _Fold:
 def _retried(fold: _Fold, outcome: dict) -> bool:
     """Whether an outcome line is one the teller tries again after."""
     word = outcome.get("outcome")
-    if word in RETRIED:
+    if word in RETRIED or word == "error":
         return True
     return (fold.retry_reserved and word in _REFUSED_OUTCOMES
             and outcome.get("code") == NAME_RESERVED)
@@ -621,6 +625,12 @@ def _policy_directors() -> tuple:
     return api.policy_directors()
 
 
+def _queue_owner() -> str:
+    from . import api
+
+    return api.queue_owner()
+
+
 def _as_comms_reads(name: str) -> str:
     """`name` as comms qualifies a recipient: a bare name is the global identity."""
     from .scoping import GLOBAL, qualify, split_tag
@@ -629,21 +639,33 @@ def _as_comms_reads(name: str) -> str:
     return qualify(bare, scope or GLOBAL)
 
 
-def _recipients(head: dict) -> list:
-    """The key's names: `to`, then live agents, then policy directors, each once as
-    comms qualifies a name. Raises `DaemonOffline` from the live agents' read."""
+def _recipients(head: dict) -> tuple[str, list]:
+    """The key's queue owner and copy names, each once as comms qualifies a name.
+    Raises `DaemonOffline` from the live agents' read."""
+    owner = _queue_owner() if head.get("to_queue_owner") is True else ""
     names = [str(name) for name in head.get("named") or ()]
     if head.get("to_live_agents") is True:
         names += _live_agents()
     if head.get("to_directors") is True:
         names += list(_policy_directors())
     out, seen = [], set()
+    if owner:
+        seen.add(_as_comms_reads(owner))
     for name in names:
         qualified = _as_comms_reads(name)
         if qualified not in seen:
             seen.add(qualified)
             out.append(name)
-    return out
+    return owner, out
+
+
+def _send_groups(head: dict, owner: str, names: list) -> tuple[list, list]:
+    """Resolved send groups and the indexes that carry a non-expiring owner copy."""
+    groups = [[owner]] if owner else []
+    owner_sends = [0] if owner else []
+    if names:
+        groups.extend([[name] for name in names] if head.get("split") is True else [names])
+    return groups, owner_sends
 
 
 def _words(exc: BaseException) -> str:
@@ -802,7 +824,7 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
         head = fold.head
         if index is None:
             try:
-                names = _recipients(head)
+                owner, names = _recipients(head)
             except (DaemonOffline, DaemonTimeout, DaemonNoAnswer) as exc:
                 # A daemon that never answered is one that can't be reached: retried.
                 result = _new_line("outcome", key, send=None, n=n, outcome="offline",
@@ -813,15 +835,17 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
                                    code=None, why=_words(exc), message_id=None,
                                    deliveries=None)
             else:
-                groups = ([[name] for name in names] if head.get("split") is True
-                          else ([names] if names else []))
-                result = _new_line("resolved", key, sends=groups)
+                groups, owner_sends = _send_groups(head, owner, names)
+                result = _new_line("resolved", key, sends=groups,
+                                   owner_sends=owner_sends)
                 mine.append(result)
             _append_own(module, result)
             continue
         try:
             sent = _send_as(module, str(head.get("name")), list(fold.sends[index].to),
-                            str(head.get("text")), expires=head.get("expires"),
+                            str(head.get("text")),
+                            expires=("never" if index in fold.owner_sends
+                                     else head.get("expires")),
                             interrupt=head.get("interrupt") is True)
         except Exception as exc:  # noqa: BLE001  (a send that raises is recorded)
             result = _new_line("outcome", key, send=index, n=n, outcome="error", code=None,
@@ -864,13 +888,15 @@ def _hold(until: float, wait: float) -> tuple[float, bool]:
 # --------------------------------------------------------------------------- tell
 
 def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = False,
-         to_directors: bool = False, split: bool = False, expires=None,
+         to_directors: bool = False, to_queue_owner: bool = False,
+         split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
          why_nobody: str = "", dry_run: bool = False) -> Told:
     """Send `text` under `module`'s reserved `name`, once per `key` (`api.tell`)."""
     head = _key_fields(module, name, key, to, text, to_live_agents=to_live_agents,
-                       to_directors=to_directors, split=split, expires=expires,
+                       to_directors=to_directors, to_queue_owner=to_queue_owner,
+                       split=split, expires=expires,
                        interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                        retry_reserved=retry_reserved, keep_days=keep_days,
                        fields=fields, why_nobody=why_nobody)
@@ -904,9 +930,9 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     return _told(module, gen, _clock(), overlay=overlay)
 
 
-def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors, split,
-                expires, interrupt, bound_s, hold_s, retry_reserved, keep_days, fields,
-                why_nobody) -> dict:
+def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors,
+                to_queue_owner, split, expires, interrupt, bound_s, hold_s,
+                retry_reserved, keep_days, fields, why_nobody) -> dict:
     """The `key` line's fields, or `ValueError` for an argument `tell` refuses."""
     check_module(module)
     as_key(key)
@@ -919,9 +945,9 @@ def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors, sp
     else:
         raw = to.split(",") if isinstance(to, str) else [str(each) for each in to]
         named = [each.strip() for each in raw if each.strip()]
-    if not named and not to_live_agents and not to_directors:
-        raise ValueError("tell needs `to`, `to_live_agents` or `to_directors` to name "
-                         "someone")
+    if not named and not to_live_agents and not to_directors and not to_queue_owner:
+        raise ValueError("tell needs `to`, `to_live_agents`, `to_directors` or "
+                         "`to_queue_owner` to name someone")
     if expires is not None:
         from .sending import expiry_seconds
 
@@ -946,7 +972,8 @@ def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors, sp
         raise ValueError(f"fields must be JSON: {exc}") from None
     return {"name": name, "text": text, "named": named,
             "to_live_agents": bool(to_live_agents), "to_directors": bool(to_directors),
-            "split": bool(split), "expires": expires, "interrupt": bool(interrupt),
+            "to_queue_owner": bool(to_queue_owner), "split": bool(split),
+            "expires": expires, "interrupt": bool(interrupt),
             "bound_s": float(bound_s), "keep_days": keep_days,
             "retry_reserved": bool(retry_reserved), "fields": fields,
             "why_nobody": str(why_nobody or "")}
@@ -1008,28 +1035,29 @@ def _dry_run(module: str, key: tuple, head: dict) -> Told:
         return _told(module, gen, now, already_told=True)
     why, sends = "", []
     try:
-        names = _recipients(head)
+        owner, names = _recipients(head)
     except DaemonOffline as exc:
-        names, why = None, f"unread (offline: {_words(exc)})"
+        owner, names, why = "", None, f"unread (offline: {_words(exc)})"
     except Exception as exc:  # noqa: BLE001  (a read that fails is said)
-        names, why = None, f"unread (error: {_words(exc)})"
+        owner, names, why = "", None, f"unread (error: {_words(exc)})"
     if names is not None:
-        groups = [[name] for name in names] if head["split"] else ([names] if names else [])
+        groups, owner_sends = _send_groups(head, owner, names)
         if not groups:
             why = head["why_nobody"] or "no recipient resolved"
-        for group in groups:
-            sends.append(_checked(module, head, group))
+        for index, group in enumerate(groups):
+            sends.append(_checked(module, head, group, owner=index in owner_sends))
     return Told(key=key, module=module, name=head["name"], text=head["text"],
                 first_at=datetime.fromtimestamp(now, UTC), bound_s=head["bound_s"],
                 keep_days=head["keep_days"], fields=dict(head["fields"]),
                 sends=tuple(sends), state="would-send", why=why)
 
 
-def _checked(module: str, head: dict, group: list) -> Send:
+def _checked(module: str, head: dict, group: list, *, owner: bool = False) -> Send:
     """One send as comms' check of it says."""
     try:
         result = _check_as(module, head["name"], group, head["text"],
-                           expires=head["expires"], interrupt=head["interrupt"])
+                           expires="never" if owner else head["expires"],
+                           interrupt=head["interrupt"])
     except Exception as exc:  # noqa: BLE001  (a check that raises is said)
         return Send(to=tuple(group), state="error", why=_words(exc))
     refusal = getattr(result, "refusal", None)

@@ -2,6 +2,7 @@
 
 ## 0.1.5 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - With launcher installed, an opened project's foot links `Start a session`, which opens
   Home's box on that project and applies no preset. `Edit` and `Remove` stay. Without
   launcher, and on the phone, where Home seats no box, the link is absent.

@@ -285,13 +285,18 @@ class DaemonClient:
         comms' tools now. Call it only when the hello listed the `mcp` capability."""
         return self.call("mcp_token", {"hash": token_hash})
 
-    def send(self, as_: str, token: str | None, content: str, *, user=None) -> dict:
+    def send(self, as_: str, token: str | None, content: str, *, user=None,
+             report: str | None = None) -> dict:
         """`send` as `as_` with its `token`: the result's `message_id`. A request that
         left this process and got no answer raises `DaemonNoAnswer`, since the message
-        may have been sent. `user` is the operator's user id, for `as_` "operator"."""
+        may have been sent. `user` is the operator's user id, for `as_` "operator".
+        `report` is the invocation id of a send under a granted sender; the daemon
+        keeps it with the message and hands it to the recipient."""
         params = {"as": as_, "token": token, "content": content}
         if user is not None:
             params["user"] = user
+        if report is not None:
+            params["report"] = report
         return self._call("send", params, no_answer=DaemonNoAnswer)
 
     def delete(self, as_: str, token: str | None, message_id, *, user=None) -> dict:

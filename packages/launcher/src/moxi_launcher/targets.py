@@ -13,8 +13,10 @@ three things, in this order:
 **This terminal** (`terminal`, the default). The launcher becomes the harness. It writes
 its own pid to the row (exec keeps it) and `started`, starts the detached deliverer when a
 first turn is owed, then execs the harness in the launch's directory. On Windows, where
-there is no exec, the harness starts as a child with this terminal, its pid is recorded,
-the deliverer is given that pid, and the launcher waits and exits with the child's code.
+there is no exec, the harness command starts as a child with this terminal, its pid is
+recorded, the deliverer is given that pid, and the launcher waits and exits with the
+child's code. The command may start the harness through launcher processes; the
+deliverer finds the nearest descendant host endpoint.
 The environment it runs the harness in carries the start mark (`moxi.terminal.marked`),
 which a replayed launch's environment, rebuilt from the one recorded, would otherwise
 lack: a terminal the session hands out is then known as one Moxi started, even after
@@ -122,8 +124,11 @@ CUT_LINE = "[the launcher cut {size} bytes from the front of this log]\n"
 #: The suffix of a page launch's request file, after its request id: what the page asked
 #: for, which the launch job reads, and deletes when it ends.
 REQUEST_FILE = ".request.json"
+#: The suffix of a headless adapter's latest harness-turn result.
+TURN_RESULT_FILE = ".turn.json"
 #: The suffixes of a launch's run files, after its request id.
-RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE, BRIEF_SUFFIX)
+RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE, BRIEF_SUFFIX,
+             TURN_RESULT_FILE)
 #: Reasons a row ends `failed` with when a start fails outright (exit 1).
 SPAWN_FAILED = "spawn-failed"
 NO_DELIVERER = "no-deliverer"
@@ -426,7 +431,6 @@ class Terminal(Target):
             # and so does the launch, with the code a retry of it would give.
             return replace(failed, pid=child.pid)
         return Started("started", code, pid=child.pid)
-
 
 class Headless(Target):
     """Headless: started detached, its output in the run log, and left. A launch under
@@ -1090,14 +1094,14 @@ def _pane_pid(api: Any, slot: Any) -> int | None:
 def _ready(turns: Any, launch: Launch, row: store.LaunchRow | None,
            pid: int | None):
     """How the screens loop asks turns whether the session is ready, or None without
-    turns: by the minted session id for Claude, by the pane's pid for Codex's host. None
-    for a plain harness (`catalog.plain`), which no turns host reads."""
+    turns: by the minted session id for Claude, by the exact pane pid for Codex's host.
+    None for a plain harness (`catalog.plain`), which no turns host reads."""
     if turns is None or catalog.plain(launch.composition.harness):
         return None
     if launch.composition.harness == "codex":
         if launch.composition.mode != "host" or not pid:
             return None
-        where = {"pid": pid}
+        where = {"harness_pid": pid}
     else:
         if row is None or not row.session_id:
             return None

@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 The first version.
 
 - The public flag in a repo's git config, and `moxi publishing enable`, `disable` and
@@ -148,3 +149,7 @@ The first version.
   nothing, a CHANGELOG with more than one `## Unreleased` heading, naming their lines,
   and the tag gate's check 2 refuses one with a second heading for the release's
   version, since the notes would carry only the first.
+- The `session-link` rule also refuses the session and share URLs of the other
+  harnesses: a Codex cloud task, a Grok share (on `grok.com` or a host under it, Grok's
+  web app among them) and an OpenCode share. A host's other pages still pass. Muse has
+  no such URL.

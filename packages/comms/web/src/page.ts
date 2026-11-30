@@ -38,6 +38,7 @@
 // today's `/api/messages` and the opened address's `/api/queue` with them, when it opens, when the roster's waiting mail
 // or its bound names change, when its tab is shown again and every 30 s while the tab is
 // visible, and after a send or a take-back; a newly opened address's queue is read at once.
+// `/api/notices` is read on the same cadence and shown as `Expiry notices`, newest first.
 // Today's read takes as many messages as the page shows, so a refresh leaves no gap; each
 // day before today the page added is read again from its cursor, as many as it shows, so
 // every message shown carries its read state as the books hold it now.
@@ -88,6 +89,8 @@ import type { OtherName } from "./agents-model.ts";
 import { joinRunning, parseRunning, RUNNING_PATH, runningLine, SESSIONS_LINK } from "./launched-model.ts";
 import type { Running } from "./launched-model.ts";
 import { byHim, parseQueue } from "./messages-model.ts";
+import { noticeRow, parseNotices } from "./notices-model.ts";
+import type { Notices } from "./notices-model.ts";
 import { headerOf, isDue, keyOf, parseSessionHeader, rereadable, rereadAnswered, sessionLine, sessionOf, sessionPath,
   sessionWhere, wantedSessions } from "./session-model.ts";
 import type { SessionKey, SessionRead } from "./session-model.ts";
@@ -219,6 +222,7 @@ export class CommsPage extends LitElement {
   tick = 0;
   #feed: Feed<PageRoster> | null = null;
   #mail: Feed<MailState> | null = null;
+  #notices: Feed<Notices> | null = null;
   /** Today's read, and what the page shows of today and of the days before it added. */
   #messages: Feed<Messages> | null = null;
   #todayRead: ReadDay | null = null;
@@ -308,6 +312,7 @@ export class CommsPage extends LitElement {
    * added and the opened row's queue. */
   #readMail(): void {
     void this.#mail?.refresh();
+    void this.#notices?.refresh();
     void this.#messages?.refresh();
     void this.#rereadDays();
     void this.#queue?.refresh();
@@ -468,6 +473,8 @@ export class CommsPage extends LitElement {
       this.#today = newestDay(this.#today, this.#mail?.value?.today ?? null);
       this.requestUpdate();
     }, { clocked: false });
+    this.#notices = new Feed<Notices>(() => api("comms", "api/notices"), parseNotices,
+                                      () => this.requestUpdate(), { clocked: false });
     void feed.refresh().then(() => {
       if (this.#feed === feed) this.#stop = subscribe("comms", "roster", (data) => feed.topic(data));
     });
@@ -480,6 +487,7 @@ export class CommsPage extends LitElement {
       }, { clocked: false });
     this.#messages = messages;
     void this.#mail.refresh();
+    void this.#notices.refresh();
     void messages.refresh();
     void this.#readRunning();
     document.addEventListener("visibilitychange", this.#shown);
@@ -498,6 +506,7 @@ export class CommsPage extends LitElement {
     super.disconnectedCallback();
     this.#feed?.close();
     this.#mail?.close();
+    this.#notices?.close();
     this.#messages?.close();
     this.#messages = null;
     this.#queue?.close();
@@ -506,6 +515,7 @@ export class CommsPage extends LitElement {
     this.#box?.close();
     this.#box = null;
     this.#feed = this.#mail = this.#queue = null;
+    this.#notices = null;
     this.#queueFor = null;
     this.#sessionFor = null;
     this.#stop?.();
@@ -669,6 +679,7 @@ export class CommsPage extends LitElement {
         : frame.others.length > 0 && !frame.stale ? html`<div class="grps" data-part="agents">${this.#others(frame)}</div>`
         : nothing}
       ${frame.empty !== null ? this.#empty(frame.empty) : nothing}
+      ${this.#noticesPart(frame.stale)}
       ${this.#messagesPart(frame.stale)}
       <div class="cfoot" data-part="foot"><span data-line="answering">${frame.foot ?? ""}</span>${
         this.#link("ui", SETTINGS_ROUTE, SETTINGS_LINK, { action: "settings" })}</div>
@@ -678,10 +689,25 @@ export class CommsPage extends LitElement {
   #lines(frame: Frame) {
     const read = this.#messages;
     const failed = read === null ? null : readLine("The messages", read);
+    const noticesFailed = this.#notices === null ? null : readLine("The expiry notices", this.#notices);
     const lines = [...frame.lines, ...(failed !== null ? [{ key: "messages", text: failed }] : []),
+                   ...(noticesFailed !== null ? [{ key: "notices", text: noticesFailed }] : []),
                    ...(this.#showFailed !== null ? [{ key: "show", text: this.#showFailed }] : []),
                    ...(this.#rereadFailed !== null ? [{ key: "reread", text: this.#rereadFailed }] : [])];
     return lines.map((line) => html`<p class="last" data-line=${`foot-${line.key}`} role="status">${line.text}</p>`);
+  }
+
+  /** The durable owner obligations for message copies that expired undelivered. */
+  #noticesPart(stale: boolean) {
+    const notices = this.#notices?.value?.notices ?? [];
+    if (notices.length === 0) return nothing;
+    return html`<div class=${stale ? "grps stale" : "grps"} data-part="notices">
+      <section class="grp" data-group="expiry-notices"><div class="gk">Expiry notices</div>
+        <div class="gl">${repeat(notices, (notice) => `${notice.message_id}:${notice.expired_recipient}`, (notice) => {
+          const row = noticeRow(notice);
+          return html`<moxi-ui-row name=${row.name} where=${row.where} fact=${row.fact} lead=${row.lead}></moxi-ui-row>`;
+        })}</div></section>
+    </div>`;
   }
 
   // -- messages ----------------------------------------------------------------------------

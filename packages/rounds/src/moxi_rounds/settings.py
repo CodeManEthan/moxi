@@ -111,6 +111,8 @@ def check(settings):
                       settings["defaults.disposable"])
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
+    _check_batches_at_once(settings.file, "defaults.batches_at_once",
+                           settings["defaults.batches_at_once"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
     _check_lanes(settings.file, settings["lanes"])
@@ -139,7 +141,7 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
-              "private_files", "generated_files")
+              "private_files", "generated_files", "batches_at_once")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -357,6 +359,9 @@ def _check_project(file, name, table) -> None:
         _check_director(file, f"{key}.director", table["director"])
     if "disposable" in table:
         _check_disposable(file, f"{key}.disposable", table["disposable"])
+    if "batches_at_once" in table:
+        _check_batches_at_once(file, f"{key}.batches_at_once",
+                               table["batches_at_once"])
     if "dir" in table:
         _check_dir(file, f"{key}.dir", name, table["dir"])
 
@@ -417,6 +422,12 @@ def _check_at_once(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
                           "give how many runs may hold the check lock at once: 1, or 2 "
                           "where two checks fit in memory")
+
+
+def _check_batches_at_once(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
+                          "give how many merge-queue batches may run at once: 1 or more")
 
 
 def _check_need(file, where, value) -> None:

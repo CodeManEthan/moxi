@@ -2,6 +2,11 @@
 
 ## 0.1.3 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A refused commit's line says `repo:` once (`repo: demo/snap refused: pre-commit refused
+  by demo/gate: ...`); `Result.detail` no longer repeats the piece's `repo: ` lead.
+  `git-hooks list` heads an indexed repo it can't open with `gone` or `git can't read
+  it`, in place of `git unknown, none yet mode`.
 - During a replay, `repo/commit-proof` recognizes a matching line for the resolved tree;
   other replay messages continue to pass, and every line it reads is dropped.
 - The commit-proof replay piece keeps a local record when amend or rebase preserves

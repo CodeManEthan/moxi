@@ -36,8 +36,10 @@ it there, before any step runs. Then, in order:
    Then the release step over every workspace member, whatever the change picks
    (`moxi_dev.release`): the core's catalogue lists exactly the module packages, every
    requirement one member places on another admits that member's version, and each
-   member has the metadata, the CHANGELOG entry and the README links PyPI needs. Each
-   problem's line names the member, the field and the fix.
+   member has the metadata, the CHANGELOG entry and the README links PyPI needs. A
+   package that does not support every CI system may declare an operating-system
+   classifier exception with its reason and the work that ends it; each exception is
+   printed. Each problem's line names the member, the field and the fix.
    Then the pronoun step (`moxi_dev.pronouns`): the text each package shows or ships
    (its Python string literals and docstrings, its web sources' strings and comments,
    its README, docs and bundled skills) names the operator neutrally. Each refused word
@@ -1093,7 +1095,10 @@ class _Steps:
         return not hits
 
     def release(self) -> bool:
-        problems = release.scan(self.root)
+        problems, exceptions = release.audit(self.root)
+        for exception in exceptions:
+            print(f"moxi-dev check: {exception.member}: operating-system classifier "
+                  f"exception: {exception.reason}; pointer: {exception.pointer}", flush=True)
         for problem in problems:
             print(f"moxi-dev check: {problem}", flush=True)
         self.result.release = "fail" if problems else "pass"

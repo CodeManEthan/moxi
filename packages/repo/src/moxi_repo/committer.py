@@ -945,7 +945,9 @@ def _after_staging(spec: Spec, p: _Pass, before: dict, stage: list[str],
         elif code is None:
             p.end("refused", f"git commit ran past {int(COMMIT_TIMEOUT)} s and was stopped")
         else:
-            p.end("refused", p.hook_lines[0] if p.hook_lines else f"git commit exited {code}")
+            # A piece's line starts "repo: "; the result's line adds its own.
+            first = p.hook_lines[0].removeprefix("repo: ") if p.hook_lines else ""
+            p.end("refused", first or f"git commit exited {code}")
         return
     p.landed = True
     sha = _our_commit(p, spec, old_head)

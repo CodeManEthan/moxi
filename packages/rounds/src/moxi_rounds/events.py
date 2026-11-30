@@ -157,10 +157,19 @@ TYPES = _types(
     # is headed for, its worktree and scratch folder, its builder, the go pointer, the
     # machine that made its folders (`host`) and the id their markers carry (`build`),
     # and each private file it copied into the worktree (`brought`: `path`, `from`,
-    # `sha256`), written only when it copied one.
+    # `sha256`), written only when it copied one. `started_in` is the session the
+    # commission ran in, `{harness, session, act, sole}` as a claim records them,
+    # written only when turns found one.
     EventType("build.commissioned",
               ("stage", "repo", "branch", "base", "target", "worktree", "scratch",
-               "builder", "record", "host", "build", "brought")),
+               "builder", "record", "host", "build", "brought", "started_in")),
+    # A worker claimed a build: the stage, the build's id (`build`), the `role` it
+    # works in, the `harness` and `session` turns found above the command (both None
+    # where it found none), the act's id (`act`) and the agents gate's answer at the
+    # act (`sole`: no subagent of the session was busy, by a complete list).
+    EventType("build.claimed",
+              ("stage", "build", "role", "harness", "session", "act", "sole"),
+              required=("stage", "build", "role", "act")),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at
     # its time limit), its duration and the file its output went to. A check by CI's
@@ -171,10 +180,12 @@ TYPES = _types(
     # the free memory read then and the need it met (`available_mib`, `need_mib`). A run
     # on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
+    # `first_commit_at` is when the build's first commit past its base was committed,
+    # written where git gave it.
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pushed", "candidate", "batch", "check_lock", "available_mib",
-               "need_mib", "lane", "lane_host", "lane_check_lock")),
+               "need_mib", "lane", "lane_host", "lane_check_lock", "first_commit_at")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
@@ -188,6 +199,10 @@ TYPES = _types(
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
                "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",
                "carried")),
+    # The agent of an act (a claim, or a commission's `started_in`) was settled: the
+    # act's id and the agent whose own record held the act's call result, its id as
+    # that record names it, None for the session's main loop.
+    EventType("act.agent", ("act", "agent"), required=("act",)),
     # A finding or a waiting item moved to a new state.
     EventType("finding.marked", ("id", "state", "commits", "record")),
     EventType("wait.marked", ("id", "state", "commits", "record")),
@@ -210,8 +225,9 @@ TYPES = _types(
     EventType("finish.action",
               ("stage", "tip", "id", "kind", "state", "landing", "target_before",
                "kept")),
-    # A build's finish completed at this tip.
-    EventType("finish.done", ("stage", "tip")),
+    # A build's finish completed at this tip; `first_commit_at` is when the build's first
+    # commit past its base was committed, written where git gave it.
+    EventType("finish.done", ("stage", "tip", "first_commit_at")),
     # A finish at this tip left one thing behind: `what` it is (`worktree`, `scratch`
     # or `branch`), `where` (the folder, or the branch's name) and `why`, in the words
     # the finish said it with.

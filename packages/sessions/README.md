@@ -483,7 +483,9 @@ are not in those rows: a day that has any ends with `N started by a program · S
 shows them under the line and hides them again.
 
 A row is named by the name typed for the session in its harness, with its folder beside
-it; without one, by the folder and when it started. Its second line is the newest message
+it; without one, by the folder and when it started. With the `projects` extra, where a
+project holds the session's folder, the project's key stands in the folder's place, on
+the list and on the session's page alike. Its second line is the newest message
 a person typed in the session, with its time and `You:`, and `2 subagents` before it when
 there are any. A session with no such message, and every Codex and OpenCode session, is
 one line. One-line rows are expected: on the machine this was built on, 50 of the 133
@@ -496,7 +498,12 @@ not look through what was said in a session. Under it are
 three filters: Folder (the folders the sessions ran in, which you can narrow by typing),
 Harness (the harnesses that have sessions) and When (today, the last 7 or 30 days, or a
 range of days), and the count: `62 sessions`, or `15 of 62 sessions` once something
-narrows the list. The list is read when the page opens, when its tab is shown again, and
+narrows the list. With the `projects` extra, Project stands in Folder's place: the
+projects that hold a folder the sessions under the other filters ran in, each with when
+its newest session changed, which you can narrow by typing. When none is listed the menu
+says why: `No project matches.`, `No project holds a folder these sessions ran in.`, or
+projects' own sentence when it could not be read. A folder no project holds can't be
+picked there; its rows still name the folder. The list is read when the page opens, when its tab is shown again, and
 every 30 seconds while the tab is visible; groups you showed more of stay as they were.
 
 **Running now.** With launcher installed, the sessions it runs now come first, under `N
@@ -510,8 +517,15 @@ the narrowed list holds; under the find field there is no group. With nothing ru
 there is no group, and a read that fails draws `Running` with `Moxi couldn't read the
 running sessions`. A waiting session nothing keeps warm is a warning with nothing to
 press: keep-warm is set when a session is launched. A launch whose session id launcher
-has not learned has nothing to open. Without launcher none of this is drawn and the list
-starts with `Active recently`.
+has not learned has nothing to open. Each running row shows launcher's own `state`
+component for its session, where launcher offers it, at the right of its second line.
+Without launcher none of this is drawn and the list starts with `Active recently`.
+
+**Held mail.** With comms installed, at the desk, the list reads comms' `/api/roster` with
+each read of the list and follows comms' topic `roster`. A row whose session comms' live
+binding holds ends its second line in the mail waiting for that name, `1 held`. A read
+that fails, and a session no live binding holds, draw nothing of it. Without comms, and
+through the phone gateway, comms is not read.
 
 **Live state.** With turns installed too, each running row says what turns says of its
 session, paired by session id as turns' Live sessions panel pairs them: `working` while a
@@ -558,7 +572,7 @@ clipboard. A folder under your home folder is written with `~`, here and in the 
 menu; any other folder is written whole. A piece the record does not give is not drawn. Under them,
 where launcher can resume the session, `Resume` opens Home's box on it (`/m/ui/box/resume/<session
 id>`); the harness's command line above stays, its label then `Resume command`, so the two read
-apart. Then `Read the transcript` goes to the session's address and `Copy id` copies its id. The
+apart. Then `Open` goes to the session's page and `Copy id` copies its id. The
 row asks launcher for its past-sessions entry of the session (`/api/sessions?session=<id>`) when it
 is opened, and again when the sessions launcher runs change. Launcher can resume only a session it
 launched, and not while it runs: a session started by hand, a live one, every session without
@@ -567,7 +581,8 @@ nothing stands in its place. An opened row is read again after
 a newer list only when that list shows the session changed.
 
 **The list's address.** The list keeps its state in the query of its own address,
-`/m/sessions/`: `folder` (an absolute path), `harness`, `when` (`today`, `7d`, `30d`, or a
+`/m/sessions/`: `folder` (an absolute path) or, with the `projects` extra, `project` (a
+project's key) in its place, `harness`, `when` (`today`, `7d`, `30d`, or a
 range of days such as `2026-11-01..2026-11-05`, either end left open), `find` (the text as
 it was sent), `more` (how many times each group's `Show` read more, such as
 `recent:1,2026-11-09:2`) and `program` (each day whose program line is open, and how far it
@@ -583,8 +598,9 @@ opened from the list carries the list's query in its own address, on through its
 and its parent, and its `Sessions` link goes back to the list with it.
 
 An address is a request. A value the list's own controls could have set is taken. Anything
-else (a harness the list does not know, a folder that is not absolute, a `when`, `more` or
-`program` value of another form, a count of 0, a group or a key given twice, a key the list
+else (a harness the list does not know, a folder that is not absolute, a `folder` with
+projects installed, a `project` without it or longer than 256 characters, a `when`,
+`more` or `program` value of another form, a count of 0, a group or a key given twice, a key the list
 does not use) is dropped before the list is read, and one dim line above the list names
 it: `This address held harness=foo, which the list does not take; the list is shown
 without it.` A value that matches nothing narrows the list to nothing, as the filter would.
@@ -596,36 +612,158 @@ reason, and says how many Codex sessions are left out because their files are co
 On a machine with no session the page says so in place of the list.
 
 **One session.** A session's address is `<harness>/<session id>`, or
-`claude/<session id>/<agent id>` for a Claude Code subagent. An OpenCode child session and
-a Codex subagent thread each open at their own id. Over the session, the first line has
-`Sessions`, which goes back to the list (as it was left, when the session was opened from
-it), the session's name as the list names it (a name
-typed for it, else its folder and when it started), `Resume` and `Refresh`. `Resume` shows only where
-launcher can resume the session, asked as an opened row asks, when the address opens and at each
-`Refresh`: it opens Home's box on that session. A Claude Code subagent's transcript draws none. The
-second has the
-harness, the model and from when to when, and `Details`, which shows and hides the rest:
-the harness's name, the session's id, its title, directory, last activity, version,
-parent session, entrypoint and the file it was read from. Where the turns reach a Claude Code
-session's start, the line there reads `Started today 07:40 in harbor-infra, by hand` when
-both of these say a person started it: its head names an entrypoint that isn't a
-program's (`by_program` false), and launcher, asked once when the transcript opens,
-refuses the session as never launched. Anywhere else (a Codex or OpenCode session, whose
-record doesn't say who started it, a Claude Code session whose head wasn't read or names
-a program, one a launch holds, or no launcher) the line is the plain `This is the start
-of the session.` A subagent, and a session
-another one started, is not in the list, so it keeps a heading that names it by its id or
-title, with those facts in the open. Under the header come the session's last five turns,
-oldest first. Each message shows as
-text, cut at 2,000 characters with a way to show the rest; each tool call as one line
-naming the tool and what it was called on; each tool result as its size and whether it
-failed; compactions, aborted turns and rollbacks as labelled rules; and each request's
-model and token counts. A result that failed starts with `Failed`, and the message Claude
-Code writes for a request that failed starts with `Error`, each in heavier text: the page
-marks what went wrong with a word, not a colour. "Earlier" shows the turns before. The page lists the session's
-subagents, and opening one shows its turns the same way. While the turns are read the page
-says so. A session that can't be found or read shows why, and only that: the list's line
-for a harness whose sessions were not all read is not repeated over a transcript.
+`claude/<session id>/<agent id>` for a Claude Code subagent, which opens its parent
+session's page with the subagent in the reading pane. An OpenCode child session and a Codex
+subagent thread each open at their own id. A session the list holds opens its own page,
+one thread of what happened in it and around it.
+
+With launcher installed, the page lists the sessions launcher runs now beside it, in the
+running group's order: at 900 px and wider as a `Running` column at the left, narrower as
+a `Session` picker above the head. Each names the launch and where it runs (`builder-1
+slot 2 · atlas`) and opens that session's page; under it what turns says is busy
+(`working · 1 subagent busy`, or `idle since 14:31`, at the desk), the mail held for the
+name comms' live binding gives it (`1 held`), its open questions from rounds, which never
+block it (`1 question · not blocking`, read for that name since the session took it), and
+launcher's own `state` component. The session shown is marked; one no launch runs stays
+picked under its own name. A session started by hand has no row there; the list holds it.
+At the column's foot, with turns installed, turns' `Live sessions` links turns' page. With
+nothing running, a failed read of the launches, or without launcher, none of this is drawn.
+
+The first line has `Sessions`, which goes back to the list (as it was left, when the
+session was opened from it), the session's name, where it runs and `Refresh`. Where
+launcher can resume the session, `Resume` before `Refresh` opens Home's box on it. The
+page asks launcher when it opens and at each `Refresh`; without launcher, for a session
+launcher never launched or still runs, and on the phone, the link is absent and nothing
+stands in its place. The name is
+the one comms bound to the session's id, while bound or since (comms' `/api/name-of`; the
+newest, where it held names in more than one span of time); without comms, or for a
+session comms never bound or no longer keeps, it is the list's name for it (a name typed
+for it, else its folder and when it started), and nothing that hangs on a comms name is
+drawn. Where it runs is a running launch's where (`slot 2 · atlas`), else the key of the
+project that holds the session's folder, else the folder's last part, as the list names
+it. For a session a running launch holds, launcher's own `state` component stands
+beside the name. Under that line, one fact a line, each only where its module is
+installed and its read worked:
+
+- `Session`: the harness, the model, the effort a running launch runs at, when it started
+  and how many prompts a person typed in it (`7 prompts`, sessions' count; left out where
+  the harness marks no message as typed), then usage's cost and context (`$4.13 · context
+  61,200 of 200,000 tokens`).
+- `Now`: turns' words for the session (`working on turn 2 since 14:29`, `idle since 14:31
+  · turn 2`), then its open questions from rounds, which never block it (`1 question open,
+  not blocking`). Turns is read at the desk only.
+- `Round`: while the session holds its name, the step of each round the name leads or
+  builds in, from rounds (`atlas/tooltips B1 · build, waiting`).
+- `Cache`: a running launch's cache fact (launcher), else cache's clock for the session.
+- `Mail from`: who mailed the name since the newest span began, most first, with a count
+  each (comms' `/api/senders`); what the name sent; and, while the session holds the name,
+  the mail waiting for it (`1 held`, comms' roster). A name opens its latest message in the
+  thread, showing mail as one line first if it was hidden and reading earlier turns until
+  the message is among them. A name whose count rises is tinted for a moment.
+
+Then `Details`, which shows and hides the rest of the header (the harness's name, the
+session's id, its title, directory, last activity, version, parent session, entrypoint and
+the file it was read from), `Copy id`, and, for a session no launch runs now, `Resume`
+with the harness's command, the folder to run it in and `Copy`. While the `Cache` line's
+fact says the session is cold, `Resume` ends in what resuming it costs (`cold, about $3.25
+to resume`), usage's own figure for writing its context to the cache again
+(`context.resume` on usage's `/api/session`), with the cache-write price it used as its
+hover. It is left out while the cache is warm, where nothing says it is cold, where usage
+sends no figure or could not price it, and without usage or cache.
+
+The Activity line follows: a chip for each kind the page reads (`Agent mail` and `For you`
+with comms, `Rounds` with rounds, and always `Hooks` and `Background`), each with its mark,
+its name in its kind's colour (ui's kind colours), how many of its items the thread holds
+and its level where it isn't shown, each opening the `Levels` row at its kind; then
+`Levels`, which opens and closes that row, and `Just the chat`, which hides every kind, and
+reads `Show everything` once they all are. Each kind is drawn at a level: hidden, as one
+line, or as a card bordered all round in its kind's colour, which opens to its detail. The
+`Levels` row, open at first above 720 px wide and closed at 720 px and under, has a line
+per kind the page reads: its mark, name and count, a `Hidden` / `Minimal` / `Shown` switch
+(ui's segmented switch), `Show only`, which keeps that kind at its level (shown, where it
+was hidden) and hides the rest, and `Hide only`, which hides it and shows the kinds that
+were hidden. Your messages, the agent's replies and questions show at every level. The
+levels start with agent mail, hooks and background as one line and For you and rounds as
+cards; they are one set for every session, kept in the browser's storage.
+
+The thread covers the turns read so far, the last five at first, with `Earlier turns`
+reading the ones before; every kind is drawn only inside the time those turns cover. Your
+messages show as `You` and the agent's replies under the session's name, at every level;
+the tool calls, results and other records between two messages fold into one line, `3
+tool calls`, which opens to them. Compactions, aborted turns and rollbacks stay as rules.
+Around them, by time:
+
+- Hooks (sessions): what a hook added to the agent (`PostToolUse:Bash added 1.2 KB`) or
+  refused it, a message the harness says a hook wrote, and, once the turns reach the
+  start, `Before turn 1, hooks gave the agent 3 injections · 8.2 KB`; each opens to its
+  exact text and size in bytes.
+- Agent mail and For you (comms): each message by or to the name, inside the span it was
+  bound to this session; one from the name to you is For you. Your own messages to it show
+  at every level, with how each was delivered.
+- Rounds (rounds): one card for each event of a round the name leads or builds in, the
+  newest per round open with rounds' own `round` block; and each open question asked in the
+  span, rounds' `answers` block, at every level.
+- Background (sessions): each subagent's start and, where the harness records it, its
+  end, opening its transcript.
+
+While a turn is open (turns), the thread ends with `builder-1@atlas is working…`. A new
+item is tinted for a moment, except under reduced motion.
+
+At the desk, the dock follows the thread and stays at the foot of the screen: `Answer its
+questions` with rounds' `answers` block for the name's open questions in each span (folded
+at first at 720 px and narrower), the agents turns says are busy, and, only while the name
+is still bound to this session, comms' `send` block written to it. Each piece is drawn only
+where its module offers it.
+
+The page has a reading pane, ui's, 540 px wide at the right at the desk, with the thread
+beside it, and the whole screen at 720 px and under, with a back link named for the session.
+A Claude Code subagent opens there: from its chip in the dock, from `Open its transcript`
+on its Background card and from the subagents under the thread. Opening it writes the
+subagent's address, so a reload or a link opens it again; closing it, with `Close`, the
+back link or Escape, writes the session's address back. The Back button of the browser
+doesn't close it, since opening replaces the address. A Codex or OpenCode subagent opens
+its own page from its card and the subagents list; from the dock it opens in the pane with
+`Open its page`. While the pane is open the `Running` column gives way to the `Session`
+picker.
+
+At the desk, with launcher, comms and rounds installed and rounds offering its `answers`
+block, `Questions 3` at the right of the first line counts the questions open in every
+running session and opens the one answer place in the pane: rounds' `answers` block for
+each running session that holds an open question, under its launch's name and where it
+runs, in the running group's order, each other session with `Open its thread`. Picks and
+typed answers are rounds' tray, shared with every `answers` block on the page and the
+Rounds page. A question that arrives in another running session raises ui's toast,
+`kestrel asks a question, Q2`, whose `Show` opens the same pane; the page's first read
+raises none, and neither does a session whose last read failed.
+
+Everything is read when the page opens, on `Refresh`, when its tab is shown again and
+every 30 seconds while it is shown. Between those, launcher's and cache's topics bring
+their facts; a turn starting or ending on turns' topic reads the turns, the header, and
+comms' mail and senders again; a change on comms' roster to the name's row reads the names
+again, and to the mail waiting for it, the mail and senders; and rounds' topic reads rounds
+again. A module not installed is not read, and its pieces are not drawn, with no gap; a read
+that fails leaves out only its own pieces.
+
+Where the turns reach a Claude Code session's start, the line there reads `Started today
+07:40 in harbor-infra, by hand` when both of these say a person started it: its head names
+an entrypoint that isn't a program's (`by_program` false), and launcher, asked once when the
+page opens, refuses the session as never launched. Anywhere else (a Codex or OpenCode
+session, whose record doesn't say who started it, a Claude Code session whose head wasn't
+read or names a program, one a launch holds, or no launcher) the line is the plain `This is
+the start of the session.`
+
+A subagent, and a session another one started, is not in the list: in the pane, or on its
+own page, it keeps a heading that names it by its id or title, with the header's facts in the open, and its records drawn one
+a line. Each message shows as text, cut at 2,000 characters with a way to show the rest;
+each tool call as one line naming the tool and what it was called on; each tool result as
+its size and whether it failed; compactions, aborted turns and rollbacks as labelled rules;
+and each request's model and token counts. A result that failed starts with `Failed`, and
+the message Claude Code writes for a request that failed starts with `Error`, each in
+heavier text: the page marks what went wrong with a word, not a colour. Every session's
+page lists its subagents under the thread, and opening one shows its turns. While the
+turns are read the page says so. A session that can't be found or read shows why, and only
+that: the list's line for a harness whose sessions were not all read is not repeated over a
+session.
 
 The page server runs in the shell's environment, so the roots it reads are the ones that
 environment and sessions' settings name, which can differ from your terminal's.
@@ -641,7 +779,7 @@ when it was last active (the newest change of any of its sessions) and `N active
 recently`, its sessions that changed within `list.recent_s`. sessions reads every session,
 and draws none of these facts when one can't be read, so `not used yet` means the project
 has no session. An opened project gets a `Sessions` row, `N sessions this week` with a
-link to this page, left out when none changed in the last 7 days; and Remove lists `its N
+link to the list narrowed to that project (`/m/sessions/?project=<key>`), left out when none changed in the last 7 days; and Remove lists `its N
 sessions and their transcripts` among what stays. Under the projects, `Not a project`
 lists up to 20 folders no project holds where a session changed in the last 7 days, each
 with `N sessions this week`, and says how many more there are. A session a program started
@@ -676,11 +814,12 @@ which does not search every session's first lines as a `find` does. On a page se
 first open the name comes a fraction of a second after the turns, while the server lists
 the sessions it can show.
 They take the list's filters as query keys and read the setting `list.recent_s` at each
-request. With launcher installed the page also reads two of launcher's routes and its
+request. With launcher installed the page also reads three of launcher's routes and its
 push topic: `/api/running` (the launches running now) with each read of the list; the topic
 `running` at the desk, which brings each new value as launcher has it; and
-`/api/state?session=<id>` once when a Claude Code session's transcript
-opens. With turns installed, at the desk, it reads turns' `/api/sessions` with each read of
+`/api/state?session=<id>` once when a Claude Code session's page opens; and
+`/api/sessions?session=<id>` for an opened row and when a session's page opens or is
+refreshed, to learn whether launcher can resume it. With turns installed, at the desk, it reads turns' `/api/sessions` with each read of
 the list and follows turns' topic `sessions`. Of a message they send at most 64 KiB, saying when it was cut; of the newest
 thing said on a row and of a subagent's last message, 300 bytes. The server keeps what
 the list read in memory for as long as it runs, and keeps no more of a message than it
@@ -714,35 +853,39 @@ sends.
 - `/api/list`, `/api/more` and `/api/folders` take `project`, a project's key, and keep
   the sessions in that project, as projects' `for_paths` places their folders. Without
   projects the filter is refused.
+- Each row of `/api/list`, `/api/more` and `/api/session` carries `project`, the key of
+  the project that holds its folder, from one `for_paths` call per answer: null where the
+  folder was not read or no project holds it, and on every row without projects or when
+  projects can't answer. `/api/folders` also answers `projects` (`{key, count, changed}`
+  for each project that holds one of its folders, newest change first) and
+  `projects_detail`, projects' own sentence when `projects` is null. Neither refuses the
+  read.
 
-The page only reads. It sends no tool call's input and no tool's output, and sends at most
-64 KiB of any one message, saying when it cut one. It reads a session when it is shown and
+Sessions' page server only reads. A session's page also holds two other modules' blocks
+that act, comms' message box and rounds' answers, which send through their own modules;
+without them nothing on the page writes. It sends no tool call's input and no tool's
+output, and sends at most 64 KiB of any one message, saying when it cut one. It reads a session when it is shown and
 when you ask it to, and the list as said above; the page server runs nothing in the
 background. Without the extra, nothing of
 sessions changes.
 
-**Left out.** The page shows what sessions reads from the harnesses' own records and
-nothing else. A piece whose fact sessions does not read is not drawn: no empty place, no
-zero and no greyed control stands in for it. What is left out, and what each needs:
+**Left out.** The page shows what sessions reads from the harnesses' own records, and
+other modules' facts only where those modules are installed. A piece whose fact is not
+read is not drawn: no empty place, no zero and no greyed control stands in for it. What is left out, and what each needs:
 
 - A second line on Codex rows: sessions would need to read the rollout's `user.text` item
   kind as the mark of a typed message (see "Listing sessions"). A second line on OpenCode
   rows: OpenCode's record has no such mark to read.
-- Find over names and typed prompts: it needs an index of them in sessions, which is a
-  store with what was typed in it. Find takes an id or a folder's name.
-- The template a running session was started from, and the effort on the `Session` line:
-  they need more of launcher's read of what it launched than `/api/running` gives.
+- Find over typed prompts: it needs an index of them in sessions, which is a store with
+  what was typed in it. Find takes an id, a folder's name or the name typed for the
+  session.
+- The template a running session was started from: it needs more of launcher's read of
+  what it launched than `/api/running` gives.
 - A session that waits for an answer: it needs turns to say when a session asks you
   something.
-- A Project filter in place of Folder, and the project beside a row's name: the
-  `projects` extra answers many folders' projects in one read, and the list doesn't use
-  it yet.
-- Whether the cache of a session launcher doesn't run is warm or cold and until when,
-  with a way to keep it warm: it needs the cache module's state by session.
-- Cost, the number of prompts and the context's size, on a row or on a transcript: they
-  need the usage module's figures by session.
-- Mail counts, such as one message held for a session: they need comms' count of mail
-  held by name.
+- Cost, the number of prompts and the context's size on a row of the list (a session's
+  page has them): they need usage's figures read for every row, and the count of prompts
+  on `/api/list`'s rows.
 - A time zone and a clock of your choice for the page's times: it needs a setting in the
   core. Times are written as the shell writes them.
 - The phone: the shell's phone view does not offer this page. It needs sessions' reads

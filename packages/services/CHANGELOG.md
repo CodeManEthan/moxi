@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The page needs moxi-ui 0.2.9, the first to define the kit's switch that the add
   panel's choices are drawn with, so the `ui` extra asks for moxi-ui 0.2.9 or later.
 - The add panel's choices of two or three (how it runs, what it is, the schedule, on or
