@@ -255,17 +255,17 @@ def test_literal_config_paths_cross_cmd_with_spaces_metacharacters_and_percent(
     _assert_named_cmd(custom, ["-c", flag], monkeypatch)
 
 
-def test_an_apostrophe_in_a_config_value_refuses_only_the_cmd_route(tmp_path):
+def test_a_double_quote_in_a_config_value_refuses_only_the_cmd_route(tmp_path):
     custom = tmp_path / "custom.cmd"
     custom.write_text(COMMENTED)
     native = tmp_path / "codex.exe"
     native.write_bytes(b"native")
-    flag = "config_path=\"C:\\\\user's files\\\\config.toml\""
+    flag = "config_path='C:\\\\user\"files\\\\config.toml'"
 
     with pytest.raises(codex_appserver.ProgramLaunchError) as caught:
         codex_appserver.launch_argv(str(custom), ["-c", flag], windows=True)
     assert "config_path" in str(caught.value)
-    assert "single quote character" in str(caught.value)
+    assert "double quote character" in str(caught.value)
     assert ".exe or npm's Codex shim" in str(caught.value)
     assert codex_appserver.launch_argv(str(native), ["-c", flag], windows=True) == [
         str(native), "-c", flag,
@@ -278,24 +278,36 @@ def test_an_apostrophe_in_a_config_value_refuses_only_the_cmd_route(tmp_path):
     ]
 
 
-def test_generated_apostrophe_value_names_its_path_and_only_cmd_refuses(tmp_path):
+def test_generated_apostrophe_value_crosses_cmd_and_codex_parses_it(tmp_path, monkeypatch):
     custom = tmp_path / "custom.cmd"
     custom.write_text(COMMENTED)
     native = tmp_path / "codex.exe"
     native.write_bytes(b"native")
+    ping = r"C:\users\it's here\moxi-turns-ping.exe"
     flags, _keys = codex_hooks.session_flags(
-        [r"C:\users\it's here\moxi-turns-ping.exe"], r"C:\run\hooks.sock",
+        [ping], r"C:\run\hooks.sock",
         shell=codex_shell.HookShell(
             codex_shell.POWERSHELL, "powershell.exe", ("-NoProfile", "-Command")),
     )
 
-    with pytest.raises(codex_appserver.ProgramLaunchError) as caught:
-        codex_appserver.launch_argv(str(custom), ["app-server", *flags], windows=True)
-    assert "hooks.SessionStart[0].hooks[0].command" in str(caught.value)
-    assert "single quote character" in str(caught.value)
+    assert all('"' not in word for word in flags)
+    commands = [tomllib.loads(f"value = {flag.partition('=')[2]}")["value"][0]
+                ["hooks"][0]["command"] for flag in flags
+                if flag.startswith("hooks.") and not flag.startswith("hooks.state=")]
+    assert commands and all(codex_shell.split_command(command)[0] == ping
+                            for command in commands)
+    _assert_named_cmd(custom, ["app-server", *flags], monkeypatch)
     assert codex_appserver.launch_argv(
         str(native), ["app-server", *flags], windows=True
     ) == [str(native), "app-server", *flags]
+
+
+@pytest.mark.parametrize("value", ["'starts", "ends'", "'both'"],
+                         ids=["starts", "ends", "both"])
+def test_apostrophes_beside_multiline_literal_delimiters_round_trip(value):
+    rendered = codex_hooks._toml(value)
+    assert rendered == f"'''{value}'''"
+    assert tomllib.loads(f"value = {rendered}")["value"] == value
 
 
 @pytest.mark.parametrize("word", ['a\\"b', '"'], ids=("backslash quote", "quote"))

@@ -16,9 +16,9 @@ No argument that goes through ``cmd.exe`` carries a double quote. A batch file
 re-parses every argument it forwards, so no escaping makes a double quote safe there.
 Every ``-c`` flag turns generates uses TOML literal strings for its keys and values
 when they can represent the value, leaving the parsed key, value and trust hash
-unchanged. If a flag value contains a single quote, the ``cmd.exe`` route refuses the
-launch, names the value's path and the character, and says that a ``.exe`` or npm's
-Codex shim launches it; a direct executable keeps the argument unchanged.
+unchanged. A VALUE that holds an apostrophe is written as a TOML multi-line literal
+string ('''...'''), which needs no double quote; only a value that holds a double quote,
+or the sequence ''', is still refused on the ``cmd.exe`` route.
 
 The child is a foreign binary, so it holds no lifeline of its own: it runs under
 ``moxi.proc.spawn(lifeline="watch")``, whose watchdog ends it and its descendants when

@@ -326,18 +326,21 @@ def _toml(value) -> str:
 
 def _toml_key(key: str) -> str:
     bare = key.replace("_", "").replace("-", "").isalnum()
-    return key if bare else _toml_string(key)
+    return key if bare else _toml_string(key, multiline=False)
 
 
-def _toml_string(value: str) -> str:
+def _toml_string(value: str, *, multiline: bool = True) -> str:
     """A literal TOML string when it can hold `value`, else a basic string.
 
     Literal strings leave backslashes, double quotes and shell metacharacters alone.
-    A single quote cannot occur inside their single-line form, so that value keeps the
-    basic form used before literal strings were introduced. The Windows ``cmd.exe``
-    launch gate refuses that form; a native executable can still receive it.
+    Values with a single quote use the multiline form, unless they contain its closing
+    delimiter. Keys stay on the single-line form because Codex's key syntax is one line.
     """
-    return f"'{value}'" if "'" not in value else json.dumps(value)
+    if "'" not in value:
+        return f"'{value}'"
+    if multiline and "'''" not in value:
+        return f"'''{value}'''"
+    return json.dumps(value)
 
 
 def session_flags(ping: list[str], socket_path, *, hold_wait_s: float = PING_TIMEOUT - 1,
