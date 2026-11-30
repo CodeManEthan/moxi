@@ -35,6 +35,8 @@ dependencies = ["moxi>=0.1.9,<0.2", "mcp>=2.3,<3", "uvicorn>=0.54,<1", "jsonsche
 # The public address comes from tunnel's record of `connector/mcp`. Without tunnel the
 # address is `public_url`, typed by hand, or none.
 tunnel = ["moxi-tunnel>=0.2,<0.3"]
+# Exact instruction delivery refuses unless every configured chat scan can complete.
+secrets = ["moxi-secrets[personal-data]>=0.1.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

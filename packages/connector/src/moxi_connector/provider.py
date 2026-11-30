@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1, 2 and 3, the one part of it a provider reaches.
+connector's interfaces 1, 2, 3 and 4, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -11,6 +11,9 @@ gives a section loads interface 2 or later; when only interface 1 is offered, it
 its `Provider` without `section` and serves its tools as before. A provider that takes the
 chat's session id or gives a note loads interface 3, and without it builds its `Provider`
 without them. A provider built against interface 1 or 2 works unchanged.
+Interface 4 adds the identifier contract shared by connector calls and providers:
+`IDENTIFIER_PATTERN`, `IDENTIFIER_MAX_CHARS`, `check_identifier` and
+`identifier_component`.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -182,6 +185,9 @@ TITLE_MAX_CHARS = 60
 WHY_MAX_CHARS = 120
 #: A provider's note's longest length (interface 3).
 NOTE_MAX_CHARS = 160
+#: Interface 4's exact identifier form and longest length.
+IDENTIFIER_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
+IDENTIFIER_MAX_CHARS = 64
 #: A reading's states.
 READING_STATES = ("ok", "off")
 
@@ -319,6 +325,23 @@ class Provider:
     on_chat_session: Callable[[str], None] | None = None
     #: Interface 3: one line of fixed text `startup` shows above its sections, or None.
     note: str | None = None
+
+
+def check_identifier(value: object) -> str | None:
+    """`value` unchanged when it is an interface-4 identifier, else None.
+
+    Identifiers are exact lowercase ASCII selectors. They are never normalized.
+    """
+    if (not isinstance(value, str) or len(value) > IDENTIFIER_MAX_CHARS
+            or re.fullmatch(IDENTIFIER_PATTERN, value, flags=re.ASCII) is None):
+        return None
+    return value
+
+
+def identifier_component(identifier: object) -> str | None:
+    """The portable filename stem for `identifier`, or None when it is invalid."""
+    checked = check_identifier(identifier)
+    return None if checked is None else f"id-{checked}"
 
 
 def section_problem(section: object) -> str | None:
@@ -523,9 +546,10 @@ def _settle(answered: asyncio.Future, outcome: tuple[bool, Any]) -> None:
         answered.set_result(outcome)
 
 
-__all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS", "KIND_MAX_CHARS",
+__all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS",
+           "IDENTIFIER_MAX_CHARS", "IDENTIFIER_PATTERN", "KIND_MAX_CHARS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
            "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "Reading", "Result",
            "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
-           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "note_problem", "refused_field",
-           "section_problem"]
+           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
+           "identifier_component", "note_problem", "refused_field", "section_problem"]
