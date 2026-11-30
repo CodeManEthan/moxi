@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import (commission_block, freezing, log, next_step, opening, ruling,
-                         state, tracing)
+from moxi_rounds import (asking, commission_block, freezing, log, next_step, opening,
+                         ruling, state, tracing)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import NoLog
 
@@ -39,6 +39,8 @@ def round_dir(repo, tmp_path, capsys):
 def rule(item=None, target=ROUND, text=SAID, **more):
     if item is not None and item[0] not in "QP":
         text = None
+    if text is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(target, item=item, record=PTR, by="planner", text=text,
                        **more).id
 
@@ -153,9 +155,9 @@ def test_a_declared_check_and_the_repos_brief_lines_reach_the_block(
 def test_the_block_gives_the_live_text_of_a_replaced_ruling_and_leaves_out_a_revoked_one(
         round_dir, capsys):
     first = rule()
-    other = rule(text="Rows are sorted by name.")
+    other = rule(text="Rows are sorted by name.", said="the operator's words")
     ready(round_dir, row(first), row(other))
-    later = rule(text="Times are shown in UTC.", supersedes=first)
+    later = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
     rule(f"revoke:{other}")
 
     said = commission(capsys)
@@ -171,7 +173,7 @@ def test_with_the_trace_check_on_the_block_gives_the_replacement_a_fold_cites(
         trace = true
         """)
     first = rule()
-    later = rule(text="Times are shown in UTC.", supersedes=first)
+    later = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
     ready(round_dir, row(first), row(later))
 
     said = commission(capsys)
@@ -190,7 +192,7 @@ def test_a_row_for_another_stage_gives_its_ruling_to_that_stage_only(round_dir, 
 def test_the_lead_is_told_each_unshown_ruling_and_the_build_is_commissioned_anyway(
         round_dir, tmp_path, capsys):
     first = rule()
-    standing = rule(target="proj-a", text="Logs are kept a year.", standing=True)
+    standing = rule(target="proj-a", text="Logs are kept a year.", said="the operator's words", standing=True)
     ready(round_dir, row(first), row(standing))
     opening.open_round("proj-a/b-round", description="a placeholder round",
                        by="planner", flow="fix")
@@ -216,9 +218,9 @@ def test_a_ruling_marked_shown_is_not_listed_for_the_lead(round_dir, capsys):
 
 def test_a_standing_ruling_in_the_repos_scope_that_no_row_cites_is_named_to_the_lead(
         round_dir, capsys):
-    scoped = rule(target="proj-a", text="Logs are kept a year.", standing=True,
+    scoped = rule(target="proj-a", text="Logs are kept a year.", said="the operator's words", standing=True,
                   scope="proj-a")
-    rule(target="proj-a", text="Pages load in a second.", standing=True,
+    rule(target="proj-a", text="Pages load in a second.", said="the operator's words", standing=True,
          scope="proj-b")
     ready(round_dir)
 
@@ -231,12 +233,12 @@ def test_a_standing_ruling_in_the_repos_scope_that_no_row_cites_is_named_to_the_
 # -- what changed since the block --------------------------------------------------------
 
 def test_next_tells_a_build_each_correction_recorded_since_its_block(round_dir, capsys):
-    first, other = rule(), rule(text="Rows are sorted by name.")
+    first, other = rule(), rule(text="Rows are sorted by name.", said="the operator's words")
     ready(round_dir, row(first), row(other))
     commission(capsys)
-    later = rule(text="Times are shown in UTC.", supersedes=first)
+    later = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
     taken = rule(f"revoke:{other}")
-    elsewhere = rule(text="Only B2 pages scroll.", stages="B2")
+    elsewhere = rule(text="Only B2 pages scroll.", said="the operator's words", stages="B2")
 
     found = next_step.read(ROUND)
     said = next_step.as_text(found)
@@ -256,7 +258,7 @@ def test_a_ruling_no_row_cites_is_told_once_a_version_cites_it(round_dir, capsys
     first = rule()
     ready(round_dir, row(first))
     commission(capsys)
-    new = rule(text="Lists show twenty rows.")
+    new = rule(text="Lists show twenty rows.", said="the operator's words")
 
     assert commission_block.changed(folded(round_dir), register(round_dir), "B1") == ()
 
@@ -288,29 +290,46 @@ def commission_fix(capsys) -> str:
 def test_with_no_design_the_block_and_next_give_the_rounds_rulings_for_the_stage(
         fix_round, capsys):
     first = rule(target="proj-a/a-fix")
-    rule(target="proj-a", text="Logs are kept a year.", standing=True, scope="proj-a")
+    rule(target="proj-a", text="Logs are kept a year.", said="the operator's words", standing=True, scope="proj-a")
 
     said = commission_fix(capsys)
 
-    assert f"rulings this build follows:\n  {first}  {SAID} ({PTR})\n" in said
+    assert (f"rulings this build follows:\n  {first}  {SAID} ({PTR})\n"
+            "      said: the operator's words\n") in said
     assert "  S1  Logs are kept a year." not in said
     assert "not cited, check: S1 Logs are kept a year.\n" in said
 
-    second = rule(target="proj-a/a-fix", text="Logs are JSON lines.")
-    rule(target="proj-a", text="Logs are kept a month.", standing=True,
+    second = rule(target="proj-a/a-fix", text="Logs are JSON lines.", said="the operator's words")
+    rule(target="proj-a", text="Logs are kept a month.", said="the operator's words", standing=True,
          supersedes="S1")
     taken = rule(f"revoke:{first}", target="proj-a/a-fix")
 
     found = next_step.read("proj-a/a-fix")
     [group] = [one for one in found["groups"] if one["stage"] == "B1"]
     assert [one["id"] for one in group["changed"]] == [second, taken]
+    assert [(one["said"], one["answers"]) for one in group["changed"]] == [
+        ("the operator's words", None), (None, None)]
     said = next_step.as_text(found)
-    assert f"changed since your block: {second}: Logs are JSON lines.\n" in said
+    assert (f"changed since your block: {second}: Logs are JSON lines.\n"
+            "      said: the operator's words\n") in said
     assert f"changed since your block: {taken} takes back {first}: {SAID}\n" in said
     assert "Logs are kept a month." not in said
     assert [one.ruling.id for one in tracing.given(
         state.fold(log.read(log.round_log(fix_round))), register(fix_round),
         "B1")] == [second]
+
+
+def test_a_ruling_in_the_block_is_given_with_the_question_and_the_option_it_chose(
+        fix_round, capsys):
+    asking.ask("proj-a/a-fix", "Which zone are times shown in?", origin=PTR, by="scout",
+               options=["a=the reader's", "b=the server's"])
+    picked = rule("Q1", target="proj-a/a-fix", text=None, chose="a")
+
+    said = commission_fix(capsys)
+
+    assert (f"rulings this build follows:\n  {picked}  the reader's ({PTR})\n"
+            "      answers Q1: Which zone are times shown in?\n"
+            "      chose a: the reader's\n") in said
 
 
 def test_nothing_recorded_before_the_block_is_told_as_changed(round_dir, capsys):
@@ -328,11 +347,11 @@ def test_nothing_recorded_before_the_block_is_told_as_changed(round_dir, capsys)
 def test_a_correction_of_a_standing_ruling_the_block_gave_is_told(round_dir, capsys):
     # Recorded a second before the block, as a register ruling of the block's own
     # second is told in case it came after.
-    standing = rule(target="proj-a", text="Logs are kept a year.", standing=True,
+    standing = rule(target="proj-a", text="Logs are kept a year.", said="the operator's words", standing=True,
                     at="2026-01-02T03:04:05Z")
     ready(round_dir, row(standing))
     commission(capsys)
-    later = rule(target="proj-a", text="Logs are kept a month.", standing=True,
+    later = rule(target="proj-a", text="Logs are kept a month.", said="the operator's words", standing=True,
                  supersedes=standing)
 
     changed = commission_block.changed(folded(round_dir), register(round_dir), "B1")
@@ -343,7 +362,7 @@ def test_a_correction_of_a_standing_ruling_the_block_gave_is_told(round_dir, cap
 def test_a_stage_with_no_open_build_has_nothing_changed(round_dir):
     first = rule()
     ready(round_dir, row(first))
-    rule(text="Times are shown in UTC.", supersedes=first)
+    rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
 
     assert commission_block.changed(folded(round_dir), register(round_dir), "B1") == ()
     assert tracing.given(folded(round_dir), register(round_dir), "B1")[0].replaces == first

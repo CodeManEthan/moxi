@@ -2,6 +2,26 @@
 
 ## 0.1.6 (unreleased)
 
+- A ruling keeps the operator's words. `rule --said SAID` stores, with any ruling, what
+  the operator said, and the ask it answered where no question on record holds it, as
+  whoever heard the operator wrote them down; rounds writes none itself. Up to 2,000
+  characters; past that, or blank, it is refused with the fix. A ruling given with
+  `--text` is refused without `--said`, and the refusal names the fix. A pick (`--chose
+  K`, a decision's `accept` or `reject`, the page's pick, accept and reject) keeps its
+  question and option in its record and needs none; an act on the process takes `--said`
+  when the words are at hand and is never refused for lacking them.
+- Every print of a ruling gives, under its sentence, the operator's words kept with it
+  (`said:`) and the question or decision it answers with the option it chose (`answers
+  Q<n>:`, `chose K:`): `rule`'s own print, `show`, the round note, `rulings.md`, the
+  commission block, `next`'s `changed since your block` lines, the questions export and
+  the Rounds page. `show --json`, `next --json`'s `changed`, the export's rows of
+  rulings not yet shown and the page's ruling records carry `said` and `answers`. `rule`
+  prints `answers Q<n>:` where it printed `in answer to Q<n>:`.
+- The command a lead runs for the page's own-words answer or correction gains `--said
+  SAID`, and the message says to put the quoted words there unchanged.
+- The moxi-rounds skill's "Writing a ruling" says to give the operator's words in
+  `--said`, to ask back for an ask that is missing, and, reading a ruling, to ask which
+  where its sentence and the words kept with it read differently.
 - A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
   one string, split with no shell, and names the packages a change reaches: every
   unit whose own checks the change could alter, dependents included. It prints one

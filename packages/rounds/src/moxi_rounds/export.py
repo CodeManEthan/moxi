@@ -74,7 +74,7 @@ from pathlib import Path
 
 from moxi import files
 
-from . import decisions, folders, index, log, questions, report_block, shown
+from . import answering, decisions, folders, index, log, questions, report_block, shown
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, SharedFolder,
@@ -290,7 +290,8 @@ def read_back_data(back: shown.ReadBack) -> dict:
             "rows": [{"holder": row.holder, "id": row.id, "text": row.text,
                       "rules": row.rules, "record": row.record,
                       "supersedes": row.supersedes, "revokes": row.revokes,
-                      "at": row.at} for row in back.rows]}
+                      "at": row.at, "said": row.said, "answers": row.answers}
+                     for row in back.rows]}
 
 
 # -- the rows ----------------------------------------------------------------------------
@@ -688,6 +689,8 @@ def _read_back_lines(export: Export) -> list[str]:
         if row.revokes is not None:
             line += f"; takes back {row.revokes}"
         lines.append(line + ")")
+        lines += [f"  - {said}".replace("\n", "\n    ")
+                  for said in answering.lines(row.said, row.answers)]
     return [*lines, ""]
 
 

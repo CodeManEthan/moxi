@@ -38,6 +38,8 @@ def ask(path, blocks=None, **more):
 
 
 def rule(path, item, **more):
+    if more.get("text") is not None:
+        more.setdefault("said", "the operator's words")
     ruling.rule(ROUND, item=item, record="comms:12", by="planner", **more)
 
 
