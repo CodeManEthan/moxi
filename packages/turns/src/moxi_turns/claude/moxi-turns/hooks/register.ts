@@ -219,9 +219,11 @@
 // An entry covers a call when a pattern matches the whole tool name (`*` any run of
 // characters, every other character only itself), `who` takes the loop (an absent or empty
 // `agentId` is the main loop), and every `match` regex finds its input field, which must be
-// a string. The regexes compile with no flags but `i`, never `u`. The engines differ on a
-// few points no shared case can hold: JavaScript's `.` also stops at `\r`, U+2028 and
-// U+2029, its `\s` takes Unicode spaces, and its `$` does not match before a final newline.
+// a string. A field named `*` instead finds a matching string at any depth of the input,
+// through object values and array items. The regexes compile with no flags but `i`, never
+// `u`. The engines differ on a few points no shared case can hold: JavaScript's `.` also
+// stops at `\r`, U+2028 and U+2029, its `\s` takes Unicode spaces, and its `$` does not
+// match before a final newline.
 // For each call, in table order:
 //   1. nothing covers it: `next(e)` at once, with no trip;
 //   2. a data-only entry (no judge) covers it: refused with its `deny`, and `next` is
@@ -1804,12 +1806,29 @@ export function decide(table: readonly Guard[], tool: string, agentId: unknown, 
       d.broken.push(g)
       continue
     }
-    if (!g.match.every(([field, re]) => typeof input[field] === 'string' && re.test(input[field] as string))) continue
+    if (!g.match.every(([field, re]) => field === '*' ? anyString(input, re) : typeof input[field] === 'string' && re.test(input[field] as string))) continue
     d.covering.push(g)
     if (!g.judge) d.deny ??= g
     else d.ask.push(g)
   }
   return d
+}
+
+/** Whether `re` finds a string in `value`, through object values and array items. */
+function anyString(value: unknown, re: RegExp): boolean {
+  const pending: unknown[] = [value]
+  const seen = new Set<object>()
+  while (pending.length > 0) {
+    const item = pending.pop()
+    if (typeof item === 'string') {
+      if (re.test(item)) return true
+      continue
+    }
+    if (item === null || typeof item !== 'object' || seen.has(item)) continue
+    seen.add(item)
+    pending.push(...(Array.isArray(item) ? item : Object.values(item as Json)))
+  }
+  return false
 }
 
 /** A call's input: its envelope less the keys that are no argument of the tool. */

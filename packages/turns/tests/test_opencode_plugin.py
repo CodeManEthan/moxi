@@ -137,6 +137,25 @@ def test_it_refuses_what_the_ping_refuses_and_passes_the_rest(turns_env, tmp_pat
 
 
 @needs_node
+def test_its_ping_matches_a_string_at_any_input_depth(turns_env, tmp_path):
+    guard = tmp_path / "any-string.toml"
+    guard.write_text('[[guard]]\nname = "any-string"\ncalls = { opencode = ["*"] }\n'
+                     'match = { "*" = "\\\\bagy\\\\b" }\ndeny = "no agy"\n')
+    write_config(turns_env, f'[guards]\nrun = [{json.dumps(str(guard))}]\n')
+    cases = [
+        {"tool": "mcp", "session": "main-1",
+         "args": {"request": {"command": "agy --help"}}},
+        {"tool": "bash", "session": "main-1", "args": {"argv": [7, [False, "agy"]]}},
+        {"tool": "bash", "session": "main-1",
+         "args": {"count": 7, "ready": True, "nothing": None}},
+        {"tool": "bash", "session": "main-1",
+         "args": {"command": "muse", "nested": {"argv": ["--help"]}}},
+    ]
+    out = run_plugin(tmp_path, cases, ping=REAL_PING)
+    assert out["answers"] == ["no agy", "no agy", None, None]
+
+
+@needs_node
 @pytest.mark.parametrize("ping", [
     [sys.executable, "-c", "pass"],                        # exits without an answer
     [sys.executable, "-c", "print('not json')"],           # an answer that doesn't read
