@@ -4,8 +4,9 @@ The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
 form's values (`presets.layered`), the launch
 log (`store.log`), the runs with their events (`store.runs`, `store.run_events`), the
-past-sessions list (`resume.sessions`), a session's state (`state.state`, or
-`state.of_launch` for every live launch), the places the page server's own actor last
+past-sessions list (`resume.sessions`, or one entry of it by session id), a session's
+state (`state.state`, or `state.of_launch` for every live launch), the places the page
+server's own actor last
 launched in (`store.places`), where a launch may run now (slots' `list_slots`, joined
 with the launch log, its park entries and read-only crash discovery) and the session name a launch would take (`names`). Each holds `busy("read")` for its own length only.
 
@@ -148,22 +149,12 @@ with the status path holding that id. What the resume meets later (a run opened 
 slot slots won't give, another resume of the session starting first) the job records as it
 records a launch's refusal.
 
-`/api/keep-warm` is the press of `Keep warm` on Home's Sessions row (`keep_warm`). It finds
-the launch's session as the joiner does, slots never asked, and reads now, through one
-`waits.Reads` whose deadline is `joiner.JOIN_BUDGET_S` from the press, what a join pass
-reads of that launch, the directed join made where the ask would make it
-(`keepwarm.joins`). A session keep-warm's next ask would already nudge is answered not
-refused, with nothing written. Else it reads the ask's steps as if cover had just been set
-(`keepwarm.reading` with `pressed`) and answers the first that does not pass as a refusal;
-when every one passes it writes the cover (`keepwarm.cover_on`), the one event a press
-writes, and wakes the joiner for a pass. It sends nothing to the session and starts no
-job: cache's timer's next ask sends the first nudge.
-
 A handler cuts each answer to its route's declared keys, and turns any failure it did not
 expect into `state` `error` with a fixed `detail` naming only the exception's class, so no
 message text, which may hold a path, reaches the browser. The class and its traceback are
 logged once. A query the read can't take (a `before` that is not a time, a `limit` under
-1, `request` with paging) is refused (422) with what to send instead.
+1, `request` with paging, `session` with anything else) is refused (422) with what to
+send instead.
 
 Like `page`, this module reaches loopback only through `moxi.modules.load`.
 """
@@ -194,9 +185,9 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (agent_names, api, catalog, first, identity, job, joiner, keepwarm, names,
-               parks, presets, recycle, relaunch, settings, slots, state, store, target,
-               targets, waits)
+from . import (agent_names, api, catalog, first, identity, job, joiner, names, parks,
+               presets, queue, queue_store, relaunch, settings, slots, state, store,
+               target, targets)
 from . import resume as resuming
 from .compose import common
 from .live import alive, live
@@ -221,10 +212,10 @@ WITHHELD = presets.INLINE_TEXT
 #: saved screen, which the detail's text can't mark as a path.
 EVENT_CUT = ("text", "pane_id", "capture")
 #: The stream's topics.
-TOPICS = ("sessions", "launches", "running")
+TOPICS = ("sessions", "launches", "running", "queue")
 #: The facts of a running launch that are read beyond the launch log, each as it is when
 #: none was read.
-UNJOINED = {"cache": None, "waits": None, "covered": False, "coverable": None,
+UNJOINED = {"cache": None, "waits": None, "covered": False,
             "activity": None, "next_keep_alive_at": None}
 #: Seconds between the poller's reads of the launch log's data version, which moves at
 #: every write to the log.
@@ -309,8 +300,10 @@ def _offered_values(row: catalog.Row, available: Callable[[str], bool],
 
 def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> dict[str, Any]:
     """One catalog row as the UI shell's form reads it, for a `harness` launch. A row
-    whose catalog entry has no `label` is called by its name, the underscores as spaces."""
-    why = row.unoffered(available, harness)
+    whose catalog entry has no `label` is called by its name, the underscores as spaces.
+    A row this install doesn't offer for the harness, or one a plain harness's launch
+    can't carry, is marked `needs_absent` with the reason in `note`."""
+    why = catalog.not_offered(row, available, harness)
     values, notes = _offered_values(row, available, harness)
     default, items = _value_of(row, row.default)
     return {
@@ -1080,10 +1073,32 @@ def read_state(call: Any) -> dict[str, Any]:
             return _failed(exc, "reading the state failed", sessions=[], refused=None)
 
 
+def _one_session(conn: sqlite3.Connection, session: str) -> list[dict[str, Any]]:
+    """The one past-sessions entry `session` belongs to: the newest launch that holds it,
+    as the list would give that launch, or none when no launch holds the id."""
+    row = store.resolve(conn, session)
+    if row is None:
+        return []
+    return [resuming.entry(conn, row, first.turns_api(quiet=True)).as_json()]
+
+
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. A read of one entry that fails marks only that entry."""
-    limit, before = _paging(call.query)
+    liveness read now. With `session`, asked alone, the one entry that id belongs to, or
+    none when no launch holds it. A read of one entry that fails marks only that entry."""
+    query = call.query
+    if "session" in query:
+        _alone(query, "session")
+        session = query.get("session")
+        session = session.strip() if isinstance(session, str) else ""
+        with call.busy("read"):
+            try:
+                with _store() as conn:
+                    found = [] if conn is None or session == "" else _one_session(conn, session)
+                return _up(sessions=found)
+            except Exception as exc:
+                return _failed(exc, "reading the past sessions failed", sessions=[])
+    limit, before = _paging(query)
     with call.busy("read"):
         try:
             with _store() as conn:
@@ -1114,6 +1129,35 @@ def gather_launches() -> dict[str, Any]:
     except Exception as exc:
         return _failed(exc, "gathering the launch log failed", launches=[])
     return {key: found[key] for key in ("state", "detail", "launches")}
+
+
+def queue_entry(found: queue_store.Job) -> dict[str, Any]:
+    """One queued job as the page and Home send it, with command argv limited to the
+    same first three displayed words as `queue list`."""
+    return {"job_id": found.job_id, "state": found.state, "reason": found.reason,
+            "work": found.work, "harness": "command" if found.is_command else found.harness,
+            "summary": queue.command_line(found.command[:3]) if found.is_command else None,
+            "cwd": found.cwd, "entry": found.entry, "created_at": found.created_at,
+            "updated_at": found.updated_at, "ended_at": found.ended_at}
+
+
+def gather_queue() -> dict[str, Any]:
+    """The `queue` topic and `/api/queue`: every unfinished job and the last ten ended."""
+    try:
+        with _store() as conn:
+            jobs = [] if conn is None else queue_store.jobs(conn)
+        unfinished = [found for found in jobs if not found.ended]
+        ended = sorted((found for found in jobs if found.ended),
+                       key=lambda found: found.ended_at or "", reverse=True)[:10]
+        return _up(jobs=[queue_entry(found) for found in (*unfinished, *ended)])
+    except Exception as exc:
+        return _failed(exc, "reading the run queue failed", jobs=[])
+
+
+def read_queue(call: Any) -> dict[str, Any]:
+    """`GET /api/queue`: the run queue's unfinished jobs and last ten ended."""
+    with call.busy("read"):
+        return gather_queue()
 
 
 def running_entry(found: api.Running) -> dict[str, Any]:
@@ -1181,14 +1225,13 @@ class _Version:
 
 
 class _Feed:
-    """The three topics, a Snapshot for each, the poller and the joiner, on one event loop.
+    """The topics, a Snapshot for each, the poller and the joiner, on one event loop.
 
     The joiner (`joiner.Joiner`) keeps, by request id, the facts of a running launch read
     beyond the launch log (the keys of `UNJOINED`), which `gather_running` lays over that
     launch's entry. Its task runs one pass at a time, off the poller, which never awaits
-    it: a pass when the set of running launches and their session ids changed, or when a
-    press of `Keep warm` wakes it (`wake`), else `joiner.JOIN_EVERY` seconds after the last
-    pass ended. Each pass asks the `running`
+    it: a pass when the set of running launches and their session ids changed, else
+    `joiner.JOIN_EVERY` seconds after the last pass ended. Each pass asks the `running`
     topic for a rebuild once its facts are kept; `joined_once` is set at the first."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop):
@@ -1197,7 +1240,8 @@ class _Feed:
         self.joiner = joiner.Joiner()
         self.snapshots = (lb.Snapshot(gather_sessions, self.topics, "sessions"),
                           lb.Snapshot(gather_launches, self.topics, "launches"),
-                          lb.Snapshot(self.running, self.topics, "running"))
+                          lb.Snapshot(self.running, self.topics, "running"),
+                          lb.Snapshot(gather_queue, self.topics, "queue"))
         self.version = _Version()
         self.joined_once = asyncio.Event()
         self._wake = asyncio.Event()
@@ -1935,7 +1979,7 @@ def _previewed(**answer: Any) -> dict[str, Any]:
     empty = {"refused": [], "harness": None, "mode": None, "target": None,
              "identity": None, "scope": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
-             "left_out": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
+             "left_out": [], "removes": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
     return {**empty, **answer}
 
 
@@ -2033,6 +2077,7 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
         stamps=[{"name": str(k), "value": str(v)} for k, v in composition.env.items()],
         first_turn=composition.first, not_applied=list(composition.not_applied),
         warnings=list(composition.warnings), left_out=list(request.left_out),
+        removes=list(composition.unset_env),
         command=_command(words) if terminal else None,
         request_id=None if issued is None else request_id, ticket=issued,
         expires_at=expires_at)
@@ -2356,219 +2401,15 @@ def resume(call: Any) -> Any:
                     "command": None}
 
 
-# -- /api/keep-warm -------------------------------------------------------------------------
-
-#: The hint of an `unreadable` refusal.
-TRY_AGAIN = "try again"
-
-_pressing = threading.Lock()
-
-
-def _no(code: str, problem: str, hint: str = "") -> dict[str, Any]:
-    return {"refused": {"code": code, "row": None, "problem": problem, "hint": hint}}
-
-
-def press(request_id: str) -> dict[str, Any]:
-    """What `/api/keep-warm` answers for the launch `request_id`: `{"refused": None}` when
-    the session is covered after the press (by this press, or already), else the refusal
-    of the first step that does not pass. One press at a time, so a second press sees the
-    first's cover."""
-    deadline = time.monotonic() + joiner.JOIN_BUDGET_S
-    with _pressing, _store() as conn:
-        row = None if conn is None else store.get(conn, request_id)
-        if row is None:
-            return _no("not-launched", f"no launch has the request id {request_id}")
-        known = store.session_ids(conn, request_id)
-        sid = known[-1][0] if known else row.session_id
-        if sid is None:
-            return _no("no-session", f"launch {request_id} has no session id yet")
-        turns = first.turns_api(quiet=True)
-        try:
-            found = target.find(sid, conn=conn, turns=turns, slot=False)
-        except catalog.Refused as exc:
-            return {"refused": _refused(exc)}
-        try:
-            if not found.live or found.session is None:
-                return _no("not-live", f"the session of launch {request_id} is not live")
-            reads = waits.Reads(deadline=deadline, comms=joiner.comms_api(), turns=turns)
-            answer = _cover(conn, found, found.session_id or sid, reads)
-        finally:
-            found.close()
-    return answer or {"refused": None}
-
-
-def _cover(conn: sqlite3.Connection, found: target.Target, sid: str,
-           reads: waits.Reads) -> dict[str, Any] | None:
-    """Read the launch as a join pass does, through `reads`, then cover it and wake the
-    joiner: None when it is covered (written now, or already), else the refusal."""
-    row, session = found.row, found.session
-    cache = joiner.cache_api()
-    try:
-        now = time.time()
-        clock = None if cache is None else reads.call(
-            recycle.cache_read, cache, row, sid, dict(os.environ), now=now)
-        facts = reads.call(session.facts)
-        closed = getattr(facts, "turn_open", None) is False
-        listed, joined, live_agents, held = None, None, (), ()
-        if closed:
-            try:
-                listed = reads.call(session.agents)
-            except waits.Late:
-                raise
-            except Exception:  # noqa: BLE001  (an unread list counts no subagent)
-                listed = None
-        current = reads.call(settings.current)
-        records = () if cache is None else reads.call(cache.clock_records)
-        tick_s = None if cache is None else reads.call(joiner.cache_tick_s)
-        if closed:
-            now_sid = getattr(facts, "session_id", None) or sid
-            nudges = reads.call(keepwarm.run_of_nudges, conn, row.request_id, now_sid,
-                                getattr(facts, "turn_number", None))
-            signal = reads.call(keepwarm.signal_now, conn, row, listed, nudges,
-                                sid=now_sid, pressed=True)
-            live_agents, held = signal.agents, signal.holds
-            # The join is the last read, so one the deadline cuts short keeps what it
-            # found. It is made where the ask would make it (`keepwarm.joins`).
-            has_room = keepwarm.subagent_room(conn, row, now_sid, nudges, current)
-            if reads.comms is not None and keepwarm.joins(signal, has_room=has_room):
-                joined = waits.directed(reads, sid)
-    except waits.Late:
-        return _no("unreadable", "the session was not read within "
-                                 f"{joiner.JOIN_BUDGET_S:g} s", TRY_AGAIN)
-    except Exception as exc:
-        _log_once(exc, "reading a session for keep-warm failed")
-        return _no("unreadable", f"the session could not be read ({type(exc).__name__})",
-                   TRY_AGAIN)
-    if cache is not None and tick_s is None:
-        return _no("unreadable", "cache's watcher tick could not be read", TRY_AGAIN)
-    readings = (conn, row, sid, clock, facts, listed, current, records)
-    options = {"gone": joiner.proc_gone, "now": now, "tick_s": tick_s, "directed": joined}
-    if keepwarm.would_nudge(*readings, **options):
-        return None
-    got = keepwarm.reading(*readings, **options, pressed=True)
-    names = joined.names if joined is not None else ()
-    refused = _press_refused(conn, row, sid, got, clock, facts, listed, joined, tick_s,
-                             current, at_work=bool(live_agents or names or held))
-    if refused is not None:
-        return refused
-    fact = ({"kind": "subagents", "count": len(live_agents)} if live_agents
-            else {"kind": "agents", "count": len(names)} if names
-            else {"kind": "holds", "count": len(held)})
-    keepwarm.cover_on(conn, row, getattr(facts, "session_id", None) or sid,
-                      turn_number=getattr(facts, "turn_number", None), waits=fact)
-    feed = _current
-    if feed is not None:
-        feed.wake()
-    return None
-
-
-def _press_refused(conn: sqlite3.Connection, row: store.LaunchRow, sid: str,
-                   got: keepwarm.Reading, clock: Any, facts: Any, listed: Any | None,
-                   joined: waits.Directed | None, tick_s: float | None,
-                   current: Mapping[str, Any], *, at_work: bool) -> dict[str, Any] | None:
-    """The refusal of the first step a press does not pass, in the order of the ask's
-    steps (`got`, the reading with `pressed`), or None when every one passes. `current`
-    is the launcher's settings."""
-    step = got.step
-    if step == 2:
-        return _no("run-open", f"a run is open on launch {row.request_id}",
-                   "another act is running on this session")
-    if step == 3:
-        return _no("no-timer", "cache's watcher does not ask keep-warm about this session",
-                   "moxi doctor's row keep-warm.timer says why and what cures it; cache "
-                   "does not time a Codex or a headless session")
-    kind = getattr(clock, "kind", None)
-    if kind != "warm":
-        return _no("cold", f"the session's cache is {kind or 'unknown'}",
-                   "nothing is sent to a session whose cache is cold")
-    ttl, age = getattr(clock, "ttl_s", None), getattr(clock, "age_s", None)
-    if step == 4:
-        margin = keepwarm.ASK_EVERY_S + (tick_s or 0.0)
-        if not isinstance(ttl, (int, float)) or ttl <= keepwarm.SHUT_S + margin:
-            return _no("no-window", "the session's cache lifetime leaves no ask certain "
-                                    "before it goes cold")
-        aged = (f"the session's cache is {age:.0f} s old, of a lifetime of {ttl:.0f} s"
-                if isinstance(age, (int, float)) else "the session's cache has no age")
-        return _no("too-late", aged, "the cold time is too near for a nudge to be sent")
-    if step == 5:
-        return _no("busy", "the session's own turn is open", "it is working, not waiting")
-    if not at_work:
-        unread = _unread(listed, joined)
-        if not unread:
-            return _no("not-waiting", "no subagent of the session and no agent it directs "
-                                      "is at work, and no hold is open")
-        return _no("unreadable", f"nobody was found at work, but {'; '.join(unread)}",
-                   TRY_AGAIN)
-    if step == 7:
-        key = keepwarm.CAPS[got.case]
-        try:
-            int(current[key])
-        except (KeyError, TypeError, ValueError):
-            return _no("capped", f"keep-warm's cap setting {key} could not be read, so a "
-                                 "press has no nudge to send to this session")
-        return _no("capped", "keep-warm's cap of nudges in a row leaves a press none to send "
-                             "to this session")
-    if step == 8:
-        boxed = ("there is text typed in the session's prompt box"
-                 if getattr(facts, "draft", None) is True
-                 else "the session's prompt box could not be read")
-        return _no("draft", boxed, "clear the text typed in the session")
-    if step == 9:
-        run = _last_ask(conn, row.request_id)
-        ended = "" if run is None else f" {run.outcome}, {run.word}"
-        return _no("ask-failed", f"keep-warm's last ask since the session's last request "
-                                 f"ended{ended}",
-                   f"a press does not change it; moxi launcher show {sid} has the run")
-    return None
-
-
-def _unread(listed: Any | None, joined: waits.Directed | None) -> list[str]:
-    """Each list a finding of nobody at work rests on that was not read whole, in words."""
-    parts = []
-    if listed is None:
-        parts.append("turns could not list its subagents")
-    elif getattr(listed, "complete", True) is False:
-        parts.append("turns' list of its subagents is incomplete")
-    if joined is not None and joined.raised:
-        parts.append("comms or turns could not be read for the agents it directs")
-    if joined is not None and joined.late:
-        parts.append("the agents it directs were not read within "
-                     f"{joiner.JOIN_BUDGET_S:g} s")
-    if joined is not None and joined.unlisted:
-        parts.append("turns could not list a directed agent's subagents")
-    return parts
-
-
-def _last_ask(conn: sqlite3.Connection, request_id: str) -> store.Run | None:
-    """The launch's newest keep-warm run but one ended `blocked` at the cap, which a press
-    passes over."""
-    for run in store.runs(conn, request_id=request_id):
-        if run.kind == keepwarm.KIND and not (run.outcome == "blocked"
-                                              and run.word == "capped"):
-            return run
-    return None
-
-
-def keep_warm(call: Any) -> dict[str, Any]:
-    """`POST /api/keep-warm`: keep-warm cover for a running launch's session, set when a
-    press would make keep-warm's next ask nudge it. Not the gateway's."""
-    with call.busy("keep-warm"):
-        try:
-            return press(call.body["request_id"])
-        except Exception as exc:
-            return {"refused": _unexpected(exc, "a keep-warm press failed")}
-
-
 __all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "HEAD_MAX", "NOT_ON_PATH", "NO_RECENT", "NO_RECENT_HINT",
            "NO_SLOTS", "PROJECTS", "RECENTS_MAX", "REFUSALS", "REGATHER",
            "RESUME_USED", "STATUS", "TICK", "TOPICS", "UNEXPECTED", "UNJOINED", "UNREADABLE", "USED", "WHOSE",
            "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
-           "gather_launches", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
+           "gather_launches", "gather_queue", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
            "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
            "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
-           "save_preset", "saved_preset", "read_form", "read_last", "read_launches",
+           "save_preset", "saved_preset", "read_form", "read_last", "read_launches", "read_queue",
            "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
            "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
-           "TRY_AGAIN", "keep_warm", "press",
            "session_state", "spelled", "spelled_table", "targets_now", "ticket", "tokens", "unreadable",
            "verify", "whose"]

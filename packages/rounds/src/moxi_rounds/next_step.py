@@ -79,7 +79,6 @@ from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                tracing, versions)
 from . import numbers as counted
 from . import settings as own
-from . import shown as showings
 from . import state as states
 from .errors import BadArgument
 
@@ -96,10 +95,9 @@ SCHEMAS = (*report_block.KINDS, ANSWER)
 #: The kinds of warning.
 DESIGN_MOVED = "design-changed"
 BELOW_TIER = model_tiers.BELOW_TIER
-NOT_SHOWN = "not-shown"
 STALE_ROW = "stale-row"
 HOLDS_STAGE = "holds-stage"
-READ_BACK_UNKNOWN = "read-back-unknown"
+PROJECT_LOG_UNREADABLE = "project-log-unreadable"
 MANY_STAGES = "many-stages"
 UNSIZED = "unsized-slice"
 
@@ -483,19 +481,9 @@ def _warnings(found: showing.Shown) -> list[dict]:
                         "held to"))
     if found.register is None:
         warnings.append(_warning(
-            READ_BACK_UNKNOWN, "what the operator has read back is not known: "
-                               f"{found.register_unreadable.reason}"))
-    else:
-        unseen = [one for one in state.rulings
-                  if not showings.is_shown(one, found.register)]
-        if unseen:
-            said = showings.one_line(
-                f"{name} {one.id} {one.rules if one.text is None else one.text}"
-                for one in unseen)
-            ids = ",".join(one.id for one in unseen)
-            warnings.append(_warning(
-                NOT_SHOWN, f"not yet shown to the operator: {said}",
-                f"moxi rounds mark {name} {ids} --shown --record PTR"))
+            PROJECT_LOG_UNREADABLE,
+            "the project's log cannot be read, so its standing rulings and the "
+            f"round's trace cannot be checked: {found.register_unreadable.reason}"))
     for one in tracing.stale(state, found.register):
         warnings.append(_warning(
             STALE_ROW, "the design's row cites a ruling that stands no longer: "
@@ -620,7 +608,8 @@ def _group_lines(said: dict, group: dict) -> list[str]:
     if group.get("stepped") is not None:
         lines.append(f"stepped up: from {group['stepped']['was']} at its opening, by the "
                      f"checklist marks {', '.join(group['stepped']['marked'])}")
-    lines += [commission_block.line(one) for one in group.get("changed", ())]
+    lines += [line for one in group.get("changed", ())
+              for line in commission_block.lines(one)]
     if group["built"]:
         if "pass" in group:
             lines.append(_pass_line(group))
@@ -700,5 +689,5 @@ def as_json(said: dict) -> str:
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
            "groups", "read",
-           "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "NOT_SHOWN", "STALE_ROW",
-           "HOLDS_STAGE", "READ_BACK_UNKNOWN"]
+           "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
+           "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]

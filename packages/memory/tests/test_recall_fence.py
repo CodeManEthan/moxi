@@ -49,6 +49,7 @@ if plan.get("stderr"):
 if plan.get("exit") is not None:
     sys.exit(plan["exit"])
 print(json.dumps({{"type": "system", "subtype": "session_title_changed"}}), flush=True)
+time.sleep(plan.get("init_after_s", 0))
 if plan.get("init") is not None:
     print(json.dumps(dict(type="system", subtype="init", **plan["init"])), flush=True)
 time.sleep(plan.get("sleep_s", 120))
@@ -345,6 +346,19 @@ def test_a_waiting_child_waits_out_a_probes_longest_run(monkeypatch):
     v = fence.ensure(api, spec())
     assert waited == [fence.PROBE_MAX_S]
     assert v.reason == fence.NO_OUTCOME and f"{fence.PROBE_MAX_S:.0f} s" in v.detail
+
+
+@POSIX
+def test_the_probe_waits_for_an_init_that_comes_late(claude):
+    from moxi import proc
+
+    claude.plan(init=PASSING, init_after_s=1.5)
+    v = fence.ensure(api, spec())
+    assert v.ok and v.outcome.passed, v.detail
+    assert fence.recorded(v.binary) == v.outcome
+    [run] = claude.runs()
+    found = proc.identity(run["pid"])
+    assert found is None or not proc.alive(found)   # ended, not left running
 
 
 @POSIX
