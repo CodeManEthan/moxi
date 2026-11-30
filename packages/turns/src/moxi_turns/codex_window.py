@@ -83,9 +83,11 @@ def in_terminal_foreground(fd) -> bool:
 
 
 def window_argv(binary: str, thread_id: str, socket_path) -> list[str]:
-    """The argv of the window for `binary`: the launch `launch_argv` builds for
-    that program, so a custom Windows `.cmd` program runs as named through
-    cmd and an npm shim runs as its native executable."""
+    """The argv of the window for `binary`: the launch `launch_argv` builds.
+
+    An npm shim is the native executable. A custom Windows ``.cmd`` is
+    ``cmd.exe /d /s /c`` and one quoted command. A ``.exe`` is itself.
+    """
     from .codex_appserver import launch_argv
 
     return launch_argv(binary, ["-c", "check_for_update_on_startup=false", "resume",
@@ -223,15 +225,20 @@ class WindowSession:
         return None
 
     def spawn(self, generation) -> Window:
+        from .codex_appserver import windows_command_line
+
         argv = window_argv(self.binary, generation.thread_id,
                            self.host.app_socket)
+        line = windows_command_line(argv)
         self.terminal.save()
         fd = self.fd
         if fd != 0:
             # The window inherits the host's stdin, which is not this terminal.
+            # The interpreter execs `argv`, so the command line is rebuilt there.
             argv = with_stdin(os.ttyname(fd), argv, self.env)
+            line = None
         proc = moxi_proc.spawn(argv, lifeline="watch", cwd=self.cwd, env=self.env,
-                               stdout=fd, stderr=fd)
+                               stdout=fd, stderr=fd, windows_command=line)
         window = Window(proc, generation)
         self.windows.append(window)
         log.info("window pid %s opened on thread %s", proc.pid, generation.thread_id)

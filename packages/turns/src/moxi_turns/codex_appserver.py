@@ -1,4 +1,15 @@
-"""Spawn and supervise one ``codex app-server`` child.
+"""On Windows, turns resolves and launches Codex by one rule. npm's shim is recognized
+only by what it runs, never by words in a comment: its ``.cmd`` command lines are
+parsed, ``rem`` and ``::`` comment lines ignored, and a line matches when it invokes
+node on the ``@openai/codex`` package's entry and forwards ``%*``. The native binary is
+where the installed package puts it: ``vendor/<target-triple>/codex-package.json``'s
+``entrypoint`` when that path stays inside the triple directory, else
+``vendor/<target-triple>/bin/codex.exe``, else the older
+``vendor/<target-triple>/codex/codex.exe``. A shim whose package has no native binary
+refuses. Any other ``.cmd``, a custom ``codex.program`` included, is launched as named
+through ``cmd.exe /d /s /c`` with one command string built here, each argument in
+double quotes and a quote inside an argument doubled, and that same string is what
+``Popen``, the stdin route and ``os.execv`` run. A ``.exe`` is launched directly.
 
 The child is a foreign binary, so it holds no lifeline of its own: it runs under
 ``moxi.proc.spawn(lifeline="watch")``, whose watchdog ends it and its descendants when
@@ -7,10 +18,7 @@ stdin is ``/dev/null``: the terminal, when the host has one, belongs to the wind
 
 ``program`` finds the Codex program turns runs, by turns' ``codex.program`` setting, read
 at each use: the host's app-server and its window, the rate-limit pull and the doctor's
-"Codex binary" row all take it. On Windows it names the program that runs, with two
-launch routes (`launch_argv`): npm's generated Codex shim, known by the node entry its
-text runs, starts as the native executable that package ships, and any other `.cmd`
-program starts as named, through `cmd.exe` with every argument quoted.
+"Codex binary" row all take it.
 
 ``codex_rate_limits`` is the library's pull of the account's Codex rate limits: through a
 live Codex host's ``usage.codex_limits``, else through a short-lived app-server of its own
@@ -21,9 +29,11 @@ message reaches a model.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import platform
+import re
 import shutil
 import signal
 import socket as socketlib
@@ -57,77 +67,156 @@ class ProgramMissing(RuntimeError):
     """`codex.program` names a program that isn't there."""
 
 
-#: The package entry npm's generated Windows shim runs, as it appears in that shim
-#: with either slash. A `.cmd` file is that shim only when its text also names
-#: `node.exe` and forwards `%*` to that entry (see `native_program`).
+#: The package entry npm's generated Windows shim runs. A `.cmd` is that shim
+#: when a command line invokes node on this entry and forwards `%*` (see
+#: `native_program`). Slashes in the file are read as backslashes.
 NPM_ENTRY = "@openai\\codex\\bin\\codex.js"
+_NPM_INVOCATION = re.compile(
+    "(?i)(?:^|[&|])\\s*"
+    "(?:\"%_prog%\"|node(?:\\.exe)?|\"(?:[^\"]*\\\\)?node\\.exe\")\\s+"
+    "\"[^\"]*" + re.escape(NPM_ENTRY) + "\"\\s+%\\*"
+)
+_VENDOR_PACKAGES = {
+    "amd64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+    "x86_64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+    "arm64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+    "aarch64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+}
+
+
+def _line_is_comment(line: str) -> bool:
+    """Whether `line` is a `rem` or `::` comment, so its words are not a command.
+
+    A leading ``@`` is the cmd echo switch and is skipped. ``rem`` counts only as
+    a whole word, so a command named ``remove`` is still a command.
+    """
+    body = line.strip()
+    if body[:1] == "@":
+        body = body[1:].lstrip()
+    if body.startswith("::"):
+        return True
+    head = body.split(None, 1)[0].lower() if body else ""
+    return head == "rem"
 
 
 def _is_npm_codex_wrapper(wrapper: Path) -> bool:
-    """Whether `wrapper` is npm's generated Codex shim, by what its text runs.
+    """Whether `wrapper` is npm's generated Codex shim, by the command it runs.
 
-    npm generates a `.cmd` shim whose text, case aside and with either slash,
-    names ``node.exe``, runs node on ``@openai\\codex\\bin\\codex.js`` and
-    forwards ``%*`` to it. Any other `.cmd` text is not npm's shim, whatever
-    files sit beside it. An unreadable file is not npm's shim.
+    Comment lines are ignored (`_line_is_comment`). A remaining line matches
+    when it invokes node on ``NPM_ENTRY`` and forwards ``%*``, case aside and
+    with either slash. Words that only appear in a comment do not match. An
+    unreadable file is not the shim.
     """
     try:
-        text = wrapper.read_text(encoding="utf-8", errors="replace")
+        text = wrapper.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return False
-    flat = text.lower().replace("/", "\\")
-    return NPM_ENTRY in flat and "node.exe" in flat and "%*" in flat
+    for line in text.splitlines():
+        if not line.strip() or _line_is_comment(line):
+            continue
+        if _NPM_INVOCATION.search(line.replace("/", "\\")):
+            return True
+    return False
 
 
 def _cmd_quote(word: str) -> str:
-    """`word` in double quotes for `cmd.exe`, so cmd cannot split it at a space
-    or at ``&``, ``|``, ``<``, ``>`` or ``^`` inside it. A double quote in the
-    word is backslash-escaped for the program's own argument reader."""
-    out = ['"']
-    slashes = 0
-    for char in word:
-        if char == "\\":
-            slashes += 1
-        elif char == '"':
-            out.append("\\" * (slashes * 2 + 1) + '"')
-            slashes = 0
-        else:
-            out.append("\\" * slashes + char)
-            slashes = 0
-    out.append("\\" * (slashes * 2) + '"')
-    return "".join(out)
+    """One argument in double quotes for `cmd.exe`.
+
+    A quote inside the word is doubled, which is how cmd keeps it in the
+    argument. The quotes also keep a space and ``&``, ``|``, ``<``, ``>`` and
+    ``^`` inside the word.
+    """
+    return '"' + word.replace('"', '""') + '"'
 
 
 def launch_argv(given: str, args, *, windows: bool | None = None,
                 machine: str | None = None) -> list[str]:
     """The argv that starts the Codex program `given` with `args`.
 
-    On Windows an npm Codex shim (see `native_program`) starts as the native
-    executable it ships with. Any other Windows `.cmd` program starts as
-    named, through ``cmd.exe /c`` with the program and every argument in
-    double quotes (see `_cmd_quote`), so cmd cannot split an argument.
-    Every other program starts as itself with `args` after it.
+    On Windows an npm Codex shim starts as the native executable
+    `native_program` finds. A ``.exe``, and any program that is not a
+    ``.cmd``, starts as itself. Any other Windows ``.cmd`` starts as named.
+    The returned list is ``cmd.exe``, ``/d``, ``/s``, ``/c`` and one quoted
+    command. Joining that list with spaces is the command line
+    (`windows_command_line`). ``Popen`` is given that string. ``os.execv`` is
+    given this list, and joining it with spaces is the same command line.
     """
     windows = os.name == "nt" if windows is None else windows
     resolved = native_program(given, windows=windows, machine=machine)
     if not windows or Path(resolved).suffix.lower() != ".cmd":
         return [resolved, *args]
-    inner = " ".join(_cmd_quote(word) for word in [resolved, *args])
-    return ["cmd.exe", "/c", inner]
+    inner = " ".join(_cmd_quote(word) for word in (resolved, *args))
+    return ["cmd.exe", "/d", "/s", "/c", f'"{inner}"']
+
+
+def windows_command_line(argv) -> str | None:
+    """The command line ``Popen`` runs for `launch_argv`'s Windows ``.cmd`` list.
+
+    That list is ``cmd.exe /d /s /c`` and one quoted command. The line is those
+    words joined with spaces, which is the string cmd runs. ``list2cmdline`` of
+    the same list is a different string. Any other argv is started as a
+    sequence, so this returns None.
+    """
+    if len(argv) != 5 or tuple(argv[:4]) != ("cmd.exe", "/d", "/s", "/c"):
+        return None
+    command = argv[4]
+    if not isinstance(command, str) or len(command) < 2 or command[0] != '"' \
+            or command[-1] != '"':
+        return None
+    return " ".join(argv)
+
+
+def _entrypoint_path(triple_dir: Path) -> Path | None:
+    """The file `codex-package.json`'s `entrypoint` names, inside `triple_dir`.
+
+    The path is read relative to `triple_dir`. An absolute path, a drive path,
+    or a path that leaves the directory is ignored, as is a missing or unreadable
+    manifest. The caller checks that the file is there.
+    """
+    try:
+        text = (triple_dir / "codex-package.json").read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, UnicodeError):
+        return None
+    entry = data.get("entrypoint") if isinstance(data, dict) else None
+    if not isinstance(entry, str) or entry == "":
+        return None
+    if entry[:1] in "/\\" or (len(entry) > 1 and entry[1] == ":"):
+        return None
+    root = triple_dir.resolve()
+    candidate = (triple_dir / entry).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate
+
+
+def _vendor_executable(packages_dir: Path, package: str, triple: str) -> Path | None:
+    """The native executable under one installed package directory, if it is there."""
+    triple_dir = packages_dir / "@openai" / package / "vendor" / triple
+    named = _entrypoint_path(triple_dir)
+    if named is not None and named.is_file():
+        return named
+    for relative in (Path("bin") / "codex.exe", Path("codex") / "codex.exe"):
+        candidate = triple_dir / relative
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def native_program(given: str, *, windows: bool | None = None,
                    machine: str | None = None) -> str:
-    """The native Codex executable behind npm's Windows Codex shim.
+    """The program Windows starts for `given`.
 
-    Only a `.cmd` file whose text is npm's generated shim is replaced: its
-    text names ``node.exe``, runs node on ``@openai\\codex\\bin\\codex.js``
-    and forwards ``%*`` (see `_is_npm_codex_wrapper`). Starting that shim
-    would let ``cmd.exe`` reinterpret metacharacters in hook flags, so turns
-    starts the native executable shipped by the same package instead. A shim
-    whose native executable is missing, or whose architecture has no known
-    native package, raises `ProgramMissing`. Every other program, a custom
-    `.cmd` included, is returned as named.
+    A ``.cmd`` whose command lines are npm's generated shim is replaced by the
+    native executable the installed package puts on disk (`_vendor_executable`).
+    A shim with no such file, or an architecture with no known package, raises
+    `ProgramMissing`. Every other program, a custom ``.cmd`` included, is
+    returned as named.
     """
     windows = os.name == "nt" if windows is None else windows
     wrapper = Path(given)
@@ -135,13 +224,7 @@ def native_program(given: str, *, windows: bool | None = None,
             or not _is_npm_codex_wrapper(wrapper):
         return given
     architecture = (platform.machine() if machine is None else machine).lower()
-    targets = {
-        "amd64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
-        "x86_64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
-        "arm64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
-        "aarch64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
-    }
-    target = targets.get(architecture)
+    target = _VENDOR_PACKAGES.get(architecture)
     if target is None:
         raise ProgramMissing(
             f"{given} is an npm Codex wrapper, but {architecture or 'this architecture'} "
@@ -153,10 +236,9 @@ def native_program(given: str, *, windows: bool | None = None,
         roots.insert(0, wrapper.parent.parent)
     for root in roots:
         for packages_dir in (root, root / "@openai" / "codex" / "node_modules"):
-            candidate = (packages_dir / "@openai" / package / "vendor" / triple /
-                         "codex" / "codex.exe")
-            if candidate.is_file():
-                return str(candidate)
+            found = _vendor_executable(packages_dir, package, triple)
+            if found is not None:
+                return str(found)
     raise ProgramMissing(
         f"{given} is an npm Codex wrapper, but its native Codex executable is missing"
     )
@@ -424,5 +506,5 @@ def _from_app_server(binary: str, deadline: float) -> CodexLimits:
 
 __all__ = ["AppServer", "AppServerBusy", "BINARY", "CodexLimits", "LIMITS_READ",
            "NPM_ENTRY", "PROGRAM_KEY", "ProgramMissing", "launch_argv",
-           "native_program", "program",
+           "native_program", "program", "windows_command_line",
            "LIMITS_UPDATED", "codex_rate_limits", "listen_argv", "socket_answers"]

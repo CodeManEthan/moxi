@@ -3,7 +3,10 @@ the doctor's "Codex binary" row run."""
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
+import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
@@ -15,6 +18,7 @@ import moxi_turns
 from conftest import write_config
 from moxi_turns import codex_appserver, codex_hooks, codex_shell
 from moxi_turns.codex import CodexHarness, rows
+from moxi_turns.procs import with_stdin
 from moxi_turns.endpoint import Endpoint
 from test_codex_host import FakeAppServer, FakeClient
 
@@ -93,8 +97,8 @@ def test_a_bare_name_is_looked_up_on_path(turns_env, stub, monkeypatch):
     assert Path(codex_appserver.program()).resolve() == path.resolve()
 
 
-#: The text npm generates for a Codex shim on Windows: it finds node beside it
-#: or on PATH and runs the `@openai/codex` package's entry with every argument.
+#: npm's generated Codex 0.170.0 shim on Windows. The last command line runs node
+#: on the `@openai/codex` package entry. Copied from that install.
 NPM_SHIM = (
     "@ECHO off\r\n"
     "GOTO start\r\n"
@@ -104,35 +108,152 @@ NPM_SHIM = (
     ":start\r\n"
     "SETLOCAL\r\n"
     "CALL :find_dp0\r\n"
+    "\r\n"
     'IF EXIST "%dp0%\\node.exe" (\r\n'
     '  SET "_prog=%dp0%\\node.exe"\r\n'
     ") ELSE (\r\n"
     '  SET "_prog=node"\r\n'
+    "  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n"
     ")\r\n"
-    '"%_prog%"  "%dp0%\\..\\@openai\\codex\\bin\\codex.js" %*\r\n'
+    "\r\n"
+    "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "
+    '"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n'
 )
+#: A custom program whose comments name the shim's tokens. The command it runs
+#: does not.
+COMMENTED = (
+    "@echo off\r\n"
+    'rem "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n'
+    '@rem "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n'
+    ':: "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n'
+    "C:\\tools\\codex.exe %*\r\n"
+)
+SPACED = "with space"
+META = "a & b | c < d > e ^ f"
+FLAG = ('hooks.Stop=[{hooks=[{type="command",command="& '
+        "'C:\\\\R&D\\\\ping.exe'\",timeout=30,async=false}]}]")
 
 
-def _native_beside(wrapper: Path) -> Path:
-    native = (wrapper.parent / "node_modules" / "@openai" / "codex-win32-x64" /
-              "vendor" / "x86_64-pc-windows-msvc" / "codex" / "codex.exe")
-    native.parent.mkdir(parents=True)
+def _quoted(word: str) -> str:
+    return '"' + word.replace('"', '""') + '"'
+
+
+def _vendor(wrapper: Path, relative: str, *, entrypoint: str | None) -> Path:
+    """Plant `relative` under the 0.170 package triple beside `wrapper`."""
+    triple = (wrapper.parent / "node_modules" / "@openai" / "codex" / "node_modules"
+              / "@openai" / "codex-win32-x64" / "vendor" / "x86_64-pc-windows-msvc")
+    native = triple / relative
+    native.parent.mkdir(parents=True, exist_ok=True)
     native.write_bytes(b"native")
+    if entrypoint is not None:
+        (triple / "codex-package.json").write_text(json.dumps({
+            "layoutVersion": 1, "version": "0.170.0",
+            "target": "x86_64-pc-windows-msvc", "variant": "codex",
+            "entrypoint": entrypoint, "resourcesDir": "codex-resources",
+            "pathDir": "codex-path",
+        }))
     return native
 
 
-def test_an_npm_cmd_wrapper_resolves_to_its_native_windows_binary(tmp_path):
+def _assert_named_cmd(custom: Path, args: list[str], monkeypatch) -> None:
+    """`custom` is launched as named, and every launch path carries one string."""
+    assert codex_appserver.native_program(
+        str(custom), windows=True, machine="AMD64") == str(custom)
+    argv = codex_appserver.launch_argv(
+        str(custom), args, windows=True, machine="AMD64")
+    inner = " ".join(_quoted(word) for word in (str(custom), *args))
+    assert argv == ["cmd.exe", "/d", "/s", "/c", f'"{inner}"']
+    line = codex_appserver.windows_command_line(argv)
+    assert line == " ".join(argv)
+    assert line != subprocess.list2cmdline(argv)
+    heard = codex_appserver.listen_argv(
+        "app.sock", str(custom), args, windows=True, machine="AMD64")
+    assert heard == codex_appserver.launch_argv(
+        str(custom),
+        ["app-server", "--listen", "unix://app.sock", *args],
+        windows=True, machine="AMD64",
+    )
+    assert codex_appserver.windows_command_line(heard) == " ".join(heard)
+
+    def which(cmd, mode=os.F_OK, path=None):
+        if cmd == "cmd.exe":
+            return r"C:\Windows\System32\cmd.exe"
+        return None
+
+    monkeypatch.setattr("moxi_turns.procs.shutil.which", which)
+    wrapped = with_stdin(os.devnull, argv, {})
+    assert wrapped[-len(argv):] == argv
+    assert " ".join(wrapped[-len(argv):]) == line
+
+
+def test_an_npm_0170_shim_resolves_to_the_package_executable(tmp_path):
     wrapper = tmp_path / "npm" / "codex.CMD"
     wrapper.parent.mkdir()
     wrapper.write_text(NPM_SHIM)
-    native = _native_beside(wrapper)
+    native = _vendor(wrapper, "bin/codex.exe", entrypoint="bin/codex.exe")
 
     assert codex_appserver.native_program(
-        str(wrapper), windows=True, machine="AMD64"
-    ) == str(native)
-    assert codex_appserver.launch_argv(
-        str(wrapper), ["app-server"], windows=True, machine="AMD64"
-    ) == [str(native), "app-server"]
+        str(wrapper), windows=True, machine="AMD64") == str(native)
+    argv = codex_appserver.launch_argv(
+        str(wrapper), ["app-server"], windows=True, machine="AMD64")
+    assert argv == [str(native), "app-server"]
+    assert codex_appserver.windows_command_line(argv) is None
+
+
+def test_the_package_entrypoint_wins_over_the_older_executable(tmp_path):
+    wrapper = tmp_path / "npm" / "codex.cmd"
+    wrapper.parent.mkdir()
+    wrapper.write_text(NPM_SHIM)
+    named = _vendor(wrapper, "bin/from-package.exe", entrypoint="bin/from-package.exe")
+    older = named.parents[1] / "codex" / "codex.exe"
+    older.parent.mkdir()
+    older.write_bytes(b"older")
+
+    assert codex_appserver.native_program(
+        str(wrapper), windows=True, machine="AMD64") == str(named)
+
+
+def test_an_older_layout_without_the_manifest_resolves(tmp_path):
+    wrapper = tmp_path / "npm" / "codex.cmd"
+    wrapper.parent.mkdir()
+    wrapper.write_text(NPM_SHIM)
+    native = _vendor(wrapper, "codex/codex.exe", entrypoint=None)
+
+    assert codex_appserver.native_program(
+        str(wrapper), windows=True, machine="AMD64") == str(native)
+
+
+def test_bin_codex_exe_resolves_when_the_manifest_is_absent(tmp_path):
+    wrapper = tmp_path / "npm" / "codex.cmd"
+    wrapper.parent.mkdir()
+    wrapper.write_text(NPM_SHIM)
+    native = _vendor(wrapper, "bin/codex.exe", entrypoint=None)
+
+    assert codex_appserver.native_program(
+        str(wrapper), windows=True, machine="AMD64") == str(native)
+
+
+def test_an_entrypoint_that_leaves_the_package_is_ignored(tmp_path):
+    wrapper = tmp_path / "npm" / "codex.cmd"
+    wrapper.parent.mkdir()
+    wrapper.write_text(NPM_SHIM)
+    native = _vendor(wrapper, "bin/codex.exe", entrypoint="../outside.exe")
+    outside = native.parents[1].parent / "outside.exe"
+    outside.write_bytes(b"nope")
+
+    assert codex_appserver.native_program(
+        str(wrapper), windows=True, machine="AMD64") == str(native)
+
+
+def test_a_shim_in_dot_bin_resolves_to_the_package_above_it(tmp_path):
+    prefix = tmp_path / "prefix"
+    wrapper = prefix / "node_modules" / ".bin" / "codex.cmd"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text(NPM_SHIM)
+    native = _vendor(prefix / "codex.cmd", "bin/codex.exe", entrypoint="bin/codex.exe")
+
+    assert codex_appserver.native_program(
+        str(wrapper), windows=True, machine="AMD64") == str(native)
 
 
 def test_an_npm_cmd_wrapper_without_its_native_binary_refuses(tmp_path):
@@ -144,49 +265,24 @@ def test_an_npm_cmd_wrapper_without_its_native_binary_refuses(tmp_path):
         codex_appserver.native_program(str(wrapper), windows=True, machine="AMD64")
 
 
-def test_a_custom_cmd_next_to_an_npm_layout_is_run_as_named(tmp_path):
-    custom = tmp_path / "npm" / "custom.cmd"
-    custom.parent.mkdir()
-    custom.write_text("@echo off\nC:\\tools\\codex.exe %*\n")
-    _native_beside(custom)
-
-    assert codex_appserver.native_program(
-        str(custom), windows=True, machine="AMD64"
-    ) == str(custom)
+def test_an_exe_is_launched_directly(tmp_path):
+    exe = tmp_path / "codex.exe"
+    exe.write_bytes(b"native")
     argv = codex_appserver.launch_argv(
-        str(custom), ["app-server"], windows=True, machine="AMD64"
-    )
-    assert argv == ["cmd.exe", "/c", f'"{custom}" "app-server"']
+        str(exe), ["app-server"], windows=True, machine="AMD64")
+    assert argv == [str(exe), "app-server"]
+    assert codex_appserver.windows_command_line(argv) is None
 
 
-def test_a_custom_cmd_alone_is_run_as_named(tmp_path):
-    custom = tmp_path / "custom.cmd"
-    custom.write_text("@echo off\nC:\\tools\\codex.exe %*\n")
-
-    assert codex_appserver.native_program(
-        str(custom), windows=True, machine="AMD64"
-    ) == str(custom)
-    argv = codex_appserver.launch_argv(
-        str(custom), ["app-server"], windows=True, machine="AMD64"
-    )
-    assert argv == ["cmd.exe", "/c", f'"{custom}" "app-server"']
-
-
-def test_a_custom_cmds_arguments_reach_it_whole(tmp_path):
+@pytest.mark.parametrize("layout", ["alone", "beside"])
+def test_a_custom_cmd_whose_comment_names_npms_tokens_runs_as_named(
+        tmp_path, monkeypatch, layout):
     custom = tmp_path / "dir with space" / "custom.cmd"
     custom.parent.mkdir()
-    custom.write_text("@echo off\nC:\\tools\\codex.exe %*\n")
-    flag = "hooks.PreToolUse=& 'C:\\R&D\\moxi-turns-ping.exe' '--guards-only'"
-
-    argv = codex_appserver.listen_argv(
-        "app.sock", str(custom), ["-c", flag], windows=True, machine="AMD64"
-    )
-
-    assert argv == [
-        "cmd.exe", "/c",
-        f'"{custom}" "app-server" "--listen" "unix://app.sock" "-c" "{flag}"',
-    ]
-    assert f'"{flag}"' in argv[2]
+    custom.write_text(COMMENTED)
+    if layout == "beside":
+        _vendor(custom, "bin/codex.exe", entrypoint="bin/codex.exe")
+    _assert_named_cmd(custom, [SPACED, META, FLAG], monkeypatch)
 
 
 def test_the_host_launches_the_native_binary_with_each_hook_flag_whole(

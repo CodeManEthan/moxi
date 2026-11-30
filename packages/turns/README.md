@@ -344,13 +344,18 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   "Codex binary" row all run it; one that isn't there refuses the host's start with
   "codex.program names VALUE, which is not a program here", and the row fails with the
   same words. The launcher's own Codex rows run the command its harness file names.
-  On Windows the named program is the one that runs, with two exceptions in how it
-  starts: a `.cmd` file whose text is npm's generated Codex shim (it names `node.exe`,
-  runs node on the `@openai/codex` package's `bin/codex.js` entry and forwards `%*`)
-  starts as the native Codex executable that package ships, since starting the shim
-  would let cmd reinterpret the host's hook flags; any other `.cmd` program starts as
-  named, through `cmd.exe` with the program and every argument in double quotes, so
-  cmd cannot split an argument at a space or at `&`, `|`, `<`, `>` or `^`.
+  On Windows the named program is the one that runs. npm's shim is recognized only by
+  the command it runs, never by words in a comment: turns reads the `.cmd` command
+  lines, skips `rem` and `::` comments, and matches npm's invocation of node on the
+  `@openai/codex` package's `bin/codex.js` entry. That shim starts as the native
+  executable the installed package puts on disk. Turns reads
+  `vendor/<target-triple>/codex-package.json`'s `entrypoint` when that path stays
+  inside the triple directory, then `vendor/<target-triple>/bin/codex.exe`, then the
+  older `vendor/<target-triple>/codex/codex.exe`. A shim whose package has none of
+  those refuses to start. Any other `.cmd` program starts as named, through
+  `cmd.exe /d /s /c` and one command string turns builds, each argument in double
+  quotes with a quote inside an argument doubled, the same string on every launch. A
+  `.exe` starts directly.
 - `codex.ready_wait_s`: how long the Codex window waits for its thread to be ready, in
   seconds, read at each wait; its waiting line names it. Default 180. A value below 1 is
   read as 1, and `moxi doctor turns` warns of it.
