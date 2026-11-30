@@ -253,7 +253,7 @@ def test_a_version_six_store_gains_the_grant_tables_at_its_next_open():
         conn.close()
     conn = open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
         assert [r[1] for r in conn.execute("PRAGMA table_info(grants)")] == [
             "id", "name", "recipient", "word", "launch", "claimed", "revoked",
             "credential_hash", "claim_pid", "claim_started", "granted_at", "claimed_at",
