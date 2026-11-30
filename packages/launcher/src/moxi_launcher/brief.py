@@ -24,6 +24,18 @@ _RATE_LIMIT = re.compile(
     r"(?:\b(?:http(?: status)?\s*)?(?:429|529)\b|rate[- _]?limit(?:ed|ing)?|"
     r"too many requests|overload(?:ed|ing)?|server[- _]?overloaded|at capacity)",
     re.IGNORECASE)
+_API_ERROR_LINE = re.compile(
+    r"^(?:"
+    r"(?:api\s+)?error:\s*(?:429|529)\b.*|"
+    r"exceeded retry limit,\s*last status:\s*(?:429|529)\b.*|"
+    r"(?:429|529)\b(?:\s+.*)?|"
+    r"(?:api\s+)?error:\s*server[- _]overloaded\b.*|"
+    r"server[- _]overloaded(?:\s*[:(.].*)?|"
+    r"(?:api\s+)?error:\s*selected model is at capacity\b.*|"
+    r"selected model is at capacity(?:\s*[:(.].*)?|"
+    r"rate[- _]?limit(?:ed)?(?:\s+exceeded|\s*[:(.].*)?"
+    r")$",
+    re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -94,7 +106,7 @@ def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: ob
                           rate_limited=is_rate_limited(error), reported=True)
         return Result(completed=False,
                       error="host stopped before its first turn completed", reported=True)
-    error = _log_error(request_id, env=env, fallback=False)
+    error = _log_error(request_id, env=env)
     if error:
         return Result(completed=False, error=error,
                       rate_limited=is_rate_limited(error), reported=True)
@@ -102,9 +114,7 @@ def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: ob
         return Result(completed=True, brief_completed=True)
     fallback = (f"signal {signal}" if signal else
                 f"exit {status}" if status is not None else "exit unknown")
-    error = _log_error(request_id, env=env) or fallback
-    return Result(completed=False, error=error, rate_limited=is_rate_limited(error),
-                  reported=error != fallback)
+    return Result(completed=False, error=fallback, reported=False)
 
 
 def wrapped_headless(argv: Sequence[str]) -> bool:
@@ -115,8 +125,7 @@ def wrapped_headless(argv: Sequence[str]) -> bool:
         for index in range(max(0, len(argv) - 1)))
 
 
-def _log_error(request_id: str, *, env: Mapping[str, str] | None = None,
-               fallback: bool = True) -> str | None:
+def _log_error(request_id: str, *, env: Mapping[str, str] | None = None) -> str | None:
     path = targets.run_log(request_id, env)
     try:
         with path.open("rb") as log_fh:
@@ -136,30 +145,63 @@ def _log_error(request_id: str, *, env: Mapping[str, str] | None = None,
         if error:
             return one_line(error)
     for line in reversed(lines):
-        if is_rate_limited(line) or "error" in line.casefold() or "failed" in line.casefold():
+        if _API_ERROR_LINE.fullmatch(line):
             return one_line(line)
-    return one_line(lines[-1]) if fallback and lines else None
+    return None
 
 
 def _json_error(value: Any) -> object | None:
     """The native error inside a Claude, Codex, Grok or Muse JSON result."""
-    if isinstance(value, dict):
-        for key in ("error", "message", "api_error_status", "result"):
-            found = value.get(key)
-            if isinstance(found, str) and found.strip():
-                return found
-            nested = _json_error(found)
-            if nested is not None:
-                return nested
-        for found in value.values():
-            nested = _json_error(found)
-            if nested is not None:
-                return nested
-    elif isinstance(value, list):
+    if isinstance(value, list):
         for found in value:
             nested = _json_error(found)
             if nested is not None:
                 return nested
+        return None
+    if not isinstance(value, dict):
+        return None
+    kind = value.get("type")
+    error_value = value.get("error")
+    is_error_record = (
+        value.get("is_error") is True
+        or isinstance(kind, str) and kind.casefold() == "error"
+        or error_value not in (None, False, "", {}, []))
+    if is_error_record:
+        error = _error_text(value)
+        if error is not None:
+            return error
+    for found in value.values():
+        nested = _json_error(found)
+        if nested is not None:
+            return nested
+    return None
+
+
+def _error_text(value: Any) -> object | None:
+    """The useful text or status held by a JSON value already known to be an error."""
+    if isinstance(value, str):
+        return value if value.strip() else None
+    if isinstance(value, list):
+        for found in value:
+            error = _error_text(found)
+            if error is not None:
+                return error
+        return None
+    if not isinstance(value, dict):
+        return value if value is not None and not isinstance(value, bool) else None
+    for key in ("error", "message", "result", "detail", "error_info",
+                "api_error_status", "status", "code"):
+        error = _error_text(value.get(key))
+        if error is not None:
+            return error
+    kind = value.get("type")
+    if isinstance(kind, str) and kind.casefold() not in ("error", "result", "message"):
+        return kind
+    for key, found in value.items():
+        if key not in ("type", "is_error", "subtype"):
+            error = _error_text(found)
+            if error is not None:
+                return error
     return None
 
 

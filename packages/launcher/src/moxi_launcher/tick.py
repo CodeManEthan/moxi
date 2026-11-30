@@ -57,9 +57,10 @@ first time `continuing` `lost`, the second `failed` `lost`; a hand-off that read
 hand-off reads `state: done`, else `continuing` as a cut-off, reason
 `cut-off (wall-clock)`, told (", from its hand-off" when the run wrote one), and the
 cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
-`wall-clock-loop`; a hand-off that reads `state: left`, `continuing` `left`, and the
-third such hand-off in a row that no wrap-up asked for `failed` `hand-off-loop`; status
-0, or a slot run's end (which has no status), `done` only when the brief turn completed;
+`wall-clock-loop`; a completed turn whose hand-off reads `state: left`, `continuing`
+`left`, and the third such hand-off in a row that no wrap-up asked for `failed`
+`hand-off-loop`; status 0, or a slot run's end (which has no status), `done` only when
+the brief turn completed;
 `brief-failed`, a host stopped before that completion, or a later harness turn ending in
 error before the session ends, `failed` with the turn's error; a turn error reported as
 HTTP 429 or 529, `server_overloaded`, at capacity, overloaded, or the harness's own
@@ -1217,7 +1218,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             tell = (f"was cut off at its wall-clock limit ({bound} s, from its {source}) on "
                     f"{run.get('entry') or job.entry}; it continues at the next tick with "
                     f"room{carried}.")
-    elif handoff.state == "left":
+    elif handoff.state == "left" and (
+            turn_result is None or turn_result.completed):
         outcome = "left"
         state, reason = "continuing", "left"
         if not run.get("wrap_asked"):

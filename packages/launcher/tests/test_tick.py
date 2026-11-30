@@ -230,7 +230,9 @@ def write_later_result(request_id: str, outcome: str, error: str | None = None) 
     ("codex", "exceeded retry limit, last status: 429 Too Many Requests\n",
      "exceeded retry limit, last status: 429 Too Many Requests"),
     ("grok", '{"error":{"message":"server_overloaded"}}\n', "server_overloaded"),
-    ("muse", '{"error":"rate_limit exceeded"}\n', "rate_limit exceeded"),
+    ("muse", '{"type":"error","message":"rate_limit exceeded"}\n',
+     "rate_limit exceeded"),
+    ("codex", "Selected model is at capacity\n", "Selected model is at capacity"),
 ])
 def test_each_native_harness_rate_limit_has_one_turn_result(harness, native, error):
     request_id = f"native-{harness}"
@@ -238,6 +240,22 @@ def test_each_native_harness_rate_limit_has_one_turn_result(harness, native, err
     result = brief_result.from_end(request_id, argv=(harness,), status=1, signal=None)
     assert (result.completed, result.error, result.rate_limited, result.reported) == (
         False, error, True, True)
+
+
+@pytest.mark.parametrize("native", [
+    '{"type":"result","is_error":false,"result":"All tests passed"}\n',
+    "Fixed error handling; 0 failed tests.\n",
+    '{"type":"message","message":"Work completed"}\n',
+])
+def test_successful_native_output_settles_done(
+        usage, brief, tmp_path, native):
+    job = launched(usage, brief, tmp_path)
+    write_run_log(job.request_id, native)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "done", None, "done")
 
 
 @contextlib.contextmanager
@@ -1003,7 +1021,8 @@ def test_chain_boundaries_match_names_exactly_when_episodes_interleave(
         assert len(end_sends) == 2
 
 
-def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_path):
+def test_a_run_ending_non_zero_fails_told_with_its_exit_and_run_log(
+        usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     add(brief, tmp_path, "--id", "k", "--after", "j")
     write_run_log(job.request_id, "authentication failed\n")
@@ -1011,9 +1030,9 @@ def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_pat
     comms = Comms()
     run_tick(usage, comms=comms)
     job = find("j")
-    assert (job.state, job.reason) == ("failed", "brief-failed")
+    assert (job.state, job.reason) == ("failed", "exit 3")
     [(_, to, text)] = comms.sent
-    assert to == ["lead"] and "brief-failed: authentication failed" in text
+    assert to == ["lead"] and "failed (exit 3)." in text
     assert "Held behind it: 1 job(s), first k." in text
     assert "Run log:" in text
     assert find("k").reason == "after-failed j"
@@ -1225,6 +1244,18 @@ def test_a_plain_harness_error_takes_precedence_over_its_hand_off(
     assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
         "waiting", "backoff a1 until " + store.stamp(now + timedelta(seconds=60)),
         "rate-limited")
+
+
+def test_an_ordinary_nonzero_exit_takes_precedence_over_a_left_hand_off(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text("state: left\n")
+    write_run_log(job.request_id, "")
+    end_row(job.request_id, 1)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "failed", "exit 1", "exit 1")
 
 
 def test_a_wrapped_host_stopped_before_its_brief_fails(usage, brief, tmp_path):

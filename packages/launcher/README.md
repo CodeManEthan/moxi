@@ -1250,10 +1250,10 @@ the folders of the jobs it deletes. A folder that can't be made fails that job
 `handoff-folder`. The first line is read as UTF-8, with or without a byte-order mark. The
 first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
-`blocked` fails and is told before any exit-status outcome; `left` continues, and three
-unasked hand-offs in a row fail `hand-off-loop`. A continuation is a fresh launch with
-the original brief, the last run's hand-off when it wrote one, a new destination, and no
-declaration.
+`blocked` fails and is told before any exit-status outcome; `left` continues after a
+completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
+fail `hand-off-loop`. A continuation is a fresh launch with the original brief, the last
+run's hand-off when it wrote one, a new destination, and no declaration.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
