@@ -133,7 +133,7 @@ export class RoundsAnswers extends LitElement {
       tray: this.#tray, reach: this.#reach(value), today: value.today, sending: this.#sending, editing: this.#editing,
       edit: (act) => { this.#editing = act; this.requestUpdate(); },
       send: (drafts) => void this.#send(drafts),
-      readBack: () => nothing,
+      correction: () => nothing,
       redraw: () => this.requestUpdate(),
     };
   }
