@@ -9,9 +9,11 @@
 - A child blocked at its prompt trigger now adds one not-started line, repeats it only
   when the reason changes, and starts no detached firing while that reason holds.
 - `subconscious_route`'s `slot` value is retired, pointing to the subconscious child
-  preset (`--child subconscious`), which runs a fork in a slot; a stored launch with it
-  replays with the row unset and a warning. The catalog's `when` tables no longer take
-  `applies_with`, whose one use was that value.
+  preset (`--child subconscious`), which runs a fork in a slot once tool limits run on
+  that harness; a stored launch with it replays with the row unset and a warning. If the
+  row and child are both on, both run. The catalog's `when` tables no longer take
+  `applies_with`, whose one use was that value. Park and restore describe recall forks
+  only as rows left by older launches.
 - A fired child launches: the firing forks the parent's session into a slot, its brief
   as the first turn, its child preset's rows over the copied ones and its session name
   `<name>-<parent's session name>`. A child that reports to its parent is first granted

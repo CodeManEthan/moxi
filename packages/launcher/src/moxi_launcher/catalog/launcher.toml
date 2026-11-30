@@ -295,7 +295,7 @@ type = "enum"
 default = "off"
 values = ["off", "automatic", "on-demand"]
 requires = ["turns", "memory"]
-doc = "memory's subconscious: a second agent that recalls past sessions and notes for the main agent, at each prompt (automatic) or when the agent asks (on-demand). Each recall spends tokens."
+doc = "memory's subconscious: a second agent that recalls past sessions and notes for the main agent, at each prompt (automatic) or when the agent asks (on-demand). Each recall spends tokens. If a launch turns on this row and child.subconscious, both run."
 fork = "drop"
 group = "lifecycle"
 sub = "Memory"
@@ -307,7 +307,7 @@ default = "subagent"
 values = ["subagent"]
 retired_values = { slot = "the slot route moved to the subconscious child preset: turn on child.subconscious (--child subconscious) for a fork in a slot" }
 requires = ["turns", "memory"]
-doc = "How the subconscious runs: a fork inside the session (subagent). On Codex it runs no recall; the subconscious child preset runs one there in a slot. Where no route can run, memory's log and doctor say why."
+doc = "How the subconscious runs: a fork inside the session (subagent). On Codex it runs no recall; the subconscious child preset can run there in a slot once tool limits run on Codex. Where no route can run, memory's log and doctor say why."
 fork = "drop"
 group = "lifecycle"
 sub = "Memory"

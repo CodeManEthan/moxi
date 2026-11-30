@@ -27,7 +27,7 @@ def every(_name: str) -> bool:
     return True
 
 
-#: A child B1 runs: a fork into a slot, held until its report.
+#: A reporting child runs as a fork in a slot, held until its report.
 RUNS = {"target": ["slot"], "trigger": "prompt-submit", "hold": "until-report",
         "delivery": "with-prompt", "lifetime": "until-report",
         "report": {"to": "parent"}}
