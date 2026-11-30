@@ -25,8 +25,11 @@
         as the fix;
      9. records left by `moxi.doctor.record`;
     10. placements: each placement `moxi.place` holds that is `stale`, `modified` or
-        `missing` (a gone source reads "source missing: <path>"), and each harness row and
-        `skills.harnesses` name the placer skips, on module `moxi`;
+        `missing` (a gone source reads "source missing: <path>"), and, on module `moxi`,
+        each harness row and `skills.harnesses` name the placer skips, each row or key the
+        harness table skips (`moxi.harnesses`), a row of the person's that gives no
+        program and no tool mark or adds one this process's tree or start environment
+        holds, and one `ok` row listing the harnesses the table knows;
     11. the terminal record, on module `moxi`: whether a command typed here records the
         terminal's environment in the account's record, or what stops it, with the one
         step that fixes it (`terminal_row`);
@@ -903,22 +906,37 @@ def _check_placements(ctx: _Context) -> list[Row]:
 
 
 def _harness_rows() -> list[Row]:
-    """A `warn` row on module `moxi` for each harness row the placer skips and each name in
-    `skills.harnesses` that has no row. A core config that can't be read is row 2's."""
+    """On module `moxi`: a `warn` row for each harness row the placer skips, each row or
+    key the harness table skips (`moxi.harnesses.table`), each row of the person's own
+    that gives no program and no tool mark, each program or tool mark a row of the
+    person's adds that this process's tree or start environment holds (every command run
+    here would read as that harness's), and each name in `skills.harnesses` that has no
+    row; then one `ok` row listing the harnesses the table knows. A core config that
+    can't be read is row 2's."""
     import shlex
 
-    from .. import config, names, place
+    from .. import config, harnesses, names, place
 
     try:
         settings = place._core_settings()
         rows_by_name, skipped = place.harnesses(settings)
         _, unnamed = place.chosen(settings)
+        known, unread = harnesses.table(settings=settings)
     except config.ConfigError:
         return []
     where = settings.file
     edit = (f"edit or remove that row of harnesses in {where}" if where is not None
             else "edit or remove that row of harnesses: moxi config moxi")
-    rows = [Row(names.HARNESS, "harnesses", "warn", line, edit) for line in skipped]
+    rows = [Row(names.HARNESS, "harnesses", "warn", line, edit)
+            for line in (*skipped, *unread)]
+    for facts in known.values():
+        if not facts.built_in and not facts.programs and not facts.tool_marks:
+            rows.append(Row(names.HARNESS, "harnesses", "warn",
+                            f"harnesses row {facts.name} gives no program and no tool mark, "
+                            "so the agent test never names it",
+                            f"give that row of harnesses programs or tool_marks in "
+                            f"{where if where is not None else 'moxi config moxi'}"))
+    rows.extend(_lock_out_rows(known, harnesses.built_in(), where))
     # chosen() says one line per name with no row, in the setting's order.
     missing = [name for name in settings["skills.harnesses"] if name not in rows_by_name]
     for name, line in zip(missing, unnamed):
@@ -927,6 +945,48 @@ def _harness_rows() -> list[Row]:
                         f"moxi config set moxi skills.harnesses --remove {quoted}, or add "
                         f"its row: moxi config set moxi harnesses --add "
                         f"'{{name = \"{name}\", skills = \"...\", agents = \"...\"}}'"))
+    shipped = ", ".join(facts.display_name for facts in known.values() if facts.built_in)
+    yours = ", ".join(facts.display_name for facts in known.values() if not facts.built_in)
+    rows.append(Row(names.HARNESS, "harness table", "ok",
+                    f"harnesses: {shipped}" + (f"; yours: {yours}" if yours else "")))
+    return rows
+
+
+def _lock_out_rows(known, shipped, where) -> list[Row]:
+    """A `warn` row for each program or tool mark a person's row adds that this process's
+    tree or start environment holds: every command run here then reads as that
+    harness's, so the person's own pushes, timers and terminal record are refused."""
+    from .. import _mark, names
+    from ..terminal import _walk
+
+    added = {}
+    for name, facts in known.items():
+        base = shipped.get(name)
+        programs = [p for p in facts.programs if base is None or p not in base.programs]
+        marks = [m for m in facts.tool_marks if base is None or m not in base.tool_marks]
+        if programs or marks:
+            added[name] = (facts, programs, marks)
+    if not added:
+        return []
+    try:
+        held = set(_walk.held_programs([p for _, ps, _ in added.values() for p in ps]))
+    except Exception:  # noqa: BLE001 -- a process view that fails names no program
+        held = set()
+    in_start = set(_mark.present(_mark.start_names,
+                                 [m for _, _, ms in added.values() for m in ms]))
+    file = where if where is not None else "moxi config moxi"
+    rows = []
+    for name, (facts, programs, marks) in added.items():
+        found = ([f"program {p} is in this terminal's process tree" for p in programs
+                  if p in held]
+                 + [f"tool mark {m} is in this command's environment" for m in marks
+                    if m in in_start])
+        for why in found:
+            rows.append(Row(names.HARNESS, "harnesses", "warn",
+                            f"harnesses row {name}: every command run here reads as "
+                            f"{facts.display_name}'s ({why})",
+                            f"if this terminal isn't {facts.display_name}'s, edit that row "
+                            f"in {file}"))
     return rows
 
 
