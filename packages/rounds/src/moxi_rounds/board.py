@@ -18,7 +18,7 @@ the order the flows list them, `verify-build`, `finish`), then `ratify`, `retro`
 
 **Cells** take the first state of `STATES` that fits:
 
-- `yours`: the docket with open questions or rulings of the round not shown; `ratify`
+- `yours`: the docket with open questions; `ratify`
   with decisions not ruled that are put to the operator; `close` with open jobs for
   the operator. `count` says how many.
 - `none`: the step is skipped, or it is the docket of a round that never had a
@@ -69,7 +69,7 @@ from typing import Any
 
 from . import (answering, builds, checking, ci, closing, corrections, decisions, drift,
                findings, finish_actions, flows, holds, leads, next_step, pointers, questions, report_block,
-               showing, shown, skips, stages, steps, versions, waits)
+               showing, skips, stages, steps, versions, waits)
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -201,18 +201,16 @@ def part(found: showing.Shown, seen: Mapping, *, models: Mapping | None = None) 
 @dataclass(frozen=True)
 class Items:
     """What of the operator's a round holds, as what waits on the operator gives it:
-    open `questions`, rulings `not_shown`, `decisions` not ruled that are put to the
-    operator, and open `jobs`, each a tuple of ids."""
+    open `questions`, `decisions` not ruled that are put to the operator, and open
+    `jobs`, each a tuple of ids."""
 
     questions: tuple[str, ...] = ()
-    not_shown: tuple[str, ...] = ()
     decisions: tuple[str, ...] = ()
     jobs: tuple[str, ...] = ()
 
     @property
     def count(self) -> int:
-        return (len(self.questions) + len(self.not_shown) + len(self.decisions)
-                + len(self.jobs))
+        return len(self.questions) + len(self.decisions) + len(self.jobs)
 
 
 def is_job(item_id: str) -> bool:
@@ -229,8 +227,6 @@ def items_of(waiting: Mapping, name: str) -> Items:
     return Items(
         questions=tuple(one["id"] for one in waiting.get("questions", ())
                         if one.get("holder") == name),
-        not_shown=tuple(row["id"] for back in waiting.get("not_shown", ())
-                        for row in back.get("rows", ()) if row.get("holder") == name),
         decisions=tuple(one["id"] for one in waiting.get("decisions", ())
                         if one.get("holder") == name and one.get("not_put") is None),
         jobs=tuple(one["id"] for one in waiting.get("waits", ())
@@ -370,7 +366,7 @@ def cell(part_: Part, step: steps.Step, items: Items) -> dict:
     by, who = by_of(step), _who(part_, step)
     made = {"step": step, "by": by, "who": who}
     if step.step == steps.QUESTIONS and step.stage is None:
-        count = len(items.questions) + len(items.not_shown)
+        count = len(items.questions)
         if count:
             return _cell(YOURS, count=count, **made)
     if step.step == steps.RATIFY and items.decisions:
@@ -611,7 +607,6 @@ def phrase(part_: Part, found: Mapping, items: Items, *,
     if stage is None:
         for count, word, many, suffix in (
                 (len(items.questions), "question", None, "Q"),
-                (len(items.not_shown), "to read back", "to read back", "R"),
                 (len(items.decisions), "decision", None, "D"),
                 (len(items.jobs), "job for you", "jobs for you", "J")):
             if count:
@@ -946,10 +941,10 @@ def events_of(part_: Part, column: str | None, stage: str | None) -> list[dict]:
 
 # -- records -----------------------------------------------------------------------------
 
-STEP, CARD, QUESTION, DECISION, WAIT, SHOWN, RULING = (
-    "step", "card", "question", "decision", "wait", "shown", "ruling")
+STEP, CARD, QUESTION, DECISION, WAIT, RULING = (
+    "step", "card", "question", "decision", "wait", "ruling")
 #: What a record can be of.
-WHATS = (STEP, CARD, QUESTION, DECISION, WAIT, SHOWN, RULING)
+WHATS = (STEP, CARD, QUESTION, DECISION, WAIT, RULING)
 
 
 def _by_severity(listed: Iterable[Mapping]) -> dict:
@@ -1148,7 +1143,7 @@ def record(part_: Part, column: str, stage: str | None, items: Items, *,
             "events": events_of(part_, column, None if column in (*ROUND_STEPS, *END_STEPS)
                                 else stage)}
     if column == steps.QUESTIONS:
-        made["items"] = [*items.questions, *items.not_shown]
+        made["items"] = list(items.questions)
         made["settled"] = [
             {"id": one.id, "text": one.text, "chose": one.chose, "ruling": one.ruling}
             for one in state.questions
@@ -1180,7 +1175,7 @@ def answer_line(what: str, name: str, entry: Mapping) -> str:
         return decisions.rule_line(name, entry["id"])
     if what == WAIT:
         return waits.mark_line(name, entry["id"])
-    return f"moxi rounds mark {name} {entry['id']} --shown --record PTR"
+    raise ValueError(what)
 
 
 def item_record(what: str, entry: Mapping, *, round_dir: Path | None,
@@ -1212,9 +1207,8 @@ def question_entry(holder: str, question: states.Question, state: states.State, 
             "prepared": questions.prepared_data(question)}
 
 
-def ruling_of(question: states.Question, state: states.State,
-              project_state: states.State | None) -> dict | None:
-    """The ruling that put `question` in the state it reads as (`corrections.put_by`),
+def ruling_of(question: states.Question, state: states.State) -> dict | None:
+    """The ruling that put `question` in the state it reads as (`corrections.put_by`):
     as `ruling_data` gives it, read from `state`, the log that holds the question. None
     when no ruling did: the question was asked so, or a change that is no ruling made it
     so."""
@@ -1224,34 +1218,29 @@ def ruling_of(question: states.Question, state: states.State,
     found = corrections.find(state, ruling_id)
     if found is None:
         return {"id": ruling_id, "text": None, "record": None, "actor": None, "at": None,
-                "shown": False, "said": None, "answers": None}
-    return ruling_data(found, project_state, held=state)
+                "said": None, "answers": None}
+    return ruling_data(found, held=state)
 
 
-def ruling_data(ruling: states.Ruling, project_state: states.State | None, *,
-                held: states.State) -> dict:
+def ruling_data(ruling: states.Ruling, *, held: states.State) -> dict:
     """A ruling as a record gives it: its `id`, its sentence, its pointer (`record`),
-    who recorded it (`actor`) and when, whether it is `shown`, read against the
-    project's log `project_state`, the operator's words kept with it (`said`), and the
+    who recorded it (`actor`) and when, the operator's words kept with it (`said`), and the
     question or decision it `answers` with the option it chose (`answering.of`), read
     from `held`, the state of the log that holds it."""
     return {"id": ruling.id, "text": ruling.text or ruling.rules, "record": ruling.record,
-            "actor": ruling.actor, "at": ruling.at,
-            "shown": project_state is not None and shown.is_shown(ruling, project_state),
-            "said": ruling.said, "answers": answering.of(ruling, held)}
+             "actor": ruling.actor, "at": ruling.at,
+             "said": ruling.said, "answers": answering.of(ruling, held)}
 
 
-def ruling_record(holder: str, ruling: states.Ruling, state: states.State,
-                  project_state: states.State | None) -> dict:
+def ruling_record(holder: str, ruling: states.Ruling, state: states.State) -> dict:
     """The record of `ruling`, one of `state`, the log `holder` names: the ruling as
     `ruling_data` gives it, and in `replaced_by` the newest ruling that replaces it
-    (`corrections.newest_replacing`) the same way, in whatever shown state it is; None
-    while nothing has replaced it."""
+    (`corrections.newest_replacing`) the same way; None while nothing has replaced it."""
     newest = corrections.newest_replacing(state, ruling.id)
     return {"what": RULING, "holder": holder,
-            "ruling": ruling_data(ruling, project_state, held=state),
+            "ruling": ruling_data(ruling, held=state),
             "replaced_by": (None if newest is None
-                            else ruling_data(newest, project_state, held=state))}
+                            else ruling_data(newest, held=state))}
 
 
 def card(part_: Part, items: Items, found: Mapping | None = None) -> dict:

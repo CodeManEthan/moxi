@@ -3996,7 +3996,7 @@ rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "id": TEXT, "stage
 rounds	packages/rounds/src/moxi_rounds/page.py	for key in ("what", "round", "column", "stage", "id")}	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "project": TEXT, "stage": TEXT, "build": INT, "closed": BOOL,	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "project": TEXT, "stage": TEXT, "build": INT, "closed": BOOL,	keep	round	round
-rounds	packages/rounds/src/moxi_rounds/page.py	"marked": WORDS, "already": BOOL, "done": _s(), "closed": BOOL, "dropped": _s(),	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/page.py	"already": BOOL, "done": _s(), "closed": BOOL, "dropped": _s(),	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "stage": TEXT, "open": BOOL, "reason": _s("scrub"), "branch": _s(),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/page.py	#: A round's lead, its own or its project's (`from`: `round` or `project`).	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/page.py	for key in ("round", "stage", "act")},	keep	round	round
@@ -4963,6 +4963,7 @@ rounds	packages/rounds/tests/test_options.py	rounds	name	folder	rounds_dir
 rounds	packages/rounds/tests/test_page.py	"round": "k/" + "x" * page.QUERY_MAX}))	keep	round	round
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "card", "round": SHUT}))	keep	round	round
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "question", "round": BUSY, "id": "Q1"}),	keep	round	round
+rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "ruling", "round": older, "id": "C1"}))	keep	round	round
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "step", "round": "kestrel/nowhere",	keep	round	round
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "step", "round": BUSY, "column": "check", "stage": "B1"}),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "step", "round": BUSY, "column": "verify-build",	keep	round	round
@@ -4972,6 +4973,7 @@ rounds	packages/rounds/tests/test_page.py	({"what": "question", "round": BUSY}, 
 rounds	packages/rounds/tests/test_page.py	({"what": "step", "round": BUSY}, "column"),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	({"what": "step"}, "round"),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	assert [one["name"] for one in value["closed"]] == [SHUT]	keep	closed	closed
+rounds	packages/rounds/tests/test_page.py	assert older not in [one["round"] for one in value["recent"]]	keep	round	round
 rounds	packages/rounds/tests/test_page.py	calls += [{"what": "card", "round": one["name"]} for one in value["closed"]]	keep	closed	closed
 rounds	packages/rounds/tests/test_page.py	calls += [{"what": "card", "round": one["name"]} for one in value["closed"]]	keep	round	round
 rounds	packages/rounds/tests/test_page.py	calls += [{"what": "decision", "round": one["holder"], "id": one["id"]}	keep	round	round
@@ -8009,6 +8011,11 @@ moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward fr
 launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 launcher	packages/launcher/src/moxi_launcher/cli.py	add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/queue.py	ONE_PER = ("repo", "folder")	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/queue.py	"walked": r.walked, "changed": r.changed}	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed and r.position is not None else	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed else	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_first.py	assert all({"first_rank", "position", "walked", "changed"} <= item.keys()	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_store.py	assert [(one.job.job_id, one.changed) for one in ranked] == [("a", True), ("b", False)]	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": [], "changed": False, "preset": None,	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": ["model"], "changed": False, "preset": None, "problems": [],	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale

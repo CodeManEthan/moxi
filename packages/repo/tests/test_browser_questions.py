@@ -94,11 +94,12 @@ def test_an_opened_repo_says_what_runs_in_its_commits_and_pushes(cast, page):
     panel = kit.open_page(page)
     atlas = cast["atlas-api"]
     expect(kit.row(panel, atlas)).to_have_attribute(
-        "where", "gate · commit-rules · commit-proof · push-check")
+        "where", "gate · commit-rules · commit-proof · commit-proof-record · "
+                 "commit-proof-replay · push-check")
     opened = kit.opened(panel, atlas)
     page.wait_for_url("**/m/repo/repo/~!2Fcode!2Fatlas-api")
     events = opened.locator("[data-event]")
-    expect(events).to_have_count(3)
+    expect(events).to_have_count(5)
     for event, label, lines in (
             ("pre-commit", "Before a commit", ["gate · A closed gate."]),
             ("commit-msg", "On the message",
@@ -106,6 +107,11 @@ def test_an_opened_repo_says_what_runs_in_its_commits_and_pushes(cast, page):
               "subject and body.",
               "commit-proof · Refuse a commit whose message lacks the Commit-Check line moxi "
               "repo rules prints for the staged tree."]),
+            ("post-commit", "After a commit",
+             ["commit-proof-record · Record the proof accepted for a commit that was just "
+              "made."]),
+            ("post-rewrite", "After a rewrite",
+             ["commit-proof-replay · Record commit proof preserved by an amend or rebase."]),
             ("pre-push", "Before a push", ["push-check · Checks a push."])):
         one = opened.locator(f"[data-event={event}]")
         expect(one.locator(".k")).to_have_text(label)
@@ -134,7 +140,8 @@ def test_pieces_and_the_rows_say_where_a_piece_is_on_and_where_it_isnt(cast, pag
         "in 4 repos")
     expect(pieces.locator("[data-line=sentence]")).to_contain_text(
         "A piece is in no repo until you add it there.")
-    for name, where in (("atlas-api", "gate · commit-rules · commit-proof · push-check"),
+    for name, where in (("atlas-api", "gate · commit-rules · commit-proof · "
+                                      "commit-proof-record · commit-proof-replay · push-check"),
                         ("harbor-infra", "gate, then its own hook · commit-rules"),
                         ("kestrel-web", "gate off · commit-rules"),
                         ("lumen-docs", "prose-check · lint"),

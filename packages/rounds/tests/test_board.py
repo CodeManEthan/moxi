@@ -176,16 +176,6 @@ def test_a_docket_with_an_open_question_is_the_operators_with_its_count(kit):
     assert (made["state"], made["count"], made["by"]) == ("yours", 2, "operator")
 
 
-def test_a_docket_all_ruled_with_a_ruling_not_read_back_is_the_operators_before_done(kit):
-    round_dir = kit()
-    verified(round_dir, question("Q1"), stage("B1"))
-    ruling.rule(ROUND, item="Q1", text="Yes.", said="the operator's words", record=PTR, by="lead")
-    made = part()
-    assert made.step("docket", None).state == steps.DONE
-    found = cell_of(made, "docket", items=board.Items(not_shown=("C1",)))
-    assert (found["state"], found["count"], found["step_state"]) == ("yours", 1, "done")
-
-
 def test_a_skipped_step_is_none_with_its_word(kit):
     round_dir = kit()
     verified(round_dir, stage("B1"))
@@ -540,11 +530,11 @@ def test_the_phrase_puts_the_operators_items_then_what_went_wrong_then_what_move
     commission(round_dir, "B1")
     ran(round_dir, code=1)
     made = part(seen=seen_of("B1"))
-    items = board.Items(questions=("Q1", "Q2"), not_shown=("C1",), jobs=("B1.W1",))
+    items = board.Items(questions=("Q1", "Q2"), jobs=("B1.W1",))
     found = board.phrase(made, board.cells(made, items), items)
     assert [(one["text"], one["code"], one["weight"]) for one in found] == [
-        ("2 questions", "2Q", "yours"), ("1 to read back", "1R", "yours"),
-        ("1 job for you", "1J", "yours"), ("check failed on B1", "B1 check failed", "bad"),
+        ("2 questions", "2Q", "yours"), ("1 job for you", "1J", "yours"),
+        ("check failed on B1", "B1 check failed", "bad"),
         ("B2 ready to start (lead)", "B2 start L", "moves")]
 
 
@@ -597,18 +587,17 @@ def test_a_build_verification_owed_uses_the_checker_letter(kit):
         made, found, board.Items(), stage="B1")] == ["verify C"]
 
 
-def test_every_operator_item_has_its_short_code(kit):
+def test_every_operator_item_in_the_phrase_has_its_short_code(kit):
     round_dir = kit()
     verified(round_dir, stage("B1", round_="kestrel/a-child"))
     made = part()
     items = board.Items(questions=tuple(f"Q{n}" for n in range(21)),
-                        not_shown=tuple(f"C{n}" for n in range(8)),
                         decisions=("B1.M1", "B1.M2"),
                         jobs=tuple(f"B1.W{n}" for n in range(9)))
     found = board.phrase(made, board.cells(made, items), items)
     assert [(one["text"], one["code"]) for one in found] == [
-        ("21 questions", "21Q"), ("8 to read back", "8R"),
-        ("2 decisions", "2D"), ("9 jobs for you", "9J")]
+        ("21 questions", "21Q"), ("2 decisions", "2D"),
+        ("9 jobs for you", "9J")]
 
 
 @pytest.mark.parametrize(("role", "code"), [
@@ -930,11 +919,11 @@ def test_the_close_record_gives_what_the_close_waits_for_as_the_close_reads_it(k
 def test_the_operators_cells_count_what_waits_on_the_operator_for_the_round(kit):
     _kit_rounds(kit)
     waited = listing.waiting(refresh=False).data()
-    value = {"questions": waited["open"], "not_shown": waited["not_shown"],
-             "decisions": waited["decisions"], "waits": waited["waits"]}
+    value = {"questions": waited["open"], "decisions": waited["decisions"],
+             "waits": waited["waits"]}
     items = board.items_of(value, ROUND)
     made = part(seen=seen_of("B1"))
     yours = sum(one["count"] for one in board.cells(made, items).values()
                 if one["state"] == "yours")
-    assert yours == items.count == len(items.questions) + len(items.not_shown)
+    assert yours == items.count == len(items.questions)
     assert items.questions == ("Q1",)

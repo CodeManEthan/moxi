@@ -37,13 +37,15 @@ launched.
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
     moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
-    moxi launcher queue add --brief-file FILE [--id ID] [--harness H[,H...]|any]
+    moxi launcher queue add [--brief-file FILE | --command -- ARGV...] [--id ID]
+                      [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
                       [--wall-clock-s N] [--again JOB] [--declaration ID] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
+    moxi launcher queue first JOB [JOB...] [--clear] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
     moxi launcher queue release JOB [--json]
@@ -89,9 +91,12 @@ takes its reads and writes nothing. `keep-warm hold`, `release` and `holds` open
 and list this session's named holds. `show` shows a launched session's relaunch, recycle
 and keep-warm state, and whether it needs a look.
 
-`queue add` queues a launch to wait its turn: a brief, copied in, and the launch's settings
-beside it. `queue show` shows one job, `queue hold` and `release` hold a waiting job by hand
-and let it go, and `queue remove` takes a job out (`--end` ends a running job's run first).
+`queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
+without a shell, to wait its turn. The brief or argv and settings are kept beside it.
+`queue first` puts the jobs named ahead of the others that wait, in that order, and
+`--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
+`release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
+(`--end` ends a running job's run first).
 
 `run` and `preview` keep what this parser does not know as `rest`, and read it again
 against the catalog of the harness the launch starts: the one `--harness` names, else the
@@ -977,6 +982,9 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
     from . import queue
 
     if args.action == "add":
+        command_argv = tuple(args.argv or ())
+        if command_argv[:1] == ("--",):
+            command_argv = command_argv[1:]
         asked = queue.Asked(
             brief_file=args.brief_file, job_id=args.id, harness=args.harness,
             model=args.model, effort=args.effort, cwd=args.cwd,
@@ -987,7 +995,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
-            declaration=args.declaration, caller_cwd=os.getcwd())
+            declaration=args.declaration, command=args.command, argv=command_argv,
+            caller_cwd=os.getcwd())
         return _said(queue.add(asked), args)
     if args.action == "tick":
         from . import tick
@@ -998,6 +1007,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
         from . import tick
 
         return _said(tick.listing(), args, shown=True)
+    if args.action == "first":
+        return _said(queue.move_first(args.jobs, clear=args.clear), args)
     if args.action == "show":
         return _said(queue.show(args.job), args, shown=True)
     if args.action == "hold":
@@ -1395,20 +1406,23 @@ def _queue_parsers(verbs) -> None:
     from . import rotation
 
     queue = verbs.add_parser(
-        "queue", help="queue a launch, or show, hold, release or remove a queued job",
+        "queue", help="queue a launch, or show, order, hold, release or remove a queued job",
         allow_abbrev=False,
         description="The run queue: launches waiting their turn, started by the queue's "
                     "timer on a rotation entry with room.")
     actions = queue.add_subparsers(dest="action", metavar="ACTION", required=True)
     add = actions.add_parser(
-        "add", help="queue a launch", allow_abbrev=False,
-        description="Queue a launch: the brief's text is copied in at add, and the launch "
-                    "settings are kept beside it. Every setting is checked now; a refusal "
-                    "writes nothing.")
+        "add", help="queue an agent launch or command", allow_abbrev=False,
+        description="Queue an agent launch, or with --command -- ARGV a command run as "
+                    "given without a shell. The brief or argv and settings are kept beside "
+                    "it. Every setting is checked now; a refusal writes nothing.")
+    add.add_argument("--command", action="store_true",
+                     help="queue the argv after -- as a command, with no shell")
     add.add_argument("--brief-file", metavar="FILE", help="the brief (required unless "
                      "--again copies one)")
     add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
-                     "and '-'; default the brief's file stem, then -<n>")
+                     "and '-', not ending in '.' nor a Windows device name such as CON; "
+                     "default the brief's file stem, then -<n>")
     add.add_argument("--harness", metavar="H[,H...]",
                      help="the harnesses it may run on, in the order you prefer them, "
                           "comma-separated; or any (the default), every rotation entry")
@@ -1426,8 +1440,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--after", metavar="ID", action="append",
                      help="launch only once that job ended done (repeatable)")
     add.add_argument("--pre-merge", metavar="REF", action="append",
-                     help="merge these into the folder before the first run; refused "
-                          "for now (not-yet)")
+                     help="merge these refs into the folder before the first run "
+                          "(repeatable); a conflict is left for the job")
     add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
                      "(the default) or folder")
     add.add_argument("--chain", metavar="C", help="the chain its end notices count in; "
@@ -1453,6 +1467,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--declaration", metavar="ID",
                      help="the mark moxi launcher declare gave; its first run uses it")
     add.add_argument("--json", action="store_true", help="print one JSON object")
+    add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
+                     help="the command and its arguments after --")
     for action, what in (("tick", "run one tick now: settle ended runs, tell what they "
                                   "owe, and with the switch on launch what has room"),
                          ("list", "the rotation entries, then the jobs running, waiting "
@@ -1460,6 +1476,15 @@ def _queue_parsers(verbs) -> None:
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")
         one.add_argument("--json", action="store_true", help="print one JSON object")
+    first = actions.add_parser(
+        "first", help="put the jobs named ahead of every other job that waits, in the "
+                      "order given; --clear puts them back in added order",
+        allow_abbrev=False)
+    first.add_argument("jobs", metavar="JOB", nargs="+",
+                       help="the jobs' ids, in the order you want them")
+    first.add_argument("--clear", action="store_true",
+                       help="put each job named back in added order")
+    first.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
                          ("release", "let a held job go"),
