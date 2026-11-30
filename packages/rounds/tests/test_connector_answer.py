@@ -82,6 +82,24 @@ def test_a_pick_is_recorded_through_the_connector_door(kit):  # noqa: F811
     assert "page:connector/" in events()[-1]["record"]
 
 
+def test_accept_reject_done_park_and_unpark_are_recorded(kit):  # noqa: F811
+    comms = Comms()
+    result = answer(comms, [
+        {"item": f"{ROUND} B1.M1", "kind": "accept", "said": "yes, keep it"},
+        {"item": f"{ROUND} B1.W1", "kind": "done", "said": "checked"},
+        {"item": f"{ROUND} Q3", "kind": "park", "said": "later"}])
+    states = [one["state"] for one in result.structured["receipts"]]
+    assert states == ["recorded", "recorded", "recorded"]
+    kinds = [one["type"] for one in events()[-3:]]
+    assert kinds == ["ruling.recorded", "wait.marked", "ruling.recorded"]
+    result2 = answer(comms, [{"item": f"{ROUND} Q3", "kind": "unpark", "said": "back"}])
+    assert result2.structured["receipts"][0]["state"] == "recorded"
+    result3 = answer(comms, [
+        {"item": f"{ROUND} B1.M1", "kind": "reject", "said": "no, drop it"}])
+    # B1.M1 was accepted above, so this reject is refused by the record.
+    assert result3.structured["receipts"][0]["state"] == "refused"
+
+
 def test_a_read_back_entry_is_refused_as_a_kind_the_tool_does_not_take(kit):  # noqa: F811
     before = events()
     result = answer(Comms(), [{"item": f"{ROUND} C1", "kind": "read-back",
