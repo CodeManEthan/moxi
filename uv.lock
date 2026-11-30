@@ -1778,7 +1778,7 @@ dev = [
 
 [[package]]
 name = "moxi-usage"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "packages/usage" }
 dependencies = [
     { name = "moxi" },

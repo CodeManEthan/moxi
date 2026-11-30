@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (unreleased)
+
+- The dearest-sessions line and the page name session harnesses from the core harness
+  table. The plan-limit lines keep their plan names.
 
 - Internal: the harnesses usage reads are named once, in `moxi_usage.harnesses`, and every
   list of them (the `--harness` choices, the page's query values, the connector's, the
