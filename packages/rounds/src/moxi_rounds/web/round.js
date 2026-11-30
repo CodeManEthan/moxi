@@ -27,8 +27,8 @@ var H=globalThis,W=H.ShadowRoot&&(H.ShadyCSS===void 0||H.ShadyCSS.nativeShadow)&
   .inner > * { grid-column: 1 / -1; }
   .labels, .line, .fold { display: grid; grid-template-columns: subgrid; align-items: center; }
   /* A round's box: its lines and folds, each a row of the board's grid inside it. */
-  .box { display: grid; grid-template-columns: subgrid; border: 1px solid var(--moxi-border); border-radius: 6px;
-         margin-bottom: 6px; }
+  .box { box-sizing: border-box; display: grid; grid-template-columns: subgrid;
+         border: 1px solid var(--moxi-border); border-radius: 6px; margin-bottom: 6px; }
   .box > * { grid-column: 1 / -1; }
   .box > :first-child { border-top-left-radius: 5px; border-top-right-radius: 5px; }
   .box > :last-child { border-bottom-left-radius: 5px; border-bottom-right-radius: 5px; }

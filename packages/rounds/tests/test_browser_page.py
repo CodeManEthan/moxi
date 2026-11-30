@@ -160,12 +160,12 @@ def test_the_page_sets_no_style_the_shells_policy_refuses(shell, ui_page):
     panel = open_panel(ui_page)
     mark(panel, "docket").click()
     expect(popover(panel).locator(".question")).to_be_visible()
-    assert popover(panel).bounding_box()["width"] == 560
+    assert popover(panel).bounding_box()["width"] == pytest.approx(560, abs=0.01)
     ui_page.keyboard.press("Escape")
     panel.get_by_role("button", name="1 closed round").click()
     panel.locator(f'.closed [data-name="{SHUT}"]').click()
     expect(popover(panel).locator(".title")).to_have_text("archive")
-    assert popover(panel).bounding_box()["width"] == 460
+    assert popover(panel).bounding_box()["width"] == pytest.approx(460, abs=0.01)
     assert ui_page.evaluate("() => window.refused") == []
 
 
@@ -582,7 +582,7 @@ BOX_EDGES = """(boxes) => boxes.map((box) => {
   const grid = box.parentElement.getBoundingClientRect();
   return { name: box.dataset.box, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
            gridLeft: grid.left, gridRight: grid.right, border: style.borderTopWidth,
-           radius: style.borderTopLeftRadius };
+           radius: style.borderTopLeftRadius, sizing: style.boxSizing };
 })"""
 
 
@@ -601,6 +601,7 @@ def test_each_round_sits_in_one_box(install_page):
     assert len(boxes) == len({box["name"] for box in boxes})
     for box in boxes:
         assert box["border"] == "1px" and box["radius"] == "6px", box
+        assert box["sizing"] == "border-box", box
         # Each box spans the board's grid.
         assert abs(box["left"] - box["gridLeft"]) < 0.5 and abs(box["right"] - box["gridRight"]) < 0.5, box
     for upper, lower in zip(boxes, boxes[1:]):
