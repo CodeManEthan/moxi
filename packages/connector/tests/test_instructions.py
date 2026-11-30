@@ -99,6 +99,26 @@ def test_a_fifo_is_refused_without_waiting_for_a_writer(tmp_path):
     assert time.monotonic() - started < 1
 
 
+@pytest.mark.skipif(os.name == "nt", reason="regular-file symlink behavior is POSIX-only")
+def test_regular_file_symlink_sources_and_targets_are_read(
+        monkeypatch, config_file, tmp_path):
+    monkeypatch.setattr(instructions, "_scan_exact", lambda _text: None)
+    chosen = tmp_path / "instructions"
+    config_file("""
+        [startup.instructions]
+        directory = "{root}"
+    """.format(root=json.dumps(str(chosen))[1:-1]))
+    real = write(tmp_path / "real.md", b"ordinary words\n")
+    source = tmp_path / "source.md"
+    source.symlink_to(real)
+    assert instructions.propose(source).text == "ordinary words\n"
+
+    active = instructions.target_path()
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.symlink_to(real)
+    assert instructions.read_target().text == "ordinary words\n"
+
+
 def test_every_scan_must_complete_unchanged(monkeypatch, tmp_path):
     path = write(tmp_path / "global.md", b"ordinary words\n")
 

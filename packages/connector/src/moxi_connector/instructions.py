@@ -33,10 +33,10 @@ PENDING_DIR = "pending"
 LOCKS_DIR = ".locks"
 VERSION_PATTERN = r"[0-9a-f]{64}"
 
-# These hardening flags are not all available on Windows. Descriptor checks after the
-# open enforce the same file identity and regular-file rules on every platform.
+# These flags are not all available on Windows. Descriptor checks after the open enforce
+# the same file identity and regular-file rules on every platform.
 _OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_BINARY", 0) |
-               getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) |
+               getattr(os, "O_NONBLOCK", 0) |
                getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOINHERIT", 0))
 
 # Control-socket errors outside JSON-RPC's reserved range.

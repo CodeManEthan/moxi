@@ -367,7 +367,10 @@ def walk(root_dir: str, *, cap_bytes: int) -> Iterator[Walked]:
                     if item.name not in WALK_SKIPS:
                         sub_dirs.append((rel, item.path))
                     continue
-                st = item.stat(follow_symlinks=False)
+                # DirEntry.stat reports zero links and inode for ordinary files on
+                # Windows. A direct stat supplies metadata that read_judged can compare
+                # with the opened descriptor.
+                st = os.stat(item.path, follow_symlinks=False)
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > cap_bytes:

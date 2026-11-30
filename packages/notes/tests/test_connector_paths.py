@@ -199,3 +199,44 @@ def test_the_walk_opens_only_files_a_read_would_read(root, tmp_path):
         os.mkfifo(root / "pipe.md")
     found = [w.rel for w in pathrules.walk(str(root), cap_bytes=1 << 20)]
     assert found == ["a.md", "sub/b.md"]
+
+
+def test_the_walk_uses_file_metadata_windows_reports_reliably(root, monkeypatch):
+    write(root, "a.md", b"alpha\n")
+    real_scandir = os.scandir
+
+    class WindowsEntry:
+        def __init__(self, item):
+            self._item = item
+            self.name = item.name
+            self.path = item.path
+
+        def is_symlink(self):
+            return self._item.is_symlink()
+
+        def is_dir(self, *, follow_symlinks=True):
+            return self._item.is_dir(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks=True):
+            st = self._item.stat(follow_symlinks=follow_symlinks)
+            return SimpleNamespace(st_mode=st.st_mode, st_ino=0, st_nlink=0,
+                                   st_size=st.st_size, st_mtime=st.st_mtime)
+
+    class WindowsScandir:
+        def __init__(self, path):
+            self._found = real_scandir(path)
+
+        def __enter__(self):
+            return (WindowsEntry(item) for item in self._found.__enter__())
+
+        def __exit__(self, *args):
+            return self._found.__exit__(*args)
+
+    portable_os = SimpleNamespace(O_RDONLY=os.O_RDONLY, close=os.close, fstat=os.fstat,
+                                  open=os.open, read=os.read, scandir=WindowsScandir,
+                                  stat=os.stat)
+    monkeypatch.setattr(pathrules, "os", portable_os)
+    walked = list(pathrules.walk(str(root), cap_bytes=1 << 20))
+    assert [item.rel for item in walked] == ["a.md"]
+    assert pathrules.read_judged(walked[0].path, walked[0].st,
+                                 cap_bytes=1 << 20) == b"alpha\n"
