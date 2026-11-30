@@ -69,10 +69,9 @@ resolver here returns its path as it would outside a test. A read is never refus
   `PYTEST_VERSION` set, `MOXI_TEST_RUN_PID` naming a live process whose command line is a
   pytest run, or a frame of pytest's entry function or session wrapper on any thread's
   stack. An imported pytest alone is no run.
-- The hook is installed once, in a process that can be under pytest: when this module is
-  imported, or at the first root resolution after, with a pytest variable or
-  `MOXI_TEST_RUN_PID` set or pytest's own package imported. A process with none of those
-  signs gets no hook.
+- The hook is installed once when this module is imported. It does nothing unless a
+  pytest run is active, so a process that later acquires its first run signal has no
+  unguarded write window.
 - A write is what `moxi.writes` reads as one. The guard lets through making a folder and
   setting a folder's mode, owner or times; it refuses, in a real place, `open` for
   writing, creating, appending or truncating, a rename or replace with either end real, a
@@ -800,22 +799,18 @@ _ARMED = False
 
 
 def _arm() -> None:
-    """Install the write guard once, in a process that can be under pytest: a run
-    variable or `MOXI_TEST_RUN_PID` is set, or pytest's own package is imported."""
+    """Install the dormant write guard once, so a later run signal is guarded at once."""
     global _ARMED
     if _ARMED:
         return
-    env = os.environ
-    if ("PYTEST_CURRENT_TEST" in env or "PYTEST_VERSION" in env
-            or _mark.TEST_RUN_PID_ENV in env or "_pytest" in sys.modules):
-        _ARMED = True
-        from . import _guard
+    _ARMED = True
+    from . import _guard
 
-        install = getattr(_guard, "install", None)
-        if install is None:             # `_guard` is being imported: it arms at its end
-            _ARMED = False
-            return
-        install()
+    install = getattr(_guard, "install", None)
+    if install is None:                 # `_guard` is being imported: it arms at its end
+        _ARMED = False
+        return
+    install()
 
 
 __all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",

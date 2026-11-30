@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import _guard, paths
+from moxi import _guard, paths, writes
 from moxi_dev import testing
 
 WINDOWS = sys.platform == "win32"
@@ -400,6 +400,188 @@ def seeded(root: Path) -> tuple[dict[str, str], Path]:
     conn.commit()
     conn.close()
     return env, cfg
+
+
+URI_REFUSAL = """\
+import json, sqlite3, sys
+from pathlib import Path
+from moxi import paths
+target = Path(sys.argv[1])
+try:
+    sqlite3.connect(target.as_uri(), uri=True)
+except paths.UnfencedTest as exc:
+    found = {"refused": True, "path": exc.path}
+else:
+    found = {"refused": False}
+print(json.dumps(found))
+"""
+
+
+def test_a_sqlite_file_uri_is_refused_at_the_native_decoded_path(root):
+    env = stand_in(root)
+    cfg = paths.Layout("launcher").config_dir(env)
+    cfg.mkdir(parents=True)
+    target = cfg / "uri database.sqlite"
+    found = child(URI_REFUSAL,
+                  built(**env, **UNDER_A_TEST, MOXI_REAL_PLACES=handed(env)), str(target))
+    assert found == {"refused": True, "path": os.path.realpath(target)}
+    assert not target.exists()
+
+
+DIR_FD_REFUSAL = """\
+import json, os, sys
+from pathlib import Path
+from moxi import paths
+cfg = Path(sys.argv[1])
+results = {}
+def directory_fd(path):
+    if os.name != "nt":
+        return os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    import ctypes, msvcrt
+    from ctypes import wintypes
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    handle = create(str(path), 0x80000000, 7, None, 3, 0x02000000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+fd = directory_fd(cfg)
+try:
+    for name, action in (
+            ("open", lambda: os.close(os.open("opened", os.O_WRONLY | os.O_CREAT,
+                                               dir_fd=fd))),
+            ("unlink", lambda: os.unlink("removed", dir_fd=fd))):
+        try:
+            action()
+        except paths.UnfencedTest as exc:
+            results[name] = ["refused", exc.path]
+        else:
+            results[name] = ["passed"]
+finally:
+    os.close(fd)
+print(json.dumps(results))
+"""
+
+
+@pytest.mark.skipif(writes._ORIGINAL_OS_OPEN not in os.supports_dir_fd
+                    or os.unlink not in os.supports_dir_fd,
+                    reason="this platform exposes no directory-relative open or unlink")
+def test_dir_relative_open_and_unlink_are_refused_from_the_descriptors_path(root):
+    env = stand_in(root)
+    cfg = paths.Layout("launcher").config_dir(env)
+    cfg.mkdir(parents=True)
+    (cfg / "removed").write_text("sentinel\n")
+    found = child(DIR_FD_REFUSAL,
+                  built(**env, **UNDER_A_TEST, MOXI_REAL_PLACES=handed(env)), str(cfg))
+    assert found == {
+        "open": ["refused", os.path.realpath(cfg / "opened")],
+        "unlink": ["refused", os.path.realpath(cfg / "removed")],
+    }
+    assert not (cfg / "opened").exists()
+    assert (cfg / "removed").read_text() == "sentinel\n"
+
+
+SYMLINK_DOT_DOT = """\
+import json, os, sys
+from pathlib import Path
+from moxi import paths
+safe, cfg, outside = map(Path, sys.argv[1:])
+results = {}
+try:
+    os.remove(safe / "link" / ".." / "sentinel")
+except paths.UnfencedTest as exc:
+    results["into real"] = ["refused", exc.path]
+else:
+    results["into real"] = ["passed"]
+try:
+    os.remove(cfg / "link" / ".." / "sentinel")
+except paths.UnfencedTest as exc:
+    results["out of real"] = ["refused", exc.path]
+else:
+    results["out of real"] = ["passed"]
+print(json.dumps(results))
+"""
+
+
+@POSIX
+def test_no_follow_events_resolve_parent_symlinks_before_dot_dot(root, tmp_path):
+    env = stand_in(root)
+    cfg = paths.Layout("launcher").config_dir(env)
+    (cfg / "sub").mkdir(parents=True)
+    (cfg / "sentinel").write_text("real\n")
+    safe = tmp_path / "safe"
+    safe.mkdir()
+    os.symlink(cfg / "sub", safe / "link")
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "sentinel").write_text("outside\n")
+    os.symlink(outside / "sub", cfg / "link")
+    found = child(SYMLINK_DOT_DOT,
+                  built(**env, **UNDER_A_TEST, MOXI_REAL_PLACES=handed(env)),
+                  str(safe), str(cfg), str(outside))
+    assert found["into real"] == ["refused", os.path.realpath(cfg / "sentinel")]
+    assert found["out of real"] == ["passed"]
+    assert (cfg / "sentinel").read_text() == "real\n"
+    assert not (outside / "sentinel").exists()
+
+
+LATE_SIGNAL = """\
+import json, os, sys
+from pathlib import Path
+from moxi import files, paths
+target = Path(sys.argv[1])
+os.environ["PYTEST_CURRENT_TEST"] = "late.py::test_write (call)"
+try:
+    files.atomic_write(target, "changed\\n")
+except paths.UnfencedTest as exc:
+    found = {"refused": True, "path": exc.path}
+else:
+    found = {"refused": False}
+print(json.dumps(found))
+"""
+
+
+def test_a_run_signal_that_appears_after_the_core_import_has_no_write_window(root):
+    env = stand_in(root)
+    target = paths.Layout("launcher").config_file(env)
+    target.parent.mkdir(parents=True)
+    target.write_text("sentinel\n")
+    found = child(LATE_SIGNAL, built(**env), str(target))
+    assert found["refused"] is True
+    assert Path(found["path"]).parent == target.parent.resolve()
+    assert target.read_text() == "sentinel\n"
+
+
+OVERLAP = """\
+import json, os, sys
+from pathlib import Path
+from moxi import paths
+target = Path(sys.argv[1])
+os.environ["PYTEST_CURRENT_TEST"] = "overlap.py::test_write (call)"
+try:
+    target.write_text("changed\\n")
+except paths.UnfencedTest as exc:
+    found = {"refused": True, "place": exc.place}
+else:
+    found = {"refused": False}
+print(json.dumps(found))
+"""
+
+
+@pytest.mark.parametrize("same_path", [False, True])
+def test_a_harness_place_never_weakens_an_enclosing_moxi_place(root, same_path):
+    moxi_home = root / "moxi"
+    claude = moxi_home / "config" if same_path else moxi_home / "config" / "claude"
+    env = {**stand_in(root), "MOXI_HOME": str(moxi_home),
+           "CLAUDE_CONFIG_DIR": str(claude)}
+    target = claude / "sentinel"
+    target.parent.mkdir(parents=True)
+    target.write_text("sentinel\n")
+    found = child(OVERLAP, built(**env), str(target))
+    assert found["refused"] is True
+    assert target.read_text() == "sentinel\n"
 
 
 @POSIX

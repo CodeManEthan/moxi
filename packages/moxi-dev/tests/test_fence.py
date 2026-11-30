@@ -259,6 +259,34 @@ def _tree_bytes(root: Path) -> dict[str, bytes]:
             for path in root.rglob("*") if path.is_file()}
 
 
+def test_a_swallowed_real_place_refusal_is_recorded_as_fence_error(pytester, tmp_path):
+    stand_in = tmp_path / "stand-in-swallowed"
+    env = _stand_in_start_env(stand_in)
+    target = paths.Layout("launcher").config_file(env)
+    target.parent.mkdir(parents=True)
+    target.write_text("sentinel\n")
+    pytester.makepyfile(test_swallowed=f'''\
+from pathlib import Path
+from moxi import paths
+from moxi_dev.testing import FenceError
+
+def test_swallows_the_real_place_refusal():
+    try:
+        Path({str(target)!r}).write_text("changed\\n")
+    except Exception as exc:
+        assert isinstance(exc, FenceError)
+        assert not isinstance(exc, paths.UnfencedTest)
+    else:
+        raise AssertionError("the write was not refused")
+''')
+    before = _tree_bytes(stand_in)
+    with mock.patch.dict(os.environ, env, clear=True):
+        result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(failed=1)
+    assert "the test fence refused, and the test went on" in result.stdout.str()
+    assert _tree_bytes(stand_in) == before
+
+
 def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
         pytester, tmp_path):
     shutil.copytree(COPIED_NO_CONFTEST, pytester.path, dirs_exist_ok=True)
@@ -285,6 +313,49 @@ def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
     refused_run.assert_outcomes(failed=1, deselected=1)
     text = refused_run.stdout.str()
     assert "UnfencedTest" in text and str(config_dir) in text
+    assert _tree_bytes(stand_in) == before
+
+
+def test_an_xdist_worker_keeps_the_controllers_custom_real_places(pytester, tmp_path):
+    stand_in = tmp_path / "stand-in-xdist"
+    env = {**_stand_in_start_env(stand_in),
+           "CLAUDE_CONFIG_DIR": str(stand_in / "custom claude")}
+    launcher = paths.Layout("launcher").config_file(env)
+    claude = Path(env["CLAUDE_CONFIG_DIR"]) / "sentinel"
+    for target in (launcher, claude):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("sentinel\n")
+    before = _tree_bytes(stand_in)
+    pytester.makeconftest(f'''\
+import json
+import os
+from pathlib import Path
+import pytest
+from moxi import files, paths
+
+pytest_plugins = ["moxi_dev.testing"]
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    node.workerinput["controller_places"] = os.environ[paths.REAL_PLACES_ENV]
+
+@pytest.fixture(scope="module", autouse=True)
+def writes_in_a_wider_fixture(request):
+    handed = os.environ[paths.REAL_PLACES_ENV]
+    assert handed == request.config.workerinput["controller_places"]
+    assert "CLAUDE_CONFIG_DIR" not in os.environ
+    assert {str(Path(env["CLAUDE_CONFIG_DIR"]).resolve())!r} in {{
+        place["path"] for place in json.loads(handed)}}
+    for target in (Path({str(launcher)!r}), Path({str(claude)!r})):
+        with pytest.raises(paths.UnfencedTest) as caught:
+            files.atomic_write(target, "changed\\n")
+        assert caught.value.path.startswith({str(stand_in)!r})
+''')
+    probe = "def test_the_worker_runs(worker_id):\n    assert worker_id != 'master'\n"
+    pytester.makepyfile(test_worker_one=probe, test_worker_two=probe)
+    with mock.patch.dict(os.environ, env, clear=True):
+        done = under_claude(pytester.path, "-n", "2", "--dist", "loadfile")
+    passed(done, 2)
     assert _tree_bytes(stand_in) == before
 
 

@@ -291,9 +291,11 @@ def real_places(snapshot: Mapping[str, str], *, clean: bool,
         found += places_of(snapshot, account=False)
     else:
         found += read_handed(handed) or []
-    kept: dict[str, Place] = {}
+    kept: dict[tuple[str, str, str, str], Place] = {}
     for place in found:
-        kept.setdefault(_key(place.path), place)
+        # Two resolvers may name the same path with different protection. Keep every
+        # policy: an overlapping harness or unit place cannot replace a Moxi place.
+        kept.setdefault((_key(place.path), place.group, place.kind, place.name), place)
     return list(kept.values())
 
 
@@ -313,6 +315,18 @@ def place_of(path: str, places: Iterable[Place]) -> Place | None:
             if best is None or len(place.path) > len(best.path):
                 best = place
     return best
+
+
+def places_for(path: str, places: Iterable[Place]) -> tuple[Place, ...]:
+    """Every place that encloses `path`, innermost first."""
+    key = _key(path)
+    sep = "\\" if paths._WINDOWS else os.sep
+    found = []
+    for place in places:
+        root = _key(place.path)
+        if key == root or key.startswith(root.rstrip(sep) + sep):
+            found.append(place)
+    return tuple(sorted(found, key=lambda place: len(place.path), reverse=True))
 
 
 # -- the guard ---------------------------------------------------------------------------
@@ -356,6 +370,7 @@ def install() -> None:
             STATE.short_dir = None
     if STATE.clean:
         os.environ[paths.REAL_PLACES_ENV] = json.dumps([p.as_dict() for p in places])
+    writes.install_open_wrapper()
     sys.addaudithook(_audit)
 
 
@@ -390,19 +405,21 @@ def _judge(event: str, args: tuple, caller) -> None:
         judged = _long_path(path)
         if judged is None:
             continue
-        place = place_of(judged, STATE.places)
-        if place is None:
+        enclosing = places_for(judged, STATE.places)
+        if not enclosing:
             continue
         if found.call in _DIR_ATTRS and os.path.isdir(path):
             continue
         signal = paths.running_under_pytest()
         if signal is None:
             return
-        if place.group != MOXI:
-            if not moxi_code_on_stack(caller):
-                continue
-            if place.group == UNITS and _lifted():
-                continue
+        moxi_code = moxi_code_on_stack(caller)
+        place = next((candidate for candidate in enclosing
+                      if candidate.group == MOXI
+                      or (moxi_code and not (candidate.group == UNITS and _lifted()))),
+                     None)
+        if place is None:
+            continue
         raise paths.UnfencedTest(refusal(found.call, path, place, signal,
                                          clean=STATE.clean),
                                  call=found.call, path=path, place=place.name,

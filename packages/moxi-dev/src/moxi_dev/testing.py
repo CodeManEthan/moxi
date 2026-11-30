@@ -94,7 +94,8 @@ own `pytest.MonkeyPatch`, so a test's undo or environment patch restores the fen
 not the operator's. The hook sees this process only: a subprocess gets the fenced
 environment but not the hook. Paths are judged after
 symlinks resolve (a link inside tmp to a place outside is outside); a name relative to a
-`dir_fd` is resolved through `/proc/self/fd` and let through where that can't be read.
+`dir_fd` is resolved from the descriptor on Linux, macOS and Windows and let through
+where the descriptor can't be read.
 
 The run-level clear. The fence above empties each test's environment, but a fixture of
 wider scope, collection and the processes they start see the run's own. So at its

@@ -34,7 +34,8 @@ def test_a_run_without_the_fence_fails_every_test_at_setup(tmp_path):
     (copy / "test_probe.py").write_text(PROBE, encoding="utf-8")
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rE", str(copy)],
-        cwd=copy, capture_output=True, text=True, timeout=120, check=False)
+        cwd=copy, env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        capture_output=True, text=True, timeout=120, check=False)
     out = done.stdout + done.stderr
     assert done.returncode != 0, out
     assert "2 errors" in out, out
@@ -238,7 +239,10 @@ def test_a_borrowed_or_unfenced_test_elsewhere_writes_nothing_of_rounds(fence, t
 
     def run(name: str, text: str, *options: str, pythonpath: bool = True) -> str:
         (away / name).write_text(text, encoding="utf-8")
-        child_env = {**env, "PYTHONPATH": str(HERE)} if pythonpath else env
+        child_env = dict(env)
+        child_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        if pythonpath:
+            child_env["PYTHONPATH"] = str(HERE)
         done = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-rE", "-p", "no:cacheprovider",
              "--basetemp", str(tmp_path / f"basetemp-{name[:-3]}"), *options,

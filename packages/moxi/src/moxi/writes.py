@@ -28,10 +28,12 @@ The paths each event writes:
 - `socket.bind` of an `AF_UNIX` socket to a filesystem path: the socket's name, its
   last part not followed.
 
-A name relative to a `dir_fd` is resolved through `/proc/self/fd`, and a name relative
-to the working directory against it; a `dir_fd` that can't be read names no path. On
-Windows a long-form path (`\\\\?\\C:\\...`) is given as the plain path it names
-(`plain`).
+A name relative to a `dir_fd` is resolved from the descriptor on Linux, macOS and
+Windows, and a name relative to the working directory against it; a `dir_fd` that can't
+be read names no path. `os.open` is wrapped when the guard installs because its audit
+event omits the descriptor; the wrapper makes it visible to every audit hook while the
+call runs. On Windows a long-form path (`\\\\?\\C:\\...`) is given as the plain path
+it names (`plain`).
 
 Standard library only, and nothing heavy imported at module level, since a hook reads
 every event through it.
@@ -42,6 +44,7 @@ from __future__ import annotations
 import ntpath
 import os
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -50,6 +53,9 @@ from dataclasses import dataclass
 WINDOWS = os.name == "nt"
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+_OPEN_CONTEXT = threading.local()
+_ORIGINAL_OS_OPEN = os.open
+_OS_OPEN_WRAPPED = False
 
 
 @dataclass(frozen=True)
@@ -90,15 +96,72 @@ def from_event(event: str, args: tuple) -> Write | None:
     return Write(event, found) if found else None
 
 
+def install_open_wrapper() -> None:
+    """Make `os.open`'s `dir_fd` visible while its otherwise incomplete audit event
+    runs. Idempotent; the core guard calls this before adding its hook."""
+    global _OS_OPEN_WRAPPED
+    if _OS_OPEN_WRAPPED:
+        return
+
+    def guarded_open(path, flags, mode=0o777, *, dir_fd=None):
+        stack = getattr(_OPEN_CONTEXT, "dir_fds", None)
+        if stack is None:
+            stack = []
+            _OPEN_CONTEXT.dir_fds = stack
+        stack.append(dir_fd)
+        try:
+            if dir_fd is None:
+                return _ORIGINAL_OS_OPEN(path, flags, mode)
+            return _ORIGINAL_OS_OPEN(path, flags, mode, dir_fd=dir_fd)
+        finally:
+            stack.pop()
+
+    os.open = guarded_open
+    _OS_OPEN_WRAPPED = True
+
+
 # -- resolving a path ------------------------------------------------------------------
 
 def _fd_path(dir_fd: object) -> str | None:
     if dir_fd is None or dir_fd == -1:
         return os.getcwd()
     try:
-        return os.readlink(f"/proc/self/fd/{int(dir_fd)}")  # type: ignore[call-overload]
-    except (OSError, ValueError, TypeError):
+        fd = int(dir_fd)  # type: ignore[call-overload]
+    except (ValueError, TypeError, OverflowError):
         return None
+    if sys.platform == "darwin":
+        try:
+            import fcntl
+
+            value = fcntl.fcntl(fd, 50, b"\0" * 1024)  # F_GETPATH
+            path = os.fsdecode(value).split("\0", 1)[0]
+            return path or None
+        except (OSError, TypeError, ValueError):
+            return None
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+
+            get_path = ctypes.WinDLL("kernel32", use_last_error=True) \
+                .GetFinalPathNameByHandleW
+            get_path.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD,
+                                 wintypes.DWORD)
+            get_path.restype = wintypes.DWORD
+            buffer = ctypes.create_unicode_buffer(32768)
+            size = get_path(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
+            return plain(buffer.value) if 0 < size < len(buffer) else None
+        except (OSError, ValueError, TypeError):
+            return None
+    for name in (f"/proc/self/fd/{fd}", f"/dev/fd/{fd}"):
+        try:
+            path = os.readlink(name)
+        except OSError:
+            continue
+        if os.path.isabs(path):
+            return path
+    return None
 
 
 def _resolve(path: object, dir_fd: object = None, *, follow: bool = True) -> str | None:
@@ -118,7 +181,9 @@ def _resolve(path: object, dir_fd: object = None, *, follow: bool = True) -> str
         text = os.path.join(base, text)
     if follow:
         return plain(os.path.realpath(text))
-    head, tail = os.path.split(os.path.normpath(text))
+    # Split before resolving: `link/../name` follows link and then walks back from its
+    # target. Lexically collapsing the `..` first would judge a different destination.
+    head, tail = os.path.split(text)
     return plain(os.path.join(os.path.realpath(head), tail))
 
 
@@ -132,10 +197,36 @@ def _one(path: str | None) -> tuple[str, ...]:
 
 
 def _on_open(args: tuple) -> tuple[str, ...]:
-    path, mode, flags = (args + (None, None, None))[:3]
+    path, mode, flags, dir_fd = (args + (None, None, None, None))[:4]
+    stack = getattr(_OPEN_CONTEXT, "dir_fds", ())
+    if len(args) < 4 and stack:
+        dir_fd = stack[-1]
     writes = ((isinstance(mode, str) and any(c in mode for c in "wax+"))
               or (isinstance(flags, int) and bool(flags & _WRITE_FLAGS)))
-    return _one(_resolve(path)) if writes else ()
+    return _one(_resolve(path, dir_fd)) if writes else ()
+
+
+def _sqlite_uri_path(database: str) -> str | None:
+    """The native path SQLite opens for a `file:` URI, after URI decoding."""
+    from urllib.parse import unquote_to_bytes, urlsplit
+
+    parts = urlsplit(database)
+    try:
+        path = os.fsdecode(unquote_to_bytes(parts.path))
+    except (TypeError, UnicodeError):
+        return None
+    if not path:
+        return None
+    if WINDOWS:
+        if parts.netloc and parts.netloc.lower() != "localhost":
+            return "\\\\" + parts.netloc + path.replace("/", "\\")
+        if len(path) >= 3 and path[0] == "/" and path[1].isalpha() \
+                and path[2] == ":":
+            path = path[1:]
+        return path.replace("/", "\\")
+    if parts.netloc and parts.netloc.lower() != "localhost":
+        return f"//{parts.netloc}{path}"
+    return path
 
 
 def _on_sqlite(args: tuple) -> tuple[str, ...]:
@@ -152,8 +243,8 @@ def _on_sqlite(args: tuple) -> tuple[str, ...]:
         parts = urlsplit(database)
         if parse_qs(parts.query).get("mode", [""])[-1] in ("ro", "memory"):
             return ()
-        database = parts.path
-        if not database:
+        database = _sqlite_uri_path(database)
+        if database is None:
             return ()
     return _one(_resolve(database))
 
