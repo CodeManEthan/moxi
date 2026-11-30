@@ -24,7 +24,7 @@ launched.
     moxi launcher relaunch --status RUN [--json]
     moxi launcher relaunch --stop RUN [--json]
     moxi launcher relaunch --from-record RUN [--json]
-    moxi launcher exit-session SESSION_ID [--dry-run] [--json]
+    moxi launcher exit-session SESSION_ID|REQUEST_ID [--dry-run] [--json]
     moxi launcher exits [--limit N] [--before TIME] [--json]
     moxi launcher sessions [--limit N] [--before TIME] [--json]
     moxi launcher resume SESSION_ID [--slot N] [--brief TEXT | --brief-file FILE | --plain]
@@ -36,7 +36,7 @@ launched.
     moxi launcher keep-warm --session ID [--dry-run] [--json]
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
-    moxi launcher show [SESSION_ID] [--json]
+    moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
     moxi launcher queue add --brief-file FILE [--id ID] [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
@@ -44,6 +44,7 @@ launched.
                       [--wall-clock-s N] [--again JOB] [--declaration ID] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
+    moxi launcher queue first JOB [JOB...] [--clear] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
     moxi launcher queue release JOB [--json]
@@ -90,8 +91,10 @@ and list this session's named holds. `show` shows a launched session's relaunch,
 and keep-warm state, and whether it needs a look.
 
 `queue add` queues a launch to wait its turn: a brief, copied in, and the launch's settings
-beside it. `queue show` shows one job, `queue hold` and `release` hold a waiting job by hand
-and let it go, and `queue remove` takes a job out (`--end` ends a running job's run first).
+beside it. `queue first` puts the jobs named ahead of the others that wait, in that order,
+and `--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
+`release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
+(`--end` ends a running job's run first).
 
 `run` and `preview` keep what this parser does not know as `rest`, and read it again
 against the catalog of the harness the launch starts: the one `--harness` names, else the
@@ -342,13 +345,14 @@ def _log(args: argparse.Namespace, prog: str) -> int:
         print("no launches", file=sys.stderr)
         return codes.OK
     after = store.stale_after_s()
-    for row in rows:
-        print(log_line(row, stale=row.stale(after)))
+    for row, end in rows:
+        print(log_line(row, stale=row.stale(after), end=end))
     return codes.OK
 
 
-def _log_rows(limit: int | None, before: str | None) -> list:
-    from . import store
+def _log_rows(limit: int | None, before: str | None
+              ) -> list[tuple[store.LaunchRow, str | None]]:
+    from . import live, store
 
     try:
         conn = store.connect(create=False)
@@ -357,7 +361,8 @@ def _log_rows(limit: int | None, before: str | None) -> list:
     except core_store.StoreError:
         return []
     try:
-        return store.log(conn, limit=limit, before=before)
+        return [(row, live.end_words(conn, row))
+                for row in store.log(conn, limit=limit, before=before)]
     finally:
         conn.close()
 
@@ -412,12 +417,15 @@ def table_line(table: str, row) -> str:
     return f"{row.opened_at[:19]}Z  {row.name}  launch {row.request_id}  {shut}"
 
 
-def log_line(row, *, stale: bool = False) -> str:
+def log_line(row, *, stale: bool = False, end: str | None = None) -> str:
     """One launch as `log` prints it: when, request id, harness and target, the state
-    (its reason, and whether it reads as stale), the preset and the directory."""
+    (its reason, whether it reads as stale, and how its process ended), the preset and
+    the directory."""
     state = row.state + (f" ({row.reason})" if row.reason else "")
     if stale:
         state += ", stale"
+    if end:
+        state += f", {end}"
     preset = f"{row.preset_kind}.{row.preset_name}" if row.preset_name else "-"
     return (f"{row.created_at[:19]}Z  {row.request_id}  {row.harness}/{row.target}  "
             f"{state}  {preset}  {row.cwd}")
@@ -696,7 +704,10 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
             elif row["name"] == catalog.EXTRA:
                 where = "the words after --"
             elif not row["offered"]:
-                where = row["unoffered"] or f"needs {row['requires']}"
+                needs = row["requires"]
+                if isinstance(needs, list):
+                    needs = " and ".join(needs)
+                where = (row["unoffered"] or (f"needs {needs}" if needs else "retired")) + "."
             else:
                 where = row["option"] or ""
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
@@ -990,6 +1001,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
         from . import tick
 
         return _said(tick.listing(), args, shown=True)
+    if args.action == "first":
+        return _said(queue.move_first(args.jobs, clear=args.clear), args)
     if args.action == "show":
         return _said(queue.show(args.job), args, shown=True)
     if args.action == "hold":
@@ -1243,8 +1256,12 @@ def _act_parsers(verbs) -> None:
         "exit-session", help="exit a launched session", allow_abbrev=False,
         description="Exit a session the launcher launched, once it is quiet: Claude Code "
                     "through turns, its exit dialog answered too in a slot; Codex under "
-                    "turns' Codex host by stopping the host.")
-    exit_session.add_argument("session_id", metavar="SESSION_ID", help="the session to exit")
+                    "turns' Codex host by stopping the host. A plain harness's launch "
+                    "(Grok) has no turns session: its process tree is ended at once, "
+                    "TERM then KILL after 2 s.")
+    exit_session.add_argument("session_id", metavar="SESSION_ID|REQUEST_ID",
+                              help="the session to exit: its session id, or its launch's "
+                                   "request id")
     exit_session.add_argument("--dry-run", action="store_true",
                               help="take the checks and the quiet read; exit nothing")
     exit_session.add_argument("--json", action="store_true", help="print one JSON object")
@@ -1369,9 +1386,12 @@ def _act_parsers(verbs) -> None:
     state = verbs.add_parser(
         "show", help="show a launched session's state", allow_abbrev=False,
         description="Show a launched session's relaunch, recycle and keep-warm state, and "
-                    "whether it needs a look. With no SESSION_ID, this session's.")
-    state.add_argument("session_id", nargs="?", metavar="SESSION_ID",
-                       help="the session; this one when left out")
+                    "whether it needs a look. A launch with no session id is named by its "
+                    "request id. With no SESSION_ID, this session's.")
+    state.add_argument("session_id", nargs="?", metavar="SESSION_ID|REQUEST_ID",
+                       help="the session: its session id, or its launch's request id (a "
+                            "launch with no session id, such as a Grok launch, is named by "
+                            "its request id); this one when left out")
     state.add_argument("--json", action="store_true", help="print one JSON object")
 
 
@@ -1380,7 +1400,7 @@ def _queue_parsers(verbs) -> None:
     from . import rotation
 
     queue = verbs.add_parser(
-        "queue", help="queue a launch, or show, hold, release or remove a queued job",
+        "queue", help="queue a launch, or show, order, hold, release or remove a queued job",
         allow_abbrev=False,
         description="The run queue: launches waiting their turn, started by the queue's "
                     "timer on a rotation entry with room.")
@@ -1393,7 +1413,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--brief-file", metavar="FILE", help="the brief (required unless "
                      "--again copies one)")
     add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
-                     "and '-'; default the brief's file stem, then -<n>")
+                     "and '-', not ending in '.' nor a Windows device name such as CON; "
+                     "default the brief's file stem, then -<n>")
     add.add_argument("--harness", metavar="H[,H...]",
                      help="the harnesses it may run on, in the order you prefer them, "
                           "comma-separated; or any (the default), every rotation entry")
@@ -1411,8 +1432,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--after", metavar="ID", action="append",
                      help="launch only once that job ended done (repeatable)")
     add.add_argument("--pre-merge", metavar="REF", action="append",
-                     help="merge these into the folder before the first run; refused "
-                          "for now (not-yet)")
+                     help="merge these refs into the folder before the first run "
+                          "(repeatable); a conflict is left for the job")
     add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
                      "(the default) or folder")
     add.add_argument("--chain", metavar="C", help="the chain its end notices count in; "
@@ -1445,6 +1466,15 @@ def _queue_parsers(verbs) -> None:
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")
         one.add_argument("--json", action="store_true", help="print one JSON object")
+    first = actions.add_parser(
+        "first", help="put the jobs named ahead of every other job that waits, in the "
+                      "order given; --clear puts them back in added order",
+        allow_abbrev=False)
+    first.add_argument("jobs", metavar="JOB", nargs="+",
+                       help="the jobs' ids, in the order you want them")
+    first.add_argument("--clear", action="store_true",
+                       help="put each job named back in added order")
+    first.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
                          ("release", "let a held job go"),

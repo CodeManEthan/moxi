@@ -166,9 +166,9 @@ def test_a_round_with_a_question_open_closes_on_the_ruling_that_answers_the_last
     verdict(round_dir)
     assert waits(round_dir) == ("question Q1, open", "question Q2, open")
 
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert status(round_dir) == "open"
-    rule("Q2", text="They do not.")
+    rule("Q2", text="They do not.", said="the operator's words")
 
     assert types(round_dir)[-2:] == ["ruling.recorded", "round.closed"]
     assert status(round_dir) == "closed"
@@ -182,7 +182,7 @@ def test_a_parked_question_keeps_a_round_open_until_it_is_ruled(round_dir):
     assert waits(round_dir) == ("question Q1, parked",)
     assert status(round_dir) == "open"
 
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert status(round_dir) == "closed"
 
 
@@ -271,7 +271,7 @@ def test_a_skip_of_the_retro_taken_back_keeps_the_round_open_again(opened, capsy
 
     assert waits(round_dir) == ("step retro, not-due", "question Q1, open")
     assert "step: retro, not-due\n" in run(capsys, "show", ROUND)
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert status(round_dir) == "open"
 
 
@@ -382,7 +382,7 @@ def test_a_ratify_setting_of_off_or_a_skip_of_ratify_lets_an_unruled_major_past(
         write_config(FLOWS + '\n[defaults]\nratify = "off"\n')
         assert closing.waits(folded(round_dir), ratify="off") == ()
         # The next write reads the setting and closes the round.
-        rule(text="a placeholder ruling")
+        rule(text="a placeholder ruling", said="the operator's words")
     else:
         rule("skip:ratify")
     assert status(round_dir) == "closed"
@@ -548,7 +548,7 @@ def test_a_close_under_ratify_off_says_a_major_was_not_put_to_the_operator(
     ratify(write_config, "off")
     built(round_dir, decisions=[("M1", "major")])
 
-    printed = run(capsys, "rule", ROUND, "--text", "a placeholder ruling", "--record",
+    printed = run(capsys, "rule", ROUND, "--text", "a placeholder ruling", "--said", "the operator's words", "--record",
                   PTR)
 
     assert printed.splitlines()[-2:] == [
@@ -594,7 +594,7 @@ def test_the_ruling_that_answers_the_last_question_says_it_closed_the_round(
         "# A design\n\n```toml rounds\n" + question("Q1", blocks='"none"')
         + "\n```\n", encoding="utf-8")
     assert CLOSED_LINE not in run(capsys, "fold", ROUND).splitlines()
-    assert run(capsys, "rule", ROUND, "Q1", "--text", "They do.", "--record",
+    assert run(capsys, "rule", ROUND, "Q1", "--text", "They do.", "--said", "the operator's words", "--record",
                PTR).splitlines()[-1] == CLOSED_LINE
 
 
@@ -744,7 +744,7 @@ def test_a_closed_round_takes_no_new_work(closed):
     with pytest.raises(Refused):
         fold(closed)
     with pytest.raises(Refused):
-        rule(text="A new ruling.")
+        rule(text="A new ruling.", said="the operator's words")
     with pytest.raises(Refused):
         dropping.drop(ROUND, by="operator", record=PTR, run_by="planner")
 

@@ -144,7 +144,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
-                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched)
+                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
+                             handoff_to=values.get("handoff_to") or None)
     if text is not None and mode.prompt is None:
         raise NoFirstTurn("brief", f"{mode.words} takes no first turn",
                           "leave the brief and the handoff out, or launch another target")
