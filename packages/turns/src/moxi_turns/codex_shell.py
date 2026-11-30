@@ -170,6 +170,8 @@ def command_line(argv: list[str], shell: HookShell | str) -> str:
             reason = "cmd expands %NAME% even inside quotes"
         elif kind == CMD and '"' in word:
             reason = "cmd can't take a double quote inside a quoted word"
+        elif kind == CMD and any(char in word for char in "&|<>^"):
+            reason = "cmd treats &, |, <, > and ^ as command syntax"
         elif kind in {POWERSHELL, CMD} and (" " in word or "\t" in word) \
                 and word.endswith("\\"):
             reason = "a quoted word that ends in a backslash loses its closing quote on " \

@@ -69,7 +69,7 @@ def test_the_powershell_form_is_exact():
 
 
 def test_the_cmd_form_is_list2cmdline():
-    argv = ["C:\\a b\\ping.exe", "it's", "Zoë", "a&b"]
+    argv = ["C:\\a b\\ping.exe", "it's", "Zoë", "plain"]
     assert codex_shell.command_line(argv, codex_shell.CMD) == subprocess.list2cmdline(argv)
 
 
@@ -83,7 +83,7 @@ def test_split_command_reads_each_form_back():
     command = codex_shell.command_line(powershell, codex_shell.POWERSHELL)
     assert codex_shell.split_command(command, windows=False) == powershell
     assert codex_shell.split_command(command, windows=True) == powershell
-    cmd = ["C:\\a b\\ping.exe", "it's", "Zoë", "a&b", "back\\\\slash"]
+    cmd = ["C:\\a b\\ping.exe", "it's", "Zoë", "plain", "back\\\\slash"]
     assert codex_shell.split_command(
         codex_shell.command_line(cmd, codex_shell.CMD), windows=True
     ) == cmd
@@ -128,6 +128,14 @@ def test_each_form_refuses_the_words_its_shell_cant_carry(kind, word):
     with pytest.raises(codex_shell.CommandFormError) as named:
         codex_shell.command_line(["50%"], shell)
     assert "cmd.exe" in str(named.value)
+
+
+@pytest.mark.parametrize("character", "&|<>^")
+def test_the_cmd_form_refuses_command_metacharacters_without_a_space(character):
+    word = f"C:\\R{character}D\\moxi-turns-ping.exe"
+    with pytest.raises(codex_shell.CommandFormError) as caught:
+        codex_shell.command_line([word], codex_shell.CMD)
+    assert repr(word) in str(caught.value)
 
 
 def test_a_trailing_backslash_without_a_space_and_any_word_under_posix_are_written():
