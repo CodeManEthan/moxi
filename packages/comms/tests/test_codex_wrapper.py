@@ -15,7 +15,6 @@ import os
 import subprocess
 import sys
 import textwrap
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -374,27 +373,6 @@ def test_a_daemon_that_is_not_running_is_tempfail_before_the_host_starts(fake_ho
     assert not any(codex_wrapper.sessions_dir().glob("codex-*"))
 
 
-def test_an_early_adapter_failure_keeps_instructions_until_the_host_ends(tmp_path):
-    session_dir = tmp_path / "codex-session"
-    session_dir.mkdir()
-    instructions = session_dir / "instructions.md"
-    instructions.write_text("layer one")
-    launch = SimpleNamespace(dir=session_dir, claim_socket=tmp_path / "claim.sock")
-    handle, alive = os.pipe()
-    cleanup = threading.Thread(
-        target=codex_wrapper._remove_after_host, args=(launch, handle), daemon=True)
-    cleanup.start()
-    try:
-        assert instructions.read_text() == "layer one"
-        assert cleanup.is_alive(), "cleanup waits while the host can still read the file"
-    finally:
-        os.close(alive)
-    cleanup.join(PROC_WAIT_S)
-    os.close(handle)
-    assert not cleanup.is_alive()
-    assert not session_dir.exists()
-
-
 # ------------------------------------------------------------- nobody waits for the word
 
 def codex_adapter(rig, tmp_path):
@@ -406,6 +384,19 @@ def codex_adapter(rig, tmp_path):
                        cwd=str(tmp_path), thread_file=codex_threads.path("planner@proj-a"))
     return CodexAdapter(agent, harness_pid=4242, autoreconnect=False, clock=rig.clock,
                         status_sink=lambda text: None, exit_hook=lambda: None)
+
+
+def test_an_adapter_startup_failure_names_its_cause(caplog):
+    from moxi_comms.adapters import word
+
+    cause = RuntimeError("stops.handle refused: another connection handles this session")
+    said = []
+    adapter = SimpleNamespace(agent=SimpleNamespace(qualified="planner@proj-a"))
+    code = codex_wrapper._startup_failure(
+        adapter, cause, lambda kind, why: said.append((kind, why)))
+    assert code == moxi_exit.ERROR
+    assert said == [(word.FAILED, str(cause))]
+    assert f"Codex adapter for planner@proj-a failed during startup: {cause}" in caplog.text
 
 
 def test_an_adapter_whose_bound_cant_be_delivered_lets_the_name_go(rig, tmp_path):

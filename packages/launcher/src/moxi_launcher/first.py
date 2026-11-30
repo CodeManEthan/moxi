@@ -308,8 +308,9 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
     outcome to its row.
 
     The sender waits for turns to say the session is ready, up to `ready_wait_s`
-    (`ready.wait_s`): by the minted session id for Claude, by `pid` for Codex under turns'
-    host (`pid` defaults to the row's). For Codex it records the session id turns names.
+    (`ready.wait_s`): by the minted session id for Claude, by exact harness pid for Codex
+    under turns' host (`pid` defaults to the row's). For Codex it records the session id
+    turns names.
     It then claims the send (`sending`), hands turns the text with the launch's `ref`, and
     waits for the delivery to start, up to `first_wait_s` (`first.wait_s`). `turns`
     defaults to `turns_api()`.
@@ -381,7 +382,7 @@ def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
         pid = row.pid if pid is None else pid
         if not pid:
             return "no process to find the Codex host by"
-        where = {"pid": pid}
+        where = {"harness_pid": pid}
     else:
         if not row.session_id:
             return "no session id to find the session by"

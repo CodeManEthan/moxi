@@ -831,10 +831,7 @@ def serve(adapter, handle: int, *, say=None) -> int:
             log.warning("%s", exc)
             return moxi_exit.TEMPFAIL
         except Exception as exc:                              # noqa: BLE001
-            log.warning("the launch of %s failed: %s", adapter.agent.qualified, exc)
-            word = word_for(exc)
-            say(word, str(exc))
-            return exit_of(word)
+            return _startup_failure(adapter, exc, say)
         log.info("adapter for codex host pid %s is up (pid %d)", adapter.harness_pid,
                  os.getpid())
         wait_for_exit(handle, stopping)
@@ -844,6 +841,15 @@ def serve(adapter, handle: int, *, say=None) -> int:
         return 0
     finally:
         adapter.stop()
+
+
+def _startup_failure(adapter, exc: BaseException, say) -> int:
+    """Log an adapter startup failure with its cause and give that cause to the wrapper."""
+    log.warning("the Codex adapter for %s failed during startup: %s",
+                adapter.agent.qualified, exc)
+    word = word_for(exc)
+    say(word, str(exc))
+    return exit_of(word)
 
 
 def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle: int,
@@ -876,16 +882,7 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle: int,
         return serve(adapter, handle, say=say)
     finally:
         say(FAILED, "the adapter ended")
-        _remove_after_host(launch, handle)
-
-
-def _remove_after_host(launch: Launch, handle: int) -> None:
-    """Keep the launch files while the host process can still read them, then remove
-    them after it ends."""
-    from .claude_adapter import wait_for_exit
-
-    wait_for_exit(handle)
-    _remove(launch)
+        _remove(launch)
 
 
 def _remove(launch: Launch) -> None:
