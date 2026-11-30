@@ -230,6 +230,25 @@ def test_a_red_stacked_batch_reruns_then_waits_for_the_batch_below(
     assert not any(ref == "ci/main" for _commit, ref in fake.pushes)
 
 
+def test_a_red_stack_compares_its_recorded_base_after_main_moves_again(
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
+    lower, upper = make_stack(ready, fake, lander_pass)
+    red_upper_while_lower_runs(lower, upper, fake, lander_pass)
+    pass_obj(fake).land(lower, target="main")
+    queue_file.append("proj-a", {
+        "event": queue_file.GREEN, "head": upper.main, "run": ["202"]})
+    repo.commit("later.txt", "main moved after the lower batch landed")
+
+    lander_pass(4.0)
+
+    assert queue().batch(lower.id).why == batching.LANDED_WHY
+    assert queue().batch(upper.id).why == batching.RED_WHY
+    assert queue().member(OTHER, "B1").state == queue_file.EJECTED
+    assert upper.main not in fake.full_reads
+    assert not any(ref == "ci/main" for _commit, ref in fake.pushes)
+
+
 def test_a_green_stack_lands_through_the_lower_batchs_carry(
         repo, ready, fake, lander_pass, configure, tmp_path):
     log_path, answers = install_reach(

@@ -775,7 +775,10 @@ class _Pass:
                 self.wait(f"the batch below, {below.id}, to land", batch, on=below.id)
                 return
         moved = QueueGit(self.root).branch(target) not in (None, batch.main)
-        if batch.on is not None and moved:
+        below_carried = (batch.on is not None and below is not None
+                         and any(one.get("kind") == CARRY
+                                 and one.get("carried") is True for one in below.runs))
+        if below_carried and moved:
             self.end_batch(batch, MOVED_WHY)
             return
         own = self.target_failures(batch, local=local_red, push=not moved)
