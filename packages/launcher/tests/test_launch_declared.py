@@ -43,6 +43,13 @@ def work(tmp_path) -> Path:
 def no_exec(monkeypatch):
     seen = []
     monkeypatch.setattr(targets, "_execve", lambda command, argv, env: seen.append(argv))
+    if sys.platform == "win32":
+        def start_child(self, launch):
+            targets._on_started(launch.conn, launch.request_id, os.getpid())
+            seen.append(list(launch.argv))
+            return targets.Started("started", exits.OK, pid=os.getpid())
+
+        monkeypatch.setattr(targets.Terminal, "_start_child", start_child)
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -158,8 +165,6 @@ def test_a_launch_with_no_identity_and_no_seat_is_refused_other_name(work, harne
     assert read("r1") is None
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="a named launch runs comms' wrapper, which forks and takes a pidfd")
 def test_a_scoped_launch_matches_a_declaration_of_its_name_at_scope(work, harness,
                                                                    no_exec, free_comms):
     mark = declare("planner@moxi")
