@@ -375,7 +375,7 @@ def handoff(args: tuple) -> None:
     env = args[3]
     if not isinstance(env, dict) or _mark.STARTED_BY_ENV not in env:
         return
-    value = os.environ.get(paths.REAL_PLACES_ENV)
+    value = os.environ.get("MOXI_REAL_PLACES")
     if value is not None:
         env.setdefault(paths.REAL_PLACES_ENV, value)
 
