@@ -386,8 +386,10 @@ seconds it waited in all. It goes to the path in
 `moxi-dev/durations.json` in pytest's cache directory; with neither (the cache plugin
 off) nothing is written. While the run is live, its controller flushes each phase's
 node id, outcome, elapsed seconds and failure text beside that file in a partial JSONL
-report. A completed run replaces it with `durations.json`; a run ended at its bound
-leaves the partial report for the check's cutoff summary and CI artifact.
+report of its own, named for its process and run, so overlapping controllers never
+share one. A completed run removes only its own report and replaces the durations
+file with `durations.json`; a run ended at its bound leaves its partial report for
+the check's cutoff summary and CI artifact, which find it beside the durations file.
 
 Stacks. With `MOXI_TEST_STACKS=<dir>` and `MOXI_TEST_STACKS_AT=<time>` (seconds since
 the epoch) in the environment pytest starts with, each process of the run (under xdist
@@ -438,6 +440,7 @@ import sysconfig
 import tempfile
 import threading
 import time
+import uuid
 import zipfile
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
@@ -1938,9 +1941,21 @@ class _TimedSplit:
 
 # --- durations -------------------------------------------------------------------------
 
-def durations_journal(path: Path) -> Path:
-    """The incremental report beside a run's completed durations file."""
-    return path.with_name(f"{path.stem}.partial.jsonl")
+def durations_journal(path: Path, run: str | None = None) -> Path:
+    """The incremental report beside a run's completed durations file; with `run`,
+    that run's own report, otherwise the shared name a completed run leaves absent."""
+    if run is None:
+        return path.with_name(f"{path.stem}.partial.jsonl")
+    return path.with_name(f"{path.stem}.partial.{run}.jsonl")
+
+
+def durations_journals(path: Path) -> list[Path]:
+    """Every incremental report beside a durations file, the shared name included."""
+    found = sorted(path.parent.glob(f"{path.stem}.partial.*.jsonl"))
+    shared = durations_journal(path)
+    if shared.is_file() and shared not in found:
+        found.append(shared)
+    return found
 
 
 class _Durations:
@@ -1951,14 +1966,17 @@ class _Durations:
         self.tests: dict[str, dict[str, Any]] = {}
         self.held: set[str] = set()
         self.journal: Any = None
+        self.journal_path: Path | None = None
 
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         """Start the controller's journal before a test can report."""
         path = self.path()
         if path is None or hasattr(self.config, "workerinput"):
             return
-        journal = durations_journal(path)
+        run = f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
+        journal = durations_journal(path, run=run)
         journal.parent.mkdir(parents=True, exist_ok=True)
+        self.journal_path = journal
         self.journal = journal.open("w", encoding="utf-8", newline="\n")
 
     @pytest.hookimpl(optionalhook=True)
@@ -2024,7 +2042,9 @@ class _Durations:
         part.write_text(json.dumps(body, indent=1, sort_keys=True) + "\n",
                         encoding="utf-8")
         os.replace(part, path)
-        durations_journal(path).unlink(missing_ok=True)
+        if self.journal_path is not None:
+            self.journal_path.unlink(missing_ok=True)
+            self.journal_path = None
 
 
 # --- temp files ------------------------------------------------------------------------
@@ -3336,7 +3356,8 @@ __all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURAT
            "TIERS_ENV", "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV",
            "TIMED_SLACK_ENV", "UV_DIRS_ENV", "UV_DOWNLOADS_ENV", "UV_PYTHON_ENV",
            "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "assert_no_raw_times",
-           "change_time_settings", "console_script", "durations_journal", "far_clock",
+           "change_time_settings", "console_script", "durations_journal",
+           "durations_journals", "far_clock",
            "far_zone", "fence",
            "findings_of", "idle", "move_wall_clock", "param_id", "pin_machine_time",
            "selection", "served", "short_dir", "started_env", "stat_counts",

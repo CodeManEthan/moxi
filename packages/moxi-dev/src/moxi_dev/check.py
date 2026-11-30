@@ -252,7 +252,7 @@ from . import (durations, lint, machine_text, naming, pronouns, refs, release, r
 from .scope import SCOPE_ENV, WORKERS_ENV
 from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                       LEAVE_OUT_ENV, PARENT_PID_ENV, STACKS_AT_ENV, STACKS_ENV, TIERS_ENV,
-                      TIMED_ENV, durations_journal)
+                      TIMED_ENV, durations_journal, durations_journals)
 
 PYTHON = "3.12"
 ENV_DIR = Path(".moxi-dev") / f"env-{PYTHON}"
@@ -1008,6 +1008,8 @@ class _Steps:
             where = work / f"{package.dir}.durations.json"
             where.unlink(missing_ok=True)
             journal = durations_journal(where)
+            for stale in durations_journals(where):
+                stale.unlink(missing_ok=True)
             journal.unlink(missing_ok=True)
             stacks_dir = work / f"{package.dir}.stacks"
             shutil.rmtree(stacks_dir, ignore_errors=True)
@@ -1021,7 +1023,8 @@ class _Steps:
                            timeout_s=self.suite_bound_s)
             except subprocess.TimeoutExpired:
                 code = None
-                self.cut(package, stacks_dir, journal)
+                found = durations_journals(where)
+                self.cut(package, stacks_dir, found[-1] if found else journal)
             else:
                 shutil.rmtree(stacks_dir, ignore_errors=True)
             self.sweep()

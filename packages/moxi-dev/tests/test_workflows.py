@@ -267,6 +267,7 @@ def test_rounds_windows_keeps_a_cut_run_s_partial_report_and_stacks():
             "cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2") in upload
     assert ".moxi-dev/run/rounds.stacks/**" in upload
     assert ".moxi-dev/run/rounds.durations.partial.jsonl" in upload
+    assert ".moxi-dev/run/rounds.durations.partial.*.jsonl" in upload
     assert "if-no-files-found: ignore" in upload
 
 

@@ -135,6 +135,7 @@ jobs:
           path: |
             .moxi-dev/run/rounds.stacks/**
             .moxi-dev/run/rounds.durations.partial.jsonl
+            .moxi-dev/run/rounds.durations.partial.*.jsonl
           if-no-files-found: ignore
 
   every-os:

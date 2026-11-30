@@ -845,7 +845,7 @@ def test_a_cut_pytest_run_keeps_and_prints_its_partial_failure_and_timings(
     result = run_check(repo, run, full=True,
                        env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": "4"})
     assert result.code == 1 and result.cut == ["cache"]
-    journal = testing.durations_journal(
+    [journal] = testing.durations_journals(
         repo / check.RUN_DIR / "cache.durations.json")
     records = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
     failed = [record for record in records if record["outcome"] == "failed"]
