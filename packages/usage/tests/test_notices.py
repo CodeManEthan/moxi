@@ -598,6 +598,25 @@ def test_doctor_names_a_configured_window_the_reader_does_not_give(monkeypatch):
     assert found.state == "warn" and "claude 60m" in found.detail
 
 
+def test_doctor_flags_a_trying_delivery_with_no_sends(monkeypatch):
+    write_config("[notices]\nenabled = true\n")
+    write_notice_record({"harness": "claude", "window": "7d", "kind": "mark",
+                         "delivery": {"state": "trying", "why": "resolving the recipients",
+                                      "reached": [], "sends": []}})
+    found = doctor_row(monkeypatch)
+    assert found.state == "warn" and "no outcome" in found.detail
+    assert "resolving the recipients" in found.detail
+
+
+def test_doctor_does_not_flag_a_completed_nobody_delivery(monkeypatch):
+    write_config("[notices]\nenabled = true\n")
+    write_notice_record({"harness": "claude", "window": "7d", "kind": "mark",
+                         "delivery": {"state": "nobody", "why": "no recipient resolved",
+                                      "reached": [], "sends": []}})
+    found = doctor_row(monkeypatch)
+    assert "no outcome" not in found.detail
+
+
 def test_doctor_is_ok_when_delivery_is_ready(monkeypatch):
     configured(GOOD)
     write_notice_record({"harness": "claude", "window": "7d", "kind": "mark",

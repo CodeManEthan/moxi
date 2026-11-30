@@ -562,10 +562,11 @@ def notices_row(*, env: Mapping[str, str] | None = None) -> Row:
                    "moxi doctor comms")
     unfinished = _unfinished_firings(record)
     if unfinished:
+        named = ", ".join(
+            _firing_words(item) + (f" ({why})" if (why := _unfinished_why(item)) else "")
+            for item in unfinished[:REASONS_SHOWN])
         return Row(MODULE, "notices", "warn",
-                   f"{_n(len(unfinished), 'notice firing')} has no outcome: "
-                   + ", ".join(_firing_words(item)
-                               for item in unfinished[:REASONS_SHOWN]),
+                   f"{_n(len(unfinished), 'notice firing')} has no outcome: " + named,
                    "moxi doctor comms")
     missing = [row for row in configured if not _reader_gives(row, env=env)]
     if missing:
@@ -627,10 +628,22 @@ def _unfinished_firings(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         if not deliveries:
             found.append(firing)
             continue
+        if any(not delivery.get("sends") and delivery.get("state") in ("trying", "sending")
+               for delivery in deliveries):
+            found.append(firing)
+            continue
         if any(not send.get("outcomes") or send["outcomes"][0] is None
                for delivery in deliveries for send in delivery.get("sends", [])):
             found.append(firing)
     return found
+
+
+def _unfinished_why(firing: Mapping[str, Any]) -> str:
+    for delivery in _deliveries(firing):
+        why = delivery.get("why")
+        if why:
+            return str(why)
+    return ""
 
 
 def _firing_words(firing: Mapping[str, Any]) -> str:
