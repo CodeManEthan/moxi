@@ -64,12 +64,16 @@ UI_INTERFACE = 2
 PROGRAMS = {"git": "nothing can check what git would commit"}
 #: The modules loadout reads in process, whose folders an act that reads them compares.
 READS = ("projects", "repo")
-#: Each harness by the name a person knows it by.
-NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
-
 _page = contextvars.ContextVar("moxi_loadout_page", default=False)
 
 Places = Callable[[Mapping[str, str]], dict[str, Path]]
+
+
+def _harness_name(name: str, env: Mapping[str, str] | None = None) -> str:
+    """Harness `name` as the core's harness table names it."""
+    from moxi import harnesses
+
+    return harnesses.display_name(name, env)
 
 
 def on_page() -> bool:
@@ -135,7 +139,8 @@ def places(*, reads: Sequence[str] = ()) -> Places:
                  "Moxi's state folder": core().state_dir(env),
                  "Moxi's settings file": core().config_file(env)}
         found.update(place.harness_dirs(env))
-        found.update({f"{NAMES[h]}'s home": harness.home(h, env) for h in harness.HARNESSES})
+        found.update({f"{_harness_name(h, env)}'s home": harness.home(h, env)
+                      for h in harness.HARNESSES})
         for m in modules:
             theirs, whose = Layout(m), m + ("'" if m.endswith("s") else "'s")
             found[f"{whose} data folder"] = theirs.data_dir(env)

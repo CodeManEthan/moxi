@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 (unreleased)
+
+- Lines and the page name harnesses from the core harness table, including names added
+  or changed in Moxi's settings.
+
 ## 0.1.5 (unreleased)
 
 - A project's Codex skills go to `.codex/skills` by default (`project_folders.codex.skills`),
