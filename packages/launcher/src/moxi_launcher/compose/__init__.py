@@ -273,11 +273,15 @@ def _replay(request) -> dict[str, object] | None:
 
 
 def _stamped(request) -> dict[str, object] | None:
-    """The `Context` field a fresh request's `stamps` set, or None when it gives none."""
-    stamps = getattr(request, "stamps", None)
-    if not stamps:
+    """The `Context` fields a fresh request sets: its `stamps`, and a fresh child
+    launch's mark's stamps (`api.ChildMark`), or None when it gives neither."""
+    stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
+    child = getattr(request, "child", None)
+    if child is not None:
+        stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
+    if not stamped:
         return None
-    return {"extra_stamps": {str(k): str(v) for k, v in dict(stamps).items()}}
+    return {"extra_stamps": stamped}
 
 
 def _read(row: str, name: object) -> str | None:

@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from moxi_launcher import (children, firing, first, fork, listen_children, listeners, live,
-                           store)
+from moxi_launcher import (children, cli, firing, first, fork, listen_children, listeners,
+                           live, store)
 
 turns = first.turns_api(quiet=True)
 if turns is None:
@@ -610,3 +610,86 @@ def test_a_codex_hold_reaching_the_hook_limit_is_refused(monkeypatch):
 def test_the_hook_bounds_come_from_turns():
     bounds = children.codex_hook_bounds()
     assert bounds is not None and bounds[1] == float(turns.CODEX_HOOK_LIMIT_S)
+
+
+# -- fresh children and the subagent route ------------------------------------------------
+
+
+def test_a_fresh_childs_context_goes_ahead_of_its_brief():
+    fresh = child("sub", start="fresh", context="prompt")
+    the_job = job(child=fresh)
+    assert firing.first_turn(the_job, "look") == (
+        "Context from the session that started you:\nfix the bug\n\nlook")
+    fresh_none = child("sub", start="fresh", context="none")
+    assert firing.first_turn(job(child=fresh_none), "look") == "look"
+    fresh_recent = child("sub", start="fresh", context="recent-turns", context_turns=2)
+    the_job = job(child=fresh_recent, recent_turns=(("q1", "a1"), ("q2", "a2")))
+    assert firing.context_text(the_job) == (
+        "Person: q1\n\nAgent: a1\n\nPerson: q2\n\nAgent: a2\n\nPerson: fix the bug")
+
+
+def test_a_fresh_child_launches_as_a_launch_of_its_own(conn):
+    parent(conn)
+    seen = []
+
+    class Result:
+        request_id = "c9"
+        session_id = CHILD_SID
+        exit_code = 0
+
+    def fresh_launch(request):
+        seen.append(request)
+        return Result()
+
+    fresh = child("sub", start="fresh", context="prompt", report={"to": "none"})
+    launched = firing.launch_child(job(child=fresh), "look", turns=FakeTurns(),
+                                   fresh_launch=fresh_launch)
+    assert launched.request_id == "c9"
+    [request] = seen
+    assert request.child is not None and request.child.of == PARENT_SID
+    assert request.typed["brief"].startswith("Context from the session that started you:")
+    assert request.typed["target"] == "slot"
+
+
+def test_a_subagent_child_runs_through_turns_fork(conn):
+    seen = {}
+
+    class Ended:
+        outcome = "answer"
+
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            seen["wait"] = timeout
+            return Ended()
+
+    class Session:
+        session_id = PARENT_SID
+
+        def fork(self, text, **kw):
+            seen.update(text=text, **kw)
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            seen["launched"] = (invocation, launch)
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", report={"to": "parent", "fields": ["found"]})
+    launched = firing.launch_child(job(child=sub), "look", turns=Turns())
+    assert launched.request_id == "d1"
+    assert seen["name"] == "sub" and seen["fresh"] is False
+    assert seen["report"]["invocation"] == "inv-9"
+    assert seen["launched"] == ("inv-9", "d1")
+
+
+def test_the_child_verb_names_its_child():
+    args = cli.parse(["child", "subconscious"])
+    assert args.verb == "child" and args.name == "subconscious"

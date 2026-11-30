@@ -276,6 +276,9 @@ class LaunchRequest:
     #: The child presets turned on by name for this launch (`--child`).
     children: Sequence[str] = ()
     wall_clock_s: int | None = None
+    #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
+    #: the launch, and its kind reads `child`. None for a launch no child firing made.
+    child: ChildMark | None = None
 
 
 @dataclass(frozen=True)
@@ -752,8 +755,8 @@ def _fork_of(request) -> str | None:
 
 
 def _child_columns(request) -> dict[str, str]:
-    """The launch row's child mark for a child fork's `request`, else nothing."""
-    mark = getattr(request, "child", None) if getattr(request, "replay", False) else None
+    """The launch row's child mark for a child launch's `request`, else nothing."""
+    mark = getattr(request, "child", None)
     if mark is None:
         return {}
     return {"child_of": mark.of, "child": mark.name, "lifetime": mark.lifetime}
@@ -1083,7 +1086,7 @@ def _with_ids(request, harness: str):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor", "stamps", "children")
+             "filled", "cwd", "actor", "stamps", "children", "child")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
