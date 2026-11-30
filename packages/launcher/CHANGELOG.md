@@ -2,6 +2,14 @@
 
 ## 0.1.4 (unreleased)
 
+- The launcher can start Antigravity as bare `agy` in a terminal or slot, only from the
+  person's own typed `moxi launcher run --harness antigravity` command or the page's
+  Launch button, with nothing sent into the session. Its catalog offers `model`, `effort`,
+  `mode`, `terminal_sandbox`, `skip_permissions` and `add_dir`; nothing past those rows
+  passes on, and the three permission rows use the posture check. Presets, agents, the
+  queue, replays and other start paths are refused. A turns guard refuses an agent tool
+  call that would start or drive `agy`, and the doctor warns while Moxi placements remain
+  in folders Antigravity reads.
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
   kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
   are no longer read. The running-page data no longer carries `coverable`; `covered`
