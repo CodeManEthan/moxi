@@ -21,9 +21,11 @@ lack: a terminal the session hands out is then known as one Moxi started, even a
 the launcher has gone, so no command typed in it writes the account's terminal record.
 
 **Headless** (`headless`). The harness's non-interactive mode, with the brief as its
-prompt, started detached and left: a session of its own (a detached process group on
-Windows), stdin closed, its output appended to the run log `STATE/runs/<request id>.log`.
-The pid and its start time are recorded, and the launch returns at once. A launch with a
+prompt, started detached under its waiter (`waiter`): the waiter, a detached launcher
+process, starts the harness as its child in a session of its own (a detached process
+group on Windows), stdin closed, its output appended to the run log
+`STATE/runs/<request id>.log`, records the harness's pid and start time, and writes the
+run's end when it exits. The target returns once the waiter has written the start. A launch with a
 comms identity runs comms' wrapper with its headless flags instead, the brief on
 `--brief`; the detached deliverer then starts with the wrapper's pid, as for this
 terminal, to settle the bind (a name the wrapper could not take ends the row `failed`)
@@ -37,8 +39,11 @@ the launch's own: a replay may come with the hold on its slot), and as missing
 when slots has no such slot (a session of its name with no registry row included). A
 named slot whose tmux session is gone, with no hold or the launch's own, is made again
 (`create`) just before the start. One that names none takes the lowest slot with nothing
-running in it, made again when it is missing, or a new one. slots claims the slot and opens the window in one step (`start`), with the
-launch's environment on that command only; a relaunch goes back into its slot's ended run
+running in it, made again when it is missing, or a new one. A new one is recorded as a
+`slot-made` event with its number, the launch's line says "made slot N: no slot was
+free" (a failed launch's line too), and `Started.slot_made` is true. slots claims the
+slot and opens the window in one step (`start`), with the launch's environment on that
+command only; a relaunch goes back into its slot's ended run
 pane (`respawn`), which keeps the pane, and a launch with the slot's hold passes it, which
 ends with the start. slots keeps the launch's request id, session id and chain (the first
 request id of its relaunches) as the slot's `meta`. The row records the slot, the pane and the
@@ -103,6 +108,7 @@ from moxi.paths import Layout
 from . import catalog, first, identity, seed, slots, startup, store
 from .compose import Composition
 from .compose.common import SETTINGS_SUFFIX
+from .compose.plain import BRIEF_SUFFIX
 
 log = logging.getLogger("moxi.launcher.targets")
 
@@ -117,7 +123,7 @@ CUT_LINE = "[the launcher cut {size} bytes from the front of this log]\n"
 #: for, which the launch job reads, and deletes when it ends.
 REQUEST_FILE = ".request.json"
 #: The suffixes of a launch's run files, after its request id.
-RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE)
+RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE, BRIEF_SUFFIX)
 #: Reasons a row ends `failed` with when a start fails outright (exit 1).
 SPAWN_FAILED = "spawn-failed"
 NO_DELIVERER = "no-deliverer"
@@ -161,6 +167,8 @@ UNCONFIRMED = "unconfirmed"
 READY_UNKNOWN = "ready-unknown"
 #: The `events` kind of a finding that flags a relaunch instead of failing it.
 FLAGGED = "flagged"
+#: The event of a slot launch for which slots made a new slot, with its number.
+SLOT_MADE = "slot-made"
 #: The startup watch's findings that flag a relaunch: its session is running, held on a
 #: screen. `exited` is not here: a session that died fails every launch.
 FLAGGED_AT_SCREENS = frozenset({startup.SCREEN_NOT_ANSWERED, startup.SCREEN_MISMATCH})
@@ -186,6 +194,41 @@ class NoCommand(catalog.Refused):
         self.command = command
         super().__init__(None, f"{command} is not found on PATH; {what} can't be started",
                          f"install {command}, or put it on PATH")
+
+
+#: The endings of a Windows batch file, which `cmd.exe` runs: such a command can't take
+#: free text on its command line safely.
+BATCH_ENDINGS = (".cmd", ".bat")
+
+
+class BatchPrompt(catalog.Refused):
+    """A plain launch whose first turn goes on the command line of a command found as a
+    Windows batch file. Nothing is written."""
+
+    code = "batch-prompt"
+
+    def __init__(self, harness: str, command: str):
+        files_at = [name for name, mode in catalog.load(harness).modes.items()
+                    if mode.prompt == "file"]
+        targets = sorted({t for name in files_at
+                          for t in catalog.load(harness).modes[name].targets})
+        hint = (f"launch with --target {' or --target '.join(targets)}, which passes the "
+                "first turn in a file" if targets
+                else "launch it without a brief or a handoff")
+        super().__init__("target", f"on this system {harness} is the batch file "
+                                   f"{command}, which can't take free text on its command "
+                                   "line safely", hint)
+
+
+def command_of(composition: Composition, env: Mapping[str, str]) -> str:
+    """The command `composition` runs as the child's PATH finds it (`find`). Raises
+    `BatchPrompt` for a plain harness whose first turn rides the command line when what
+    is found is a batch file; a Claude or Codex launch is never refused for it."""
+    command = find(composition.argv[0], env)
+    if (composition.prompt is not None and catalog.plain(composition.harness)
+            and command.lower().endswith(BATCH_ENDINGS)):
+        raise BatchPrompt(composition.harness, command)
+    return command
 
 
 #: The hint every refusal of the slot target itself gives.
@@ -288,8 +331,9 @@ class Launch:
 class Started:
     """What a target did: the state it left the row in, the reason with a `failed`, the
     process it started, the code the launch exits with, a line for the caller, the first
-    turn's outcome when the target sent it itself, and `finding`, the code of what flagged
-    a relaunch (`screen-not-answered`, `screen-mismatch` or `no-ready`), else None."""
+    turn's outcome when the target sent it itself, `finding`, the code of what flagged
+    a relaunch (`screen-not-answered`, `screen-mismatch` or `no-ready`), else None, and
+    `slot_made`, whether slots made a new slot for the launch because none was free."""
 
     state: str
     exit_code: int
@@ -300,6 +344,7 @@ class Started:
     line: str = ""
     outcome: first.Outcome | None = None
     finding: str | None = None
+    slot_made: bool = False
 
 
 class Target:
@@ -328,7 +373,7 @@ class Terminal(Target):
     name = "terminal"
 
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
-        command = find(composition.argv[0], env)
+        command = command_of(composition, env)
         if composition.first is not None or _wrapped(composition):
             try:
                 first.deliverer_argv("-", 0)
@@ -394,7 +439,7 @@ class Headless(Target):
     name = "headless"
 
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
-        command = find(composition.argv[0], env)
+        command = command_of(composition, env)
         if _wrapped(composition):
             try:
                 first.deliverer_argv("-", 0)
@@ -407,12 +452,21 @@ class Headless(Target):
         output = run_log(rid, launch.deliverer_env)
         argv = [launch.command, *launch.argv[1:]] if WINDOWS else list(launch.argv)
         try:
-            pid = _spawn(argv, detached=True, output=output, env=dict(launch.env),
-                         cwd=launch.cwd)
+            pid = _under_waiter(launch, argv, output)
         except OSError as exc:
             return fail(launch.conn, rid, SPAWN_FAILED,
-                           f"{launch.argv[0]} could not be started: {exc}")
-        _on_started(launch.conn, rid, pid)
+                           f"{launch.argv[0]}'s waiter could not be started: {exc}")
+        except TimeoutError as exc:
+            return fail(launch.conn, rid, SPAWN_FAILED,
+                        f"{launch.argv[0]} was not started: {exc}")
+        if pid is None:
+            row = store.get(launch.conn, rid)
+            reason = (row.reason if row is not None else None) or SPAWN_FAILED
+            whys = [event.detail.get("why") for event in store.events(launch.conn, rid)
+                    if event.kind == "start-failed"]
+            why = whys[-1] if whys and whys[-1] else f"{launch.argv[0]} could not be started"
+            return Started("failed", failed_exit(reason), reason=reason,
+                           line=f"launch {rid} failed: {why}")
         if _wrapped(launch.composition):
             try:
                 first.start_deliverer(rid, pid=pid, env=launch.deliverer_env)
@@ -429,6 +483,14 @@ class Headless(Target):
         return Started("started", exits.OK, pid=pid,
                        line=f"launch {rid} started headless, pid {pid}; its output goes "
                             f"to {output}")
+
+
+def _under_waiter(launch: Launch, argv: list[str], output: Path) -> int | None:
+    """Start a headless launch's harness under its waiter (`waiter.start`): the
+    harness's pid once the row is `started`, None once the waiter ended it `failed`."""
+    from . import waiter
+
+    return waiter.start(launch, argv, output)
 
 
 #: The harnesses whose exit status in a slot says nothing of how they ended: slots is
@@ -502,10 +564,21 @@ class Slot(Target):
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
         # slots' trampoline finds the command on the child's PATH; a harness that is not
         # there is refused now, before anything is written.
-        find(composition.argv[0], env)
+        command_of(composition, env)
         return composition.argv[0]
 
     def start(self, launch: Launch) -> Started:
+        made: list[int] = []
+        started = self._start(launch, made)
+        if not made:
+            return started
+        # Every line says a slot was made, a failed launch's too: the slot stays made.
+        words = _made_words(made[0])
+        line = started.line if words in started.line else f"{started.line}; {words}"
+        return replace(started, slot_made=True, line=line)
+
+    def _start(self, launch: Launch, made: list[int]) -> Started:
+        """The slot launch; a slot slots made for it goes on `made`."""
         conn, rid = launch.conn, launch.request_id
         api = slots.api()
         if api is None:
@@ -549,6 +622,9 @@ class Slot(Target):
 
         slot, pane_id = placed.slot, placed.pane_id
         where = {"slot": str(slot), "pane_id": pane_id}
+        if placed.made_new:
+            made.append(slot)
+            store.add_event(conn, SLOT_MADE, {"slot": slot}, request_id=rid)
         verdict = placed.exec
         if verdict not in (STARTED, UNCONFIRMED):
             line = placed.exec_line or verdict or "no verdict"
@@ -578,6 +654,8 @@ class Slot(Target):
         if verdict == UNCONFIRMED:
             here += (" (slots could not confirm that the command started: "
                      f"{placed.exec_line or 'no verdict'})")
+        if made:
+            here += f"; {_made_words(slot)}"
 
         screens = _startup_list(launch.composition.harness, api, current)
         is_ready = False
@@ -690,6 +768,11 @@ def _on_started(conn: sqlite3.Connection, request_id: str, pid: int) -> None:
     ident = proc.identity(pid)
     store.set_state(conn, request_id, "started", leaving=("spawning",), pid=pid,
                     pid_started=ident.started if ident is not None else None)
+
+
+def _made_words(slot: int | str) -> str:
+    """The words a launch's line carries when slots made slot `slot` for it."""
+    return f"made slot {slot}: no slot was free"
 
 
 def fail(conn: sqlite3.Connection, request_id: str, reason: str, why: str,
@@ -983,8 +1066,9 @@ def _pane_pid(api: Any, slot: Any) -> int | None:
 def _ready(turns: Any, launch: Launch, row: store.LaunchRow | None,
            pid: int | None):
     """How the screens loop asks turns whether the session is ready, or None without
-    turns: by the minted session id for Claude, by the pane's pid for Codex's host."""
-    if turns is None:
+    turns: by the minted session id for Claude, by the pane's pid for Codex's host. None
+    for a plain harness (`catalog.plain`), which no turns host reads."""
+    if turns is None or catalog.plain(launch.composition.harness):
         return None
     if launch.composition.harness == "codex":
         if launch.composition.mode != "host" or not pid:
@@ -1187,7 +1271,7 @@ __all__ = ["BIND_MARGIN_S", "BIND_POLL_S", "BIND_WAIT_S", "COMMS_FAILED",
            "TRY_AGAIN_REASONS", "WRAPPER_EXITS", "Headless", "Launch",
            "NoCommand", "NoSlots", "Slot", "SlotMissing", "SlotTaken", "SlotsBusy",
            "STARTED", "SlotsFailed", "SlotsUnsupported", "Started", "Swept", "Target",
-           "Terminal", "UNCONFIRMED",
-           "bind_wait", "ends_on_bind_timeout", "exit_of", "fail", "failed_exit", "find",
-           "get", "named_slot",
+           "Terminal", "UNCONFIRMED", "BATCH_ENDINGS", "BatchPrompt",
+           "bind_wait", "command_of", "ends_on_bind_timeout", "exit_of", "fail",
+           "failed_exit", "find", "get", "named_slot",
            "request_file", "run_log", "runs_dir", "settle_bind", "sweep"]

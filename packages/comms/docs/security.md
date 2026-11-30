@@ -125,7 +125,9 @@ it when a key looks like a token.
 A message body is whatever another agent wrote. comms renders it inside a closed
 envelope: every body line is indented two spaces, a closing line paired to the frame by
 message id ends it, and control and format characters (escape sequences, bidi
-overrides, zero-width characters) are removed. comms' own lines start at column zero
+overrides, zero-width characters) are removed. Every character a reader could take for
+a line break starts a new indented line: `\n`, `\r\n`, a lone `\r`, U+000B, U+000C,
+U+001C to U+001E, U+0085, U+2028 and U+2029. comms' own lines start at column zero
 and a body can never reach column zero, so a frame line forged inside a body shows up
 indented. The rule a model is taught is that only the left margin is comms speaking.
 
@@ -189,6 +191,18 @@ from the internet through the connector, behind its sign-in.
   passes it: the same boundary as your own lane and the reserved names above.
 - While the connector is down, any process of your user can bind that name, as with any
   name; the connector's status names whoever holds it.
+- The connector's `startup` tool, which a new chat calls first, carries one line from
+  comms: that name, how many messages wait for it, how old the oldest is and who sent
+  them. It holds no message text and no id, marks nothing read, and passes through
+  secrets' chat redaction first, which the `connector` extra brings; while that
+  redaction can't run, comms gives no line.
+- With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that
+  chat's address, and rings it: on a verified agent's mail it runs the machine's
+  `claude -p --cloud` under your claude.ai sign-in, which puts the agents' framed,
+  redacted text into the chat as a turn, one you may not see in the app. `[connector]
+  ring_chat` turns it off and `ring_text` keeps agents' text out of rings. The README's
+  "Rings" says what a ring carries and loads; the connector's `docs/security.md` says
+  what a steered chat can do with the address and what a ring's text can reach.
 
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 

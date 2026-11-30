@@ -31,6 +31,15 @@ in its target (`targets`), which records the process and moves the row on. The s
 readiness and its first turn come after, from the ready recorder and the first-turn
 sender.
 
+**A declared launch** (`LaunchRequest.declaration`, `run --declaration ID`) checks its
+declaration after the live checks and again in the transaction that writes its row,
+which marks it used by this launch: one declaration, one launch. It is refused, exit 3
+and nothing written, when no declaration has the id (`DeclarationUnknown`), when a
+launch already used it (`DeclarationUsed`), or when it is for another name than the one
+this launch takes (`DeclarationOtherName`): the launch's identity as `identity.shown`
+writes it, else its seat's name. A launch with neither matches no declaration. A replay
+(a relaunch, a resume, a fork) makes an existing launch again and takes none.
+
 **A refusal before the row is written writes no row** (crash discovery's entries, holds
 and settles stand): `launch` raises it, a
 `catalog.Refused` (or one of the launch log's own, `store.TooLarge`, `store.SessionTaken`,
@@ -114,6 +123,12 @@ its environment after the scrub, under a fork's rule: each one a present module 
 its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
 them (`headless.STAMPS`), so a headless resume (`continue_headless`) stamps them again.
 
+**A run's wall-clock bound**: a `LaunchRequest`'s `wall_clock_s` (seconds; the run
+queue sets it on each launch it makes) goes in the row's values (`waiter.BOUND`), where the
+headless or slot waiter reads it and ends the run's tree once the harness has run that
+long. No catalog composes it into a flag, and a replay of the row (a relaunch, resume or
+fork) does not carry it: a launch the queue did not make is bounded by nothing.
+
 **A session's launch kind** (interface 1) is read from the launch log: `fork`, `scratch`,
 `seat`, `project` or `one-off` for the launch a session id belongs to, by the order in
 `store.LaunchRow.kind`, and None for a session the launcher didn't start (`store.kinds`).
@@ -154,7 +169,7 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 
 from . import (catalog, compose, first, handoffs, headless, identity, live, names, parks,
-               presets, recycle, slots, store, targets)
+               presets, recycle, slots, store, targets, waiter)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
@@ -194,6 +209,44 @@ class ScratchRoot(Refusal):
 ScratchRecycle = catalog.ScratchRecycle
 
 
+class DeclarationUnknown(Refusal):
+    """No declaration has the id a launch gives."""
+
+    code = "declaration-unknown"
+
+    def __init__(self, declaration: str):
+        super().__init__("declaration", f"no declaration has the id {declaration}",
+                         "run moxi launcher declare, and launch with the id it prints")
+
+
+class DeclarationUsed(Refusal):
+    """The declaration a launch gives was used by an earlier launch."""
+
+    code = "declaration-used"
+
+    def __init__(self, declaration: str, request_id: str | None):
+        by = f"launch {request_id}" if request_id else "another launch"
+        super().__init__("declaration", f"declaration {declaration} was used by {by}",
+                         "run moxi launcher declare again")
+
+
+class DeclarationOtherName(Refusal):
+    """The declaration a launch gives is for another name than the launch takes."""
+
+    code = "declaration-other-name"
+
+    def __init__(self, declaration: str, declared: str, name: str | None):
+        if name is None:
+            problem = (f"declaration {declaration} is for {declared}, and this launch "
+                       "takes no name: it has no comms identity and no seat")
+            hint = f"launch {declared}"
+        else:
+            problem = (f"declaration {declaration} is for {declared}, and this launch "
+                       f"takes {name}")
+            hint = f"declare {name}, or launch {declared}"
+        super().__init__("declaration", problem, hint)
+
+
 @dataclass(frozen=True)
 class LaunchRequest:
     """One launch asked for: at most one preset (`seat` or `project_preset`), the flags
@@ -203,7 +256,8 @@ class LaunchRequest:
     default whatever `[defaults]` or the preset sets), the typed rows whose value the
     caller filled in from an earlier launch (`filled`; a name that is no typed row counts
     for nothing), the caller's directory, and the request id, Claude session id and
-    actor, each minted or read from the environment when left None."""
+    actor, each minted or read from the environment when left None. `declaration` is the
+    id `moxi launcher declare` gave for this launch, checked and used at its insert."""
 
     seat: str | None = None
     project_preset: str | None = None
@@ -218,6 +272,8 @@ class LaunchRequest:
     left_out: Sequence[str] = ()
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
+    declaration: str | None = None
+    wall_clock_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -233,7 +289,7 @@ class ReplayRequest:
     (`row.newest_session_id`, which `store.resolve` sets), else the row's; it is passed
     with `--resume`, never minted. `request_id` and `actor` are as `LaunchRequest`'s.
 
-    `posture` is the start posture the identity block shows in place of the row's
+    `posture` is the start posture the launch lines show in place of the row's
     (`common.RELAUNCHED` for a relaunch with a handoff, `with:<director>` for a director's
     run recorded with none); it goes
     in the new row's `posture` and never in its `values_json`. A resume, which gives none,
@@ -312,7 +368,9 @@ class LaunchResult:
     are one line each, `line` one line for the caller. `outcome` is the first turn's, when
     the launch sent it itself. `finding` is the code of what flagged a relaunch, whose
     session runs on, held on a screen (`screen-not-answered`, `screen-mismatch`) or not
-    ready (`no-ready`); None when nothing did."""
+    ready (`no-ready`); None when nothing did. `slot_made` is true when slots made a new
+    slot for this launch because none was free (false for a duplicate: nothing was made
+    by it)."""
 
     request_id: str
     harness: str
@@ -331,6 +389,7 @@ class LaunchResult:
     slot: str | None = None
     base: str | None = None
     finding: str | None = None
+    slot_made: bool = False
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
@@ -353,9 +412,14 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
         parks.discover_before_launch(by=_actor(request, caller), env=env)
-    refusals = _check(resolved, caller)
+    refusals = _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
     if refusals:
         raise refusals[0]
+    declaration = getattr(request, "declaration", None)
+    declared_check = None
+    if declaration is not None:
+        declared_check = _declaration_check(declaration, launch_name(resolved))
+        _check_declaration(declaration, declared_check, env)
     resolved = _named(request, resolved, env)
 
     ids = _with_ids(request, resolved.harness)
@@ -387,7 +451,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             handoff_path=str(values.get("handoff") or "") or None,
             handoff_key=handoff_key, base_env=common.base_env(launch_env),
             relaunch_of=getattr(request, "relaunch_of", None),
-            resume_of=getattr(request, "resume_of", None), fork_of=_fork_of(request))
+            resume_of=getattr(request, "resume_of", None), fork_of=_fork_of(request),
+            declaration=declaration, declaration_check=declared_check)
         if not inserted.new:
             return _stored(inserted.row)
 
@@ -447,7 +512,7 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
         resolved = _resolve(request, env)
     except Refusal as exc:
         return [exc]
-    return _check(resolved, caller)
+    return _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
 
 
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
@@ -566,8 +631,10 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, and a fresh launch's record of what its request gave.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps")
+#: its own field, a fresh launch's record of what its request gave, and a new inbox
+#: one-off's slug, whose folder the row's directory already is.
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
+                 presets.INBOX)
 
 
 def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, object]:
@@ -576,6 +643,7 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     `filled` (see the module's text)."""
     stamps = dict(getattr(request, "stamps", None) or {})
     if getattr(request, "replay", False):
+        values = {k: v for k, v in values.items() if k != waiter.BOUND}
         if stamps and not request.fork_of:
             # A headless resume's stamps, kept for the next one.
             values = {**values, headless.STAMPS: stamps}
@@ -595,8 +663,16 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     filled = [str(name) for name in dict.fromkeys(getattr(request, "filled", None) or ())
               if sources.get(str(name)) == presets.TYPED]
     for name in filled:
-        sources[name] = LAST
-    kept = {headless.STAMPS: stamps} if stamps else {}
+        if name == "identity" and getattr(request, "project_preset", None):
+            sources[name] = presets.FILLED
+        else:
+            sources[name] = LAST
+    if sources.get("identity") == presets.FILLED and "identity" not in filled:
+        filled.append("identity")
+    kept: dict[str, object] = {headless.STAMPS: stamps} if stamps else {}
+    bound = getattr(request, "wall_clock_s", None)
+    if bound is not None:
+        kept[waiter.BOUND] = int(bound)
     return {**values, "sources": sources, "filled": filled, **kept}
 
 
@@ -842,9 +918,28 @@ def _known(request_id: str | None,
         conn.close()
 
 
-def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
+#: The hint when a project preset's sequence-filled comms name was taken since preview.
+PREVIEW_AGAIN_HINT = "preview again for the next free name"
+
+
+def _is_filled_identity(request, resolved) -> bool:
+    """Whether `resolved.identity` came from a project preset's name sequence (filled by
+    `presets.resolve` now, or signed back by the page in `request.filled`)."""
+    if getattr(request, "replay", False):
+        return False
+    if resolved.sources.get("identity") == presets.FILLED:
+        return True
+    return bool(getattr(request, "project_preset", None)
+                and "identity" in (getattr(request, "filled", None) or ()))
+
+
+def _check(resolved, caller: Mapping[str, str], *,
+           filled_identity: bool = False) -> list[Refusal]:
     found: list[Refusal] = []
-    if not resolved.scratch and resolved.cwd and not os.path.isdir(resolved.cwd):
+    values = getattr(resolved, "values", {}) or {}
+    # A new inbox one-off's folder is made at launch, so it need not exist yet.
+    if (not resolved.scratch and not values.get(presets.INBOX) and resolved.cwd
+            and not os.path.isdir(resolved.cwd)):
         found.append(NoDirectory("cwd", f"the directory {resolved.cwd} does not exist",
                                  "make it, or launch from another directory"))
     if resolved.scratch:
@@ -867,9 +962,56 @@ def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
         taken = _identity_taken(resolved.identity, resolved.scope,
                                 replacing=getattr(resolved, "replacing", None))
         if taken is not None:
+            if filled_identity and isinstance(taken, IdentityTaken):
+                taken.hint = PREVIEW_AGAIN_HINT
             found.append(taken)
     found += targets.get(resolved.target).check(resolved)
     return found
+
+
+def launch_name(resolved) -> str | None:
+    """The name a launch takes, as a declaration names it: its comms identity as
+    `identity.shown` writes it, else its seat's name; None when it has neither."""
+    if resolved.identity:
+        return identity.shown(resolved.identity, resolved.scope)
+    if resolved.preset_kind == "seat":
+        return resolved.preset_name
+    return None
+
+
+def _declaration_check(declaration: str, name: str | None
+                       ) -> Callable[[store.Declaration | None], Refusal | None]:
+    """The check a launch taking `name` gives its declaration: None when the declaration
+    is there, unused and for `name`, else the refusal."""
+    def check_one(found: store.Declaration | None) -> Refusal | None:
+        if found is None:
+            return DeclarationUnknown(declaration)
+        if found.request_id is not None:
+            return DeclarationUsed(declaration, found.request_id)
+        if name is None or found.name != name:
+            return DeclarationOtherName(declaration, found.name, name)
+        return None
+
+    return check_one
+
+
+def _check_declaration(declaration: str,
+                       check_one: Callable[[store.Declaration | None], Refusal | None],
+                       env: Mapping[str, str] | None) -> None:
+    """Raise the refusal the launch's declaration meets now, before anything is composed;
+    the insert's transaction checks it again. A launch log not made yet holds none."""
+    try:
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreError as exc:
+        if isinstance(exc, core_store.StoreTooNew):
+            raise
+        raise DeclarationUnknown(declaration) from exc
+    try:
+        refused = check_one(store.get_declaration(conn, declaration))
+    finally:
+        conn.close()
+    if refused is not None:
+        raise refused
 
 
 def _identity_taken(name: str, scope: str | None, *,
@@ -928,17 +1070,20 @@ def _actor(request, caller: Mapping[str, str]) -> str:
 def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
-    file, a scratch
-    launch's directory (0700, never removed by the launcher), and the handoff folder its
+    file, a plain launch's first-turn run file, a scratch
+    launch's directory (0700, never removed by the launcher), a new inbox one-off's
+    folder (made by notes, `make_inbox`), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
     private first, which refuses one that is a link or another user's, in case one turned
-    up since the check. The launcher's own handoff folder is made only here, after the row,
-    so a refusal leaves it unmade."""
+    up since the check. The launcher's own handoff folder and an inbox folder are made
+    only here, after the row, so a refusal leaves them unmade."""
     values = composition.values
     if values.get("scratch"):
         where = Path(str(values["cwd"]))
         files.private_dir(common.scratch_root())
         files.private_dir(where)
+    if values.get(presets.INBOX):
+        presets.make_inbox(str(values[presets.INBOX]))
     if handoff_key and values.get("cwd"):
         with contextlib.suppress(handoffs.NoNotesDir):
             handoffs.handoff_dir(str(values["cwd"]), notes_dir=values.get("notes_dir") or None,
@@ -947,6 +1092,8 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
         common.write_prompt(composition.prompt_file)
     if composition.settings_file is not None:
         common.write_settings(composition.settings_file)
+    if composition.brief_file is not None:
+        common.write_prompt(composition.brief_file)
 
 
 def open_hold(request_id: str, name: str, *,
@@ -1047,7 +1194,8 @@ class Running:
     (`names.shown`), `identity` its comms name or None, `created_at` when its row was
     written, and `live` whether its process runs now. `model` and `effort` are the values
     its row records for those rows, as the command line spells them, None where the
-    launch set none."""
+    launch set none. `seat` is the name of the seat preset the launch was made from, None
+    for one made from a project preset or none."""
 
     request_id: str
     harness: str
@@ -1062,6 +1210,7 @@ class Running:
     live: bool
     model: str | None = None
     effort: str | None = None
+    seat: str | None = None
 
 
 def _spelled(value: object) -> str | None:
@@ -1095,7 +1244,8 @@ def running(*, live_only: bool = True, limit: int = 200,
                 slot=row.slot, project_key=row.project_key, cwd=row.cwd,
                 name=names.shown(row), identity=row.identity, created_at=row.created_at,
                 live=is_live, model=_spelled(row.values.get("model")),
-                effort=_spelled(row.values.get("effort"))))
+                effort=_spelled(row.values.get("effort")),
+                seat=row.preset_name if row.preset_kind == "seat" else None))
     return tuple(found)
 
 
@@ -1108,7 +1258,8 @@ def _result(composition: Composition, request_id: str, session_id: str | None,
         mode=composition.mode, reason=started.reason, pid=started.pid,
         argv=composition.argv, warnings=warnings,
         line=started.line or f"launch {request_id} {started.state}",
-        outcome=started.outcome, slot=started.slot, base=base, finding=started.finding)
+        outcome=started.outcome, slot=started.slot, base=base, finding=started.finding,
+        slot_made=started.slot_made)
 
 
 def _stored(row: store.LaunchRow) -> LaunchResult:
@@ -1124,10 +1275,11 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
 
 __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_EXPIRY_ENV",
            "RELAUNCH_ENV", "REQUEST_ENV", "SLOTS_ENV", "TURNS_ENV", "Busy", "CommsOffline",
-           "CommsUnanswered", "IdentityRefused", "IdentityTaken", "LaunchRequest",
+           "CommsUnanswered", "DeclarationOtherName", "DeclarationUnknown",
+           "DeclarationUsed", "IdentityRefused", "IdentityTaken", "LaunchRequest",
            "LaunchResult", "NoDirectory", "Refusal", "ReplayRequest", "Replayed", "Running",
            "ScratchRecycle", "ScratchRoot", "check", "child_env", "exit_code", "exit_session", "fork",
-           "launch", "launch_kind", "launch_kinds", "open_hold", "prepare", "preview",
+           "launch", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
            "release_hold", "running", "settable_rows", "slots_here"]
 
 

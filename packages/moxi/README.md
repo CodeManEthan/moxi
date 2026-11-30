@@ -58,7 +58,12 @@ commands:
   runs an installed module's setup again and records the version it ran at, installing
   nothing and reaching no index, so it works for a module that isn't on PyPI or was
   installed by other means. It is the doctor's fix when a module's setup last ran at
-  another version.
+  another version. A module's install questions (its `QUESTIONS`, switches it asks about
+  once per machine) are asked `[y/N]`, or `[Y/n]` where the module's `QUESTIONS_YES`
+  suggests yes. With no one at the keyboard (no terminal on standard input, or a run
+  inside an agent's session) nothing is asked, written or recorded: each key keeps its
+  default, one line counts the choices left for the Settings page or `moxi config set`,
+  and a later install at a terminal asks them.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
   unless `--purge` is given (`--yes` answers its questions).
@@ -66,9 +71,14 @@ commands:
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
   <module> <key> <value>` changes one, keeping the file's comments, and `moxi config unset`
-  removes one. `moxi config <module> path` prints the file's path, `check` exits non-zero
-  when the file can't be read or the module refuses it, and `init` writes the file with
-  every key commented out at its default. `moxi config moxi` is the core's own.
+  removes one. A list of tables is written as `[[key]]` tables, and one the file already
+  holds that way is changed row by row: a row that stays keeps its comments, and so does
+  a row changed where it stands unless a row beside it changed, came in or went too
+  (then it is written as a new table); a removed row's comments go with it, but for
+  those above the first row's header, which are the array's and stay. One written inline
+  stays inline. `moxi config <module> path` prints the file's path, `check` exits
+  non-zero when the file can't be read or the module refuses it, and `init` writes the
+  file with every key commented out at its default. `moxi config moxi` is the core's own.
   `moxi config <module> show --json` prints every key as JSON, with the page fields its
   schema gives (how a settings page shows the key: its label, its one line, whether it
   shows first, its group, unit, words for an enum's values, and whether a change can hurt
@@ -103,7 +113,9 @@ A module that keeps an act for the person at the keyboard asks `moxi.terminal.ag
 which names the agent (`claude`, `codex` or `opencode`) whose session started the run, or
 None. It reads the process tree and the marks a harness sets, on Windows, macOS and Linux.
 It is a fence, not a lock: a process that clears its environment and runs outside the
-agent's process tree is not caught.
+agent's process tree is not caught. Inside a pytest run that a test kit names, by its pid,
+in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in an agent's session
+answers as one in CI; a process merely called `pytest` passes nothing.
 
 ## What it does outside its own folders
 
@@ -113,7 +125,7 @@ behalf, and `moxi uninstall` removes what it wrote:
 
 - Skills and agent files a module ships, placed where each agent reads them: Claude Code's
   `~/.claude/skills` and `~/.claude/agents` (under `$CLAUDE_CONFIG_DIR` when that is
-  set), and Codex's `~/.agents/skills`, and `~/.codex/agents` (`$CODEX_HOME/agents` when
+  set), and Codex's `~/.codex/skills` and `~/.codex/agents` (under `$CODEX_HOME` when
   that is set). `moxi install` asks before it places a module's skills; `--skills` and
   `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
@@ -121,12 +133,23 @@ behalf, and `moxi uninstall` removes what it wrote:
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
-  `--replace` moves it aside. A skill or agent file in the way is first compared with the
-  module's: equal, it is replaced; different, `moxi install` asks at a terminal, refuses
+  `--replace` moves it aside. A link already pointing at the module's own skill (one you
+  moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file
+  in the way is first compared with the module's: equal, it is replaced; different,
+  `moxi install` asks at a terminal, refuses
   without one, and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
 - Whatever the module's own setup does, which its README describes.
+
+A module that runs a command with `moxi.proc.run(..., end_leftovers=True)` has every
+process that command started ended when it ends, however it ends: the command's process
+group, and every process carrying its `tag` in `MOXI_RUN_TAG`, one that started a session
+of its own included. On Windows the command's Job Object ends its tree, also when the
+module's process dies. A process started with an environment built from scratch that also
+left the group is not reached. This holds with the command's output to a file (`output=`),
+or once its pipes close: with `capture=True`, a leftover that keeps stdout open keeps the
+run waiting until its timeout.
 
 A shortcut (`moxi shortcut`) is a small script written beside the `moxi` on PATH.
 
@@ -155,6 +178,20 @@ tool's environment, so run one by its path there, for example comms' daemon:
 On Windows a module's script is `Scripts\<script>.exe` in the same tool directory; in
 PowerShell, `& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
 
+## Times
+
+Moxi shows every time in one zone and one clock, set as two core settings:
+
+    moxi config set moxi time.zone America/Chicago   # an IANA name, or machine
+    moxi config set moxi time.clock 12-hour          # 12-hour, 24-hour, or machine
+
+Both start at `machine`: this computer's own zone and locale, read from its settings
+(`/etc/localtime` and the locale files on Linux, the system preferences on macOS, the
+registry on Windows), not from a shell's `TZ` or `LANG`, so a daemon and a terminal agree.
+`moxi config unset moxi time.zone` goes back to the machine's. `TZ=UTC moxi ...` shows one
+command's times in another zone. `moxi doctor moxi` names the zone and clock in use and
+where each came from. Stored times (files, `--json`, logs) stay in UTC.
+
 ## Troubleshooting
 
 **`moxi: command not found` after installing a module.** Only the core provides the
@@ -181,4 +218,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.11/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.12/packages/moxi/LICENSE).

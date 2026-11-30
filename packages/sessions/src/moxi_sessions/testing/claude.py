@@ -295,6 +295,38 @@ class ClaudeTranscript:
         return self.add({"type": "custom-title", "customTitle": text,
                          "sessionId": self.session_id})
 
+    def attachment(self, attachment: dict, **fields: Any) -> int:
+        """An `attachment` line holding `attachment`, stamped as Claude Code stamps one,
+        with no `promptId`."""
+        line = self._base("attachment")
+        line["attachment"] = attachment
+        line.update(fields)
+        return self.add(line)
+
+    def hook_added(self, *texts: str, event: str = "UserPromptSubmit",
+                   label: str | None = "", call_id: str = "hook-0001") -> int:
+        """The attachment Claude Code writes for text hooks added: `texts`, one per
+        hook. `label` "" is `event`, and None leaves `hookName` out."""
+        attachment: dict[str, Any] = {"type": "hook_additional_context",
+                                      "content": list(texts), "toolUseID": call_id,
+                                      "hookEvent": event}
+        if label is not None:
+            attachment["hookName"] = label or event
+        return self.attachment(attachment)
+
+    def hook_blocked(self, text: str, *, event: str = "Stop",
+                     command: str = "a-hook") -> int:
+        """The attachment Claude Code writes when a hook blocks: a Stop hook's block."""
+        return self.attachment({"type": "hook_blocking_error", "hookName": event,
+                                "toolUseID": "hook-0002", "hookEvent": event,
+                                "blockingError": {"blockingError": text,
+                                                  "command": command}})
+
+    def permission_decision(self, call_id: str, decision: str = "deny") -> int:
+        """The attachment Claude Code writes for a hook's permission decision."""
+        return self.attachment({"type": "hook_permission_decision", "decision": decision,
+                                "toolUseID": call_id, "hookEvent": "PermissionRequest"})
+
     def other(self, kind: str, **fields: Any) -> int:
         """A line of a kind the mapping does not read (`attachment`, `mode`, ...)."""
         return self.add({"type": kind, "sessionId": self.session_id, **fields})

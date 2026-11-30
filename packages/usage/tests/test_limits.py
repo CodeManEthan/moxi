@@ -102,6 +102,27 @@ def test_codex_picks_the_newest_reading_from_either_source():
     assert (five.used_percent, five.source, five.age_s) == (25.0, "rollout", 2 * MIN)
 
 
+def test_a_rows_age_counts_from_the_last_report_of_its_figures():
+    reset = NOW + 3 * HOUR
+    result = [{"kind": "five_hour", "percentUsed": 25, "resetsAt": reset}]
+    readings.add_claude(result, observed_at=NOW - 40 * MIN, session_id="b", now=NOW)
+    readings.add_claude(result, observed_at=NOW - 2 * MIN, session_id="b", now=NOW)
+    five = row(limits.limits(harness="claude", now=NOW, pull=False), "claude", "5h")
+    assert (five.observed_at, five.seen_at, five.age_s) == (NOW - 40 * MIN, NOW - 2 * MIN,
+                                                            2 * MIN)
+    assert five.as_dict()["seen_at"] == limits.iso(NOW - 2 * MIN)
+    # another session reporting the same percent and reset keeps the figures current
+    readings.add_claude(result, observed_at=NOW - MIN, session_id="a", now=NOW)
+    five = row(limits.limits(harness="claude", now=NOW, pull=False), "claude", "5h")
+    assert (five.seen_at, five.age_s) == (NOW - MIN, MIN)
+    # a different percent is its own report; the earlier figures do not age it
+    readings.add_claude([{"kind": "five_hour", "percentUsed": 30, "resetsAt": reset}],
+                        observed_at=NOW - 10 * MIN, session_id="c", now=NOW)
+    five = row(limits.limits(harness="claude", now=NOW, pull=False), "claude", "5h")
+    assert (five.used_percent, five.observed_at, five.seen_at, five.age_s) == (
+        30.0, NOW - 10 * MIN, NOW - 10 * MIN, 10 * MIN)
+
+
 def test_claude_picks_the_latest_future_reset_then_the_highest_percent():
     put(claude(70.0, 300, NOW - HOUR, NOW - 2 * HOUR),               # its window is over
         claude(20.0, 300, NOW + 3 * HOUR, NOW - 30 * MIN, session_id="a"),
@@ -110,6 +131,22 @@ def test_claude_picks_the_latest_future_reset_then_the_highest_percent():
     five = row(limits.limits(harness="claude", now=NOW, pull=False), "claude", "5h")
     assert (five.used_percent, five.session_id, five.state) == (25.0, "b", "fresh")
     assert five.age_s == 40 * MIN
+
+
+def test_a_lower_percent_hours_after_a_higher_one_with_the_same_reset_wins():
+    # The counter was cleared mid-window and the reset time did not move.
+    put(claude(99.0, 10080, NOW + 2 * DAY, NOW - 15 * HOUR, session_id="old"),
+        claude(5.0, 10080, NOW + 2 * DAY, NOW - MIN, session_id="new"))
+    week = row(limits.limits(harness="claude", now=NOW, pull=False), "claude", "7d")
+    assert (week.used_percent, week.session_id) == (5.0, "new")
+
+
+def test_readings_within_the_tie_window_still_take_the_higher_percent():
+    gap = limits.TIE_WINDOW_S - MIN
+    put(claude(40.0, 10080, NOW + 2 * DAY, NOW - MIN - gap, session_id="ahead"),
+        claude(38.0, 10080, NOW + 2 * DAY, NOW - MIN, session_id="lagging"))
+    week = row(limits.limits(harness="claude", now=NOW, pull=False), "claude", "7d")
+    assert (week.used_percent, week.session_id) == (40.0, "ahead")
 
 
 def test_an_idle_sessions_old_number_cannot_pass_for_fresh():
@@ -551,7 +588,7 @@ def test_what_a_reading_did_not_say_is_unknown_and_named_in_json():
     assert set(data["unknown"]) == {"resets_at", "session_id", "plan_type"}
     # no reading at all: every fact a reading gives is unknown, the reason says why
     assert seven.state == "unavailable" and "no Codex reading" in seven.reason
-    for name in ("used_percent", "resets_at", "observed_at", "age_s", "source",
+    for name in ("used_percent", "resets_at", "observed_at", "seen_at", "age_s", "source",
                  "session_id", "plan_type", "slot"):
         assert getattr(seven, name) is api.UNKNOWN, name
     data = json.loads(json.dumps(result.as_dict()))

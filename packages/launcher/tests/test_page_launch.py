@@ -564,6 +564,8 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
         return True, {}
     if row.type == "bool":
         return not row.default, {}
+    if row.type in ("int", "float"):
+        return 3, {}
     if row.values:
         return next(v for v in row.values if v != row.default), {}
     if row.name == catalog.EXTRA:
@@ -572,6 +574,8 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
         return [str(work), str(work / "b")], {}
     if row.type == "path":
         return str(work), {}
+    if row.type == "float":
+        return 2.5, {}
     return f"x-{row.name}", {}
 
 
@@ -603,7 +607,7 @@ def test_every_row_a_layer_sets_is_kept_as_filled_and_left_out_when_emptied(
     (work / "b").mkdir()
     value, beside = _sample(catalog.row(harness, name), work)
     rows = {name: value, **beside}
-    defaults = {} if {"cwd", "scratch"} & set(rows) else {"cwd": str(work)}
+    defaults = {} if set(presets.PLACE_ROWS) & set(rows) else {"cwd": str(work)}
     seat = {"harness": harness}
     (defaults if layer == "defaults" else seat).update(rows)
     write_presets("[defaults]\n" + "".join(f"{k} = {catalog.toml_literal(v)}\n" for k, v in defaults.items())
@@ -717,15 +721,18 @@ def _presets_names(module) -> set[str]:
             and isinstance(node.value, ast.Name) and node.value.id == "presets"}
 
 
-def test_no_route_or_handler_names_a_writer_of_the_presets_file():
+def test_the_presets_file_is_written_only_through_save_and_remove():
     readers = {"read", "check", "layered", "harness_of", "Request", "Presets", "Preset",
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
-               "off_posture_rows", "SHIPPED", "TYPED", "LEFT_OUT", "dir_place", "HOME",
-               "projects_api"}
+               "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
+               "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
+               "PresetChanged", "PLACE_ROWS"}
+    writers = {"save", "remove"}
     for module in (page, pagehandlers):
         text = Path(module.__file__).read_text(encoding="utf-8")
         assert "presets.toml" not in text and "presets.path" not in text, module.__name__
-        assert _presets_names(module) <= readers, module.__name__
+        assert _presets_names(module) <= readers | writers, module.__name__
+    assert writers <= _presets_names(pagehandlers)
 
 
 def test_the_page_server_writes_nothing_to_the_presets_file(rule_file, work, harness,

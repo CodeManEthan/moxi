@@ -1,7 +1,8 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interface 1, the read API in `moxi_rounds.api`, the verb `moxi rounds`, and
-with ui its page in the browser UI shell.
+It offers interface 1, the read API in `moxi_rounds.api`, the verb `moxi rounds`, with
+ui its page in the browser UI shell, and with the connector the questions section of the
+connector's startup tool.
 """
 
 ANNOUNCES = 1
@@ -18,14 +19,23 @@ OPTIONAL = {
              "relative rounds folder.",
     "turns": "Runs the leftover sweep at a session's start, when sweep.at_start is on, "
              "and the watched-paths guard, when watched_paths_guard.enabled is on.",
-    "sessions": "Settles which agent of a session ran a claim or a commission, the "
-                "subagent where there is one, from the session's own records. Without "
-                "it a build records the session only, and its worker's agent is not "
-                "known.",
     "comms": "The merge queue's lander tells builders, leads and the project's director "
              "what became of their builds and of main, under the send-only name rounds. "
              "Without it, moxi rounds next and moxi rounds queue are the only places "
              "that news shows.",
+    "repo": "A merge rounds rebuilds the generated files of carries the Commit-Check "
+            "line moxi repo rules gives for its staged tree, in a repo where repo's "
+            "commit-proof piece is registered.",
+    "connector": "What waits on your answer in the Claude apps: the questions section of "
+                 "the connector's startup tool, the open questions and decisions, served "
+                 "by the connector. It brings the secrets and sessions extras with it; "
+                 "while either can't run, the section is off.",
+    "secrets": "The chat redaction every line of the startup section passes through, with "
+               "its personal-data set. Without it the section is off.",
+    "sessions": "Settles which agent of a session ran a claim or a commission from the "
+                "session's own records, and cuts local paths before the startup section "
+                "shows them. Without it a build records the session only and the "
+                "startup section is off.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.
@@ -66,10 +76,38 @@ STORES = {"index": {"root": "data", "path": "index.db", "kind": "sqlite", "priva
                      "lazy": True}}
 #: rounds' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_rounds.page:PAGE"
-#: What rounds offers the browser UI shell: its page.
+#: What rounds offers the browser UI shell: its page; the round block, one round as the
+#: page draws it; and the answers block, open questions answered into the page's tray;
+#: each block placed by attributes.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Rounds", "contract": 1, "place": "page",
              "group": "daily", "order": 45,
              "doc": "Every open round as a line of its steps: what waits on you, the "
                     "builds in flight, and each step's record."},
+    "round": {"script": "round.js", "title": "Round", "contract": 1, "place": "block",
+              "doc": "One round as the Rounds page draws it: its lines, its open questions "
+                     "and the step opened, with a link to the page",
+              "attributes": {
+                  "round": {"type": "string", "required": True,
+                            "doc": "the round, as <project>/<slug>"},
+                  "stage": {"type": "string",
+                            "doc": "a stage whose line it shows, opened at its step"},
+              }},
+    "answers": {"script": "answers.js", "title": "Answers", "contract": 1, "place": "block",
+                "doc": "The operator's open questions of one agent, or one question, each "
+                       "with its options to pick or own words, kept in the Rounds page's "
+                       "tray and sent together",
+                "attributes": {
+                    "name": {"type": "string",
+                             "doc": "the agent whose questions it holds, as comms "
+                                    "qualifies the name; the answers go to it"},
+                    "since": {"type": "string",
+                              "doc": "with name, the earliest a question was asked, an "
+                                     "ISO time, UTC when it names no zone"},
+                    "until": {"type": "string",
+                              "doc": "with name, the latest a question was asked, an "
+                                     "ISO time, UTC when it names no zone"},
+                    "question": {"type": "string",
+                                 "doc": "one question, as <round>/<id>"},
+                }},
 }
