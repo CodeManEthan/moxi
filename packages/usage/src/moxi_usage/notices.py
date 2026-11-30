@@ -82,19 +82,68 @@ def _empty() -> dict[str, Any]:
 
 def run(*, dry_run: bool = False, now: float | None = None,
         env: Mapping[str, str] | None = None, say=print) -> int:
-    """Run one notice pass. A dry run writes nothing and prints each firing's text."""
+    """Run one notice pass. A dry run writes nothing and prints teller's preview."""
     now = time.time() if now is None else float(now)
     current = settings.current(env)
     rows = settings.notices(current)
     default_age = int(current["limits.max_age_s"])
+    comms = _comms()
+    if comms is not None and not dry_run:
+        _sync_told(comms.retry_told(MODULE), env=env)
     for row in rows:
         candidate = _candidate(row, now=now, env=env,
                                max_age_s=(default_age if row.max_age_s is None
                                           else row.max_age_s))
-        firing = _record(row, candidate, now=now, env=env, dry_run=dry_run)
-        if firing is not None and dry_run:
-            say(f"would tell {row.harness} {row.window} {row.kind}: {firing['text']}")
+        firing = _record(row, candidate, now=now, env=env, dry_run=dry_run,
+                         comms_absent=comms is None)
+        if firing is None:
+            continue
+        if comms is None:
+            if dry_run:
+                say(f"would record {row.harness} {row.window} {row.kind}, but comms is "
+                    f"not available: {firing['text']}")
+            continue
+        told = _tell(comms, row, firing, dry_run=dry_run)
+        if dry_run:
+            for line in told.lines():
+                say(line)
+            continue
+        _sync_told((told,), env=env)
+        if row.copy_to and _first_tries_finished(told):
+            copy = comms.tell(MODULE, MODULE, key=tuple(firing["key"]) + ("copy",),
+                              to=row.copy_to,
+                              text=firing["copy_text"].format(told=_told_words(told)),
+                              split=True, expires=row.expires, interrupt=False,
+                              keep_days=KEEP_DAYS)
+            _sync_told((copy,), env=env)
     return 0
+
+
+def _comms():
+    """comms' interface 4 API, or None when it is absent, older or incomplete."""
+    from moxi import modules
+
+    found = modules.load("comms", interface=4)
+    api = found.api if found.ok else None
+    if api is None or not all(callable(getattr(api, name, None))
+                              for name in ("tell", "retry_told", "told_records")):
+        return None
+    return api
+
+
+def _tell(comms, row: Notice, firing: dict[str, Any], *, dry_run: bool):
+    return comms.tell(MODULE, MODULE, key=tuple(firing["key"]), to=row.to,
+                      text=firing["text"], to_live_agents=row.tell_live_agents,
+                      to_directors=row.tell_directors, split=True, expires=row.expires,
+                      interrupt=row.interrupt, keep_days=KEEP_DAYS, dry_run=dry_run)
+
+
+def _first_tries_finished(told) -> bool:
+    return all(send.tries and send.tries[0].outcome is not None for send in told.sends)
+
+
+def _told_words(told) -> str:
+    return ", ".join(told.reached) if told.reached else "no one"
 
 
 def _candidate(row: Notice, *, now: float, env: Mapping[str, str] | None,
@@ -148,22 +197,26 @@ def _finite(value: Any) -> bool:
 
 
 def _record(row: Notice, candidate: Candidate | None, *, now: float,
-            env: Mapping[str, str] | None, dry_run: bool) -> dict[str, Any] | None:
+            env: Mapping[str, str] | None, dry_run: bool,
+            comms_absent: bool) -> dict[str, Any] | None:
     """Record a new firing before returning it. A dry run only decides."""
     if dry_run:
         record = read_record(env)
-        return _decide(record, row, candidate, now=now, write=False)[0]
+        return _decide(record, row, candidate, now=now, write=False,
+                       comms_absent=comms_absent)[0]
     target = path(env)
     with files.lock(lock_path(env), timeout_s=LOCK_WAIT_S):
         record = read_record(env)
-        firing, changed = _decide(record, row, candidate, now=now, write=True)
+        firing, changed = _decide(record, row, candidate, now=now, write=True,
+                                  comms_absent=comms_absent)
         if changed:
             files.atomic_write(target, json.dumps(record, indent=2, sort_keys=True) + "\n")
         return firing
 
 
 def _decide(record: dict[str, Any], row: Notice, candidate: Candidate | None, *,
-            now: float, write: bool) -> tuple[dict[str, Any] | None, bool]:
+            now: float, write: bool,
+            comms_absent: bool) -> tuple[dict[str, Any] | None, bool]:
     """Decide one row against `record`; mutate it only when `write`."""
     _prune(record, now=now, write=write)
     identity = _identity(row)
@@ -185,6 +238,8 @@ def _decide(record: dict[str, Any], row: Notice, candidate: Candidate | None, *,
     if any(item.get("key") == key for item in record["firings"]):
         return None, changed
     firing = _firing(row, candidate, now=now)
+    if comms_absent and write:
+        firing["delivery"] = {"state": "comms-absent", "reached": [], "sends": []}
     if write:
         record["firings"].append(firing)
         changed = True
@@ -202,6 +257,7 @@ def _firing_key(row: Notice, reset_at: float) -> tuple[str, ...]:
 
 def _firing(row: Notice, candidate: Candidate, *, now: float) -> dict[str, Any]:
     fields = _fields(row, candidate, now=now)
+    copy_fields = {**fields, "told": "{told}"}
     return {
         "key": list(_firing_key(row, candidate.reset_at)),
         "harness": row.harness,
@@ -212,7 +268,44 @@ def _firing(row: Notice, candidate: Candidate, *, now: float) -> dict[str, Any]:
         "fired_at": limits.iso(now),
         "fired_epoch": now,
         "text": row.text.format_map(fields),
-        "copy_text": row.copy_text.format_map(fields),
+        "copy_text": row.copy_text.format_map(copy_fields),
+    }
+
+
+def _sync_told(told_records, *, env: Mapping[str, str] | None) -> None:
+    """Copy teller's outcome words into matching usage firings."""
+    records = tuple(told_records)
+    if not records or not path(env).exists():
+        return
+    with files.lock(lock_path(env), timeout_s=LOCK_WAIT_S):
+        record = read_record(env)
+        changed = False
+        for told in records:
+            key = list(told.key)
+            is_copy = bool(key and key[-1] == "copy")
+            firing_key = key[:-1] if is_copy else key
+            firing = next((item for item in record["firings"]
+                           if item.get("key") == firing_key), None)
+            if firing is None:
+                continue
+            field = "copy_delivery" if is_copy else "delivery"
+            firing[field] = _delivery(told)
+            changed = True
+        if changed:
+            files.atomic_write(path(env), json.dumps(record, indent=2, sort_keys=True) + "\n")
+
+
+def _delivery(told) -> dict[str, Any]:
+    return {
+        "state": told.state,
+        "reached": list(told.reached),
+        "sends": [{
+            "to": list(send.to),
+            "state": send.state,
+            "outcomes": [attempt.outcome for attempt in send.tries],
+            "code": send.code,
+            "why": send.why,
+        } for send in told.sends],
     }
 
 

@@ -1,6 +1,7 @@
 """Limit notices: their configuration, timer record, sends and doctor row."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,8 +18,9 @@ WEEK = 10_080 * 60.0
 
 
 @pytest.fixture(autouse=True)
-def turns(monkeypatch):
+def seams(monkeypatch):
     monkeypatch.setattr(limits, "_turns_available", lambda: True)
+    monkeypatch.setattr(notices, "_comms", lambda: None)
 
 
 def reading(used, minutes, reset, observed, *, harness="claude", seen=None):
@@ -116,6 +118,7 @@ def test_mark_fires_once_per_period_and_first_check_at_the_mark_fires():
     assert len(record["firings"]) == 1
     assert record["firings"][0]["key"][-1] == limits.iso(reset)
     assert "95%" in record["firings"][0]["text"]
+    assert record["firings"][0]["delivery"]["state"] == "comms-absent"
     notices.run(now=NOW + 10)
     assert len(notices.read_record()["firings"]) == 1
 
@@ -196,7 +199,7 @@ def test_dry_run_writes_nothing(capsys):
     put(reading(99, 10_080, NOW + DAY, NOW - 10))
     before = readings.path().read_bytes()
     notices.run(now=NOW, dry_run=True)
-    assert "would tell" in capsys.readouterr().out
+    assert "would record" in capsys.readouterr().out
     assert not notices.path().exists() and readings.path().read_bytes() == before
 
 
@@ -224,5 +227,139 @@ def test_timer_and_store_are_announced_and_the_script_is_installed():
         "command": "moxi-usage-notice", "args": [], "every": "5m",
         "switch": "notices.enabled", "doc": "announce configured limit marks and resets"}
     assert module.STORES["notices"]["path"] == "notices.json"
+    assert module.RESERVED_NAMES == ["usage"]
+    assert "comms" in module.OPTIONAL
     scripts = {entry.name: entry.value for entry in entry_points(group="console_scripts")}
     assert scripts["moxi-usage-notice"] == "moxi_usage.notices:main"
+
+
+def attempt(outcome="sent", *, code=None, why=""):
+    return SimpleNamespace(outcome=outcome, code=code, why=why)
+
+
+def send(to, state="sent", outcomes=("sent",), *, code=None):
+    return SimpleNamespace(to=tuple(to), state=state,
+                           tries=tuple(attempt(word, code=code) for word in outcomes),
+                           code=code, why="")
+
+
+def told(key, sends, *, state="sent", reached=(), lines=()):
+    return SimpleNamespace(key=tuple(key), sends=tuple(sends), state=state,
+                           reached=tuple(reached), lines=lambda: tuple(lines))
+
+
+class Teller:
+    def __init__(self):
+        self.calls = []
+        self.retries = 0
+
+    def retry_told(self, module):
+        assert module == "usage"
+        self.retries += 1
+        return ()
+
+    def told_records(self, module):
+        return ()
+
+    def tell(self, module, name, **kw):
+        self.calls.append((module, name, kw))
+        names = tuple(kw["to"])
+        return told(kw["key"], [send((one,)) for one in names], reached=names,
+                    state="would-send" if kw.get("dry_run") else "sent",
+                    lines=("preview",) if kw.get("dry_run") else ())
+
+
+def test_retry_runs_first_and_tell_uses_one_send_per_recipient(monkeypatch):
+    configured(GOOD.replace("tell_live_agents = true", 'to = ["one", "two"]'))
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    assert api.retries == 1 and len(api.calls) == 1
+    module, name, call = api.calls[0]
+    assert (module, name) == ("usage", "usage") and call["split"] is True
+    assert call["to"] == ("one", "two") and call["keep_days"] == 8
+    delivery = notices.read_record()["firings"][0]["delivery"]
+    assert delivery["reached"] == ["one", "two"]
+    assert [one["outcomes"] for one in delivery["sends"]] == [["sent"], ["sent"]]
+
+
+def test_the_record_is_written_before_send_and_a_crash_is_not_retried(monkeypatch):
+    configured(GOOD)
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+
+    def crash(*args, **kw):
+        firing = notices.read_record()["firings"][0]
+        assert "delivery" not in firing
+        raise OSError("stopped before teller wrote its key")
+
+    api.tell = crash
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    with pytest.raises(OSError, match="stopped"):
+        notices.run(now=NOW)
+    api.tell = lambda *args, **kw: pytest.fail("the recorded firing was sent again")
+    notices.run(now=NOW + 10)
+    assert "delivery" not in notices.read_record()["firings"][0]
+
+
+def test_a_refused_recipient_does_not_hide_another_recipient_outcome(monkeypatch):
+    configured(GOOD.replace("tell_live_agents = true", 'to = ["bad", "good"]'))
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+
+    def mixed(module, name, **kw):
+        api.calls.append((module, name, kw))
+        return told(kw["key"], [send(("bad",), "refused", ("refused",),
+                                          code="not-reserved"),
+                                      send(("good",))], state="incomplete",
+                    reached=("good",))
+
+    api.tell = mixed
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    delivery = notices.read_record()["firings"][0]["delivery"]
+    assert [one["state"] for one in delivery["sends"]] == ["refused", "sent"]
+    assert delivery["reached"] == ["good"]
+
+
+def test_copy_follows_every_first_outcome_and_fills_told(monkeypatch):
+    configured(GOOD.replace("tell_live_agents = true", 'to = ["one", "two"]') + '''
+copy_to = ["copy"]
+interrupt = true
+copy_text = "Reached {told}; {harness} {window} {percent} {reset}"
+''')
+    put(reading(97.4, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    assert len(api.calls) == 2
+    first, copy = api.calls
+    assert first[2]["interrupt"] is True
+    assert copy[2]["key"][-1] == "copy" and copy[2]["interrupt"] is False
+    assert "Reached one, two" in copy[2]["text"]
+    assert "weekly 97" in copy[2]["text"]
+    assert "copy_delivery" in notices.read_record()["firings"][0]
+
+
+def test_dry_run_uses_tellers_preview_and_writes_nothing(monkeypatch, capsys):
+    configured(GOOD)
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW, dry_run=True)
+    assert api.retries == 0 and api.calls[0][2]["dry_run"] is True
+    assert capsys.readouterr().out == "preview\n"
+    assert not notices.path().exists()
+
+
+def test_time_words_follow_the_cores_non_utc_setting():
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "24-hour")
+    configured(GOOD)
+    reset = 1_793_508_600.0  # 2026-11-01 04:50 UTC, 10:20 in the configured zone
+    put(reading(99, 10_080, reset, NOW - 10))
+    notices.run(now=NOW)
+    text = notices.read_record()["firings"][0]["text"]
+    assert "Sun 2026-11-01 10:20" in text and "04:50" not in text

@@ -27,6 +27,8 @@ OPTIONAL = {
     "secrets": "refresh_usage names today's dearest sessions, each name and folder "
                "through secrets' chat redaction; without it the sessions are left out. "
                "The connector extra brings it",
+    "comms": "limit notices are delivered under usage's reserved name; without it each "
+             "firing is recorded and sent to no one",
 }
 GATED = {}
 #: The launcher stamps these per launch; usage reads them in the session's listener.
@@ -49,6 +51,8 @@ SESSION_ENV = {
                                 "still write in",
 }
 SETTINGS = "settings.toml"
+#: The send-only name the notice timer uses through comms' teller.
+RESERVED_NAMES = ["usage"]
 #: The timer the core writes once its switch is on: one read-only check of the limits
 #: readings store outside agent sessions.
 TIMERS = {"notice": {"command": "moxi-usage-notice", "args": [], "every": "5m",
