@@ -142,6 +142,35 @@ def test_open_minor_and_note_findings_refuse_before_the_run_and_settle_before_fi
     assert finish_gates.unmet(state, "B1", seen=seen, name=ROUND) == ()
 
 
+def test_a_report_with_an_open_finding_after_a_pass_makes_the_check_due_again(
+        build, declare, repo):
+    path, tree, _made = build
+    declare(PASS)
+    assert checking.check(ROUND, "B1", by="coder").passed
+    finding_id = "L" + "1"
+    log.append(path, "verdict.recorded", {
+        "kind": "build", "verdict": "publishable", "pass": "full",
+        "stage": "B1", "head": tree.rev(), "merge_base": repo.rev("main"),
+        "model": "a-model", "by": "critic", "report": "later-report.md",
+        "sha256": "b" * 64,
+        "findings": [
+            {"id": finding_id, "severity": "minor", "state": "open",
+             "text": "a name is unclear"},
+        ],
+    }, by="critic")
+
+    state = states.fold(log.read(path))
+    seen = checking.seen_of(state, ROUND, settings=settings.load())["B1"]
+    check = steps.one(state, checking.CHECK, "B1", name=ROUND, seen={"B1": seen})
+
+    assert check is not None and check.state == steps.WAITING
+    assert [one.reason for one in check.waits] == [
+        f"finding B1.{finding_id}: minor, open: a name is unclear",
+    ]
+    assert [gate.number for gate in finish_gates.unmet(
+        state, "B1", seen=seen, name=ROUND)] == [2, 3]
+
+
 def committed(tree, rev: str) -> str:
     return log.stamp(int(tree.git("log", "-1", "--format=%ct", rev)))
 

@@ -592,6 +592,8 @@ fixed can be settled by
 `mark ROUND B<n>.L<n> --fixed --commit SHA --no-behaviour-change`; a `blocker` or
 `major` gets a re-check and a report recorded by `verdict`. The refusal exits with a
 failure, so a queue run reports it to its notify name rather than waiting silently.
+A report recorded after a successful run makes the check step due again while any of
+its findings is open, so `finish` cannot rely on that earlier run alone.
 `verdict` prints the build's findings and what its finish still waits for; `show` and
 the round note give each build's newest verdict and its findings.
 

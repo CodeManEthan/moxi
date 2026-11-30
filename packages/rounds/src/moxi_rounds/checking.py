@@ -330,6 +330,24 @@ def passes(state: states.State, stage: str, step: str, *, tip: str,
     return why_not(state, stage, step, tip=tip, argv=argv) is None
 
 
+def finding_waits(state: states.State, build: builds.Build, *, name: str
+                  ) -> tuple[Unmet, ...]:
+    """What an open finding of `build` makes its check wait for."""
+    found = []
+    for finding in findings.of_build(state, build):
+        if not finding.open:
+            continue
+        if finding.severity in (report_block.MINOR, report_block.NOTE):
+            fix = (f"if a commit fixed it: moxi rounds mark {name} {finding.key} "
+                   "--fixed --commit SHA --no-behaviour-change")
+        else:
+            fix = ("have a checker re-check it and record the report: "
+                   f"moxi rounds verdict {name} <your report>")
+        found.append(Unmet(
+            f"finding {finding.key}: {finding.severity}, open: {finding.text}", fix))
+    return tuple(found)
+
+
 # -- what is read of a build -------------------------------------------------------------
 
 def step_entry(state: states.State, step: str) -> Mapping | None:
@@ -1276,17 +1294,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
                                  show))
         return found
     found.build = build
-    for finding in findings.of_build(state, build):
-        if not finding.open:
-            continue
-        if finding.severity in (report_block.MINOR, report_block.NOTE):
-            fix = (f"if a commit fixed it: moxi rounds mark {name} {finding.key} "
-                   "--fixed --commit SHA --no-behaviour-change")
-        else:
-            fix = ("have a checker re-check it and record the report: "
-                   f"moxi rounds verdict {name} <your report>")
-        found.unmet.append(Unmet(
-            f"finding {finding.key}: {finding.severity}, open: {finding.text}", fix))
+    found.unmet.extend(finding_waits(state, build, name=name))
     if found.unmet:
         return found
     words, own_timeout_s, missing = _command(state, build, step, name=name,
@@ -1476,7 +1484,8 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_fields", "fill",
            "declared",
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",
-           "argv_now", "run_lane", "runs", "newest", "why_not", "passes", "recorded_argv",
+           "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
+           "finding_waits", "recorded_argv",
            "step_entry", "report_steps", "first_commit_at", "committed_stamp",
            "check_from_at",
            "commission_of", "run_held",
