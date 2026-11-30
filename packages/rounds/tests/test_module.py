@@ -9,7 +9,7 @@ import pytest
 from moxi import cli, modules
 
 import moxi_rounds.api
-from moxi_rounds import module, paths, sweeping
+from moxi_rounds import module, notices, paths, sweeping
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
@@ -50,9 +50,9 @@ def test_the_announcement_declares_no_variable_of_its_own():
     assert dict(found.internal_env) == {} and dict(found.session_env) == {}
 
 
-def test_the_stores_are_the_index_which_can_be_rebuilt_and_the_sweeps_log():
+def test_the_stores_include_the_rebuildable_index_and_non_rebuildable_notice_logs():
     found = modules.load("rounds")
-    assert set(found.stores) == {"index", "sweeps"}
+    assert set(found.stores) == {"index", "sweeps", "notices"}
     index = found.stores["index"]
     assert (index["root"], index["path"], index["kind"]) == ("data", "index.db", "sqlite")
     assert index["rebuildable"] is True and index["lazy"] is True
@@ -62,6 +62,18 @@ def test_the_stores_are_the_index_which_can_be_rebuilt_and_the_sweeps_log():
                                                                 "jsonl")
     assert sweeps["rebuildable"] is False and sweeps["retention"] != "keep"
     assert sweeps["path"] == sweeping.LOG_FILE
+    stalled = found.stores["notices"]
+    assert (stalled["root"], stalled["path"], stalled["kind"]) == (
+        "state", notices.RECORD, "jsonl")
+    assert stalled["rebuildable"] is False and stalled["retention"] == "keep"
+
+
+def test_the_notice_timer_runs_every_fifteen_minutes_behind_its_shipped_switch():
+    found = modules.load("rounds")
+    assert found.timers["notices"] == {
+        "command": "moxi-rounds-notices", "args": (), "every": "15m",
+        "switch": "notices.timer",
+        "doc": "retry queue notices and tell the owner about stalled rounds"}
 
 
 def test_the_package_declares_psutil_itself():

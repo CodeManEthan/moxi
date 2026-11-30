@@ -113,6 +113,8 @@ def check(settings):
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
+    _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
+                         settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
     _check_lanes(settings.file, settings["lanes"])
@@ -137,7 +139,7 @@ def check(settings):
 
 #: The keys read for a round, from its home project.
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
-              "slice_minutes", "sitting_at")
+              "slice_minutes", "sitting_at", "stall_notice_minutes")
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
@@ -428,6 +430,14 @@ def _check_batches_at_once(file, where, value) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
                           "give how many merge-queue batches may run at once: 1 or more")
+
+
+def _check_stall_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 10 <= value <= 1440:
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from 10 through 1440",
+                          "give how many unchanged minutes make a round step stalled, "
+                          "from 10 through 1440")
 
 
 def _check_need(file, where, value) -> None:

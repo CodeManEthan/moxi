@@ -1,0 +1,119 @@
+"""Durable round-stall notices and their semantic obligation clocks."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from datetime import UTC, datetime
+
+from moxi import files
+
+from . import log, paths, waits
+
+RECORD = "notices.jsonl"
+SEEN = "seen"
+SENT = "sent"
+CLEARED = "cleared"
+_WAIT_ID = re.compile(r"\bB[1-9][0-9]*\.[WM][1-9][0-9]*\b")
+
+
+def record_file(env=None):
+    """The non-rebuildable rounds notice record."""
+    return paths.state_dir(env) / RECORD
+
+
+def read(*, env=None) -> list[dict]:
+    """Every readable record, oldest first, without making a missing file."""
+    target = record_file(env)
+    if not target.exists():
+        return []
+    return files.read_records(target)
+
+
+def append(event: dict, *, env=None, now: float | None = None) -> dict:
+    """Append one notice event durably under the record's lock."""
+    target = record_file(env)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    written = {"at": log.stamp(time.time() if now is None else now), **event}
+    with files.lock(target.with_name(target.name + ".lock"), timeout_s=60):
+        files.append_record(target, written, max_bytes=None, durable=True)
+    return written
+
+
+def obligation(name: str, group: dict) -> tuple[str, str, str]:
+    """A group's stable round, scope and step key."""
+    return name, str(group.get("stage") or "whole"), str(group.get("step"))
+
+
+def revision(group: dict) -> str:
+    """A stable revision of the structured inputs exposed by the read-only next API.
+
+    Presentation-only commands and paths are excluded. Wait causes, question ids,
+    state, build/check/queue facts and setting-derived fields remain.
+    """
+    semantic = {key: group.get(key) for key in (
+        "step", "stage", "state", "by", "questions", "waits", "owes", "pass", "why",
+        "instead", "changed", "claim", "ci", "checklist", "stepped", "close")
+        if key in group}
+    raw = json.dumps(semantic, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def folded(*, env=None) -> dict[tuple[str, str, str], dict]:
+    """Newest state of each obligation, including its first-seen record."""
+    found: dict[tuple[str, str, str], dict] = {}
+    for event in read(env=env):
+        raw = event.get("obligation")
+        if not isinstance(raw, list) or len(raw) != 3:
+            continue
+        key = tuple(map(str, raw))
+        row = found.setdefault(key, {"obligation": list(key)})
+        if event.get("event") == SEEN:
+            row = {**event, "obligation": list(key), "sent": None, "cleared": None}
+            found[key] = row
+        elif event.get("event") == SENT and event.get("revision") == row.get("revision"):
+            row["sent"] = event
+        elif event.get("event") == CLEARED and event.get("revision") == row.get("revision"):
+            row["cleared"] = event
+    return found
+
+
+def open_rows(*, env=None) -> list[dict]:
+    """The current uncleared stall clocks, oldest first."""
+    return [row for row in folded(env=env).values() if row.get("cleared") is None]
+
+
+def elapsed(first_at: str, now: float) -> float:
+    """Seconds between a record timestamp and `now`; zero for an unreadable stamp."""
+    try:
+        return max(0.0, now - datetime.fromisoformat(first_at.replace("Z", "+00:00"))
+                   .astimezone(UTC).timestamp())
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
+def operator_wait(group: dict, state) -> bool:
+    """Whether every active cause is durably in the operator's hands."""
+    if group.get("state") == "ready" and group.get("by") == "operator":
+        return True
+    causes = list(group.get("waits") or ())
+    if not causes:
+        return False
+    ids: list[str] = []
+    for cause in causes:
+        words = f"{cause.get('reason', '')} {cause.get('fix', '')}"
+        found = _WAIT_ID.findall(words)
+        if not found:
+            return False
+        ids.extend(found)
+    # A rejected Bn.Mn fix is internal; only verdict-declared W items are operator work.
+    if not ids or any(".M" in key for key in ids):
+        return False
+    open_ids = {one.key for one in waits.open_of(state)}
+    return set(ids) <= open_ids
+
+
+__all__ = ["CLEARED", "RECORD", "SEEN", "SENT", "append", "elapsed", "folded",
+           "obligation", "open_rows", "operator_wait", "read", "record_file", "revision"]

@@ -5,7 +5,7 @@ ui its page in the browser UI shell, and with the connector the questions sectio
 connector's startup tool.
 """
 
-ANNOUNCES = 1
+ANNOUNCES = 3
 INTERFACES = frozenset({1})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
@@ -55,6 +55,10 @@ SESSION_ENV = {}
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text.
 CONFIG_CHECK = "moxi_rounds.settings:check_text"
+#: One short pass retries pending lander notices and finds unchanged round obligations.
+TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15m",
+                       "switch": "notices.timer",
+                       "doc": "retry queue notices and tell the owner about stalled rounds"}}
 #: The module's own doctor checks: git, each project's rounds folder, each log, the
 #: index, CI, finish locks and the sweep's dry run.
 DOCTOR = "moxi_rounds.doctor:rows"
@@ -73,7 +77,10 @@ STORES = {"index": {"root": "data", "path": "index.db", "kind": "sqlite", "priva
                     "retention": "keep", "rebuildable": True, "lazy": True},
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
-                     "lazy": True}}
+                     "lazy": True},
+          "notices": {"root": "state", "path": "notices.jsonl", "kind": "jsonl",
+                      "private": True, "retention": "keep", "rebuildable": False,
+                      "lazy": True}}
 #: rounds' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_rounds.page:PAGE"
 #: What rounds offers the browser UI shell: its page; the round block, one round as the

@@ -25,6 +25,7 @@ DEFAULTS = {
     "defaults.idle_days": 14,
     "defaults.dormant_days": 30,
     "defaults.slice_minutes": 45,
+    "defaults.stall_notice_minutes": 60,
     "defaults.sitting_at": 10,
     "defaults.disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                             ".mypy_cache", "node_modules", "*.egg-info"],
@@ -33,6 +34,7 @@ DEFAULTS = {
     "sweep.armed": False,
     "sweep.at_start": False,
     "sweep.grace_hours": 2,
+    "notices.timer": True,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
     "lanes": {},
@@ -46,10 +48,11 @@ TYPES = {
     "defaults.trace": "bool", "defaults.check_on": "enum", "defaults.director": "string",
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
+    "defaults.stall_notice_minutes": "int",
     "defaults.sitting_at": "int", "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.brief": "list",
     "sweep.armed": "bool",
-    "sweep.at_start": "bool", "sweep.grace_hours": "int",
+    "sweep.at_start": "bool", "sweep.grace_hours": "int", "notices.timer": "bool",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
@@ -135,6 +138,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.idle_days = 14    [default]",
                  "defaults.dormant_days = 30    [default]",
                  "defaults.slice_minutes = 45    [default]",
+                 "defaults.stall_notice_minutes = 60    [default]",
                  "defaults.sitting_at = 10    [default]"):
         assert line in text.splitlines(), line
 
@@ -161,7 +165,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
     assert all(row["label"] for row in rows.values())
     assert {name: row["unit"] for name, row in rows.items() if row["unit"]} == {
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
-        "defaults.slice_minutes": "minutes", "defaults.sitting_at": "open questions",
+        "defaults.slice_minutes": "minutes", "defaults.stall_notice_minutes": "minutes",
+        "defaults.sitting_at": "open questions",
         "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [

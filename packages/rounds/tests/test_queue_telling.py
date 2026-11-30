@@ -17,15 +17,18 @@ from moxi_rounds.cli import main
 
 
 class FakeComms:
-    """comms' API as the lander uses it: each `send_as` is kept, and answers by the
-    recipient's `outcome` ("sent", "offline", "never-bound" or "raises") and
-    `delivery`."""
+    """The shared teller API as the lander uses it, with recipient outcomes faked."""
 
     def __init__(self):
         self.sent: list[tuple[str, str, tuple[str, ...], str]] = []
         self.outcome: dict[str, str] = {}
         self.delivery: dict[str, str] = {}
         self.states: dict[str, str] = {}
+        self.owner = ""
+        self.told: dict[tuple[str, ...], SimpleNamespace] = {}
+
+    def queue_owner(self):
+        return self.owner
 
     def identity_state(self, name):
         state = self.states.get(name, "held")
@@ -52,6 +55,53 @@ class FakeComms:
         return SimpleNamespace(outcome="offline", message_id=None, recipients=(),
                                refusal=SimpleNamespace(code="offline",
                                                        text="the daemon is down"))
+
+    def tell(self, module_name, name, key, to, text, *, to_queue_owner=False,
+             fields=None, why_nobody="", **_options):
+        key = tuple(key)
+        if key in self.told:
+            return self.told[key]
+        names = list(dict.fromkeys([*(to or []), *(
+            [self.owner] if to_queue_owner and self.owner else [])]))
+        sends = tuple(self._send(module_name, name, who, text) for who in names)
+        state = "trying" if any(one.state == "trying" for one in sends) else "told"
+        told = SimpleNamespace(key=key, text=text, fields=fields or {}, sends=sends,
+                               state=state, why=why_nobody if not sends else "")
+        self.told[key] = told
+        return told
+
+    def retry_told(self, module_name, *, prefix):
+        touched = []
+        for key, told in self.told.items():
+            if key[:len(prefix)] != tuple(prefix) or told.state != "trying":
+                continue
+            sends = tuple(self._send(module_name, "rounds", one.to[0], told.text)
+                          if one.state == "trying" else one for one in told.sends)
+            told.sends = sends
+            told.state = "trying" if any(one.state == "trying" for one in sends) else "told"
+            touched.append(told)
+        return tuple(touched)
+
+    def _send(self, module_name, name, who, text):
+        try:
+            result = self.send_as(module_name, name, [who], text)
+        except RuntimeError as exc:
+            tried = SimpleNamespace(outcome="error", why=str(exc), message_id=None)
+            return SimpleNamespace(to=(who,), state="trying", tries=(tried,),
+                                   deliveries={}, message_id=None, why=str(exc))
+        if result.outcome == "sent":
+            recipient = result.recipients[0]
+            tried = SimpleNamespace(outcome="sent", why="", message_id=result.message_id)
+            return SimpleNamespace(to=(who,), state="sent", tries=(tried,),
+                                   deliveries={who: recipient.delivery},
+                                   message_id=result.message_id, why="")
+        refusal = result.refusal
+        tried = SimpleNamespace(outcome=result.outcome, why=refusal.text, message_id=None)
+        state = "refused" if result.outcome == "refused" else "trying"
+        why = (f"{refusal.code}: {refusal.text}" if state == "refused"
+               else refusal.text)
+        return SimpleNamespace(to=(who,), state=state, tries=(tried,), deliveries={},
+                               message_id=None, why=why)
 
     def to(self, name: str) -> list[str]:
         return [text for _module, _name, to, text in self.sent if to == (name,)]
@@ -112,6 +162,20 @@ def test_a_held_builder_is_told_beside_the_lead(repo, ready, lander_pass, comms)
         "coder": "live", "lead-a": "live"}
     lander_pass()
     assert len(comms.sent) == 2
+
+
+def test_the_queue_owner_is_always_told_and_is_deduplicated_from_named_copies(
+        repo, ready, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "owner-a", by="planner")
+    comms.owner = "owner-a"
+    comms.states["coder"] = "free"
+    lander_pass()
+    lander_pass()
+
+    assert len(comms.to("owner-a")) == 1
+    record = [one for one in told("landed") if one["to"] == "owner-a"]
+    assert len(record) == 1 and record[0]["owner"] is True
 
 
 def test_the_projects_lead_is_told_when_the_round_names_none(repo, ready, lander_pass,
@@ -187,10 +251,10 @@ def test_a_notice_no_name_received_goes_to_the_director_once(
     assert "It reached nobody: lead-a: refused (never-bound: " in notice[0]
     assert "coder: not sent (comms reads no running session for it: free)" in notice[0]
     assert [one["key"] for one in told("director")] == [
-        f"landed:{ROUND} B1:{queue().member(ROUND, 'B1').line}:director"]
+        f"landed:{ROUND} B1:{queue().member(ROUND, 'B1').line}:director:dir-a"]
 
 
-def test_a_notice_whose_send_ends_unsent_goes_to_the_director_once(
+def test_a_notice_the_shared_teller_is_still_retrying_does_not_fall_back(
         repo, ready, lander_pass, comms, write_config):
     write_config(config_text(table='director = "dir-a"'))
     ready()
@@ -202,15 +266,9 @@ def test_a_notice_whose_send_ends_unsent_goes_to_the_director_once(
     lander_pass(60.0)
     assert comms.to("dir-a") == []
     lander_pass(telling.UNSENT_S + 1)
-    notice = comms.to("dir-a")
-    assert len(notice) == 1
-    assert ("It reached nobody: lead-a: unsent (comms could not take it for "
-            f"{int(telling.UNSENT_S)} s: the daemon is down); coder: not sent (comms "
-            "reads no running session for it: free).") in notice[0]
-    lander_pass(telling.UNSENT_S + 60)
-    assert len(comms.to("dir-a")) == 1
-    assert [one["key"] for one in told("director")] == [
-        f"landed:{ROUND} B1:{queue().member(ROUND, 'B1').line}:director"]
+    assert comms.to("dir-a") == []
+    assert [one["delivery"] for one in told("landed") if one["to"] == "lead-a"][-1] == (
+        telling.OFFLINE)
 
 
 def test_a_notice_one_send_of_which_reached_its_name_is_not_sent_to_the_director(
@@ -225,7 +283,7 @@ def test_a_notice_one_send_of_which_reached_its_name_is_not_sent_to_the_director
     lander_pass(60.0)
     lander_pass(telling.UNSENT_S + 1)
     assert [one["delivery"] for one in told("landed") if one["to"] == "lead-a"][-1] == (
-        telling.UNSENT)
+        telling.OFFLINE)
     assert comms.to("dir-a") == [] and told("director") == []
 
 
@@ -235,7 +293,8 @@ def test_without_comms_the_member_lands_and_nothing_is_sent(repo, ready, lander_
     lander_pass(comms=None)
     lander_pass(comms=None)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
-    assert told() == []
+    assert [(one["delivery"], one["owner"]) for one in told()] == [
+        (telling.NOT_SENT, True)]
 
 
 def test_a_member_ejected_for_a_conflict_is_told_when_its_blocker_lands(
@@ -310,21 +369,23 @@ def test_a_message_comms_cannot_take_is_tried_each_pass_and_keeps_the_lander(
     assert lander.settled("proj-a", queue())
 
 
-def test_a_message_tried_past_the_bound_is_recorded_unsent_and_frees_the_lander(
+def test_a_sender_error_is_retried_under_the_same_key_by_a_fresh_pass(
         repo, ready, lander_pass, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
-    comms.outcome.update({"coder": "offline", "lead-a": "offline"})
+    comms.outcome.update({"coder": "never-bound", "lead-a": "raises"})
     lander_pass()
     lander_pass()
-    lander_pass(now=telling.UNSENT_S + 1)
-    newest = [one for one in told("landed") if one["to"] == "coder"][-1]
-    assert newest["delivery"] == telling.UNSENT
-    assert lander.settled("proj-a", queue())
-    assert "unsent" in "\n".join(queue_view.told_lines(queue()))
+    failed = [one for one in told("landed") if one["to"] == "lead-a"][-1]
+    assert failed["delivery"] == telling.ERROR and failed["retryable"] is True
+    del comms.outcome["lead-a"]
+    lander_pass(now=60)
+    results = [one for one in told("landed") if one["to"] == "lead-a"]
+    assert [one["delivery"] for one in results] == [telling.ERROR, "live"]
+    assert len({tuple(one["teller_key"]) for one in results}) == 1
 
 
-def test_a_refusal_or_an_error_is_recorded_as_no_delivery_and_not_tried_again(
+def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
         repo, ready, lander_pass, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -336,9 +397,9 @@ def test_a_refusal_or_an_error_is_recorded_as_no_delivery_and_not_tried_again(
     assert found["coder"]["why"].startswith("never-bound: ")
     assert (found["lead-a"]["delivery"], found["lead-a"]["why"]) == (
         telling.ERROR, "the socket broke")
-    assert lander.settled("proj-a", queue())
+    assert not lander.settled("proj-a", queue())
     lander_pass(now=60.0)
-    assert len(comms.sent) == 2
+    assert len(comms.to("coder")) == 1 and len(comms.to("lead-a")) == 2
     said = queue_view.told_lines(queue())
     assert "messages not delivered: 1" in said
     assert any(line.startswith("  landed: lead-a: error (the socket broke); coder: "
@@ -350,10 +411,12 @@ def test_a_refusal_or_an_error_is_recorded_as_no_delivery_and_not_tried_again(
 # -- what the queue says of undelivered messages -----------------------------------------
 
 def told_event(key: str, to: str | None, delivery: str, *, text: str = "B1 landed.",
-               why: str | None = None, member=(ROUND, "B1")) -> dict:
+               why: str | None = None, member=(ROUND, "B1"),
+               retryable: bool = False) -> dict:
     return {"event": queue_file.TOLD, "key": key, "to": to, "about": "landed",
             "text": text, "delivery": delivery,
             **({"why": why} if why else {}),
+            **({"retryable": True} if retryable else {}),
             **({"member": list(member)} if member else {})}
 
 
@@ -420,7 +483,8 @@ def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
 
 def test_queue_does_not_drop_an_offline_send_that_is_still_being_tried(repo):
     queue_file.append("proj-a", told_event(
-        "old:lead", "old-lead", telling.OFFLINE, why="the daemon is down"))
+        "old:lead", "old-lead", telling.OFFLINE, why="the daemon is down",
+        retryable=True))
     queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
                                            member=(ROUND, "B2")))
 

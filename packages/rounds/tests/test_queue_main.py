@@ -540,7 +540,7 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
         "notice waits")
 
 
-def test_an_owner_read_offline_is_read_again_at_each_try_and_the_director_told_once(
+def test_a_shared_teller_retry_keeps_the_resolved_recipient_set(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -562,14 +562,14 @@ def test_an_owner_read_offline_is_read_again_at_each_try_and_the_director_told_o
     delivered = [one for one in told("director") if one["delivery"] == "unbound"]
     assert len(delivered) == 1
     assert (delivered[0]["owner_state"], delivered[0]["director_state"]) == (
-        "standing", "free")
-    assert told("red")[-1]["owner_state"] == "standing"
+        "offline", "offline")
+    assert told("red")[-1]["owner_state"] == "offline"
     assert queue_view.spell_line(queue()) == (
         f"main red since {read_at(head)}; lead-a and dir-a have no running session; the "
         "notice waits")
 
 
-def test_a_directors_notice_whose_owner_is_back_is_no_longer_owed(
+def test_a_directors_resolved_copy_is_not_withdrawn_when_the_spell_owner_returns(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -582,13 +582,12 @@ def test_a_directors_notice_whose_owner_is_back_is_no_longer_owed(
     comms.states["lead-a"] = "held"
     comms.outcome.clear()
     lander_pass(batching.ABSENT_S + 60)
-    assert told("director")[-1]["delivery"] == telling.UNSENT
-    assert "lead-a has a running session now" in told("director")[-1]["why"]
+    assert told("director")[-1]["delivery"] == "live"
     assert told("red")[-1]["delivery"] == "live"
     assert not telling.trying(queue())
 
 
-def test_an_owner_held_at_the_read_and_gone_at_the_retry_gets_the_director_told(
+def test_a_retry_does_not_add_a_director_absent_from_the_resolved_recipient_set(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -601,8 +600,8 @@ def test_an_owner_held_at_the_read_and_gone_at_the_retry_gets_the_director_told(
     comms.states["lead-a"] = "standing"
     comms.outcome.clear()
     lander_pass(batching.ABSENT_S + 60)
-    assert told("director")[-1]["owner_state"] == "standing"
-    assert told("director")[-1]["delivery"] == "live"
+    assert told("director") == []
+    assert told("red")[-1]["delivery"] == "live"
 
 
 def test_an_identity_read_that_raises_reads_as_no_session(

@@ -43,6 +43,7 @@ record is an append-only acknowledgement of an older refusal.
 
 from __future__ import annotations
 
+import hashlib
 import time
 from collections.abc import Callable
 from typing import Any
@@ -53,21 +54,22 @@ from .errors import UnfencedTest
 #: The module the send-only name is reserved for, and the name.
 MODULE = "rounds"
 SENDER = "rounds"
-#: How long after its first try a message comms could not take is tried again.
-UNSENT_S = 3600.0
 #: What became of a message besides comms' own deliveries.
+#: The shared teller's shipped bound. Kept as a public compatibility constant for
+#: queue views and older integrations; rounds no longer runs that bound itself.
+UNSENT_S = 3600.0
 OFFLINE = "offline"
 UNSENT = "unsent"
 REFUSED = "refused"
 ERROR = "error"
 NOBODY = "nobody"
 DROPPED = "dropped"
+NOT_SENT = "not-sent"
 #: The deliveries that reached no name.
-NOT_DELIVERED = (OFFLINE, UNSENT, REFUSED, ERROR, NOBODY)
+NOT_DELIVERED = (OFFLINE, UNSENT, REFUSED, ERROR, NOBODY, NOT_SENT)
 #: Outcomes that are not a successful send but are not an undelivered notice either.
 IGNORED = ("held-cold", DROPPED)
 #: comms' outcomes after which nothing was sent and a later try may go.
-_TRY_AGAIN = ("offline", "cache-unread")
 #: The identity state comms reads for a name a running session holds.
 HELD = "held"
 #: Load comms when the teller is made (the default of `comms`).
@@ -75,12 +77,13 @@ LOAD = object()
 
 
 def comms_api() -> Any | None:
-    """comms' interface 2, None when comms is not installed or does not load."""
+    """comms' shared teller interface, None when comms is not installed or loads no
+    compatible interface."""
     from moxi import modules
 
     if not modules.available("comms"):
         return None
-    found = modules.load("comms", interface=2)
+    found = modules.load("comms", interface=5)
     return found.api if found.ok else None
 
 
@@ -145,13 +148,17 @@ def sends_of(queue: queue_file.Queue, key: str) -> list[dict]:
 
 
 def trying(queue: queue_file.Queue) -> list[dict]:
-    """The sends still being tried: those whose newest record is `offline`."""
-    return [one for one in _newest(queue) if one.get("delivery") == OFFLINE]
+    """The shared-teller sends still owed a try."""
+    return [one for one in _newest(queue) if one.get("retryable") is True]
 
 
 class Teller:
-    """Sends the lander's messages for `repo` and records each. `comms` is comms' API,
-    None for none installed, `LOAD` to load it; `clock` gives the time now."""
+    """Send the lander's messages through comms' one durable retry state machine.
+
+    The repo queue remains rounds' user-visible record. It receives one row per
+    resolved recipient and try, including a row that identifies the configured queue
+    owner. `comms` is its API, None for none installed, and `LOAD` loads it.
+    """
 
     def __init__(self, repo: str, *, env=None, comms: Any = LOAD,
                  clock: Callable[[], float] = time.time,
@@ -178,73 +185,124 @@ class Teller:
 
     def tell(self, to: str | None, about: str, key: str, text: str, *,
              why_nobody: str = "", **fields) -> dict | None:
-        """Send `text` to `to` once, under `key`, and record what became of it. `to`
-        None records `nobody` with `why_nobody`. The record, None when the message was
-        recorded already or comms is not installed."""
-        queue = queue_file.read(self.repo, self.env)
-        if any(one.get("key") == key for one in queue.told):
-            return None
-        if to is None:
-            return self.record(key, to, about, text, NOBODY, why=why_nobody, **fields)
-        if self.comms is None:
-            return None
-        return self.send(key, to, about, text, first_s=self.clock(), **fields)
+        """Compatibility wrapper for one named copy; new callers should combine all
+        named copies with `tell_many` so the owner is resolved and sent once."""
+        written = self.tell_many([to] if to else [], about, key, text,
+                                 why_nobody=why_nobody, **fields)
+        return written[-1] if written else None
 
-    def send(self, key: str, to: str, about: str, text: str, *, first_s: float,
-             **fields) -> dict:
-        """One try of a message, recorded."""
+    def tell_many(self, to: list[str] | tuple[str, ...], about: str, key: str,
+                  text: str, *, why_nobody: str = "", **fields) -> list[dict]:
+        """Tell the queue owner and de-duplicated named copies once under `key`."""
+        names = list(dict.fromkeys(name for name in to if name))
+        teller_key = self.key(key)
+        if self.comms is None:
+            local = f"{key}:owner"
+            if self.record_of(local) is not None:
+                return []
+            return [self.record(local, None, about, text, NOT_SENT, owner=True,
+                                why="comms is not installed", teller_key=list(teller_key),
+                                **fields)]
         try:
-            result = self.comms.send_as(MODULE, SENDER, [to], text)
+            told = self.comms.tell(
+                MODULE, SENDER, teller_key, names, text, to_queue_owner=True, split=True,
+                retry_reserved=True, fields={"repo": self.repo, "source_key": key,
+                                              "about": about, **fields},
+                why_nobody=why_nobody)
         except UnfencedTest:
             raise
-        except Exception as exc:  # noqa: BLE001  (a send that raises is recorded)
-            return self.record(key, to, about, text, ERROR, why=str(exc) or type(exc).__name__,
-                               **fields)
-        outcome = getattr(result, "outcome", None)
-        if outcome == "sent":
-            recipients = getattr(result, "recipients", ()) or ()
-            delivery = (getattr(recipients[0], "delivery", None) if recipients else None)
-            return self.record(key, to, about, text, delivery or "sent",
-                               message_id=getattr(result, "message_id", None), **fields)
-        refusal = getattr(result, "refusal", None)
-        code = getattr(refusal, "code", None)
-        words = getattr(refusal, "text", None) or code or str(outcome)
-        if outcome in _TRY_AGAIN:
-            return self.record(key, to, about, text, OFFLINE, why=words, first_s=first_s,
-                               **fields)
-        why = f"{code}: {words}" if code and words != code else words
-        return self.record(key, to, about, text, REFUSED, why=why, **fields)
+        except Exception as exc:  # an old comms or unread store remains visible
+            local = f"{key}:owner"
+            if self.record_of(local) is not None:
+                return []
+            return [self.record(local, None, about, text, ERROR, owner=True,
+                                retryable=False, why=str(exc) or type(exc).__name__,
+                                teller_key=list(teller_key), **fields)]
+        return self.reconcile(told, about=about, key=key, text=text, fields=fields,
+                              why_nobody=why_nobody)
 
-    def retry(self, *,
-              reread: Callable[[dict, dict], str | None] | None = None) -> list[dict]:
-        """Try again each message comms could not take, until `UNSENT_S` after its first
-        try; past that it is recorded `unsent` and no longer tried. `reread(record,
-        fields)`, before each try, reads again what the message depends on: it updates
-        the `fields` the try is recorded with, and gives why the message is no longer
-        owed (recorded `unsent`, not tried again), or None to try it. The `unsent`
-        records this wrote, oldest first."""
-        ended: list[dict] = []
+    def retry(self, **_ignored) -> list[dict]:
+        """Retry the lander's pending shared-teller keys and reconcile their results.
+
+        Retry state belongs only to comms; this method never runs a caller-side retry
+        loop or timeout.
+        """
         if self.comms is None:
-            return ended
-        for one in trying(queue_file.read(self.repo, self.env)):
-            first_s = float(one.get("first_s") or 0)
-            fields = {name: value for name, value in one.items()
-                      if name not in ("event", "at", "key", "to", "about", "text",
-                                      "delivery", "why", "first_s", "message_id")}
-            if self.clock() - first_s >= UNSENT_S:
-                ended.append(self.record(
-                    one["key"], one.get("to"), one.get("about"), one.get("text"), UNSENT,
-                    why=f"comms could not take it for {int(UNSENT_S)} s: {one.get('why')}",
-                    **fields))
+            return []
+        try:
+            told = self.comms.retry_told(MODULE, prefix=("lander", self.repo))
+        except UnfencedTest:
+            raise
+        except Exception:  # a timer or later lander pass gets another chance
+            return []
+        written: list[dict] = []
+        for one in told:
+            source = str(getattr(one, "fields", {}).get("source_key") or "")
+            about = str(getattr(one, "fields", {}).get("about") or "notice")
+            if not source:
                 continue
-            gone = None if reread is None else reread(one, fields)
-            if gone is not None:
-                ended.append(self.record(one["key"], one.get("to"), one.get("about"),
-                                         one.get("text"), UNSENT, why=gone, **fields))
-                continue
-            self.send(one["key"], one["to"], one.get("about"), one.get("text"),
-                      first_s=first_s, **fields)
-        return ended
+            fields = {name: value for name, value in getattr(one, "fields", {}).items()
+                      if name not in ("repo", "source_key", "about")}
+            written.extend(self.reconcile(one, about=about, key=source,
+                                          text=str(getattr(one, "text", "")),
+                                          fields=fields))
+        return written
+
+    def key(self, source: str) -> tuple[str, str, str]:
+        """The bounded shared-teller key derived from a repo queue notice key."""
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        return ("lander", self.repo, digest)
+
+    def reconcile(self, told, *, about: str, key: str, text: str, fields: dict,
+                  why_nobody: str = "") -> list[dict]:
+        """Append each new per-recipient result in shared `told` to the repo queue."""
+        owner = ""
+        try:
+            owner = str(self.comms.queue_owner() or "")
+        except Exception:  # the Told still contains every resolved recipient
+            pass
+        written: list[dict] = []
+        sends = tuple(getattr(told, "sends", ()) or ())
+        if not sends:
+            local = f"{key}:owner"
+            delivery = NOT_SENT if getattr(told, "state", "trying") == "trying" else NOBODY
+            why = getattr(told, "why", "") or why_nobody or "no recipient resolved"
+            if self._changed(local, delivery, 0, why):
+                written.append(self.record(
+                    local, None, about, text, delivery, owner=True,
+                    retryable=getattr(told, "state", "") == "trying", teller_try=0,
+                    why=why,
+                    teller_key=list(getattr(told, "key", self.key(key))), **fields))
+            return written
+        for send in sends:
+            tries = tuple(getattr(send, "tries", ()) or ())
+            attempt = len(tries)
+            last = tries[-1] if tries else None
+            state = str(getattr(send, "state", "unknown"))
+            error = getattr(last, "outcome", None) == ERROR
+            delivery = ERROR if error else {
+                "trying": OFFLINE, "refused": REFUSED, "unsent": UNSENT,
+                "unknown": NOT_SENT, "sending": OFFLINE,
+            }.get(state, state)
+            why = str(getattr(send, "why", "") or getattr(last, "why", "") or "")
+            message_id = getattr(send, "message_id", None) or getattr(last, "message_id", None)
+            deliveries = getattr(send, "deliveries", {}) or {}
+            for name in tuple(getattr(send, "to", ()) or ()):
+                name_delivery = str(deliveries.get(name) or delivery)
+                local = f"{key}:{name}"
+                if not self._changed(local, name_delivery, attempt, why):
+                    continue
+                written.append(self.record(
+                    local, name, about, text, name_delivery, owner=bool(owner and name == owner),
+                    retryable=state in ("trying", "sending"), teller_try=attempt,
+                    teller_key=list(getattr(told, "key", self.key(key))), why=why,
+                    message_id=message_id, **fields))
+        return written
+
+    def _changed(self, key: str, delivery: str, attempt: int, why: str) -> bool:
+        newest = self.record_of(key)
+        return newest is None or (newest.get("delivery"), newest.get("teller_try"),
+                                  newest.get("why")) != (delivery, attempt, why)
 
     def record(self, key: str, to: str | None, about: str, text: str, delivery: str,
                **fields) -> dict:
@@ -260,5 +318,6 @@ class Teller:
 
 
 __all__ = ["MODULE", "SENDER", "UNSENT_S", "OFFLINE", "UNSENT", "REFUSED", "ERROR",
-           "NOBODY", "DROPPED", "NOT_DELIVERED", "IGNORED", "HELD", "LOAD", "comms_api",
-           "message_of", "undelivered", "stale", "sends_of", "trying", "Teller"]
+           "NOBODY", "DROPPED", "NOT_SENT", "NOT_DELIVERED", "IGNORED", "HELD", "LOAD",
+           "comms_api", "message_of", "undelivered", "stale", "sends_of", "trying",
+           "Teller"]
