@@ -6,6 +6,9 @@
   3:1 against all four page backgrounds. The plain theme now distinguishes raised
   surfaces from the page, and the new quiet `track` token keeps meter and chart grounds
   at their former colour.
+- Where Moxi writes the browser shell's PATH into its unit (macOS, and Linux unless your
+  environment.d sets PATH), the check's fix for a missing program names `moxi install ui`,
+  typed in your own terminal.
 - The shell treats `/m/ui/box/<state>/<id>` as Home. `resume`, `name` and `project` are
   the states, and the id is one encoded segment. The band shows Home current and the
   page is Home's. A state the box has no name for, or an id missing, is not Home.

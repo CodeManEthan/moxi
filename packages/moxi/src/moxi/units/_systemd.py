@@ -7,9 +7,15 @@ given by `MOXI_HOME` puts its tag in every name, `moxi-<tag>-<module>-<name>`, s
 files sit apart in the one unit directory (`moxi.units.home_tag`). Every file starts with
 the mark `# moxi unit: <module>/<name>`, and a unit declared `enabled = false` carries a
 second line `# moxi: enabled = false`. The text uses absolute paths resolved now, no
-specifier, and copies no variable of this shell but one: a tagged home's services carry
-`Environment="MOXI_HOME=<path>"`, the home's real path, so the unit runs with the home it
-was written from.
+specifier, and copies no variable of this shell. A tagged home's services carry
+`Environment="MOXI_HOME=<path>"`, the home's real path. Each service also carries
+`Environment="PATH=..."`, the PATH taken from the person's terminal record
+(`moxi.units.recorded_path`), unless the person's own environment.d sets PATH or cannot
+be read (`path_source`): then it carries none, or, while the directory cannot be read,
+the line it already had. Moxi reads `*.conf` files directly in `user_env_d_dir`, in name
+order, and parses quoting, escapes, continuations, expansion, comments and overrides as
+systemd's environment generator does. Hidden and non-regular files are skipped. A
+`.timer`, `.socket` and wrap drop-in carries no PATH.
 
 A daemon with a `socket` gets one socket unit per address, `<stem>.socket` for the first
 address and `<stem>-<k>.socket` for the k-th after it, so one address that can't be bound
@@ -48,19 +54,21 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import stat
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from ..paths import HOME_ENV
 
+from . import _path
 from ._backend import (
     ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef, enabled_by_socket,
     listen_address, socket_name, socket_place, socket_state)
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
-from ._types import Acted, UnitChange, UnitState, Wrapped
+from ._types import Acted, PathSource, SearchPath, UnitChange, UnitState, Wrapped
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -100,6 +108,326 @@ def unit_dir(env: Mapping[str, str] | None = None) -> Path:
     base = effective_env.get("XDG_CONFIG_HOME") or os.path.join(
         effective_env.get("HOME") or os.path.expanduser("~"), ".config")
     return Path(base) / "systemd" / "user"
+
+
+def user_env_d_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The person's own environment.d, read from the same base as `unit_dir`, except
+    that a relative `XDG_CONFIG_HOME` is ignored here as systemd ignores it."""
+    effective_env = os.environ if env is None else env
+    given = effective_env.get("XDG_CONFIG_HOME")
+    base = given if given and os.path.isabs(given) else os.path.join(
+        effective_env.get("HOME") or os.path.expanduser("~"), ".config")
+    return Path(base) / "environment.d"
+
+
+def _list_conf(env_d_dir: Path) -> list[str]:
+    return os.listdir(env_d_dir)
+
+
+def _read_conf(path: Path) -> bytes:
+    return path.read_bytes()
+
+
+def env_d_path_source(env_d_dir: Path) -> PathSource | None:
+    """The first file in `env_d_dir` that sets PATH, or its first read problem."""
+    try:
+        names = sorted(_list_conf(env_d_dir))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        return PathSource("the user manager", f"{env_d_dir} could not be read: {exc}",
+                          env_d_dir)
+
+    first_problem: tuple[str, Path] | None = None
+    files: dict[Path, str] = {}
+    for name in names:
+        if name.startswith(".") or not name.endswith(".conf"):
+            continue
+        path = env_d_dir / name
+        try:
+            mode = os.stat(path).st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            if first_problem is None:
+                first_problem = (f"{path} could not be read: {exc}", path)
+            continue
+        if stat.S_ISCHR(mode) or not stat.S_ISREG(mode):
+            continue
+        try:
+            data = _read_conf(path)
+        except OSError as exc:
+            if first_problem is None:
+                first_problem = (f"{path} could not be read: {exc}", path)
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            if first_problem is None:
+                first_problem = (f"{path} could not be read: it is not UTF-8", path)
+            continue
+        files[path] = text
+    if "PATH" in _parse_env_d(files):
+        path = _first_assignment_file(files, "PATH")
+        assert path is not None
+        return PathSource(f"your environment.d ({path.name})", None, path)
+    if first_problem is not None:
+        problem, path = first_problem
+        return PathSource("the user manager", problem, path)
+    return None
+
+
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_NAME_CHARACTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_ENV_WHITESPACE = frozenset(" \t\n\r")
+_ENV_NEWLINE = frozenset("\n\r")
+_DOUBLE_QUOTE_ESCAPES = frozenset('"\\`$')
+
+
+def _parse_env_d(files: Mapping[Path, str],
+                 env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """For any set of environment.d files, return exactly the assignments systemd's
+    user environment generator produces from them.
+
+    Files are read in filename order. Values use the generator process's environment
+    and assignments from earlier records for expansion; the returned mapping contains
+    only assignments made by the files.
+    """
+    expanded: dict[str, str] = {}
+    inherited = os.environ if env is None else env
+    for _path, text in sorted(files.items(), key=lambda item: item[0].name):
+        for name, value in _env_d_records(text):
+            if value is None or _ENV_NAME.fullmatch(name) is None:
+                continue
+            expanded[name] = _expand_env_d(value, expanded, inherited)
+    return expanded
+
+
+def _first_assignment_file(files: Mapping[Path, str], name: str) -> Path | None:
+    """The first file with a syntactically accepted assignment to `name`."""
+    for path, text in sorted(files.items(), key=lambda item: item[0].name):
+        for found_name, value in _env_d_records(text):
+            if found_name == name and value is not None:
+                return path
+    return None
+
+
+def _env_d_records(text: str) -> Iterator[tuple[str, str | None]]:
+    """The assignments parsed from one environment.d file, before expansion."""
+    if "\0" in text:
+        return
+
+    pre_key, key_state, pre_value, value_state = range(4)
+    value_escape, single_quote, double_quote, double_quote_escape = range(4, 8)
+    comment, comment_escape = range(8, 10)
+    value_states = {
+        pre_value, value_state, value_escape, single_quote, double_quote,
+        double_quote_escape,
+    }
+    state = pre_key
+    key: list[str] = []
+    value: list[str] | None = None
+    last_key_whitespace: int | None = None
+    last_value_whitespace: int | None = None
+
+    def assignment() -> tuple[str, str | None]:
+        key_end = len(key) if last_key_whitespace is None else last_key_whitespace
+        value_end = 0 if value is None else len(value)
+        if state == value_state and last_value_whitespace is not None:
+            value_end = last_value_whitespace
+        return "".join(key[:key_end]), None if value is None else "".join(value[:value_end])
+
+    def reset() -> None:
+        nonlocal key, value, last_key_whitespace, last_value_whitespace
+        key = []
+        value = None
+        last_key_whitespace = None
+        last_value_whitespace = None
+
+    for character in text:
+        if state == pre_key:
+            if character in "#;":
+                state = comment
+            elif character not in _ENV_WHITESPACE:
+                state = key_state
+                key.append(character)
+        elif state == key_state:
+            if character in _ENV_NEWLINE:
+                state = pre_key
+                reset()
+            elif character == "=":
+                state = pre_value
+                last_value_whitespace = None
+            else:
+                if character not in _ENV_WHITESPACE:
+                    last_key_whitespace = None
+                elif last_key_whitespace is None:
+                    last_key_whitespace = len(key)
+                key.append(character)
+        elif state == pre_value:
+            if character in _ENV_NEWLINE:
+                yield assignment()
+                state = pre_key
+                reset()
+            elif character == "'":
+                state = single_quote
+            elif character == '"':
+                state = double_quote
+            elif character == "\\":
+                state = value_escape
+            elif character not in _ENV_WHITESPACE:
+                state = value_state
+                if value is None:
+                    value = []
+                value.append(character)
+        elif state == value_state:
+            if character in _ENV_NEWLINE:
+                yield assignment()
+                state = pre_key
+                reset()
+            elif character == "\\":
+                state = value_escape
+                last_value_whitespace = None
+            else:
+                if value is None:
+                    value = []
+                if character not in _ENV_WHITESPACE:
+                    last_value_whitespace = None
+                elif last_value_whitespace is None:
+                    last_value_whitespace = len(value)
+                value.append(character)
+        elif state == value_escape:
+            state = value_state
+            if character not in _ENV_NEWLINE:
+                if value is None:
+                    value = []
+                value.append(character)
+        elif state == single_quote:
+            if character == "'":
+                state = pre_value
+            else:
+                if value is None:
+                    value = []
+                value.append(character)
+        elif state == double_quote:
+            if character == '"':
+                state = pre_value
+            elif character == "\\":
+                state = double_quote_escape
+            else:
+                if value is None:
+                    value = []
+                value.append(character)
+        elif state == double_quote_escape:
+            state = double_quote
+            if character in _DOUBLE_QUOTE_ESCAPES:
+                if value is None:
+                    value = []
+                value.append(character)
+            elif character != "\n":
+                if value is None:
+                    value = []
+                value.extend(("\\", character))
+        elif state == comment:
+            if character == "\\":
+                state = comment_escape
+            elif character in _ENV_NEWLINE:
+                state = pre_key
+        else:
+            assert state == comment_escape
+            state = pre_key if character in _ENV_NEWLINE else comment
+
+    if state in value_states:
+        yield assignment()
+
+
+def _expand_env_d(value: str, assigned: Mapping[str, str],
+                  env: Mapping[str, str]) -> str:
+    """One environment.d value after the generator's variable substitutions."""
+    word, curly, variable, raw_variable = range(4)
+    test, default_value, alternate_value = range(4, 7)
+    state = word
+    start = 0
+    test_start = 0
+    variable_chars = 0
+    nested = 0
+    out: list[str] = []
+    place = 0
+
+    def lookup(name: str) -> str | None:
+        if _ENV_NAME.fullmatch(name) is None:
+            return None
+        return assigned[name] if name in assigned else env.get(name)
+
+    while place < len(value):
+        character = value[place]
+        if state == word:
+            if character == "$":
+                state = curly
+        elif state == curly:
+            if character == "{":
+                out.append(value[start:place - 1])
+                start = place - 1
+                state = variable
+                nested += 1
+            elif character == "$":
+                out.append(value[start:place])
+                start = place + 1
+                state = word
+            elif character in _ENV_NAME_CHARACTERS:
+                out.append(value[start:place - 1])
+                start = place - 1
+                state = raw_variable
+            else:
+                state = word
+        elif state == variable:
+            if character == "}":
+                out.append(lookup(value[start + 2:place]) or "")
+                start = place + 1
+                state = word
+                nested -= 1
+            elif character == ":":
+                variable_chars = place - start - 2
+                state = test
+        elif state == test:
+            if character == "-":
+                state = default_value
+            elif character == "+":
+                state = alternate_value
+            else:
+                state = word
+            test_start = place + 1
+        elif state in (default_value, alternate_value):
+            if character == "{":
+                nested += 1
+            elif character == "}":
+                nested -= 1
+                if nested == 0:
+                    found = lookup(value[start + 2:start + 2 + variable_chars])
+                    if found is not None and state == alternate_value:
+                        found = _expand_env_d(
+                            value[test_start:place], assigned, env)
+                    elif found is None and state == default_value:
+                        found = _expand_env_d(
+                            value[test_start:place], assigned, env)
+                    out.append(found or "")
+                    start = place + 1
+                    state = word
+        else:
+            assert state == raw_variable
+            if character not in _ENV_NAME_CHARACTERS:
+                out.append(lookup(value[start + 1:place]) or "")
+                start = place
+                state = word
+                continue
+        place += 1
+
+    if state == raw_variable:
+        out.append(lookup(value[start + 1:place]) or "")
+    else:
+        out.append(value[start:place])
+    return "".join(out)
 
 
 def quote(arg: str) -> str:
@@ -142,6 +470,105 @@ def environment_line(name: str, value: str) -> str:  # noqa: MX3 -- systemd name
         else:
             out.append(ch)
     return 'Environment="' + "".join(out) + '"'
+
+
+def unquote_env_line(line: str) -> tuple[str, str]:  # noqa: MX3 -- reads an Environment= line
+    """Read back what `environment_line` writes for a unit's PATH readers."""
+    prefix = 'Environment="'
+    if not line.startswith(prefix) or not line.endswith('"'):
+        raise ValueError("not a quoted Environment line")
+    source = line[len(prefix):-1]
+    out: list[str] = []
+    place = 0
+    escapes = {"\\": "\\", '"': '"', "n": "\n", "t": "\t"}
+    while place < len(source):
+        ch = source[place]
+        if ch == '"':
+            raise ValueError("a bare quote in an Environment line")
+        if ch != "\\":
+            out.append(ch)
+            place += 1
+            continue
+        place += 1
+        if place >= len(source):
+            raise ValueError("a trailing backslash in an Environment line")
+        escaped = source[place]
+        if escaped in escapes:
+            out.append(escapes[escaped])
+            place += 1
+            continue
+        if escaped == "x" and place + 2 < len(source):
+            digits = source[place + 1:place + 3]
+            if re.fullmatch(r"[0-9A-Fa-f]{2}", digits):
+                out.append(chr(int(digits, 16)))
+                place += 3
+                continue
+        raise ValueError(f"unknown escape \\{escaped} in an Environment line")
+
+    decoded: list[str] = []
+    place = 0
+    joined = "".join(out)
+    while place < len(joined):
+        if joined[place] != "%":
+            decoded.append(joined[place])
+            place += 1
+            continue
+        if place + 1 >= len(joined) or joined[place + 1] != "%":
+            raise ValueError("a lone % in an Environment line")
+        decoded.append("%")
+        place += 2
+    assignment = "".join(decoded)
+    name, found, value = assignment.partition("=")
+    if not found:
+        raise ValueError("no assignment in an Environment line")
+    return name, value
+
+
+def shown_env_value(text: str, name: str) -> str | None:
+    """The last value of `name` in systemd's `show-environment` output."""
+    value = None
+    prefix = name + "="
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            value = line[len(prefix):]
+    if value is None or not value.startswith("$'"):
+        return value
+    if len(value) < 3 or not value.endswith("'"):
+        raise ValueError("a dollar-single-quoted value has no closing quote")
+    source = value[2:-1]
+    out: list[str] = []
+    place = 0
+    simple = {"\\": "\\", "'": "'", '"': '"', "n": "\n", "t": "\t", "r": "\r",
+              "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b"}
+    while place < len(source):
+        ch = source[place]
+        if ch == "'":
+            raise ValueError("an unescaped quote in a dollar-single-quoted value")
+        if ch != "\\":
+            out.append(ch)
+            place += 1
+            continue
+        place += 1
+        if place >= len(source):
+            raise ValueError("a trailing backslash in a dollar-single-quoted value")
+        escaped = source[place]
+        if escaped in simple:
+            out.append(simple[escaped])
+            place += 1
+            continue
+        if escaped == "x":
+            found = re.match(r"[0-9A-Fa-f]{1,2}", source[place + 1:])
+            if found:
+                out.append(chr(int(found.group(), 16)))
+                place += 1 + len(found.group())
+                continue
+        if escaped in "01234567":
+            found = re.match(r"[0-7]{1,3}", source[place:])
+            out.append(chr(int(found.group(), 8)))
+            place += len(found.group())
+            continue
+        raise ValueError(f"unknown escape \\{escaped} in a dollar-single-quoted value")
+    return "".join(out)
 
 
 def command_line(argv: Sequence[str]) -> str:
@@ -264,13 +691,76 @@ class SystemdBackend:
     #: The fence's runner when a call passes none: the real supervisor.
     runner = None
 
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, *, env_d_dir: Path | None = None):
         self._root = None if root is None else Path(root)
+        self._env_d_dir = None if env_d_dir is None else Path(env_d_dir)
 
     @property
     def root(self) -> Path:
         """The unit directory, read from the environment at each call unless fixed."""
         return self._root if self._root is not None else unit_dir()
+
+    def path_source(self) -> PathSource | None:
+        """The person's environment.d source for PATH, read at each call."""
+        return env_d_path_source(
+            self._env_d_dir if self._env_d_dir is not None else user_env_d_dir())
+
+    def split_path(self, text: str) -> tuple[str | None, str]:
+        """The last PATH carried by service text, and the text without any PATH line."""
+        value: str | None = None
+        rest: list[str] = []
+        for line in text.splitlines(keepends=True):
+            plain = line.rstrip("\r\n")
+            if not plain.startswith('Environment="PATH='):
+                rest.append(line)
+                continue
+            name, value = unquote_env_line(plain)
+            if name != "PATH":
+                raise ValueError(f"the line assigns {name}, not PATH")
+        return value, "".join(rest)
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
+        """The PATH the written service starts with, from its file or user manager."""
+        path = self.files(module, name, kind)[0]
+        if not path.exists():
+            return SearchPath(None, "", _path.NOT_INSTALLED)
+        try:
+            text = path.read_text(encoding=self.encoding, errors="replace")
+        except OSError as exc:
+            return SearchPath(None, "the unit file", f"it can't be read: {exc}")
+        try:
+            value = self.split_path(text)[0]
+        except ValueError as exc:
+            return SearchPath(None, "the unit file", f"its PATH line can't be read: {exc}")
+        if value is not None:
+            return SearchPath(value, "the unit file, from your terminal record", None,
+                              f"moxi install {module}")
+        fix = self._path_fix(module, kind)
+        ran = fence.run("show-environment")
+        if not ran.ok:
+            return SearchPath(None, "the user manager", ran.failure())
+        try:
+            value = shown_env_value(ran.stdout, "PATH")
+        except ValueError as exc:
+            return SearchPath(None, "the user manager", f"its PATH can't be read: {exc}")
+        if value is None:
+            return SearchPath(None, "the user manager", "the user manager has no PATH")
+        return SearchPath(value, "the user manager", None, fix)
+
+    def _path_fix(self, module: str, kind: str) -> str:
+        from ..terminal._lines import RECORD_COMMAND
+        source = self.path_source()
+        if source is not None and source.problem is None:
+            fix = (f"add the folder to {source.file} (PATH=<folder>:$PATH), then run "
+                   "systemctl --user daemon-reload")
+            if kind == "daemon":
+                fix += "; a running daemon takes it at its next start"
+            return fix
+        if source is not None:
+            return f"make {source.file} readable"
+        if _path.recorded_path().value is not None:
+            return f"moxi install {module}"
+        return f"type {RECORD_COMMAND} in your own terminal, then moxi install {module}"
 
     def _stem(self, module: str, name: str) -> str:
         """`moxi-<module>-<name>`, or `moxi-<tag>-<module>-<name>` for a tagged home."""

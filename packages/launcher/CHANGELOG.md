@@ -37,6 +37,8 @@
   git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
   earlier try of the job left in progress is aborted and made again.
 
+- `moxi doctor launcher` gains `queue.path`: it warns when a harness in rotation is on your
+  terminal's PATH but not on the PATH the queue's timer runs with, and names that system's fix.
 - `moxi launcher queue add --command -- ARGV` queues a no-shell command in its working
   folder. Command jobs need no rotation entry, have their own `queue.commands_max` lane
   (default 4), use the headless waiter for logs, PID, exit and process-tree wall clocks,

@@ -33,6 +33,19 @@
 - On Windows, a named pipe's name now includes its home's runtime directory, so two
   homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
   and daemons that were already running; they still serve under the old name.
+- A unit's PATH. On macOS each plist Moxi writes carries `PATH` in `EnvironmentVariables`,
+  and on Linux each `.service` an `Environment="PATH=..."` line, taken from the terminal
+  record: each folder on its PATH that is a full path, exists, isn't a virtual
+  environment's scripts folder and holds no control character, in order, once each, at
+  most 65,536 bytes in all. On Linux no line is written while your own environment.d sets
+  PATH, so your units keep the user manager's PATH, and while that folder can't be read a
+  written unit keeps the line it has. Task Scheduler tasks don't change: they read your
+  registry PATH at each start. Each module's next `moxi install` rewrites its units with
+  PATH on macOS, and on Linux unless your environment.d sets PATH. A changed unit follows
+  its existing upgrade policy: a kept daemon takes the PATH at its next start, and a
+  disabled unit is not started. `moxi doctor` gains the `units PATH` row, and a unit row
+  names a change only in PATH. `moxi.units` exports `path_source`, `recorded_path` and
+  `search_path`.
 - The config writer keeps a list of tables as an array of tables. A list whose items are
   all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
   file holds no value for the key yet or holds it empty (`key = []`, what removing the
