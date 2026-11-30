@@ -11,8 +11,8 @@ two shared connections, each opened on first use and closed with the `Session` (
 `close()`, or its collection):
 
 - the first carries the calls whose answer never waits on the harness: `session`,
-  `deliver`, `steer`, `fork`, `fork.continue`, `ack`, `environ`, and the look-up by `ref`
-  of a hand-in whose answer never came;
+  `shells`, `deliver`, `steer`, `fork`, `fork.continue`, `ack`, `environ`, and the look-up
+  by `ref` of a hand-in whose answer never came;
 - the second carries `facts` and `agents`, which wait on the harness's live read for up
   to its live bound, so a `deliver` never queues behind one.
 
@@ -451,6 +451,31 @@ class Session:
         """The session's subagents as the harness records them. Raises `TurnsError`."""
         return self._value(self._read(self._reads, "agents", LIVE_READ_S), "agents",
                            Agents)
+
+    def shells(self) -> dict[str, Any]:
+        """A Codex host's running terminal tails from memory: `{entries, complete, at}`.
+        Each entry is `{id, tail, tail_cut, tail_at}`. Raises `TurnsError`, including the
+        `capability` error on a session without `shells`."""
+        answer = self._read(self._short, "shells", READ_S, {})
+        entries = answer.get("entries") if isinstance(answer, dict) else None
+        complete = answer.get("complete") if isinstance(answer, dict) else None
+        at = answer.get("at") if isinstance(answer, dict) else None
+        if (not isinstance(entries, list) or not isinstance(complete, bool)
+                or isinstance(at, bool) or not isinstance(at, (int, float))):
+            raise TurnsError(f"the endpoint at {self.address} answered shells with "
+                             "something turns cannot read")
+        for entry in entries:
+            if (not isinstance(entry, dict)
+                    or set(entry) != {"id", "tail", "tail_cut", "tail_at"}
+                    or not isinstance(entry.get("id"), str)
+                    or not isinstance(entry.get("tail"), (str, type(None)))
+                    or not isinstance(entry.get("tail_cut"), bool)
+                    or isinstance(entry.get("tail_at"), bool)
+                    or not isinstance(entry.get("tail_at"), (int, float, type(None)))):
+                raise TurnsError(f"the endpoint at {self.address} answered shells with "
+                                 "something turns cannot read")
+        return {"entries": [dict(entry) for entry in entries], "complete": complete,
+                "at": at}
 
     def env(self, names: Iterable[str]) -> dict[str, str | None]:
         """The values of the named variables in the session's own environment, None for

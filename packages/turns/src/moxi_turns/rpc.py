@@ -21,7 +21,8 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
-`facts`, `agents` and `watch` await the endpoint's bounded live read, which
+`shells` reads the Codex host's memory at once. `facts`, `agents` and `watch` await the
+endpoint's bounded live read, which
 runs on its reader threads, so they answer within the harness's live bound. A `wait` with
 a bound or none, and a `command`, which waits for its settle, run on a thread of their
 own, so the loop keeps serving every other connection while they wait.
@@ -83,6 +84,7 @@ class Rpc:
             "session": self._session,
             "facts": self._facts,
             "agents": self._agents,
+            "shells": self._shells,
             "deliver": self._deliver,
             "steer": self._steer,
             "fork": self._fork,
@@ -127,6 +129,13 @@ class Rpc:
         self._needs("agents")
         agents = await self.ep.agents_async()
         return agents.to_wire()
+
+    async def _shells(self, conn, params: dict) -> dict:
+        self._needs("shells")
+        read = getattr(self.ep.harness, "shells", None)
+        if read is None:
+            raise lacks("shells")
+        return read()
 
     async def _deliver(self, conn, params: dict) -> dict:
         text = _text(params)
