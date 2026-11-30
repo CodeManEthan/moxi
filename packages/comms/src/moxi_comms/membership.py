@@ -213,6 +213,24 @@ def _default_view() -> ProcView:
 DEFAULT_PROC = _default_view()
 
 
+def gone(proc: ProcView, pid: int) -> bool:
+    """Did a process-table read positively establish that ``pid`` is gone?
+
+    Older and test process views may expose only the ``gone(pid)`` hook. New views
+    carry the same positive evidence on ``read_stat``.
+    """
+    hook = getattr(proc, "gone", None)
+    if callable(hook):
+        try:
+            return hook(pid) is True
+        except Exception:                                        # noqa: BLE001
+            return False
+    try:
+        return proc.read_stat(pid).gone is True
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
 def _later_start(parent: str, child: str) -> bool:
     """Whether `parent` is numerically later than `child`; false for non-numbers."""
     try:
@@ -260,4 +278,4 @@ def inside(pid: int, key: str, files, proc: ProcView | None = None) -> bool:
 
 
 __all__ = ["DEFAULT_PROC", "REACHES", "SELF", "TREE", "ProcView", "PsutilView", "Root",
-           "Unplaceable", "inside", "root_of", "sessions_of"]
+           "Unplaceable", "gone", "inside", "root_of", "sessions_of"]
