@@ -9,6 +9,9 @@ every watch is closed.
 - `GET /api/sessions` waits, on its worker thread, at most `FIRST_S` seconds for the
   reader's first scan and the first read of each session it found, then answers the list
   as it stands with the server's `now`. Later reads answer at once.
+- `GET /api/shells` asks the matching live Codex endpoint for its in-memory running
+  shell tails. A missing, mismatched, incapable or unreadable endpoint answers an empty,
+  complete list.
 - `GET /api/events` streams the `sessions` topic. Each change the reader reports asks the
   topic's `Snapshot` for one rebuild, which publishes only when the list differs from the
   last one sent; the first value goes out once the first scan has finished.
@@ -27,6 +30,7 @@ from typing import Any
 
 from moxi import modules
 
+from . import client
 from .page import TOPIC
 from .pagereader import Reader
 
@@ -67,6 +71,27 @@ def sessions(call: Any) -> dict[str, Any]:
     reader = _reader()
     reader.wait_first(FIRST_S)
     return {"now": time.time(), **reader.value()}
+
+
+def shells(call: Any) -> dict[str, Any]:
+    """`GET /api/shells`: running Codex shell tails for one exact live session."""
+    empty = {"entries": [], "complete": True}
+    if call.query["harness"] != "codex":
+        return empty
+    session = None
+    try:
+        session = client.find(session_id=call.query["session"])
+        if (session is None or session.harness != "codex"
+                or session.session_id != call.query["session"]):
+            return empty
+        answer = session.shells()
+        return {"entries": answer["entries"], "complete": answer["complete"]}
+    except Exception as exc:  # noqa: BLE001 - a page read never exposes endpoint failure
+        log.debug("turns' page could not read shell tails: %s", exc, exc_info=exc)
+        return empty
+    finally:
+        if session is not None:
+            session.close()
 
 
 async def events(call: Any) -> Any:
@@ -126,4 +151,4 @@ def _feed() -> _Feed:
     return _feed_now
 
 
-__all__ = ["FIRST_S", "events", "sessions"]
+__all__ = ["FIRST_S", "events", "sessions", "shells"]

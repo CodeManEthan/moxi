@@ -186,7 +186,7 @@ def scope(path: str, query: bytes = b"") -> dict:
     }
 
 
-async def get(app, path: str = "/api/sessions") -> tuple[int, dict | None]:
+async def get(app, path: str = "/api/sessions", query: bytes = b"") -> tuple[int, dict | None]:
     sent = {"status": 0, "body": b""}
     asked = [False]
 
@@ -202,7 +202,7 @@ async def get(app, path: str = "/api/sessions") -> tuple[int, dict | None]:
         elif message["type"] == "http.response.body":
             sent["body"] += message.get("body", b"")
 
-    await app(scope(path), receive, send)
+    await app(scope(path, query), receive, send)
     return sent["status"], json.loads(sent["body"]) if sent["body"] else None
 
 
@@ -357,16 +357,18 @@ def test_the_gate_matrix_passes():
     assert loopback().gate_matrix(page.PAGE)
 
 
-def test_the_page_has_one_read_and_one_stream_and_no_act():
+def test_the_page_has_two_reads_and_one_stream_and_no_act():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
-    assert list(routes) == ["/api/sessions", "/api/events"]
+    assert list(routes) == ["/api/sessions", "/api/shells", "/api/events"]
     assert all(r["kind"] == "read" and not r["gateway"] for r in routes.values())
     assert not routes["/api/sessions"]["stream"]
     assert routes["/api/events"]["stream"]
     assert list(routes["/api/events"]["topics"]) == ["sessions"]
     assert list(routes["/api/sessions"]["returns"]) == ["now", "listed", "detail", "home",
                                                         "reach", "sessions"]
+    assert list(routes["/api/shells"]["query"]) == ["harness", "session"]
+    assert list(routes["/api/shells"]["returns"]) == ["entries", "complete"]
     assert routes["/api/events"]["topics"]["sessions"]["items"] == {
         key: value for key, value in routes["/api/sessions"]["returns"].items()
         if key != "now"}
@@ -393,6 +395,62 @@ def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():
     # No address, nonce or endpoint pid: the key names the endpoint, and nothing else
     # that leads to its socket is sent.
     assert not set(page.SESSION.items) & {"address", "dir", "nonce", "endpoint_pid", "earlier"}
+
+
+def test_shell_tail_is_the_only_marked_shell_field():
+    assert list(page.SHELL.items) == ["id", "tail", "tail_cut", "tail_at"]
+    marked = {key for key, out in page.SHELL.items.items() if out.mark is not None}
+    assert marked == {"tail"}
+    assert page.SHELL.items["tail"].mark == "redact"
+
+
+# --- the shells --------------------------------------------------------------------------
+
+def shell_harness(name: str, capabilities: tuple[str, ...]) -> FakeHarness:
+    named = type(f"{name.title()}Harness", (FakeHarness,), {"name": name})
+    return named(can=capabilities)
+
+
+def test_shells_reads_the_matching_codex_endpoint(make_endpoint):
+    fake = shell_harness("codex", ("shells",))
+    fake.shells = lambda: {"entries": [{
+            "id": "4321", "tail": "building\n", "tail_cut": True, "tail_at": 42.5,
+        }], "complete": False, "at": 43.0}
+    make_endpoint(fake, session_id="s-shell")
+
+    status, data = run(get(served(), "/api/shells",
+                           b"harness=codex&session=s-shell"))
+
+    assert status == 200
+    assert data == {"entries": [{"id": "4321", "tail": "building\n",
+                                  "tail_cut": True, "tail_at": 42.5}],
+                    "complete": False}
+
+
+@pytest.mark.parametrize("requested,endpoint,capabilities", [
+    ("claude", "codex", ("shells",)),
+    ("codex", "claude", ("shells",)),
+    ("codex", "codex", ("deliver",)),
+])
+def test_shells_is_empty_for_anything_but_a_matching_capable_codex_endpoint(
+        make_endpoint, requested, endpoint, capabilities):
+    fake = shell_harness(endpoint, capabilities)
+    fake.shells = lambda: pytest.fail("shells was called")
+    make_endpoint(fake, session_id="s-shell")
+
+    status, data = run(get(served(), "/api/shells",
+                           f"harness={requested}&session=s-shell".encode()))
+
+    assert status == 200
+    assert data == {"entries": [], "complete": True}
+
+
+def test_shells_is_empty_when_no_endpoint_serves_the_session():
+    status, data = run(get(served(), "/api/shells",
+                           b"harness=codex&session=not-running"))
+
+    assert status == 200
+    assert data == {"entries": [], "complete": True}
 
 
 # --- the read ----------------------------------------------------------------------------
