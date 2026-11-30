@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (check_line, checking, commissioning, log, opening, places,
-                         steps)
+from moxi_rounds import (check_line, checking, commissioning, finish_gates, fixes, log,
+                         opening, places, settings, steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -94,6 +94,52 @@ def test_a_check_runs_in_the_worktree_and_records_the_run(build, declare, repo):
     assert output == made.scratch / "check-1.log"
     assert output.read_text().strip() == str(made.worktree)
     assert done.passed and done.output == output
+
+
+def test_open_minor_and_note_findings_refuse_before_the_run_and_settle_before_finish(
+        build, declare, repo):
+    path, tree, made = build
+    declare(PASS)
+    read = tree.rev()
+    finding_ids = ("L" + "1", "L" + "2")
+    log.append(path, "verdict.recorded", {
+        "kind": "build", "verdict": "publishable", "pass": "full",
+        "stage": "B1", "head": read, "merge_base": repo.rev("main"),
+        "model": "a-model", "by": "critic", "report": "old-report.md",
+        "sha256": "a" * 64,
+        "findings": [
+            {"id": finding_ids[0], "severity": "minor", "state": "open",
+             "text": "a name is unclear"},
+            {"id": finding_ids[1], "severity": "note", "state": "open",
+             "text": "an explanation is missing"},
+        ],
+    }, by="critic")
+
+    with pytest.raises(Refused) as refused:
+        checking.check(ROUND, "B1", by="coder")
+
+    assert [one.reason for one in refused.value.unmet] == [
+        f"finding B1.{finding_ids[0]}: minor, open: a name is unclear",
+        f"finding B1.{finding_ids[1]}: note, open: an explanation is missing",
+    ]
+    assert [one.fix for one in refused.value.unmet] == [
+        f"if a commit fixed it: moxi rounds mark {ROUND} B1.{finding_ids[0]} --fixed "
+        "--commit SHA --no-behaviour-change",
+        f"if a commit fixed it: moxi rounds mark {ROUND} B1.{finding_ids[1]} --fixed "
+        "--commit SHA --no-behaviour-change",
+    ]
+    assert not ran(path)
+    assert not list(made.scratch.glob("check-*.log"))
+
+    fixed = tree.commit("fix.txt", "settled both findings")
+    for finding_id in finding_ids:
+        fixes.fix(ROUND, f"B1.{finding_id}", [fixed], no_behaviour_change=True,
+                  by="planner")
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+    state = states.fold(log.read(path))
+    seen = checking.seen_of(state, ROUND, settings=settings.load())["B1"]
+    assert finish_gates.unmet(state, "B1", seen=seen, name=ROUND) == ()
 
 
 def test_the_placeholders_are_filled_for_the_build_and_other_braces_are_kept(

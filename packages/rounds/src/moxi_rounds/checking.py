@@ -36,7 +36,8 @@ where that table declares none.
 and to append:
 
 1. Under the lock: the build of the stage is open; its repo declares a check, or the
-   round's flow has the command step named; its worktree was made on this machine and is there, has the build's branch checked out
+   round's flow has the command step named; the build has no open finding; its
+   worktree was made on this machine and is there, has the build's branch checked out
    and holds nothing uncommitted; its scratch folder is there; the build has work (it
    reads `building` or `merged`); no commit from the tip not on the target's head holds
    a private file of the repo (finish's gate 11, `private_files.held`). The tip `T` is
@@ -118,7 +119,7 @@ from pathlib import Path
 from moxi import proc
 
 from . import (builds, check_line, findings, flows, folders, gitreads, open_builds,
-               paths, places, proof_gate, write)
+               paths, places, proof_gate, report_block, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -1218,6 +1219,19 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
                                  show))
         return found
     found.build = build
+    for finding in findings.of_build(state, build):
+        if not finding.open:
+            continue
+        if finding.severity in (report_block.MINOR, report_block.NOTE):
+            fix = (f"if a commit fixed it: moxi rounds mark {name} {finding.key} "
+                   "--fixed --commit SHA --no-behaviour-change")
+        else:
+            fix = ("have a checker re-check it and record the report: "
+                   f"moxi rounds verdict {name} <your report>")
+        found.unmet.append(Unmet(
+            f"finding {finding.key}: {finding.severity}, open: {finding.text}", fix))
+    if found.unmet:
+        return found
     words, own_timeout_s, missing = _command(state, build, step, name=name,
                                              settings=settings, full=full)
     if missing is not None:

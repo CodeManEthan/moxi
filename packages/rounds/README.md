@@ -494,6 +494,10 @@ what each waits for, the questions that hold the stage among them.
 
 ### Verifying a build
 
+Nothing in the build process may stop without telling someone: a build whose check
+passed is never then refused by `finish` on open notes or minors; those are settled by
+the check step before `finish` runs.
+
 A checker reads a build and records a report of `kind = "build"` with `verdict`. Its
 block names the `stage` and the `head` it read, the tip of the build's branch or an
 ancestor of it, so a fix committed while the report was written does not make it
@@ -502,6 +506,14 @@ finding of the build, `B<n>.L<n>` outside the report, and the newest report that
 finding sets its state: `open`, `fixed` or `no-action`. A report lists every finding
 the build holds as open, so none is dropped by being left out, and a finding new to the
 build takes an id no earlier report of the stage used, a dropped build's included.
+`verdict` refuses a publishable build report with an open `note`, naming each one: the
+checker marks it `no-action` and gives the reason in the report, marks it `fixed`, or
+raises its severity. Before it runs any command, `check` refuses every open finding of
+the build. It names each finding and the way through: a `minor` or `note` that a commit
+fixed can be settled by
+`mark ROUND B<n>.L<n> --fixed --commit SHA --no-behaviour-change`; a `blocker` or
+`major` gets a re-check and a report recorded by `verdict`. The refusal exits with a
+failure, so a queue run reports it to its notify name rather than waiting silently.
 `verdict` prints the build's findings and what its finish still waits for; `show` and
 the round note give each build's newest verdict and its findings.
 
