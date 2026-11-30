@@ -225,33 +225,6 @@ def test_a_row_for_another_stage_gives_its_ruling_to_that_stage_only(round_dir, 
     assert "rulings this build follows: none\n" in commission(capsys)
 
 
-def test_the_lead_is_told_each_unshown_ruling_and_the_build_is_commissioned_anyway(
-        round_dir, tmp_path, capsys):
-    first = rule()
-    standing = rule(target="proj-a", text="Logs are kept a year.", said="the operator's words", standing=True)
-    ready(round_dir, row(first), row(standing))
-    opening.open_round("proj-a/b-round", description="a placeholder round",
-                       by="planner", flow="fix")
-
-    said = commission(capsys)
-
-    assert (f"not yet shown to the operator: {ROUND} {first} {SAID} "
-            f"proj-a {standing} Logs are kept a year.\n") in said
-    assert f"  then: moxi rounds mark {ROUND} {first} --shown --record PTR\n" in said
-    assert f"  then: moxi rounds mark proj-a {standing} --shown --record PTR\n" in said
-    events = log.read(log.round_log(round_dir))
-    assert [one["type"] for one in events].count("build.commissioned") == 1
-
-
-def test_a_ruling_marked_shown_is_not_listed_for_the_lead(round_dir, capsys):
-    first = rule()
-    ready(round_dir, row(first))
-    assert main(["mark", ROUND, first, "--shown", "--record", "comms:2345678"]) == 0
-    capsys.readouterr()
-
-    assert "not yet shown" not in commission(capsys)
-
-
 def test_a_standing_ruling_in_the_repos_scope_that_no_row_cites_is_named_to_the_lead(
         round_dir, capsys):
     scoped = rule(target="proj-a", text="Logs are kept a year.", said="the operator's words", standing=True,

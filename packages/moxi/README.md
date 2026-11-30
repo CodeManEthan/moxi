@@ -110,12 +110,66 @@ commands:
 - `moxi version` prints the versions of `moxi` and the modules it sees.
 
 A module that keeps an act for the person at the keyboard asks `moxi.terminal.agent()`,
-which names the agent (`claude`, `codex` or `opencode`) whose session started the run, or
-None. It reads the process tree and the marks a harness sets, on Windows, macOS and Linux.
-It is a fence, not a lock: a process that clears its environment and runs outside the
-agent's process tree is not caught. Inside a pytest run that a test kit names, by its pid,
-in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in an agent's session
-answers as one in CI; a process merely called `pytest` passes nothing.
+which names the harness whose session started the run (a row's name in the harness table
+below), or None. It reads the process tree and the tool marks a harness sets, on Windows,
+macOS and Linux. It is a fence, not a lock: a process that clears its environment and
+runs outside the agent's process tree is not caught. Inside a pytest run that a test kit
+names, by its pid, in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in
+an agent's session answers as one in CI; a process merely called `pytest` passes nothing.
+
+## The harness table
+
+Moxi knows each harness by one row of facts (`moxi.harnesses`):
+
+| key | what it is |
+|---|---|
+| `name` | its name in Moxi, a lower-case word: what `agent()` answers |
+| `display_name` | the name a person knows it by, for lines and pages |
+| `programs` | the bare process names the agent test reads; a name followed by `-` and more counts too, and on Windows a name is matched without `.exe` and case |
+| `own_dir_env` | the variable that moves its own folder |
+| `own_dir` | its own folder when that variable is unset or empty, `~`-relative or absolute |
+| `tool_marks` | variables it sets in the environment of every command its tools run |
+
+Moxi ships these rows:
+
+| name | display_name | programs | own_dir_env | own_dir | tool_marks |
+|---|---|---|---|---|---|
+| `claude` | Claude Code | `claude` | `CLAUDE_CONFIG_DIR` | `~/.claude` | `CLAUDECODE` |
+| `codex` | Codex | `codex` | `CODEX_HOME` | `~/.codex` | `CODEX_CI`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID` |
+| `opencode` | OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` | | `OPENCODE`, `OPENCODE_PID` |
+| `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `GROK_AGENT`, `GROK_SESSION_ID` |
+| `muse` | Muse Code | `muse` | | | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
+| `antigravity` | Antigravity | `agy` | | | |
+
+An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
+files in the system's standard user folders with no variable to move them. Antigravity's row means the agy
+CLI; its folder and tool marks are not known, since no Moxi build runs it.
+
+The core setting `harnesses` (`moxi config moxi`, labelled Harnesses) holds rows of your
+own, beside each row's `skills` and `agents` folders. A row whose name Moxi ships may set
+`display_name` and add `programs` and `tool_marks`, which join the shipped ones; it can't
+remove them, and its `own_dir_env` and `own_dir` are not read. A program or tool mark
+another shipped harness has is not read from any row. So no row makes the agent test name
+fewer harnesses, or name another harness's process. To add a harness Moxi doesn't ship,
+give it a row with every key it has:
+
+    moxi config set moxi harnesses --add '{name = "copilot", display_name = "Copilot CLI", programs = ["copilot"], own_dir_env = "COPILOT_HOME", own_dir = "~/.copilot"}'
+
+From then on the agent test names a command its tools run `copilot`, the terminal record
+doesn't record from its shell, lines and pages call it Copilot CLI, and
+`moxi.harnesses.own_dir("copilot")` finds its folder. No module has an adapter for it:
+launching it, reading its sessions and messaging it come from each module's own code.
+Its `own_dir_env` is not in the terminal record.
+
+A harness also needs its row beside a launcher catalog: a catalog whose harness has no
+row giving a program or a tool mark passes every agent test, so its shells can't be told
+from yours. A harness Moxi ships has its row in `moxi/_harness_rows.py`; one of yours has
+a row in `harnesses`.
+
+`moxi doctor` lists the harnesses the table knows in one `ok` row, and warns of a row or
+key it skips, a row of yours with no program and no tool mark, and a program or mark of
+yours that this terminal's process tree or environment holds, since then every command
+run here reads as that harness's.
 
 ## What it does outside its own folders
 
@@ -218,4 +272,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.12/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.13/packages/moxi/LICENSE).
