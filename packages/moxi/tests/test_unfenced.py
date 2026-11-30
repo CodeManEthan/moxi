@@ -1062,3 +1062,114 @@ def test_a_socket_in_a_tmp_runtime_names_no_real_place(tmp_path):
     if WINDOWS or not hasattr(socket, "AF_UNIX"):
         return
     assert _guard.place_of(str(tmp_path / "x.sock"), _guard.STATE.places) is None
+
+
+# --- publication at the fence's arm -----------------------------------------------------
+
+ARM_CHILD = """\
+import json, os, sys
+import moxi
+handed = bool(os.environ.get("MOXI_REAL_PLACES"))
+try:
+    with open(sys.argv[1], "w") as fh:
+        fh.write("changed")
+except Exception as exc:  # noqa: BLE001 -- the child reports the refusal's type
+    print(json.dumps({"child": type(exc).__name__, "handed": handed}))
+else:
+    print(json.dumps({"child": "allowed", "handed": handed}))
+"""
+
+ARM_PARENT = """\
+import json, os, subprocess, sys
+import moxi
+from moxi import paths
+published = paths.publish_real_places()
+assert published and json.loads(published)
+mode, target = sys.argv[1:]
+os.environ["MOXI_HOME"] = os.environ["HOME"] + "-changed"
+os.environ["PYTEST_CURRENT_TEST"] = "arm (call)"
+found = {"published": bool(os.environ.get("MOXI_REAL_PLACES"))}
+if mode == "direct":
+    try:
+        with open(target, "w") as fh:
+            fh.write("changed")
+    except Exception as exc:  # noqa: BLE001 -- reports the refusal's type
+        found["child"] = type(exc).__name__
+    else:
+        found["child"] = "allowed"
+elif mode == "spawn":
+    pid = os.posix_spawn(sys.executable,
+                         [sys.executable, "-c", CHILD, target], dict(os.environ))
+    os.waitpid(pid, 0)
+elif mode == "execve":
+    os.execve(sys.executable, [sys.executable, "-c", CHILD, target], dict(os.environ))
+else:
+    env = None if mode == "inherited" else dict(os.environ)
+    if mode == "copied-unmarked" and env is not None:
+        env.pop("MOXI_STARTED_BY", None)
+    done = subprocess.run([sys.executable, "-c", CHILD, target], env=env,
+                          capture_output=True, text=True)
+    found.update(json.loads(done.stdout.strip().splitlines()[-1]))
+print(json.dumps(found))
+""".replace("CHILD", repr(ARM_CHILD))
+
+
+@POSIX
+@pytest.mark.parametrize("mode", ["direct", "inherited", "copied-marked",
+                                  "copied-unmarked", "spawn"])
+def test_publication_at_arm_time_reaches_every_child_route(root, mode):
+    env, cfg = seeded(root)
+    target = cfg / "config.toml"
+    code = "CHILD = " + repr(ARM_CHILD) + "\n" + ARM_PARENT
+    done = subprocess.run([sys.executable, "-c", code, mode, str(target)],
+                          env=built(**env), capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    rows = [json.loads(line) for line in done.stdout.strip().splitlines()]
+    found = rows[-1]
+    assert found["published"] is True
+    if mode == "spawn":
+        assert {"child": "UnfencedTest", "handed": True} in rows
+    elif mode != "direct":
+        assert found == {"published": True, "child": "UnfencedTest", "handed": True}
+    else:
+        assert found["child"] == "UnfencedTest"
+    assert target.read_text() == "sentinel\n"
+
+
+@POSIX
+def test_publication_at_arm_time_reaches_an_exec_child(root):
+    env, cfg = seeded(root)
+    target = cfg / "config.toml"
+    code = "CHILD = " + repr(ARM_CHILD) + "\n" + ARM_PARENT
+    done = subprocess.run([sys.executable, "-c", code, "execve", str(target)],
+                          env=built(**env), capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == {
+        "child": "UnfencedTest", "handed": True}
+    assert target.read_text() == "sentinel\n"
+
+
+def test_a_test_chosen_snapshot_never_publishes_its_own_places(tmp_path, monkeypatch):
+    monkeypatch.delenv(paths.REAL_PLACES_ENV, raising=False)
+    handed_value = handed(stand_in(tmp_path / "handed"))
+    snapshot = {**stand_in(tmp_path / "own"), "PYTEST_CURRENT_TEST": "x (call)",
+                paths.REAL_PLACES_ENV: handed_value}
+    assert _guard_impl.publish_real_places(snapshot, frame_at_start=False) \
+        == handed_value
+    assert paths.REAL_PLACES_ENV not in os.environ
+    alone = {**stand_in(tmp_path / "own"), "PYTEST_CURRENT_TEST": "x (call)"}
+    assert _guard_impl.publish_real_places(alone, frame_at_start=False) is None
+    assert paths.REAL_PLACES_ENV not in os.environ
+
+
+def test_publication_from_a_clean_snapshot_uses_the_original_after_changes(
+        tmp_path, monkeypatch):
+    monkeypatch.delenv(paths.REAL_PLACES_ENV, raising=False)
+    snapshot = stand_in(tmp_path / "arm-original")
+    value = _guard_impl.publish_real_places(snapshot, frame_at_start=False)
+    assert value is not None and os.environ[paths.REAL_PLACES_ENV] == value
+    assert str(tmp_path / "arm-original") in value
+    # A second arm finds the published set and does not republish it.
+    monkeypatch.setenv("MOXI_HOME", "/changed-home")
+    assert _guard_impl.publish_real_places(snapshot, frame_at_start=False) == value
+    assert os.environ[paths.REAL_PLACES_ENV] == value

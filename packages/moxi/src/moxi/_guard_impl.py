@@ -357,6 +357,39 @@ def initialize(snapshot: Mapping[str, str] | None, *, frame_at_start: bool) -> N
         os.environ[paths.REAL_PLACES_ENV] = json.dumps([p.as_dict() for p in places])
 
 
+def publish_real_places(snapshot: Mapping[str, str] | None = None, *,
+                        frame_at_start: bool | None = None) -> str | None:
+    """Publish this process's real set into its environment at arm time.
+
+    Resolves the set from the clean original `snapshot` (the core's first-import
+    environment by default) with the canonical resolvers and writes it as
+    `MOXI_REAL_PLACES`, unless that value is already the published set. A snapshot
+    a test could have chosen never resolves its own environment into the set and
+    never republishes: it retains the set it was handed, and this returns that
+    handed value (or None when none was handed). Returns the published or handed
+    value, or None when this process publishes nothing.
+    """
+    snapshot = _mark.start_env if snapshot is None else snapshot
+    if snapshot is None:
+        snapshot = dict(os.environ)
+    frame = _mark.pytest_frame_at_start if frame_at_start is None else frame_at_start
+    try:
+        chosen = chosen_by_test(snapshot, frame_at_start=frame)
+    except Exception:  # noqa: BLE001 -- judged a test's, which hands down nothing
+        chosen = "the start environment couldn't be judged"
+    if chosen is not None:
+        return os.environ.get("MOXI_REAL_PLACES",  # noqa: MX2 -- core plumbing name
+                              snapshot.get(paths.REAL_PLACES_ENV))
+    try:
+        places = real_places(snapshot, clean=True, account=account_env())
+    except Exception:  # noqa: BLE001 -- building the set never raises
+        return os.environ.get("MOXI_REAL_PLACES")  # noqa: MX2 -- core plumbing name
+    value = json.dumps([place.as_dict() for place in places])
+    if os.environ.get("MOXI_REAL_PLACES") != value:  # noqa: MX2 -- core plumbing name
+        os.environ[paths.REAL_PLACES_ENV] = value
+    return value
+
+
 def audit(event: str, args: tuple, caller) -> None:
     """Judge one event selected by the light hook, without recursive judging."""
     if event not in writes.EVENTS or getattr(_LOCAL, "busy", False):
@@ -375,7 +408,7 @@ def handoff(args: tuple) -> None:
     env = args[3]
     if not isinstance(env, dict) or _mark.STARTED_BY_ENV not in env:
         return
-    value = os.environ.get("MOXI_REAL_PLACES")
+    value = os.environ.get("MOXI_REAL_PLACES")  # noqa: MX2 -- core plumbing name
     if value is not None:
         env.setdefault(paths.REAL_PLACES_ENV, value)
 

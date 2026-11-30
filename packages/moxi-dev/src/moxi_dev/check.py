@@ -225,6 +225,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
 from moxi import proc
+from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
 from . import (durations, lint, machine_text, naming, pronouns, refs, release, rename,
                ruff_check, scope, stamp, tags, temp)
@@ -948,6 +949,11 @@ class _Steps:
         work = self.root / RUN_DIR
         work.mkdir(parents=True, exist_ok=True)
         env = {**suite_env, **self.selection_env(work)}
+        # This process launches every suite: publish the run's real places before
+        # the first suite starts, so its pytest process and every worker and child
+        # inherit them. The suite's own arm keeps a set already published.
+        if (published := publish_real_places()) is not None:
+            env[REAL_PLACES_ENV] = published
         python = str(venv_program(venv, "python"))
         ok, ran = True, False
         # Each package's (passed, tests); passed None: it ran nothing.

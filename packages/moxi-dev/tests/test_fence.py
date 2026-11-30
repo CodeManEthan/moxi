@@ -218,6 +218,17 @@ def test_the_later_fixture_wins_during_the_test():
     assert report.read_text() == "True"
 
 
+def test_the_run_s_real_places_are_published_before_the_first_test(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_first=(
+        "import json, os\n"
+        "def test_first():\n"
+        "    places = json.loads(os.environ['MOXI_REAL_PLACES'])\n"
+        "    assert places and all(os.path.isabs(place['path']) for place in places)\n"))
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1)
+
+
 def test_a_child_carries_the_run_s_real_places(fence):
     expected = os.environ[testing.REAL_PLACES_ENV]
     done = subprocess.run(

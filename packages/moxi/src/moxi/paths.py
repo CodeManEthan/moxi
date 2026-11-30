@@ -95,7 +95,12 @@ resolver here returns its path as it would outside a test. A read is never refus
   `PYTEST_VERSION` was set with no pytest frame on the stack. A clean process adds the
   places its environment gives and hands its whole set to every process it starts, in
   `MOXI_REAL_PLACES` (`REAL_PLACES_ENV`); a test's process adds only the set it was
-  handed. A relative result names no place. The short socket folder `/tmp/moxi-<uid>` is
+  handed. When the test fence arms a run it publishes that set at arm time
+  (`publish_real_places`), before any test, worker or child starts, so every
+  process of the run inherits it through any environment copy; plain
+  `import moxi` only reads an inherited value, and a process outside a fenced
+  run resolves its set lazily from its own first-import snapshot at the first
+  judged write. A relative result names no place. The short socket folder `/tmp/moxi-<uid>` is
   no place: a write at an entry `socket_path` returned in this process is judged at the
   long path it stands for. Places and write paths compare resolved, by whole
   components, without case on Windows and macOS.
@@ -813,6 +818,24 @@ def running_under_pytest(env: Mapping[str, str] | None = None) -> str | None:
     return None
 
 
+def publish_real_places() -> str | None:
+    """Publish this process's real set into its environment, at arm time.
+
+    The test fence calls this when a fenced run arms, before any test, worker or
+    child starts, so every process of the run inherits `MOXI_REAL_PLACES` from
+    its start through any environment copy. It resolves the set from the clean
+    original snapshot with the core's resolvers; a snapshot a test could have
+    chosen retains the set it was handed and publishes nothing of its own.
+    Plain `import moxi` never calls this: it only reads an inherited value, and
+    a process outside a fenced run resolves its set lazily from its own
+    first-import snapshot at the first judged write. Returns the published or
+    handed value, or None when this process publishes nothing.
+    """
+    from . import _guard
+
+    return _guard.publish_real_places()
+
+
 def register_fence(is_active: Callable[[], object]) -> None:
     """Have the core's write guard stand aside while a test fence is active in this
     process: `is_active()`, called with no arguments, answers whether one is now.
@@ -842,6 +865,7 @@ __all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SO
            "ANCHOR_HOME_ENV", "TERMINAL_RECORD", "Layout", "NoAnchor", "core", "core_lock",
            "device_id", "device_label", "socket_path", "script", "python", "home",
            "claude_home", "which", "anchor_dir", "terminal_record", "REAL_PLACES_ENV",
-           "UnfencedTest", "running_under_pytest", "register_fence"]
+           "UnfencedTest", "running_under_pytest", "publish_real_places",
+           "register_fence"]
 
 _arm()

@@ -100,6 +100,20 @@ def _audit(event: str, args: tuple) -> None:
         implementation.audit(event, args, caller)
 
 
+def publish_real_places() -> str | None:
+    """Publish the clean process's real set into its environment at arm time.
+
+    Loads the judging half (heavy imports are the caller's to allow: the test
+    fence calls this when it arms, before any test, worker or child starts).
+    A process outside a fenced run need not call this: its set is still resolved
+    lazily from its first-import snapshot at the first judged write.
+    """
+    implementation = _implementation()
+    if implementation is None:
+        return None
+    return implementation.publish_real_places()
+
+
 def real_supervisor_lifted() -> bool:
     """Whether this run explicitly permits the real supervisor."""
     return _OS.environ.get(REAL_SUPERVISOR_ENV) == "1"

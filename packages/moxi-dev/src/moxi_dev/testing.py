@@ -350,7 +350,8 @@ from typing import Any, TypeVar
 import pytest
 from moxi import writes
 from moxi.files import LOCK_FD_ENV
-from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV, register_fence
+from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
+                        publish_real_places, register_fence)
 from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
 from moxi.terminal import STARTED_BY_ENV
 
@@ -924,8 +925,12 @@ def name_run() -> str:
 
 def pytest_configure(config: pytest.Config) -> None:
     # First, before anything reads the environment, and before xdist starts a worker:
-    # every fixture, worker and child this run starts inherits the cleared environment,
-    # and the run's name. A worker keeps its controller's.
+    # publish the run's real places, so every fixture, worker and child this run
+    # starts inherits them through any environment copy. A run whose start already
+    # published them keeps that set; a worker retains its controller's.
+    publish_real_places()
+    # Then every fixture, worker and child this run starts inherits the cleared
+    # environment, and the run's name. A worker keeps its controller's.
     clear_run_env(config)
     if not hasattr(config, "workerinput"):
         name_run()
