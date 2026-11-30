@@ -8,7 +8,8 @@ where the installed package puts it: ``vendor/<target-triple>/codex-package.json
 ``vendor/<target-triple>/codex/codex.exe``. A shim whose package has no native binary
 refuses. Any other ``.cmd``, a custom ``codex.program`` included, is launched as named
 through ``cmd.exe /d /s /c`` with one command string built here, each argument in
-double quotes and a quote inside an argument doubled, and that same string is what
+double quotes and backslashes before quotes or the closing quote escaped for the
+program's Windows argument parser, and that same string is what
 ``Popen``, the stdin route and ``os.execv`` run. A ``.exe`` is launched directly.
 
 The child is a foreign binary, so it holds no lifeline of its own: it runs under
@@ -122,11 +123,37 @@ def _is_npm_codex_wrapper(wrapper: Path) -> bool:
 def _cmd_quote(word: str) -> str:
     """One argument in double quotes for `cmd.exe`.
 
-    A quote inside the word is doubled, which is how cmd keeps it in the
-    argument. The quotes also keep a space and ``&``, ``|``, ``<``, ``>`` and
-    ``^`` inside the word.
+    The command string eventually reaches the program's MSVC-compatible argv
+    parser. A run of backslashes before a quote must therefore be doubled, with
+    one more backslash escaping the quote; a run before the closing quote must
+    also be doubled. Other backslashes are copied unchanged. ``%`` is escaped
+    outside the quoted part because cmd expands it even inside quotes; closing
+    and reopening the quoted part keeps the escaped percent in the same argv
+    word. The surrounding quotes keep spaces and cmd's ``&``, ``|``, ``<``,
+    ``>`` and ``^`` operators inside the argument.
     """
-    return '"' + word.replace('"', '""') + '"'
+    quoted = ['"']
+    backslashes = 0
+    for char in word:
+        if char == "\\":
+            backslashes += 1
+        elif char == '"':
+            quoted.append("\\" * (backslashes * 2 + 1))
+            quoted.append('"')
+            backslashes = 0
+        elif char == "%":
+            quoted.append('"')
+            quoted.append("\\" * backslashes)
+            quoted.append("^%")
+            quoted.append('"')
+            backslashes = 0
+        else:
+            quoted.append("\\" * backslashes)
+            quoted.append(char)
+            backslashes = 0
+    quoted.append("\\" * (backslashes * 2))
+    quoted.append('"')
+    return "".join(quoted)
 
 
 def launch_argv(given: str, args, *, windows: bool | None = None,

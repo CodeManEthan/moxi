@@ -135,7 +135,46 @@ FLAG = ('hooks.Stop=[{hooks=[{type="command",command="& '
 
 
 def _quoted(word: str) -> str:
-    return '"' + word.replace('"', '""') + '"'
+    quoted = ['"']
+    backslashes = 0
+    for char in word:
+        if char == "\\":
+            backslashes += 1
+        elif char == '"':
+            quoted.append("\\" * (backslashes * 2 + 1))
+            quoted.append('"')
+            backslashes = 0
+        elif char == "%":
+            quoted.append('"')
+            quoted.append("\\" * backslashes)
+            quoted.append("^%")
+            quoted.append('"')
+            backslashes = 0
+        else:
+            quoted.append("\\" * backslashes)
+            quoted.append(char)
+            backslashes = 0
+    quoted.append("\\" * (backslashes * 2))
+    quoted.append('"')
+    return "".join(quoted)
+
+
+CMD_QUOTE_CASES = [
+    ("trailing backslash", ["C:\\with space\\"]),
+    ("backslash before quote", ['a\\"b']),
+    ("runs of backslashes", ["slashes\\\\\\\\end"]),
+    ("quotes alone", ['"']),
+    ("spaces", [SPACED]),
+    ("ampersand", ["&"]),
+    ("pipe", ["|"]),
+    ("less-than", ["<"]),
+    ("greater-than", [">"]),
+    ("caret", ["^"]),
+    ("percent", ["%"]),
+    ("percent expansion text", ["%PATH%"]),
+    ("backslash before percent", ["a\\%PATH%"]),
+    ("backslash percent trailing", ["C:\\with space\\%PATH%\\"]),
+]
 
 
 def _vendor(wrapper: Path, relative: str, *, entrypoint: str | None) -> Path:
@@ -184,6 +223,15 @@ def _assert_named_cmd(custom: Path, args: list[str], monkeypatch) -> None:
     wrapped = with_stdin(os.devnull, argv, {})
     assert wrapped[-len(argv):] == argv
     assert " ".join(wrapped[-len(argv):]) == line
+
+
+@pytest.mark.parametrize("_name,args", CMD_QUOTE_CASES, ids=[case[0] for case in CMD_QUOTE_CASES])
+def test_cmd_quote_cases_are_one_argument_on_every_launch_route(
+        tmp_path, monkeypatch, _name, args):
+    custom = tmp_path / "dir with space" / "custom.cmd"
+    custom.parent.mkdir()
+    custom.write_text(COMMENTED)
+    _assert_named_cmd(custom, args, monkeypatch)
 
 
 def test_an_npm_0170_shim_resolves_to_the_package_executable(tmp_path):
