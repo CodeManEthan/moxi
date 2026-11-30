@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Windows, a terminal launch of turns' Codex host starts its module with the base
+  Python interpreter, without the console-script and virtual-environment launchers, so
+  the pid recorded for the launch is the host pid its turns endpoint reports.
 - A project preset's next comms name skips a name a live launch of this launcher holds,
   even while comms calls it free, so two launches from one name sequence made one after
   the other (two jobs in one queue tick) take two names; the second no longer picks the
