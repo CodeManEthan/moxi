@@ -134,10 +134,14 @@ has every attribute, the slots and the `moxi-row-toggle` event.
 in one of eight shapes with a short word under it, and the line runs solid through what is
 settled, up to where the work is, and dashed after. Done, waiting on you and failed take a
 green, an amber and a red, from the theme's `--moxi-state-*` tokens, in every colour set;
-the rest stay ink and grey. `/m/ui/client.js` defines it, so a page places it with
-attributes and bundles nothing. A marker is a button that sends `moxi-rail-mark` with the
-mark's `key`, and the page sets `open` on the mark while it shows that step. A small rail
-is a picture for a card, and a vertical one stacks the steps for a phone.
+the rest stay ink and grey. A mark flagged `moving` draws a pulsing ring round its marker
+and one flagged `stalled` a still dashed ring with a pause sign, so a page can show which
+step is being worked and which is left; with the reduced-motion setting the moving ring
+holds still. `/m/ui/client.js` defines it, so a page places it with attributes and
+bundles nothing. A marker is a button that sends `moxi-rail-mark` with the mark's `key`,
+and the page sets `open` on the mark while it shows that step; its hover title is its
+accessible name. A small rail is a picture for a card, and a vertical one stacks the steps
+for a phone.
 [docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
 
@@ -261,7 +265,7 @@ Each draws what its attributes carry and reads nothing, in the theme's colours o
 | `value` | The used part, `value` of `max`, held to the bar. Unset or not a number, the bar is empty and reports no value. |
 | `max` | The bar's whole: 100 when unset, not a number or not above 0. |
 | `tick` | A mark across the bar on the same scale, such as how much of a window's time has gone, in `--moxi-text` edged in `--moxi-bg`. Unset, none is drawn. |
-| `tone` | `warn`, `error` or `faint` draws the used part in `--moxi-warn`, `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`. The bar's ground is `--moxi-border`. |
+| `tone` | `warn`, `error` or `faint` draws the used part in `--moxi-warn`, `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`. The bar's ground is `--moxi-track`. |
 | `label` | The bar's accessible name. Unset, the label's text names it. |
 | its children | The label, after the bar: small, dim, cut with an ellipsis. |
 

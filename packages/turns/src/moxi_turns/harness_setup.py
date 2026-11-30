@@ -5,7 +5,8 @@
 1. Claude's step (`claude_setup.setup`): the placed plugin copy, its `endpoint.json`
    and the user-scope plugins.
 2. Codex's step (`codex_user.place`): turns' guards hook and its trust in the user's
-   Codex config, so every Codex run on the machine is judged.
+   Codex config, so every Codex run on the machine is judged. Setup then runs the written
+   command through that shell and fails the step when the ping does not answer.
 3. OpenCode's step (`opencode_plugin.place`): turns' guards plugin and its settings file
    in the user's OpenCode plugin folder, so every OpenCode run on the machine is judged.
 
@@ -49,6 +50,13 @@ def _codex_step() -> bool:
               "unguarded until it is placed; fix that and run moxi install turns again",
               file=sys.stderr)
         return True
+    ok, said = codex_user.run_check()
+    if not ok:
+        print(f"turns: the Codex guards hook is written but doesn't run: {said}. Codex "
+              "runs every call the hook names unguarded until it does; fix that and run "
+              "moxi install turns again", file=sys.stderr)
+        return True
+    print(f"turns: {said}")
     return False
 
 

@@ -29,6 +29,10 @@ The values passed across:
   aside first when told to, and `fail` and `say` for the lines and the result of each
   change.
 
+A unit's PATH is named by `path_source`: None means `plan` puts the terminal record's
+taken PATH in `Spec.env`; another source means Moxi writes none. `split_path` reads that
+value back from rendered text and removes it so two texts can be compared apart from PATH.
+
 A daemon's `socket`: one listening socket per address, each named by its address's place
 in the declared `addresses` (`socket_name`), so one name always holds one address. How a
 backend holds them is its `sockets` attribute:
@@ -65,7 +69,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
-from ._types import Acted, Applied, UnitChange, UnitState, Wrapped
+from ._types import Acted, Applied, PathSource, SearchPath, UnitChange, UnitState, Wrapped
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -293,7 +297,7 @@ class Spec:
     with no `--if` when `switch` is None. `doc` is the entry's one line (the unit's name when
     it has none). `entry` is the declaration as read. `env` is the variables the
     unit runs with (`moxi.units.unit_env`), as `(name, value)` pairs: `MOXI_HOME` for a
-    tagged home, none for the default home.
+    tagged home and `PATH` where `plan` writes one, sorted by name.
     """
 
     module: str
@@ -473,6 +477,30 @@ class Backend(Protocol):
 
     # -- writing ---------------------------------------------------------------------------
 
+    def path_source(self) -> PathSource | None:
+        """Who gives this backend's units their PATH.
+
+        None means Moxi writes the recorded PATH into each unit. launchd gives None,
+        Task Scheduler names the registry, and systemd names the person's environment.d,
+        with a `problem` when it cannot be read.
+        """
+        ...
+
+    def split_path(self, text: str) -> tuple[str | None, str]:
+        """The PATH carried by `text`, and `text` without it for comparisons.
+
+        The value is None when there is no PATH. Raises `ValueError` when a PATH line
+        cannot be read.
+        """
+        ...
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
+        """The PATH a written unit of this home starts with, without starting anything.
+
+        Its problem is `NOT_INSTALLED` when the unit's primary file is absent.
+        """
+        ...
+
     def render(self, spec: Spec) -> tuple[Rendered, ...]:
         """The files of `spec`, marked, as one `Rendered` per unit the backend writes for
         it: a daemon's own, then its `socket` where the backend writes one apart (systemd:
@@ -485,8 +513,9 @@ class Backend(Protocol):
         sockets. Paths are absolute and
         fixed by the unit's module and name; the text uses absolute paths resolved now,
         copies no variable of this shell, and carries `# moxi: enabled = false` (or the
-        backend's form of it) only when `spec.enabled` is False. Raises `RenderError` for a
-        unit it cannot write (a script it needs is missing: cause `command`)."""
+        backend's form of it) only when `spec.enabled` is False. A `PATH` in `spec.env`
+        comes from the terminal record. Raises `RenderError` for a unit it cannot write
+        (a script it needs is missing: cause `command`)."""
         ...
 
     def mark(self, text: str) -> str | None:

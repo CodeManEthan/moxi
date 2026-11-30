@@ -15,12 +15,14 @@ line of doc and, for a few, the one variable that overrides it for one process:
 
     [credentials]
     chain = ["env", "keychain", "store"]    # the credential chain, in order
+    keychain_home = ""                        # a moved home allowed to use keychain
     store = "~/.../tokens"                  # empty: STATE/comms/tokens
     roles = ["calendar"]                    # role holders this box adds
 
     [policy]
     cache_callers = ["operator"]            # the identities `moxi comms cache` answers
     labels = { "notifier@proj" = "the notifier, which only sends" }
+    queue_owner = "ops"                     # owns queue notices; empty sends no copy
     directors = ["fleet-lead"]              # direct every session that doesn't opt out
 
     [provision]
@@ -131,10 +133,11 @@ class ThreadsConfig:
 
 @dataclass
 class CredentialsConfig:
-    """`[credentials]`: WHICH steps the credential chain has, in what order, where the token store
-    is (empty: `paths.tokens_dir()`), and the role holders this box adds."""
+    """`[credentials]`: which steps the credential chain has, which moved home may use
+    the keychain, where the token store is, and the role holders this box adds."""
 
     chain: tuple = tuple(_default("credentials.chain"))
+    keychain_home: str = ""
     store: str = ""
     roles: tuple = ()
 
@@ -142,12 +145,13 @@ class CredentialsConfig:
 @dataclass
 class PolicyConfig:
     """`[policy]`: the identities `moxi comms cache` answers, each send-only
-    identity's refusal words, by qualified name, and the policy directors: the names
-    that direct every comms session on this box that doesn't opt out, qualified as
-    `--director` is (`directors.declare`)."""
+    identity's refusal words, by qualified name, the queue notice owner, and the policy
+    directors: the names that direct every comms session on this box that doesn't opt
+    out, qualified as `--director` is (`directors.declare`)."""
 
     cache_callers: tuple = tuple(_default("policy.cache_callers"))
     labels: dict = field(default_factory=dict)
+    queue_owner: str = _default("policy.queue_owner")
     directors: tuple = tuple(_default("policy.directors"))
 
 
@@ -475,11 +479,13 @@ def _typed(settings, path: Path | None) -> CommsConfig:
                           retain_days=v["local.retain_days"]),
         threads=ThreadsConfig(reply_cap=v["threads.reply_cap"]),
         credentials=CredentialsConfig(chain=_chain(bad, v["credentials.chain"]),
+                              keychain_home=str(v["credentials.keychain_home"] or ""),
                               store=str(v["credentials.store"] or ""),
                               roles=_roles(bad, v["credentials.roles"])),
         policy=PolicyConfig(cache_callers=_names(bad, "policy.cache_callers",
                                                  v["policy.cache_callers"]),
                             labels=_labels(bad, v["policy.labels"]),
+                            queue_owner=_queue_owner(bad, v["policy.queue_owner"]),
                             directors=_policy_directors(bad, v["policy.directors"])),
         provision=ProvisionConfig(operator=operator),
         cache=CacheConfig(required=v["cache.required"]),
@@ -565,6 +571,21 @@ def _policy_directors(bad, value) -> tuple:
         raise bad("policy.directors", f"holds a bad name: {exc}",
                   "write each as name or name@scope (letters, digits, dots, dashes, "
                   "underscores), or remove it") from None
+
+
+def _queue_owner(bad, value) -> str:
+    """`[policy] queue_owner`: empty, or one name qualified as a director is."""
+    from .directors import BadDirector, declare
+
+    text = str(value).strip()
+    if not text:
+        return ""
+    try:
+        return declare([text])[0]
+    except (BadDirector, IndexError) as exc:
+        raise bad("policy.queue_owner", f"holds a bad name: {exc}",
+                  "write one name or name@scope (letters, digits, dots, dashes and "
+                  "underscores), or leave it empty") from None
 
 
 def _roles(bad, value) -> tuple:

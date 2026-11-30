@@ -80,6 +80,7 @@ is a rendering choice, not a protocol one.
 from __future__ import annotations
 
 import calendar
+import inspect
 import logging
 import os
 import sys
@@ -451,6 +452,52 @@ def digest_senders(payloads: list) -> tuple[str, ...]:
         if isinstance(name, str) and name and name not in names:
             names.append(name)
     return tuple(names)
+
+
+def invocation_of(payload) -> str | None:
+    """The invocation id on a granted send's payload, or None for ordinary mail."""
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("report")
+    return value if isinstance(value, str) and value else None
+
+
+def first_hand(batch: list) -> tuple[list, list]:
+    """One hand-in from `batch`, and what stays queued.
+
+    A batch with no invocation is one hand-in, the whole batch. A batch that carries
+    any takes the oldest invocation on its own, and leaves the rest queued, so one
+    hand-in carries one invocation and a report is not held behind other mail.
+    """
+    reports = [payload for payload in batch if invocation_of(payload)]
+    if not reports:
+        return list(batch), []
+    key = invocation_of(reports[0])
+    take = [payload for payload in batch if invocation_of(payload) == key]
+    rest = [payload for payload in batch if invocation_of(payload) != key]
+    return take, rest
+
+
+def takes_report(fn) -> bool:
+    """Whether `fn` accepts `report`, by that name or by `**kwargs`."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "report" or p.kind is inspect.Parameter.VAR_KEYWORD
+               for p in params)
+
+
+def report_kw(fn, batch: list) -> dict:
+    """`{"report": invocation}` when `batch` is one invocation and `fn` accepts it.
+
+    Ordinary mail, and a callable that has no such parameter, get nothing: the keyword
+    stays off the call.
+    """
+    report = invocation_of(batch[0]) if batch else None
+    if report is None or not takes_report(fn):
+        return {}
+    return {"report": report}
 
 
 def render_digest(payloads: list, notice: str | None = None, directors=(), *,
@@ -1281,13 +1328,22 @@ class ClaudeShim:
             self.queue = []
             notice, self.replay_notice = self.replay_notice, None
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
+                if invocation_of(batch[0]) is not None and notice is not None:
+                    self.replay_notice = notice
+            if invocation_of(batch[0]) is not None:
+                notice = None
         batch, digest = self._open(batch)
         if not batch:
             return None
         text = render_digest(batch, notice, self.directors, clock=self.clock,
                              policy=self.policy_directors)
         if self.handover is not None:
-            self.handover(text, digest, steer=False, senders=digest_senders(batch))
+            self.handover(text, digest, steer=False, senders=digest_senders(batch),
+                          **report_kw(self.handover, batch))
         else:
             self.injector(text)
         high = max(int(p["message_id"]) for p in batch)
@@ -1339,13 +1395,18 @@ class ClaudeShim:
             self.queue = [p for p in self.queue if not p.get("interrupt")]
             batch.sort(key=lambda p: int(p["message_id"]))
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
         batch, digest = self._open(batch)
         if not batch:
             return None
         text = render_digest(batch, None, self.directors, clock=self.clock, steered=True,
                              policy=self.policy_directors)
         if self.handover is not None:
-            self.handover(text, digest, steer=True, senders=digest_senders(batch))
+            self.handover(text, digest, steer=True, senders=digest_senders(batch),
+                          **report_kw(self.handover, batch))
         else:
             self.injector(text)
         with self._lock:

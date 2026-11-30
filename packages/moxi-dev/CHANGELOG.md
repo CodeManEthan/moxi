@@ -9,6 +9,17 @@
 - The contract check counts the core's public `harnesses` module among the modules another
   package may import.
 
+- `moxi-dev check` refuses a package whose classifiers omit Linux, macOS or Windows
+  unless its own metadata records a one-line reason and a pointer to the work that ends
+  the exception. The check prints every exception, and `moxi-dev new` gives new packages
+  all three classifiers.
+- The test kit's run-level clear also removes every name starting `GROK_` or `MUSE_`.
+  When `GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID` is
+  non-empty, it removes Grok's pagers, color switches, git prompt, sequence editor and
+  progress settings and Muse's trace context. It leaves those generic names alone
+  without a marker. The clear always removes Claude Code's `AI_AGENT`, `GIT_EDITOR`,
+  `COREPACK_ENABLE_AUTO_PIN` and `NoDefaultCurrentDirectoryInExePath`. `TERM`, `GPG_TTY`,
+  `GRADLE_OPTS` and `MAVEN_OPTS` remain untouched.
 - `moxi-dev check`'s touched pick ignores a page's generated `build-stamp.txt`.
   `--with-dependents`, `--full` and the build-stamp check keep their wider coverage.
 - The touched pick limits `tools/web/client.d.ts` to `ui` and `moxi-dev`, while

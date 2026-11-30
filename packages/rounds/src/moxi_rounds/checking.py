@@ -36,7 +36,8 @@ where that table declares none.
 and to append:
 
 1. Under the lock: the build of the stage is open; its repo declares a check, or the
-   round's flow has the command step named; its worktree was made on this machine and is there, has the build's branch checked out
+   round's flow has the command step named; the build has no open finding; its
+   worktree was made on this machine and is there, has the build's branch checked out
    and holds nothing uncommitted; its scratch folder is there; the build has work (it
    reads `building` or `merged`); no commit from the tip not on the target's head holds
    a private file of the repo (finish's gate 11, `private_files.held`). The tip `T` is
@@ -51,13 +52,16 @@ and to append:
    when given, else the check's or the step's own `timeout_s`, else
    `DEFAULT_TIMEOUT_S`, the run's whole process group gets SIGINT, the signal test
    runners stop cleanly on, and `GRACE_S` later SIGKILL (on Windows the tree is ended
-   at once). The limit counts the run only, never the wait for the lock.
+   at once). A check-lock wait refuses after `check_line.STALL_S` seconds without line
+   progress and names what it waited for. Each removed ticket and each holder or run
+   change restarts that clock, so a moving line has no total wait limit.
 3. Under the lock again: the tip must still be `T` and the worktree still clean, so the
    commit recorded is what ran. If either changed, nothing is recorded and the verb says
    so. Otherwise `check.ran` is appended with the stage, the step, `T`, the merge-base,
    the argv as it ran, the exit code (None for a run ended at its time limit), the
    duration in seconds and the output file, each path under the home folder written
-   as `places.contract_home` gives it.
+   as `places.contract_home` gives it, and `first_commit_at`, when the build's first
+   commit past its base was committed (`first_commit_at`), where git gives it.
 
 A run the caller interrupts records nothing: the interrupt ends the run's tree and the
 verb before its append.
@@ -117,8 +121,8 @@ from pathlib import Path
 
 from moxi import proc
 
-from . import (builds, check_line, findings, flows, folders, gitreads, open_builds,
-               paths, places, proof_gate, write)
+from . import (builds, check_line, findings, flows, folders, gitreads, log, open_builds,
+               paths, places, proof_gate, report_block, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -326,6 +330,24 @@ def passes(state: states.State, stage: str, step: str, *, tip: str,
     return why_not(state, stage, step, tip=tip, argv=argv) is None
 
 
+def finding_waits(state: states.State, build: builds.Build, *, name: str
+                  ) -> tuple[Unmet, ...]:
+    """What an open finding of `build` makes its check wait for."""
+    found = []
+    for finding in findings.of_build(state, build):
+        if not finding.open:
+            continue
+        if finding.severity in (report_block.MINOR, report_block.NOTE):
+            fix = (f"if a commit fixed it: moxi rounds mark {name} {finding.key} "
+                   "--fixed --commit SHA --no-behaviour-change")
+        else:
+            fix = ("have a checker re-check it and record the report: "
+                   f"moxi rounds verdict {name} <your report>")
+        found.append(Unmet(
+            f"finding {finding.key}: {finding.severity}, open: {finding.text}", fix))
+    return tuple(found)
+
+
 # -- what is read of a build -------------------------------------------------------------
 
 def step_entry(state: states.State, step: str) -> Mapping | None:
@@ -350,6 +372,46 @@ def report_steps(state: states.State) -> tuple[str, ...]:
     in the flow's order."""
     return tuple(str(entry.get("step")) for entry in state.steps
                  if flows.is_user_step(entry) and entry.get("does") == flows.REPORT)
+
+
+def first_commit_at(git: Git, base: str | None, head: str | None) -> str | None:
+    """When the first commit of a build cut at `base` was committed, as the log writes
+    a time: the committer date of the oldest commit on the first-parent line from
+    `head` past `base` (`Git.oldest_past`). None with no such commit, or where git can't
+    read it."""
+    if not base or not head:
+        return None
+    try:
+        first = git.oldest_past(base, head)
+        return None if first is None else log.stamp(git.committed_at(first))
+    except GitError:
+        return None
+
+
+def committed_stamp(git: Git, commit: str | None) -> str | None:
+    """When `commit` was committed, as the log writes a time; None where git can't
+    read it."""
+    if not gitreads.is_id(commit):
+        return None
+    try:
+        return log.stamp(git.committed_at(commit))
+    except GitError:
+        return None
+
+
+def check_from_at(state: states.State, build: builds.Build, git: Git,
+                  head: str | None) -> str | None:
+    """When the first commit after the newest check run at an older tip was made.
+    None with no such run or where git cannot name that commit."""
+    from . import ci
+
+    recorded = [event for step in (CHECK, ci.LOCAL)
+                for event in runs(state, build.stage, step)
+                if event.get("commit") != head]
+    if not recorded:
+        return None
+    recorded.sort(key=lambda event: event.get("n", 0))
+    return first_commit_at(git, recorded[-1].get("commit"), head)
 
 
 def commission_of(state: states.State, build: builds.Build) -> dict:
@@ -438,6 +500,9 @@ def seen_of(state: states.State, name: str, *, settings,
                                              head=head, settings=settings, step=step)
                         for step in report_steps(state)}
             private = _private_held(settings, build, commissioned, Git(root), head)
+            first_at = first_commit_at(Git(root), build.base, head)
+            head_at = committed_stamp(Git(root), head)
+            check_at = check_from_at(state, build, Git(root), head)
         except RoundsError as exc:
             found[build.stage] = steps.Seen(problem=Unmet(
                 f"{build.stage} can't be read from git: {exc.reason}",
@@ -462,7 +527,8 @@ def seen_of(state: states.State, name: str, *, settings,
             land=own.build_setting(settings, build.repo, "land"),
             has_generated_files=own.generated_files(settings, build.repo) is not None,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
-            shares=tuple(now.shares), ratify=ratify, private=private)
+            shares=tuple(now.shares), ratify=ratify, private=private,
+            first_commit_at=first_at, head_at=head_at, check_from_at=check_at)
     return found
 
 
@@ -579,6 +645,7 @@ class _Look:
     ci: object = None
     local_argv: list[str] | None = None
     local_due: bool = False
+    first_commit_at: str | None = None
     memory_mib: int | None = None
     full: bool = False
     given_timeout_s: float | None = None
@@ -733,7 +800,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             "merge_base": before.merge_base, "argv": recorded_argv(argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
-            **(taken.fields() if on_lane else lock_fields(taken))})
+            **(taken.fields() if on_lane else lock_fields(taken)),
+            **_first_at(before)})
 
     def gate_and_keep(view):
         found = look(view)
@@ -804,8 +872,10 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
-        raise Refused([Unmet(exc.words, f"run it again once those are done: {held.again}, "
-                             "or leave --no-wait out to wait in line")]) from None
+        fix = (f"run the check again: {held.again}" if exc.timed_out else
+               f"run it again once those are done: {held.again}, or leave --no-wait out "
+               "to wait in line")
+        raise Refused([Unmet(exc.words, fix)]) from None
 
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
@@ -1095,7 +1165,7 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output), **lock_fields(taken),
-            **pushed}))
+            **pushed, **_first_at(before)}))
     if result.reading is not None:
         found = result.reading
         jobs = {} if not found.jobs_argvs else {
@@ -1109,6 +1179,12 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
     if not entries and result.failed is not None:
         raise Refused([_read_failed(name, stage, result.failed)])
     return entries
+
+
+def _first_at(before: _Look) -> dict:
+    """A run's `first_commit_at` field, where git gave it."""
+    return ({} if before.first_commit_at is None
+            else {"first_commit_at": before.first_commit_at})
 
 
 def _ci_checked(before: _Look, written, *, name: str, stage: str) -> CiChecked:
@@ -1218,6 +1294,9 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
                                  show))
         return found
     found.build = build
+    found.unmet.extend(finding_waits(state, build, name=name))
+    if found.unmet:
+        return found
     words, own_timeout_s, missing = _command(state, build, step, name=name,
                                              settings=settings, full=full)
     if missing is not None:
@@ -1365,6 +1444,7 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
     found.tip = tip
     found.into_head = target_head
     found.merge_base = bases[0] if len(bases) == 1 else None
+    found.first_commit_at = first_commit_at(git, build.base, tip)
     unmet.extend(proof_gate.unmet(worktree, target_head, tip))
     return unmet
 
@@ -1401,8 +1481,12 @@ def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
 
 
 __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
-           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_fields", "fill", "declared",
+           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_fields", "fill",
+           "declared",
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",
-           "argv_now", "run_lane", "runs", "newest", "why_not", "passes", "recorded_argv",
-           "step_entry", "report_steps", "commission_of", "run_held",
+           "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
+           "finding_waits", "recorded_argv",
+           "step_entry", "report_steps", "first_commit_at", "committed_stamp",
+           "check_from_at",
+           "commission_of", "run_held",
            "Tip", "read_tip", "seen_of", "Ran", "CiChecked", "PUSH_TIMEOUT_S", "check"]

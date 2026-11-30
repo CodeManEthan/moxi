@@ -678,12 +678,20 @@ SESSION_SOURCE = {
     "CODEX_HOME": "/real/.codex", "OPENCODE": "1", "OPENCODE_CONFIG_CONTENT": "{}",
     "AI_AGENT": "claude-code", "GIT_EDITOR": "true", "COREPACK_ENABLE_AUTO_PIN": "0",
     "NoDefaultCurrentDirectoryInExePath": "1",
+    "GROK_AGENT": "1", "GROK_SESSION_ID": "g", "GROK_SANDBOX": "workspace",
+    "PAGER": "cat", "GIT_PAGER": "cat", "NO_COLOR": "1", "FORCE_COLOR": "1",
+    "GIT_TERMINAL_PROMPT": "0", "PIP_PROGRESS_BAR": "on",
+    "MUSE_SESSION_ID": "m", "MUSE_THREAD_ID": "t", "MUSE_HUMAN_CONFIRMATION": "1",
+    "MUSE_RELEASE_INFO": "{}",
+    "TRACEPARENT": "00-0-0-01", "TRACESTATE": "m=1",
     "MOXI_COMMS_NAME": "agent", "MOXI_COMMS_SOCKET": "/run/s", "MOXI_NOTES_DIR": "/n",
     "MOXI_DEV_SCOPE": "u", "MOXI_X_OTHER": "o", "MOXI_X_INPUT": "i",
 }
 #: What the clear keeps of it.
 RUN_SOURCE = {
     "PATH": "/bin", "HOME": "/home/you", "LANG": "C.UTF-8", "OPENCLAW": "1",
+    "TERM": "xterm-256color", "GPG_TTY": "", "GRADLE_OPTS": "-Dx=1", "MAVEN_OPTS": "-Dx=1",
+    "GROKKED": "1", "MUSEUM": "1",
     "MOXI_TEST_WORKERS": "2", "MOXI_TEST_TEMP": "disk", "MOXI_STARTED_BY": "moxi-dev",
     "MOXI_HOME": "/m", "MOXI_COMMS_HOME": "/m/comms", "MOXI_ANCHOR_HOME": "/home/you",
     "MOXI_COMMS_STATE_HOME": "/m/s", "MOXI_COMMS_RUNTIME_DIR": "/run/m",
@@ -697,15 +705,53 @@ def test_the_clear_takes_the_session_and_keeps_what_the_run_needs(monkeypatch):
     assert sorted(found) == sorted(set(SESSION_SOURCE) - {"MOXI_X_INPUT"})
 
 
+def test_the_clear_keeps_generic_names_without_a_harness_marker():
+    env = {name: "from-person" for name in ("NO_COLOR", "FORCE_COLOR", "PAGER",
+                                              "TRACEPARENT")}
+    assert testing.cleared_names(env) == []
+
+
+@pytest.mark.parametrize("marker", testing.HARNESS_MARKER_ENV)
+def test_the_clear_takes_generic_names_with_each_harness_marker(marker):
+    generic = ("NO_COLOR", "FORCE_COLOR", "PAGER", "TRACEPARENT")
+    env = {marker: "set", **dict.fromkeys(generic, "from-harness")}
+    assert sorted(testing.cleared_names(env)) == sorted((marker, *generic))
+
+
+@pytest.mark.parametrize("marker", testing.HARNESS_MARKER_ENV)
+def test_an_empty_harness_marker_does_not_clear_generic_names(marker):
+    generic = ("NO_COLOR", "FORCE_COLOR", "PAGER", "TRACEPARENT")
+    env = {marker: "", **dict.fromkeys(generic, "from-person")}
+    assert testing.cleared_names(env) == [marker]
+
+
+@pytest.mark.parametrize("marker", (None, *testing.HARNESS_MARKER_ENV))
+def test_the_clear_always_takes_claude_code_s_names(marker):
+    env = dict.fromkeys(testing.AGENT_ENV_NAMES, "from-claude")
+    if marker is not None:
+        env[marker] = "set"
+    assert set(testing.AGENT_ENV_NAMES) <= set(testing.cleared_names(env))
+
+
 def test_on_windows_the_clear_matches_names_without_case(monkeypatch):
     monkeypatch.setattr(testing, "WINDOWS", True)
     env = {"claudecode": "1", "GIT_editor": "true", "Codex_Home": "c",
+           "grok_agent": "1", "Muse_Session_Id": "m", "TraceParent": "t",
            "moxi_comms_name": "a", "moxi_test_workers": "2", "Moxi_Comms_Home": "/m",
            "moxi_x_input": "i", "Path": "C:\\bin"}
     assert sorted(testing.cleared_names(env, ["MOXI_X_INPUT"])) == sorted(
-        ["claudecode", "GIT_editor", "Codex_Home", "moxi_comms_name"])
+        ["claudecode", "GIT_editor", "Codex_Home", "grok_agent", "Muse_Session_Id",
+         "TraceParent", "moxi_comms_name"])
     monkeypatch.setattr(testing, "WINDOWS", False)
     assert testing.cleared_names(env) == []
+
+
+def test_the_clear_has_a_prefix_for_each_harness_the_agent_test_knows_and_grok_s_and_muse_s():
+    harnesses = pytest.importorskip("moxi.harnesses")
+
+    prefixes = {prefix.rstrip("_").lower() for prefix in testing.AGENT_ENV_PREFIXES}
+    marked = {name for name, facts in harnesses.built_in().items() if facts.tool_marks}
+    assert prefixes >= {*marked, "grok", "muse"}
 
 
 def test_each_prefix_the_clear_takes_is_a_harness_the_agent_test_knows():

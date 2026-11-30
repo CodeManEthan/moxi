@@ -2,6 +2,7 @@
 
 ## 0.1.2 (unreleased)
 
+- The package metadata records why its operating-system support remains Linux-only.
 - A new setting, `max_slots` (1 to 999, default 999), caps how many slots there may be.
   Under the module lock, a start with `create=True` that finds no slot to take,
   `create`, and `attach_argv` for a number that isn't a slot refuse `no-free-slot` when

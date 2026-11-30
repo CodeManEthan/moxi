@@ -8,6 +8,7 @@
 
 ## 0.1.0 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The `effort` field falls back to the `CLAUDE_EFFORT` environment variable, trimmed,
   when Claude Code's input names no effort or a blank one. The input still wins when it
   names one.
