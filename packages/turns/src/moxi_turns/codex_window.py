@@ -83,8 +83,13 @@ def in_terminal_foreground(fd) -> bool:
 
 
 def window_argv(binary: str, thread_id: str, socket_path) -> list[str]:
-    return [binary, "-c", "check_for_update_on_startup=false", "resume",
-            str(thread_id), "--remote", f"unix://{socket_path}"]
+    """The argv of the window for `binary`: the launch `launch_argv` builds for
+    that program, so a custom Windows `.cmd` program runs as named through
+    cmd and an npm shim runs as its native executable."""
+    from .codex_appserver import launch_argv
+
+    return launch_argv(binary, ["-c", "check_for_update_on_startup=false", "resume",
+                                str(thread_id), "--remote", f"unix://{socket_path}"])
 
 
 class Terminal:

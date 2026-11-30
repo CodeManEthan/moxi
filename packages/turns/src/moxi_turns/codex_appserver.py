@@ -7,7 +7,10 @@ stdin is ``/dev/null``: the terminal, when the host has one, belongs to the wind
 
 ``program`` finds the Codex program turns runs, by turns' ``codex.program`` setting, read
 at each use: the host's app-server and its window, the rate-limit pull and the doctor's
-"Codex binary" row all take it.
+"Codex binary" row all take it. On Windows it names the program that runs, with two
+launch routes (`launch_argv`): npm's generated Codex shim, known by the node entry its
+text runs, starts as the native executable that package ships, and any other `.cmd`
+program starts as named, through `cmd.exe` with every argument quoted.
 
 ``codex_rate_limits`` is the library's pull of the account's Codex rate limits: through a
 live Codex host's ``usage.codex_limits``, else through a short-lived app-server of its own
@@ -54,17 +57,82 @@ class ProgramMissing(RuntimeError):
     """`codex.program` names a program that isn't there."""
 
 
+#: The package entry npm's generated Windows shim runs, as it appears in that shim
+#: with either slash. A `.cmd` file is that shim only when its text also names
+#: `node.exe` and forwards `%*` to that entry (see `native_program`).
+NPM_ENTRY = "@openai\\codex\\bin\\codex.js"
+
+
+def _is_npm_codex_wrapper(wrapper: Path) -> bool:
+    """Whether `wrapper` is npm's generated Codex shim, by what its text runs.
+
+    npm generates a `.cmd` shim whose text, case aside and with either slash,
+    names ``node.exe``, runs node on ``@openai\\codex\\bin\\codex.js`` and
+    forwards ``%*`` to it. Any other `.cmd` text is not npm's shim, whatever
+    files sit beside it. An unreadable file is not npm's shim.
+    """
+    try:
+        text = wrapper.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    flat = text.lower().replace("/", "\\")
+    return NPM_ENTRY in flat and "node.exe" in flat and "%*" in flat
+
+
+def _cmd_quote(word: str) -> str:
+    """`word` in double quotes for `cmd.exe`, so cmd cannot split it at a space
+    or at ``&``, ``|``, ``<``, ``>`` or ``^`` inside it. A double quote in the
+    word is backslash-escaped for the program's own argument reader."""
+    out = ['"']
+    slashes = 0
+    for char in word:
+        if char == "\\":
+            slashes += 1
+        elif char == '"':
+            out.append("\\" * (slashes * 2 + 1) + '"')
+            slashes = 0
+        else:
+            out.append("\\" * slashes + char)
+            slashes = 0
+    out.append("\\" * (slashes * 2) + '"')
+    return "".join(out)
+
+
+def launch_argv(given: str, args, *, windows: bool | None = None,
+                machine: str | None = None) -> list[str]:
+    """The argv that starts the Codex program `given` with `args`.
+
+    On Windows an npm Codex shim (see `native_program`) starts as the native
+    executable it ships with. Any other Windows `.cmd` program starts as
+    named, through ``cmd.exe /c`` with the program and every argument in
+    double quotes (see `_cmd_quote`), so cmd cannot split an argument.
+    Every other program starts as itself with `args` after it.
+    """
+    windows = os.name == "nt" if windows is None else windows
+    resolved = native_program(given, windows=windows, machine=machine)
+    if not windows or Path(resolved).suffix.lower() != ".cmd":
+        return [resolved, *args]
+    inner = " ".join(_cmd_quote(word) for word in [resolved, *args])
+    return ["cmd.exe", "/c", inner]
+
+
 def native_program(given: str, *, windows: bool | None = None,
                    machine: str | None = None) -> str:
-    """The native Codex executable behind an npm Windows wrapper.
+    """The native Codex executable behind npm's Windows Codex shim.
 
-    npm installs ``codex.CMD`` beside ``node_modules``. Starting that wrapper lets
-    ``cmd.exe`` reinterpret metacharacters in hook flags, so turns starts the native
-    executable shipped by the same package instead. Other programs are unchanged.
+    Only a `.cmd` file whose text is npm's generated shim is replaced: its
+    text names ``node.exe``, runs node on ``@openai\\codex\\bin\\codex.js``
+    and forwards ``%*`` (see `_is_npm_codex_wrapper`). Starting that shim
+    would let ``cmd.exe`` reinterpret metacharacters in hook flags, so turns
+    starts the native executable shipped by the same package instead. A shim
+    whose native executable is missing, or whose architecture has no known
+    native package, raises `ProgramMissing`. Every other program, a custom
+    `.cmd` included, is returned as named.
     """
     windows = os.name == "nt" if windows is None else windows
     wrapper = Path(given)
-    if not windows or wrapper.suffix.lower() != ".cmd":
+    if not windows or wrapper.suffix.lower() != ".cmd" \
+            or not _is_npm_codex_wrapper(wrapper):
         return given
     architecture = (platform.machine() if machine is None else machine).lower()
     targets = {
@@ -121,8 +189,15 @@ class AppServerBusy(AppServerOffline):
     """A live app-server already answers on the requested socket."""
 
 
-def listen_argv(socket_path, binary: str = BINARY) -> list[str]:
-    return [native_program(binary), "app-server", "--listen", f"unix://{socket_path}"]
+def listen_argv(socket_path, binary: str = BINARY, flags=(), *,
+                windows: bool | None = None, machine: str | None = None) -> list[str]:
+    """The argv of `binary` as an app-server on `socket_path`, with `flags` after
+    its own arguments: the launch `launch_argv` builds for that program."""
+    return launch_argv(
+        binary,
+        ["app-server", "--listen", f"unix://{socket_path}", *flags],
+        windows=windows, machine=machine,
+    )
 
 
 def socket_answers(socket_path, timeout: float = 1.0) -> bool:
@@ -348,5 +423,6 @@ def _from_app_server(binary: str, deadline: float) -> CodexLimits:
 
 
 __all__ = ["AppServer", "AppServerBusy", "BINARY", "CodexLimits", "LIMITS_READ",
-           "PROGRAM_KEY", "ProgramMissing", "native_program", "program",
+           "NPM_ENTRY", "PROGRAM_KEY", "ProgramMissing", "launch_argv",
+           "native_program", "program",
            "LIMITS_UPDATED", "codex_rate_limits", "listen_argv", "socket_answers"]

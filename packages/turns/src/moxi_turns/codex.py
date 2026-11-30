@@ -429,7 +429,7 @@ class CodexHarness(Harness):
             self.binary = program(self.env) or BINARY
         else:
             self.binary = native_program(self.binary)
-        argv = listen_argv(self.app_socket, self.binary) + flags
+        argv = listen_argv(self.app_socket, self.binary, flags)
         factory = self._app_server_factory or AppServer
         # Every hook Codex runs for this session reads the app-server's environment, so
         # the user-level guards hook finds this host's socket there.

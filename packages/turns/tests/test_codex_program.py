@@ -93,18 +93,100 @@ def test_a_bare_name_is_looked_up_on_path(turns_env, stub, monkeypatch):
     assert Path(codex_appserver.program()).resolve() == path.resolve()
 
 
-def test_an_npm_cmd_wrapper_resolves_to_its_native_windows_binary(tmp_path):
-    wrapper = tmp_path / "npm" / "codex.CMD"
-    wrapper.parent.mkdir()
-    wrapper.write_text("@echo off\n")
+#: The text npm generates for a Codex shim on Windows: it finds node beside it
+#: or on PATH and runs the `@openai/codex` package's entry with every argument.
+NPM_SHIM = (
+    "@ECHO off\r\n"
+    "GOTO start\r\n"
+    ":find_dp0\r\n"
+    "SET dp0=%~dp0\r\n"
+    "EXIT /b\r\n"
+    ":start\r\n"
+    "SETLOCAL\r\n"
+    "CALL :find_dp0\r\n"
+    'IF EXIST "%dp0%\\node.exe" (\r\n'
+    '  SET "_prog=%dp0%\\node.exe"\r\n'
+    ") ELSE (\r\n"
+    '  SET "_prog=node"\r\n'
+    ")\r\n"
+    '"%_prog%"  "%dp0%\\..\\@openai\\codex\\bin\\codex.js" %*\r\n'
+)
+
+
+def _native_beside(wrapper: Path) -> Path:
     native = (wrapper.parent / "node_modules" / "@openai" / "codex-win32-x64" /
               "vendor" / "x86_64-pc-windows-msvc" / "codex" / "codex.exe")
     native.parent.mkdir(parents=True)
     native.write_bytes(b"native")
+    return native
+
+
+def test_an_npm_cmd_wrapper_resolves_to_its_native_windows_binary(tmp_path):
+    wrapper = tmp_path / "npm" / "codex.CMD"
+    wrapper.parent.mkdir()
+    wrapper.write_text(NPM_SHIM)
+    native = _native_beside(wrapper)
 
     assert codex_appserver.native_program(
         str(wrapper), windows=True, machine="AMD64"
     ) == str(native)
+    assert codex_appserver.launch_argv(
+        str(wrapper), ["app-server"], windows=True, machine="AMD64"
+    ) == [str(native), "app-server"]
+
+
+def test_an_npm_cmd_wrapper_without_its_native_binary_refuses(tmp_path):
+    wrapper = tmp_path / "npm" / "codex.CMD"
+    wrapper.parent.mkdir()
+    wrapper.write_text(NPM_SHIM)
+
+    with pytest.raises(codex_appserver.ProgramMissing, match="npm Codex wrapper"):
+        codex_appserver.native_program(str(wrapper), windows=True, machine="AMD64")
+
+
+def test_a_custom_cmd_next_to_an_npm_layout_is_run_as_named(tmp_path):
+    custom = tmp_path / "npm" / "custom.cmd"
+    custom.parent.mkdir()
+    custom.write_text("@echo off\nC:\\tools\\codex.exe %*\n")
+    _native_beside(custom)
+
+    assert codex_appserver.native_program(
+        str(custom), windows=True, machine="AMD64"
+    ) == str(custom)
+    argv = codex_appserver.launch_argv(
+        str(custom), ["app-server"], windows=True, machine="AMD64"
+    )
+    assert argv == ["cmd.exe", "/c", f'"{custom}" "app-server"']
+
+
+def test_a_custom_cmd_alone_is_run_as_named(tmp_path):
+    custom = tmp_path / "custom.cmd"
+    custom.write_text("@echo off\nC:\\tools\\codex.exe %*\n")
+
+    assert codex_appserver.native_program(
+        str(custom), windows=True, machine="AMD64"
+    ) == str(custom)
+    argv = codex_appserver.launch_argv(
+        str(custom), ["app-server"], windows=True, machine="AMD64"
+    )
+    assert argv == ["cmd.exe", "/c", f'"{custom}" "app-server"']
+
+
+def test_a_custom_cmds_arguments_reach_it_whole(tmp_path):
+    custom = tmp_path / "dir with space" / "custom.cmd"
+    custom.parent.mkdir()
+    custom.write_text("@echo off\nC:\\tools\\codex.exe %*\n")
+    flag = "hooks.PreToolUse=& 'C:\\R&D\\moxi-turns-ping.exe' '--guards-only'"
+
+    argv = codex_appserver.listen_argv(
+        "app.sock", str(custom), ["-c", flag], windows=True, machine="AMD64"
+    )
+
+    assert argv == [
+        "cmd.exe", "/c",
+        f'"{custom}" "app-server" "--listen" "unix://app.sock" "-c" "{flag}"',
+    ]
+    assert f'"{flag}"' in argv[2]
 
 
 def test_the_host_launches_the_native_binary_with_each_hook_flag_whole(
@@ -115,7 +197,7 @@ def test_the_host_launches_the_native_binary_with_each_hook_flag_whole(
     native.write_bytes(b"native")
     monkeypatch.setattr(
         codex_appserver, "native_program",
-        lambda given: str(native) if given == str(wrapper) else given,
+        lambda given, **_kw: str(native) if given == str(wrapper) else given,
     )
     shell = codex_shell.HookShell(
         codex_shell.POWERSHELL, "powershell.exe", ("-NoProfile", "-Command")
