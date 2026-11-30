@@ -1024,37 +1024,20 @@ the quiet ends as a run would end them, `blocked` with its word, or `would-clear
 Keep-warm and recycle on expiry are offered where cache can read a session's
 environment: Linux and WSL2 (macOS untested), for Claude Code sessions.
 
-**Cover.** `POST /api/keep-warm` on the launcher's page server (see "The page") puts a
-running session under cover: a session past its cap gets a new count, and a session launched without
-`--keep-warm on` is kept warm. Cover belongs to one launch and the session id it has now:
-a `/clear` gives the session a new id, and a relaunch or a resume is a new launch, so
-each starts without it. A covered session is nudged for both cases, and under cover the
-count in a row starts when cover is set. Holds work wherever keep-warm is on, cover included:
-a covered session takes holds with the verbs above while its cover lasts, and its
-chain's open holds keep it warm. `moxi launcher show` reads a covered session as
-keep-warm on, with its holds. It reads keep-warm off wherever keep-warm can't act on
-this install (turns or cache missing, or a system where cache can't read a session's
-environment), as the launch's stamp and start text do.
-
-Cover lasts until a keep-warm ask reads the session's own subagents and its directed
-agents in full and finds nobody at work and no hold open. Asks come only near the end of
-a cache lifetime, so a session that goes back to work and then waits again is still
-covered. If comms or turns can't be read, the cover is kept. There is no off short of a
-`/clear`, a relaunch or ending the session.
-
 **What keep-warm costs.** Each nudge is a turn: the session reads its whole cached
 context and writes a short reply. It comes about once per cache lifetime while the
 session waits (every 45 to 54 minutes on an hour lifetime), up to the cap in a row.
 cache's timer asks about every Claude session the launcher started, shortly before its
 cache would go cold: at most 5 short `moxi-launcher-job keep-warm` runs per idle
-stretch, each ending at its read of the launch log when the launch is neither on nor
-covered.
+stretch, each ending at its read of the launch log when the launch is off.
 
 **State.** `moxi launcher show [SESSION_ID|REQUEST_ID]` shows a launched session's
 relaunch, recycle and keep-warm state (this session's when none is named). Once a
-launch's process has ended, a `process:` line says how. It reads red, with
-`failed` or `blocked` and why, when the latest run on the launch failed or was blocked
-and nothing has gone well since; a session merely waiting is never red.
+launch's process has ended, a `process:` line says how. It reads keep-warm off wherever
+keep-warm can't act on this install (turns or cache missing, or a system where cache
+can't read a session's environment), as the launch's stamp and start text do. It reads
+red, with `failed` or `blocked` and why, when the latest run on the launch failed or was
+blocked and nothing has gone well since; a session merely waiting is never red.
 
 ## The wake guard
 
@@ -1537,12 +1520,7 @@ whenever keep-warm would not nudge the session, and not marked.
 those that come first) is a warning and nothing more: `goes cold at …` and `waiting on
 …`, with `Open` alone, and nothing on the page to press. Keep-warm is set when a session
 is launched (`--keep-warm on`, a preset, or the launch form's `Keep warm`), not from the
-row. `POST /api/keep-warm` puts a running session under cover (see "Acting on launched
-sessions"); no page calls it. It answers `{"refused": null}` once the session is covered,
-or a refusal naming the step that failed: a Codex or headless session, a cache too close
-to cold for an ask to come, text typed in the prompt box, an ask that failed since the
-session's last request, or a cache watcher that doesn't yet ask about the session (see
-"Upgrading"). It is desk only: the phone's gateway doesn't reach it.
+row.
 
 The count and the names come from the launch log and are never more than a few seconds
 behind it. The cache, the latest message and what a session waits on are read by the page
@@ -1564,8 +1542,8 @@ so a session whose subagent nudges are spent still reads `kept warm` while an ag
 directs works, as the ask nudges it. Each comms read may take 2 seconds, and once comms'
 daemon is found down the pass asks it nothing more. A waiting session reads `kept warm` when every step of
 keep-warm's next ask that can be read without writing ends in a nudge, with an ask still
-certain to come before its window shuts: its launch keeps warm (made with `keep_warm` on,
-or under cover), cache's watcher says it asks keep-warm about the session, no run open on the launch, no turn open, a live
+certain to come before its window shuts: its launch was made with `keep_warm` on,
+cache's watcher says it asks keep-warm about the session, no run open on the launch, no turn open, a live
 subagent, a directed agent at work or an open hold, a
 case under its cap, nothing typed into the prompt box, and no ask since the session's
 last request that ended without a nudge. Any
@@ -1730,7 +1708,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | Module | With it | Without it |
 |---|---|---|
 | turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
-| comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a covered director kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only, and only those can be covered |
+| comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a keep-warm launch kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor row `keep-warm.timer` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
@@ -1896,12 +1874,12 @@ command and lists the other modules.
 After upgrading to this version, restart cache's watcher so it asks about running
 sessions: `moxi services restart cache/watch` with services installed, or stop `moxi
 cache watch` and start it again. It is harmless where the upgrade already restarted it,
-and the asks it started keep running. Until it restarts, `POST /api/keep-warm` refuses
-a running session; a session launched with `--keep-warm on` is kept warm as before.
+and the asks it started keep running. Until it restarts, a session launched with
+`--keep-warm on` is kept warm as before.
 `moxi doctor`'s row `keep-warm.timer` warns while the restart is still needed and a
 launched session is there to read it by. If it says moxi-cache is older than 0.1.6,
 upgrade moxi-cache first: a restart alone doesn't help.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.3/packages/launcher/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.4/packages/launcher/LICENSE).
