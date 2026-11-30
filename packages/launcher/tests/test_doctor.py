@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import paths, terminal, units
+from moxi import paths, place, terminal, units
 from moxi.doctor import Row
 
 from moxi_launcher import catalog, doctor, joiner, presets, rotation, store
@@ -114,6 +115,59 @@ def test_the_announcement_names_these_rows():
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
     assert catalog.HARNESSES == ("claude", "codex", "grok", "muse", "antigravity")
+
+
+def seed_placed(path: Path, *, owner="skills", dest=False):
+    ledger = paths.core().state_dir() / place.LEDGER
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"kind": "skill", "harness": "codex", "name": path.name}
+    if dest:
+        entry["dest"] = True
+    ledger.write_text(json.dumps({owner: {"placed": {str(path): entry}}}), encoding="utf-8")
+
+
+def test_a_built_in_placement_where_antigravity_reads_warns_to_install():
+    target = paths.home() / ".agents" / "skills" / "commit"
+    seed_placed(target)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert (row.state, row.detail, row.fix) == (
+        "warn", "Moxi placed 1 skill where agy reads them: ~/.agents/skills/commit",
+        "run moxi install to move them")
+
+
+def test_a_placement_under_the_persons_setting_warns_naming_it():
+    target = paths.home() / ".gemini" / "skills" / "commit"
+    config = paths.core().config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f'harnesses = [{{ name = "codex", skills = {str(target.parent)!r}, agents = "" }}]\n',
+        encoding="utf-8")
+    seed_placed(target)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "warn"
+    assert row.detail.endswith("~/.gemini/skills/commit")
+    assert row.fix == ("your setting harnesses points there; point it at another folder "
+                       "and run moxi install")
+
+
+def test_a_project_relative_read_names_loadouts_setting(tmp_path):
+    target = tmp_path / "project" / ".agents" / "skills" / "commit"
+    seed_placed(target, owner="loadout", dest=True)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "warn" and str(target) in row.detail
+    assert row.fix == ("your setting project_folders points there; point it at another "
+                       "folder and run moxi install")
+
+
+def test_a_placement_outside_every_read_location_gives_no_warning():
+    seed_placed(paths.home() / ".codex" / "skills" / "commit")
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "ok" and row.fix is None
+
+
+def test_antigravity_off_names_its_command():
+    row = rows_for(FakeHarness({}, missing=True))["catalog.antigravity"]
+    assert (row.state, row.detail) == ("off", "agy is not on PATH")
 
 
 # -- queue.path -------------------------------------------------------------------------

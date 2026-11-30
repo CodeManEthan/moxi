@@ -2,7 +2,8 @@
 
 The core already checks the launcher's settings and its declared stores. The launcher adds
 one row per harness, `catalog.<harness>`: the installed harness's `--help` against the
-shipped flag catalog (`moxi_launcher.catalog.diff`).
+shipped flag catalog (`moxi_launcher.catalog.diff`). A person-only harness's row also
+warns when the core placer still holds a target under a folder that harness reads.
 
 * `fail`: a flag a catalog row spells is no longer listed, so a launch that sets the row
   would be refused by the harness. This holds when another `--help` could not be read.
@@ -82,6 +83,13 @@ def catalog_row(diff: catalog.Diff) -> Row:
     if diff.missing:
         command = catalog.load(diff.harness).command or diff.harness
         return Row(MODULE, name, "off", f"{command} is not on PATH")
+    row = _catalog_diff_row(diff)
+    return _reads_row(diff.harness, row)
+
+
+def _catalog_diff_row(diff: catalog.Diff) -> Row:
+    """One installed harness's catalog/help result, before its reads-folder check."""
+    name = f"catalog.{diff.harness}"
     # A help that could not be read doesn't hide a flag removed from one that could.
     errors = [h.error for h in diff.helps if h.error]
     removed = [f"{h.command} no longer lists {_flags(h.removed)}"
@@ -106,6 +114,93 @@ def catalog_row(diff: catalog.Diff) -> Row:
                       else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
+
+
+def _reads_row(harness: str, row: Row) -> Row:
+    """Add the placed-target warning to a person-only catalog row."""
+    own = catalog.load(harness)
+    if own.launched_by != "person" or not own.reads:
+        return row
+    from moxi import place
+
+    found = [(target, read) for target in place.targets()
+             if (read := _read_location(target.path, own.reads)) is not None]
+    if not found:
+        return row
+    command = own.command or harness
+    count = len(found)
+    kinds = {target.kind for target, _read in found}
+    if kinds == {"skill"}:
+        things = "skill" if count == 1 else "skills"
+    elif kinds == {"agent"}:
+        things = "agent file" if count == 1 else "agent files"
+    else:
+        things = "target" if count == 1 else "targets"
+    paths = ", ".join(_shown_path(target.path) for target, _read in found)
+    warning = f"Moxi placed {count} {things} where {command} reads them: {paths}"
+    fixes: list[str] = []
+    if any(target.source == "built-in" for target, _read in found):
+        fixes.append("run moxi install to move them")
+    keys = []
+    for target, read in found:
+        if target.source != "setting":
+            continue
+        key = target.key or ("project_folders" if target.owner == "loadout"
+                             and not read.startswith(("~", "/")) else None)
+        if key is not None and key not in keys:
+            keys.append(key)
+    fixes.extend(f"your setting {key} points there; point it at another folder and run "
+                 "moxi install" for key in keys)
+    detail = warning if row.state == "ok" else f"{row.detail}; {warning}"
+    fix = "; ".join(filter(None, (row.fix, *fixes))) or None
+    return Row(row.module, row.name, "warn" if row.state == "ok" else row.state,
+               detail, fix, needs=row.needs)
+
+
+def _read_location(target: os.PathLike[str], reads: Sequence[str]) -> str | None:
+    """The first catalog reads folder containing ``target``, including a relative part."""
+    from moxi import paths
+
+    path = os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(target))))
+    for read in reads:
+        if read.startswith("~"):
+            root = paths.home() / read[2:] if read.startswith(("~/", "~\\")) \
+                else paths.home()
+            if _inside(path, root):
+                return read
+        elif os.path.isabs(read):
+            if _inside(path, read):
+                return read
+        else:
+            wanted = tuple(os.path.normcase(part) for part in os.path.normpath(read).split(os.sep)
+                           if part not in ("", "."))
+            parts = tuple(os.path.normcase(part) for part in os.path.normpath(path).split(os.sep)
+                          if part)
+            if wanted and any(parts[index:index + len(wanted)] == wanted
+                              for index in range(len(parts) - len(wanted) + 1)):
+                return read
+    return None
+
+
+def _inside(path: str, root: os.PathLike[str] | str) -> bool:
+    root_path = os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(root))))
+    try:
+        return os.path.commonpath((path, root_path)) == root_path
+    except ValueError:
+        return False
+
+
+def _shown_path(path: os.PathLike[str]) -> str:
+    from moxi import paths
+
+    absolute = os.path.abspath(os.fspath(path))
+    try:
+        relative = os.path.relpath(absolute, paths.home())
+    except (LookupError, ValueError):
+        return absolute
+    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return absolute
+    return "~" if relative == "." else "~/" + relative.replace(os.sep, "/")
 
 
 def _rotation_commands() -> list[str]:
