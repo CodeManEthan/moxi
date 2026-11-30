@@ -219,6 +219,25 @@ def test_an_earlier_claim_in_another_round_moves_nothing():
     assert known.of(B, BUILD2)[0]["ended"]["why"] == workers.MOVED
 
 
+def test_equal_second_claims_use_their_own_sequence_in_every_read_order():
+    first, second = Log(), Log()
+    first.commission("B1", BUILD1)
+    earlier = first.claim("B1", BUILD1, act(1), session=OTHER_S)
+    first.settle(act(1), "sub-1")
+    second.commission("B1", BUILD2)
+    second.add("unrelated")
+    later = second.claim("B1", BUILD2, act(2), session=OTHER_S)
+    second.settle(act(2), "sub-1")
+    later["at"] = earlier["at"]
+
+    for logs in ({A: first.events, B: second.events},
+                 {B: second.events, A: first.events}):
+        known = workers.read(logs)
+        assert known.of(A, BUILD1)[0]["ended"] == {
+            "why": workers.MOVED, "at": later["at"]}
+        assert known.of(B, BUILD2)[0]["ended"] is None
+
+
 def test_the_build_s_end_ends_every_record_and_its_workers_stay():
     for kind in ("finish.done", "build.dropped"):
         one = Log()

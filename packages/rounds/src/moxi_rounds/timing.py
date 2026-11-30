@@ -29,9 +29,9 @@ the ruling that skips it. A step of the user's own has none.
 - `build`: due from the commission; done when the build's first commit past its base
   was committed: from git while the branch is read (`steps.Seen.first_commit_at`), else
   the newest `check.ran` or `finish.done` of the build that carries `first_commit_at`.
-- `check`: due from the build's done time, or, once a passing run at another commit
-  is on record, from when the head the step now reads was committed
-  (`steps.Seen.head_at`). Done at the newest passing run at that head (the repo's
+- `check`: due from the build's done time, or from the first commit after the newest
+  run at another commit (`steps.Seen.check_from_at`). Done at the newest passing run
+  at that head (the repo's
   check or CI's local part), or, where CI was read there, the later of that run and the
   newest `ci.read`.
 - `verify-build`: due from the check's done time (the build's, where the stage has no
@@ -285,9 +285,8 @@ class _Reading:
                 and event.get("exit_code") == 0]
         seen = self._seen(one.stage)
         from_at = self.done(steps.BUILD, one.stage)
-        if (seen is not None and seen.head_at is not None
-                and any(event.get("commit") != head for event in runs)):
-            from_at = seen.head_at
+        if seen is not None and seen.check_from_at is not None:
+            from_at = seen.check_from_at
         at_head = [event.get("at") for event in runs if event.get("commit") == head]
         read = [event.get("at") for event in self._of_build(build, ci.READ)
                 if event.get("commit") == head]

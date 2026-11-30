@@ -204,15 +204,17 @@ class Workers:
         return None if found is None else dict(found)
 
 
-def _when(entry) -> str:
-    return entry.at if isinstance(entry.at, str) else ""
+def _when(entry) -> tuple[str, int, str]:
+    """An entry's stable order across logs: time, then its own sequence and round."""
+    return (entry.at if isinstance(entry.at, str) else "",
+            entry.n if isinstance(entry.n, int) else 0, entry.name)
 
 
 def read(logs: Mapping[str, Sequence[Mapping]]) -> Workers:
     """Each build's workers and how each one's record ended, from the histories in
     `logs`, by round name. Each round's events are taken in its own order, and the
-    rounds' merged by time, so a claim in one round moves a worker off a build of
-    another."""
+    rounds' merged by time, their entries' own sequence and round name, so a claim in
+    one round moves a worker off a build of another and equal-second reads agree."""
     starts: dict[tuple[str, str], dict | None] = {}
     rounds = [_entries(name, history, starts) for name, history in logs.items()]
     records: dict[tuple[str, str], list[Worker]] = {}

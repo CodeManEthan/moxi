@@ -88,6 +88,14 @@ def test_a_flow_of_the_user_s_own_gives_each_role_its_own_steps_name():
     assert claiming.roles(entries) == ("maker", "builder", "auditor", "checker")
 
 
+def test_a_claim_s_roles_use_the_same_override_as_the_board():
+    entries = [{"step": "build", "by": "maker"},
+               {"step": "check", "by": "tester"},
+               {"step": "finish", "by": "maker"}]
+
+    assert claiming.roles(entries) == ("maker", "builder")
+
+
 # -- the claim ---------------------------------------------------------------------------
 
 def test_a_claim_records_the_build_role_session_and_act_and_prints_the_act_last(
@@ -315,12 +323,14 @@ def test_show_lists_an_open_build_s_start_and_workers_with_no_act_id(built, caps
     assert main(["show", ROUND, "--json"]) == 0
     import json
 
-    [build] = json.loads(capsys.readouterr().out)["builds"]
+    shown = json.loads(capsys.readouterr().out)
+    [build] = shown["builds"]
     assert [(one["role"], one["agent"], one["known"], one["ended"])
             for one in build["workers"]] == [("checker", None, False, None),
                                              ("builder", "a7a181e6307d81f55", True, None)]
     assert build["started_in"]["session"] == SESSION
-    assert ACT not in json.dumps(build)
+    output = json.dumps(shown)
+    assert ACT not in output and "f" * 16 not in output and made.act not in output
 
 
 def test_show_says_why_a_worker_s_record_ended_and_reads_another_round_s_move(

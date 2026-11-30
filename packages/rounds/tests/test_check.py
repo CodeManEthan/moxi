@@ -127,6 +127,20 @@ def test_what_git_says_of_a_build_holds_its_first_commit_and_its_head_s_times(
     assert seen["B1"].head_at == committed(tree, tree.rev())
 
 
+def test_what_git_says_makes_a_failed_check_due_from_the_fix_commit(build, declare):
+    path, tree, _made = build
+    failed_tip = tree.rev()
+    declare("raise SystemExit(1)")
+    checking.check(ROUND, "B1", by="coder")
+    fixed_tip = tree.commit("fix.txt", "the fix")
+    from moxi_rounds import settings as own
+
+    seen = checking.seen_of(states.fold(log.read(path)), ROUND, settings=own.load())
+
+    assert failed_tip != fixed_tip
+    assert seen["B1"].check_from_at == committed(tree, fixed_tip)
+
+
 def test_the_placeholders_are_filled_for_the_build_and_other_braces_are_kept(
         build, declare, repo):
     path, tree, _made = build

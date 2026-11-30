@@ -135,24 +135,26 @@ def test_a_build_with_no_record_of_its_first_commit_has_no_build_time():
     assert found[("build", "B1")] == (at(4), None)
 
 
-def test_the_check_is_due_from_its_new_head_once_an_older_tip_passed():
+def test_the_check_is_due_from_the_first_commit_after_an_older_tip_passed():
     made = Log()
     verified_and_built(made)
     made.ran(6, commit=OLD)
 
-    found = times_of(made, seen(first_commit_at=at(5), head_at=at(8)))
+    found = times_of(made, seen(first_commit_at=at(5), head_at=at(8),
+                                check_from_at=at(7)))
 
-    assert found[("check", "B1")] == (at(8), None)
+    assert found[("check", "B1")] == (at(7), None)
 
 
-def test_a_failed_run_at_an_older_tip_leaves_the_check_due_from_the_build():
+def test_a_failed_run_is_due_again_from_the_fix_commit():
     made = Log()
     verified_and_built(made)
     made.ran(6, commit=OLD, code=1)
 
-    found = times_of(made, seen(first_commit_at=at(5), head_at=at(8)))
+    found = times_of(made, seen(first_commit_at=at(5), head_at=at(8),
+                                check_from_at=at(7)))
 
-    assert found[("check", "B1")] == (at(5), None)
+    assert found[("check", "B1")] == (at(7), None)
 
 
 def test_verification_is_done_at_the_last_mark_of_a_finding_its_verdict_left_open():

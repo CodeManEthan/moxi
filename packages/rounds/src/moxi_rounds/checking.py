@@ -377,6 +377,21 @@ def committed_stamp(git: Git, commit: str | None) -> str | None:
         return None
 
 
+def check_from_at(state: states.State, build: builds.Build, git: Git,
+                  head: str | None) -> str | None:
+    """When the first commit after the newest check run at an older tip was made.
+    None with no such run or where git cannot name that commit."""
+    from . import ci
+
+    recorded = [event for step in (CHECK, ci.LOCAL)
+                for event in runs(state, build.stage, step)
+                if event.get("commit") != head]
+    if not recorded:
+        return None
+    recorded.sort(key=lambda event: event.get("n", 0))
+    return first_commit_at(git, recorded[-1].get("commit"), head)
+
+
 def commission_of(state: states.State, build: builds.Build) -> dict:
     """The `build.commissioned` event of `build`."""
     return next(event for event in state.history if event["n"] == build.n)
@@ -465,6 +480,7 @@ def seen_of(state: states.State, name: str, *, settings,
             private = _private_held(settings, build, commissioned, Git(root), head)
             first_at = first_commit_at(Git(root), build.base, head)
             head_at = committed_stamp(Git(root), head)
+            check_at = check_from_at(state, build, Git(root), head)
         except RoundsError as exc:
             found[build.stage] = steps.Seen(problem=Unmet(
                 f"{build.stage} can't be read from git: {exc.reason}",
@@ -490,7 +506,7 @@ def seen_of(state: states.State, name: str, *, settings,
             has_generated_files=own.generated_files(settings, build.repo) is not None,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
-            first_commit_at=first_at, head_at=head_at)
+            first_commit_at=first_at, head_at=head_at, check_from_at=check_at)
     return found
 
 
@@ -1124,7 +1140,6 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
             "stage": stage, "step": ci.LOCAL, "commit": before.tip,
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
-            "output": places.contract_home(output),
             "output": places.contract_home(output), **lock_fields(taken),
             **pushed, **_first_at(before)}))
     if result.reading is not None:
@@ -1443,5 +1458,6 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes", "recorded_argv",
            "step_entry", "report_steps", "first_commit_at", "committed_stamp",
+           "check_from_at",
            "commission_of", "run_held",
            "Tip", "read_tip", "seen_of", "Ran", "CiChecked", "PUSH_TIMEOUT_S", "check"]

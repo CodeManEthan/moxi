@@ -295,7 +295,14 @@ def _ruling_lines(listed: list) -> list[str]:
 
 
 def _history(found: Shown) -> list:
-    return list(found.state.history)
+    def without_act(value):
+        if isinstance(value, Mapping):
+            return {key: without_act(item) for key, item in value.items() if key != "act"}
+        if isinstance(value, list):
+            return [without_act(item) for item in value]
+        return value
+
+    return [without_act(event) for event in found.state.history]
 
 
 def history_of(event: dict, *, here: bool = False) -> str | None:

@@ -2080,9 +2080,9 @@ round's opening, a commission from the newest of the design's verification, the 
 each question that held its stage, the finish of each stage it comes after and a drop of
 its last build. A build's step settles when its first commit past its base was
 committed, read from git while its branch is there; `check.ran` and `finish.done`
-record that time as `first_commit_at`, so it stays known after the branch is gone. Once
-a check passed at one tip and the branch moved on, the check is due again from when its
-new head was committed. A step of your own carries neither.
+record that time as `first_commit_at`, so it stays known after the branch is gone. After
+a check run at an older tip, the check is due again from the first commit after that
+run. A step of your own carries neither.
 
 The page server reads and records rounds in process and never runs the `moxi rounds`
 command. Its routes, none open to the phone gateway:

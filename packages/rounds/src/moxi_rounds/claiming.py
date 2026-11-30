@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from . import acts, builds, flows, folders, write
+from . import acts, board, builds, flows, folders, steps, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Unmet
@@ -31,27 +31,18 @@ BUILDER = "builder"
 
 #: The steps of a stage that come before `build`: no claim is for them.
 _BEFORE_BUILD = ("commission", "docket")
-#: Who does a stage's step that a flow entry may leave unnamed, as the board reads it.
-_UNNAMED = {"check": BUILDER}
-
-
 def roles(entries: Sequence[Mapping]) -> tuple[str, ...]:
     """The roles a flow whose step entries are `entries` gives one of a stage's steps
     from `build` on, in the flow's order, each once."""
     found: list[str] = []
-    names = flows.names(entries)
-
     def add(role) -> None:
         if isinstance(role, str) and role and role not in found:
             found.append(role)
 
-    for entry in entries:
-        step = str(entry.get("step"))
+    for step, entry in steps.order(entries):
         if step in _BEFORE_BUILD or flows.STEPS.get(step) == flows.ROUND:
             continue
-        add(entry.get("by"))
-        if step == "build" and "check" not in names:
-            add(_UNNAMED["check"])
+        add(board.by_of(steps.Step(step, steps.NOT_BUILT, entry=entry)))
     return tuple(found)
 
 

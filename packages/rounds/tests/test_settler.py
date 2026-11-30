@@ -7,9 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from moxi import modules
 from moxi_rounds import acts, settler
 from moxi_sessions import api as sessions
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+
+turns = modules.load("turns", interface=acts.TURNS_INTERFACE).api
 
 ACT = "fedcba9876543210"
 LINE = f"claimed B1 of proj-a/a-round as builder; act {ACT}"
@@ -193,7 +196,16 @@ def test_a_codex_subagent_thread_s_act_is_that_thread_by_its_rollout_s_id(tmp_pa
     child.user("build it")
     codex_ran(child)
 
-    assert look(codex_own(tmp_path, host, child), sole=False) == settler.Settled(CHILD)
+    found = look(codex_own(tmp_path, host, child), sole=False)
+    item = {"type": turns.codex.proto.COLLAB_ITEM, "senderThreadId": THREAD,
+            "receiverThreadIds": [child.thread_id],
+            "agentsStates": {child.thread_id: {"status": "running"}}}
+    listed = turns.Agents(tuple(
+        turns.Agent(agent_id, "subagent", "running", final=False)
+        for agent_id, _status, _sender in turns.codex.proto.collab_notices(item)),
+        complete=True, at=0.0)
+
+    assert found == settler.Settled(listed.entries[0].id)
 
 
 def test_a_codex_host_thread_s_act_is_the_main_loop_when_sole(tmp_path):
@@ -224,7 +236,11 @@ def test_an_opencode_child_session_s_act_is_that_child_by_its_session_id(tmp_pat
     child.user("build it")
     opencode_ran(child)
 
-    assert look(opencode_own(db, parent), sole=False) == settler.Settled(child.id)
+    found = look(opencode_own(db, parent), sole=False)
+    listed = turns.Agents((turns.Agent(child.id, "subagent", "running", final=None),),
+                          complete=True, at=0.0)
+
+    assert found == settler.Settled(listed.entries[0].id)
 
 
 def test_an_opencode_session_s_own_act_is_the_main_loop_when_sole(tmp_path):
