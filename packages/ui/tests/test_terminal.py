@@ -277,6 +277,8 @@ def test_writes_path_asks_the_cores_units(monkeypatch, backend, source, raises, 
     from moxi import units
 
     monkeypatch.setattr(units, "backend", lambda: backend)
+    monkeypatch.setattr(units, "search_path", lambda *args, **kwargs: units.SearchPath(
+        None, "the user manager"))
     if raises:
         def broken_source():
             raise RuntimeError("broken")
@@ -285,6 +287,17 @@ def test_writes_path_asks_the_cores_units(monkeypatch, backend, source, raises, 
     else:
         monkeypatch.setattr(units, "path_source", lambda: source)
     assert terminal._writes_path() is expected
+
+
+def test_writes_path_sees_a_stale_written_override(monkeypatch):
+    from moxi import units
+
+    monkeypatch.setattr(units, "backend", lambda: "systemd")
+    monkeypatch.setattr(units, "path_source", lambda: units.PathSource(
+        "your environment.d (50-path.conf)"))
+    monkeypatch.setattr(units, "search_path", lambda *args, **kwargs: units.SearchPath(
+        "/old", "the unit file, from your terminal record"))
+    assert terminal._writes_path()
 
 
 def test_a_program_only_the_page_finds_passes(monkeypatch, tmp_path):

@@ -145,6 +145,25 @@ def test_take_on_real_folders(tmp_path):  # noqa: MX3 -- pinned test name
     assert taken.left_out == ((str(missing), "missing"), (str(scripts), "a venv's"))
 
 
+def test_real_venv_scripts_parent_uses_the_normalized_spelling(tmp_path):
+    scripts = tmp_path / "venv" / ("Scripts" if os.name == "nt" else "bin")
+    scripts.mkdir(parents=True)
+    (tmp_path / "venv" / "pyvenv.cfg").write_text("")
+    spellings = (str(scripts), str(scripts) + os.sep,
+                 os.path.join(str(scripts), "."))
+    assert all(_path._is_venv_scripts(spelling) for spelling in spellings)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the recorded PATH uses POSIX spelling")
+def test_take_leaves_out_equivalent_real_venv_spellings(tmp_path):
+    scripts = tmp_path / "venv" / "bin"
+    scripts.mkdir(parents=True)
+    (tmp_path / "venv" / "pyvenv.cfg").write_text("")
+    for spelling in (str(scripts) + "/", str(scripts) + "/."):
+        taken = _path.take(spelling)
+        assert taken.left_out == ((spelling, "a venv's"),)
+
+
 def systemd(tmp_path) -> SystemdBackend:
     return SystemdBackend(root=tmp_path / "unit", env_d_dir=tmp_path / "environment.d")
 
@@ -182,6 +201,18 @@ def test_env_d_lines_that_do_not_count(tmp_path, line):
     env_d_dir = tmp_path / "environment.d"
     env_d_dir.mkdir()
     (env_d_dir / "50-a.conf").write_text(line)
+    assert systemd(tmp_path).path_source() is None
+
+
+@pytest.mark.parametrize("text", [
+    'PATH=""\n',
+    "FOO=hello\\\nPATH=/not-a-path\n",
+    'FOO="hello\nPATH=/not-a-path\nend"\n',
+])
+def test_env_d_reads_logical_assignments_like_the_generator(tmp_path, text):
+    env_d_dir = tmp_path / "environment.d"
+    env_d_dir.mkdir()
+    (env_d_dir / "50-a.conf").write_text(text)
     assert systemd(tmp_path).path_source() is None
 
 
@@ -531,6 +562,21 @@ def test_systemd_search_path_fix_follows_who_sets_path(tmp_path, dirs, monkeypat
     assert backend.search_path("demo", "run", "daemon", Fence(
         "systemd", _runner("PATH=/a\n"))).fix == (
             "type moxi modules in your own terminal, then moxi install demo")
+
+
+def test_systemd_search_path_stale_written_override_fixes_with_install(tmp_path):
+    backend = systemd(tmp_path)
+    env_d_dir = tmp_path / "environment.d"
+    env_d_dir.mkdir()
+    (env_d_dir / "50-path.conf").write_text("PATH=/new\n")
+    _write_systemd_service(backend, "/old")
+
+    def never(*args, **kwargs):
+        raise AssertionError("a written PATH must not ask the supervisor")
+
+    found = backend.search_path("demo", "run", "daemon", Fence("systemd", never))
+    assert found.value == "/old"
+    assert found.fix == "moxi install demo"
 
 
 def test_launchd_search_path(tmp_path, monkeypatch):

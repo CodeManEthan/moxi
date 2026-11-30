@@ -271,12 +271,26 @@ def _fix(read: list[str], terminal: Noting, here: Noting, givers: set[str],
 
 
 def _writes_path() -> bool:
-    """Whether Moxi writes the shell's PATH into its unit: always on macOS, and on Linux
-    when the person's environment.d sets none. Then `where()` cannot change its PATH."""
+    """Whether Moxi writes the shell's PATH into its unit: always on macOS, on Linux
+    when the person's environment.d sets none, and during the transition from a written
+    override to environment.d. Then `where()` cannot change its PATH."""
     try:
         from moxi import units
 
-        return units.backend() is not None and units.path_source() is None
+        backend = units.backend()
+        if backend is None:
+            return False
+        if units.path_source() is None:
+            return True
+        if backend != "systemd":
+            return False
+
+        def unavailable(*args, **kwargs):
+            raise OSError("the written unit check does not read the supervisor")
+
+        written = units.search_path("ui", "shell", runner=unavailable)
+        return (written.value is not None
+                and written.source == "the unit file, from your terminal record")
     except Exception:  # noqa: BLE001 - an unavailable core answer keeps the ordinary fix
         return False
 

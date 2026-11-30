@@ -13,8 +13,9 @@ specifier, and copies no variable of this shell. A tagged home's services carry
 (`moxi.units.recorded_path`), unless the person's own environment.d sets PATH or cannot
 be read (`path_source`): then it carries none, or, while the directory cannot be read,
 the line it already had. Moxi reads `*.conf` files directly in `user_env_d_dir`, in name
-order; hidden and non-regular files are skipped, as are comment lines starting with `#`
-or `;`. A `.timer`, `.socket` and wrap drop-in carries no PATH.
+order, and reads quoted and continued logical assignments as systemd's environment
+generator does. Hidden and non-regular files are skipped, as are comment lines starting
+with `#` or `;`. A `.timer`, `.socket` and wrap drop-in carries no PATH.
 
 A daemon with a `socket` gets one socket unit per address, `<stem>.socket` for the first
 address and `<stem>-<k>.socket` for the k-th after it, so one address that can't be bound
@@ -55,7 +56,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -164,17 +165,88 @@ def env_d_path_source(env_d_dir: Path) -> PathSource | None:
             if first_problem is None:
                 first_problem = (f"{path} could not be read: it is not UTF-8", path)
             continue
-        for line in text.splitlines():
+        for line in _logical_lines(text):
             stripped = line.lstrip(" \t")
             if stripped.startswith(("#", ";")):
                 continue
-            found = re.match(r"PATH[ \t]*=(.*)$", stripped)
-            if found and found.group(1).rstrip(" \t"):
+            found = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*=(.*)", stripped,
+                                 flags=re.DOTALL)
+            if found and found.group(1) == "PATH" and _unquoted_value(found.group(2)):
                 return PathSource(f"your environment.d ({name})", None, path)
     if first_problem is not None:
         problem, path = first_problem
         return PathSource("the user manager", problem, path)
     return None
+
+
+def _logical_lines(text: str) -> Iterator[str]:
+    """The complete assignments in `text`, joining quoted and backslash continuations."""
+    pending: list[str] = []
+    quote: str | None = None
+    for physical in text.splitlines(keepends=True):
+        if not pending and physical.lstrip(" \t").startswith(("#", ";")):
+            yield physical.rstrip("\r\n")
+            continue
+        pending.append(physical)
+        escaped = False
+        for character in physical.rstrip("\r\n"):
+            if quote == "'":
+                if character == "'":
+                    quote = None
+            elif escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif quote is None and character in "'\"":
+                quote = character
+            elif character == quote:
+                quote = None
+        if quote is None and not escaped:
+            yield "".join(pending).rstrip("\r\n")
+            pending.clear()
+
+
+def _unquoted_value(value: str) -> str:
+    """`value` after systemd-style quotes, escapes and outside edge blanks."""
+    out: list[tuple[str, bool]] = []
+    quote: str | None = None
+    place = 0
+    while place < len(value):
+        character = value[place]
+        if quote == "'":
+            if character == "'":
+                quote = None
+            else:
+                out.append((character, True))
+            place += 1
+            continue
+        if character == "\\" and place + 1 < len(value):
+            following = value[place + 1]
+            if following == "\r" and place + 2 < len(value) and value[place + 2] == "\n":
+                place += 3
+            elif following == "\n":
+                place += 2
+            else:
+                out.append((following, quote is not None))
+                place += 2
+            continue
+        if character in "'\"":
+            if quote is None:
+                quote = character
+                place += 1
+                continue
+            if character == quote:
+                quote = None
+                place += 1
+                continue
+        out.append((character, quote is not None))
+        place += 1
+    start, end = 0, len(out)
+    while start < end and not out[start][1] and out[start][0] in " \t":
+        start += 1
+    while end > start and not out[end - 1][1] and out[end - 1][0] in " \t":
+        end -= 1
+    return "".join(character for character, _quoted in out[start:end])
 
 
 def quote(arg: str) -> str:
@@ -479,9 +551,10 @@ class SystemdBackend:
             value = self.split_path(text)[0]
         except ValueError as exc:
             return SearchPath(None, "the unit file", f"its PATH line can't be read: {exc}")
-        fix = self._path_fix(module, kind)
         if value is not None:
-            return SearchPath(value, "the unit file, from your terminal record", None, fix)
+            return SearchPath(value, "the unit file, from your terminal record", None,
+                              f"moxi install {module}")
+        fix = self._path_fix(module, kind)
         ran = fence.run("show-environment")
         if not ran.ok:
             return SearchPath(None, "the user manager", ran.failure())

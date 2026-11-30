@@ -38,7 +38,8 @@ def _is_dir(entry: str) -> bool:
 
 
 def _is_venv_scripts(entry: str) -> bool:
-    return os.path.isfile(posixpath.join(posixpath.dirname(entry), "pyvenv.cfg"))
+    scripts = os.path.normpath(entry)
+    return os.path.isfile(os.path.join(os.path.dirname(scripts), "pyvenv.cfg"))
 
 
 def take(value: str) -> TakenPath:

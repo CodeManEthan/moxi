@@ -10,9 +10,11 @@
   PATH, so your units keep the user manager's PATH, and while that folder can't be read a
   written unit keeps the line it has. Task Scheduler tasks don't change: they read your
   registry PATH at each start. Each module's next `moxi install` rewrites its units with
-  PATH and restarts its daemons, on macOS, and on Linux unless your environment.d sets
-  PATH. `moxi doctor` gains the `units PATH` row, and a unit row names a change only in
-  PATH. `moxi.units` exports `path_source`, `recorded_path` and `search_path`.
+  PATH on macOS, and on Linux unless your environment.d sets PATH. A changed unit follows
+  its existing upgrade policy: a kept daemon takes the PATH at its next start, and a
+  disabled unit is not started. `moxi doctor` gains the `units PATH` row, and a unit row
+  names a change only in PATH. `moxi.units` exports `path_source`, `recorded_path` and
+  `search_path`.
 - The config writer keeps a list of tables as an array of tables. A list whose items are
   all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
   file holds no value for the key yet or holds it empty (`key = []`, what removing the

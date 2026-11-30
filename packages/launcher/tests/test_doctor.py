@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import terminal, units
+from moxi import paths, terminal, units
 from moxi.doctor import Row
 
 from moxi_launcher import catalog, doctor, joiner, presets, rotation, store
@@ -175,15 +175,32 @@ def test_queue_path_warns_when_only_the_record_finds_it(tmp_path, monkeypatch):
 
 def test_queue_path_warns_when_the_timer_finds_another_file(tmp_path, monkeypatch):
     there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
-    there = tool(there_dir, "claude")
-    timer = tool(timer_dir, "claude")
+    tool(there_dir, "claude")
+    tool(timer_dir, "claude")
     write_path(str(there_dir))
+    lookup = {"PATHEXT": ".EXE"} if os.name == "nt" else {}
+    there = paths.which("claude", {"PATH": str(there_dir), **lookup})
+    timer = paths.which("claude", {"PATH": str(timer_dir), **lookup})
+    assert there is not None and timer is not None
     queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the user manager", None,
                                                "fix the timer PATH"))
     row = doctor.queue_path_row()
     assert row.state == "warn" and row.fix == "fix the timer PATH"
     assert row.detail == (f"claude on your terminal's PATH is {there}, but the queue's "
                           f"timer would start {timer}")
+
+
+def test_queue_path_stale_written_override_fixes_with_install(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    tool(there_dir, "claude")
+    timer_dir.mkdir()
+    write_path(str(there_dir))
+    queue_search(monkeypatch, units.SearchPath(
+        str(timer_dir), "the unit file, from your terminal record", None,
+        "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn" and row.fix == "moxi install launcher"
+    assert "the unit file, from your terminal record" in row.detail
 
 
 def test_queue_path_is_off_when_the_timer_is_not_written():
