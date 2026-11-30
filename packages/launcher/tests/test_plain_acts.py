@@ -103,6 +103,45 @@ def test_exit_session_ends_a_plain_launch_by_its_request_id(conn):
             child.kill()
 
 
+def test_a_plain_exit_reports_not_exited_when_its_tree_outlives_the_bound(monkeypatch, conn):
+    row = toy_row(pid=123, pid_started=1.0)
+    now, waits = [0.0], []
+
+    def clock():
+        return now[0]
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(exits.proc, "alive", lambda _root: True)
+    monkeypatch.setattr(exits.headless, "end_tree", lambda _root: None)
+    result = exits.end_plain(conn, row, clock=clock, sleep=sleep)
+
+    assert result.data["outcome"] == "not-exited"
+    assert result.data["detail"].endswith("it still runs")
+    assert sum(waits) == pytest.approx(exits.PLAIN_STOP_S)
+
+
+def test_a_plain_exit_reports_ended_when_its_tree_dies_within_the_bound(monkeypatch, conn):
+    row = toy_row(pid=123, pid_started=1.0)
+    now, waits = [0.0], []
+
+    def clock():
+        return now[0]
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(exits.proc, "alive", lambda _root: now[0] < 0.2)
+    monkeypatch.setattr(exits.headless, "end_tree", lambda _root: None)
+    result = exits.end_plain(conn, row, clock=clock, sleep=sleep)
+
+    assert result.data["outcome"] == "exited"
+    assert waits == [exits._PLAIN_POLL_S, exits._PLAIN_POLL_S]
+
+
 def test_a_dry_run_of_a_plain_exit_ends_nothing(conn):
     store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
                  cwd="/work", values={}, argv=["toy"], env={}, posture="")

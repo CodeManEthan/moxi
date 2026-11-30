@@ -92,6 +92,10 @@ VERDICT_OF = {"error": "not-exited"}
 HOST_STOP_S = 15.0
 # How often that wait looks, in seconds.
 _HOST_POLL_S = 0.1
+#: How long a plain launch's process tree gets to end after it is signalled, in seconds.
+PLAIN_STOP_S = 1.0
+# How often that wait looks, in seconds.
+_PLAIN_POLL_S = 0.1
 #: How often park's exit reads quiet again, and tries again a launch another run holds,
 #: in seconds.
 PARK_POLL_S = 3.0
@@ -125,7 +129,7 @@ def exit_session(session_id: str, *, dry_run: bool = False,
         if row is None:
             raise target.NotLaunched()
         if catalog.plain(row.harness):
-            return end_plain(c, row, dry_run=dry_run, sleep=sleep)
+            return end_plain(c, row, dry_run=dry_run, clock=clock, sleep=sleep)
         name = row.newest_session_id if row.request_id == session_id else session_id
         try:
             if not name:
@@ -151,7 +155,8 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 
 
 def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
-              dry_run: bool = False, sleep: Callable[[float], None] = time.sleep) -> Result:
+              dry_run: bool = False, clock: Callable[[], float] = time.monotonic,
+              sleep: Callable[[float], None] = time.sleep) -> Result:
     """End a plain harness's recorded process tree at once with `headless.end_tree`, on
     any target. A plain launch has no turns session, so nothing reads whether it is
     mid-turn."""
@@ -178,11 +183,18 @@ def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
             data={**data, "outcome": "dry-run"})
     try:
         headless.end_tree(root)
-        sleep(0.05)
+        deadline = clock() + PLAIN_STOP_S
+        alive = proc.alive(root)
+        while alive:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
+            sleep(min(_PLAIN_POLL_S, remaining))
+            alive = proc.alive(root)
     except Exception as exc:  # noqa: BLE001 - an end failure is the result
         error = str(exc)
     else:
-        error = "it still runs" if proc.alive(root) else None
+        error = "it still runs" if alive else None
     if error is None:
         verdict, word = "exited", "ended"
         detail = f"its process tree (pid {root.pid}) was ended"
@@ -597,7 +609,8 @@ def exit_line(row: store.ExitRow) -> str:
     return said
 
 
-__all__ = ["EXIT_CODES", "HOST_STOP_S", "OUTCOMES", "PARK_POLL_S", "SHELL_SNAPSHOTS",
+__all__ = ["EXIT_CODES", "HOST_STOP_S", "OUTCOMES", "PARK_POLL_S", "PLAIN_STOP_S",
+           "SHELL_SNAPSHOTS",
            "VERDICT_OF", "ExitRun", "Refused", "Result", "Shells",
            "background_shells", "codex_host", "end_plain", "exit_line", "exit_session",
            "exits", "held_next", "is_tool_shell", "own_job", "park_exit"]
