@@ -1423,6 +1423,12 @@ would split it and run with no shell; its words may hold `{round}`, `{stage}`,
 `memory_mib`, the most memory one run of that command holds (see The machine's check
 lock).
 
+With the optional `repo` extra installed, a repo that registers the commit-proof piece
+must have proof for every commit at the build's tip that is not on the target. The
+check refuses before its suite starts when a commit is unproved, and names the repair
+for each one. With no repo module, or with no commit-proof piece registered, the check
+runs as usual.
+
 A project whose build branches run CI may also declare `ci`, so that a green CI run at
 the tip, with a short local run of what CI can't do, stands in for the full check:
 
@@ -2237,7 +2243,7 @@ moxi install rounds
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds rounds beside it, with the projects module it needs, offers its optional
-extras, `notes`, `turns`, `ui`, `comms`, `repo`, `connector`, `secrets` and `sessions`,
+extras, `notes`, `turns`, `repo`, `ui`, `comms`, `connector`, `secrets` and `sessions`,
 and offers to place its skill. The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules.
