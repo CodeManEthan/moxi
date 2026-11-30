@@ -1,0 +1,249 @@
+"""rounds' `answer` connector tool: the connector door to the page's act engine."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from moxi import modules
+from test_page_acts import ROUND, PROJECT, kit  # noqa: F401 -- fixture
+
+from moxi import cli
+from moxi_rounds import asking, connector, folders, log, opening, pageacts, ruling
+from connector_kit import call
+
+API = modules.load("connector", interface=2).api
+NOW = "2026-01-02T12:04:01Z"
+
+
+def plain(text, *, between=None):
+    return text if between is None else between(text)
+
+
+def cut(text, env=None):
+    return text
+
+
+class Comms:
+    def __init__(self, refuse=()):
+        self.sent = []
+        self.refuse = set(refuse)
+
+    def send_as(self, module_name, name, to, text):
+        who = to[0]
+        if who in self.refuse:
+            return SimpleNamespace(outcome="offline", message_id=None, recipients=(),
+                                   refusal=SimpleNamespace(code="never-bound",
+                                                           text="never bound"))
+        self.sent.append((who, text))
+        return SimpleNamespace(outcome="sent", message_id=str(2000 + len(self.sent)),
+                               refusal=None,
+                               recipients=(SimpleNamespace(qualified=who,
+                                                           delivery="live"),))
+
+    def to(self, name):
+        return [text for who, text in self.sent if who == name]
+
+
+def built(comms, *, now=NOW):
+    return connector.build(API, comms=comms, now=lambda: now,
+                           secrets=lambda: plain, sessions=lambda: cut)
+
+
+def answer(comms, entries, **kw):
+    _state, provider = built(comms, **kw)
+    return call(provider, connector.ANSWER_TOOL, {"answers": entries})[0]
+
+
+def events(holder=ROUND):
+    project, _, slug = holder.partition("/")
+    rounds_dir = folders.home(project).rounds_dir
+    return log.read(log.round_log(rounds_dir / slug) if slug else log.project_log(rounds_dir))
+
+
+def test_answer_is_served_by_default_and_is_a_write_tool(kit):  # noqa: F811
+    _state, provider = built(Comms())
+    tool = next(one for one in provider.tools if one.name == "answer")
+    assert tool.description == connector.ANSWER_DESCRIPTION
+    assert tool.annotations == {"readOnlyHint": False, "destructiveHint": False,
+                                "idempotentHint": False, "openWorldHint": False}
+    assert "read-back" not in tool.description
+    names = [one.name for one in provider.tools]
+    assert names == ["open_questions", "answer"]
+
+
+def test_a_pick_is_recorded_through_the_connector_door(kit):  # noqa: F811
+    comms = Comms()
+    result = answer(comms, [{"item": f"{ROUND} Q1", "kind": "pick", "choice": "a",
+                             "said": "the first one"}])
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "recorded"
+    assert f"{ROUND} Q1: recorded as" in result.text
+    assert "page:connector/" in events()[-1]["record"]
+
+
+def test_a_read_back_entry_is_refused_as_a_kind_the_tool_does_not_take(kit):  # noqa: F811
+    before = events()
+    result = answer(Comms(), [{"item": f"{ROUND} C1", "kind": "read-back",
+                               "said": "shown"}])
+    assert "refused: answer doesn't take read-back" in result.text
+    assert events() == before
+
+
+def test_one_item_named_twice_is_refused_whole(kit):  # noqa: F811
+    before = events()
+    _state, provider = built(Comms())
+    result, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [
+        {"item": f"{ROUND} Q1", "kind": "pick", "choice": "a", "said": "a"},
+        {"item": f"{ROUND} Q1", "kind": "park", "said": "park it"}]})
+    assert result.refusal == "one-entry-per-item"
+    assert events() == before
+
+
+def test_answered_by_records_nothing_and_goes_to_the_lead(kit):  # noqa: F811
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv", record="comms:123", by="atlas-lead")
+    comms = Comms()
+    before = events()
+    entry = {"item": f"{ROUND} Q2", "kind": "answered-by", "ruling": ruled.id,
+             "said": "that earlier ruling answers it"}
+    result = answer(comms, [entry])
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "sent" and receipt["to"] == "atlas-lead"
+    assert (f"{ROUND} Q2: not recorded; sent with your words to atlas-lead, who "
+            f"closes it as answered by {ruled.id}") in result.text
+    assert "recorded as" not in result.text
+    assert events() == before
+    [message] = comms.to("atlas-lead")
+    assert "that earlier ruling answers it" in message
+    assert f"moxi rounds rule {ROUND} Q2 --answered-by {ruled.id}" in message
+    # A retry in the same process sends nothing again.
+    _state, provider = built(comms)
+    # The first call above ran on its own provider; run both on this one.
+    call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
+    again, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
+    assert "already sent to atlas-lead by an earlier identical call" in again.text
+    assert again.structured["receipts"][0]["repeat"] is True
+    assert len(comms.to("atlas-lead")) == 2
+    assert events() == before
+
+
+def test_answered_by_without_said_is_refused_and_sends_nothing(kit):  # noqa: F811
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv", record="comms:123", by="atlas-lead")
+    comms = Comms()
+    result = answer(comms, [{"item": f"{ROUND} Q2", "kind": "answered-by",
+                             "ruling": ruled.id}])
+    assert "refused: say what the user said" in result.text
+    assert comms.sent == []
+
+
+def test_answered_by_with_no_comms_is_not_sent_and_keeps_nothing(kit):  # noqa: F811
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv", record="comms:123", by="atlas-lead")
+    _state, provider = connector.build(
+        API, comms=lambda: None, now=lambda: NOW,
+        secrets=lambda: plain, sessions=lambda: cut)
+    result, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [
+        {"item": f"{ROUND} Q2", "kind": "answered-by", "ruling": ruled.id,
+         "said": "that ruling answers it"}]})
+    assert "not recorded and not sent: comms isn't here" in result.text
+    assert "your words are not kept, and it is still on your list" in result.text
+
+
+def test_words_on_a_question_marks_it_answered(kit):  # noqa: F811
+    comms = Comms()
+    result = answer(comms, [{"item": f"{ROUND} Q2", "kind": "words",
+                             "words": "keep it a year", "said": "keep it a year"}])
+    assert "marked answered" in result.text
+    assert events()[-1]["type"] == "question.answered"
+
+
+def test_a_correct_entry_is_sent_to_the_lead_and_records_nothing(kit):  # noqa: F811
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv", record="comms:123", by="atlas-lead")
+    comms = Comms()
+    before = events()
+    result = answer(comms, [{"item": f"{ROUND} {ruled.id}", "kind": "correct",
+                             "words": "it is a TSV file", "said": "it is a TSV file"}])
+    assert "not recorded; sent with your words to atlas-lead" in result.text
+    assert events() == before
+    assert comms.to("atlas-lead")
+
+
+def test_a_retry_of_a_pick_repeats_and_park_unpark_park_records_twice(kit):  # noqa: F811
+    comms = Comms()
+    state, provider = built(comms)
+    entry = {"item": f"{ROUND} Q1", "kind": "pick", "choice": "a", "said": "first"}
+    first, _ = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
+    assert "recorded as" in first.text
+    second, _ = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
+    assert "already recorded by an earlier identical call" in second.text
+    park = {"item": f"{ROUND} Q2", "kind": "park", "said": "later"}
+    call(provider, connector.ANSWER_TOOL, {"answers": [park]})
+    call(provider, connector.ANSWER_TOOL, {"answers": [
+        {"item": f"{ROUND} Q2", "kind": "unpark", "said": "back"}]})
+    third, _ = call(provider, connector.ANSWER_TOOL, {"answers": [park]})
+    assert "recorded as" in third.text and "already recorded" not in third.text
+    assert state is not None
+
+
+def test_answered_by_falls_back_to_the_project_lead_and_groups_by_lead(kit):  # noqa: F811
+    assert cli.main(["projects", "set", PROJECT, "--lead", "proj-lead"]) == 0
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
+                        record="comms:123", by="atlas-lead")
+    opening.open_round("atlas/tax-report", description="report the tax",
+                       by="builder-1", flow="fix", lead="tax-lead")
+    asking.ask("atlas/tax-report", "Which year is reported?", by="tax-lead",
+               origin="comms:123")
+    comms = Comms(refuse={"atlas-lead"})
+    result = answer(comms, [
+        {"item": f"{ROUND} Q2", "kind": "answered-by", "ruling": ruled.id,
+         "said": "the csv ruling answers it"},
+        {"item": "atlas/tax-report Q1", "kind": "answered-by",
+         "ruling": f"{ROUND}:{ruled.id}", "said": "the csv ruling answers it"}])
+    assert "sent with your words to proj-lead" in result.text
+    assert "sent with your words to tax-lead" in result.text
+    assert len(comms.to("proj-lead")) == 1 and len(comms.to("tax-lead")) == 1
+
+
+def test_answered_by_with_no_lead_is_not_sent(kit):  # noqa: F811
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
+                        record="comms:123", by="atlas-lead")
+    opening.open_round("atlas/payroll", description="run the payroll",
+                       by="builder-1", flow="fix")
+    asking.ask("atlas/payroll", "Is the payroll weekly?", by="builder-1",
+               origin="comms:123")
+    result = answer(Comms(), [
+        {"item": "atlas/payroll Q1", "kind": "answered-by",
+         "ruling": f"{ROUND}:{ruled.id}", "said": "an earlier ruling answers it"}])
+    assert "not recorded and not sent: atlas/payroll has no lead" in result.text
+    assert "your words are not kept, and it is still on your list" in result.text
+
+
+def test_an_explain_entry_is_sent_and_a_redaction_failure_records_nothing(kit):  # noqa: F811
+    comms = Comms()
+    result = answer(comms, [{"item": f"{ROUND} Q1", "kind": "explain",
+                             "words": "why nightly?", "said": "why nightly?"}])
+    assert "not recorded; sent with your words to atlas-lead" in result.text
+
+    def broken(text, *, between=None):
+        raise RuntimeError("off")
+
+    _state, provider = connector.build(API, comms=Comms(), now=lambda: NOW,
+                                       secrets=lambda: broken, sessions=lambda: cut)
+    refused, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [
+        {"item": f"{ROUND} Q1", "kind": "pick", "choice": "a", "said": "first"}]})
+    assert refused.refusal == "redaction-off"
+
+
+def test_the_engine_records_answered_by_only_for_the_page(kit):  # noqa: F811
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv", record="comms:123", by="atlas-lead")
+    comms = Comms()
+    draft = pageacts.Draft("actconnector1", ROUND, "Q2", pageacts.ANSWERED_BY,
+                           ruling=ruled.id)
+    out = pageacts.send([draft], pageacts.EACH, receipts=pageacts.Receipts(),
+                        comms=comms, page="connector")
+    assert out["receipts"][0]["state"] != pageacts.RECORDED
+    assert not any(one.get("answered_by") for one in events())
+    draft2 = pageacts.Draft("actpage00001", ROUND, "Q2", pageacts.ANSWERED_BY,
+                            ruling=ruled.id)
+    out2 = pageacts.send([draft2], pageacts.EACH, receipts=pageacts.Receipts(),
+                         comms=comms, page="rounds")
+    assert out2["receipts"][0]["state"] == pageacts.RECORDED

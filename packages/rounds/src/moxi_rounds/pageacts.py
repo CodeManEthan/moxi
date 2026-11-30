@@ -92,9 +92,13 @@ PICK, ACCEPT, REJECT, DONE, PARK, UNPARK, ANSWERED_BY = (
 WORDS, CORRECT, EXPLAIN = "words", "correct", "explain"
 #: The kinds the page records on Send.
 PAGE_KINDS = (PICK, ACCEPT, REJECT, DONE, PARK, UNPARK, ANSWERED_BY)
+#: The kinds the connector door records itself; the rest it runs as agent kinds.
+CONNECTOR_KINDS = (PICK, ACCEPT, REJECT, DONE, PARK, UNPARK)
 #: The kinds the chosen agent words and records, or that need no record.
 AGENT_KINDS = (WORDS, CORRECT, EXPLAIN)
 KINDS = PAGE_KINDS + AGENT_KINDS
+#: The kinds each door records itself, by the page name its pointers carry.
+RECORDED_BY_PAGE = {PAGE_NAME: PAGE_KINDS, "connector": CONNECTOR_KINDS}
 
 # What became of a draft.
 RECORDED, NOT_TOLD, SENT, REFUSED, KEPT = (
@@ -510,12 +514,17 @@ def _base(draft: Draft) -> dict:
 
 def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
          settings=None, at: str | None = None, by: str | None = None,
-         page: str = PAGE_NAME) -> dict:
+         page: str = PAGE_NAME, recorded_kinds: Sequence[str] | None = None) -> dict:
     """Send the tray's `drafts` to `to` (`EACH`, or one agent's name), with `comms`
     comms' API or None for none installed: record the page's drafts, then send one
     message per recipient. `page` is the page or door the acts came through, which
-    their pointers name. Returns `{"receipts": [...], "messages": [...]}`, a receipt
+    their pointers name; `recorded_kinds` is the kinds that door records itself
+    (by default the kinds for `page` in `RECORDED_BY_PAGE`), and every other kind
+    runs as an agent kind. Returns `{"receipts": [...], "messages": [...]}`, a receipt
     per draft in the order given and each message sent or refused."""
+    recorded = PAGE_KINDS if recorded_kinds is None else tuple(recorded_kinds)
+    if recorded_kinds is None:
+        recorded = RECORDED_BY_PAGE.get(page, PAGE_KINDS)
     settings = own.load() if settings is None else settings
     at = log.stamp() if at is None else at
     with receipts.holding([one.key for one in drafts]):
@@ -540,7 +549,7 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                 answered.append(one)
                 continue
             if comms is None:
-                if draft.kind in AGENT_KINDS:
+                if draft.kind not in recorded:
                     one.receipt = {**_base(draft), "state": KEPT,
                                    "reason": "comms is not installed, so nothing sends the "
                                              "operator's words: a lead records them",
@@ -551,7 +560,7 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                 if not one.to:
                     one.receipt = {**_base(draft), **_no_lead(draft.holder)}
                     continue
-            if draft.kind not in PAGE_KINDS:
+            if draft.kind not in recorded:
                 continue
             if draft.tell:
                 found = on_record(draft.holder, draft.act, settings)
@@ -580,7 +589,7 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
             by_recipient: dict[str, list[_Done]] = {}
             for one in fresh:
                 if one.to and (one.recorded or (not one.receipt
-                                                and one.draft.kind in AGENT_KINDS)):
+                                                and one.draft.kind not in recorded)):
                     by_recipient.setdefault(one.to, []).append(one)
             for recipient, listed in by_recipient.items():
                 sent = tell(comms, recipient, message_text(listed, helds), at)
@@ -878,6 +887,7 @@ def agents(comms: Any) -> dict:
 
 __all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT",
            "DONE", "PARK", "UNPARK", "ANSWERED_BY", "WORDS", "CORRECT", "EXPLAIN", "PAGE_KINDS",
+           "CONNECTOR_KINDS", "RECORDED_BY_PAGE",
            "AGENT_KINDS", "KINDS", "RECORDED", "NOT_TOLD", "SENT", "REFUSED", "KEPT",
            "THIS_MESSAGE", "TEXT", "SAID", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",
            "pointer", "quoted", "command", "message_text", "tell", "send", "drop_facts",
