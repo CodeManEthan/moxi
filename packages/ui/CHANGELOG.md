@@ -2,6 +2,11 @@
 
 ## 0.2.9 (unreleased)
 
+- For module authors, a page's `Out` may declare a table whose keys are data with one
+  value shape, `Out("table", items=<one Out>)`, in place of a map of key names to
+  `Out`s: strict projection and the gateway cut every entry by that one shape, so a
+  map whose keys a module's data chooses (a harness name, for one) keeps them. A table
+  declared with a key map is unchanged.
 - The shell treats `/m/ui/box/<state>/<id>` as Home. `resume`, `name` and `project` are
   the states, and the id is one encoded segment. The band shows Home current and the
   page is Home's. A state the box has no name for, or an id missing, is not Home.

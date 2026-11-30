@@ -4,6 +4,8 @@
 
 - Lines and the page name harnesses from the core harness table, including names added
   or changed in Moxi's settings.
+- The page declares its harness names as a table whose keys are data, so the `ui`
+  extra asks for moxi-ui 0.2.9 or later.
 
 ## 0.1.5 (unreleased)
 

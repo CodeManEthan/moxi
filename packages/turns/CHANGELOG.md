@@ -3,6 +3,8 @@
 ## 0.2.11 (unreleased)
 
 - The page names session harnesses from the core harness table.
+- The page declares its harness names as a table whose keys are data, so the `ui`
+  extra asks for moxi-ui 0.2.9 or later.
 
 ## 0.2.10 (unreleased)
 
