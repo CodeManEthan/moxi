@@ -221,13 +221,19 @@ def _list(args) -> int:
         print("no repo has git hook pieces yet; add one with: moxi repo git-hooks add PATH "
               "PIECE")
     for repo in repos:
-        mode = repo.get("mode") or "none yet"
-        pin = repo.get("mode_set")
-        print(f"{repo['root']}"
-              + (f"  project {repo['project']}" if repo.get("project") else "")
-              + ("" if repo.get("indexed", True) else "  (not indexed)")
-              + f"  git {repo.get('git_version', 'unknown')}, {mode} mode"
-              + (f" (pinned {pin})" if pin in ("config", "shim") else ""))
+        head = f"{repo['root']}" + (f"  project {repo['project']}"
+                                     if repo.get("project") else "")
+        if "git_version" not in repo:
+            # An indexed repo that can't be opened; its problem line says why.
+            codes = {getattr(p, "code", None) for p in repo["problems"]}
+            print(head + ("  gone" if "gone" in codes else "  git can't read it"))
+        else:
+            mode = repo.get("mode") or "none yet"
+            pin = repo.get("mode_set")
+            print(head
+                  + ("" if repo.get("indexed", True) else "  (not indexed)")
+                  + f"  git {repo['git_version'] or 'unknown'}, {mode} mode"
+                  + (f" (pinned {pin})" if pin in ("config", "shim") else ""))
         by_event: dict[str, list] = {}
         for piece in repo["pieces"]:
             by_event.setdefault(piece["event"], []).append(piece)

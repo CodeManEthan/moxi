@@ -1096,6 +1096,30 @@ def test_records_are_fail_rows_until_cleared(d):
     assert ("moxi", "record k") not in d.rows()
 
 
+@pytest.mark.parametrize(("windows", "word", "quoted"), [
+    (True, "c:\\a b\\r\\.git::piece::demo/watch",
+     '"c:\\a b\\r\\.git::piece::demo/watch"'),
+    (False, "c:\\a b\\r\\.git::piece::demo/watch",
+     "'c:\\a b\\r\\.git::piece::demo/watch'"),
+    (True, "commit", "commit"),
+    (False, "commit", "commit"),
+])
+def test_a_command_word_is_quoted_for_this_systems_shell(monkeypatch, windows, word,
+                                                         quoted):
+    monkeypatch.setattr(_run, "_WINDOWS", windows)
+    assert _run._command_word(word) == quoted
+
+
+def test_a_records_clear_hint_quotes_a_key_with_a_space(d):
+    d.module(settings=None)
+    key = "c:\\a b\\r\\.git::piece::demo/watch"
+    doctor.record("demo", "watch broke", key=key, fix="disable it")
+    row = d.rows()[("demo", f"record {key}")]
+    quoted = ('"c:\\a b\\r\\.git::piece::demo/watch"' if sys.platform == "win32"
+              else "'c:\\a b\\r\\.git::piece::demo/watch'")
+    assert row.fix == f"disable it, then: moxi doctor --clear demo {quoted}"
+
+
 # -- 10. placements ------------------------------------------------------------------------------
 
 @pytest.fixture

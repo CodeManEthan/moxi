@@ -64,7 +64,6 @@
   or warn on `endpoint.json` with a fix that would skip. Each guard on says it runs
   nowhere on Claude Code, and the `guards` row no longer says it runs there
   (`claude_setup.installed`).
-
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
   answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are
   still asked `[y/N]`. The removal question says it covers Claude Code, Codex and
