@@ -2,6 +2,9 @@
 
 ## 0.2.10 (unreleased)
 
+- `moxi_turns.find` and `wait_ready` accept `harness_pid` for an exact harness-process
+  match, without the ancestor walk used by `pid`, and `descendant_of_pid` for the nearest
+  harness strictly below a launcher process.
 - Every Codex run on the machine is guarded, one typed by hand and `codex exec`
   included: `moxi install turns` writes a `PreToolUse` hook running
   `moxi-turns-ping --guards-only --harness codex` into your Codex config folder
@@ -22,6 +25,16 @@
   yet, since it reaches the app-server by a Unix socket. It fails when the ping the
   hook names isn't there. `moxi install turns` turns turns' own hook back on when
   Codex lists it as disabled, and no other.
+- On Windows turns' Codex hook now runs: its command was quoted for cmd, but Codex runs
+  hooks through PowerShell, which couldn't start a ping at a path with a space, so Codex
+  ran the call. turns writes each Codex hook command, its own in your config and the
+  host's, for the shell Codex runs hooks through (PowerShell on Windows, your login shell
+  elsewhere), refuses a word that shell can't carry, and finds its own hook in any form
+  it wrote. `moxi doctor turns` gains the "Codex hook runs" row, which runs the hook's
+  command through that shell; `moxi install turns` runs it after writing and exits 1 when
+  it doesn't answer. The host's trust key for its own hooks is
+  `C:\<session-flags>\config.toml` on Windows, as Codex forms it, so Codex trusts the
+  host's hooks there (`codex_shell`).
 - Every OpenCode run on the machine is guarded, one typed by hand included:
   `moxi install turns` places turns' OpenCode plugin and its settings file in your
   OpenCode plugin folder (`opencode/plugins` under `XDG_CONFIG_HOME`, else `~/.config`),

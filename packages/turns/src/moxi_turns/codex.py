@@ -436,12 +436,14 @@ class CodexHarness(Harness):
             after_tool=bool(endpoint.floors.rows), after_wait_s=endpoint.after_tool_wait_s,
         )
 
-        from .codex_appserver import AppServer, listen_argv, program
+        from .codex_appserver import AppServer, listen_argv, native_program, program
 
         if self.binary is None:
             # A set codex.program that isn't there refuses the launch here.
             self.binary = program(self.env) or BINARY
-        argv = listen_argv(self.app_socket, self.binary) + flags
+        else:
+            self.binary = native_program(self.binary)
+        argv = listen_argv(self.app_socket, self.binary, flags)
         factory = self._app_server_factory or AppServer
         # Every hook Codex runs for this session reads the app-server's environment, so
         # the user-level guards hook finds this host's socket there.
@@ -1849,7 +1851,8 @@ def _launch(cwd, *, instructions=None, env=None, window=True, options=None, veri
     try:
         harness.start()
         session = (turns_client.find(session_id=harness.session_id)
-                   if harness.session_id else turns_client.find(pid=harness.pid))
+                   if harness.session_id else
+                   turns_client.find(harness_pid=harness.pid))
         if session is None:
             raise RuntimeError("the Codex endpoint opened but could not be found")
     except BaseException as exc:
@@ -1877,8 +1880,9 @@ def rows() -> list[moxi_doctor.Row]:
     missing hook command in an installed turns is a fault, and so is a `codex.program`
     that names no program here. With Codex not installed (`codex_user.installed`) the hook
     command row reads `off` in the words of the hook's row. Last, the guards hook in the
-    user's Codex config (`codex_user.row`), which asks Codex whether it trusts the
-    hook."""
+    user's Codex config (`codex_user.row`), which asks Codex whether it trusts the hook,
+    then the run of the hook's command through Codex's hook shell
+    (`codex_user.run_row`)."""
     from .codex_host import EXTRA_IMPORT, codex_host_available
 
     installed = codex_host_available()
@@ -1910,6 +1914,7 @@ def rows() -> list[moxi_doctor.Row]:
         else:
             output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
     output.append(codex_user.row())
+    output.append(codex_user.run_row())
     return output
 
 

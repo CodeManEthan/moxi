@@ -419,7 +419,7 @@ class FakeSession:
 
 
 def fake_find(session: FakeSession):
-    """A `find` stand-in (turns' `wait_ready(pid=)`) that records its call and hands
+    """A `find` stand-in (turns' `wait_ready(harness_pid=)`) that records its call and hands
     back `session`."""
     calls: list = []
 
