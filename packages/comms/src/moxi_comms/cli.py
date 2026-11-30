@@ -792,7 +792,8 @@ def cmd_doctor(args, ctx: Context) -> int:
             else f"none ({config.config_path(ctx.env)} does not exist)")
         choice = gw.backend_choice(None, env=ctx.env)
         row("backend", f"{choice.name} ({choice.describe()})")
-        row("credentials", ", ".join(cfg.credentials.chain)
+        chain = secrets.from_config(cfg, env=ctx.env)
+        row("credentials", chain.describe_steps()
             + ("" if tuple(cfg.credentials.chain) != tuple(secrets.default_chain())
                else " (the default)"))
         required = cfg.cache.required

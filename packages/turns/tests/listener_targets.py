@@ -121,3 +121,10 @@ def bad_wait(env):
 
 def broken_wait(env):
     raise RuntimeError("a bug in the wait")
+
+
+INVOCATIONS = []
+
+
+def invocation(event):
+    INVOCATIONS.append((event.invocation, event.child, event.end, event.reason))

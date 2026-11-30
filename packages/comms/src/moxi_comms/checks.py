@@ -38,9 +38,10 @@ Ask = Callable[[], Mapping | None]
 
 
 def doctor_rows(env=None) -> list:
-    """The move of comms 0.2's files and what it left, the reserved names, comms'
-    tools, each session whose adapter is gone, then one `told: <module>` row per module
-    the teller has a record for (`teller.doctor_rows`)."""
+    """The move of comms 0.2's files and what it left, the reserved names (which also
+    revokes a granted sender whose claim has ended), comms' tools, each session whose
+    adapter is gone, then one `told: <module>` row per module the teller has a record for
+    (`teller.doctor_rows`)."""
     from . import reserved, teller
     from .store import upgrade_0_2
 

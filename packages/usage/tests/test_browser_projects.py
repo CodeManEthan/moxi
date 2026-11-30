@@ -66,7 +66,9 @@ def test_each_place_has_a_chart_of_its_30_days_on_one_scale(page):
     expect(cells.nth(0).locator(".vv")).to_have_text(
         re.compile(rf"^{MONEY} in the last 30 days · {MONEY} this window$"))
     # Each spark is drawn on the one scale: the same top for every chart.
-    tops = cells.locator("moxi-ui-spark").evaluate_all("nodes => nodes.map((node) => node.getAttribute('max'))")
+    sparks = cells.locator("moxi-ui-spark")
+    expect(sparks).to_have_count(3)
+    tops = sparks.evaluate_all("nodes => nodes.map((node) => node.getAttribute('max'))")
     assert len(tops) == 3 and len(set(tops)) == 1, tops
     charts.get_by_role("button", name="Table").click()
     # A row a day, a column a place.

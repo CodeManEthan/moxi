@@ -59,7 +59,9 @@ def test_a_box_with_its_daemon_up(rig):
     assert r["CONFIG"] == str(home / "config" / "comms") == str(paths.config_dir())
     assert r["RUNTIME"] == str(paths.runtime_dir())
     assert r["backend"] == "local (the default)"
-    assert r["credentials"] == "env, keychain, store (the default)"
+    skipped = ("keychain (skipped: this comms home is not the account's default: "
+               f"{paths.state_dir()}), store (the default)")
+    assert r["credentials"] == f"env, {skipped}"
     assert r["daemon"].startswith("answers at ")
     assert set(r) == {"device", "DATA", "STATE", "CACHE", "CONFIG", "RUNTIME", "config",
                       "backend", "credentials", "queue owner", "directors", "cache",
@@ -177,8 +179,8 @@ def test_a_programs_name_whose_token_this_process_cant_read_says_renew_where_it_
     from moxi_comms.tokens import TokenStore
 
     store = TokenStore(profile / "tokens")
-    reserved.register("ticker", chain=secrets.build(["store"], store=store))
-    assert reserved.token_rows(chain=secrets.build(["store"], store=store)) == []
+    reserved.register("ticker", chain=secrets.build(["store"], env={}, store=store))
+    assert reserved.token_rows(chain=secrets.build(["store"], env={}, store=store)) == []
     (row,) = reserved.token_rows(chain=secrets.build(["env"], env={}))
     assert row.state == "warn"
     assert "a program registered it, and sends under it from its own" in row.detail
@@ -194,11 +196,11 @@ def test_a_stale_copy_of_a_programs_token_is_named_by_the_step_that_holds_it(pro
     from moxi_comms.tokens import TokenStore
 
     store, keychain = TokenStore(profile / "tokens"), FakeKeychain()
-    reserved.register("ticker", chain=secrets.build(["store"], store=store))
+    reserved.register("ticker", chain=secrets.build(["store"], env={}, store=store))
     keychain.set_password(secrets.KEYCHAIN_SERVICE, "send-only:comms/send-only/ticker",
                           "an-old-token")
-    (row,) = reserved.token_rows(chain=secrets.build(["keychain", "store"], store=store,
-                                                     keychain=keychain))
+    (row,) = reserved.token_rows(chain=secrets.build(
+        ["keychain", "store"], env={}, store=store, keychain=keychain))
     assert row.detail.startswith("the keychain (service moxi-comms, user "
                                  "send-only:comms/send-only/ticker) holds a stale token "
                                  "for ticker")

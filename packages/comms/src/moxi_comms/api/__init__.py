@@ -1,8 +1,8 @@
 """comms' interfaces 2 through 5: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
-plus the teller. Interface 5 adds the configured queue owner and the teller's owner
-route, so a module for which comms is optional loads the interface it needs to tell an
-older comms without it.
+plus granted senders and the teller (all below). Interface 5 adds the configured queue
+owner and the teller's owner route, so a module for which comms is optional loads the
+interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -59,6 +59,48 @@ roster lists it.
   `can_send`, `reason`, one of `SCOPED_REASONS` when it can't, and `why` in words).
 * Both reads open comms' store read-only and never ask the daemon, so a listener can ask
   at each prompt.
+
+**Granted senders (interface 4).** A granted sender is a name comms forms for one launch,
+the way it forms a scoped sender's name, which sends to one recipient. It is not a
+scoped sender: no module declares its word, and it is not a send-only name in `reserved`.
+
+* `grant_sender(recipient, word, launch, *, unclaimed_s)` records the grant and returns
+  its id. For the recipient `builder@acme` and the word `subconscious` the name is
+  `builder-subconscious@acme`. `unclaimed_s` is how long, in seconds, the grant may stay
+  unclaimed. The id is not a credential. Raises `ValueError` for a recipient that is not
+  a comms name, a word that is not one, a launch that names nothing, or a bound that is
+  not a duration of zero or more. Raises `GrantConflict` (`grant-conflict`) when a live
+  session holds the name, the name is a send-only name, a module declares `word` as a
+  scoped word, or an unrevoked grant holds the name. `holders` names which, and the
+  message names them. Nothing is written on a refusal. While the grant is unrevoked, no
+  session binds the name, no program registers it and nobody mails it.
+* `claim(grant_id)` answers the grant's first claim only. It returns a `Claim`
+  (`grant_id`, `credential`, `name`, `recipient`). The credential is minted for that
+  claim and handed back once; comms stores only its hash, and `repr` leaves the
+  credential out. A second claim, an unknown id, a revoked grant, or a grant still
+  unclaimed past `unclaimed_s` raises `GrantRefused` (`grant-refused`). The late one
+  is revoked, which frees the name. Raises `ValueError` when `grant_id` is not a
+  string.
+* `deliver(claim, invocation, text)` posts one message from the granted sender to
+  its recipient and returns a `Delivery` (`outcome`, `reason`, `message_id`). The
+  message carries `[no reply]` and is handed to the recipient at once; `invocation`
+  goes with that hand-in as `report`, and is not part of the message text. The
+  outcome is posted when the daemon accepted it, a refusal when nothing was posted
+  (a revoked grant, a wrong credential, a claim aimed at anyone but the recipient,
+  or the daemon's own refusal), or unknown when the post left this process and no
+  answer came back, in which case it may have been posted. Raises `ValueError` when
+  `claim` is not a `Claim`, or `invocation` or `text` is not a string, or
+  `invocation` is empty. The group `moxi.turns.report_routes` carries this post:
+  its `session` entry is `moxi_comms.grants:ROUTE`, whose `claim(grant)` answers one
+  string and whose `deliver(claim, invocation, text)` answers None when posted, else
+  the reason, a post with no answer included.
+* `revoke_grant(grant_id)` revokes that grant and frees its name. An unknown id, an
+  empty string, and a grant already revoked do nothing; an empty string does not
+  open the store. Raises `ValueError` when `grant_id` is not a string. The daemon's
+  start, the reconcile of send-only names, and the doctor revoke a grant on their
+  own when its claiming process is gone, its launch has ended, or it stayed
+  unclaimed past the bound it was given. A launch the launcher does not list is
+  left as it is.
 * `delivered_messages(text)` reads a text a session was handed (a delivered digest, with
   whatever its harness put around it) back into the messages comms framed in it: one
   `DeliveredMessage` (`message_id`, and `start` and `end`, where it runs in the text,
@@ -190,6 +232,7 @@ from .. import machine_line as _machine_line
 from .. import paths as _paths
 from .. import ring as _ring
 from .. import reserved as _reserved_mod
+from .. import grants as _grants
 from .. import scoped as _scoped
 from .. import sending as _sending
 from .. import teller as _teller
@@ -527,6 +570,65 @@ def scoped_state(module: str, parent: str, *, word: str | None = None) -> Scoped
     for a word that is not one, and when `word` is None and `module` declares more than
     one word."""
     return _sending._scoped_state(str(module), str(parent), word, dict(os.environ))
+
+
+GrantError = _grants.GrantError
+GrantConflict = _grants.GrantConflict
+GrantRefused = _grants.GrantRefused
+GRANT_CONFLICT = _grants.GRANT_CONFLICT
+GRANT_REFUSED = _grants.GRANT_REFUSED
+Claim = _grants.Claim
+Delivery = _grants.Delivery
+
+
+def grant_sender(recipient: str, word: str, launch: str, *, unclaimed_s: float) -> str:
+    """Grant `recipient` a sender of `word` for the launch `launch`, and return the
+    grant's id.
+
+    The name is formed as a scoped sender's name is: `builder@acme` and `subconscious`
+    give `builder-subconscious@acme`. `unclaimed_s` is how long, in seconds, the grant
+    may stay unclaimed. The id is not a credential. Raises `ValueError` when
+    `recipient` is not a comms name, `word` is not a word, `launch` names nothing, or
+    `unclaimed_s` is not a duration of zero or more. Raises `GrantConflict` when a live
+    session holds the name, the name is a send-only name, a module declares `word` as a
+    scoped word, or an unrevoked grant holds the name.
+    """
+    return _grants.grant_sender(recipient, word, launch, unclaimed_s=unclaimed_s)
+
+
+def claim(grant_id: str) -> Claim:
+    """Claim the grant `grant_id` and return its credential, once.
+
+    A second claim, an unknown id, a revoked grant, or a grant still unclaimed past
+    the bound it was given raises `GrantRefused` and returns nothing. The late grant
+    is revoked. Raises `ValueError` when `grant_id` is not a string. The credential
+    is not stored and is left out of the result's `repr`.
+    """
+    return _grants.claim(grant_id)
+
+
+def deliver(claim: Claim, invocation: str, text: str) -> Delivery:
+    """Post one message from `claim` to its recipient.
+
+    Returns a `Delivery`. The outcome is posted, a refusal, or unknown when the
+    post may have landed and no answer came back. The message carries `[no reply]`
+    and the invocation id goes with the hand-in, not in the text. Raises `ValueError`
+    for a `claim` this function did not hand out, or an `invocation` or `text` that
+    is not a string, or an empty `invocation`.
+    """
+    return _grants.deliver(claim, invocation, text)
+
+
+def revoke_grant(grant_id: str) -> None:
+    """Revoke the grant `grant_id` and free its name.
+
+    An unknown id, an empty string, and a grant already revoked do nothing. An empty
+    string does not open the store. Raises `ValueError` when `grant_id` is not a
+    string. The daemon's start, the reconcile of send-only names, and the doctor
+    revoke a grant whose claiming process is gone, whose launch has ended, or which
+    stayed unclaimed past the bound it was given.
+    """
+    return _grants.revoke_grant(grant_id)
 
 
 def delete(sender: Sender, message_id, *, timeout_s: float = 30.0) -> DeleteResult:
@@ -1057,7 +1159,10 @@ def daemon_socket() -> Path:
 __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-    "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+    "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim", "Delivery",
+    "GrantError", "GrantConflict",
+    "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
+    "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
     "RINGING_STATES",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",

@@ -109,13 +109,13 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert modules.load("comms", interface=3).api is api
     modules.reset()
-    assert not modules.load("comms", interface=1).ok
-    modules.reset()
     assert modules.load("comms", interface=4).api is api
     modules.reset()
     assert modules.load("comms", interface=5).api is api
     modules.reset()
     assert not modules.load("comms", interface=6).ok
+    modules.reset()
+    assert not modules.load("comms", interface=1).ok
 
 
 def test_interface_2_holds_its_names():
@@ -133,7 +133,11 @@ def test_interface_2_holds_its_names():
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-        "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+        "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim",
+        "Delivery",
+        "GrantError", "GrantConflict",
+        "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
+        "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
         "RINGING_STATES",
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED"}
