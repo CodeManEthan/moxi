@@ -124,8 +124,11 @@ CUT_LINE = "[the launcher cut {size} bytes from the front of this log]\n"
 #: The suffix of a page launch's request file, after its request id: what the page asked
 #: for, which the launch job reads, and deletes when it ends.
 REQUEST_FILE = ".request.json"
+#: The suffix of a headless adapter's latest harness-turn result.
+TURN_RESULT_FILE = ".turn.json"
 #: The suffixes of a launch's run files, after its request id.
-RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE, BRIEF_SUFFIX)
+RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE, BRIEF_SUFFIX,
+             TURN_RESULT_FILE)
 #: Reasons a row ends `failed` with when a start fails outright (exit 1).
 SPAWN_FAILED = "spawn-failed"
 NO_DELIVERER = "no-deliverer"

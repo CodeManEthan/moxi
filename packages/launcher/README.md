@@ -1387,10 +1387,10 @@ the folders of the jobs it deletes. A folder that can't be made fails that job
 `handoff-folder`. The first line is read as UTF-8, with or without a byte-order mark. The
 first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
-`blocked` fails and is told before any exit-status outcome; `left` continues, and three
-unasked hand-offs in a row fail `hand-off-loop`. A continuation is a fresh launch with
-the original brief, the last run's hand-off when it wrote one, a new destination, and no
-declaration.
+`blocked` fails and is told before any exit-status outcome; `left` continues after a
+completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
+fail `hand-off-loop`. A continuation is a fresh launch with the original brief, the last
+run's hand-off when it wrote one, a new destination, and no declaration.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
@@ -1475,6 +1475,31 @@ while comms can't be reached or after its `name-reserved` refusal; any other ref
 kept as a `notice-refused` event and the notice counts as told. Without comms, or with a
 comms that offers no teller, nothing is sent and the queue's events keep the text. The
 teller's held sends are tried at every tick, the switch on or off.
+
+An agent job ends `done` only after its brief turn completes and no later harness turn
+ends in error before the session ends. A headless session that ends `brief-failed`, whose
+host stops before its first turn completes, or whose later turn ends in a harness error
+ends `failed`; its notice gives the turn's error in one line, and jobs waiting with
+`--after` stay waiting. Claude, Codex, Grok and Muse report each answer through the same
+queued-run adapter until the first turn error, which later answers do not replace. If an
+adapter cannot tell a rate limit from another turn error, the job fails without a retry.
+
+A plain harness whose process exits 0, and a slot whose end is clean, succeeds regardless
+of free text in its run log. Only the harness's structured JSON output with `is_error`
+true or type `error`, or the queued-run adapter's recorded turn error, overrides that
+success. Text such as 429, 529, `rate limit`, `overloaded`, `Selected model is at
+capacity` or `API Error: ...` classifies a run only after a nonzero exit or structured
+error has already made it fail; the text then distinguishes rate-limited backoff from an
+ordinary failure.
+
+HTTP 429 or 529, `server_overloaded`, "at capacity", another overloaded report, and a
+harness's own rate-limit error are retried. The job goes back to `waiting` under the same
+id and starts its brief afresh. Its rotation entry launches nothing new for 60 seconds,
+then 120, 240, 480 and at most 900 seconds for later failures in the same row. A brief
+turn that completes resets the entry's delay. Each retry is a queue event. The lane keeps
+its backoff after the sixth rate-limited attempt ends the job `failed`, capped at 900
+seconds. A job gets at most five retries after its first attempt, and a rate-limited
+attempt never releases a job waiting with `--after`.
 
 Every job ever added under a chain belongs to it until it ends, whatever later job
 reuses its id; every job's end, success or failure, is told to that job's notify name,

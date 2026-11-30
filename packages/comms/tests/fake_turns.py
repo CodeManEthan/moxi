@@ -122,6 +122,7 @@ class TurnEnded:
     outcome: str
     deliveries: tuple = ()
     command: str | None = None
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -386,7 +387,7 @@ class FakeSession:
                                          tuple(refs)))
             return turn
 
-    def end_turn(self, outcome="answer") -> str:
+    def end_turn(self, outcome="answer", *, error=None) -> str:
         with self._lock:
             turn, self.open_turn = self.open_turn, None
             refs = tuple(self.turn_deliveries.pop(turn, []))
@@ -395,7 +396,7 @@ class FakeSession:
                 if d is not None:
                     d.set(ended=Ended(turn, outcome, r.id, r.ref))
             self._events.put(TurnEnded(turn, self.session_id, self._turn_number, outcome,
-                                       refs))
+                                       refs, error=error))
             if self.waiting:
                 self.start_turn(self.waiting.pop(0))
             return turn

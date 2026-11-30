@@ -158,7 +158,7 @@ turn, an agent, a shell) is a plain object with no `kind`.
 | `started` | `delivery`, `ref`, `turn_id`, `agent_id` |
 | `refused` | `delivery`, `ref`, `reason` (a delivery's); `reason` alone (a command's) |
 | `lost` | `delivery`, `ref`, `reason` |
-| `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer` |
+| `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer`, `error` |
 | `ran` | `new_session_id`, `shells` |
 | `failed` | `reason` |
 | `passed` | none: an `exit` the harness's gate let through (see `command`) |
@@ -288,8 +288,8 @@ A shell left over does not make the command a failure: the command ran.
   on the main thread. It is null, never "", when the turn had no text, on both harnesses
   (a Claude Code turn with no visible text, a Codex turn with no agent message or an
   empty one), and where the harness gives none (an OpenCode host). Every delivery the
-  turn took, steers included, ends with the same `answer`.
-  On Claude Code a steer can go in after the turn's last request: Claude Code holds it
+  turn took, steers included, ends with the same `answer`. On Claude Code a steer can go
+  in after the turn's last request: Claude Code holds it
   for the session's next request, and that turn's `turn.ended` does not name it. The steer
   then opens a turn of its own, ahead of every queued delivery, whose prompt is a short
   line saying a note came with it (Claude Code sends the held text beside that prompt).
@@ -305,6 +305,7 @@ A shell left over does not make the command a failure: the command ran.
   `turn.ended` does not name the steer, though its `turn.started` did, and the steer
   opens one more turn, whose prompt is its own text where Claude Code no longer holds it.
   It does so once: the end of that further turn is the steer's end.
+- `error` on `ended` is the harness's one-line turn error when it supplied one, else null.
 - `source` is one of `startup`, `resume`, `clear`, `compact`, or null when the harness did
   not say.
 
@@ -830,7 +831,7 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `session.ready` | `source`, `session_id` |
 | `turn.started` | `turn_id`, `session_id`, `turn_number`, `deliveries`, `command` |
 | `turn.steered` | `turn_id`, `session_id`, `delivery: {id, ref}` |
-| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command` |
+| `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error` |
 | `session.gone` | `reason`; the connection closes after it |
 
 - `session.ready` comes at a start, resume, clear or compaction.
@@ -845,6 +846,7 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
   running turn.
 - `command` is `compact` for a turn the harness ran to compact on a turns command (Codex),
   else null.
+- `error` is the harness's one-line turn error when it supplied one, else null.
 - A connection that ends without `session.gone` means the endpoint went away.
 
 On a `stops.handle` connection the one notification is `stop.asked`.

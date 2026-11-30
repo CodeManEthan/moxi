@@ -102,6 +102,7 @@ sees the same thing on both harnesses, directive standing for the roster's decla
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -593,6 +594,33 @@ class CodexAdapter(HarnessAdapter):
             self.end_headless(cause)
         return cause
 
+    def _record_turn_result(self, outcome: str, error: str | None = None, *,
+                            phase: str, brief_completed: bool) -> None:
+        """Write the launcher's turn record, keeping its first error, when this adapter
+        belongs to one."""
+        from moxi import files, modules
+
+        found = modules.load("launcher", interface=4)
+        if found.state != "present" or found.api is None:
+            return
+        path = found.api.turn_result_path()
+        if path is None:
+            return
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("outcome") in (
+                "aborted", "error", "refusal"):
+            return
+        record = {"outcome": outcome, "error": error, "turn": phase,
+                  "brief_completed": brief_completed}
+        try:
+            files.atomic_write(path, json.dumps(record, sort_keys=True) + "\n", mode=0o600)
+        except OSError as exc:
+            self.log.warning("the turn result for %s could not be written: %s",
+                             self.agent.qualified, exc)
+
     def _daemon_call(self, method: str, params: dict | None = None) -> dict | None:
         """One read on the binding's own connection, or None when it is down or the read
         failed."""
@@ -667,6 +695,8 @@ class CodexAdapter(HarnessAdapter):
                 return True
             self.ended_cause = cause
             why = self.exit_watch.why(cause)
+        if cause == headless_mod.BRIEF_FAILED:
+            self._record_turn_result("error", why, phase="brief", brief_completed=False)
         waiting = self._read_mail(look=False)
         if waiting is None:
             waiting = self.exit_watch.waiting
@@ -780,7 +810,8 @@ class CodexAdapter(HarnessAdapter):
             self._turn_steered(event.turn_id, event.delivery.ref)
         elif kind == "TurnEnded":
             self._turn_ended(event.turn_id, event.outcome,
-                             [r.ref for r in event.deliveries])
+                             [r.ref for r in event.deliveries],
+                             error=getattr(event, "error", None))
         elif kind == "Ready":
             self._ready(event.source, event.session_id)
         elif kind == "Gone":
@@ -837,10 +868,13 @@ class CodexAdapter(HarnessAdapter):
         if identity and not self.offline:
             self.notify_activity(identity, **({"ref": list(digests)} if digests else {}))
 
-    def _turn_ended(self, turn_id, outcome: str, refs) -> None:
+    def _turn_ended(self, turn_id, outcome: str, refs, *, error: str | None = None) -> None:
         """A turn ended: each digest it names settles, `handled` on `answer` and
         `unhandled` otherwise, in one `turn` frame."""
         ids: list = []
+        is_brief = headless_mod.BRIEF_REF in refs
+        brief_completed = False
+        records_turn = False
         with self._lock:
             self.turn_open = False
             if self.active_turn_id == turn_id:
@@ -853,8 +887,14 @@ class CodexAdapter(HarnessAdapter):
             self._own_turned = True
             if self.exit_watch is not None:
                 self.exit_watch.on_turn_ended(
-                    outcome, is_brief=headless_mod.BRIEF_REF in refs)
+                    outcome, error=error, is_brief=is_brief)
+                brief_completed = self.exit_watch.brief_outcome == ANSWER
+                records_turn = is_brief or outcome in (ANSWER, "error")
                 self._headless_wake.set()
+        if records_turn:
+            self._record_turn_result(outcome, error,
+                                     phase="brief" if is_brief else "later",
+                                     brief_completed=brief_completed)
         completed = outcome == ANSWER
         self.report_turn_end(handled=ids if completed else (),
                              unhandled=() if completed else ids)
@@ -1134,8 +1174,9 @@ class CodexAdapter(HarnessAdapter):
             self.log.warning("the brief for %s %s (%s)", self.agent.qualified,
                              "was refused" if kind == "Refused" else "was lost", reason)
             with self._lock:
-                self.exit_watch.on_brief_failed(
-                    f"{'refused' if kind == 'Refused' else 'lost'}: {reason}")
+                why = f"{kind.casefold()}: {reason}"
+                self.exit_watch.on_brief_failed(why)
+            self._record_turn_result("error", why, phase="brief", brief_completed=False)
             self._headless_wake.set()
             return
         self.log.warning("digest %s for %s %s (%s): %d message(s) unhandled", hand.ref,

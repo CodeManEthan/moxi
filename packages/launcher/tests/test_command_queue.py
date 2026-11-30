@@ -170,7 +170,7 @@ def test_a_command_runs_without_a_rotation_entry_and_zero_ends_done(tmp_path):
     assert len(notices) == 1
     assert "command" in notices[0].detail["text"]
     assert "done (exit 0)" in notices[0].detail["text"]
-    assert "failed" not in notices[0].detail["text"]
+    assert "failed (exit" not in notices[0].detail["text"]
 
 
 def test_missing_commands_each_end_once_and_announce_their_chain(tmp_path):
@@ -224,7 +224,7 @@ def test_removed_command_notice_names_removed(tmp_path):
     assert len(notices) == 1
     assert "command" in notices[0].detail["text"]
     assert "removed." in notices[0].detail["text"]
-    assert "failed" not in notices[0].detail["text"]
+    assert "failed (exit" not in notices[0].detail["text"]
 
 
 def test_a_relative_program_runs_from_the_job_cwd(tmp_path, monkeypatch):

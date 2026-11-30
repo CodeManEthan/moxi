@@ -9,9 +9,11 @@ host, and `test_codex_wrapper.py` the wrapper's own steps. Nothing here spawns c
 from __future__ import annotations
 
 import itertools
+import json
 import time
 
 import pytest
+from moxi import modules
 
 from conftest import clock_reads_warm, cursor_of, frame_kinds, wait_until
 import moxi_turns
@@ -725,10 +727,10 @@ def headless(launch, monkeypatch):
     return build
 
 
-def brief_turn_ends(adapter, outcome="answer"):
+def brief_turn_ends(adapter, outcome="answer", *, error=None):
     """The brief's turn ends `outcome`, and the adapter has seen it."""
     assert wait_until(lambda: adapter.exit_watch.turn_running)
-    adapter.fake.end_turn(outcome)
+    adapter.fake.end_turn(outcome, error=error)
     assert wait_until(lambda: adapter.exit_watch.brief_outcome == outcome)
 
 
@@ -805,6 +807,69 @@ def test_a_brief_turn_that_ends_otherwise_than_answer_fails_the_brief(rig, headl
     assert adapter.fake.agents_calls == 1
     assert adapter.ended[0][0] == "brief-failed"
     assert adapter.ended[0][2] == f"the brief's turn ended {outcome}"
+
+
+def test_a_brief_turn_error_keeps_the_harness_error(rig, headless):
+    adapter = headless()
+    recorded = []
+    adapter._record_turn_result = lambda outcome, error=None, **facts: recorded.append(
+        (outcome, error, facts))
+    brief_turn_ends(adapter, "error", error="429 Too Many Requests")
+    assert adapter.headless_step() is None
+    assert adapter.headless_step() == "brief-failed"
+    assert recorded[-1] == ("error", "429 Too Many Requests",
+                            {"phase": "brief", "brief_completed": False})
+    assert adapter.ended[0][2] == "429 Too Many Requests"
+
+
+def test_a_later_turn_error_is_reported_after_the_completed_brief(rig, headless):
+    adapter = headless()
+    recorded = []
+    adapter._record_turn_result = lambda outcome, error=None, **facts: recorded.append(
+        (outcome, error, facts))
+    brief_turn_ends(adapter)
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("error", error="server_overloaded")
+    assert wait_until(lambda: len(recorded) == 2)
+    assert recorded == [
+        ("answer", None, {"phase": "brief", "brief_completed": True}),
+        ("error", "server_overloaded", {"phase": "later", "brief_completed": True}),
+    ]
+
+
+def test_the_first_turn_error_survives_a_later_answer(
+        rig, headless, monkeypatch):
+    found = modules.load("launcher", interface=4)
+    assert found.ok, found.reason
+    launcher = found.api
+
+    request_id = "answer-error-answer"
+    monkeypatch.setenv(launcher.REQUEST_ENV, request_id)
+    result_path = launcher.turn_result_path(request_id)
+    assert result_path is not None
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    adapter = headless()
+    recorded = []
+    record = adapter._record_turn_result
+
+    def record_and_count(outcome, error=None, **facts):
+        recorded.append((outcome, error, facts))
+        record(outcome, error, **facts)
+
+    monkeypatch.setattr(adapter, "_record_turn_result", record_and_count)
+    brief_turn_ends(adapter)
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("error", error="server_overloaded")
+    assert wait_until(lambda: len(recorded) == 2)
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("answer")
+    assert wait_until(lambda: len(recorded) == 3)
+    assert json.loads(result_path.read_text()) == {
+        "brief_completed": True,
+        "error": "server_overloaded",
+        "outcome": "error",
+        "turn": "later",
+    }
 
 
 def test_a_session_not_found_within_the_ready_bound_fails_the_brief(rig, headless):

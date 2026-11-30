@@ -189,6 +189,20 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert module.RESERVED_NAMES == ["comms-notices"]
 
 
+def test_the_launcher_extra_describes_both_interfaces_once():
+    tree = ast.parse((SOURCE / "module.py").read_text())
+    optional = next(node.value for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "OPTIONAL"
+                            for target in node.targets))
+    launcher_keys = [key for key in optional.keys
+                     if isinstance(key, ast.Constant) and key.value == "launcher"]
+    assert len(launcher_keys) == 1
+    description = module.OPTIONAL["launcher"]
+    assert "interface 4" in description and "Headless turn outcomes" in description
+    assert "interface 2" in description and "grant" in description
+
+
 def test_internal_env_is_the_wrapper_wiring_the_secrets_step_and_the_test_seam():
     """Every other variable comms reads is a config key's `env` or a root locator."""
     assert set(module.INTERNAL_ENV) == {
