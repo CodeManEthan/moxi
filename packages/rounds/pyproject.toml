@@ -50,8 +50,9 @@ connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2",
 # secrets: the chat redaction every line of the startup section goes through, with its
 # personal-data set; without it the section is off.
 secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
-# sessions: `cut_local`, which cuts each local path in a question's text to its last
-# segment before it reaches a chat; without it the startup section is off.
+# sessions: with it, the agent of a claim or a commission is settled from the session's
+# own records, and `cut_local` cuts each local path in a question's text before it
+# reaches a chat; without it the startup section is off.
 sessions = ["moxi-sessions>=0.2.10,<0.3"]
 
 [project.urls]

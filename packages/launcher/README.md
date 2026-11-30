@@ -1284,7 +1284,8 @@ bound, where it came from (`job` or `entry`) and when it ends by.
 **The tick.** The launcher declares one timer, `queue`, whose command
 `moxi-launcher-queue` runs one tick every minute while the switch `queue.enabled` is on
 (`moxi config set launcher queue.enabled true`, refused from inside an agent's session; off
-is never refused). What a tick starts outlives it on every system (the timer's
+is never refused). The tick finds a harness on the PATH its timer runs with, and `moxi doctor
+launcher`'s `queue.path` row says when one is missing there. What a tick starts outlives it on every system (the timer's
 `stop = "process"`). A tick takes the queue's lock (`queue.lock` beside the launch log)
 without waiting, so a slow tick never runs twice, then:
 
