@@ -17,6 +17,12 @@
   keychain. Keychain entries carry no home in their key, so the opted-in home shares
   entries with the account's default home; use `[credentials] keychain_home` only when
   that home is the comms home in use.
+- On Windows, a shell outside every session can run `moxi comms send-only add --take`,
+  `moxi comms send-only renew` and `moxi comms send-only remove`, and the connector can
+  mint a sign-in code.
+- On Windows, an exited parent no longer makes comms refuse a send under a reserved name
+  from outside every session. An exited parent, or a newer process reusing its pid, is
+  now the top of the ancestry walk on every system.
 - With launcher installed, a closed row whose top case is mail and that no session holds
   links `Launch`, which opens Home's box on that name and applies no preset, or on the
   seat whose identity that name is, with its preset. Without
