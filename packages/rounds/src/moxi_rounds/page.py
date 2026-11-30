@@ -117,10 +117,19 @@ WAIT = lb.Out("table", items={
     "report": _s("scrub"), "by": _s(), "at": _s(),
 })
 
-#: A ruling not yet shown to the operator, as a project's read-back list holds it.
+#: What a ruling answers: the question's or decision's id and sentence, the key or
+#: `accept` or `reject` it chose, and that option's line; null for a ruling that answers
+#: none.
+ANSWERED = lb.Out("table", nullable=True, items={
+    "id": TEXT, "text": _s("scrub"), "chose": _s(), "line": _s("scrub"),
+})
+
+#: A ruling not yet shown to the operator, as a project's read-back list holds it, with
+#: the operator's words kept with it (`said`) and what it answers.
 SHOWN = lb.Out("table", items={
     "holder": TEXT, "id": TEXT, "text": _s("scrub"), "rules": _s(), "record": _s("scrub"),
-    "supersedes": _s(), "revokes": _s(), "at": _s(),
+    "supersedes": _s(), "revokes": _s(), "at": _s(), "said": _s("scrub"),
+    "answers": ANSWERED,
 })
 
 #: What waits on the operator. Parked questions are not put to the operator: they are
@@ -190,11 +199,11 @@ EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "b
 FINDINGS = lb.Out("table", items={"blocker": INT, "major": INT, "minor": INT,
                                   "note": INT})
 
-#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when, and
-#: whether it is shown.
+#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when,
+#: whether it is shown, the operator's words kept with it (`said`), and what it answers.
 RULING = lb.Out("table", nullable=True, items={
     "id": TEXT, "text": _s("scrub"), "record": _s("scrub"), "actor": _s(), "at": _s(),
-    "shown": BOOL})
+    "shown": BOOL, "said": _s("scrub"), "answers": ANSWERED})
 
 #: A step's record: its head (round, column, stage, the cell's state and word) and each
 #: section, empty or null when it has nothing. Keys of a card and of a waiting item's
@@ -258,7 +267,8 @@ RECORD = lb.Out("table", nullable=True, items={
     "kept": INT,
     "rulings": INT,
     "newest_rulings": _list(lb.Out("table", items={"id": TEXT, "text": _s("scrub"),
-                                                   "at": _s()})),
+                                                   "at": _s(), "said": _s("scrub"),
+                                                   "answers": ANSWERED})),
     "phrase": PHRASE,
     "ended": lb.Out("table", nullable=True, items={"how": _s(), "at": _s()}),
     "ends": _list(lb.Out("table", items={"stage": TEXT, "how": TEXT})),

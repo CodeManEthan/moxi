@@ -100,7 +100,7 @@ export function rowLabel(field: PanelField): string {
 }
 
 /** The rows that say where the session starts, of which a launch takes one. */
-export const PLACE_ROWS: readonly string[] = ["cwd", "project", "scratch"];
+export const PLACE_ROWS: readonly string[] = ["cwd", "project", "scratch", "inbox"];
 
 /** The command mode a launch in one place composes: a mode's name, null where no launch is
  * possible there, or undefined while it is not known, which every row is drawn for. */

@@ -14,11 +14,14 @@
                         launch of that harness composes in each place it may run
     GET  /api/launches  the launch log, newest first, paged by `limit` and `before`; with
                         `request`, the one launch a page launch's 202 points to
-    GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it
+    GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
+                        with `session`, asked alone, the one entry that id belongs to
     GET  /api/state     a session's state, or the state of every live launch
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
     GET  /api/places    where this user last launched: a project or a folder each, newest
-                        first, and whether a launch here may name a project
+                        first, and whether a launch here may name a project; with
+                        projects every projects row and its kind, with notes every inbox
+                        one-off
     GET  /api/targets   where a launch may run now: each slot with whether it is free and
                         which launch took it, whether a new slot can be made, and the
                         choice a launch starts with
@@ -40,8 +43,6 @@
                         refused when the table changed on disk since the page read it
     POST /api/preset-remove
                         one seat or project preset taken out of the presets file
-    POST /api/keep-warm keep-warm cover for a running launch's session, set when a press
-                        would make keep-warm's next ask nudge it; nothing is sent to it
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/events    the stream; topics `sessions`, `launches` and `running`
@@ -284,6 +285,8 @@ PAST = _table(
     resume_of=_text(nullable=True), relaunch_of=_text(nullable=True),
     parked=Out("int", nullable=True),
 )
+#: With `session`, asked alone, `sessions` holds the one entry that id belongs to, the
+#: newest launch that holds it, or nothing when no launch does.
 SESSIONS = {**STANDING, "sessions": Out("list", items=PAST)}
 
 #: A run as a session's state shows it.
@@ -342,23 +345,19 @@ WAITS = _table(nullable=True, kind=_text(), count=Out("int"))
 #: or null) and its first line, which the gateway cuts.
 ACTIVITY = _table(nullable=True, at=_text(), by=_text(nullable=True),
                   text=_text(nullable=True, mark="redact"))
-#: Whether a press of `Keep warm` would cover a running launch that waits and is not
-#: covered: `cap`, the most nudges in a row it would send for the case it would nudge for.
-#: Null where it would not.
-COVERABLE = _table(nullable=True, cap=Out("int"))
 #: One launch running now. `started_at` is when its row was written; `model` and `effort`
 #: are the values it was launched with, null where it set none; `seat` is the name of the
 #: seat preset it was made from, null for none. `next_keep_alive_at` is
 #: when keep-warm's next nudge is due, set only while `covered` is true: `cache.until`
 #: less `keepwarm.OPEN_S` (900 s), a UTC time in whole seconds with `Z`, the moment its
 #: window opens; a time already past means the next ask nudges. `cache`, `waits`,
-#: `coverable`, `activity` and `next_keep_alive_at` are null and `covered` false while
+#: `activity` and `next_keep_alive_at` are null and `covered` false while
 #: nothing was read of them.
 RUNNING_LAUNCH = _table(
     request_id=_text(), harness=_text(), session_id=_text(nullable=True), name=_text(),
     identity=_text(nullable=True), seat=_text(nullable=True), where=WHERE, started_at=_text(),
     model=_text(nullable=True), effort=_text(nullable=True), cache=CACHE,
-    waits=WAITS, covered=Out("bool"), coverable=COVERABLE, activity=ACTIVITY,
+    waits=WAITS, covered=Out("bool"), activity=ACTIVITY,
     next_keep_alive_at=_text(nullable=True),
 )
 #: The launches running now, newest first: `count` of them, every one in `sessions`.
@@ -367,11 +366,18 @@ RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNIN
 #: One place the user launched in: a project's key, or null for a folder, with the folder
 #: and the time of the newest launch there.
 PLACE = _table(project_key=_text(nullable=True), cwd=_text(mark="path"), at=_text())
+#: One projects row, as the place menu lists it: its key, kind and root.
+LISTED = _table(key=_text(), kind=_text(), root=_text(mark="path"))
+#: One of notes' inbox one-offs: its slug, its folder and when the folder last changed.
+INBOX = _table(slug=_text(), path=_text(mark="path"), modified=_text())
 #: `projects` is whether a launch here may name a project; `actor` is who the page
 #: server launches as, whose launches the places are; `home` is the user's home folder
-#: as the page server sees it.
+#: as the page server sees it. `listed` is every projects row, present only with
+#: projects; `inbox` every inbox one-off, present only with notes; each is empty when its
+#: module can't be read, and `unread` then says why (null when both were read).
 PLACES = {**STANDING, "projects": Out("bool"), "actor": _text(), "home": _text(mark="path"),
-          "places": Out("list", items=PLACE)}
+          "places": Out("list", items=PLACE), "listed": Out("list", items=LISTED),
+          "inbox": Out("list", items=INBOX), "unread": _text(nullable=True, mark="scrub")}
 
 #: One slot a launch may name. `choosable` is whether a launch may name it now (a missing
 #: one is made again at launch); `crashed` that the next launch's crash discovery reserves
@@ -476,6 +482,8 @@ PRESET_REMOVE = {key: PRESET_SAVE[key] for key in ("kind", "name", "was", "was_r
 #: binds it in, null for the global scope; `identity_filled` is true when a project
 #: preset's name sequence filled it (the ticket then signs the launch body with that same
 #: `identity` in `values` and `"identity"` in `filled`).
+#: `removes` names the environment variables the launch takes out of the harness's
+#: environment (a plain harness's `env_remove`), empty when it takes none.
 PREVIEW = {
     "refused": Out("list", items=REFUSAL),
     "harness": _text(nullable=True), "mode": _text(nullable=True),
@@ -486,14 +494,14 @@ PREVIEW = {
     "stamps": Out("list", items=_table(name=_text(), value=_text())),
     "first_turn": _text(nullable=True, mark="redact"),
     "not_applied": _texts(), "warnings": _texts(), "left_out": _texts(),
+    "removes": _texts(),
     "command": _text(nullable=True, mark="redact"),
     "request_id": _text(nullable=True), "ticket": _text(nullable=True),
     "expires_at": _text(nullable=True),
 }
 
-#: A refusal a page launch, resume or keep-warm press meets before anything runs; null when
-#: it went ahead (202 for a launch or resume), for a terminal resume with the command to
-#: copy, or for a press when the session is covered.
+#: A refusal a page launch or resume meets before anything runs; null when it went ahead
+#: (202 for a launch or resume), or for a terminal resume with the command to copy.
 ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True)}
 #: A page launch's refusal; for a launch in a terminal, which the page never runs, the
 #: `moxi launcher run` command to copy too.
@@ -541,7 +549,8 @@ PAGE = lb.Page(
         lb.Route("/api/launches", "read", _target("read_launches"),
                  query={**_PAGED, "request": Field("string", required=False, max=QUERY_MAX)},
                  returns=LAUNCHES),
-        lb.Route("/api/sessions", "read", _target("read_sessions"), query=_PAGED,
+        lb.Route("/api/sessions", "read", _target("read_sessions"),
+                 query={**_PAGED, "session": Field("string", required=False, max=QUERY_MAX)},
                  returns=SESSIONS),
         lb.Route("/api/state", "read", _target("read_state"),
                  query={"session": Field("string", required=False, max=QUERY_MAX)},
@@ -584,8 +593,6 @@ PAGE = lb.Page(
                  returns=PRESET_SAVED),
         lb.Route("/api/preset-remove", "act", _target("remove_preset"), body=PRESET_REMOVE,
                  returns=PRESET_REMOVED),
-        lb.Route("/api/keep-warm", "act", _target("keep_warm"),
-                 body={"request_id": Field("string", max=QUERY_MAX)}, returns=ACTED),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
         lb.Route("/api/events", "read", _target("events"), stream=True,
@@ -598,9 +605,9 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG", "COVERABLE",
-           "FIELD", "FORM", "FORM_MODE",
-           "FORM_ROW", "HANDED", "LAST", "LAUNCH", "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX",
+__all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG",
+           "FIELD", "FORM", "FORM_MODE", "FORM_ROW", "HANDED", "INBOX", "LAST", "LAUNCH",
+           "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX", "LISTED",
            "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",
            "PRESET_REMOVE", "PRESET_REMOVED", "PRESET_ROWS_MAX", "PRESET_SAVE",
            "PRESET_SAVED", "PRESET_VALUES", "PREVIEW",
