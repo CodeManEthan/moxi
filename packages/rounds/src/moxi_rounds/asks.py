@@ -264,6 +264,10 @@ def prepare(request: Mapping) -> dict:
                          f"log{'s' if unreadable != 1 else ''} that couldn't be read")
         seen: set[str] = set()
         for sentence in ask:
+            unfit = _sentence(sentence, target)
+            if unfit is not None:
+                why.append(unfit)
+                continue
             if folded(sentence) in seen:
                 why.append(f"{sentence!r} is asked twice in this message")
                 continue
@@ -278,6 +282,22 @@ def prepare(request: Mapping) -> dict:
             "asks": [[name, question.id] for name, question in kept]}
     return {"refusal": None, "uses_rounds": True, "block": _block(kept, ask),
             "notes": notes, "plan": plan}
+
+
+def _sentence(sentence: str, target: str) -> str | None:
+    """Why `sentence` is not a question the post would record, or None when it is one.
+
+    The same checks `asking.ask` makes of the sentence, so a refusal happens before
+    anything is sent and the later record is not the first to find it."""
+    if not sentence.strip():
+        return "a question needs its sentence"
+    if "\n" in sentence or "\r" in sentence:
+        return ("a question is one sentence on one line, and this one has a line break")
+    try:
+        asking.not_a_decision(sentence, target)
+    except RoundsError as exc:
+        return exc.reason
+    return None
 
 
 def _gates(target: str, settings) -> list[str]:

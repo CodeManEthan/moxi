@@ -134,6 +134,24 @@ def test_a_log_that_cant_be_read_is_left_out_and_said(rounds):
     assert answer["notes"] == ["not checked against 1 round log that couldn't be read"]
 
 
+def test_prepare_refuses_a_line_break_before_anything_is_recorded(rounds):
+    answer = asks.prepare(request(on=PROJECT, ask=["First line\rSecond line"]))
+
+    assert answer["plan"] is None
+    assert "line break" in answer["refusal"]
+    _name, held, _lead = answering.read(PROJECT, None)
+    assert all(one.text != "First line\rSecond line" for one in held.questions)
+
+
+def test_prepare_refuses_a_decision_id_before_anything_is_recorded(rounds):
+    answer = asks.prepare(request(on=ROUND, ask=["B1.M1"]))
+
+    assert answer["plan"] is None
+    assert "B1.M1 is a decision" in answer["refusal"]
+    _name, held, _lead = answering.read(ROUND, None)
+    assert all(one.text != "B1.M1" for one in held.questions)
+
+
 def test_a_round_that_takes_no_new_work_refuses_before_the_post(rounds):
     answer = asks.prepare(request(on=ENDED, ask=["Is a new ledger opened?"]))
 

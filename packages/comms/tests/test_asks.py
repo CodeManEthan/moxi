@@ -281,6 +281,12 @@ def test_a_sentence_over_one_line_is_refused(rig, stub, planner):
     assert stub.calls == []
 
 
+def test_a_sentence_with_a_carriage_return_is_refused(rig, stub, planner):
+    code, out = send(rig, "operator", "--ask", "First line\rSecond line")
+    assert code == 2 and "runs over more than one line" in out, out
+    assert stub.calls == []
+
+
 def test_a_record_that_fails_after_the_post_says_so_and_exits_1(rig, stub, planner):
     stub.recorded = {"lines": [], "failed": "the round's log is locked",
                      "commands": ["moxi rounds ask moxi \"Which branch?\" --from comms:1"]}

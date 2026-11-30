@@ -1804,7 +1804,8 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
         return _USAGE
     for sentence in ask:
         what = ("it is empty" if not sentence.strip() else
-                "it runs over more than one line" if "\n" in sentence.strip() else None)
+                "it runs over more than one line"
+                if "\n" in sentence or "\r" in sentence else None)
         if what:
             _refuse(ctx, "ask-shape", ASK_SHAPE.format(option="ask" if tool else "--ask",
                                                        what=what))
