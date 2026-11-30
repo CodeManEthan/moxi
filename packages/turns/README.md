@@ -273,7 +273,9 @@ with `--pure` (or `OPENCODE_PURE=1`) loads no plugin and is unguarded. `moxi uni
 turns` takes the two files out and leaves the folder and the files OpenCode writes into
 its config folder (`package.json`, `node_modules` and the rest). Where OpenCode is
 installed, `moxi doctor turns` names a plugin that is missing, or whose settings name a
-ping that isn't there.
+ping that isn't there. On OpenCode 2, turns' guard plugin loads and refuses covered
+calls; turns' host doesn't run on OpenCode 2 yet, and the doctor's OpenCode binary row
+fails there.
 
 ## Settings
 
@@ -458,7 +460,12 @@ the other modules give them.
   and warns on any other.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
-- OpenCode sessions (experimental) need `opencode` on PATH or in `~/.opencode/bin`.
+- OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
+  `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
+  plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered
+  calls, but turns' host doesn't run on OpenCode 2 yet. `moxi doctor turns` reads the
+  installed version: its OpenCode row fails on 2 or later and warns when the version
+  can't be read. To install a 1.x: `npm install -g opencode-ai@1`.
 
 ## License
 

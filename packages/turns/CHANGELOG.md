@@ -40,6 +40,11 @@
 - The doctor's "OpenCode plugin" row names a plugin that is missing, or whose settings
   name a ping that isn't there. A guard on reads as running "opencode in the plugin"
   while the plugin is in place and OpenCode is installed.
+- `moxi doctor turns` reads the installed OpenCode's version (`opencode --version`): its
+  OpenCode row is ok on 1.x, fails on 2 or later, where turns' host doesn't run on
+  OpenCode 2 yet (turns' guards still hold there through its plugin), and warns when
+  the version can't be read; each names how to install a 1.x. The README states the
+  versions turns is measured on, OpenCode 1.18 to 1.19.
 - `moxi install turns` places the Codex hook only where Codex is installed (`codex` on
   PATH, or the program `codex.program` names), and the OpenCode plugin only where
   OpenCode is (`opencode` on PATH, else in OpenCode's installer folder), as it already
