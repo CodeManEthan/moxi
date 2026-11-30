@@ -26,7 +26,9 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
 * **Age.** `age_s` is the time since those figures were last reported, not since they
   were first read. It is `now` minus the latest `seen_at` (or `observed_at`, when
   `seen_at` was not set) among the window's readings of the winning percent and reset.
-  The pick, the periods and the projection stay on `observed_at`.
+  The exception is a reset window the latest reading of the same limit no longer
+  reports: its `age_s` is `UNKNOWN`. The pick, the periods and the projection stay on
+  `observed_at`.
 * **States.** `fresh`, `reset` or `unavailable`, the last two with a reason: no
   `resets_at` is `reset` (the harness reports none just after a five-hour reset), `now`
   at or past `resets_at` is `reset`, no percent is `unavailable` (a reading with neither,
@@ -139,6 +141,8 @@ class Row:
     winning figures were first read. `seen_at` is when a harness last reported them, and
     `age_s` is `now` minus that time: the latest `seen_at`, or `observed_at` where
     `seen_at` was not set, among this window's readings of the winning percent and reset.
+    The exception is a reset window the latest reading of the same limit no longer
+    reports: its `age_s` is `UNKNOWN`.
     `full_at` is the projection's time the window reaches 100%, None with `projection`
     saying why there is none; `fit` counts the readings it fitted. `opened` is when the
     window started, None when the readings cannot say (module doc). `reason` and `note`
