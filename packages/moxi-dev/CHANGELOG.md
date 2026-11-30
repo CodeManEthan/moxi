@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The contract check counts the core's `harnesses` module among the public core modules,
+  so modules can read the core's published harness facts, including `own_dir_env`.
 - `moxi-dev check` refuses a package whose classifiers omit Linux, macOS or Windows
   unless its own metadata records a one-line reason and a pointer to the work that ends
   the exception. The check prints every exception, and `moxi-dev new` gives new packages
