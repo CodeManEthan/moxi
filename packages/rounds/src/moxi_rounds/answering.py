@@ -100,6 +100,18 @@ def lines(said: str | None, answers: Mapping | None) -> list[str]:
 #: The event that marks a question answered, and the one that marks it replied to.
 ANSWERED = "question.answered"
 REPLIED = "question.replied"
+#: What a ruling command tells the agent about the operator's words.
+COPIED = "SAID is the operator's words, copied unchanged"
+
+
+def wording(holder: str, item: str, record: str) -> str:
+    """The command that records an agent's wording of the operator's words at `record`.
+
+    TEXT is the agent's wording. SAID is the operator's words, copied unchanged, and is
+    never filled in, so the command reads the same in any shell."""
+    return (f"moxi rounds rule {holder} {item} --text TEXT --said SAID --record "
+            f"{record}")
+
 
 #: What a listing says of a question marked answered with nobody told.
 NOBODY_TOLD = "answered, nobody told"
@@ -134,9 +146,8 @@ def unmarkable(question: states.Question | None, held: states.State, item: str,
     if question.answered is not None:
         return Unmet(f"{item} of {holder} is marked answered already "
                      f"({question.answered.record}); it is worded and recorded with "
-                     "rule, or the mark taken back with mark --reopen",
-                     f"moxi rounds rule {holder} {item} --text TEXT --record "
-                     f"{question.answered.record}")
+                     f"rule, {COPIED}, or the mark taken back with mark --reopen",
+                     wording(holder, item, question.answered.record))
     return None
 
 
@@ -256,8 +267,8 @@ def answer_text(holder: str, question: states.Question, record: str,
         lines += ["In the operator's words:", quoted(words)]
     else:
         lines.append(f"The answer is the operator's message {record}.")
-    lines += ["Word it and record it, TEXT being your wording:",
-              f"  moxi rounds rule {holder} {question.id} --text TEXT --record {record}",
+    lines += [f"Word it and record it, TEXT being your wording. {COPIED}:",
+              f"  {wording(holder, question.id, record)}",
               "If it doesn't answer the question, take the mark back:",
               f"  moxi rounds mark {holder} {question.id} --reopen"]
     return "\n".join(lines)
@@ -271,8 +282,8 @@ def replied_text(record: str, listed: Sequence[tuple[str, states.Question]]) -> 
              "so nothing says which the reply answers:"]
     lines += [f"- {holder} {question.id}: {question.text}" for holder, question in listed]
     lines += ["Pair each answer the reply gives with its question, TEXT being your "
-              "wording:"]
-    lines += [f"  moxi rounds rule {holder} {question.id} --text TEXT --record {record}"
+              f"wording. {COPIED}:"]
+    lines += [f"  {wording(holder, question.id, record)}"
               for holder, question in listed]
     lines.append("Leave a question the reply doesn't answer as it is.")
     return "\n".join(lines)

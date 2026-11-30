@@ -109,8 +109,22 @@ def test_an_answer_marks_the_question_and_tells_its_asker(asked, comms):
     assert found.state == questions.OPEN
     assert found.answered.record == OPERATOR_SAID and found.answered.told == "asker-1"
     [message] = comms.to("asker-1")
-    assert f"moxi rounds rule {ROUND} Q4 --text TEXT --record {OPERATOR_SAID}" in message
+    assert (f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record "
+            f"{OPERATOR_SAID}") in message
+    assert "SAID is the operator's words, copied unchanged" in message
     assert f"moxi rounds mark {ROUND} Q4 --reopen" in message
+
+
+def test_a_question_marked_answered_already_is_worded_with_the_operators_words(asked):
+    answering.mark_answered(ROUND, "Q4", record=OPERATOR_SAID, by="comms", comms=None)
+    _name, held, _lead = answering.read(ROUND, None)
+
+    why = answering.unmarkable(question(ROUND, "Q4"), held, "Q4", ROUND, answered=True)
+
+    assert why is not None
+    assert why.fix == (f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record "
+                       f"{OPERATOR_SAID}")
+    assert "copied unchanged" in why.reason
 
 
 def test_an_asker_comms_refuses_falls_back_to_the_rounds_lead(asked, comms):

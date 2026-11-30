@@ -490,9 +490,8 @@ def _written(marks: Mapping[str, list[dict]], *, answered: bool, by: str, settin
         except UnfencedTest:
             raise
         except RoundsError as exc:
-            failed.append(f"{holder}: {exc.reason}")
-            commands += [f"moxi rounds rule {holder} {one['id']} --text TEXT --record "
-                         f"{pointer}" for one in listed]
+            failed.append(f"{holder}: {exc.reason}. {answering.COPIED}")
+            commands += [answering.wording(holder, one["id"], pointer) for one in listed]
             continue
         for event in done.events:
             told = event.get("told")

@@ -257,6 +257,10 @@ def test_a_reply_to_a_message_that_put_several_marks_each_replied(rounds, told):
         assert found.answered is None and found.replied.record == "comms:5004"
     # Q1 was asked by atlas-lead and Q4 by the sender: one message each.
     assert len(told.to(SENDER)) == 1 and len(told.to("atlas-lead")) == 1
+    for name in (SENDER, "atlas-lead"):
+        [message] = told.to(name)
+        assert "--text TEXT --said SAID --record comms:5004" in message
+        assert "SAID is the operator's words, copied unchanged" in message
 
 
 def test_a_reply_to_one_question_moved_into_a_round_marks_the_arrival_answered(
@@ -283,6 +287,23 @@ def test_a_reply_that_meets_one_open_question_of_several_marks_it_replied(rounds
     found = question(ROUND, "Q5")
     assert found.answered is None and found.replied.record == "comms:6203"
     assert answer["lines"] == [f"{ROUND} Q5 marked replied to; {SENDER} told"]
+
+
+def test_a_mark_that_fails_names_said_copied_unchanged(rounds, monkeypatch, told):
+    asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))["plan"],
+                "5001")
+    from moxi_rounds.errors import Locked
+
+    def busy(*_args, **_kwargs):
+        raise Locked("the round's lock", "another act", 5.0)
+
+    monkeypatch.setattr(answering, "write_marks", busy)
+
+    answer = asks.replied({"reply_id": "5002", "referent_id": "5001", "by": "you"})
+
+    assert "copied unchanged" in answer["failed"]
+    assert answer["commands"] == [
+        f"moxi rounds rule {ROUND} Q4 --text TEXT --said SAID --record comms:5002"]
 
 
 def test_a_reply_to_a_message_that_put_nothing_marks_nothing(rounds, told):
