@@ -1,4 +1,4 @@
-"""turns' OpenCode plugin file, run under node against a fake OpenCode client: it refuses
+"""turns' OpenCode plugin file, run under node as OpenCode 1 and as OpenCode 2 hand it a call: it refuses
 what the guards-only ping refuses, falls back to the record when the ping doesn't answer,
 and its copies of the guards' cover rules and reasons equal the Python ones.
 
@@ -6,7 +6,10 @@ And where turns places it: setup puts it and its settings file in the user's Ope
 plugin folder and removal takes them out; a session typed by hand and one under turns'
 host each load it from there, by OpenCode's loading rule under node and, where an
 OpenCode program is on this machine, by that OpenCode's own resolved config; and the
-doctor names a plugin that is missing."""
+doctor names a plugin that is missing, by OpenCode 1's and OpenCode 2's loading rules under
+node. Where an OpenCode program is on PATH, a run of it whose model is a local stand-in
+that makes one shell call shows the placed plugin refusing that call, on OpenCode 1 and
+OpenCode 2 alike."""
 
 from __future__ import annotations
 
@@ -16,6 +19,9 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -34,25 +40,48 @@ REAL_PING = [sys.executable, "-c",
              "raise SystemExit(main(sys.argv[1:]))",
              "--guards-only", "--harness", "opencode"]
 
-#: A fake OpenCode: a client whose `session.get` names a parent for a `child-` session,
-#: returns an error result for an `error-` one and throws for a `throw-` one, and the
-#: plugin's hook run on each case, each answer `null` (ran) or the thrown reason.
+#: A fake OpenCode: the plugin's hook as OpenCode 1 gives it (`shape` "1": `server` with a
+#: client) or OpenCode 2 (`shape` "2": `setup` with a context), whose session read names a
+#: parent for a `child-` session, returns an error result (1) or no session (2) for an
+#: `error-` one and throws for a `throw-` one, run on each case; each answer `null` (ran)
+#: or the thrown reason.
 DRIVER = r"""
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-const [plugin, casesPath] = process.argv.slice(2)
+const [plugin, casesPath, shape] = process.argv.slice(2)
 const mod = await import(pathToFileURL(plugin).href)
-const client = { session: { get: async ({ path: { id } }) => {
-  if (id.startsWith('throw-')) throw new Error('no server')
-  if (id.startsWith('error-')) return { error: { name: 'NotFoundError' } }
-  return { data: id.startsWith('child-') ? { id, parentID: 'main-1' } : { id } }
-} } }
-const hooks = await mod.MoxiTurnsGuards({ client, directory: process.cwd() })
-const out = { exports: Object.keys(mod), answers: [] }
+const def = mod.default
+let before
+if (shape === '2') {
+  const ctx = {
+    location: { directory: process.cwd() },
+    session: { get: async ({ sessionID }) => {
+      if (sessionID.startsWith('throw-')) throw new Error('SessionNotFoundError')
+      if (sessionID.startsWith('error-')) return null
+      return sessionID.startsWith('child-') ? { id: sessionID, parentID: 'main-1' }
+                                            : { id: sessionID }
+    } },
+    tool: { hook: async (name, fn) => {
+      if (name === 'execute.before')
+        before = (c) => fn({ tool: c.tool, input: c.args, sessionID: c.session, id: 'c-1',
+                             codemode: false, agent: 'build', messageID: 'm-1' })
+    } },
+  }
+  await def.setup(ctx)
+} else {
+  const client = { session: { get: async ({ path: { id } }) => {
+    if (id.startsWith('throw-')) throw new Error('no server')
+    if (id.startsWith('error-')) return { error: { name: 'NotFoundError' } }
+    return { data: id.startsWith('child-') ? { id, parentID: 'main-1' } : { id } }
+  } } }
+  const hooks = await def.server({ client, directory: process.cwd() })
+  const hook = hooks['tool.execute.before']
+  before = (c) => hook({ tool: c.tool, sessionID: c.session, callID: 'c-1' }, { args: c.args })
+}
+const out = { exports: Object.keys(mod), id: def.id, keys: Object.keys(def).sort(), answers: [] }
 for (const c of JSON.parse(readFileSync(casesPath, 'utf8'))) {
   try {
-    await hooks['tool.execute.before']({ tool: c.tool, sessionID: c.session, callID: 'c-1' },
-                                       { args: c.args })
+    await before(c)
     out.answers.push(null)
   } catch (e) {
     out.answers.push(String(e.message))
@@ -68,10 +97,19 @@ CHILD_TASK = {"tool": "task", "session": "child-1",
 MAIN_TASK = {**CHILD_TASK, "session": "main-1"}
 #: A task from a session whose parent can't be read: by an error result, and by a throw.
 UNREAD_TASKS = [{**CHILD_TASK, "session": "error-1"}, {**CHILD_TASK, "session": "throw-1"}]
+#: The two hook shapes the plugin answers: OpenCode 1's and OpenCode 2's.
+SHAPES = ["1", "2"]
+SHAPE_IDS = ["opencode-1", "opencode-2"]
+#: The same calls as OpenCode 2 names them: `shell` and `subagent`.
+SHELL2_RM = {**SHELL_RM, "tool": "shell"}
+SHELL2_LS = {**SHELL_LS, "tool": "shell"}
+CHILD_SUBAGENT = {"tool": "subagent", "session": "child-1",
+                  "args": {"agent": "general", "description": "d", "prompt": "p"}}
+MAIN_SUBAGENT = {**CHILD_SUBAGENT, "session": "main-1"}
 
 
-def run_plugin(tmp_path, cases, *, ping, record=None, timeout=60) -> dict:
-    """Place the plugin with its settings file in a folder of its own and run `cases`."""
+def run_plugin(tmp_path, cases, *, ping, record=None, timeout=60, shape="1") -> dict:
+    """Place the plugin with its settings file in a folder of its own and run `cases` through the hook of `shape`."""
     plugin_dir = tmp_path / "plugin"
     plugin_dir.mkdir(exist_ok=True)
     target = plugin_dir / opencode_plugin.PLUGIN_FILE
@@ -84,7 +122,7 @@ def run_plugin(tmp_path, cases, *, ping, record=None, timeout=60) -> dict:
     driver.write_text(DRIVER)
     cases_path = tmp_path / "cases.json"
     cases_path.write_text(json.dumps(cases))
-    done = subprocess.run([NODE, str(driver), str(target), str(cases_path)],
+    done = subprocess.run([NODE, str(driver), str(target), str(cases_path), shape],
                           capture_output=True, text=True, timeout=timeout,
                           env=dict(os.environ), cwd=tmp_path)
     assert done.returncode == 0, done.stderr
@@ -128,15 +166,19 @@ def test_its_settings_file_names_the_ping_and_the_record(tmp_path):
 # -- under node --------------------------------------------------------------------------
 
 @needs_node
-def test_it_refuses_what_the_ping_refuses_and_passes_the_rest(turns_env, tmp_path):
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
+def test_it_refuses_what_the_ping_refuses_and_passes_the_rest(turns_env, tmp_path, shape):
     write_config(turns_env, "[guards]\nremoval = true\nno_nested_agents = true\n")
-    out = run_plugin(tmp_path, [SHELL_RM, SHELL_LS, CHILD_TASK, MAIN_TASK], ping=REAL_PING)
-    assert out["exports"] == ["MoxiTurnsGuards"]
+    out = run_plugin(tmp_path, [SHELL_RM, SHELL_LS, CHILD_TASK, MAIN_TASK], ping=REAL_PING,
+                     shape=shape)
+    assert out["exports"] == ["default"]
+    assert (out["id"], out["keys"]) == ("moxi.turns.guards", ["id", "server", "setup"])
     assert out["answers"] == [removal.HARNESS_REASONS["opencode"]["T"], None,
                               NO_NESTED_AGENTS_DENY, None]
 
 
 @needs_node
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
 @pytest.mark.parametrize("ping", [
     [sys.executable, "-c", "pass"],                        # exits without an answer
     [sys.executable, "-c", "print('not json')"],           # an answer that doesn't read
@@ -144,17 +186,20 @@ def test_it_refuses_what_the_ping_refuses_and_passes_the_rest(turns_env, tmp_pat
     False,                                                 # no settings file at all
 ], ids=["silent", "garbled", "cant-start", "no-settings"])
 def test_a_ping_with_no_answer_refuses_only_a_covered_call_by_the_record(
-        turns_env, tmp_path, ping):
-    out = run_plugin(tmp_path, [SHELL_RM, SHELL_LS, CHILD_TASK, MAIN_TASK], ping=ping)
+        turns_env, tmp_path, ping, shape):
+    out = run_plugin(tmp_path, [SHELL_RM, SHELL_LS, CHILD_TASK, MAIN_TASK], ping=ping,
+                     shape=shape)
     # No record: both facts stand on.
     assert out["answers"] == [seen.STAND_IN_REASONS["removal"], None,
                               seen.STAND_IN_REASONS["no_nested_agents"], None]
 
 
 @needs_node
-def test_the_record_decides_which_covered_calls_are_refused(turns_env, tmp_path):
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
+def test_the_record_decides_which_covered_calls_are_refused(turns_env, tmp_path, shape):
     out = run_plugin(tmp_path, [SHELL_RM, CHILD_TASK], ping=[sys.executable, "-c", "pass"],
-                     record={"removal": False, "no_nested_agents": True, "ask_step": False})
+                     record={"removal": False, "no_nested_agents": True, "ask_step": False},
+                     shape=shape)
     assert out["answers"] == [None, seen.STAND_IN_REASONS["no_nested_agents"]]
 
 
@@ -168,13 +213,47 @@ def test_a_ping_that_hangs_past_the_wall_refuses_a_covered_call(turns_env, tmp_p
 
 
 @needs_node
-def test_a_session_whose_parent_cant_be_read_counts_as_a_subagents(turns_env, tmp_path):
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
+def test_a_session_whose_parent_cant_be_read_counts_as_a_subagents(turns_env, tmp_path, shape):
     write_config(turns_env, "[guards]\nno_nested_agents = true\n")
-    out = run_plugin(tmp_path, UNREAD_TASKS, ping=REAL_PING)
+    out = run_plugin(tmp_path, UNREAD_TASKS, ping=REAL_PING, shape=shape)
     assert out["answers"] == [NO_NESTED_AGENTS_DENY] * 2
     # And by the record, when the ping doesn't answer.
-    out = run_plugin(tmp_path, UNREAD_TASKS, ping=[sys.executable, "-c", "pass"])
+    out = run_plugin(tmp_path, UNREAD_TASKS, ping=[sys.executable, "-c", "pass"], shape=shape)
     assert out["answers"] == [seen.STAND_IN_REASONS["no_nested_agents"]] * 2
+
+
+@needs_node
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
+def test_each_shape_gives_the_ping_the_same_call(tmp_path, shape):
+    # A ping that keeps what it was given and lets the call run.
+    kept = tmp_path / "calls.jsonl"
+    keep = [sys.executable, "-c",
+            "import sys; open(sys.argv[1], 'a', encoding='utf-8')"
+            ".write(sys.stdin.read() + '\\n'); print('{}')", str(kept)]
+    out = run_plugin(tmp_path, [SHELL_RM, CHILD_TASK], ping=keep, shape=shape)
+    assert out["answers"] == [None, None]
+    calls = [json.loads(line) for line in kept.read_text("utf-8").splitlines()]
+    for call in calls:
+        assert Path(call.pop("cwd")).resolve() == tmp_path.resolve()
+    assert calls == [
+        {"tool_name": "bash", "tool_input": SHELL_RM["args"], "session_id": "main-1",
+         "tool_use_id": "c-1"},
+        {"tool_name": "task", "tool_input": CHILD_TASK["args"], "session_id": "child-1",
+         "tool_use_id": "c-1", "agent_id": "child-1"}]
+
+
+@needs_node
+def test_it_refuses_opencode_2s_shell_and_subagent_calls(turns_env, tmp_path):
+    write_config(turns_env, "[guards]\nremoval = true\nno_nested_agents = true\n")
+    cases = [SHELL2_RM, SHELL2_LS, CHILD_SUBAGENT, MAIN_SUBAGENT]
+    out = run_plugin(tmp_path, cases, ping=REAL_PING, shape="2")
+    assert out["answers"] == [removal.HARNESS_REASONS["opencode"]["T"], None,
+                               NO_NESTED_AGENTS_DENY, None]
+    # And by the record, when the ping doesn't answer.
+    out = run_plugin(tmp_path, cases, ping=[sys.executable, "-c", "pass"], shape="2")
+    assert out["answers"] == [seen.STAND_IN_REASONS["removal"], None,
+                               seen.STAND_IN_REASONS["no_nested_agents"], None]
 
 
 @needs_node
@@ -297,17 +376,20 @@ def test_setup_that_cannot_place_the_plugin_fails(some_opencode, capsys):
 
 # -- a session typed by hand and one under turns' host ------------------------------------
 
-#: OpenCode's loading rule, under node: every `*.js`/`*.ts` at the top level of
+#: OpenCode's loading rules, under node: every `*.js`/`*.ts` at the top level of
 #: `{plugin,plugins}` in the global config folder (`XDG_CONFIG_HOME`, else `.config` in
 #: the home folder), with the plugins `OPENCODE_CONFIG_CONTENT` names, deduped by file URL;
-#: none under `OPENCODE_PURE`. Each export is called and its `tool.execute.before` run on
-#: each case, as in `DRIVER`.
+#: none under `OPENCODE_PURE`. `rule` "1" is OpenCode 1's: a default export holding
+#: `server` is the plugin, else every export is one, and each runs its
+#: `tool.execute.before` on each case. `rule` "2" is OpenCode 2's: a module whose default
+#: export holds no string `id` and `setup` function is refused (`failed`), else `setup`
+#: runs with a context and the hook it registers runs on each case.
 LOADER = r"""
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-const [casesPath] = process.argv.slice(2)
+const [casesPath, rule] = process.argv.slice(2)
 const urls = []
 if (!process.env.OPENCODE_PURE) {
   const base = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'opencode')
@@ -322,18 +404,43 @@ if (!process.env.OPENCODE_PURE) {
 }
 const client = { session: { get: async ({ path: { id } }) => ({ data: { id } }) } }
 const befores = []
+const failed = []
+const ctx = {
+  location: { directory: process.cwd() },
+  session: { get: async ({ sessionID }) => ({ id: sessionID }) },
+  tool: { hook: async (name, fn) => {
+    if (name === 'execute.before')
+      befores.push((c) => fn({ tool: c.tool, input: c.args, sessionID: c.session, id: 'c-1',
+                               codemode: false, agent: 'build', messageID: 'm-1' }))
+  } },
+}
 for (const url of [...new Set(urls)]) {
   const mod = await import(url)
-  for (const fn of Object.values(mod)) {
-    const hooks = await fn({ client, directory: process.cwd() })
-    if (hooks['tool.execute.before']) befores.push(hooks['tool.execute.before'])
+  const plugin = mod.default
+  if (rule === '2') {
+    if (!plugin || typeof plugin !== 'object' || typeof plugin.id !== 'string'
+        || typeof plugin.setup !== 'function') {
+      failed.push(url)
+      continue
+    }
+    await plugin.setup(ctx)
+    continue
+  }
+  const servers = plugin && typeof plugin === 'object' && typeof plugin.server === 'function'
+    ? [plugin.server] : Object.values(mod)
+  for (const server of servers) {
+    const hooks = await server({ client, directory: process.cwd() })
+    const before = hooks && hooks['tool.execute.before']
+    if (before)
+      befores.push((c) => before({ tool: c.tool, sessionID: c.session, callID: 'c-1' },
+                                 { args: c.args }))
   }
 }
-const out = { loaded: [...new Set(urls)], answers: [] }
+const out = { loaded: [...new Set(urls)].filter((u) => !failed.includes(u)), failed,
+              answers: [] }
 for (const c of JSON.parse(readFileSync(casesPath, 'utf8'))) {
   try {
-    for (const before of befores)
-      await before({ tool: c.tool, sessionID: c.session, callID: 'c-1' }, { args: c.args })
+    for (const before of befores) await before(c)
     out.answers.push(null)
   } catch (e) {
     out.answers.push(String(e.message))
@@ -343,12 +450,12 @@ console.log(JSON.stringify(out))
 """
 
 
-def run_opencode_like(tmp_path, env, cases) -> dict:
+def run_opencode_like(tmp_path, env, cases, rule="1") -> dict:
     driver = tmp_path / "loader.mjs"
     driver.write_text(LOADER)
     cases_path = tmp_path / "cases.json"
     cases_path.write_text(json.dumps(cases))
-    done = subprocess.run([NODE, str(driver), str(cases_path)], capture_output=True,
+    done = subprocess.run([NODE, str(driver), str(cases_path), rule], capture_output=True,
                           text=True, timeout=60, env=env, cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -360,13 +467,15 @@ def hosted_env(tmp_path) -> dict:
 
 
 @needs_node
+@pytest.mark.parametrize("rule", SHAPES, ids=SHAPE_IDS)
 @pytest.mark.parametrize("who", ["by hand", "hosted"])
 def test_a_session_typed_by_hand_and_a_hosted_one_each_refuse_a_covered_call(
-        who, turns_env, tmp_path, some_opencode, capsys):
+        who, rule, turns_env, tmp_path, some_opencode, capsys):
     write_config(turns_env, "[guards]\nremoval = true\n")
     assert harness_setup.setup() == 0, capsys.readouterr()
     env = dict(os.environ) if who == "by hand" else hosted_env(tmp_path)
-    out = run_opencode_like(tmp_path, env, [SHELL_RM, SHELL_LS])
+    cases = [SHELL_RM, SHELL_LS] if rule == "1" else [SHELL2_RM, SHELL2_LS]
+    out = run_opencode_like(tmp_path, env, cases, rule)
     # Loaded once, from the user's plugin folder: the host doesn't name it again.
     assert out["loaded"] == [(plugins_dir() / opencode_plugin.PLUGIN_FILE).as_uri()]
     assert out["answers"] == [removal.HARNESS_REASONS["opencode"]["T"], None]
@@ -378,7 +487,23 @@ def test_after_removal_no_session_loads_it(turns_env, tmp_path, some_opencode, c
     assert harness_setup.setup() == 0
     assert harness_setup.teardown() == 0, capsys.readouterr()
     out = run_opencode_like(tmp_path, dict(os.environ), [SHELL_RM])
-    assert out == {"loaded": [], "answers": [None]}
+    assert out == {"loaded": [], "failed": [], "answers": [None]}
+
+
+@needs_node
+def test_opencode_2s_rule_refuses_a_plugin_with_no_default_definition(
+        turns_env, tmp_path, some_opencode, capsys):
+    # A plugin of the user's in OpenCode 1's old form, beside turns' plugin.
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    assert harness_setup.setup() == 0, capsys.readouterr()
+    mine = plugins_dir() / "mine.js"
+    mine.write_text("export const Mine = async () => ({})\n")
+    ours = (plugins_dir() / opencode_plugin.PLUGIN_FILE).as_uri()
+    out = run_opencode_like(tmp_path, dict(os.environ), [SHELL_RM], "2")
+    assert (out["loaded"], out["failed"]) == ([ours], [mine.as_uri()])
+    assert out["answers"] == [removal.HARNESS_REASONS["opencode"]["T"]]
+    out = run_opencode_like(tmp_path, dict(os.environ), [SHELL_RM], "1")
+    assert (out["loaded"], out["failed"]) == ([mine.as_uri(), ours], [])
 
 
 def resolved_plugins(env, cwd) -> list[dict]:
@@ -438,6 +563,7 @@ def test_the_row_passes_once_placed_and_is_among_opencodes_rows(some_opencode):
     opencode_plugin.place()
     row = opencode_plugin.row()
     assert row.state == "ok", row.detail
+    assert row.detail == f"in {plugins_dir()}; every OpenCode run loads it but one started with --pure"
     assert [r.name for r in opencode.rows()] == ["OpenCode binary (experimental host)",
                                                  "OpenCode plugin"]
 

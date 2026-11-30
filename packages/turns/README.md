@@ -94,13 +94,13 @@ true`:
   Claude Code's other removal stops (your working directory or a directory above it, a
   path it can't read, a shell's `-c` script) can be refused by a guard of your own at the
   ask step, below. The same rule covers Codex's shell call (`Bash`) and OpenCode's
-  (`bash`). Neither has an approval stop, so there the reason says why the command is
+  (`bash` on OpenCode 1, `shell` on OpenCode 2). Neither has an approval stop, so there the reason says why the command is
   still refused: with nobody watching, a `*` after a change of folder can delete files in
   a folder nobody checked.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
   (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex
-  0.153.0's hook gives a spawn, and `spawn_agent`; OpenCode's `task` from a child
+  0.153.0's hook gives a spawn, and `spawn_agent`; OpenCode's `task`, `subagent` on OpenCode 2, from a child
   session), and tells it to report to its parent instead.
 - **Question mode** (`turns.question-mode`, switch `guards.question_mode`): lets Claude
   Code's `AskUserQuestion` run only in a turn where you typed something that mentions a
@@ -130,7 +130,7 @@ environment, so a guard on only in certain sessions reads off there.
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
 its order. Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one
-`write` entry; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
+`write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
 call names it, not joined with its working directory, and any other call gives none.
 
@@ -248,11 +248,13 @@ child session (a subagent's) by that session's id, so no-nested-agents can tell;
 session whose parent can't be read counts as a child. It acts on the ping's first answer
 line without waiting for the ping to finish writing the record. When the ping doesn't
 answer within 10 s, exits without an answer or can't start, the plugin
-refuses a shell command with an `rm` word and a subagent's `task` call by the record of
+refuses a shell command with an `rm` word and a subagent's `task` or `subagent` call by the record of
 the last table, as the Claude Code runner does before its table, and lets every other call
 run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
 beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
-modules.
+modules. It is one default export with the id `moxi.turns.guards`, which OpenCode 1 loads
+through its `server` and OpenCode 2 through its `setup`, so an OpenCode 2 run is guarded
+as an OpenCode 1 run is; turns' OpenCode host itself starts OpenCode 1 only.
 
 `moxi install turns` places that plugin and its settings file in your OpenCode plugin
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`

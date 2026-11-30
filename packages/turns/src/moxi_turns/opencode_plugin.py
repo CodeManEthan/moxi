@@ -6,6 +6,8 @@ tool call by the guards-only ping (`guards_ping`), and refuses a call the remova
 no-nested-agents guard covers by the record of the last table when the ping doesn't
 answer. It reads the ping's command and the record's path from `SETTINGS_FILE` beside
 itself, which `write_settings` writes: `{"ping": [argv...], "guards_seen": path}`.
+The plugin is one default export that OpenCode 1 and OpenCode 2 both load, as the file's
+header says.
 
 Where. turns' setup (`place`) puts both files in the user's OpenCode plugin folder
 (`plugin_dir`): `opencode/plugins` under `XDG_CONFIG_HOME` when it is set, else under

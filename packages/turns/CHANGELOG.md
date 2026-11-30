@@ -30,6 +30,13 @@
   Windows. A run started with `--pure` loads no plugin and is unguarded.
   `moxi uninstall turns` takes the two files out and leaves OpenCode's own files
   (`opencode_plugin.place`, `opencode_plugin.remove`).
+- turns' OpenCode plugin loads on OpenCode 2 as well as OpenCode 1: it is one default
+  export with the id `moxi.turns.guards`, which OpenCode 1 loads through `server` and
+  OpenCode 2 through `setup`. OpenCode 2 refused the named export it was, with one
+  warning, and ran every tool call unguarded.
+- turns' guards know OpenCode 2's tool names beside OpenCode 1's: the removal guard
+  covers `shell` as well as `bash`, no-nested-agents `subagent` as well as `task`, and
+  `touched_files` reads OpenCode 2's `write` and `edit` by their `path` field.
 - The doctor's "OpenCode plugin" row names a plugin that is missing, or whose settings
   name a ping that isn't there. A guard on reads as running "opencode in the plugin"
   while the plugin is in place and OpenCode is installed.
