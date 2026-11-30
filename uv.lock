@@ -842,6 +842,9 @@ connector = [
     { name = "moxi-secrets", extra = ["personal-data"] },
     { name = "python-stdnum" },
 ]
+launcher = [
+    { name = "moxi-launcher" },
+]
 secrets = [
     { name = "moxi-secrets", extra = ["personal-data"] },
 ]
@@ -872,6 +875,7 @@ requires-dist = [
     { name = "moxi-cache", marker = "extra == 'cache'", editable = "packages/cache" },
     { name = "moxi-comms", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/comms" },
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
+    { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-services", marker = "extra == 'services'", editable = "packages/services" },
     { name = "moxi-turns", editable = "packages/turns" },
@@ -881,7 +885,7 @@ requires-dist = [
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["codex", "cache", "ui", "connector", "secrets", "services"]
+provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "services"]
 
 [package.metadata.requires-dev]
 dev = [
