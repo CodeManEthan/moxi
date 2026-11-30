@@ -9,9 +9,11 @@ host, and `test_codex_wrapper.py` the wrapper's own steps. Nothing here spawns c
 from __future__ import annotations
 
 import itertools
+import json
 import time
 
 import pytest
+from moxi import modules
 
 from conftest import clock_reads_warm, cursor_of, frame_kinds, wait_until
 from moxi_comms import claimfile, codex_threads, owed, paths
@@ -813,12 +815,15 @@ def test_a_later_turn_error_is_reported_after_the_completed_brief(rig, headless)
 
 def test_the_first_turn_error_survives_a_later_answer(
         rig, headless, monkeypatch):
-    from moxi_launcher import brief as launcher_brief
-    from moxi_launcher.listeners import REQUEST_ENV
+    found = modules.load("launcher", interface=4)
+    assert found.ok, found.reason
+    launcher = found.api
 
     request_id = "answer-error-answer"
-    monkeypatch.setenv(REQUEST_ENV, request_id)
-    launcher_brief.result_path(request_id).parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv(launcher.REQUEST_ENV, request_id)
+    result_path = launcher.turn_result_path(request_id)
+    assert result_path is not None
+    result_path.parent.mkdir(parents=True, exist_ok=True)
     adapter = headless()
     recorded = []
     record = adapter._record_turn_result
@@ -835,9 +840,12 @@ def test_the_first_turn_error_survives_a_later_answer(
     adapter.fake.start_turn()
     adapter.fake.end_turn("answer")
     assert wait_until(lambda: len(recorded) == 3)
-    result = launcher_brief.read(request_id)
-    assert (result.completed, result.error, result.phase,
-            result.brief_completed) == (False, "server_overloaded", "later", True)
+    assert json.loads(result_path.read_text()) == {
+        "brief_completed": True,
+        "error": "server_overloaded",
+        "outcome": "error",
+        "turn": "later",
+    }
 
 
 def test_a_session_not_found_within_the_ready_bound_fails_the_brief(rig, headless):

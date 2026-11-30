@@ -1244,23 +1244,10 @@ def test_six_rate_limited_attempts_fail_and_hold_the_lane_at_the_cap(
     assert find("k").state == "running"
 
 
-def test_answer_error_answer_through_the_adapter_settles_failed(
-        usage, brief, tmp_path, monkeypatch):
-    from moxi_comms.adapters.codex import CodexAdapter
-    from moxi_launcher.listeners import REQUEST_ENV
-
+def test_a_later_turn_error_from_the_adapter_settles_failed(
+        usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
-    monkeypatch.setenv(REQUEST_ENV, job.request_id)
-    writer = SimpleNamespace(
-        agent=SimpleNamespace(qualified="worker@project"),
-        log=SimpleNamespace(warning=lambda *args: None))
-    CodexAdapter._record_turn_result(
-        writer, "answer", phase="brief", brief_completed=True)
-    CodexAdapter._record_turn_result(
-        writer, "error", "the tool server crashed", phase="later",
-        brief_completed=True)
-    CodexAdapter._record_turn_result(
-        writer, "answer", phase="later", brief_completed=True)
+    write_later_result(job.request_id, "error", "the tool server crashed")
     end_row(job.request_id, 0)
     run_tick(usage)
     job = find("j")
