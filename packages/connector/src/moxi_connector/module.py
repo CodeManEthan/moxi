@@ -11,10 +11,12 @@ sign-in, and the tools other modules provide through the group
 #: Interface 1, `moxi_connector.provider`: what a module gives to serve its tools, and the
 #: one part of the connector a provider reaches. Interface 2 is interface 1 plus a
 #: provider's section of `startup` (`Section`, `Reading`, `Provider.section`,
-#: `SECTION_KINDS`). A provider that has the connector only through an extra reaches it
-#: through `moxi.modules.load("connector", interface=N).api`, and never imports it at its
-#: own import time.
-INTERFACES = frozenset({1, 2})
+#: `SECTION_KINDS`). Interface 3 is interface 2 plus the calling chat's session id handed
+#: to a provider and a provider's note above the sections (`Provider.on_chat_session`,
+#: `Provider.note`, `NOTE_MAX_CHARS`). A provider that has the connector only through an
+#: extra reaches it through `moxi.modules.load("connector", interface=N).api`, and never
+#: imports it at its own import time.
+INTERFACES = frozenset({1, 2, 3})
 API = "moxi_connector.provider"
 #: `moxi connector`: on, off, status, check, log, code, grants and revoke.
 CLI = "moxi_connector.cli:main"

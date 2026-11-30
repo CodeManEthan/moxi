@@ -185,6 +185,18 @@ OUTPUT = {"type": "object", "properties": {
 }, "required": ["path", "counts", "redactions", "already_filed"]}
 
 
+def render_handoff(value: Mapping[str, Any]) -> str:
+    """`handoff` text rendered only from its structured value."""
+    counts = value["counts"]
+    said = ", ".join(f"{counts[key]} {heading.lower()}" if key != "follow_ups"
+                     else f"{counts[key]} follow-up{'' if counts[key] == 1 else 's'}"
+                     for key, heading in LISTS)
+    if value["already_filed"]:
+        return (f"Already filed to your notes as {value['path']}, the newest handoff, "
+                f"which holds this same state, so nothing new was written: {said}.")
+    return f"Filed to your notes as {value['path']}: {said}."
+
+
 class BadInput(Exception):
     """An input out of its bounds: `text` names the field and the bound."""
 
@@ -590,19 +602,12 @@ class Handoffs:
         return self._answer(rel, counts, spans, already_filed=False)
 
     def _answer(self, rel: str, counts: dict, spans: int, *, already_filed: bool):
-        said = ", ".join(f"{counts[key]} {heading.lower()}" if key != "follow_ups"
-                         else f"{counts[key]} follow-up{'' if counts[key] == 1 else 's'}"
-                         for key, heading in LISTS)
-        if already_filed:
-            text = (f"Already filed to your notes as {rel}, the newest handoff, which "
-                    f"holds this same state, so nothing new was written: {said}.")
-        else:
-            text = f"Filed to your notes as {rel}: {said}."
-        return self.result(text, {"path": rel, "counts": counts, "redactions": spans,
-                                  "already_filed": already_filed})
+        value = {"path": rel, "counts": counts, "redactions": spans,
+                 "already_filed": already_filed}
+        return self.result(render_handoff(value), value)
 
 
 __all__ = ["ANNOTATIONS", "DESCRIPTION", "HANDOFFS_PER_HOUR", "HANDOFF_WRITE_S",
            "Handoffs", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT", "TITLE", "body",
            "frees_at", "header", "input_schema", "one_line", "read_input", "redact_input",
-           "slug", "stem", "unknown_projects"]
+           "render_handoff", "slug", "stem", "unknown_projects"]

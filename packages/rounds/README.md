@@ -118,6 +118,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing]` | build a stage: cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief, then tells you which of the block's rulings the operator has not been shown |
 | `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--urgent \| --lane NAME]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`) and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`). Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project that names lanes, a check that may go to one runs on the first lane free now when no place here is free now; `--urgent` keeps it here and `--lane NAME` sends it to that lane (see Lanes) |
 | `moxi rounds finish [ROUND B<n>] [--again ID]` | finish a build at its branch's tip once every gate of finish holds there: take the repo's finish lock, the ref `refs/rounds/finishing/<into>` or the repo's `lock_ref`; read again the gates a move of the target can change; run the repo's finish actions in order, each recorded under its `id` before the next starts, an action recorded `ok` or `found` at the tip not run again; a merge already on the target (made by hand, by a fast-forward of the target, or by a finish that stopped before recording it) is recorded `found` with where it landed and is not made again, and a hand merge is printed as `found hand merge <commit>:` with what it put on the target; and record the finish when the gates read on the log still hold at the tip it merged, though the branch moved since. The `merge` action merges the tip, by its commit id, into the target with a merge commit, in the checkout that has the target, or in one it adds under `worktree_dir` and removes after. A conflict is aborted and refused with the way through; a failed action is recorded, undoes nothing, and exits 1. A refusal or failure after anything was recorded names each thing done and recorded, and says the build reads merged, not finished, when its merge is on the target. A lock left by a process on this machine that has ended is cleared and recorded; any other holder is named, with the git command that clears it. A `push` pushes the target at the merge's landing, or with no merge before it the build's branch at the tip, both by commit id. A push of the target git refuses still passes when the remote's target already holds the landing, so a rerun does not fail because the target moved on there; nothing is forced, so the remote's target never moves back. To read that, finish fetches the remote's target when the repo lacks its commit, which refreshes the repo's remote-tracking branch for it (`refs/remotes/<remote>/<into>`), as a push that succeeds would; no other ref changes. A `command` runs its argv with no shell in the build's worktree, placeholders filled as for a check, its output yours, with `started` recorded before it runs. A command that started and has no result may have done its work: it is run again, saying so, when its `repeat` is true, or once with `--again ID` after you have looked at what it did; otherwise it is refused with both ways on, that and the operator's `skip-action`. `--again` is refused for any other action. An action the operator skipped for the stage is not run and counts as done. Then it cleans up: after a merge, and only while the branch is still at the tip it finished, it removes the build's worktree and scratch folder and deletes the branch with `git branch -d` (not with `keep_branch`); with no merge it removes only the scratch folder. Each removal obeys the removal rule below, and a folder the rule keeps is named with the check that kept it. Whatever the cleanup leaves is recorded on the round's log, a `finish.kept` event for each thing: the worktree or scratch folder the rule kept, and the branch whenever it stays (`keep_branch`, a kept worktree, a branch git won't delete, no merge, or a branch that moved), each with where it is and why, in the words finish prints; a checkout of the target the merge added and could not remove is recorded in the merge's own record, as its `kept`. The build is finished all the same, and a later sweep or a removal by hand records nothing more. Before anything is written, finish is refused while a process of yours uses the build's scratch folder (its working folder, an open file, an argument or an environment value), naming the process: end it or leave the folder, then finish again. A scratch folder a process came to use after that read is not moved and is left for the sweep, named with the process. Where the processes can't be read, finish says the scratch gate was not run and goes on. Last, it removes from the remote CI's own refs of the build (see `ref` and `full_ref` under Config), each named with what became of it. With no round, in a build's worktree, it finishes that build |
+| `moxi rounds merge-target [ROUND B<n>]` | in a repo that names `generated_files`: merge the build's target into its branch, in the build's worktree, rebuilding the generated files the merge left conflicted; a conflict on a source is left under way for you to resolve and stage, then run it again (see Generated files) |
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its builds (for a build not finished, the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`), questions by state, rulings, verdicts and history |
 | `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; each row of `--json` also has the round's `lead` |
@@ -691,7 +692,8 @@ any folder, one with a `/` the whole path. The target merged into the branch aft
 verdict needs no re-check when the branch gained nothing else since and the merge
 changes no path of the build and no shared path.
 
-A path on the repo's `drift_ignore` list, matched as a `shared_paths` glob is, counts in
+A path on the repo's `drift_ignore` list, or matched by its `generated_files.paths`
+(see Generated files), matched as a `shared_paths` glob is, counts in
 none of this, a lockfile included: a change to it on the target owes no re-check, and a
 merge of the target that changes it counts as verified for the build's reports, whatever
 the merge wrote there. The check on the merged tree is the net for a clash in such a
@@ -979,7 +981,10 @@ when there are any) and merges each one's joined tip, in turn and with `--no-ff`
 the target's head on a branch `queue-<M12>-<n>` in its own worktree, `<worktree_dir>/
 <repo>/.queue`. A member that conflicts is ejected with the member before it that it
 conflicts with, one a commit hook refuses with the hook's output, and one whose branch
-moved or whose build ended leaves. It pushes the candidate to its own ref (the `ci.ref`
+moved or whose build ended leaves. In a repo with `generated_files`, a merge that
+conflicts on generated files alone is rebuilt into the candidate instead, and the
+member's `queue.batch` names the paths the rebuild staged as `rebuilt` (see Generated
+files). It pushes the candidate to its own ref (the `ci.ref`
 template filled with that branch), runs `ci.local` at it, holding a place of the
 machine's check lock like a check's run, its ticket ahead of every check's in line, and
 reads its CI each minute,
@@ -1117,6 +1122,89 @@ many landings came after it unread), the last landing with its candidate's run, 
 messages no
 name received, each send named, with a fix for a name comms has never seen bound and for
 a refused credential. `--resume` lifts a pause.
+
+## Generated files
+
+A project that commits files a build makes from its sources (web bundles, a build stamp
+recording a digest of every input) sees two builds conflict on those files whenever both
+change their inputs, though their sources merge cleanly. With `generated_files` set (see
+Config), rounds rebuilds them in two merges, the ones whose result is read before it
+lands, made in a checkout rounds made: the lander's candidate build, and `moxi rounds
+merge-target` in a build's worktree.
+
+**When it applies.** A merge is rebuilt only when every path it left unmerged matches
+`paths`; one unmerged source stops it, whatever else conflicted. The trigger is a
+conflict, so it is sound only where the generated files conflict whenever both sides
+change their inputs: a stamp that records every input does that, since both sides then
+write it with different values. A project without such a file can merge stale outputs as
+clean text, and rounds does not catch that; the project's own check of its outputs is
+the net. The commands remake every output they make, not only the conflicted ones, so a
+stale output on the target, or bytes the local toolchain makes differently, land in the
+merge commit too, where the check and CI read them.
+
+**The rebuild.** In the merge's checkout, with the merge stopped: each conflicted path
+is written as git's merge left it (`git checkout -m`, conflict markers and all), so
+bytes a hand build or a killed rebuild left there count for nothing; every process an
+earlier rebuild there left running is ended (each command runs with a tag in its
+environment, and the tag's file in the checkout's git folder outlives a killed rounds
+process); `commands` run in order within `timeout_s`; every path they changed must match
+`paths` (one outside it is a source they wrote, and fails the rebuild) and every
+conflicted path must have been removed, or rewritten with no conflict markers left; the changed paths are staged and the
+merge committed with `git commit -m`, its message the clean merge's. That runs the
+repo's `pre-commit`, `prepare-commit-msg`, `commit-msg` and `post-commit` hooks, not a
+merge's `pre-merge-commit` and `post-merge`, and a hook that refuses fails the rebuild.
+With the `repo` extra installed and repo's commit-proof piece registered in the repo, the
+commit carries the `Commit-Check:` line `moxi repo rules` gives for its staged tree;
+otherwise it carries none.
+
+**In the lander**, a member whose merge into the candidate conflicts on generated files
+alone is rebuilt and stays in the batch; a later member's rebuild runs on the candidate
+with the earlier ones in it. A rebuild that fails gives the conflict's outcome: the merge
+is aborted, the worktree cleaned with `git clean -fdq` (ignored files such as
+`node_modules` stay), and the member ejected for the conflict, the reason naming the
+failure and the record holding the failing step's output. The candidate's CI reads the
+rebuilt bytes as it reads any candidate.
+
+**`moxi rounds merge-target [ROUND B<n>]`** merges the target into the build's branch in
+the build's worktree (the one commission made, wherever it is run from; with no
+arguments, the build on the branch checked out where it is run). It reads the target's
+head from its local branch. A clean merge git commits; a conflict on generated files
+alone is rebuilt and committed with the message `Merge branch '<target>' into <branch>`.
+A conflict on a source is left under way as git left it, with the unmerged sources and
+generated files named: resolve and `git add` the sources, then run it again, and it
+rebuilds the generated files (always, on a continuing run, since the outputs git merged
+may not match the sources you resolved) and commits the merge. A rebuild that fails
+commits nothing and changes nothing of yours: what the merge left is saved before the
+rebuild, every index entry (a conflicted path's stages among them), the bytes of each
+path that differs from the index and the untracked files, and put back after the
+failure, even when a hook refused after the rebuild was staged. So the merge stays
+under way with your staged resolution, and the generated files are as git's merge left
+them; fix the sources and run it again, or `git merge --abort`. It refuses, doing
+nothing, in a repo with no `generated_files` (merge by hand there), when the worktree is
+not the build's or has another branch checked out, while a rebase, cherry-pick or revert
+is under way or a merge of anything but the target or a commit under it, with no merge
+under way when the worktree holds any change, with one under way when a source is still
+unmerged or a change outside `paths` is not staged, and when a process of an earlier
+rebuild there can't be ended. A merge under way of an older commit of the target (the
+target moved on after it began) is finished as that commit's merge: it names the commit
+merged and the target's head, and running it again merges the rest. It records nothing;
+it exits 0 when the branch holds the target, 1 when it left a conflict or a failed
+rebuild or the target moved on past the commit it merged, and 3 when refused.
+
+What reads merge-target's merge before it lands is the build's own check at its tip,
+which finish requires: in a queue project the scoped check, then the candidate's CI; in a
+project that lands by finish (`land = "finish"`), `moxi rounds check` (the repo's
+declared check, or its CI). In a repo with `generated_files`, the commission block lists
+`moxi rounds merge-target` among the builder's commands, and every text that tells a
+builder to merge the target (finish's drift and target gates, its refusal of a
+conflicted merge, the lander's ejection and its message after a landing) names it.
+
+**What never rebuilds.** finish's own merge action lands with no CI run of its own, in
+whichever checkout has the target checked out, often your own, so it never rebuilds: a
+conflict there is refused as before, pointing at `moxi rounds merge-target`. Nor does a
+hand `git merge`. Drift leaves out every path `paths` matches, as it leaves out
+`drift_ignore`'s: two builds that change different sources of one page meet on its
+outputs alone, which a merge rebuilds, and owe no re-check for that.
 
 ## Dropping a round
 
@@ -1437,6 +1525,21 @@ ledger every build appends to: `drift_ignore = ["docs/ledger.tsv"]`. A path on t
 list wins over the lockfiles and `shared_paths`. Each entry is relative to the repo's
 root, written with `/`; one that is empty, holds a backslash, starts with `/` or `./`,
 or would match every path is refused.
+
+A project's `generated_files` names the files a merge rebuilds instead of conflicting
+on them (see Generated files): `paths`, globs of the paths its commands write, held to
+`drift_ignore`'s rules and matched as its globs are; `commands`, command lines run in
+order in the merge's checkout, each split as a check's command is and run with no shell,
+its first word found on `PATH` (so `npm` finds `npm.cmd` on Windows); and `timeout_s`,
+the seconds all of them together may run, 300 by default. It has no `defaults` entry,
+and with none every merge behaves as it would without it. The config check refuses any
+other key, `paths` that is not a non-empty list of such globs, and `commands` that is
+not a non-empty list of command lines:
+
+```toml
+[projects.web-app]
+generated_files = { paths = ["packages/*/dist/*", "build-stamp.txt"], commands = ["npm ci --prefer-offline", "npm run build"], timeout_s = 300 }
+```
 
 A project's `private_files` lists files its repo neither tracks nor shows, such as an
 `AGENTS.md` the repo's `.git/info/exclude` hides, each a literal path relative to the
@@ -2094,8 +2197,8 @@ moxi install rounds
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds rounds beside it, with the projects module it needs, offers its optional
-extras, `notes`, `turns`, `ui`, `comms`, `connector`, `secrets` and `sessions`, and offers
-to place its skill. The repository's README, at
+extras, `notes`, `turns`, `ui`, `comms`, `repo`, `connector`, `secrets` and `sessions`,
+and offers to place its skill. The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules.
 

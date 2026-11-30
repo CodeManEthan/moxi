@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from connector_kit import API, HOST, call, make_root, token
+from connector_kit import API, HOST, call, call_async, make_root, token
 from moxi_dev.testing import assert_no_raw_times, time_settings
 from notes_kit import add_project, configure, no_projects, repo
 
@@ -346,11 +346,10 @@ def test_two_calls_at_once_with_one_title_file_two_notes(root):
     [tool] = [t for t in provider.tools if t.name == "handoff"]
 
     async def both():
-        from connector_kit import Ctx
-        return await asyncio.gather(tool.call(dict(BASIC), Ctx()),
-                                    tool.call({**BASIC, "done": ["other"]}, Ctx()))
+        return await asyncio.gather(call_async(tool, dict(BASIC)),
+                                    call_async(tool, {**BASIC, "done": ["other"]}))
 
-    first, second = asyncio.run(both())
+    (first, _), (second, _) = asyncio.run(both())
     assert not first.is_error and not second.is_error
     assert first.structured["path"] != second.structured["path"]
     assert len(_notes(root)) == 2
@@ -361,11 +360,10 @@ def test_two_calls_at_once_with_one_input_file_one_note(root):
     [tool] = [t for t in provider.tools if t.name == "handoff"]
 
     async def both():
-        from connector_kit import Ctx
-        return await asyncio.gather(tool.call(dict(BASIC), Ctx()),
-                                    tool.call(dict(BASIC), Ctx()))
+        return await asyncio.gather(call_async(tool, dict(BASIC)),
+                                    call_async(tool, dict(BASIC)))
 
-    first, second = asyncio.run(both())
+    (first, _), (second, _) = asyncio.run(both())
     assert first.structured["path"] == second.structured["path"]
     assert sorted([first.structured["already_filed"],
                    second.structured["already_filed"]]) == [False, True]

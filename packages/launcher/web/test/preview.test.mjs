@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { NO_PRESET } from "../src/panel.ts";
+import { NO_PRESET, parsePreview } from "../src/panel.ts";
 import { launchRequest, runMenu } from "../src/prompt-model.ts";
 import {
-  briefOwner, DONT_SEND, inlineBrief, PREVIEW, PREVIEW_SAYS, previewEntry, SEND_TOO, sendForAt, sentRows,
+  briefOwner, DONT_SEND, inlineBrief, PREVIEW, PREVIEW_SAYS, previewEntry, previewIdentity, SEND_TOO, sendForAt, sentRows,
 } from "../src/preview-model.ts";
 
 const field = (name, extra = {}) => ({ name, type: "string", default: null, values: null, ...extra });
@@ -104,4 +104,18 @@ test("with Send it too, the box's text or a brief file is the first turn in the 
                               [], ["brief"]);
   assert.equal(filed.values.brief_file, "notes/first.md");
   assert.equal(filed.leave_out.includes("brief"), true);
+});
+
+test("previewIdentity returns the resolved comms identity when set and null when absent", () => {
+  const named = parsePreview({ refused: [], argv: ["claude"], identity: "kestrel-helper", identity_filled: true });
+  assert.equal(previewIdentity(named), "kestrel-helper");
+  const unnamed = parsePreview({ refused: [], argv: ["claude"], identity: null, identity_filled: false });
+  assert.equal(previewIdentity(unnamed), null);
+});
+
+test("previewIdentity shows a name bound in a scope as name@scope", () => {
+  const scoped = parsePreview({ refused: [], argv: ["claude"], identity: "kestrel-lead", scope: "kestrel",
+                                identity_filled: true });
+  assert.equal(scoped.identity, "kestrel-lead");
+  assert.equal(previewIdentity(scoped), "kestrel-lead@kestrel");
 });

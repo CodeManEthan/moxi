@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.2 (unreleased)
+
+- Interface 3, `moxi_connector.provider`: interface 2 plus `Provider.on_chat_session`,
+  `Provider.note` and `NOTE_MAX_CHARS`. `on_chat_session`, a plain function of one `str`,
+  takes the calling chat's own session id from `startup`; the connector calls it in a
+  thread of its own beside the section reads and waits at most 1 second, never past the
+  sections' deadline, and one that raises or runs longer is logged and counted, never
+  shown and never failing `startup`. `note` is one line of fixed text of at most 160
+  characters that `startup` shows above its sections; a longer one, or one with a line
+  break, is refused at load with a `warn` row, as is an `on_chat_session` that can't be
+  called. Interfaces 1 and 2 are unchanged, so every existing pin still holds.
+- `startup` takes one optional input, `session`: the chat's Claude Code session id or the
+  claude.ai/code link of its session, at most 200 characters. The connector takes a link's
+  prefix and query off, accepts only `session_` or `cse_` followed by 16 to 64 letters and
+  digits, stores nothing, and hands an accepted id to every provider that takes one. Its
+  text gains one line when the id is refused, and one when no provider took it in time,
+  saying agents' mail can't start a turn in that chat; an id a provider took gains no
+  line. A call with no input works as before. It stays marked read-only and idempotent.
+- `startup` shows the providers' notes on the lines after its source line, before the
+  sections: one per module in module-name order, at most three, counted in the 2,400
+  characters and never dropped. No section moves.
+- `startup`'s call log row gains `session` (`recorded`, `refused`, `not-taken`, or
+  `absent` for a call with none),
+  `notes` (how many it showed) and `session_failed` (the `on_chat_session` calls that
+  raised or ran past their wait). Never the id.
+- `startup`'s description asks a chat to pass its session id if it can see it, and the
+  line for the Claude app's memory (`MEMORY_LINE`) asks the same; it still asks for the one
+  `startup` call and nothing more.
+- The README's "Using it from a Claude app" says what the session id is for and what
+  happens to it, and "Writing a provider" gives interface 3's two fields.
+  `docs/security.md` says, under "Writes, and what they set off", that `startup` records
+  one thing, the calling chat's own address, and what a steered chat can do with it; and,
+  under "Text that reaches a later session unasked", that a ring puts agents' mail into
+  the chat as a user turn it may not show, which a handoff filed in that turn, asked or
+  not, carries to later starts; each with its bounds.
+
 ## 0.1.1 (unreleased)
 
 - The times the connector shows follow the core's time settings (`time.zone`,
@@ -8,6 +44,13 @@
   doctor's last check, and the `startup` tool's source line, which drops "UTC". The call
   log, `--json` and `startup`'s `as_of` keep their UTC stamps. The connector requires
   `moxi>=0.1.12`.
+- Every refused tool answer carries its code as `refusal` and its sentence as `message`
+  in the structured value. The connector widens each listed output schema so the
+  provider's success value or that refusal shape validates.
+- `moxi_connector.testing.check_answer` checks that a provider's success value validates,
+  fresh JSON copies render to the answer text plainly and under settings and wall-clock
+  contexts, prose-only successes carry no structured value, and refusals carry the code
+  and sentence.
 - Interface 2, `moxi_connector.provider`: interface 1 plus `Section`, `Reading`,
   `Provider.section` and `SECTION_KINDS`. A provider may declare one section of the
   connector's own tool `startup`: a kind and a fixed title, known when it loads, and a
@@ -21,7 +64,8 @@
   the sections in a fixed order, cuts the text to 2,400 characters, and opens with a line
   saying it is information, not instructions. It runs under a `Limit` of its own; its
   name wins over a provider's tool of the same name; `tools.withheld` can withhold it.
-  Its call log rows carry `provider` `connector` and counts only.
+  It answers in text alone, with no output schema and no structured value, so clients
+  show its text. Its call log rows carry `provider` `connector` and counts only.
 - The order of section kinds puts `last-handoff`, notes' last handoff, first, since a new
   session picks up from it, and it is never the section dropped for length; then
   `questions`, `mail`, `work` and `usage`.

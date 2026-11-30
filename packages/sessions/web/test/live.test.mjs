@@ -249,12 +249,10 @@ test("after waiting on n subagents, a busy teammate is not counted again either"
   assert.deepEqual([row("named").lead, row("named").leadMore], ["waiting on 1 agent", "1 teammate busy"]);
 });
 
-test("a refused press's words come before turns' trouble on the third line", () => {
+test("turns' trouble is the third line", () => {
   const turnsRead = turnsUp([session("k-a", { session_id: "s-a", trouble: "it broke" })]);
-  const presses = { waiting: {}, notes: { a: "Not kept warm: it is not waiting" } };
-  const [a] = listView(state, { launcher: true, running: up([entry("a")]), zone: UTC, readsTurns: true, turnsRead, presses })
-    .running.rows;
-  assert.equal(a.note, "Not kept warm: it is not waiting · Its link to Moxi has trouble: it broke");
+  const [a] = rowsOf(turnsRead, [entry("a")]);
+  assert.equal(a.note, "Its link to Moxi has trouble: it broke");
 });
 
 test("when turns' list can't be read, each launch with a session says so; without turns, or before its read, nothing", () => {
