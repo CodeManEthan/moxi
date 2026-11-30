@@ -367,6 +367,7 @@ HEADER = lb.Out("table", items={
 #: read ended: `start`, `limit` or null) and the records, oldest first.
 WINDOW = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "harness": _TEXT,
     "session": _TEXT,
     "agent": _MAYBE,
@@ -478,6 +479,7 @@ _GROUPS = lb.Out("list", items=GROUP)
 #: `/api/list` (see the module).
 LIST = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "now": lb.Out("float"),
     "today": _TEXT,
     "home": _MAYBE_PATH,

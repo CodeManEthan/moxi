@@ -501,9 +501,9 @@ ROLE_LABELS = {"user": "User", "assistant": "Assistant", "system": "System",
 
 def harness_label(name: str) -> str:
     """Harness `name` as the core's harness table names it."""
-    from moxi import harnesses
+    from moxi.harnesses import display_name
 
-    return harnesses.display_name(name)
+    return display_name(name)
 #: A synthetic message's first line is shown up to this many characters.
 SYNTHETIC_CUT = 200
 #: What a row with no time shows in the time's place.

@@ -10,7 +10,7 @@
 //
 // Every string here goes into the page as text.
 
-import { charCount, cutAt, fmtCount, HARNESS_LABELS, isHarness, routeOf } from "./views.ts";
+import { charCount, cutAt, fmtCount, harnessLabel, isHarness, routeOf } from "./views.ts";
 import type { FeedState } from "./views.ts";
 import type { FoldersAnswer, Group, ListAnswer, ListRow, MoreAnswer, Root } from "./list-feed.ts";
 import { countedKinds, factOf, lastAt, leadOf, ordered, whereText } from "./running.ts";
@@ -556,7 +556,7 @@ export const REST_MAX = 300;
 
 /** A harness as a sentence names it: `Claude Code`; one the page does not know, as sent. */
 export function harnessWords(harness: string): string {
-  return isHarness(harness) ? HARNESS_LABELS[harness] : harness;
+  return harnessLabel(harness);
 }
 
 /** A folder's last segment: `proj-a` for `/work/proj-a/`. */

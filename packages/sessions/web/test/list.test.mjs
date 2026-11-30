@@ -9,6 +9,7 @@ import {
   sessionPath, SHOW, showMore, showMoreProgram, shownRow, START_ONE, subagentsLead, timeWords, toggleOpen, toggleProgram,
   UNDATED,
 } from "../src/list.ts";
+import { setHarnessNames } from "../src/harness-names.ts";
 
 // -- fixtures -----------------------------------------------------------------------------------
 
@@ -269,6 +270,8 @@ test("a start is worded against the server's day: today, yesterday, then its dat
 });
 
 test("a blank name is no name, a folder is its last segment, and each harness has its words", () => {
+  setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                    grok: "Grok Build", copilot: "Copilot CLI" });
   assert.deepEqual(rowName(row("s1", NOW, { name: "  ", started: null }), TODAY, UTC), { name: "proj-a", where: null });
   assert.deepEqual(rowName(row("s1", NOW, { name: " plan ", folder: "" }), TODAY, UTC), { name: "plan", where: null });
   assert.equal(lastSegment("/work/proj-a/"), "proj-a");
@@ -277,6 +280,9 @@ test("a blank name is no name, a folder is its last segment, and each harness ha
   assert.equal(rowName(row("t1", NOW, { harness: "codex", folder: null, started: null }), TODAY, UTC).name, "Codex session");
   assert.equal(rowName(row("o1", NOW, { harness: "opencode", folder: null, started: null }), TODAY, UTC).name, "OpenCode session");
   assert.equal(harnessWords("gemini"), "gemini");
+  assert.equal(harnessWords("grok"), "Grok Build");
+  assert.equal(harnessWords("copilot"), "Copilot CLI");
+  assert.equal(harnessWords("unlisted"), "unlisted");
 });
 
 test("a row is never named by its id or by anything said in it", () => {

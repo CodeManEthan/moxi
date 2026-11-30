@@ -229,9 +229,9 @@ def _with_archives(item: Retention, env: Mapping[str, str] | None = None) -> Ret
 
     from .archives import archive_dirs
 
-    from moxi import harnesses
+    from moxi.harnesses import display_name
 
-    label = harnesses.display_name(item.harness, env)
+    label = display_name(item.harness, env)
     try:
         asked_dirs = archive_dirs(item.harness)
     except ConfigError as exc:
