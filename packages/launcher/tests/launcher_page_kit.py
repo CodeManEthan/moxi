@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 from moxi import modules, proc
+from moxi_dev.testing import console_script
 
 from moxi_launcher import store
 
@@ -39,7 +40,7 @@ LAUNCHES = "/m/launcher/api/launches"
 #: The harnesses the fake stands in for.
 HARNESSES = ("claude", "codex")
 
-FAKE = """#!{python}
+FAKE = """
 import json, os, sys, time
 record = {{"argv": sys.argv, "cwd": os.getcwd()}}
 tmp = os.path.join({seen!r}, ".%d.tmp" % os.getpid())
@@ -67,10 +68,8 @@ class Harness:
         self.bin.mkdir(parents=True, exist_ok=True)
         self.seen.mkdir(parents=True, exist_ok=True)
         for name in HARNESSES:
-            path = self.bin / name
-            path.write_text(FAKE.format(python=sys.executable, seen=str(self.seen),
-                                        stay_s=STAY_S if stay else 0))
-            path.chmod(0o755)
+            console_script(self.bin, name, FAKE.format(seen=str(self.seen),
+                                                       stay_s=STAY_S if stay else 0))
 
     def runs(self) -> list[dict]:
         """What each run recorded, in no set order."""

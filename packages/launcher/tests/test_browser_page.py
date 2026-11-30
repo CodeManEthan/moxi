@@ -25,7 +25,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets, queue_store, targets
+from moxi_launcher import catalog, cli, presets, queue_store, targets
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -235,19 +235,19 @@ def test_a_field_typed_as_the_panel_draws_again_is_still_sent(ui_shell, ui_page,
 PRESETS_FILE = """\
 [seat.planner]
 model = "opus"
-cwd = "{work}"
-add_dir = ["{work}"]
-brief = "{brief}"
+cwd = {work}
+add_dir = [{work}]
+brief = {brief}
 
 [seat.coder]
 harness = "codex"
-cwd = "{work}"
+cwd = {work}
 profile = "fast"
 
 [seat.runner]
-cwd = "{work}"
+cwd = {work}
 target = "headless"
-brief = "{brief}"
+brief = {brief}
 """
 
 
@@ -260,7 +260,8 @@ def seats(ui_shell, tmp_path):
     work.mkdir()
     file = presets.path(env=ui_shell.env)
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(PRESETS_FILE.format(work=work, brief=BRIEF))
+    file.write_text(PRESETS_FILE.format(work=catalog.toml_literal(work),
+                                        brief=catalog.toml_literal(BRIEF)))
     yield work
     file.unlink()
 
@@ -509,7 +510,7 @@ def test_a_past_go_session_resumes_only_with_a_brief_which_its_command_carries(u
     past.get_by_label("Brief", exact=True).fill("Carry on.")
     ui_press(resume)
     expect(past.locator("[data-copy]")).to_have_text(
-        f"moxi launcher resume {sid} --brief 'Carry on.'")
+        cli.command_line(["moxi", "launcher", "resume", sid, "--brief", "Carry on."]))
 
 
 # --- a press after a topic value ------------------------------------------------------------
