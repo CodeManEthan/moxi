@@ -443,8 +443,20 @@ def test_no_session_reads_as_listed_and_empty():
     assert status == 200
     assert {k: v for k, v in data.items() if k not in ("now", "reach")} == {
         "listed": True, "detail": None, "home": os.path.expanduser("~"), "sessions": [],
-        "harness_names": {"claude": "Claude Code", "codex": "Codex",
-                          "opencode": "OpenCode"}}
+        "harness_names": {}}
+
+
+def test_returned_harnesses_carry_their_table_names():
+    from moxi import config
+
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude"}, {"name": "codex"},
+        {"name": "copilot", "display_name": "Copilot CLI"},
+    ], by="test")
+    value = {"sessions": [{"harness": "grok"}, {"harness": "copilot"},
+                           {"harness": "unlisted"}]}
+    assert pagehandlers._named(value)["harness_names"] == {
+        "grok": "Grok Build", "copilot": "Copilot CLI", "unlisted": "unlisted"}
 
 
 def test_sessions_are_newest_first(make_endpoint):

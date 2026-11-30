@@ -72,7 +72,7 @@ def sessions(call: Any) -> dict[str, Any]:
 def _named(value: dict[str, Any]) -> dict[str, Any]:
     from moxi.harnesses import display_name
 
-    names = ("claude", "codex", "opencode")
+    names = dict.fromkeys(row["harness"] for row in value["sessions"])
     return {**value, "harness_names": {name: display_name(name) for name in names}}
 
 
