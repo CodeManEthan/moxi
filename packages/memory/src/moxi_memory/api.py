@@ -19,9 +19,9 @@
   `automatic` or `on-demand`.
 * `SUBCONSCIOUS_ROUTE_ENV`: the variable a launch stamps with the route a session's
   recalls run on; a session with the mode's stamp and none of this runs `subagent`.
-* `SUBCONSCIOUS_FORK_ENV`: the variable a recall's slot fork carries, set to the
-  recall's id. The launcher leaves a session that carries it out of park, crash
-  discovery and restore.
+* `SUBCONSCIOUS_FORK_ENV`: the variable a recall's fork carries, set to the recall's
+  id. The launcher leaves a session that carries it out of park, crash discovery and
+  restore.
 
 Reading a session is sessions' (`moxi sessions read`), not memory's: a hit names its
 harness, session and time for that.

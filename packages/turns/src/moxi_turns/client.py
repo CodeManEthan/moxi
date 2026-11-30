@@ -471,6 +471,52 @@ class Session:
                              "something turns cannot read")
         return dict(values)
 
+    # -- invocations ------------------------------------------------------------------
+
+    def report_accepted(self, invocation: str) -> dict[str, Any]:
+        """Announce an accepted report for `invocation` to this session, the one that
+        fired it. Answers `{state, end}`: `state` `in-flight` when the report may be
+        posted, `ended` with the end it already had, or `unknown`. Raises `TurnsError`."""
+        return self._invocation_call("report.accepted", {"invocation": invocation})
+
+    def report_ended(self, invocation: str, end: str, reason: str | None = None, *,
+                     by: str | None = None) -> dict[str, Any]:
+        """Tell this session an end of `invocation`. Answers `{taken, state, end}`:
+        `taken` true when this end is its end. Raises `TurnsError`."""
+        return self._invocation_call("report.ended", {
+            "invocation": invocation, "end": end, "reason": reason, "by": by})
+
+    def launched(self, invocation: str, launch: str | None, *,
+                 session_id: str | None = None) -> dict[str, Any]:
+        """Tell this session the child of `invocation` was launched: its launch id and,
+        when known, its session id, which this session's endpoint then watches.
+        Answers `{taken, state, end}`. Raises `TurnsError`."""
+        return self._invocation_call("launched", {
+            "invocation": invocation, "launch": launch, "session_id": session_id})
+
+    def invocation(self, invocation: str) -> dict[str, Any]:
+        """Read `invocation`'s state in this session, writing nothing. Answers `{state,
+        end}`: `state` `open`, `in-flight`, `ended` (with its end) or `unknown`. Raises
+        `TurnsError`."""
+        return self._invocation_call("invocation", {"invocation": invocation})
+
+    def report(self, text: str) -> dict[str, Any]:
+        """Hand this session's report to its endpoint, which keeps it for the check at
+        the session's Stop. Answers `{held, reason, invocation}`: `held` true with
+        `reason` `held for check`, or false with `no-report-owed`. Raises `TurnsError`."""
+        raw = self._read(self._short, "report", READ_S, {"text": text})
+        if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered report with "
+                             f"{raw!r}", why="unreadable")
+        return raw
+
+    def _invocation_call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        raw = self._read(self._short, method, READ_S, params)
+        if not isinstance(raw, dict) or not isinstance(raw.get("state"), str):
+            raise TurnsError(f"the endpoint at {self.address} answered {method} with "
+                             f"{raw!r}", why="unreadable")
+        return raw
+
     def codex_limits(self, *, cached: bool = False,
                      timeout_s: float = READ_S) -> dict[str, Any]:
         """A Codex host's `usage.codex_limits`: `{payload, received_at}` read from its
@@ -507,8 +553,10 @@ class Session:
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, ref: str | None = None,
                 by: str | None = None, senders: Iterable[str] = (),
-                keep: bool = False) -> Delivery:
-        """Hand `text` to the session as the next input. With `only_if_idle` it starts a
+                keep: bool = False, report: str | None = None) -> Delivery:
+        """Hand `text` to the session as the next input. `report` is the invocation id of
+        a child's accepted report this text carries: the endpoint places it by that id
+        (into the prompt holding for it) and may settle the delivery at once. With `only_if_idle` it starts a
         turn only when none is open, and `if_turn_number`, `refuse_draft` and
         `refuse_agents` add their checks; without it those are a `ValueError`. `ref` is
         the caller's own name for the delivery (at most 256 bytes as UTF-8), echoed on
@@ -531,17 +579,21 @@ class Session:
         if only_if_idle:
             params.update(only_if_idle=True, if_turn_number=if_turn_number,
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents)
+        if report is not None:
+            params["report"] = report
         return self._hand("deliver", params, ref, keep=keep)
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
-              senders: Iterable[str] = ()) -> Delivery:
+              senders: Iterable[str] = (), report: str | None = None) -> Delivery:
         """Hand `text` into the turn now running. A session with no turn running refuses
-        it `idle`. `by` and `senders` are as `deliver`'s."""
+        it `idle`. `by`, `senders` and `report` are as `deliver`'s."""
         _check_text(text)
         ref = check_ref(ref)
         params: dict[str, Any] = {"text": text, **_asker(by, senders)}
         if ref is not None:
             params["ref"] = ref
+        if report is not None:
+            params["report"] = report
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,

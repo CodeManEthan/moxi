@@ -11,7 +11,7 @@ import pytest
 from moxi import paths, terminal, units
 from moxi.doctor import Row
 
-from moxi_launcher import catalog, doctor, joiner, presets, rotation, store
+from moxi_launcher import catalog, doctor, joiner, live, presets, rotation, store
 
 from test_catalog import FakeHarness, expected_flags, help_text, matching
 from test_keepwarm import SID, launched
@@ -114,6 +114,26 @@ def test_the_announcement_names_these_rows():
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
     assert catalog.HARNESSES == ("claude", "codex", "grok", "muse")
+
+
+def test_a_live_child_of_a_crashed_parent_offers_its_end_repair(log, monkeypatch):
+    store.insert(log, request_id="parent", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id="parent-sid")
+    store.insert(log, request_id="child", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id="child-sid", child_of="parent-sid", child="sub",
+                 lifetime="until-report")
+    log.execute("UPDATE launches SET endpoint = CASE request_id "
+                "WHEN 'parent' THEN '100@1' ELSE '200@2' END "
+                "WHERE request_id IN ('parent', 'child')")
+    log.commit()
+    monkeypatch.setattr(live, "alive", lambda row: row.request_id == "child")
+    monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
+    [row] = list(doctor.child_rows())
+    assert (row.name, row.state, row.fix) == (
+        "child.child", "warn", "moxi launcher end-child child")
+    assert "parent session parent-sid ended" in row.detail
 
 
 # -- queue.path -------------------------------------------------------------------------

@@ -162,8 +162,8 @@ def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page)
     access.click()
     expect(access).to_have_attribute("aria-expanded", "true")
     subs = panel.locator('[data-body="access"] button[data-sub]')
-    assert subs.evaluate_all("found => found.map((one) => one.dataset.sub)") == ["access/Mode", "access/Reach"]
-    assert subs.locator(".sum").all_inner_texts() == ["defaults", "defaults"]
+    assert subs.evaluate_all("found => found.map((one) => one.dataset.sub)") == ["access/Mode", "access/Reach", "access/Tool limit"]
+    assert subs.locator(".sum").all_inner_texts() == ["defaults", "defaults", "defaults"]
     # The body sits between its group's line and the next group's.
     body = panel.locator('[data-body="access"]').bounding_box()
     assert access.bounding_box()["y"] < body["y"] < group(panel, "tools").bounding_box()["y"], body

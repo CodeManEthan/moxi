@@ -397,6 +397,142 @@ text never sent, with its warnings, or the refusal with every problem the check 
 `POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
 only: the phone's gateway reaches neither.
 
+### Tool limits
+
+Two rows limit what a session may do, a child preset's included. `tool_limit` is `none`
+(the default), `read-only`, or `listed`; with `listed`, `tool_limit_list` holds the list,
+each entry one of:
+
+- `read`: read a file's text;
+- `search`: find files by name, or lines by their text;
+- `edit`: write or change a file inside the session's starting folder;
+- `command:<words>`: run a command that starts with these words, word for word.
+
+`read-only` is the list `["read", "search"]`. Every list also allows the harness's
+bookkeeping call (Claude Code's `TodoWrite`). A list is written once and means the same
+calls on every harness: turns keeps the map from each entry to each harness's calls. A
+shell command is allowed only when it is a plain pipeline (no redirection, substitution,
+chaining or background) whose every command an entry allows: `read` allows `cat`, `head`,
+`tail`, `wc` and `cut`, `search` allows `grep` and `ls`.
+
+On Claude Code a limit composes `--permission-mode dontAsk` with `--allowedTools` naming
+the tools the list allows, over whatever the launch's rows set, and stamps the list for
+turns' tool-list guard, which refuses every call the list does not allow and fails
+closed. They are permission flags, not the tool set, so a fork keeps its parent's tool
+definitions and prompt cache. The launch records the rows as asked, so a fork or a replay
+composes the limit again. A limit needs turns. On Codex both forms are refused
+`not-yet` for now.
+
+A launch is refused at check with nothing written for an entry outside the form
+(`tool-list-entry`), an entry the map can't express on the launch's harness
+(`tool-list-unmapped`, such as a command on a Claude Code with no Bash), a
+`tool_limit_list` without `listed`, a `listed` with no list, and a limit typed beside a
+row it composes (`--permission-mode` or `--allowed-tools` on Claude Code). A child that
+owes a report always has `command:moxi turns report` added to its list, so a limit never
+stops it reporting.
+
+### Child presets
+
+A child preset is a saved setup for a session another session launches: what it starts
+from, where it runs, what it is told, when it starts, how its report comes back and how
+long it lives. It is a third kind of preset, a `[child.NAME]` table in the same
+`presets.toml`:
+
+```toml
+[child.reviewer]
+target = ["slot"]
+trigger = "prompt-submit"
+hold = "until-report"
+delivery = "with-prompt"
+lifetime = "until-report"
+brief = "Read the agent's last answer and list any claim it did not check."
+
+[child.reviewer.report]
+to = "parent"
+
+[seat.planner]
+harness = "claude"
+
+[seat.planner.child.reviewer]   # turns the child on for this seat
+hold_cap_s = 60                 # a key here wins over the saved preset's
+```
+
+A name is the user's `[child.NAME]` first, else a child preset an installed module ships
+in the `moxi.launcher.presets` entry point group (each entry names a TOML file in the
+module's package holding `[child.NAME]` tables). A name two modules ship is refused for
+both (`child-conflict`) until you save your own table of it; your table of a shipped
+name replaces the shipped one whole. `from = "NAME"` starts a child preset from another,
+one level deep, its own keys winning key by key, its `report` table's too.
+
+A child is on for a launch when its name is in the launch's nested tables:
+`[seat.S.child.NAME]` or `[project.P.child.NAME]` for every launch of that preset,
+`[defaults.child.NAME]` for every launch, or `--child NAME` (repeatable) for one launch
+with its saved settings. `--leave-out child.NAME` takes one out. The layers resolve as
+rows do: the saved preset, then `[defaults.child.NAME]`, then the preset's nested table.
+An empty nested table turns the child on as saved. Installing a module that ships a child
+preset turns nothing on.
+
+A child on for a launch is checked with the launch, and a problem refuses the launch with
+nothing written: an unknown name (`unknown-child`), a key no child takes or a value of
+the wrong type or range (`child-key`), a row a fork copies from its parent set on a fork
+(`child-fork-row`: a fork copies those rows so it reads the parent's prompt cache), a
+module or condition the child needs and the machine lacks (`child-needs`: a report to
+the parent needs comms and turns, a slot target needs slots running here, a `brief_from`
+its module, and the modules in its own `requires`), a report to a parent the launch
+doesn't have (`child-no-parent`) or to a caller it doesn't have (`child-no-caller`), and
+a value this version can't run yet (`not-yet`). Each refusal names the child and hints
+`--leave-out child.NAME`. A child the launch leaves off is never checked. The launch row
+records each child on, with every key resolved, under `children` in its values.
+
+A child's brief is `brief` (text), `brief_file` (read at launch), or `brief_from =
+"<module>.<name>"`: a brief builder a module registers in the `moxi.launcher.briefs`
+entry point group, as `<module>.<name> = "package.module:function"`. The builder is
+called with the trigger's facts (the prompt's text, the parent's session id, harness and
+folder, the child's name) and returns the brief's text, or None to launch no child this
+time. It may run for the child's `hold_cap_s` while the child holds the prompt, else 30
+seconds; one that raises or runs past that launches nothing and is logged. A `brief_from`
+naming no registered builder is refused at check. A session child is named
+`<name>-<parent's session name>`.
+
+A child with `trigger = "prompt-submit"` fires at each prompt of its parent that its
+`trigger_prompts` admits: `own`, the prompts you type, or `own-and-deliveries`, those and
+turns deliveries such as comms mail, less mail whose every sender is one of this launch's
+children. Each firing gets an invocation id, which turns registers with the parent's
+session and holds the prompt on as the child's `hold` says, and a detached `moxi launcher
+fire` process ends an earlier child of the same name (waiting out a report already on its
+way, at most turns' `report.flight_s`), builds the brief and launches the child. The
+parent's prompt bound grows to cover the longest hold: an `until-report` child's
+`hold_cap_s` plus turns' flight bound. What only the running session can tell (it has no
+comms name for a report, or slots don't run here) launches nothing and adds one line,
+`[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
+the reason changes.
+
+The child itself is a fork of its parent's session into a slot, named as above, whose
+first turn is the brief. It takes its child preset's rows over the rows a fork copies,
+and none of the parent's children. A child that reports to its parent is first granted
+its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
+unclaimed at most the firing's launch bound, and turns' report duty
+(`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
+grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
+reason, and a grant already made is revoked. A plain fork takes none of the parent's
+children either. On Codex, a hold whose cap plus turns' flight bound plus 1 s reaches
+Codex's own limit on a hook (600 s) is refused at check (`child-key`), since Codex would
+cut the held prompt.
+
+An `until-report` child ends when its first turn ends, when its invocation ends, and
+when its parent's session ends; every child ends with its parent. Each end runs `moxi
+launcher end-child`: the child's granted sender is revoked, then the session exits
+without waiting for an active turn to end, and a child already ended is left as it is. A
+child's launch row records `child_of` (its parent's session id), `child` and `lifetime`;
+park leaves a child's slot alone, restore drops its entry, and crash discovery settles
+its slot, since nothing brings a child back.
+
+`moxi launcher presets` lists the child presets beside the seats and projects, each with
+where it came from (`user`, or the shipping module); `moxi launcher presets show
+child.NAME` prints one resolved, every key at its value, so you can copy a shipped one;
+`moxi launcher presets check` checks each saved child preset and the children each
+preset and `[defaults]` turn on.
+
 **Project preset agent names.** With comms installed, a fresh launch of a project preset
 that sets no `identity` (and types no `--identity`) fills the next free comms name from
 the project's sequence: first the project's own key when its kind is `agent`, else its
@@ -849,9 +985,9 @@ subagents, a draft and a read that failed. Each slot gets one line:
   first, if you want it ended before the reboot.
 - The session park itself runs in is recorded `not-exited: the session running park` and
   left for you to exit.
-- A recall's slot fork, launched by memory's subconscious for one recall, is listed `a
-  recall's fork, which memory ends; left alone`: it is neither exited nor reserved, and
-  no entry brings it back.
+- A launch an older memory made as a recall's slot fork is listed `a recall's fork,
+  which memory ends; left alone`: it is neither exited nor reserved, and no entry brings
+  it back.
 - A live run the launcher did not launch is `left alone`; a session launched into a
   terminal is listed `not in a slot; left running`; a slot taken by something else since
   park found it is `changed; left alone`; a slot another holder holds is `held by H; left
@@ -877,9 +1013,9 @@ launch's too. Sessions go one at a time, in slot order, each with one line:
   `comms is offline` when the comms daemon is not up yet. The entry and reservation stay;
   run restore again.
 - A session resumed some other way since is marked restored, and its slot let go.
-- An entry for a recall's slot fork, parked before park left them out, is `dropped` (`a
-  recall's fork, which nothing brings back`): its slot is let go, and it doesn't count
-  against the exit status.
+- An entry for a launch an older memory made as a recall's slot fork, parked before park
+  left them out, is `dropped` (`a recall's fork, which nothing brings back`): its slot is
+  let go, and it doesn't count against the exit status.
 
 A launch that fails after it was placed takes the reservation again, so the entry stays
 open; if something took the slot in between, the entry is closed and the line names the
@@ -898,8 +1034,9 @@ still going when its tmux server went down reads `crashed`. Before any launch in
 and at the start of park, restore and unpark, the launcher turns each crashed slot whose
 last launch was its own into a park entry with a reservation, so no fresh launch takes the
 slot and `restore` brings the session back; a resume of the session, or a relaunch
-repair, runs this before it chooses a slot. A crashed slot whose last launch was a
-recall's slot fork is settled instead, since nothing brings one back. A launch that names such a slot is refused
+repair, runs this before it chooses a slot. A crashed slot whose last launch was an
+older memory recall's slot fork is settled
+instead, since nothing brings one back. A launch that names such a slot is refused
 `held by park-<id>`, with the hint to restore or unpark it. A Codex session quit by hand
 in the two minutes before an unplanned shutdown, and a run whose window was killed by
 hand, read crashed too; unpark them.
@@ -1759,6 +1896,7 @@ and the `launcher section` row says so.
 | `moxi launcher run [--seat N \| --project-preset N] [flags] [--leave-out ROW ...] [-- extra]` | launch a session |
 | `moxi launcher preview ... [--json]` | print the command, resolved comms identity and environment a launch would use |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
+| `--child NAME`, on `run` and `preview`, repeatable | turn the child preset NAME on for this launch, with its saved settings; `--leave-out child.NAME` takes one out |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; each line ends with how the launch's process ended once it has, in `end` under `--json` |
 | `moxi launcher log --table runs\|exits\|holds\|declarations\|queue [...]` | the runs (with their events), the exit log, every hold, the declarations, or the run queue's events, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
@@ -1821,7 +1959,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows | the rows are not offered |
 | ui | the launcher's page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched, and its links go to the launcher's page |
-| memory | the `subconscious` row: `--subconscious automatic` or `--subconscious on-demand` (needs turns too) stamps the mode under the variable memory names, `MOXI_MEMORY_SUBCONSCIOUS`, and memory's subconscious runs in that session; the `subconscious_route` row, `--subconscious-route subagent` (the default: a fork inside the session) or `slot` (a forked session in a slot you can watch; needs slots and comms, and refused where tmux slots don't run, but only with the subconscious on, so a route set in `[defaults]` or a preset doesn't refuse a launch with it off), stamped beside the mode as `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`; on Codex only `slot` runs a recall, so a Codex launch on `subagent` has the subconscious off at run time (memory's log and doctor say so); a fork drops both rows; a recall's slot fork, which memory launches through `fork` and ends with its recall, is left alone by park, restore and crash discovery (above) | the rows are not offered |
+| memory | the `subconscious` row: `--subconscious automatic` or `--subconscious on-demand` (needs turns too) stamps the mode under the variable memory names, `MOXI_MEMORY_SUBCONSCIOUS`, and memory's subconscious runs in that session; if `child.subconscious` is also on, both run. The `subconscious_route` row, `--subconscious-route subagent` (a fork inside the session, its one value; `slot` is retired, pointing to the subconscious child preset, which runs a fork in a slot you can watch once tool limits run on that harness), is stamped beside the mode as `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`; on Codex the row's route runs no recall, so a Codex launch has the row's subconscious off at run time (memory's log and doctor say so); a fork drops both rows. Rows from older launches that memory made as recall slot forks are left alone by park, restore and crash discovery (above). | the rows are not offered |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |

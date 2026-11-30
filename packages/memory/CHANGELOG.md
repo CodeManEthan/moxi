@@ -3,6 +3,24 @@
 ## Unreleased
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The recall brief tells a child to send its multi-line report as one single-quoted
+  argument and to leave apostrophes out of the report text.
+- memory no longer owns the `subconscious` scoped sender or runs recalls through its
+  old slot route. The `subconscious` child preset owns that work now. A session that
+  still carries a `slot` route stamp records `slot route moved to the subconscious
+  preset` once; terminal recalls otherwise run only as Claude Code subagents.
+- memory ships a child preset, `subconscious`: a fork of the session at each of your
+  prompts, briefed by `memory.recall`, limited to read, search, `moxi memory search` and
+  `moxi sessions read`. It reports to its parent. A session reference in that report is
+  written `[session <id>]` and passes when memory's index holds that id. The preset is
+  off until a launch turns it on.
+- A child preset can take its brief from `memory.recall`. The builder runs the recall's
+  first search and returns the brief, or declines when the prompt and the caller's text
+  are both empty. It reads `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
+- The brief's settings are `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
+  A config that still sets `subconscious.scope`, `subconscious.prefetch_hits` or
+  `subconscious.max_points` is refused and told the new name. A recall's child still
+  reads them from its snapshot under the last name.
 - The connector's `search_memory` and `recall` answers now carry every displayed fact
   in their structured values and render their text from those values. Search hits add
   `at_shown` and `line`; both answers add `source` and `unscanned`. Raw hit times use ISO

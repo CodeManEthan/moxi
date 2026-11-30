@@ -25,9 +25,11 @@ The steps, in this process (no job: the exit is over before the verb returns):
    (`held_next`): for a list judged live, run the exit again once they finish; for one
    read only in part, again in a moment, and if it repeats send it to the launcher's
    owner; for one turns could not judge, trying again won't help, so send it to the
-   owner. Each says once not to wake the session. A recall's slot fork is the system's
-   own session, so recent client activity does not count as a person for it; every other
-   hold still does.
+   owner. Each says once not to wake the session. A recall's slot fork and a child
+   session's launch (`fork.child_launch`) are the system's own sessions, so recent client
+   activity does not count as a person for them; every other hold still does.
+   An exit started because a child invocation or its parent ended skips this read and
+   exits the child even while its turn runs.
 4. The background shells. A background shell or Monitor the session runs (`claude`'s
    child shell, `background_shells`) holds the exit, word `shells`, unless the session
    has been idle an hour or more: cache's age of its last request, as a clear on expiry
@@ -45,6 +47,8 @@ The steps, in this process (no job: the exit is over before the verb returns):
    last checks, as a relaunch answers it; a check that fails there leaves the dialog for
    a person (`at-dialog`). Outside a slot the dialog can't be answered: unless turns saw the
    harness exit, the run ends `at-dialog` and a person answers it.
+7. For a child session's launch (`fork.child_launch`) that exited, its granted sender is
+   revoked (`firing.revoke_grant`).
 
 **Every exit writes one row in the exit log**, whatever its verdict: `exited`, `held`,
 `at-dialog`, `not-exited`, or `refused`, the last for a refusal met once the launch was
@@ -118,10 +122,11 @@ def exit_session(session_id: str, *, dry_run: bool = False,
                  sleep: Callable[[float], None] = time.sleep, mode: str = "verb",
                  deadline: float | None = None) -> Result:
     """Exit the launch named by session id or request id. Raises a refusal (logged as
-    `exc` once the launch is found); returns the verdict otherwise. A dry run takes the
-    checks and the quiet read and writes nothing. `mode` is the run's (`verb`, or `park`
-    for park's exit, which waits for quiet until `deadline` on `clock`). `cache` stands
-    in for cache's API and `read_shells` for `background_shells`."""
+    the launch is found); returns the verdict otherwise. A dry run takes the checks and
+    the quiet read and writes nothing. `mode` is the run's (`verb`, or `park` for park's
+    exit, which waits for quiet until `deadline` on `clock`, or `child`, which exits a
+    child without waiting for quiet). `cache` stands in for cache's API and `read_shells`
+    for `background_shells`."""
     env = dict(os.environ if caller_env is None else caller_env)
     current = settings if settings is not None else relaunch._settings()
     with relaunch._store(conn) as c:
@@ -145,8 +150,14 @@ def exit_session(session_id: str, *, dry_run: bool = False,
             raise
         try:
             shells = Shells(row, env, cache, read_shells or background_shells)
-            return _exit(c, found, api, env, current, shells, dry_run=dry_run, clock=clock,
-                         wall=wall, sleep=sleep, mode=mode, deadline=deadline)
+            result = _exit(c, found, api, env, current, shells, dry_run=dry_run, clock=clock,
+                           wall=wall, sleep=sleep, mode=mode, deadline=deadline)
+            if not dry_run and fork.child_launch(found.row) \
+                    and (result.data or {}).get("outcome") == "exited":
+                from . import firing
+
+                firing.revoke_grant(found.row, turns=turns)
+            return result
         except (catalog.Refused, store.RunOpen) as exc:
             _on_refused(c, found.row, exc, dry_run=dry_run)
             raise
@@ -224,7 +235,8 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
     in_slot = host is None and row.target == "slot" and bool(row.slot) and _slots_here(api)
     data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot}
     person_s = float(current["relaunch.person_s"])
-    count_activity = mode != "park" and not fork.recall_fork(row)
+    count_activity = (mode != "park" and not fork.recall_fork(row)
+                      and not fork.child_launch(row))
     if dry_run:
         relaunch._no_open_run(conn, row, api)
         reading = quiet.read(found.session, slot=row.slot if in_slot else None,
@@ -376,11 +388,12 @@ class ExitRun(job.RelaunchJob):
         self.shells = shells
         #: Park's exit waits for quiet until this time on `clock`; the verb's reads once.
         self.parking = run.mode == "park"
+        self.child = run.mode == "child"
         self.deadline = deadline
-        self.count_activity = not self.parking
-        if fork.recall_fork(self.row):
+        self.count_activity = not self.parking and not self.child
+        if fork.recall_fork(self.row) or fork.child_launch(self.row):
             self.count_activity = False
-        self.count_shells = not self.parking
+        self.count_shells = not self.parking and not self.child
         # The exit starts at once: there is no wait for a stop to end.
         self.acting = True
         self.verdict = "not-exited"
@@ -465,6 +478,8 @@ class ExitRun(job.RelaunchJob):
         """The quiet read and the background shells, once for the verb; for park, the
         quiet read alone, again every `PARK_POLL_S` until nothing holds or the deadline.
         Ends the run `held` with what still holds."""
+        if self.child:
+            return None
         session, row = self.target.session, self.row
         said: str | None = None
         while True:

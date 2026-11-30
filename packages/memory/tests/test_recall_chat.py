@@ -38,7 +38,6 @@ def test_the_chat_names_sit_beside_the_terminals():
     assert recalls.FENCE == "fence"
     assert recall_start.HEADLESS == "headless"
     assert recall_start.HEADLESS not in recall_start.ROUTES       # no launch stamp names it
-    assert recall_start.HEADLESS not in recall_start.BY_COMMS
     assert {"headless_session", "call"} <= set(recalls.LINE_FIELDS)
     assert {"context", "call", "headless_session"} <= set(records.RECORD_FIELDS)
 
@@ -256,7 +255,8 @@ def test_with_the_conversations_lock_held_elsewhere_a_call_answers_within_its_bu
 
 def chat_settings(**over):
     read = memory_settings.read()
-    out = {name: read[name] for name in memory_settings.schema().keys}
+    out = {name: read[name] for name, spec in memory_settings.schema().keys.items()
+           if spec.retired is None}
     out.update(over)
     return out
 

@@ -3,6 +3,56 @@
 ## 0.2.10 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A listed `moxi turns report` command now accepts its report as one single-quoted
+  argument, including multi-line text and backticked references. Other shell commands
+  keep the same restrictions, and malformed report commands name the required form.
+- A child's report that failed its check, for an invocation with no hold open, is told to
+  the session that fired it: the line `[child NAME failed to report: REASON]` is steered
+  into the running turn, or handed in as a turn of its own when none runs.
+- Wire method `invocation {invocation}` reads an invocation's state and end, writing
+  nothing (`Session.invocation`). Library: `report_flight_s(env)`, turns' flight bound,
+  and `CODEX_HOOK_LIMIT_S`, the most Codex lets a turns hook run.
+- A prompt row may answer `Fired(invocation, child, hold, wait_s)` (exported from
+  `moxi_turns`) for each child it fires: turns registers the invocation and, for an
+  `until-report` hold, keeps the prompt until the invocation ends, ending it `capped` at
+  its cap unless a report is in flight. A hand-in (`deliver`/`steer`) carrying `report`
+  (an invocation id) is placed by that id into the held prompt under
+  `Report from NAME:`, ending the invocation `passed`; one for an ended invocation goes
+  nowhere. Every other end attaches one line naming it.
+- A child session's report, checked at its Stop. A launcher stamps a reporting child with
+  `MOXI_TURNS_REPORT` (`report.Duty`); the agent is told its duty at its start and sends
+  the report with the new `moxi turns report TEXT` (or `--file`), which the endpoint
+  holds for the check (the new `report` call). At each Stop of the main loop, before the
+  stop handler, the endpoint checks it (fields, references of the `path` kind and of
+  kinds registered in `moxi.turns.reference_kinds`, the nothing-found text), refusing the
+  stop up to `tries` times and then failing loudly. A passing report is announced to the
+  parent's endpoint and, on `in-flight`, posted through the report route registered in
+  `moxi.turns.report_routes`; a refused post is told `undeliverable`; every end is
+  answered before the stop passes. The stop handler then waits what is left of its
+  bound. A child's endpoint that ends while it still owes its report tells the parent
+  `child-gone`. Outcomes go to the new `reports` store, and `moxi turns reports` lists a
+  session's children's. turns now has a command line (`moxi turns`).
+- A session's endpoint keeps the invocations of the children fired for it: one id per
+  firing, `open`, then `in-flight` from its answer to `report.accepted`, then ended with
+  exactly one end. The first end that reaches an open invocation is its end; one in
+  flight ends only `passed` or `undeliverable`; any other end is logged and changes
+  nothing. Three new calls between endpoints, `report.accepted`, `report.ended` and
+  `launched` (`Session.report_accepted`, `report_ended`, `launched`), and three ends the
+  endpoint decides itself: `undeliverable` past the new `report.flight_s` (default 10 s),
+  `no-word` past a firing's launch bound, and `superseded` for an open invocation of the
+  same child when a newer firing is registered. `launched` with the child's session id
+  makes the endpoint watch the child's, whose end ends the invocation `child-gone`.
+  Every end goes to the listeners as the new `invocation` event (`invocation`, `child`,
+  `end` on `SessionEvent`), and the endpoint's end logs what is still open as
+  `parent-gone` (`invocations`).
+- A launch can limit a session to a tool list, written once in one form (`read`,
+  `search`, `edit`, `command:<words>`) and stamped in `MOXI_TURNS_TOOLS`: the new
+  `turns.tool-list` guard refuses, on Claude Code, every call the list does not admit,
+  reading turns' map from each entry to the harness's calls (`moxi_turns.tool_map`,
+  `tool_list`). It fails closed, and the Claude runner refuses every call of a stamped
+  session until its table holds the guard. A map's column also answers what refuses a
+  list there (`Column.problems`), the stamp's value (`Column.stamp`) and `read-only`'s
+  list (`Column.read_only`), which the launcher composes from.
 - `moxi_turns.find` and `wait_ready` accept `harness_pid` for an exact harness-process
   match, without the ancestor walk used by `pid`, and `descendant_of_pid` for the nearest
   harness strictly below a launcher process.

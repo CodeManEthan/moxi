@@ -112,7 +112,8 @@ from ..client import DaemonClient
 from . import headless as headless_mod
 from ..context import BARE_COMMS, MOXI_COMMS_PATH_LINE, layer_one_form  # noqa: F401
 from . import codex_roster
-from .claude_shim import DELIVERY_BY, digest_senders, render_digest
+from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
+                          render_digest, takes_report)
 from .harness import (SOURCE_COMPACT, SOURCE_RESUME, SOURCE_STARTUP, HarnessAdapter,
                       launch_stamp)
 
@@ -232,19 +233,30 @@ class _Unsent:
         return self._value
 
 
+def _hand_args(fn, ref, senders, report) -> dict:
+    """The keyword arguments of one hand-in. `report` is included when `fn` accepts it."""
+    args = {"ref": ref, "by": DELIVERY_BY, "senders": senders}
+    if report is not None and takes_report(fn):
+        args["report"] = report
+    return args
+
+
 class Hand:
     """One digest handed to turns: its `ref` (the digest's id as a string), the
     `digest`, its message `ids`, the `text`, the `senders` of its messages, whether it
-    went by `steer`, and the library's `delivery` (None while the hand-in call runs). A
-    digest that went by `deliver` is the boundary digest; a steered one is not, nor is
-    its fallback. The headless brief's hand has no senders."""
+    went by `steer`, and the library's `delivery` (None while the hand-in call runs).
+    `report` is the invocation id when the digest is one granted send, and None for
+    ordinary mail. A digest that went by `deliver` is the boundary digest; a steered
+    one is not, nor is its fallback. The headless brief's hand has no senders."""
 
-    def __init__(self, ref: str, digest, ids, text: str, *, steer: bool, senders=()):
+    def __init__(self, ref: str, digest, ids, text: str, *, steer: bool, senders=(),
+                 report: str | None = None):
         self.ref = ref
         self.digest = digest
         self.ids = tuple(ids)
         self.text = text
         self.senders = tuple(senders)
+        self.report = report
         self.steer = steer
         self.delivery = None
         self.fell_back = False
@@ -992,6 +1004,10 @@ class CodexAdapter(HarnessAdapter):
             taken = {id(p) for p in batch}
             self.queue = [p for p in self.queue if id(p) not in taken]
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
         batch = self._open_batch(batch, None)
         if not batch:
             return None
@@ -1002,7 +1018,8 @@ class CodexAdapter(HarnessAdapter):
                                  steered=True, policy=self._policy_directors())
             self.marks[str(high)] = self.claims.hold_mark()
             receipt = self._hand_in(text, high, ids, steer=True,
-                                    senders=digest_senders(batch))
+                                    senders=digest_senders(batch),
+                                    report=invocation_of(batch[0]) if batch else None)
         except BaseException:
             self.release_held(ids)
             raise
@@ -1017,30 +1034,32 @@ class CodexAdapter(HarnessAdapter):
         self.on_delivered(text, high, identity, len(batch), receipt)
         return text
 
-    def deliver(self, text: str, high: int, identity, count: int):
+    def deliver(self, text: str, high: int, identity, count: int, *, report=None):
         """Hand the boundary digest to turns by `deliver`, named by its digest id. The
         receipt is the ref; the digest settles from its turn's end, or from its own
         outcome when no turn will name it. Never `REQUEUE`: a hand-in whose answer did
-        not come may be in a turn already, so it is waited on, never handed again."""
+        not come may be in a turn already, so it is waited on, never handed again.
+        `report` is the invocation id when the digest is one granted send."""
         return self._hand_in(text, high, self.digest_ids(high), steer=False,
-                             senders=digest_senders(self.digest_batch(high)))
+                             senders=digest_senders(self.digest_batch(high)),
+                             report=report)
 
-    def _hand_in(self, text: str, high: int, ids, *, steer: bool, senders=()) -> str:
+    def _hand_in(self, text: str, high: int, ids, *, steer: bool, senders=(),
+                 report: str | None = None) -> str:
         """One digest to the session, by `steer` or `deliver`, with `by="comms"` and its
-        messages' `senders`, and a thread that waits for its outcome. The hand is
-        recorded before the call, so a turn that names it before the call returns still
-        finds it."""
+        messages' `senders`, and a thread that waits for its outcome. `report` goes
+        along when the session's method accepts it. The hand is recorded before the
+        call, so a turn that names it before the call returns still finds it."""
         with self._lock:
             digest = self.digest_of.get(str(high))
             ref = str(digest) if digest is not None else f"message-{high}"
-            hand = Hand(ref, digest, ids, text, steer=steer, senders=senders)
+            hand = Hand(ref, digest, ids, text, steer=steer, senders=senders,
+                        report=report)
             self.hands[ref] = hand
             session = self.session
         try:
-            if steer:
-                delivery = session.steer(text, ref=ref, by=DELIVERY_BY, senders=senders)
-            else:
-                delivery = session.deliver(text, ref=ref, by=DELIVERY_BY, senders=senders)
+            call = session.steer if steer else session.deliver
+            delivery = call(text, **_hand_args(call, ref, senders, report))
         except Exception as exc:                              # noqa: BLE001
             self.log.warning("the hand-in of digest %s failed: %s", ref, exc)
             delivery = _Unsent(HandInFailed(f"the hand-in failed: {type(exc).__name__}: "
@@ -1081,8 +1100,8 @@ class CodexAdapter(HarnessAdapter):
 
     def _fall_back(self, hand: Hand, reason: str) -> bool:
         """A steer refused `idle` or `loading`: `deliver` the same text with the same
-        ref, `by` and senders, once. False when the hand settled or the session ended
-        meanwhile."""
+        ref, `by`, senders and report, once. False when the hand settled or the session
+        ended meanwhile."""
         with self._lock:
             if not self._live(hand) or self.gone.is_set():
                 return False
@@ -1091,8 +1110,9 @@ class CodexAdapter(HarnessAdapter):
         self.log.info("the steer of digest %s was refused %s; delivering it instead",
                       hand.ref, reason)
         try:
-            hand.delivery = session.deliver(hand.text, ref=hand.ref, by=DELIVERY_BY,
-                                            senders=hand.senders)
+            hand.delivery = session.deliver(
+                hand.text, **_hand_args(session.deliver, hand.ref, hand.senders,
+                                        hand.report))
         except Exception as exc:                              # noqa: BLE001
             hand.delivery = _Unsent(HandInFailed(f"the hand-in failed: "
                                                  f"{type(exc).__name__}: {exc}"), hand.ref)
