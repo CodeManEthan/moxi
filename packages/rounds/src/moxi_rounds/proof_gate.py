@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .errors import Unmet
+from .errors import UnfencedTest, Unmet
 
 
 def _repo_api():
@@ -33,6 +33,8 @@ def unmet(worktree, target: str | None, tip: str) -> list[Unmet]:
         return []
     try:
         proof = api.proof(worktree, f"{target}..{tip}")
+    except UnfencedTest:
+        raise
     except Exception as exc:  # noqa: BLE001 -- an optional module's read may fail anyhow
         return [Unmet(f"the commit proof could not be read: {exc}", "moxi doctor repo")]
     if not proof.present:
