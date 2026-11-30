@@ -35,6 +35,10 @@ what became of it:
 received, which `queue` shows: a message is its `about`, `text` and `member`, so a send
 refused beside another of the same text that reached its name is not counted. Old logs
 read the same way.
+
+Only records after the newest successful send by the lander remain in that view. A
+delivery held for a cold session is neither successful nor undelivered, and a dropped
+record is an append-only acknowledgement of an older refusal.
 """
 
 from __future__ import annotations
@@ -57,8 +61,11 @@ UNSENT = "unsent"
 REFUSED = "refused"
 ERROR = "error"
 NOBODY = "nobody"
+DROPPED = "dropped"
 #: The deliveries that reached no name.
 NOT_DELIVERED = (OFFLINE, UNSENT, REFUSED, ERROR, NOBODY)
+#: Outcomes that are not a successful send but are not an undelivered notice either.
+IGNORED = ("held-cold", DROPPED)
 #: comms' outcomes after which nothing was sent and a later try may go.
 _TRY_AGAIN = ("offline", "cache-unread")
 #: The identity state comms reads for a name a running session holds.
@@ -85,6 +92,19 @@ def _newest(queue: queue_file.Queue) -> list[dict]:
     return list(newest.values())
 
 
+def _indexed_newest(queue: queue_file.Queue) -> list[tuple[int, dict]]:
+    """The newest record of each send, with its position among the told records."""
+    newest: dict[str, tuple[int, dict]] = {}
+    for index, one in enumerate(queue.told):
+        newest[str(one.get("key"))] = (index, one)
+    return list(newest.values())
+
+
+def _successful(one: dict) -> bool:
+    """Whether a told record is a successful send for the queue's stale boundary."""
+    return one.get("delivery") not in (*NOT_DELIVERED, *IGNORED)
+
+
 def message_of(record: dict) -> tuple:
     """The message a `told` record is a send of: its `about`, `text` and `member`."""
     return (record.get("about"), record.get("text"), tuple(record.get("member") or ()))
@@ -92,12 +112,28 @@ def message_of(record: dict) -> tuple:
 
 def undelivered(queue: queue_file.Queue) -> list[dict]:
     """The newest record of each send of a message no name received, oldest first: a
-    message any of whose sends reached a name is left out."""
-    newest = _newest(queue)
-    reached = {message_of(one) for one in newest
-               if one.get("delivery") not in NOT_DELIVERED}
-    return [one for one in newest if one.get("delivery") in NOT_DELIVERED
-            and message_of(one) not in reached]
+    message any of whose sends reached a name is left out. Refusals before the lander's
+    last successful send, and notices held for a cold session, are stale and left out."""
+    indexed = _indexed_newest(queue)
+    last_success = max((index for index, one in enumerate(queue.told) if _successful(one)),
+                       default=-1)
+    reached = {message_of(one) for _index, one in indexed if _successful(one)}
+    held = {message_of(one) for _index, one in indexed if one.get("delivery") in IGNORED}
+    return [one for index, one in indexed
+            if index > last_success and one.get("delivery") in NOT_DELIVERED
+            and message_of(one) not in reached and message_of(one) not in held]
+
+
+def stale(queue: queue_file.Queue) -> list[dict]:
+    """The newest undelivered records before the last successful send, oldest first."""
+    indexed = _indexed_newest(queue)
+    last_success = max((index for index, one in enumerate(queue.told) if _successful(one)),
+                       default=-1)
+    reached = {message_of(one) for _index, one in indexed if _successful(one)}
+    held = {message_of(one) for _index, one in indexed if one.get("delivery") in IGNORED}
+    return [one for index, one in indexed
+            if index <= last_success and one.get("delivery") in NOT_DELIVERED
+            and message_of(one) not in reached and message_of(one) not in held]
 
 
 def sends_of(queue: queue_file.Queue, key: str) -> list[dict]:
@@ -222,5 +258,5 @@ class Teller:
 
 
 __all__ = ["MODULE", "SENDER", "UNSENT_S", "OFFLINE", "UNSENT", "REFUSED", "ERROR",
-           "NOBODY", "NOT_DELIVERED", "HELD", "LOAD", "comms_api", "message_of",
-           "undelivered", "sends_of", "trying", "Teller"]
+           "NOBODY", "DROPPED", "NOT_DELIVERED", "IGNORED", "HELD", "LOAD", "comms_api",
+           "message_of", "undelivered", "stale", "sends_of", "trying", "Teller"]

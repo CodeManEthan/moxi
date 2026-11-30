@@ -44,7 +44,7 @@
     moxi rounds drop ROUND B<n> --by lead|operator --record PTR [--as NAME]
     moxi rounds drop --leftovers [--refs] [--remove] [--json]
     moxi rounds next [ROUND] [--json]
-    moxi rounds queue [--repo KEY] [--resume] [--as NAME]
+    moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
     moxi rounds land --repo KEY
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
@@ -2065,13 +2065,19 @@ def _declare_queue(verbs) -> None:
                              "queue")
     parser.add_argument("--resume", action="store_true",
                         help="lift the repo's pause, once what paused it is dealt with")
+    parser.add_argument("--drop-undelivered", action="store_true",
+                        help="record stale undelivered notices as dropped, without deleting "
+                             "the queue log")
     _writes(parser)
 
 
 def _queue(args, out) -> int:
-    from . import lander, queue_file, queue_view
+    from . import lander, queue_file, queue_view, telling
 
     repos = [args.repo] if args.repo else lander.queue_repos()
+    if args.resume and args.drop_undelivered:
+        raise BadArgument("--resume and --drop-undelivered each change the queue",
+                          "give one of them")
     if args.resume:
         if len(repos) != 1:
             raise BadArgument("--resume lifts one repo's pause, and none is named",
@@ -2087,6 +2093,18 @@ def _queue(args, out) -> int:
         print("no project lands through a queue: set land = \"queue\" in its table",
               file=out)
     for repo in repos:
+        if args.drop_undelivered:
+            actor = _actor(args)
+            queue = queue_file.read(repo)
+            old = telling.stale(queue)
+            for one in old:
+                queue_file.append(repo, {
+                    "event": queue_file.TOLD, "key": one.get("key"), "to": one.get("to"),
+                    "about": one.get("about"), "text": one.get("text"),
+                    "delivery": telling.DROPPED, "by": actor,
+                })
+            if old:
+                print(f"dropped {len(old)} undelivered notice(s) from {repo}", file=out)
         started = lander.ensure(repo)
         queue = queue_file.read(repo)
         for line in queue_view.lines(queue, lander_runs=started is not None
