@@ -30,6 +30,9 @@ dependencies = ["moxi>=0.1.12,<0.2", "psutil>=5.9", "pytest", "pytest-xdist", "p
 [project.scripts]
 moxi-dev = "moxi_dev.cli:main"
 
+[project.entry-points.pytest11]
+"moxi_dev.testing" = "moxi_dev.testing"
+
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"

@@ -3285,6 +3285,16 @@ moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({"UV_CACHE_DIR": "", 
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({"XDG_CACHE_HOME": "/c", "XDG_DATA_HOME": "/d"}, "/h", windows=False) == {	use	windows=	is_windows=
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({}, "/h", windows=False) == {	use	windows=	is_windows=
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ["HOME"] == str(tmp_path / "home") == str(fence.home)	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/fixtures/copied-no-conftest/test_incident.py	roots = (Path(os.environ["HOME"]), Path(os.environ["MOXI_TEST_FENCED"]))	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ["HOME"] == str(fence.home)	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	monkeypatch.setenv("HOME", "elsewhere")	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	monkeypatch.delenv("HOME")	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	patch.setenv("HOME", "elsewhere")	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	with mock.patch.dict(os.environ, {"HOME": "elsewhere"}, clear=True):	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ == {"HOME": "elsewhere"}	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	_autoload_probe(pytester, os.environ["HOME"])	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	_autoload_probe(pytester, os.environ["HOME"], explicit=True)	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	"HOME": str(home),	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert recorded["HOME"] == os.environ["HOME"] and recorded["PATH"] == os.environ["PATH"]	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert testing.ANCHOR_HOME not in recorded and "LANG" not in recorded	use	ANCHOR_HOME	ANCHOR_HOME_ENV
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert uv_env["HOME"] == str(fence.home)	keep	HOME	HOME
@@ -7993,6 +8003,7 @@ launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui
 comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
 comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused
 moxi-dev	packages/moxi-dev/tests/test_shown_times.py	@pytest.mark.parametrize("prior", [None, ("UTC", "12-hour")], ids=["unset", "set"])	keep	set	set
+moxi-dev	packages/moxi-dev/tests/fixtures/copied-no-conftest/test_incident.py	config.change_table("launcher", "defaults.effort", "set", "high", by="fixture")	keep	set	set
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"required": ["session", "harness", "agent", "kind", "title", "folder", "heading",	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	if value["folder"]:	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	lines.append(f"folder: {value['folder']}")	keep	folder	folder

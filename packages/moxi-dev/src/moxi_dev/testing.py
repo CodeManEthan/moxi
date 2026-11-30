@@ -1,18 +1,19 @@
 """Moxi's test kit: a pytest plugin that fences every test in, and the helpers tests share.
 
-A package loads it from its root `conftest.py`:
+Installing moxi-dev makes pytest load the kit and arm the fence automatically. A package
+also names it from its root `conftest.py`, so the fence still loads when plugin autoload
+is disabled:
 
     pytest_plugins = ["moxi_dev.testing"]
 
-Installing moxi-dev arms nothing by itself (there is no `pytest11` entry point); only a
-package that names the plugin is fenced.
-
-The fence, around every test (the autouse fixture `fence`):
+The fence, around every test (the autouse fixture `_moxi_dev_fence`; the plain `fence`
+fixture returns its value):
 
 - The environment. Emptied to `PATH`, the locale (`LANG`, `LANGUAGE`, `LC_*`), the
   variables pytest and xdist set for themselves (`PYTEST_CURRENT_TEST`, `PYTEST_VERSION`,
   `PYTEST_XDIST_WORKER`, `PYTEST_XDIST_WORKER_COUNT`, `PYTEST_XDIST_TESTRUNUID`),
-  `MOXI_TEST_RUN_PID`, the run's name (The run's name, below), and
+  `MOXI_TEST_RUN_PID`, the run's name (The run's name, below), `MOXI_REAL_PLACES`, the
+  real-place set the core's write guard hands to children, and
   `MOXI_TEST_REAL_SUPERVISOR`, which opts a run into the system's real supervisor: a
   test sees it at call time as pytest started with it, and doesn't when it was unset. Then
   every harness home a package reads is pointed into the test's tmp: `HOME` and the XDG
@@ -80,15 +81,18 @@ The fence, around every test (the autouse fixture `fence`):
   `/tmp`). A `live` test lifts the network part, both the address check and the
   `AF_UNIX` connect check; its writes, a `bind` included, stay fenced.
 
-The hook can't be removed, so it checks a flag the fixture raises for the test's setup,
+The hook can't be removed, so it checks a flag the arming fixture raises for the test's setup,
 call and teardown and lowers after. The fixture is function-scoped, so a fixture of any
-wider scope (class, module, package or session) runs unfenced: it sees the real
-environment and may write anywhere. A pytest run inside a test, in process
+wider scope (class, module, package or session) runs outside the fence: it sees the real
+environment, while the core's write guard still refuses writes into real Moxi places. A
+pytest run inside a test, in process
 (`pytester.runpytest()`), fences its own tests and puts the outer test's fence back
 when it ends. A refusal
 raises `FenceError` (a `PermissionError`) where the write or connect was tried and is
-also recorded, so a test that catches the error still fails. The hook sees this process
-only: a subprocess gets the fenced environment but not the hook. Paths are judged after
+also recorded, so a test that catches the error still fails. The arming fixture keeps its
+own `pytest.MonkeyPatch`, so a test's undo or environment patch restores the fenced values,
+not the operator's. The hook sees this process only: a subprocess gets the fenced
+environment but not the hook. Paths are judged after
 symlinks resolve (a link inside tmp to a place outside is outside); a name relative to a
 `dir_fd` is resolved through `/proc/self/fd` and let through where that can't be read.
 
@@ -345,7 +349,7 @@ from typing import Any, TypeVar
 import pytest
 from moxi import writes
 from moxi.files import LOCK_FD_ENV
-from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
+from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV, register_fence
 from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
 from moxi.terminal import STARTED_BY_ENV
 
@@ -457,7 +461,7 @@ RUN_PID_ENV = "MOXI_TEST_RUN_PID"
 #: Variables carried into the fence unchanged, when set.
 KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
             "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID",
-            REAL_SUPERVISOR_ENV, RUN_PID_ENV)
+            REAL_SUPERVISOR_ENV, RUN_PID_ENV, REAL_PLACES_ENV)
 
 #: Whether this is Windows, where the fence also moves the user's folders and keeps the
 #: system's variables, and the run-level clear matches names without case; tests replace
@@ -483,7 +487,8 @@ TEST_PREFIX_ENV = "MOXI_TEST_"
 #: too, the one home for every module's roots, and what the core sets for a child it
 #: starts: the tag that names a run so its every process can be ended, the lifeline's
 #: descriptor and the core lock's descriptor.
-KEPT_MOXI_ENV = (STARTED_BY_ENV, HOME_ENV, RUN_TAG_ENV, LIFELINE_ENV, LOCK_FD_ENV)
+KEPT_MOXI_ENV = (STARTED_BY_ENV, HOME_ENV, RUN_TAG_ENV, LIFELINE_ENV, LOCK_FD_ENV,
+                 REAL_PLACES_ENV)
 #: The locators the clear keeps besides `MOXI_HOME`: a module's root, `MOXI_<NAME>_HOME`
 #: (`MOXI_ANCHOR_HOME` among them), or its runtime directory.
 KEPT_LOCATOR = re.compile(r"MOXI_[A-Z0-9_]+_(?:HOME|RUNTIME_DIR)")
@@ -703,6 +708,7 @@ def _install() -> None:
     global _INSTALLED
     if not _INSTALLED:
         sys.addaudithook(_audit)
+        register_fence(lambda: _GUARD.active)
         _INSTALLED = True
 
 
@@ -1209,10 +1215,49 @@ def touches_match(glob: str, path: str) -> bool:
     return any(regex.fullmatch("/".join(parts[:end])) for end in range(len(parts), 0, -1))
 
 
+_ARMING_FIXTURE = "_moxi_dev_fence"
+
+
+def _fixture_dependencies(item: pytest.Item, name: str) -> set[str]:
+    """Every fixture `name` needs, directly or through another fixture."""
+    definitions = getattr(item, "_fixtureinfo").name2fixturedefs
+    found: set[str] = set()
+    pending = [name]
+    while pending:
+        current = pending.pop()
+        fixturedefs = definitions.get(current) or ()
+        if not fixturedefs:
+            continue
+        for dependency in fixturedefs[-1].argnames:
+            if dependency not in found:
+                found.add(dependency)
+                pending.append(dependency)
+    return found
+
+
+def _order_arming_fixture(item: pytest.Item) -> None:
+    """Put the arming fixture before each function fixture it does not depend on."""
+    names = item.fixturenames
+    if _ARMING_FIXTURE not in names:
+        return
+    dependencies = _fixture_dependencies(item, _ARMING_FIXTURE)
+    names.remove(_ARMING_FIXTURE)
+    definitions = getattr(item, "_fixtureinfo").name2fixturedefs
+    position = len(names)
+    for at, name in enumerate(names):
+        fixturedefs = definitions.get(name) or ()
+        if name not in dependencies and fixturedefs and fixturedefs[-1].scope == "function":
+            position = at
+            break
+    names.insert(position, _ARMING_FIXTURE)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Keep only a finding's tests when one is asked for, and put back the tier tests the
     run asks for, before pytest's own `-m` deselects (module doc, Selection)."""
+    for item in items:
+        _order_arming_fixture(item)
     chosen = config.stash.get(_SELECTION, None)
     if chosen is None:
         return
@@ -1919,9 +1964,8 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def fence(request: pytest.FixtureRequest, tmp_path: Path,
-          tmp_path_factory: pytest.TempPathFactory,
-          monkeypatch: pytest.MonkeyPatch) -> Iterator[Fence]:
+def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
+                    tmp_path_factory: pytest.TempPathFactory) -> Iterator[Fence]:
     """Fence the test in: its environment, its writes and its connects (module doc)."""
     _install()
     # A fence set up inside a fenced test (pytester's in-process run) puts the outer
@@ -1937,34 +1981,36 @@ def fence(request: pytest.FixtureRequest, tmp_path: Path,
     env = _fenced_env(os.environ, home, runtime, short,
                       _SESSION.get("modules") or _modules())
     env["TMPDIR"] = env[FENCED_ENV] = str(short)
-    for key in [k for k in os.environ if k not in env]:
-        monkeypatch.delenv(key)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setattr(tempfile, "tempdir", str(short))
-    monkeypatch.setattr(sys, "dont_write_bytecode", True)
-    if not request.node.get_closest_marker("honest_fsync"):
-        monkeypatch.setattr(os, "fsync", _quiet_fsync)
-        if _REAL_FDATASYNC is not None:
-            monkeypatch.setattr(os, "fdatasync", _quiet_fsync)
-    if not (request.node.get_closest_marker("honest_ports")
-            or request.node.get_closest_marker("live")):
-        _quiet_ports(monkeypatch)
+    patcher = pytest.MonkeyPatch()
     roots: list[str] = []
-    for root in (basetemp, short):
-        real = os.path.realpath(root)
-        if real not in roots:
-            roots.append(real)
-    _GUARD.roots = tuple(roots)
-    _GUARD.short = os.path.realpath(short)
-    _GUARD.network = not request.node.get_closest_marker("live")
-    _GUARD.reported = len(_GUARD.breaches)
-    _GUARD.active = True
     try:
+        for key in [k for k in os.environ if k not in env]:
+            patcher.delenv(key)
+        for key, value in env.items():
+            patcher.setenv(key, value)
+        patcher.setattr(tempfile, "tempdir", str(short))
+        patcher.setattr(sys, "dont_write_bytecode", True)
+        if not request.node.get_closest_marker("honest_fsync"):
+            patcher.setattr(os, "fsync", _quiet_fsync)
+            if _REAL_FDATASYNC is not None:
+                patcher.setattr(os, "fdatasync", _quiet_fsync)
+        if not (request.node.get_closest_marker("honest_ports")
+                or request.node.get_closest_marker("live")):
+            _quiet_ports(patcher)
+        for root in (basetemp, short):
+            real = os.path.realpath(root)
+            if real not in roots:
+                roots.append(real)
+        _GUARD.roots = tuple(roots)
+        _GUARD.short = os.path.realpath(short)
+        _GUARD.network = not request.node.get_closest_marker("live")
+        _GUARD.reported = len(_GUARD.breaches)
+        _GUARD.active = True
         yield Fence(home=home, runtime=runtime, short=short, env=dict(env),
                     roots=tuple(Path(r) for r in roots), anchor_home=Path(env[ANCHOR_HOME_ENV]))
     finally:
         late = _GUARD.breaches[_GUARD.reported:]
+        patcher.undo()
         _GUARD.restore(outer)
         shutil.rmtree(short, ignore_errors=True)
     if late:
@@ -1973,7 +2019,13 @@ def fence(request: pytest.FixtureRequest, tmp_path: Path,
 
 
 @pytest.fixture
-def uv_env(fence: Fence) -> dict[str, str]:
+def fence(_moxi_dev_fence: Fence) -> Fence:
+    """What the fence set up for this test."""
+    return _moxi_dev_fence
+
+
+@pytest.fixture
+def uv_env(_moxi_dev_fence: Fence) -> dict[str, str]:
     """An environment for a child process that runs uv (module doc): the fenced one, with
     uv's real cache and installed Pythons and no Python downloads. Pass it as the child's
     `env`; this process's own environment is left as the fence made it."""
@@ -1987,7 +2039,7 @@ RECORD_FORMAT = 1
 
 
 @pytest.fixture
-def terminal_record(fence: Fence) -> Callable[..., Path]:
+def terminal_record(_moxi_dev_fence: Fence) -> Callable[..., Path]:
     """A writer of the core's record of the terminal's environment, under the test's
     anchor (`MOXI_ANCHOR_HOME`), for a test whose code reads it, such as a page that
     checks before it writes.

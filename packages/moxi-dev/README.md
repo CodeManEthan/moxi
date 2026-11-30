@@ -27,11 +27,15 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   its own (see "The memory cap" below), and its last line says what memory it held.
 - `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
   scope.
-- `moxi_dev.testing` is the test kit every package loads from its root `conftest.py`:
-  the fence around each test, the run-level clear (see "A test run inside an agent's
-  session" below), the tier markers, the durations each run writes, where a run keeps
-  its temp files (see below) and the helpers tests share (`Seam` for a seam with two
-  implementations among them).
+- `moxi_dev.testing` is the test kit pytest loads automatically when moxi-dev is
+  installed: the fence around each test, the run-level clear (see "A test run inside an
+  agent's session" below), the tier markers, the durations each run writes, where a run
+  keeps its temp files (see below) and the helpers tests share (`Seam` for a seam with
+  two implementations among them). Each package still names the plugin in its root
+  `conftest.py`, which is the path when plugin autoload is disabled. The arming fixture
+  keeps its own environment patcher, so undoing a test's patches restores the fenced
+  values. Outside the function-scoped fence, the core refuses writes into real Moxi
+  config and state while the pytest run is active.
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
