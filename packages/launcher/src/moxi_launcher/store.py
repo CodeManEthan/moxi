@@ -40,17 +40,18 @@ Schema version 6 adds `declarations`, one row per `moxi launcher declare` (`decl
 every row made before version 6. A declaration names the launch that used it, so one
 declaration is used by one launch at most.
 
-Schema version 7 adds a child launch's mark: `launches.child_of`, the session id of the
-parent session that launched it as a child (`moxi_launcher.children`), `launches.child`,
-the name it runs under, and `launches.lifetime`, when it ends; all three null on every
-other row and on every row made before version 7. The same version adds the run queue's
-two tables (`queue_store`): `queue_jobs`, one row
+Schema version 7 adds the run queue's two tables (`queue_store`): `queue_jobs`, one row
 per queued job with its settings, brief, state and runs, at most one job not yet ended per
 `job_id`; and `queue_events`, what happened to a job, its notices among them, each notice
 kept once by its `once_key`, with `told` recording how it was told, and `step_key` the
 round step an event was made for (a JSON list: round, stage, step and the brief's
 sha256), empty for every other event; an event of a step whose add was refused has no
 job.
+
+Schema version 8 adds a child launch's mark: `launches.child_of`, the session id of the
+parent session that launched it as a child (`moxi_launcher.children`), `launches.child`,
+the name it runs under, and `launches.lifetime`, when it ends; all three null on every
+other row and on every row made before version 8.
 
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
@@ -353,10 +354,6 @@ ALTER TABLE launches ADD COLUMN declaration TEXT;
 """
 
 SCHEMA_7 = """
-ALTER TABLE launches ADD COLUMN child_of TEXT;
-ALTER TABLE launches ADD COLUMN child TEXT;
-ALTER TABLE launches ADD COLUMN lifetime TEXT;
-CREATE INDEX launches_child_of ON launches(child_of);
 CREATE TABLE queue_jobs (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id TEXT NOT NULL,
@@ -399,9 +396,16 @@ CREATE INDEX queue_events_step ON queue_events(step_key);
 CREATE INDEX queue_events_at ON queue_events(at);
 """
 
+SCHEMA_8 = """
+ALTER TABLE launches ADD COLUMN child_of TEXT;
+ALTER TABLE launches ADD COLUMN child TEXT;
+ALTER TABLE launches ADD COLUMN lifetime TEXT;
+CREATE INDEX launches_child_of ON launches(child_of);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7)
+                          SCHEMA_7, SCHEMA_8)
 
 
 class TooLarge(store.StoreError):

@@ -30,7 +30,7 @@
   that ends an earlier child of the same name and builds the brief. An `until-report`
   child ends at its turn's end, its invocation's end and its parent's end (`moxi launcher
   end-child`: its granted sender revoked, then `exit_session`). The launch log (schema
-  version 7) records a child's `child_of`, `child` and `lifetime`; park, restore and crash
+  version 8) records a child's `child_of`, `child` and `lifetime`; park, restore and crash
   discovery leave a child out. A Codex child whose hold cap plus turns' flight bound plus
   1 s reaches Codex's hook limit is refused at check.
 - A child preset's `brief_from = "<module>.<name>"` names a brief builder a module
