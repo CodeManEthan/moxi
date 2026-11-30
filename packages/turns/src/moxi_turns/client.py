@@ -11,8 +11,8 @@ two shared connections, each opened on first use and closed with the `Session` (
 `close()`, or its collection):
 
 - the first carries the calls whose answer never waits on the harness: `session`,
-  `shells`, `deliver`, `steer`, `fork`, `fork.continue`, `ack`, `environ`, and the look-up
-  by `ref` of a hand-in whose answer never came;
+  `deliver`, `steer`, `fork`, `fork.continue`, `ack`, `environ`, and the look-up by `ref`
+  of a hand-in whose answer never came; `shells` uses it too;
 - the second carries `facts` and `agents`, which wait on the harness's live read for up
   to its live bound, so a `deliver` never queues behind one.
 
