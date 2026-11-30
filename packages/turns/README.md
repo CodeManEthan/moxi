@@ -251,8 +251,14 @@ answer within 10 s, exits without an answer or can't start, the plugin
 refuses a shell command with an `rm` word and a subagent's `task` call by the record of
 the last table, as the Claude Code runner does before its table, and lets every other call
 run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
-beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
-modules.
+beside it (`moxi_turns.opencode_plugin.write_settings`). Before throwing either refusal,
+it writes one JSON line under `STATE/turns/hook-results/opencode`, in a file named for
+that session. The line carries the session and call ids, tool, refusal text and its full
+byte count; text is cut at 8,000 characters. A session file rolls at 128 KiB and keeps one
+older generation. Once a day, in the background, the plugin keeps the harness folder
+under 64 MiB by removing the least recently written sessions first. The settings file
+also names that folder; an older one without it still refuses calls but writes no results.
+The plugin uses only the runtime's own modules.
 
 `moxi install turns` places that plugin and its settings file in your OpenCode plugin
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
@@ -421,6 +427,15 @@ session. Besides its harness, ids, folder and state, an entry carries:
   closed during the read`, `the session is ending`, `it speaks another version of turns`,
   `it refused the read`, `its answer could not be read`, or `the read failed`. While only
   the watch is down it says the session is read on a timer.
+
+### The hook results route
+
+`/m/turns/api/hooks?harness=opencode&session_id=ID&since=SECONDS` reads the kept results
+for one OpenCode session, oldest first, from its older generation and then its current
+file. `since` is optional and keeps results after that wall-clock time. An unknown harness,
+an empty id or a session with no kept result answers an empty `records` list. The route is
+a desk-only read and is not exposed to phone reads. Only each record's `text` field is
+marked `redact`.
 
 ### On the Projects page
 
