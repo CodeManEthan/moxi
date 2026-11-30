@@ -51,7 +51,8 @@ def shell(ui_shell):
         asking.ask(ROUND, "Which archive does the export use?", by="scout", origin=page_kit.PTR,
                    options=("cold=the cold archive", "warm=the warm archive"))
         ruling.rule(ROUND, item="park:Q4", record=page_kit.PTR, by="lead")
-        EARLIER.append(ruling.rule(ROUND, text="Exports keep the old names.", record=page_kit.PTR, by="lead"))
+        EARLIER.append(ruling.rule(ROUND, text="Exports keep the old names.",
+                                   said="the operator's words", record=page_kit.PTR, by="lead"))
         EARLIER.append(asking.ask(ROUND, "Does the ledger export keep its name?", by="scout", origin=page_kit.PTR))
     return ui_shell
 

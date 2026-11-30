@@ -53,8 +53,8 @@ def test_answered_by_a_standing_ruling_closes_a_question_of_the_list(rounds):
 
 
 def test_answered_by_a_ruling_of_another_round(rounds):
-    ruling.rule(OTHER, text="Each year is reported on its own.", record=SAID,
-                by="tax-lead")
+    ruling.rule(OTHER, text="Each year is reported on its own.", said="the operator's words",
+                record=SAID, by="tax-lead")
 
     made = ruling.rule(ROUND, item="Q2", answered_by=f"{OTHER}:C1", by="atlas-lead")
 
@@ -62,8 +62,8 @@ def test_answered_by_a_ruling_of_another_round(rounds):
 
 
 def test_answered_by_a_ruling_replaced_is_refused_naming_the_one_in_its_place(rounds):
-    ruling.rule(ROUND, text="The export is a TSV file.", supersedes="C1", record=SAID,
-                by="atlas-lead")
+    ruling.rule(ROUND, text="The export is a TSV file.", said="the operator's words",
+                supersedes="C1", record=SAID, by="atlas-lead")
 
     with pytest.raises(Refused) as refused:
         ruling.rule(ROUND, item="Q2", answered_by="C1", by="atlas-lead")
@@ -162,8 +162,8 @@ def test_a_question_marked_answered_already_takes_no_second_mark(asked, comms):
 def test_a_ruling_ends_the_mark(asked, comms):
     answering.mark_answered(ROUND, "Q4", record=OPERATOR_SAID, by="comms", comms=comms)
 
-    ruling.rule(ROUND, item="Q4", text="It is signed.", record=OPERATOR_SAID,
-                by="asker-1")
+    ruling.rule(ROUND, item="Q4", text="It is signed.", said="the operator's words",
+                record=OPERATOR_SAID, by="asker-1")
 
     found = question(ROUND, "Q4")
     assert found.state == questions.RULED and found.answered is None
@@ -271,8 +271,8 @@ def test_reopen_of_a_lists_question_not_marked_is_refused(asked):
 # -- telling the asker of a ruling -----------------------------------------------------------
 
 def test_a_ruling_recorded_by_another_tells_the_asker(asked, comms):
-    made = ruling.rule(ROUND, item="Q4", text="It is signed.", record=OPERATOR_SAID,
-                       by="atlas-lead")
+    made = ruling.rule(ROUND, item="Q4", text="It is signed.", said="the operator's words",
+                       record=OPERATOR_SAID, by="atlas-lead")
 
     assert answering.tell_asker(made, by="atlas-lead", comms=comms) == "asker-1"
     [message] = comms.to("asker-1")
@@ -280,8 +280,8 @@ def test_a_ruling_recorded_by_another_tells_the_asker(asked, comms):
 
 
 def test_the_asker_recording_it_is_not_told(asked, comms):
-    made = ruling.rule(ROUND, item="Q4", text="It is signed.", record=OPERATOR_SAID,
-                       by="asker-1")
+    made = ruling.rule(ROUND, item="Q4", text="It is signed.", said="the operator's words",
+                       record=OPERATOR_SAID, by="asker-1")
 
     assert answering.tell_asker(made, by="asker-1", comms=comms) is None
     assert comms.sent == []
@@ -293,7 +293,8 @@ def test_rule_on_the_command_line_tells_the_asker(asked, comms, monkeypatch, cap
     monkeypatch.setattr(telling, "comms_api", lambda: comms)
 
     assert cli.main(["rule", ROUND, "Q4", "--text", "It is signed.",
-                     "--record", OPERATOR_SAID, "--as", "atlas-lead"]) == 0
+                     "--said", "the operator's words", "--record", OPERATOR_SAID,
+                     "--as", "atlas-lead"]) == 0
 
     assert "told asker-1, who asked Q4, that it is ruled" in capsys.readouterr().out
     assert len(comms.to("asker-1")) == 1

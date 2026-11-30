@@ -56,6 +56,8 @@ def ask(target=A, text=SAID, *, at=T1, by="scout", origin="comms:11", **more):
 
 
 def rule(target=A, *, at=T5, record="comms:12", **more):
+    if more.get("text") is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(target, record=record, by="planner", at=at, **more)
 
 

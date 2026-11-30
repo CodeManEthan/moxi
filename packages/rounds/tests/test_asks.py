@@ -77,7 +77,8 @@ def test_an_open_ref_is_put_in_the_block_with_its_options(rounds):
 
 
 def test_a_ruled_ref_refuses_the_send(rounds):
-    ruling.rule(ROUND, item="Q2", text="A year.", record="comms:55", by="atlas-lead")
+    ruling.rule(ROUND, item="Q2", text="A year.", said="the operator's words",
+                record="comms:55", by="atlas-lead")
 
     answer = asks.prepare(request(on=ROUND, asks=[f"{ROUND}:Q2"]))
 
