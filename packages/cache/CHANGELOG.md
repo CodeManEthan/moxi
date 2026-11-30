@@ -6,6 +6,7 @@
 
 ## 0.1.7 (unreleased)
 
+- The package metadata records why its operating-system support remains Linux-only.
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
   ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive
   due` once that time has come. A null or missing time, or a failed read, draws nothing.

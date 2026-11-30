@@ -40,6 +40,7 @@ from turns_endpoint import (CLAUDE, FakeEndpoint, drop, gone, hold, late, lose, 
 import moxi_turns
 from moxi_comms import api, owed, paths
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
+from fake_turns import FakeSession
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="the test endpoint serves on moxi.ipc, whose named "
@@ -208,6 +209,28 @@ def test_a_bound_name_with_its_endpoint_reads_live(rig, adapter, endpoints):
     assert wait_until(lambda: binding(rig).endpoint is True)
     code, out = send(rig, "live")
     assert code == 0 and "no turns endpoint" not in out, out
+
+
+def test_the_look_ignores_an_ancestor_session_until_the_claude_endpoint_appears(
+        bare_adapter):
+    ancestor = FakeSession("ancestor")
+    own = FakeSession(SESSION)
+    own.dir = "own-endpoint"
+    calls = []
+
+    class Turns:
+        TurnsError = moxi_turns.TurnsError
+
+        @staticmethod
+        def find(**kwargs):
+            calls.append(kwargs)
+            if "pid" in kwargs:
+                return ancestor
+            return None if len(calls) < 3 else own
+
+    a = bare_adapter(turns=Turns())
+    assert wait_until(lambda: a.session is own)
+    assert calls[:3] == [{"harness_pid": os.getpid()}] * 3
 
 
 # --------------------------------------------------------------------------- delivery

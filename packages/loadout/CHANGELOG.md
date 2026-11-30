@@ -9,6 +9,7 @@
 
 ## 0.1.5 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A project's Codex skills go to `.codex/skills` by default (`project_folders.codex.skills`),
   in place of `.agents/skills`, which other harnesses (Antigravity among them) read too.
   At user scope they follow the core's Codex row, now `$CODEX_HOME/skills`, else

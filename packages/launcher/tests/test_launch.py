@@ -304,6 +304,40 @@ def test_on_windows_the_terminal_waits_for_its_child(work, harness, monkeypatch,
     assert Child.seen["env"][terminal.STARTED_BY_ENV] == marked
 
 
+@pytest.mark.parametrize("argv", [
+    (r"C:\env\Scripts\moxi-turns-codex-host.exe", "--model", "o3"),
+    (r"C:\env\Scripts\moxi.exe", "comms", "codex", "--name", "worker",
+     "--model", "o3"),
+])
+def test_on_windows_the_codex_host_runs_the_composed_command(work, monkeypatch, argv):
+    seen = {}
+
+    class Child:
+        pid = os.getpid() + 7919
+
+        def __init__(self, argv, env, cwd):
+            seen.update(argv=argv, env=env, cwd=cwd)
+
+        def wait(self):
+            return 0
+
+    composition = common.Composition(
+        harness="codex", mode="host", target="terminal",
+        argv=argv,
+        env={}, values={}, first=BRIEF)
+    launch = targets.Launch(
+        conn=None, request_id="r1", composition=composition, argv=composition.argv,
+        command=composition.argv[0], env={}, cwd=str(work))
+    monkeypatch.setattr(targets, "_popen", Child)
+    monkeypatch.setattr(targets, "_on_started", lambda conn, rid, pid: None)
+    monkeypatch.setattr(targets, "_start_deliverer", lambda launch, pid: None)
+
+    result = targets.Terminal()._start_child(launch)
+
+    assert seen["argv"] == list(argv)
+    assert result.pid == Child.pid
+
+
 def test_on_windows_a_deliverer_that_fails_to_start_fails_the_launch_as_its_row(
         work, harness, monkeypatch, turns):
     class Child:

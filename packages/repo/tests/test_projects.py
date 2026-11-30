@@ -24,6 +24,7 @@ from conftest import POSIX_ONLY, change, commit, git
 
 from moxi_repo import cli, gitconf
 from moxi_repo import projects as link
+from moxi_repo.run import quote_arg
 
 
 class Projects:
@@ -316,7 +317,7 @@ def test_remove_through_a_linked_worktree_reaches_the_indexed_repo(demo, project
     # project key; remove names the live repo and leaves it alone.
     shutil.rmtree(worktree)
     monkeypatch.chdir(scratch)
-    fix = f"moxi repo git-hooks remove {alpha}"
+    fix = f"moxi repo git-hooks remove {quote_arg(alpha)}"
     for arg in ("alpha-feature", "feature"):
         code, out, err = run(capsys, "git-hooks", "remove", arg)
         assert code == 1, err

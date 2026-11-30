@@ -6,6 +6,64 @@
 
 ## 0.1.4 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- Ending a child because its invocation or parent ended now exits it while its turn is
+  still running. Its granted sender remains revoked before the exit starts.
+- Crash discovery ends a live child whose parent endpoint is gone. `moxi doctor` also
+  warns about such a child and gives its `moxi launcher end-child` repair command.
+- A child blocked at its prompt trigger now adds one not-started line, repeats it only
+  when the reason changes, and starts no detached firing while that reason holds.
+- A child preset is refused at check when `report.references` names a kind that neither
+  turns nor an installed module provides.
+- `subconscious_route`'s `slot` value is retired, pointing to the subconscious child
+  preset (`--child subconscious`), which runs a fork in a slot once tool limits run on
+  that harness; a stored launch with it replays with the row unset and a warning. If the
+  row and child are both on, both run. The catalog's `when` tables no longer take
+  `applies_with`, whose one use was that value. Park and restore describe recall forks
+  only as rows left by older launches.
+- A fired child launches: the firing forks the parent's session into a slot, its brief
+  as the first turn, its child preset's rows over the copied ones and its session name
+  `<name>-<parent's session name>`. A child that reports to its parent is first granted
+  its sender by comms for the new launch, and the launch stamps turns' report duty with
+  the firing's invocation and the grant; a refused grant or a failed launch ends the
+  firing `launch-failed`, the grant revoked. A fork no longer takes the parent's
+  children. Library: `api.ChildMark`, `ReplayRequest.child`, and `fork.start`'s `child`
+  and `brief`.
+- A child with `trigger = "prompt-submit"` fires at its parent's prompts: the launcher's
+  `prompt` row mints an invocation per firing, answers turns a `Fired` for it, raises the
+  prompt bound to the longest hold (`wait_ms`), and starts a detached `moxi launcher fire`
+  that ends an earlier child of the same name and builds the brief. An `until-report`
+  child ends at its turn's end, its invocation's end and its parent's end (`moxi launcher
+  end-child`: its granted sender revoked, then `exit_session`). The launch log (schema
+  version 8) records a child's `child_of`, `child` and `lifetime`; park, restore and crash
+  discovery leave a child out. A Codex child whose hold cap plus turns' flight bound plus
+  1 s reaches Codex's hook limit is refused at check.
+- A child preset's `brief_from = "<module>.<name>"` names a brief builder a module
+  registers in the `moxi.launcher.briefs` entry point group; one no module registers is
+  refused at check. The builder is called with the trigger's facts and bounded by the
+  child's hold cap, or 30 seconds; it may decline. Library: `children.build_brief`,
+  `children.BriefFacts`, `children.session_name`.
+- Tool limits: the `tool_limit` row (`none`, `read-only`, `listed`) and `tool_limit_list`
+  (entries `read`, `search`, `edit`, `command:<words>`) limit what a session may do. On
+  Claude Code a limit composes `--permission-mode dontAsk` with the allowed tools turns'
+  map gives for the list, and stamps the list for turns' tool-list guard; it needs turns.
+  An entry outside the form (`tool-list-entry`) or one the harness can't express
+  (`tool-list-unmapped`) is refused at check, as is a limit typed beside the rows it
+  composes; both forms on Codex are refused `not-yet`. A child that owes a report always
+  has `command:moxi turns report` in its list. Library: `moxi_launcher.tool_limit`.
+- Child presets: a `[child.NAME]` table in `presets.toml` saves a session another
+  session launches, and a module can ship them in the `moxi.launcher.presets` entry point
+  group. A seat, project or `[defaults]` turns one on with a nested
+  `[<preset>.child.NAME]` table, a launch with `--child NAME`, and `--leave-out
+  child.NAME` takes one out. A child on is checked with the launch (`unknown-child`,
+  `child-conflict`, `child-key`, `child-fork-row`, `child-needs`, `child-no-parent`,
+  `child-no-caller`, `not-yet`) and recorded under `children` in the launch row's values.
+  `presets` lists them with where each came from, `presets show child.NAME` shows one
+  resolved, and `presets check` checks them. Library: `moxi_launcher.children`.
+- Every queue job end, including removal, is now told once to that job's notify name,
+  independently of the other jobs in its chain. The chain waits for every member,
+  including an older running job when an id is reused, then announces once with every
+  member's result.
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
   kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
   are no longer read. The running-page data no longer carries `coverable`; `covered`
@@ -41,6 +99,12 @@
   git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
   earlier try of the job left in progress is aborted and made again.
 
+- On Windows, a terminal launch runs its composed command unchanged and finds turns'
+  Codex host at any depth below the child process it started. This preserves the
+  installed environment and a comms identity wrapper while excluding ancestor and
+  sibling endpoints.
+- `moxi doctor launcher` gains `queue.path`: it warns when a harness in rotation is on your
+  terminal's PATH but not on the PATH the queue's timer runs with, and names that system's fix.
 - `moxi launcher queue add --command -- ARGV` queues a no-shell command in its working
   folder. Command jobs need no rotation entry, have their own `queue.commands_max` lane
   (default 4), use the headless waiter for logs, PID, exit and process-tree wall clocks,

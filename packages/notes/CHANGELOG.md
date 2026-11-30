@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Connector tool values now add `skip`, `next_skip`, `entries_total`, `modified_shown`,
   `source` and `unscanned`. Raw `modified` times use ISO 8601 with the shown zone's
   offset, while `modified_shown` follows the configured zone and clock. Every tool's

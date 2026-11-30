@@ -5,7 +5,8 @@ import {
   ACTIVE_RECENTLY, addMore, CLEAR, countLine, filterLine, FIND_PLACEHOLDER, folderMenu, GONE, harnessMenu, statusLine,
   unlistedLine, WAITING, whenMenu, whenOf, whenWords, dateWords, dayAfter, dayLabel, dayWords, EARLIER, earlierLine, FIND_MAX,
   foldersPath, folderWords, groupLabel, harnessWords, HIDE, isFiltered, keyOf, lastSegment, listPath, listView, LOCAL, morePath,
-  NO_FILTERS, NO_MATCH, NO_SESSIONS, NO_SESSIONS_SENTENCE, noticeOf, queryOf, refresh, REST_MAX, rowName, rowView,
+  NO_FILTERS, NO_MATCH, NO_SESSIONS, NO_SESSIONS_SENTENCE, noticeOf, projectMenu, projectsPath, queryOf, refresh, REST_MAX,
+  rowName, rowView,
   sessionPath, SHOW, showMore, showMoreProgram, shownRow, START_ONE, subagentsLead, timeWords, toggleOpen, toggleProgram,
   UNDATED,
 } from "../src/list.ts";
@@ -196,10 +197,25 @@ test("the browser's zone formats a time as ui does, and cuts days at local midni
 // -- the filters and the requests ---------------------------------------------------------------
 
 test("no filter asks for the list with no query, and is not a filtered list", () => {
-  assert.deepEqual(NONE, { harness: null, since: null, until: null, folder: null, find: null });
+  assert.deepEqual(NONE, { harness: null, since: null, until: null, folder: null, project: null, find: null });
   assert.equal(isFiltered(NONE), false);
   assert.equal(listPath(NONE), "api/list");
   assert.equal(foldersPath(NONE), "api/folders");
+  assert.equal(projectsPath(NONE), "api/folders");
+  // Filters made before the project filter was there read as no project.
+  const { project: _project, ...older } = NO_FILTERS;
+  assert.deepEqual(queryOf(older, TODAY, UTC), NONE);
+});
+
+test("a project is a key of the list's query, and the Project menu asks under every other filter", () => {
+  const query = queryOf({ ...NO_FILTERS, project: "atlas", harness: "codex", find: "proj" }, TODAY, UTC);
+  assert.equal(isFiltered(query), true);
+  assert.equal(listPath(query), "api/list?harness=codex&find=proj&project=atlas");
+  assert.equal(foldersPath(query), "api/folders?harness=codex&find=proj&project=atlas");
+  assert.equal(projectsPath(query), "api/folders?harness=codex&find=proj");
+  const request = { group: "recent", kind: "main", before: null, now: 5, pages: 1, check: false };
+  assert.equal(morePath(request, query), "api/more?group=recent&kind=main&now=5&harness=codex&find=proj&project=atlas");
+  assert.equal(listPath(queryOf({ ...NO_FILTERS, project: "" }, TODAY, UTC)), "api/list");
 });
 
 test("each When is whole calendar days of the server's today", () => {
@@ -261,6 +277,11 @@ test("a row is named for every combination of a name, a folder and a start that 
     [{ folder: "/work/proj-a" }, { name: "proj-a", where: null }],
     [{ started }, { name: "Claude Code session · started today 18:45", where: null }],
     [{}, { name: "Claude Code session", where: null }],
+    // Where a project holds the folder, the project is where the session runs.
+    [{ name: "fix-tooltips", folder: "/work/atlas/wt", project: "atlas" }, { name: "fix-tooltips", where: "atlas" }],
+    [{ folder: "/work/atlas/wt", project: "atlas", started }, { name: "atlas · started today 18:45", where: null }],
+    [{ folder: "/work/proj-a", project: null }, { name: "proj-a", where: null }],
+    [{ folder: "/work/proj-a", project: "" }, { name: "proj-a", where: null }],
   ];
   for (const [over, want] of cases) assert.deepEqual(name(over), want, JSON.stringify(over));
 });
@@ -914,6 +935,20 @@ test("a set filter shows its value and the line gains Clear", () => {
   assert.equal(filterLine(state, { ...NO_FILTERS, harness: "codex" }).clear, "Clear");
 });
 
+test("with projects installed the line reads Project in Folder's place, and a set project shows its key", () => {
+  const state = stateOf([day("2026-11-07", [row("b1", at("2026-11-07 22:50"))])]);
+  const line = filterLine(state, NO_FILTERS, { projects: true });
+  assert.deepEqual(line.filters.map((one) => [one.key, one.label, one.value, one.set]),
+                   [["project", "Project", "all", false], ["harness", "Harness", "all", false],
+                    ["when", "When", "any time", false]]);
+  assert.equal(line.clear, null);
+  const set = filterLine(state, { ...NO_FILTERS, project: "atlas" }, { projects: true });
+  assert.deepEqual(set.filters[0], { key: "project", label: "Project", value: "atlas", set: true });
+  assert.equal(set.clear, CLEAR);
+  // Without projects the line is as it was, whatever the filters hold.
+  assert.equal(filterLine(state, { ...NO_FILTERS, project: "atlas" }).filters[0].key, "folder");
+});
+
 test("there is no filter line while no session was counted", () => {
   assert.equal(filterLine(stateOf([recent([])], { all: 0, total: 0, harnesses: [] }), NO_FILTERS), null);
 });
@@ -970,6 +1005,38 @@ test("the Folder menu names each folder by its last segment, with the path befor
   ]);
   assert.equal(menu.line, null);
   assert.equal(folderMenu(folders, NO_FILTERS, "", TODAY, UTC).all.checked, true);
+});
+
+test("the Project menu names each project by its key with its newest change, and narrows by the key", () => {
+  const answer = { shape: 1, more: 0, folders: [], projects_detail: null, projects: [
+    { key: "atlas", count: 3, changed: at("2026-11-08 19:09") },
+    { key: "kestrel-web", count: 1, changed: at("2026-11-06 10:00") },
+    { key: "notes", count: 2, changed: null },
+  ] };
+  const menu = projectMenu(answer, { ...NO_FILTERS, project: "atlas" }, "", TODAY, UTC);
+  assert.deepEqual(menu.all, { value: null, label: "All projects", dim: null, tail: null, checked: false });
+  assert.deepEqual(menu.items, [
+    { value: "atlas", label: "atlas", dim: null, tail: "19:09", checked: true },
+    { value: "kestrel-web", label: "kestrel-web", dim: null, tail: "Nov 6", checked: false },
+    { value: "notes", label: "notes", dim: null, tail: null, checked: false },
+  ]);
+  assert.equal(menu.line, null);
+  assert.equal(projectMenu(answer, NO_FILTERS, "", TODAY, UTC).all.checked, true);
+  assert.deepEqual(projectMenu(answer, NO_FILTERS, " KEST ", TODAY, UTC).items.map((one) => one.label), ["kestrel-web"]);
+  assert.equal(projectMenu(answer, NO_FILTERS, "zz", TODAY, UTC).line, "No project matches.");
+});
+
+test("the Project menu says why it lists no project", () => {
+  const none = { shape: 1, more: 0, folders: [{ folder: "/work/loose", count: 1, changed: null }], projects: [],
+                 projects_detail: null };
+  assert.equal(projectMenu(none, NO_FILTERS, "", TODAY, UTC).line, "No project holds a folder these sessions ran in.");
+  const off = { ...none, projects: null, projects_detail: "projects is not installed" };
+  assert.equal(projectMenu(off, NO_FILTERS, "", TODAY, UTC).line, "Moxi couldn't read the projects: projects is not installed");
+  assert.equal(projectMenu({ ...off, projects_detail: null }, NO_FILTERS, "", TODAY, UTC).line,
+               "Moxi couldn't read the projects.");
+  // Before the answer there is nothing to say.
+  const before = projectMenu(null, NO_FILTERS, "", TODAY, UTC);
+  assert.deepEqual([before.items, before.line], [[], null]);
 });
 
 test("a folder under the home folder is worded with a tilde, and any other as it is", () => {

@@ -9,7 +9,7 @@ codex`) binds the name through this adapter, forks it, and execs turns' Codex ho
 `moxi-turns-codex-host`, which spawns and supervises `codex app-server`, holds the
 WebSocket link, starts the thread, wires Codex's own hooks, opens the window and reaps
 every child when the session ends. The exec keeps the wrapper's pid, so the adapter
-finds the session with `turns.wait_ready(pid=<that pid>)`, and that process is the root
+finds the session with `turns.wait_ready(harness_pid=<that pid>)`, and that process is the root
 of the claim. comms reaches the session only through turns' public API. What this
 process owns:
 
@@ -102,6 +102,7 @@ sees the same thing on both harnesses, directive standing for the roster's decla
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -112,7 +113,8 @@ from ..client import DaemonClient
 from . import headless as headless_mod
 from ..context import BARE_COMMS, MOXI_COMMS_PATH_LINE, layer_one_form  # noqa: F401
 from . import codex_roster
-from .claude_shim import DELIVERY_BY, digest_senders, render_digest
+from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
+                          render_digest, takes_report)
 from .harness import (SOURCE_COMPACT, SOURCE_RESUME, SOURCE_STARTUP, HarnessAdapter,
                       launch_stamp)
 
@@ -196,12 +198,12 @@ def fetch_roster(socket_path=None, timeout: float = 2.0):
 
 
 # --------------------------------------------------------------------------- the session
-def _turns_find(pid: int, timeout: float):
-    """turns' session of the host process `pid`, once its first load is accepted.
+def _turns_find(harness_pid: int, timeout: float):
+    """turns' session of the host process `harness_pid`, once its first load is accepted.
     Imported at the call: `import moxi_turns` loads nothing."""
     import moxi_turns as turns
 
-    return turns.wait_ready(pid=pid, timeout_s=timeout)
+    return turns.wait_ready(harness_pid=harness_pid, timeout_s=timeout)
 
 
 class HostGone(RuntimeError):
@@ -232,19 +234,30 @@ class _Unsent:
         return self._value
 
 
+def _hand_args(fn, ref, senders, report) -> dict:
+    """The keyword arguments of one hand-in. `report` is included when `fn` accepts it."""
+    args = {"ref": ref, "by": DELIVERY_BY, "senders": senders}
+    if report is not None and takes_report(fn):
+        args["report"] = report
+    return args
+
+
 class Hand:
     """One digest handed to turns: its `ref` (the digest's id as a string), the
     `digest`, its message `ids`, the `text`, the `senders` of its messages, whether it
-    went by `steer`, and the library's `delivery` (None while the hand-in call runs). A
-    digest that went by `deliver` is the boundary digest; a steered one is not, nor is
-    its fallback. The headless brief's hand has no senders."""
+    went by `steer`, and the library's `delivery` (None while the hand-in call runs).
+    `report` is the invocation id when the digest is one granted send, and None for
+    ordinary mail. A digest that went by `deliver` is the boundary digest; a steered
+    one is not, nor is its fallback. The headless brief's hand has no senders."""
 
-    def __init__(self, ref: str, digest, ids, text: str, *, steer: bool, senders=()):
+    def __init__(self, ref: str, digest, ids, text: str, *, steer: bool, senders=(),
+                 report: str | None = None):
         self.ref = ref
         self.digest = digest
         self.ids = tuple(ids)
         self.text = text
         self.senders = tuple(senders)
+        self.report = report
         self.steer = steer
         self.delivery = None
         self.fell_back = False
@@ -289,7 +302,8 @@ class CodexAdapter(HarnessAdapter):
         super().__init__(agent, socket_path=socket_path, autoreconnect=autoreconnect,
                          backoff=backoff, status_sink=status_sink, clock=clock,
                          exit_hook=exit_hook)
-        #: `find(pid, timeout)`: turns' `wait_ready(pid=)`, or what a test hands in.
+        #: `find(harness_pid, timeout)`: turns' `wait_ready(harness_pid=)`, or what a
+        #: test hands in.
         self._find = find or _turns_find
         #: Whether the host still runs; the look for its session stops when it does not.
         self._alive = alive or (lambda: True)
@@ -580,6 +594,33 @@ class CodexAdapter(HarnessAdapter):
             self.end_headless(cause)
         return cause
 
+    def _record_turn_result(self, outcome: str, error: str | None = None, *,
+                            phase: str, brief_completed: bool) -> None:
+        """Write the launcher's turn record, keeping its first error, when this adapter
+        belongs to one."""
+        from moxi import files, modules
+
+        found = modules.load("launcher", interface=4)
+        if found.state != "present" or found.api is None:
+            return
+        path = found.api.turn_result_path()
+        if path is None:
+            return
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("outcome") in (
+                "aborted", "error", "refusal"):
+            return
+        record = {"outcome": outcome, "error": error, "turn": phase,
+                  "brief_completed": brief_completed}
+        try:
+            files.atomic_write(path, json.dumps(record, sort_keys=True) + "\n", mode=0o600)
+        except OSError as exc:
+            self.log.warning("the turn result for %s could not be written: %s",
+                             self.agent.qualified, exc)
+
     def _daemon_call(self, method: str, params: dict | None = None) -> dict | None:
         """One read on the binding's own connection, or None when it is down or the read
         failed."""
@@ -654,6 +695,8 @@ class CodexAdapter(HarnessAdapter):
                 return True
             self.ended_cause = cause
             why = self.exit_watch.why(cause)
+        if cause == headless_mod.BRIEF_FAILED:
+            self._record_turn_result("error", why, phase="brief", brief_completed=False)
         waiting = self._read_mail(look=False)
         if waiting is None:
             waiting = self.exit_watch.waiting
@@ -767,7 +810,8 @@ class CodexAdapter(HarnessAdapter):
             self._turn_steered(event.turn_id, event.delivery.ref)
         elif kind == "TurnEnded":
             self._turn_ended(event.turn_id, event.outcome,
-                             [r.ref for r in event.deliveries])
+                             [r.ref for r in event.deliveries],
+                             error=getattr(event, "error", None))
         elif kind == "Ready":
             self._ready(event.source, event.session_id)
         elif kind == "Gone":
@@ -824,10 +868,13 @@ class CodexAdapter(HarnessAdapter):
         if identity and not self.offline:
             self.notify_activity(identity, **({"ref": list(digests)} if digests else {}))
 
-    def _turn_ended(self, turn_id, outcome: str, refs) -> None:
+    def _turn_ended(self, turn_id, outcome: str, refs, *, error: str | None = None) -> None:
         """A turn ended: each digest it names settles, `handled` on `answer` and
         `unhandled` otherwise, in one `turn` frame."""
         ids: list = []
+        is_brief = headless_mod.BRIEF_REF in refs
+        brief_completed = False
+        records_turn = False
         with self._lock:
             self.turn_open = False
             if self.active_turn_id == turn_id:
@@ -840,8 +887,14 @@ class CodexAdapter(HarnessAdapter):
             self._own_turned = True
             if self.exit_watch is not None:
                 self.exit_watch.on_turn_ended(
-                    outcome, is_brief=headless_mod.BRIEF_REF in refs)
+                    outcome, error=error, is_brief=is_brief)
+                brief_completed = self.exit_watch.brief_outcome == ANSWER
+                records_turn = is_brief or outcome in (ANSWER, "error")
                 self._headless_wake.set()
+        if records_turn:
+            self._record_turn_result(outcome, error,
+                                     phase="brief" if is_brief else "later",
+                                     brief_completed=brief_completed)
         completed = outcome == ANSWER
         self.report_turn_end(handled=ids if completed else (),
                              unhandled=() if completed else ids)
@@ -991,6 +1044,10 @@ class CodexAdapter(HarnessAdapter):
             taken = {id(p) for p in batch}
             self.queue = [p for p in self.queue if id(p) not in taken]
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
         batch = self._open_batch(batch, None)
         if not batch:
             return None
@@ -1001,7 +1058,8 @@ class CodexAdapter(HarnessAdapter):
                                  steered=True, policy=self._policy_directors())
             self.marks[str(high)] = self.claims.hold_mark()
             receipt = self._hand_in(text, high, ids, steer=True,
-                                    senders=digest_senders(batch))
+                                    senders=digest_senders(batch),
+                                    report=invocation_of(batch[0]) if batch else None)
         except BaseException:
             self.release_held(ids)
             raise
@@ -1016,30 +1074,32 @@ class CodexAdapter(HarnessAdapter):
         self.on_delivered(text, high, identity, len(batch), receipt)
         return text
 
-    def deliver(self, text: str, high: int, identity, count: int):
+    def deliver(self, text: str, high: int, identity, count: int, *, report=None):
         """Hand the boundary digest to turns by `deliver`, named by its digest id. The
         receipt is the ref; the digest settles from its turn's end, or from its own
         outcome when no turn will name it. Never `REQUEUE`: a hand-in whose answer did
-        not come may be in a turn already, so it is waited on, never handed again."""
+        not come may be in a turn already, so it is waited on, never handed again.
+        `report` is the invocation id when the digest is one granted send."""
         return self._hand_in(text, high, self.digest_ids(high), steer=False,
-                             senders=digest_senders(self.digest_batch(high)))
+                             senders=digest_senders(self.digest_batch(high)),
+                             report=report)
 
-    def _hand_in(self, text: str, high: int, ids, *, steer: bool, senders=()) -> str:
+    def _hand_in(self, text: str, high: int, ids, *, steer: bool, senders=(),
+                 report: str | None = None) -> str:
         """One digest to the session, by `steer` or `deliver`, with `by="comms"` and its
-        messages' `senders`, and a thread that waits for its outcome. The hand is
-        recorded before the call, so a turn that names it before the call returns still
-        finds it."""
+        messages' `senders`, and a thread that waits for its outcome. `report` goes
+        along when the session's method accepts it. The hand is recorded before the
+        call, so a turn that names it before the call returns still finds it."""
         with self._lock:
             digest = self.digest_of.get(str(high))
             ref = str(digest) if digest is not None else f"message-{high}"
-            hand = Hand(ref, digest, ids, text, steer=steer, senders=senders)
+            hand = Hand(ref, digest, ids, text, steer=steer, senders=senders,
+                        report=report)
             self.hands[ref] = hand
             session = self.session
         try:
-            if steer:
-                delivery = session.steer(text, ref=ref, by=DELIVERY_BY, senders=senders)
-            else:
-                delivery = session.deliver(text, ref=ref, by=DELIVERY_BY, senders=senders)
+            call = session.steer if steer else session.deliver
+            delivery = call(text, **_hand_args(call, ref, senders, report))
         except Exception as exc:                              # noqa: BLE001
             self.log.warning("the hand-in of digest %s failed: %s", ref, exc)
             delivery = _Unsent(HandInFailed(f"the hand-in failed: {type(exc).__name__}: "
@@ -1080,8 +1140,8 @@ class CodexAdapter(HarnessAdapter):
 
     def _fall_back(self, hand: Hand, reason: str) -> bool:
         """A steer refused `idle` or `loading`: `deliver` the same text with the same
-        ref, `by` and senders, once. False when the hand settled or the session ended
-        meanwhile."""
+        ref, `by`, senders and report, once. False when the hand settled or the session
+        ended meanwhile."""
         with self._lock:
             if not self._live(hand) or self.gone.is_set():
                 return False
@@ -1090,8 +1150,9 @@ class CodexAdapter(HarnessAdapter):
         self.log.info("the steer of digest %s was refused %s; delivering it instead",
                       hand.ref, reason)
         try:
-            hand.delivery = session.deliver(hand.text, ref=hand.ref, by=DELIVERY_BY,
-                                            senders=hand.senders)
+            hand.delivery = session.deliver(
+                hand.text, **_hand_args(session.deliver, hand.ref, hand.senders,
+                                        hand.report))
         except Exception as exc:                              # noqa: BLE001
             hand.delivery = _Unsent(HandInFailed(f"the hand-in failed: "
                                                  f"{type(exc).__name__}: {exc}"), hand.ref)
@@ -1113,8 +1174,9 @@ class CodexAdapter(HarnessAdapter):
             self.log.warning("the brief for %s %s (%s)", self.agent.qualified,
                              "was refused" if kind == "Refused" else "was lost", reason)
             with self._lock:
-                self.exit_watch.on_brief_failed(
-                    f"{'refused' if kind == 'Refused' else 'lost'}: {reason}")
+                why = f"{kind.casefold()}: {reason}"
+                self.exit_watch.on_brief_failed(why)
+            self._record_turn_result("error", why, phase="brief", brief_completed=False)
             self._headless_wake.set()
             return
         self.log.warning("digest %s for %s %s (%s): %d message(s) unhandled", hand.ref,

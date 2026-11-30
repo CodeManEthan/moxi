@@ -13,6 +13,11 @@ shipped flag catalog (`moxi_launcher.catalog.diff`).
 * `off`: the harness's command is not on PATH.
 * `ok`: every flag matches.
 
+`queue.path` compares each harness in rotation on the terminal record's PATH with the
+PATH the queue's timer starts with. It is `off` when the timer is not written or there is
+no record, `warn` when that PATH cannot be told or would miss a harness or start another
+file, and `ok` when they agree. Its fix is the system's from `moxi.units.search_path`.
+
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
 launched sessions, without which a session launched with keep-warm is not kept warm. It
 reads cache's API (`asking` and `clock_records`) and the launch log, and takes the first of
@@ -34,6 +39,7 @@ A record is fresh when its `seen_at` is no older than its own `stale_after`.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -42,13 +48,15 @@ from typing import Any
 from moxi.doctor import Row
 from moxi.store import StoreError
 
-from . import cachetimers, catalog, joiner, store
+from . import cachetimers, catalog, firing, joiner, presets, rotation, store
 
 MODULE = "launcher"
 #: How many flags a row's detail names before it says how many more.
 SHOWN = 8
 #: The keep-warm row's name.
 KEEP_WARM = "keep-warm.timer"
+#: The queue timer's PATH row name.
+QUEUE_PATH = "queue.path"
 #: The environment a launched session's process is asked about: the request stamp, which
 #: the keep-warm subscription requires to be set to any value.
 LAUNCHED = {"MOXI_LAUNCHER_REQUEST": "doctor"}
@@ -62,9 +70,27 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     harness in tests."""
     for harness in catalog.HARNESSES:
         yield catalog_row(catalog.diff(harness, read=read))
+    yield queue_path_row()
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
+    yield from child_rows()
+
+
+def child_rows() -> Iterator[Row]:
+    """Repairs doctor can offer for live children whose parent endpoint is gone."""
+    try:
+        with store.reading() as conn:
+            if conn is None:
+                return
+            children = firing.orphaned_children(conn)
+    except (StoreError, sqlite3.Error, OSError):
+        return
+    for child in children:
+        yield Row(MODULE, f"child.{child.request_id}", "warn",
+                  f"child launch {child.request_id} still runs after its parent session "
+                  f"{child.child_of} ended",
+                  f"moxi launcher end-child {child.request_id}")
 
 
 def catalog_row(diff: catalog.Diff) -> Row:
@@ -97,6 +123,82 @@ def catalog_row(diff: catalog.Diff) -> Row:
                       else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
+
+
+def _rotation_commands() -> list[str]:
+    """Each in-rotation harness command once, in rotation order."""
+    found = presets.read()
+    harnesses: list[str] = []
+    for item in rotation.entries(found):
+        if (not item.in_rotation or item.harness not in catalog.HARNESSES
+                or item.harness in harnesses):
+            continue
+        harnesses.append(item.harness)
+    return [catalog.load(harness).command or harness for harness in harnesses]
+
+
+def queue_path_row() -> Row:
+    """Whether the queue timer finds rotation's harnesses where the terminal does."""
+    from moxi import paths, terminal, units
+
+    search = units.search_path("launcher", "queue", "timer")
+    if search.problem in (units.NOT_INSTALLED, units.NO_SUPERVISOR):
+        return Row(MODULE, QUEUE_PATH, "off", "the queue's timer isn't written")
+    try:
+        record = terminal.read()
+    except paths.NoAnchor:
+        record = None
+    if (not isinstance(record, terminal.Record) or not record.env.get("PATH")):
+        return Row(MODULE, QUEUE_PATH, "off",
+                   "no terminal record to compare with; the core's units PATH row says why")
+    if search.value is None:
+        return Row(MODULE, QUEUE_PATH, "warn",
+                   f"the PATH the queue's timer runs with can't be told: {search.problem}")
+    try:
+        commands = _rotation_commands()
+    except Exception as exc:  # noqa: BLE001 - a broken presets file is this row's answer
+        return Row(MODULE, QUEUE_PATH, "off", f"presets.toml can't be read: {exc}")
+    if not commands:
+        return Row(MODULE, QUEUE_PATH, "ok", "no harness is in rotation")
+
+    pathext = record.env.get("PATHEXT")
+    record_env = {"PATH": record.env["PATH"]}
+    timer_env = {"PATH": search.value}
+    if pathext is not None:
+        record_env["PATHEXT"] = timer_env["PATHEXT"] = pathext
+    found: list[str] = []
+    problems: list[str] = []
+    fixes: list[str] = []
+    taken = units.recorded_path() if units.path_source() is None else None
+    for command in commands:
+        there = paths.which(command, record_env)
+        timer = paths.which(command, timer_env)
+        if there is None:
+            continue
+        found.append(command)
+        if timer is None:
+            problems.append(f"{command} is on your terminal's PATH ({os.path.dirname(there)}) "
+                            "but not on the PATH the queue's timer runs with "
+                            f"({search.source})")
+        elif os.path.normcase(os.path.abspath(there)) != os.path.normcase(
+                os.path.abspath(timer)):
+            problems.append(f"{command} on your terminal's PATH is {there}, but the queue's "
+                            f"timer would start {timer}")
+        else:
+            continue
+        command_dir = os.path.dirname(there)
+        left_out = next((word for entry, word in (taken.left_out if taken else ())
+                         if entry == command_dir), None)
+        fix = (f"{command_dir} is left out of units' PATH ({left_out}); put {command} in a "
+               "folder that is a full path, exists and isn't a virtual environment's, "
+               "then type moxi modules in your own terminal and moxi install launcher"
+               if left_out is not None else search.fix)
+        if fix is not None and fix not in fixes:
+            fixes.append(fix)
+    if not problems:
+        return Row(MODULE, QUEUE_PATH, "ok",
+                   f"the queue's timer finds {', '.join(found)} where your terminal does")
+    return Row(MODULE, QUEUE_PATH, "warn", "; ".join(problems), "; ".join(fixes) or None)
 
 
 def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:

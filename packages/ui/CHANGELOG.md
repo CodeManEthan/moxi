@@ -7,6 +7,14 @@
   `Out`s: strict projection and the gateway cut every entry by that one shape, so a
   map whose keys a module's data chooses (a harness name, for one) keeps them. A table
   declared with a key map is unchanged.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- Every page's existing borders are now visible: `border` and `border-strong` hold
+  3:1 against all four page backgrounds. The plain theme now distinguishes raised
+  surfaces from the page, and the new quiet `track` token keeps meter and chart grounds
+  at their former colour.
+- Where Moxi writes the browser shell's PATH into its unit (macOS, and Linux unless your
+  environment.d sets PATH), the check's fix for a missing program names `moxi install ui`,
+  typed in your own terminal.
 - The shell treats `/m/ui/box/<state>/<id>` as Home. `resume`, `name` and `project` are
   the states, and the id is one encoded segment. The band shows Home current and the
   page is Home's. A state the box has no name for, or an id missing, is not Home.
@@ -43,6 +51,15 @@
   component, and the kit's own sign-in refuses every request for another module, so a
   test shell starts a module's page server only when a test opens something of that
   module. A test that read Home from the page it was given now opens `/m/ui/` first.
+- `<moxi-ui-mark>` takes two more flags, `moving` and `stalled`, for a page that knows
+  whether the work on a step goes on. A moving mark draws a pulsing ring round its marker
+  and a stalled one a still dashed ring with a pause sign, on the full, small and vertical
+  rail alike; under the browser's reduced-motion setting the moving ring holds still and
+  solid. The rings take `--moxi-rail-moving` and `--moxi-rail-stalled`, set from the
+  theme's `--moxi-live` and `--moxi-warn`. The mark's name ends with `moving` or
+  `stalled`, after its `label` or its state words, and a mark carrying both reads
+  stalled.
+- A rail marker's hover title is its accessible name.
 - `/m/ui/client.js` defines `<moxi-ui-popover>`, a box of the page's content that hangs
   under, over or beside its `anchor`, kept in the window, and sends `moxi-popover-close`
   for Escape or a press outside it; and `<moxi-ui-switch>` with its `<moxi-ui-segment>`

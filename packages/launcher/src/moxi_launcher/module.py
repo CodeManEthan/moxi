@@ -16,7 +16,8 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: launched session; and `slots_here`, whether tmux slots run on this machine.
 #: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
 #: `continue_headless`, a headless resume with the stored values and stamps; `run_log`, a
-#: launch's run log; `end_headless`, which ends a headless launch's whole process tree;
+#: launch's run log; `turn_result_path`, where its adapter records answers until the
+#: first turn error; `end_headless`, which ends a headless launch's whole process tree;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
 #: get) and `settable_rows` (every row a request may type or leave out).
 INTERFACES = frozenset({1, 2, 3, 4})
@@ -60,9 +61,9 @@ OPTIONAL = {
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
     "memory": "memory's subconscious: the subconscious row turns it on for a launch, "
-              "automatic or on demand, and the subconscious_route row picks where its "
-              "recalls run, a subagent or a slot (on Codex only the slot route runs "
-              "one), each stamped where memory reads it. A recall's slot fork is left "
+              "automatic or on demand, and the subconscious_route row names its route, "
+              "a subagent (Codex runs none), each stamped where memory reads it. A "
+              "recall's slot fork is left "
               "to memory to end: park, crash discovery and restore leave it out. "
               "Without it those rows aren't offered.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
