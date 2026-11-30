@@ -9,10 +9,17 @@ import pytest
 
 from moxi import modules
 from moxi_rounds import acts, settler
-from moxi_sessions import api as sessions
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
 
-turns = modules.load("turns", interface=acts.TURNS_INTERFACE).api
+sessions_found = modules.load("sessions", interface=acts.SESSIONS_INTERFACE)
+assert sessions_found.ok, sessions_found.reason
+sessions = sessions_found.api
+ClaudeTranscript = sessions.testing.ClaudeTranscript
+CodexRollout = sessions.testing.CodexRollout
+OpenCodeDb = sessions.testing.OpenCodeDb
+
+turns_found = modules.load("turns", interface=acts.TURNS_INTERFACE)
+assert turns_found.ok, turns_found.reason
+turns = turns_found.api
 
 ACT = "fedcba9876543210"
 LINE = f"claimed B1 of proj-a/a-round as builder; act {ACT}"
@@ -197,15 +204,28 @@ def test_a_codex_subagent_thread_s_act_is_that_thread_by_its_rollout_s_id(tmp_pa
     codex_ran(child)
 
     found = look(codex_own(tmp_path, host, child), sole=False)
-    item = {"type": turns.codex.proto.COLLAB_ITEM, "senderThreadId": THREAD,
-            "receiverThreadIds": [child.thread_id],
-            "agentsStates": {child.thread_id: {"status": "running"}}}
-    listed = turns.Agents(tuple(
-        turns.Agent(agent_id, "subagent", "running", final=False)
-        for agent_id, _status, _sender in turns.codex.proto.collab_notices(item)),
-        complete=True, at=0.0)
+    harness = turns.codex.CodexHarness(tmp_path, window=False)
+    harness.session_id = THREAD
+    harness.ws = SimpleNamespace(call=lambda *_args, **_kwargs: {"data": []})
+    harness._track_collab({
+        "threadId": THREAD,
+        "item": {
+            "type": turns.codex.proto.COLLAB_ITEM,
+            "id": "call-1",
+            "tool": "spawnAgent",
+            "status": "completed",
+            "senderThreadId": THREAD,
+            "receiverThreadIds": [CHILD],
+            "agentsStates": {CHILD: {"status": "running", "message": None}},
+        },
+    })
+    listed = harness.agents()
 
-    assert found == settler.Settled(listed.entries[0].id)
+    assert found == settler.Settled(CHILD)
+    assert listed.complete
+    assert {entry.id for entry in listed.entries if entry.kind == "subagent"} == {
+        found.agent,
+    }
 
 
 def test_a_codex_host_thread_s_act_is_the_main_loop_when_sole(tmp_path):
@@ -237,10 +257,30 @@ def test_an_opencode_child_session_s_act_is_that_child_by_its_session_id(tmp_pat
     opencode_ran(child)
 
     found = look(opencode_own(db, parent), sole=False)
-    listed = turns.Agents((turns.Agent(child.id, "subagent", "running", final=None),),
-                          complete=True, at=0.0)
+    calls = []
 
-    assert found == settler.Settled(listed.entries[0].id)
+    def json(method, path, *, timeout):
+        calls.append((method, path, timeout))
+        if path == f"/session/{parent.id}/children":
+            return 200, [{"id": child.id}]
+        if path == "/session/status":
+            return 200, {child.id: {"type": "busy"}}
+        raise AssertionError(f"unexpected OpenCode request: {method} {path}")
+
+    harness = turns.opencode.OpenCodeHarness(tmp_path)
+    harness.session_id = parent.id
+    harness.http = SimpleNamespace(json=json)
+    listed = harness.agents()
+
+    assert found == settler.Settled(child.id)
+    assert listed.complete
+    assert {entry.id for entry in listed.entries if entry.kind == "subagent"} == {
+        found.agent,
+    }
+    assert calls == [
+        ("GET", f"/session/{parent.id}/children", 2.0),
+        ("GET", "/session/status", 2.0),
+    ]
 
 
 def test_an_opencode_session_s_own_act_is_the_main_loop_when_sole(tmp_path):
