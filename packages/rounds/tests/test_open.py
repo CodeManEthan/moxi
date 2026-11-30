@@ -441,6 +441,8 @@ def test_open_takes_no_parent(rounds, capsys):
 
 def standing(text="Times are shown in the reader's zone.", **more):
     """Record a standing ruling of `proj-a` and return its id."""
+    if text is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule("proj-a", by="planner", record="comms:1234567", text=text,
                        **more).id
 

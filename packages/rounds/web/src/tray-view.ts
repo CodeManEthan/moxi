@@ -34,6 +34,7 @@ export const TRAY_STYLES = css`
   .trow { border-top: 1px solid var(--moxi-border); padding-top: 8px; display: flex; flex-direction: column; gap: 3px; }
   .trow .top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .chipline { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+  .keeps { white-space: pre-line; }
   .receipt { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
   .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex-basis: 100%; }
   .well { font-family: var(--moxi-font-mono); font-size: 12px; background: var(--moxi-bg-sunken);
@@ -94,8 +95,8 @@ export function sentRow(draft: Draft, host: TrayHost): TemplateResult {
 /** A receipt's lines, with what they offer: Send again, and the host's read-back. */
 export function receiptView(draft: Draft, host: TrayHost): TemplateResult {
   const lines = receiptLines(draft, { today: host.today });
-  const line = (one: ReceiptLine) => html`<div class="${one.mono ? "mono well" : ""} ${one.tone ? `t-${one.tone}` : ""}">
-    ${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn"
+  const line = (one: ReceiptLine) => html`<div class="${one.mono ? "mono well" : ""} ${one.tone ? `t-${one.tone}` : ""} ${one.keepsBreaks ? "keeps" : ""}"
+    >${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn"
       ?disabled=${host.sending} @click=${() => host.send([draft])}>Send again</button></div>` : nothing}
     ${one.offer === "read-back" ? host.readBack(draft) : nothing}`;
   return html`<div class="receipt">${lines.map(line)}</div>`;

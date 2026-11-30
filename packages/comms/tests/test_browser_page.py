@@ -428,6 +428,62 @@ def test_which_names_need_launching_one_row_per_name_with_its_address_line(
     expect(opened.locator('[data-line="waiting"]')).to_contain_text("Pick up the parser.")
 
 
+@needs_launcher
+def test_launch_on_a_name_with_mail_and_no_session_opens_the_box(page_shell, rig, ui_contexts):
+    rig.shim(**PLANNER)
+    bound(rig, P)
+    send(rig, "builder-2", "Pick up the parser.", "--posture", "none", who=PLANNER)
+    shell = page_shell()
+    roster_kit.current(shell, holding([P]))
+    page, root, _ = open_page(shell, ui_contexts, [])
+    row = agent(root, "builder-2")
+    expect(row).to_have_attribute("lead", "not running")
+    link = row.get_by_role("link", name="Launch", exact=True)
+    expect(link).to_have_attribute("href", "/m/ui/box/name/builder-2")
+    expect(row.locator('[data-action="message"]')).to_have_count(1)
+    expect(agent(root, P).locator('[data-action="launch"]')).to_have_count(0)
+    launches: list[str] = []
+    page.on("request", lambda request: launches.append(request.url)
+            if request.method == "POST" and request.url.endswith("/m/launcher/api/launch") else None)
+    link.click()
+    expect(page).to_have_url("/m/ui/box/name/builder-2")
+    expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
+    piece = page.locator("moxi-launcher-prompt")
+    expect(piece.locator("[data-box=name]")).to_be_visible()
+    piece.locator(".go:not([disabled])").wait_for()
+    # A slot target says `Launch …`; the terminal target says `Copy command`. Either is the
+    # box ready on this name, and neither has launched.
+    expect(piece.locator(".go")).to_have_text(re.compile(r"^(Launch|Copy command)"))
+    expect(piece.locator("[data-line=seat]")).to_have_count(0)
+    piece.get_by_role("button", name=re.compile(r"^Options")).click()
+    panel = piece.get_by_role("complementary", name="Options")
+    panel.get_by_role("textbox", name="Find an option").fill("identity")
+    expect(panel.locator('[data-row="identity"] [data-control="identity"]')).to_have_value("builder-2")
+    panel.get_by_role("button", name="Close").click()
+    with page.expect_request(lambda request: request.url.endswith("/m/launcher/api/preview")) as posted:
+        piece.locator(".go").click()
+    body = json.loads(posted.value.post_data)
+    assert body["values"]["identity"] == "builder-2", body
+    assert "seat" not in body and "project_preset" not in body, body
+    assert launches == []
+
+
+def test_without_launcher_a_name_with_mail_draws_no_launch(page_shell, rig, ui_contexts, monkeypatch):
+    cache_absent(monkeypatch)
+    rig.shim(**PLANNER)
+    bound(rig, P)
+    send(rig, "builder-2", "Pick up the parser.", "--posture", "none", who=PLANNER)
+    shell = page_shell(leave_out=SMALL)
+    roster_kit.current(shell, holding([P]))
+    _, root, _ = open_page(shell, ui_contexts)
+    row = agent(root, "builder-2")
+    expect(row).to_have_attribute("lead", "not running")
+    expect(row.locator('[data-action="launch"]')).to_have_count(0)
+    expect(row.locator("[data-action]")).to_have_count(1)
+    expect(row.locator('[data-action="message"]')).to_have_text("Message")
+    expect(root.locator("moxi-launcher-prompt")).to_have_count(0)
+
+
 # --- the loud row, through the stub ---------------------------------------------------------
 
 @needs_launcher

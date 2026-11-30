@@ -35,6 +35,8 @@ def rounds(tmp_path, add_project, capsys):
 
 
 def rule(target=ROUND, *, at, text=SAID, record="comms:12", **more):
+    if text is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(target, text=text, record=record, by="planner", at=at, **more)
 
 
@@ -80,12 +82,13 @@ def test_a_ruling_is_printed_as_recorded_with_the_mark_that_says_the_operator_sa
         rounds, capsys):
     said = "  Two  spaces; a tab\there, and “quotes”.  "
 
-    assert main(["rule", ROUND, "--text", said, "--record", "comms:12"]) == 0
+    assert main(["rule", ROUND, "--text", said, "--said", "the operator's words", "--record", "comms:12"]) == 0
 
     [recorded] = [event for event in log.read(round_log(rounds))
                   if event["type"] == "ruling.recorded"]
     assert capsys.readouterr().out == (
         f"Recorded as C1: {recorded['text']}\n"
+        "said: the operator's words\n"
         'show the operator this under "Recorded as" in your next message, then:\n'
         f"  moxi rounds mark {ROUND} C1 --shown --record <pointer to that message>\n")
     assert recorded["text"] == said
@@ -93,9 +96,9 @@ def test_a_ruling_is_printed_as_recorded_with_the_mark_that_says_the_operator_sa
 
 def test_a_register_entry_is_named_by_its_project_wherever_it_was_recorded_from(
         rounds, capsys):
-    assert main(["rule", ROUND, "--standing", "--text", SAID, "--record",
+    assert main(["rule", ROUND, "--standing", "--text", SAID, "--said", "the operator's words", "--record",
                  "comms:12"]) == 0
-    assert main(["rule", "proj-a", "--text", SAID, "--record", "comms:13"]) == 0
+    assert main(["rule", "proj-a", "--text", SAID, "--said", "the operator's words", "--record", "comms:13"]) == 0
 
     out = capsys.readouterr().out
     assert "  moxi rounds mark proj-a S1 --shown --record <pointer" in out
@@ -107,10 +110,11 @@ def test_an_answer_is_printed_with_the_sentence_of_its_question(rounds, capsys):
     asking.ask(ROUND, ASKED, origin="comms:11", by="scout")
     capsys.readouterr()
 
-    assert main(["rule", ROUND, "Q1", "--text", ANSWER, "--record", "comms:12"]) == 0
+    assert main(["rule", ROUND, "Q1", "--text", ANSWER, "--said", "the operator's words", "--record", "comms:12"]) == 0
 
-    assert capsys.readouterr().out.splitlines()[:2] == [
-        f"Recorded as C1: {ANSWER}", f"in answer to Q1: {ASKED}"]
+    assert capsys.readouterr().out.splitlines()[:3] == [
+        f"Recorded as C1: {ANSWER}", "said: the operator's words",
+        f"answers Q1: {ASKED}"]
 
 
 def test_a_correction_is_printed_the_same_way_and_is_not_shown(rounds, capsys):
@@ -118,11 +122,12 @@ def test_a_correction_is_printed_the_same_way_and_is_not_shown(rounds, capsys):
     mark(ROUND, "C1")
     capsys.readouterr()
 
-    assert main(["rule", ROUND, "--text", "Said better.", "--record", "comms:30",
+    assert main(["rule", ROUND, "--text", "Said better.", "--said", "the operator's words", "--record", "comms:30",
                  "--supersedes", "C1"]) == 0
 
     assert capsys.readouterr().out == (
         "Recorded as C2: Said better.\n"
+        "said: the operator's words\n"
         'show the operator this under "Recorded as" in your next message, then:\n'
         f"  moxi rounds mark {ROUND} C2 --shown --record <pointer to that message>\n")
     found = shown.unshown("proj-a", now="9999-01-01T00:00:00Z").rows
@@ -133,20 +138,21 @@ def test_a_correction_is_printed_the_same_way_and_is_not_shown(rounds, capsys):
 
 def test_the_list_is_every_ruling_of_the_register_and_the_rounds_not_yet_shown(rounds):
     rule(at=T1)
-    rule("proj-a", at=T2, text="A standing one.", record="https://example.com/said")
-    rule(OTHER, at=T3, text="Of the other round.", record="comms:14")
+    rule("proj-a", at=T2, text="A standing one.", said="the operator's words", record="https://example.com/said")
+    rule(OTHER, at=T3, text="Of the other round.", said="the operator's words", record="comms:14")
 
     found = shown.unshown("proj-a", now=LATER)
 
     assert found.project == "proj-a"
     assert found.rows == (
         shown.Row(holder=ROUND, id="C1", text=SAID, rules=None, record="comms:12",
-                  supersedes=None, revokes=None, at=T1),
+                  supersedes=None, revokes=None, at=T1, said="the operator's words"),
         shown.Row(holder="proj-a", id="S1", text="A standing one.", rules=None,
                   record="https://example.com/said", supersedes=None, revokes=None,
-                  at=T2),
+                  at=T2, said="the operator's words"),
         shown.Row(holder=OTHER, id="C1", text="Of the other round.", rules=None,
-                  record="comms:14", supersedes=None, revokes=None, at=T3))
+                  record="comms:14", supersedes=None, revokes=None, at=T3,
+                  said="the operator's words"))
     assert found.through == T3
     assert found.heading == f"not yet shown, through {T3}"
     assert found.unreadable == ()
@@ -160,8 +166,8 @@ def test_a_project_with_nothing_unshown_has_an_empty_list_with_no_heading(rounds
 
 def test_a_row_says_what_its_ruling_rules_replaces_and_takes_back(rounds):
     asking.ask(ROUND, ASKED, origin="comms:11", by="scout")
-    rule(at=T1, item="Q1", text=ANSWER)
-    rule(at=T2, item="Q1", text="Everything follows them.", supersedes="C1")
+    rule(at=T1, item="Q1", text=ANSWER, said="the operator's words")
+    rule(at=T2, item="Q1", text="Everything follows them.", said="the operator's words", supersedes="C1")
     rule(at=T3, item="revoke:C2", text=None)
 
     rows = shown.unshown("proj-a", now=LATER).rows
@@ -175,7 +181,7 @@ def test_a_row_says_what_its_ruling_rules_replaces_and_takes_back(rounds):
 
 def test_a_ruling_is_on_the_list_until_a_mark_names_it(rounds):
     rule(at=T1)
-    rule(at=T2, text="A second.")
+    rule(at=T2, text="A second.", said="the operator's words")
     rule("proj-a", at=T3)
     assert listed() == [(ROUND, "C1"), (ROUND, "C2"), ("proj-a", "S1")]
 
@@ -191,7 +197,7 @@ def test_a_ruling_is_on_the_list_until_a_read_back_covers_its_time(rounds):
     rule(at=T1)
     rule(OTHER, at=T2)
     rule("proj-a", at=T3)
-    rule(at=T4, text="After what the operator read.")
+    rule(at=T4, text="After what the operator read.", said="the operator's words")
 
     read_back(T3)
 
@@ -201,7 +207,7 @@ def test_a_ruling_is_on_the_list_until_a_read_back_covers_its_time(rounds):
 def test_a_ruling_recorded_in_the_second_the_list_is_computed_is_left_for_the_next(
         rounds):
     rule(at=T1)
-    rule(at=T2, text="In this very second.")
+    rule(at=T2, text="In this very second.", said="the operator's words")
 
     now = shown.unshown("proj-a", now=T2)
     later = shown.unshown("proj-a", now=T3)
@@ -213,7 +219,7 @@ def test_a_ruling_recorded_in_the_second_the_list_is_computed_is_left_for_the_ne
 def test_a_list_computed_now_leaves_out_what_was_recorded_this_second(
         rounds, monkeypatch):
     rule(at=T1)
-    rule(at=T2, text="Just now.")
+    rule(at=T2, text="Just now.", said="the operator's words")
     monkeypatch.setattr(log, "stamp", lambda when_s=None: T2)
 
     assert [row.id for row in shown.unshown("proj-a").rows] == ["C1"]
@@ -253,8 +259,8 @@ def test_the_rulings_of_a_round_that_cant_be_read_are_left_out_and_the_round_nam
 
 def test_a_ruling_is_shown_by_a_mark_or_by_a_read_back_of_its_time(rounds):
     rule(at=T1)
-    rule(at=T2, text="A second.")
-    rule(at=T4, text="A third.")
+    rule(at=T2, text="A second.", said="the operator's words")
+    rule(at=T4, text="A third.", said="the operator's words")
     mark(ROUND, "C3")
     read_back(T1)
 
@@ -272,8 +278,8 @@ def test_a_ruling_is_shown_by_a_mark_or_by_a_read_back_of_its_time(rounds):
 
 def test_a_mark_is_one_event_in_the_rounds_log_that_names_the_rulings(rounds, capsys):
     rule(at=T1)
-    rule(at=T2, text="A second.")
-    rule(at=T3, text="A third.")
+    rule(at=T2, text="A second.", said="the operator's words")
+    rule(at=T3, text="A third.", said="the operator's words")
     project = logs(rounds).get("project.jsonl")
 
     assert main(["mark", ROUND, "C1,C3", "--shown", "--record", "comms:20", "--as",
@@ -289,7 +295,7 @@ def test_a_mark_is_one_event_in_the_rounds_log_that_names_the_rulings(rounds, ca
 
 def test_a_mark_of_register_entries_is_in_the_projects_log(rounds, capsys):
     rule("proj-a", at=T1)
-    rule(ROUND, at=T2, standing=True, text="From a round.")
+    rule(ROUND, at=T2, standing=True, text="From a round.", said="the operator's words")
     before = round_log(rounds).read_bytes()
 
     assert main(["mark", "proj-a", "S1,S2", "--shown", "--record",
@@ -358,7 +364,7 @@ def test_a_page_act_before_the_ruling_is_refused_and_says_when_it_was_recorded(
 
 def test_a_page_act_is_compared_with_each_ruling_it_marks(rounds):
     rule(at=T1, record="comms:12")
-    rule(at=T3, record="comms:40", text="A second.")
+    rule(at=T3, record="comms:40", text="A second.", said="the operator's words")
 
     with pytest.raises(Refused) as refused:
         mark(ROUND, "C1,C2", record=page("readback0001", T2))
@@ -413,7 +419,7 @@ def test_the_rulings_own_page_pointer_is_no_showing_of_it(rounds):
 def test_a_mark_that_cant_be_a_showing_is_refused_and_marks_none_of_its_rulings(
         rounds, capsys, target, ids, pointer, says, fix):
     rule(at=T1, record="comms:12")
-    rule(at=T2, record="comms:40", text="A second.")
+    rule(at=T2, record="comms:40", text="A second.", said="the operator's words")
     rule("proj-a", at=T3, record="comms:12")
     before = logs(rounds)
     record = [] if pointer is None else ["--record", pointer]
@@ -454,7 +460,7 @@ def test_marking_a_ruling_already_shown_writes_nothing_and_says_so(rounds, capsy
 
 def test_a_mark_names_only_the_rulings_that_were_not_shown_yet(rounds, capsys):
     rule(at=T1)
-    rule(at=T2, text="A second.")
+    rule(at=T2, text="A second.", said="the operator's words")
     mark(ROUND, "C1")
 
     assert main(["mark", ROUND, "C1,C2", "--shown", "--record", "comms:21"]) == 0
@@ -482,7 +488,7 @@ def test_a_mark_stays_when_its_ruling_is_replaced_or_taken_back(rounds):
     mark(ROUND, "C1")
     mark("proj-a", "S1")
 
-    rule(at=T2, text="Said better.", supersedes="C1")
+    rule(at=T2, text="Said better.", said="the operator's words", supersedes="C1")
     rule("proj-a", at=T3, item="revoke:S1", text=None)
 
     first = state.fold(log.read(round_log(rounds))).rulings[0]
@@ -561,7 +567,7 @@ def test_a_read_back_is_a_ruling_of_the_project_and_an_act_on_the_process(
 def test_a_read_back_is_never_on_the_list(rounds):
     rule(at=T1)
     read_back(T1, at=T2)
-    rule(at=T3, text="After it.")
+    rule(at=T3, text="After it.", said="the operator's words")
 
     assert listed() == [(ROUND, "C2")]
     assert shown.unshown("proj-a", now=LATER).through == T3
@@ -576,7 +582,7 @@ def test_a_read_back_takes_the_time_of_any_ruling_of_the_project(rounds, target)
 
 def test_a_read_back_through_a_time_that_is_no_rulings_is_refused(rounds, capsys):
     rule(at=T1)
-    rule(at=T3, text="A second.")
+    rule(at=T3, text="A second.", said="the operator's words")
     before = logs(rounds)
 
     assert main(["rule", "proj-a", f"readback={T2}", "--record", "comms:90"]) == 3
@@ -639,7 +645,7 @@ def test_a_read_back_at_the_time_of_a_ruling_already_marked_shown_is_accepted(ro
 
 def test_a_read_back_covers_no_ruling_recorded_after_its_time(rounds):
     rule(at=T1)
-    rule(at=T2, text="A second.")
+    rule(at=T2, text="A second.", said="the operator's words")
     rule("proj-a", at=T3)
 
     read_back(T1, at=T4)
@@ -651,8 +657,8 @@ def test_a_read_back_covers_no_ruling_recorded_after_its_time(rounds):
 def test_a_second_read_back_of_the_same_time_or_a_later_one_is_a_ruling_of_its_own(
         rounds):
     rule(at=T1)
-    rule(at=T2, text="A second.")
-    rule(at=T3, text="A third.")
+    rule(at=T2, text="A second.", said="the operator's words")
+    rule(at=T3, text="A third.", said="the operator's words")
 
     ids = [read_back(T1, record="comms:90").id, read_back(T1, record="comms:91").id]
     assert listed() == [(ROUND, "C2"), (ROUND, "C3")]
@@ -666,8 +672,8 @@ def test_a_second_read_back_of_the_same_time_or_a_later_one_is_a_ruling_of_its_o
 
 def test_an_earlier_time_read_back_later_uncovers_nothing(rounds):
     rule(at=T1)
-    rule(at=T2, text="A second.")
-    rule(at=T3, text="A third.")
+    rule(at=T2, text="A second.", said="the operator's words")
+    rule(at=T3, text="A third.", said="the operator's words")
     read_back(T2)
 
     read_back(T1)
@@ -688,7 +694,7 @@ def test_a_read_back_needs_the_operators_pointer(rounds):
 
 def test_a_read_back_is_neither_taken_back_nor_replaced(rounds, capsys):
     rule(at=T1)
-    rule(at=T2, text="A second.")
+    rule(at=T2, text="A second.", said="the operator's words")
     read_back(T1)
     before = logs(rounds)
 
@@ -711,7 +717,7 @@ def test_a_read_back_is_neither_taken_back_nor_replaced(rounds, capsys):
     ("proj-a", "readback=2026-01-02T03:04Z", []),
     ("proj-a", "readback=2026-01-02T03:04:01", []),
     ("proj-a", f"readback={T1}", ["--scope", "proj-a"]),
-    ("proj-a", f"readback={T1}", ["--text", " "]),
+    ("proj-a", f"readback={T1}", ["--text", " ", "--said", "the operator's words"]),
     ("proj-a", f"readback={T1}", ["--supersedes", "S1"]),
     ("proj-a", f"readback={T1}", ["--chose", "a"]),
     ("proj-a", f"readback={T1}", ["--until", "B1"]),
@@ -765,7 +771,8 @@ def test_the_index_keeps_the_rulings_no_mark_names_and_the_read_backs(rounds):
     kept = index.read("proj-a", rounds, "a-round")
     assert kept.of(index.RULING) == (index.Item(index.RULING, "C2", {
         "text": SAID, "rules": None, "record": "https://example.test/said",
-        "supersedes": None, "revokes": None, "at": T2}),)
+        "supersedes": None, "revokes": None, "at": T2,
+        "said": "the operator's words", "answers": None}),)
     register = index.read("proj-a", rounds)
     # A ruling the operator's read-back covers has no mark, so it stays a row; a read-back is
     # a row of its own kind and never one of the rulings.
@@ -810,7 +817,7 @@ def test_a_round_that_has_ended_still_takes_the_mark_that_its_rulings_were_shown
     rule(at=T2, text=None, item="park:Q1", record="comms:13")
     log.append(round_log(rounds), f"round.{how}", {}, by="planner")
     # A correction recorded after the round ended is shown like any other ruling.
-    rule(at=T3, text="Usage is shown there.", record="comms:14", supersedes="C1")
+    rule(at=T3, text="Usage is shown there.", said="the operator's words", record="comms:14", supersedes="C1")
     capsys.readouterr()
 
     assert main(["mark", ROUND, "C1,C3", "--shown", "--record", "comms:20"]) == 0
