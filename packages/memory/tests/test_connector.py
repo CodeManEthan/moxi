@@ -421,7 +421,8 @@ def test_a_hit_line_shows_its_time_in_the_time_settings(db, clock_name):
     line = result.text.splitlines()[1]
     assert line == f"1. {shown} widgets user: deploy the widgets"
     assert_no_raw_times(line, clock_name)
-    assert result.structured["hits"][0]["at"] == "2023-11-14T22:13:20Z"
+    assert result.structured["hits"][0]["at"] == datetime.fromtimestamp(
+        1_700_000_000.0, ZoneInfo(zone)).isoformat(timespec="seconds")
 
 
 def test_a_delivered_hit_s_line_says_who_delivered_it(db):
