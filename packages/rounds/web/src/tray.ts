@@ -9,7 +9,7 @@
 // correction and a request to explain go in the message to the chosen agent, who words
 // and records them. A draft whose round has no recipient stays in the tray.
 
-import { timeWord } from "./model.ts";
+import { rulingWords, timeWord } from "./model.ts";
 import type { Clock } from "./model.ts";
 import type { RecordValue, RulingFields } from "./feed.ts";
 
@@ -213,11 +213,14 @@ export function leadsKnown(leadOf: Reach["leadOf"], drafts: readonly Draft[]): R
 }
 
 /** The command a lead runs to record an own-words answer or a correction, `PTR` its
- * pointer and `TEXT` the lead's wording of the operator's words, which the row shows
- * above it. The words are never put in the command, so it reads the same in any shell. */
+ * pointer, `TEXT` the lead's wording of the operator's words, which the row shows above
+ * it, and `SAID` those words, copied unchanged. The words are never put in the command, so
+ * it reads the same in any shell. */
 export function leadCommand(draft: Pick<Draft, "holder" | "item" | "kind">): string | null {
-  if (draft.kind === "words") return `moxi rounds rule ${draft.holder} ${draft.item} --text TEXT --record PTR`;
-  if (draft.kind === "correct") return `moxi rounds rule ${draft.holder} --text TEXT --supersedes ${draft.item} --record PTR`;
+  if (draft.kind === "words") return `moxi rounds rule ${draft.holder} ${draft.item} --text TEXT --said SAID --record PTR`;
+  if (draft.kind === "correct") {
+    return `moxi rounds rule ${draft.holder} --text TEXT --said SAID --supersedes ${draft.item} --record PTR`;
+  }
   return null;
 }
 
@@ -502,6 +505,8 @@ export function isAnswerable(kind: string, state: string, row: Pick<Draft, "rece
 export interface ReceiptLine {
   text: string;
   mono?: boolean;
+  /** Its text's line breaks are kept, as for the operator's words. */
+  keepsBreaks?: boolean;
   tone?: "done" | "failed" | "dim";
   offer?: "send-again" | "read-back";
 }
@@ -564,6 +569,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   const pointer = message?.id ? `comms:${message.id}` : null;
   if (found && pointer && found.record === pointer) {
     lines.push({ text: `Recorded as ${found.id}: ${found.text ?? ""}`.trim(), tone: "done", offer: "read-back" });
+    lines.push(...rulingWords(found.said, found.answers).map((text) => ({ text, tone: "dim" as const, keepsBreaks: true })));
     if (found.actor) lines.push({ text: `by ${found.actor}`, tone: "dim" });
   } else if (found) {
     lines.push({ text: `Ruled as ${found.id} from ${found.record ?? "no pointer"}, not from this message`,
@@ -590,9 +596,10 @@ export function correctionFound(draft: Draft, record: RecordValue): RulingOf | n
   return record.replaced_by ?? null;
 }
 
-/** Whether two found rulings say the same: each field, the actor and shown state included. */
+/** Whether two found rulings say the same: each field of the ruling's own, the actor,
+ * shown state and the operator's words included. */
 export function sameRuling(one: RulingOf | null, other: RulingOf | null): boolean {
   if (one === null || other === null) return one === other;
   return one.id === other.id && one.text === other.text && one.record === other.record && one.actor === other.actor
-    && one.at === other.at && one.shown === other.shown;
+    && one.at === other.at && one.shown === other.shown && (one.said ?? null) === (other.said ?? null);
 }

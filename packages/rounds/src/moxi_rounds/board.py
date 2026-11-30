@@ -67,8 +67,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import (builds, checking, ci, closing, corrections, decisions, drift, findings,
-               finish_actions, flows, holds, leads, next_step, pointers, questions, report_block,
+from . import (answering, builds, checking, ci, closing, corrections, decisions, drift,
+               findings, finish_actions, flows, holds, leads, next_step, pointers, questions, report_block,
                showing, shown, skips, stages, steps, versions, waits)
 from . import state as states
 
@@ -1174,7 +1174,7 @@ def record(part_: Part, column: str, stage: str | None, items: Items, *,
 def answer_line(what: str, name: str, entry: Mapping) -> str:
     """The command that records an answer today, with `PTR` for the pointer."""
     if what == QUESTION:
-        how = "--chose K" if entry.get("options") else "--text TEXT"
+        how = "--chose K" if entry.get("options") else "--text TEXT --said SAID"
         return f"moxi rounds rule {name} {entry['id']} {how} --record PTR"
     if what == DECISION:
         return decisions.rule_line(name, entry["id"])
@@ -1214,27 +1214,31 @@ def question_entry(holder: str, question: states.Question, state: states.State, 
 
 def ruling_of(question: states.Question, state: states.State,
               project_state: states.State | None) -> dict | None:
-    """The ruling that put `question` in the state it reads as (`corrections.put_by`):
-    its `id`, its sentence, its pointer (`record`), who recorded it (`actor`) and when,
-    and whether it is `shown`, read against the project's log `project_state`. None when
-    no ruling did: the question was asked so, or a change that is no ruling made it so."""
+    """The ruling that put `question` in the state it reads as (`corrections.put_by`),
+    as `ruling_data` gives it, read from `state`, the log that holds the question. None
+    when no ruling did: the question was asked so, or a change that is no ruling made it
+    so."""
     ruling_id = corrections.put_by(question)
     if ruling_id is None:
         return None
     found = corrections.find(state, ruling_id)
     if found is None:
         return {"id": ruling_id, "text": None, "record": None, "actor": None, "at": None,
-                "shown": False}
-    return ruling_data(found, project_state)
+                "shown": False, "said": None, "answers": None}
+    return ruling_data(found, project_state, held=state)
 
 
-def ruling_data(ruling: states.Ruling, project_state: states.State | None) -> dict:
+def ruling_data(ruling: states.Ruling, project_state: states.State | None, *,
+                held: states.State) -> dict:
     """A ruling as a record gives it: its `id`, its sentence, its pointer (`record`),
-    who recorded it (`actor`) and when, and whether it is `shown`, read against the
-    project's log `project_state`."""
+    who recorded it (`actor`) and when, whether it is `shown`, read against the
+    project's log `project_state`, the operator's words kept with it (`said`), and the
+    question or decision it `answers` with the option it chose (`answering.of`), read
+    from `held`, the state of the log that holds it."""
     return {"id": ruling.id, "text": ruling.text or ruling.rules, "record": ruling.record,
             "actor": ruling.actor, "at": ruling.at,
-            "shown": project_state is not None and shown.is_shown(ruling, project_state)}
+            "shown": project_state is not None and shown.is_shown(ruling, project_state),
+            "said": ruling.said, "answers": answering.of(ruling, held)}
 
 
 def ruling_record(holder: str, ruling: states.Ruling, state: states.State,
@@ -1244,15 +1248,18 @@ def ruling_record(holder: str, ruling: states.Ruling, state: states.State,
     (`corrections.newest_replacing`) the same way, in whatever shown state it is; None
     while nothing has replaced it."""
     newest = corrections.newest_replacing(state, ruling.id)
-    return {"what": RULING, "holder": holder, "ruling": ruling_data(ruling, project_state),
-            "replaced_by": None if newest is None else ruling_data(newest, project_state)}
+    return {"what": RULING, "holder": holder,
+            "ruling": ruling_data(ruling, project_state, held=state),
+            "replaced_by": (None if newest is None
+                            else ruling_data(newest, project_state, held=state))}
 
 
 def card(part_: Part, items: Items, found: Mapping | None = None) -> dict:
     """A round's card: what it is for, its project, its lead, flow, when it opened, its
     standing, its stages counted, what the finishes of its builds left behind counted
-    (`kept`), its rulings counted and the three newest, its phrase and its events; for
-    a round that has ended, how and when, and how each stage ended."""
+    (`kept`), its rulings counted and the three newest, each with the operator's words
+    kept with it (`said`) and what it answers (`answering.of`), its phrase and its
+    events; for a round that has ended, how and when, and how each stage ended."""
     state = part_.state
     found = cells(part_, items) if found is None else found
     plan = stages.in_plan(state)
@@ -1270,7 +1277,9 @@ def card(part_: Part, items: Items, found: Mapping | None = None) -> dict:
                         for one in builds.builds(state)),
             "rulings": len(state.rulings),
             "newest_rulings": [{"id": one.id, "text": one.text or one.rules,
-                                "at": one.at} for one in list(state.rulings)[-3:][::-1]],
+                                "at": one.at, "said": one.said,
+                                "answers": answering.of(one, state)}
+                               for one in list(state.rulings)[-3:][::-1]],
             "phrase": phrase(part_, found, items),
             "events": events_of(part_, None, None), "ended": None, "ends": []}
     if state.ended is not None:

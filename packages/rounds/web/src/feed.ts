@@ -112,6 +112,10 @@ export interface Shown {
   /** The ruling this one replaces, when it rules the same thing again. */
   supersedes?: string | null;
   at?: string | null;
+  /** The operator's words kept with the ruling, as whoever heard them wrote them. */
+  said?: string | null;
+  /** The question or decision it answers, with the option it chose. */
+  answers?: Answered | null;
 }
 
 export interface Waiting {
@@ -232,6 +236,16 @@ export interface Findings {
 }
 
 /** A ruling as a record gives it. */
+/** What a ruling answers: the question's or decision's id and sentence, the key or
+ * `accept` or `reject` it chose (null when it chose none), and that option's line (null
+ * for a decision, or a key the question offers no longer). */
+export interface Answered {
+  id: string;
+  text: string | null;
+  chose: string | null;
+  line: string | null;
+}
+
 export interface RulingFields {
   id: string;
   text: string | null;
@@ -239,6 +253,10 @@ export interface RulingFields {
   actor: string | null;
   at: string | null;
   shown: boolean;
+  /** The operator's words kept with the ruling, as whoever heard them wrote them. */
+  said?: string | null;
+  /** The question or decision it answers, with the option it chose. */
+  answers?: Answered | null;
 }
 
 /** A record: a step's, a card's, a waiting item's or a ruling's. Each holds only its own
@@ -298,7 +316,10 @@ export interface RecordValue {
   /** What the finishes of the round's builds left behind, counted. */
   kept?: number;
   rulings?: number;
-  newest_rulings?: { id: string; text: string | null; at: string | null }[];
+  /** The three newest rulings, each with the operator's words kept with it and what it
+   * answers. */
+  newest_rulings?: { id: string; text: string | null; at: string | null; said?: string | null;
+                     answers?: Answered | null }[];
   phrase?: PhrasePart[];
   ended?: { how: string | null; at: string | null } | null;
   ends?: { stage: string; how: string }[];

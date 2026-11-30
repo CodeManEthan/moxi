@@ -8,8 +8,8 @@
 // tests read the same words in any zone and locale.
 
 import type {
-  Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round, Shown,
-  Unreadable,
+  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
+  Shown, Unreadable,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -596,11 +596,13 @@ export function itemMarker(item: Pick<Item, "kind" | "round">): { round: string;
 // --- popovers ------------------------------------------------------------------------------
 
 /** A piece of a popover's line: text, in mono for a command, path or commit; `tone`
- * for a done or failed word or a dim one; `open` an address it opens; `session` a Live
+ * for a done or failed word or a dim one; `keepsBreaks` for text whose line breaks are
+ * kept, such as the operator's words; `open` an address it opens; `session` a Live
  * sessions row it links to. */
 export interface Piece {
   text: string;
   mono?: boolean;
+  keepsBreaks?: boolean;
   tone?: "done" | "failed" | "dim" | "strong";
   open?: Address;
   session?: string;
@@ -874,9 +876,11 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
       tone: one.weight === "bad" ? "failed" : one.weight === "yours" ? "strong" : undefined }))]));
   }
   if (record.newest_rulings?.length) {
-    made.push(section("Newest rulings", record.newest_rulings.map((one): Row => [
-      { text: `${one.id} `, tone: "strong" }, { text: one.text ?? "" },
-      { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" },
+    // Each ruling with the operator's words and the question it answers beneath it.
+    made.push(section("Newest rulings", record.newest_rulings.flatMap((one): Row[] => [
+      [{ text: `${one.id} `, tone: "strong" }, { text: one.text ?? "" },
+       { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" }],
+      ...rulingWords(one.said, one.answers).map((text): Row => [{ text, tone: "dim", keepsBreaks: true }]),
     ])));
   }
   const events = eventsSection(record.events ?? [], ctx);
@@ -938,6 +942,16 @@ export function holdsWords(item: { blocks?: string[]; blocks_word?: string | nul
   return "";
 }
 
+/** The lines said under a ruling's sentence: the operator's words kept with it, then the
+ * question or decision it answers, and the option it chose by key and line. */
+export function rulingWords(said: string | null | undefined, answers: Answered | null | undefined): string[] {
+  const lines = said ? [`Said: ${said}`] : [];
+  if (!answers) return lines;
+  lines.push(`Answers ${answers.id}: ${answers.text ?? ""}`.trim());
+  if (answers.chose) lines.push(`Chose ${answers.chose}${answers.line ? `: ${answers.line}` : ""}`);
+  return lines;
+}
+
 export function itemView(record: RecordValue, ctx: Context): ItemView {
   const item = record.item ?? ({} as NonNullable<RecordValue["item"]>);
   const kind = (record.what ?? "question") as ItemKind;
@@ -962,6 +976,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
                   item.at ? timeWord(item.at, ctx.today, ctx.clock) : ""].filter(Boolean).join(" ");
     lines.push(`${from}.`, HOLDS_CLOSE);
   } else {
+    lines.push(...rulingWords(item.said, item.answers));
     if (item.record) lines.push(`Recorded ${item.record}.`);
     if (item.at) lines.push(`Ruled ${timeWord(item.at, ctx.today, ctx.clock)}.`);
   }

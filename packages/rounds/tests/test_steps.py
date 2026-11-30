@@ -96,6 +96,8 @@ def ask(blocks=None) -> str:
 
 
 def rule(item=None, **more):
+    if more.get("text") is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(ROUND, item=item, record=PTR, by="planner", **more)
 
 
@@ -177,7 +179,7 @@ def never_frozen(_round_dir):
 
 
 def trace_fails(round_dir):
-    rule(text="Agent-read times follow the settings.")
+    rule(text="Agent-read times follow the settings.", said="the operator's words")
     fold(round_dir)
 
 
@@ -225,7 +227,7 @@ def test_a_design_frozen_and_unread_is_ready_for_a_full_pass(round_dir):
 
 def test_a_version_whose_trace_rows_pass_is_ready(opened):
     round_dir = opened(config=TRACED)
-    rule(text="Agent-read times follow the settings.")
+    rule(text="Agent-read times follow the settings.", said="the operator's words")
     fold(round_dir, row("C1"))
     assert step(round_dir, "verify-design").state == steps.READY
 
@@ -258,7 +260,7 @@ def test_a_design_that_stands_verified_waits_while_its_version_fails_the_trace_c
         opened):
     # Core never set a design's standing while trace-check refused it.
     round_dir = opened(config=TRACED)
-    rule(text="Agent-read times follow the settings.")
+    rule(text="Agent-read times follow the settings.", said="the operator's words")
     sent_back_twice(round_dir)
     brake.decide(ROUND, "the-holds", brake.CLOSE, record="file:notes.md#why",
                  by="planner")
@@ -323,7 +325,7 @@ def test_the_round_is_at_the_questions_step_once_its_design_is_verified(round_di
     assert at(round_dir) == ("verify-design", None, steps.READY)
     verdict(round_dir, "publishable")
     assert at(round_dir) == ("docket", None, steps.READY)
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert at(round_dir) == ("commission", "B1", steps.READY)
 
 
@@ -397,7 +399,7 @@ def test_a_skip_of_the_questions_step_lets_its_stage_past_for_everything_that_as
     round_dir = opened(flow)
     fold(round_dir, question("Q1", blocks='["B1", "B2"]'), stage("B1"),
          stage("B2", "proj-b"))
-    held = (f"Q1 holds B1: {ASKED}", f"moxi rounds rule {ROUND} Q1 --text TEXT --record PTR")
+    held = (f"Q1 holds B1: {ASKED}", f"moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR")
     before = folded(round_dir)
     assert [(one.reason, one.fix) for one in steps.held_by(before, "B1", name=ROUND)] \
         == [held]
@@ -420,7 +422,7 @@ def test_the_command_for_a_hold_chooses_where_the_question_offers_options(round_
          stage("B1"))
     assert [one.fix for one in steps.held_by(folded(round_dir), "B1", name=ROUND)] == [
         f"moxi rounds rule {ROUND} Q1 --chose K --record PTR",
-        f"moxi rounds rule {ROUND} Q2 --text TEXT --record PTR"]
+        f"moxi rounds rule {ROUND} Q2 --text TEXT --said SAID --record PTR"]
 
 
 def test_a_question_asked_after_the_skip_holds_the_stage_again(round_dir):
@@ -451,12 +453,12 @@ def test_a_flow_with_no_questions_step_shows_the_hold_on_the_stage_it_stops(open
     found = steps.current(folded(round_dir), name=ROUND)
     assert (found.step, found.stage, found.state) == ("commission", "B1", steps.WAITING)
     assert [(one.reason, one.fix) for one in found.waits] == [
-        (f"Q1 holds B1: {ASKED}", f"moxi rounds rule {ROUND} Q1 --text TEXT --record PTR")]
+        (f"Q1 holds B1: {ASKED}", f"moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR")]
     assert [(one.step, bool(one.waits)) for one in steps.of(folded(round_dir))
             if one.stage == "B1"] == [
         ("commission", True), ("build", False), ("check", False),
         ("verify-build", False), ("finish", True)]
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert steps.current(folded(round_dir), name=ROUND).waits == ()
 
 
@@ -493,7 +495,7 @@ def test_a_round_that_builds_nothing_is_at_no_step_once_its_design_is_verified(o
     fold(round_dir, question("Q1", blocks='"none"'))
     verdict(round_dir, "publishable")
     assert at(round_dir) == ("docket", None, steps.READY)
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert at(round_dir) is None
     assert list(steps.at(folded(round_dir))) == []
 

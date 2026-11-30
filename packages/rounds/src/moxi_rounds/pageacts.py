@@ -13,7 +13,8 @@ own words (`WORDS`), a correction of a ruling (`CORRECT`) and a request to expla
 (`EXPLAIN`) are recorded by nobody here: they go, quoted, in the message to the agent,
 who words and records them with that message as the pointer. The operator's words are
 quoted once, line by line, and never put in a command: the command the agent runs takes
-its own wording in place of `TEXT`, so no shell it is pasted into reads the words.
+its own wording in place of `TEXT` and the quoted words, copied unchanged, in place of
+`SAID`, so no shell it is pasted into reads the words.
 
 **Who is told.** One message per recipient, sent under rounds' send-only name with
 comms' `send_as`. A draft's recipient is its round's lead (its own, else its project's),
@@ -92,6 +93,8 @@ _KEPT_ANSWERS = (RECORDED, NOT_TOLD, SENT)
 THIS_MESSAGE = "comms:<this message>"
 #: Where the command an agent runs takes the agent's wording of the operator's words.
 TEXT = "TEXT"
+#: Where the command an agent runs takes the operator's words themselves, as quoted.
+SAID = "SAID"
 #: The lines a message ends with when it holds nothing for the agent to record.
 NOTHING_TO_RECORD = "Nothing for you to record."
 
@@ -376,15 +379,16 @@ def quoted(text: str | None, indent: str = "    ") -> str:
 
 def command(draft: Draft, held: _Held | None, record: str) -> str | None:
     """The command that records an own-words answer or a correction, with `record` the
-    pointer and `TEXT` where the agent's wording of the operator's words goes; None for
-    any other kind. It holds only names and ids rounds checks, so it reads the same in
+    pointer, `TEXT` where the agent's wording of the operator's words goes and `SAID`
+    where the words themselves go; None for any other kind. It holds only names and ids rounds checks, so it reads the same in
     every shell."""
     if draft.kind == WORDS:
-        return f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT} --record {record}"
+        return (f"moxi rounds rule {draft.holder} {draft.item} --text {TEXT} "
+                f"--said {SAID} --record {record}")
     if draft.kind == CORRECT:
         ruled = None if held is None else corrections.find(held.state, draft.item)
         rules = f" {ruled.rules}" if ruled is not None and ruled.rules else ""
-        return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT} "
+        return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT} --said {SAID} "
                 f"--supersedes {draft.item} --record {record}")
     return None
 
@@ -411,7 +415,8 @@ def _recorded_line(done: _Done) -> str:
 def message_text(done: Sequence[_Done], helds: Mapping[str, _Held]) -> str:
     """The one message to a recipient: what the page recorded, each by id; each answer
     in the operator's own words and each correction, quoted line by line, with the
-    command that records the agent's wording of it with this message as the pointer;
+    command that records the agent's wording of it, and the words, with this message as
+    the pointer;
     then each request to explain, with the operator's words quoted the same way."""
     recorded = [one for one in done if one.recorded]
     words = [one for one in done if one.draft.kind in (WORDS, CORRECT)]
@@ -422,7 +427,8 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held]) -> str:
     if words:
         lines += ["", "In the operator's own words, for you to word and record, with this "
                       f"message as the pointer; {TEXT} in each command is your wording of "
-                      "the words quoted above it:"]
+                      f"the words quoted above it, and {SAID} is those words, copied "
+                      "unchanged:"]
         for one in words:
             draft = one.draft
             if draft.kind == WORDS:
@@ -772,7 +778,7 @@ def agents(comms: Any) -> dict:
 __all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT", "READ_BACK",
            "DONE", "PARK", "UNPARK", "WORDS", "CORRECT", "EXPLAIN", "PAGE_KINDS",
            "AGENT_KINDS", "KINDS", "RECORDED", "NOT_TOLD", "SENT", "REFUSED", "KEPT",
-           "THIS_MESSAGE", "TEXT", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",
+           "THIS_MESSAGE", "TEXT", "SAID", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",
            "pointer", "quoted", "command", "message_text", "tell", "send", "drop_facts",
            "kept_why", "drop",
            "drafts_of", "comms_loaded", "agents"]

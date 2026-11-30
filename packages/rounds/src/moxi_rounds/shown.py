@@ -73,7 +73,9 @@ class Row:
     it) and its `id`, which together name it; its `text`, None for one with no
     sentence; the item it `rules`, None for one that stands on its own; the `record`,
     the pointer to where the operator said it; the ruling it `supersedes` and the one it
-    `revokes`, each None when it does neither; and `at`, when it was recorded."""
+    `revokes`, each None when it does neither; `at`, when it was recorded; `said`, the
+    operator's words kept with it, None for none; and what it `answers`, as
+    `answering.of` gives it."""
 
     holder: str
     id: str | None
@@ -83,6 +85,8 @@ class Row:
     supersedes: str | None
     revokes: str | None
     at: str
+    said: str | None = None
+    answers: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -137,7 +141,8 @@ def unshown(project: str, *, settings=None, now: str | None = None,
                 rows.append(Row(holder=summary.name, id=item.id, text=body["text"],
                                 rules=body["rules"], record=body["record"],
                                 supersedes=body["supersedes"],
-                                revokes=body["revokes"], at=body["at"]))
+                                revokes=body["revokes"], at=body["at"],
+                                said=body["said"], answers=body["answers"]))
     # Oldest first; rulings of one second stay in the order of their logs.
     rows.sort(key=lambda row: row.at)
     return ReadBack(project=home.project, rows=tuple(rows),

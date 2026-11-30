@@ -137,6 +137,7 @@ export class RoundsPage extends LitElement {
     .t-failed { color: var(--moxi-state-failed); font-weight: 600; }
     .t-dim { color: var(--moxi-text-dim); }
     .t-strong { font-weight: 600; }
+    .keeps { white-space: pre-line; }
     .lead { margin: 24px 0; font-size: 15px; }
     .stale { opacity: 0.55; }
 
@@ -948,7 +949,7 @@ export class RoundsPage extends LitElement {
       const item = this.#itemOf(address)!;
       head = { title: view.title, sub: view.sub, cell: { ...DONE, state: "yours", settled: false } };
       body = html`<div class="question">${view.text}</div>
-        ${view.lines.map((one) => html`<div class="dim">${one}</div>`)}
+        ${view.lines.map((one) => html`<div class="dim keeps">${one}</div>`)}
         ${this.#itemBody(item, read.record, view, value)}
         ${view.passage ? this.#passage(view.passage) : nothing}`;
       foot = this.#itemFoot(item, read.record, view, value);
@@ -1054,7 +1055,7 @@ export class RoundsPage extends LitElement {
   }
 
   #piece(piece: Piece): TemplateResult {
-    const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""}`;
+    const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""} ${piece.keepsBreaks ? "keeps" : ""}`;
     if (piece.open) {
       const to = piece.open;
       return html`<button type="button" class="linkish ${classes}" @click=${() => this.#open(to)}>${piece.text}</button> `;

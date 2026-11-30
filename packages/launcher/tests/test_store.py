@@ -563,7 +563,7 @@ def test_log_json_expands_the_json_columns_and_marks_stale_rows(tmp_path):
     assert rows[0]["values_json"] == {"sandbox": "workspace-write"}
     assert rows[0]["argv_json"] == ["moxi-turns-codex-host", "--cwd", "/work"]
     assert rows[0]["env_json"] == {"MOXI_LAUNCHER_REQUEST": "fresh"}
-    assert set(rows[0]) == set(store.COLUMNS) | {"stale"}
+    assert set(rows[0]) == set(store.COLUMNS) | {"stale", "end"}
     assert all("\n" not in line for line in lines)
 
 
