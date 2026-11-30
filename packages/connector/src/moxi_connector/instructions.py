@@ -11,11 +11,13 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import os
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from moxi import modules
+from moxi import files, modules
 from moxi.paths import Layout
 
 from . import settings
@@ -28,6 +30,15 @@ UNSCANNED = "[REDACTED:unscanned]"
 GLOBAL_NAME = "global.md"
 IDENTIFIERS_DIR = "identifiers"
 PENDING_DIR = "pending"
+LOCKS_DIR = ".locks"
+VERSION_PATTERN = r"[0-9a-f]{64}"
+
+# Control-socket errors outside JSON-RPC's reserved range.
+REFUSED = 4040
+NO_GATE = 4041
+BAD_PARAMS = -32602
+NO_GATE_TEXT = ("No installed module can distinguish an agent session from the "
+                "operator's terminal, so instructions are not activated.")
 
 
 class InstructionError(Exception):
@@ -143,6 +154,150 @@ def read_target(identifier: str | None = None, *, pending: bool = False) -> Snap
     return read(target_path(identifier, pending=pending))
 
 
-__all__ = ["GLOBAL_NAME", "IDENTIFIERS_DIR", "InstructionError", "InstructionMissing",
-           "MAX_BYTES", "MAX_CHARS", "PENDING_DIR", "Snapshot", "UNSCANNED", "directory",
-           "read", "read_target", "target_path"]
+def target_fields(identifier: str | None) -> dict[str, Any]:
+    fields: dict[str, Any] = {"target": "identifier" if identifier is not None else "global"}
+    if identifier is not None:
+        fields["identifier_hash"] = hashlib.sha256(identifier.encode()).hexdigest()
+    return fields
+
+
+def propose(source: Path, identifier: str | None = None) -> Snapshot:
+    """Validate `source` exactly and atomically replace the selected pending target."""
+    if identifier is not None and check_identifier(identifier) is None:
+        raise ValueError("invalid identifier")
+    snapshot = read(source)
+    files.atomic_write(target_path(identifier, pending=True), snapshot.text)
+    return read_target(identifier, pending=True)
+
+
+def _lock_path(identifier: str | None) -> Path:
+    key = "global" if identifier is None else hashlib.sha256(identifier.encode()).hexdigest()
+    return directory() / LOCKS_DIR / f"{key}.lock"
+
+
+def accept(version: str, identifier: str | None = None) -> Snapshot:
+    """Activate the selected pending target only when its full digest is `version`."""
+    if identifier is not None and check_identifier(identifier) is None:
+        raise ValueError("invalid identifier")
+    if not isinstance(version, str) or re.fullmatch(VERSION_PATTERN, version) is None:
+        raise ValueError("invalid version")
+    with files.lock(_lock_path(identifier)):
+        pending = read_target(identifier, pending=True)
+        if pending.version != version:
+            raise InstructionError("version-mismatch")
+        files.atomic_write(target_path(identifier), pending.text)
+        return read_target(identifier)
+
+
+def _one_status(identifier: str | None) -> dict[str, Any]:
+    row: dict[str, Any] = {"target": "global" if identifier is None else identifier}
+    for name, pending in (("active", False), ("pending", True)):
+        try:
+            snapshot = read_target(identifier, pending=pending)
+        except InstructionMissing:
+            row[name] = None
+        except InstructionError as exc:
+            row[name] = {"error": exc.reason}
+        else:
+            row[name] = {"version": snapshot.version,
+                         "modified": snapshot.modified.isoformat(),
+                         "chars": snapshot.chars}
+    return row
+
+
+def _identifiers() -> list[str]:
+    found: set[str] = set()
+    for base in (directory(), directory() / PENDING_DIR):
+        identifiers_dir = base / IDENTIFIERS_DIR
+        try:
+            names = [entry.name for entry in identifiers_dir.iterdir() if entry.is_file()]
+        except OSError:
+            continue
+        for name in names:
+            if not name.startswith("id-") or not name.endswith(".md"):
+                continue
+            identifier = name[3:-3]
+            if check_identifier(identifier) is not None:
+                found.add(identifier)
+    return sorted(found)
+
+
+def status() -> list[dict[str, Any]]:
+    """The global row and sorted identifier rows, with metadata but no body or path."""
+    return [_one_status(None), *(_one_status(identifier) for identifier in _identifiers())]
+
+
+def _parse_target(params: object) -> tuple[str | None, str]:
+    if not isinstance(params, dict) or not isinstance(params.get("version"), str):
+        raise ValueError("bad params")
+    global_target = params.get("global") is True
+    identifier = params.get("identifier")
+    if global_target == isinstance(identifier, str):
+        raise ValueError("bad target")
+    if identifier is not None and check_identifier(identifier) is None:
+        raise ValueError("bad identifier")
+    version = params["version"]
+    if re.fullmatch(VERSION_PATTERN, version) is None:
+        raise ValueError("bad version")
+    return identifier, version
+
+
+async def _event(calls, kind: str, **fields: Any) -> None:
+    import asyncio
+
+    from . import calllog
+
+    try:
+        await asyncio.to_thread(calllog.event, calls, kind, **fields)
+    except Exception:  # noqa: BLE001 -- activation stands without its log row
+        pass
+
+
+def accept_method(registry, calls):
+    """The control socket's version-bound instruction activation behind every gate."""
+    async def instructions_accept(peer, params: object) -> dict[str, Any]:
+        import asyncio
+
+        from moxi import ipc
+
+        try:
+            identifier, version = _parse_target(params)
+        except ValueError:
+            raise ipc.RpcError(BAD_PARAMS, "instructions_accept takes one target and a "
+                               "full SHA-256 version") from None
+        fields = target_fields(identifier)
+        gates = registry.gates()
+        if not gates:
+            await _event(calls, "instructions-refused", **fields, check="gate",
+                         outcome="no-gate")
+            raise ipc.RpcError(NO_GATE, NO_GATE_TEXT, {"check": "gate"})
+        for module, gate in gates:
+            try:
+                said = await asyncio.to_thread(gate.peer, peer)
+            except Exception:  # noqa: BLE001 -- a failed gate always refuses
+                said = f"The activation gate of {module} failed, so instructions stay pending."
+            if said is not None:
+                await _event(calls, "instructions-refused", **fields, check="peer",
+                             module=module, outcome="refused")
+                raise ipc.RpcError(REFUSED, str(said), {"check": "peer", "module": module})
+        try:
+            snapshot = await asyncio.to_thread(accept, version, identifier)
+        except (InstructionError, OSError) as exc:
+            reason = exc.reason if isinstance(exc, InstructionError) else "write-failed"
+            await _event(calls, "instructions-refused", **fields, check="target",
+                         outcome=reason)
+            raise ipc.RpcError(REFUSED, f"Instructions were not activated ({reason}).",
+                               {"check": "target", "reason": reason}) from None
+        await _event(calls, "instructions-accepted", **fields, version=snapshot.version,
+                     chars=snapshot.chars, outcome="accepted")
+        return {**fields, "version": snapshot.version,
+                "modified": snapshot.modified.isoformat(), "chars": snapshot.chars}
+
+    return instructions_accept
+
+
+__all__ = ["BAD_PARAMS", "GLOBAL_NAME", "IDENTIFIERS_DIR", "InstructionError",
+           "InstructionMissing", "MAX_BYTES", "MAX_CHARS", "NO_GATE", "NO_GATE_TEXT",
+           "PENDING_DIR", "REFUSED", "Snapshot", "UNSCANNED", "VERSION_PATTERN", "accept",
+           "accept_method", "directory", "propose", "read", "read_target", "status",
+           "target_fields", "target_path"]
