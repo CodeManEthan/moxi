@@ -402,7 +402,7 @@ def test_a_moved_comms_home_named_by_keychain_home_keeps_the_keychain(
     assert fake.writes == 1
 
 
-def test_a_moved_comms_home_skips_a_keychain_home_that_names_another_folder(
+def test_a_moved_comms_home_skips_a_keychain_home_that_names_another_dir(
         profile, monkeypatch, tmp_path):
     env = account_env(monkeypatch, tmp_path)
     env["MOXI_COMMS_HOME"] = str(tmp_path / "moved")
@@ -439,7 +439,7 @@ def test_from_config_passes_keychain_home(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows does not use the POSIX user database")
-def test_no_user_database_entry_trusts_only_an_unmoved_environment(monkeypatch, tmp_path):
+def test_no_user_database_entry_trusts_only_an_unmoved_env(monkeypatch, tmp_path):
     monkeypatch.setattr(secrets, "_account_home", lambda: None)
     assert secrets.is_default_comms_home({})
     assert not secrets.is_default_comms_home({"MOXI_HOME": str(tmp_path / "scratch")})
