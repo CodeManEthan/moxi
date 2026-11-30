@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from moxi.paths import Layout
+from moxi import _guard, _mark
+from moxi.paths import Layout, UnfencedTest as CoreUnfencedTest
 
 from moxi_rounds import (folders, index, opening, paths, places, queue_file, removal,
                          settings, sweeping, write)
@@ -29,15 +30,24 @@ ROUNDS_LOCATORS = ("MOXI_ROUNDS_HOME", "MOXI_ROUNDS_DATA_HOME", "MOXI_ROUNDS_STA
 
 # -- the signal and the rule, on given mappings -----------------------------------------
 
-@pytest.mark.parametrize("env, modules, found", [
-    ({"PYTEST_CURRENT_TEST": "t.py::test (call)"}, {}, "PYTEST_CURRENT_TEST is set"),
-    ({"PYTEST_VERSION": "9.1.1"}, {}, "PYTEST_VERSION is set"),
-    ({}, {"pytest": object()}, "pytest is imported"),
-    ({}, {}, None),
-    ({"PYTEST_XDIST_WORKER": "gw0"}, {"_pytest": object()}, None),
+@pytest.mark.parametrize("env, pid, found", [
+    ({"PYTEST_CURRENT_TEST": "t.py::test (call)"}, None, "PYTEST_CURRENT_TEST is set"),
+    ({"PYTEST_VERSION": "9.1.1"}, None, "PYTEST_VERSION is set"),
+    ({_mark.TEST_RUN_PID_ENV: "4242"}, 4242,
+     f"{_mark.TEST_RUN_PID_ENV} names the pytest run 4242"),
+    ({}, None, None),
+    ({"PYTEST_XDIST_WORKER": "gw0"}, None, None),
 ])
-def test_each_sign_of_a_test_is_found_alone_and_none_gives_none(env, modules, found):
-    assert paths.running_under_pytest(env, modules) == found
+def test_each_sign_of_a_test_is_found_alone_and_none_gives_none(env, pid, found,
+                                                                monkeypatch):
+    monkeypatch.setattr(_mark, "pytest_frame", lambda: False)
+    monkeypatch.setattr(_guard, "pytest_run_named", lambda _value: pid)
+    assert paths.running_under_pytest(env) == found
+
+
+def test_rounds_reexports_the_core_refusal():
+    assert UnfencedTest is CoreUnfencedTest
+    assert issubclass(UnfencedTest, RuntimeError)
 
 
 @pytest.mark.parametrize("layout, module_home", [
@@ -127,7 +137,7 @@ def test_the_cli_prints_the_refusal_and_exits_1(monkeypatch, capsys):
 
 def test_a_run_that_is_not_a_test_writes_to_the_default_roots(fence, tmp_path):
     env = {key: value for key, value in fence.env.items()
-           if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION")
+           if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION", _mark.TEST_RUN_PID_ENV)
            and not (key.startswith("MOXI_") and key.endswith("_HOME")
                     and key != "MOXI_ANCHOR_HOME")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -149,7 +159,7 @@ def test_a_run_that_is_not_a_test_writes_to_the_default_roots(fence, tmp_path):
 
 def _without_signal(env) -> dict[str, str]:
     return {key: value for key, value in env.items()
-            if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION")}
+            if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION", _mark.TEST_RUN_PID_ENV)}
 
 
 @pytest.fixture

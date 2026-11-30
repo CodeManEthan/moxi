@@ -2,6 +2,10 @@
 
 ## 0.1.6 (unreleased)
 
+- rounds now uses the core's pytest-run detector and re-exports the core's
+  `moxi.paths.UnfencedTest`. An imported pytest module alone is no longer a run, while a
+  live pytest process named by `MOXI_TEST_RUN_PID` is; the CLI prints either core or
+  rounds refusal and exits 1.
 - A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
   one string, split with no shell, and names the packages a change reaches: every
   unit whose own checks the change could alter, dependents included. It prints one

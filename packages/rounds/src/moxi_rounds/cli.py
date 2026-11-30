@@ -2309,4 +2309,4 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         return exc.exit_code
     except UnfencedTest as exc:
         print(f"{prog} {args.verb}: {exc}", file=sys.stderr)
-        return exc.exit_code
+        return codes.ERROR

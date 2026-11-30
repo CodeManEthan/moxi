@@ -179,8 +179,12 @@ def test_borrows_write_config(write_config):
 #: and opens its index.
 WRITES_ON_ITS_OWN = '''
 import pytest
+from moxi.paths import UnfencedTest as CoreUnfencedTest
 
 from moxi_rounds import index, paths
+from moxi_rounds.errors import UnfencedTest
+
+assert UnfencedTest is CoreUnfencedTest
 
 
 @pytest.fixture
