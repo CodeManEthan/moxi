@@ -92,7 +92,9 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
                   {"round": A, "id": "B1.M3", "text": "Fix the parser", "at": T4}],
         "misfiled": [{"round": C, "id": "B2.W1", "text": "Fix the docs", "at": T4}],
         "decisions": [{**question, "id": "B1.M1", "weight": "major", "at": T3},
-                      {**question, "id": "B1.M2", "weight": "minor"}],
+                      {**question, "id": "B1.M2", "weight": "minor", "at": T2},
+                      {**question, "id": "B1.M4", "weight": "major", "at": T4,
+                       "not_put": "its build is not finished"}],
         "builds": [{"round": A}],
         "unreadable": ["one log", "another"], "no_folder": []}
 
@@ -121,14 +123,15 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
          "put": ["comms:2"],
          "since": question["since"], "replied": {"record": "comms:8"}}]
     assert got["decisions"] == [
-        {"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]
+        {"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3},
+        {"project": "proj-a", "round": A, "id": "B1.M2", "text": "Which way?", "at": T2}]
     assert got["jobs"] == [
         {"holder": A, "id": "B1.W1", "text": "Choose a name", "at": T2},
-        {"holder": C, "id": "B1.W2", "text": "Approve access", "at": T3},
-        {"holder": A, "id": "B1.M3", "text": "Fix the parser", "at": T4}]
+        {"holder": C, "id": "B1.W2", "text": "Approve access", "at": T3}]
     assert got["answered"] == [
         {"project": "proj-a", "round": A, "id": "Q3", "text": "Which way?", "at": T1}]
-    assert (got["waits"], got["unreadable"], got["owed"]) == (4, 2, 2)
+    assert (got["waits"], got["unreadable"], got["owed"]) == (3, 2, 2)
+    assert got["waits"] - len(got["jobs"]) == len(listed["misfiled"])
 
 
 @pytest.fixture

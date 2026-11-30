@@ -2296,7 +2296,7 @@ its command prints with `--json`:
 | `waiting()` | what waits on the operator: `moxi rounds list --waiting --json` |
 | `questions(name, view=None)` | the questions of a round or a project: `moxi rounds list NAME --questions --json` |
 | `builds(repo=None)` | the open builds of every project or of one repo, each with its state read from git now, whether it is idle, and the builds it shares commits with; no command prints it |
-| `operator_items()` | what waits on the operator's answer, read with no git: open questions (with rulings made since and any unpaired reply), unruled major decisions, jobs and answered questions as items; open waits, agents' owed work and unreadable logs as counts; no command prints it |
+| `operator_items()` | what waits on the operator's answer, read with no git: open questions (with rulings made since and any unpaired reply), decisions put to the operator, the operator's jobs and answered questions as items; those jobs plus misfiled waits, agents' owed work and unreadable logs as counts; no command prints it |
 
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
@@ -2320,8 +2320,8 @@ search B1.M2, 2 hours ago: Keep the old flag for one release?
 page-filters Q2, 1 day ago: Should the page keep its filter after a reload?
 ```
 
-It counts the open questions and the major decisions not yet ruled; in one more line,
-the open waiting items. The wait part says how many
+It counts the open questions and the decisions put to the operator; in one more line,
+the operator's jobs and the waits marked as agents' work. The wait part says how many
 are marked as agents' own work; when all are marked, it says that instead of saying they
 may include agents' work. The line is left out when there are none. Then it
 names the rounds the questions and decisions are in, most first, says when a round log

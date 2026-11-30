@@ -25,7 +25,7 @@ and the last two have no command of their own:
 - `builds(repo=None)`: the open builds of every project, or of one repo, each with its
   state read from git now.
 - `operator_items()`: what waits on the operator's answer, short, with no git read: the
-  open questions and the unruled major decisions as items, the rest as counts.
+  open questions and the decisions put to the operator as items, the rest as counts.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -40,7 +40,7 @@ command exits with.
 
 from __future__ import annotations
 
-from . import export, listing, open_builds, report_block, showing, waits
+from . import export, listing, open_builds, showing, waits
 from .errors import BadArgument
 
 #: The two listings of rounds, as `status` names them: the rounds that are open, and
@@ -170,19 +170,19 @@ def operator_items() -> dict:
     git, no other process, and no build listed. `{"open", "decisions", "waits",
     "unreadable", "jobs", "answered", "owed"}`.
 
-    `open` holds every open question and `decisions` every major decision of an open
-    round not yet ruled, as `waiting()` lists them. Both keep `{"project", "round", "id",
-    "text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on
-    the project's own list. Each open question also carries its kind, blocks, option
-    keys and lines, current prepared lean, asker, origin, asked time, records that put it
-    to the operator, `since` rulings and newest unpaired `replied` mark. `jobs` holds
-    each open waiting item only the operator can do as `{"holder", "id", "text", "at"}`;
-    `answered` holds the open questions the operator answered and an agent owes. `owed`
-    counts those questions' other owed work: fixes for rejected decisions and waits
-    marked as agents' work. `waits` is how many open waiting items open rounds hold,
-    and `unreadable` how
-    many logs can't be read, whose items are therefore not here. Parked questions and
-    builds are left out.
+    `open` holds every open question and `decisions` every decision put to the operator,
+    major or minor, as `waiting()` lists them. A decision not put to the operator is
+    left out. Both keep `{"project", "round", "id", "text", "at"}`: `round` is the
+    round, `<project>/<slug>`, or None for a question on the project's own list. Each
+    open question also carries its kind, blocks, option keys and lines, current prepared
+    lean, asker, origin, asked time, records that put it to the operator, `since`
+    rulings and newest unpaired `replied` mark. `jobs` holds each open waiting item only
+    the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
+    `{"holder", "id", "text", "at"}`. `answered` holds the open questions the operator
+    answered and an agent owes. `owed` counts the other work agents owe: those fixes and
+    the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
+    subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be
+    read, whose items are therefore not here. Parked questions and builds are left out.
 
     The `questions` section of the connector's `startup` tool is built from this alone;
     the shape of that section is written in the connector's provider interface, in its
@@ -191,10 +191,12 @@ def operator_items() -> dict:
     return {
         "open": [_open_item(entry) for entry in found["open"]],
         "decisions": [_item(entry) for entry in found["decisions"]
-                      if entry.get("weight") == report_block.MAJOR],
-        "waits": len(found["waits"]) + len(found["misfiled"]),
+                      if entry.get("not_put") is None],
+        "waits": sum(waits.is_job(entry["id"]) for entry in found["waits"])
+                 + len(found["misfiled"]),
         "unreadable": len(found["unreadable"]),
-        "jobs": [_wait_item(entry) for entry in found["waits"]],
+        "jobs": [_wait_item(entry) for entry in found["waits"]
+                 if waits.is_job(entry["id"])],
         "answered": [_item(entry) for entry in found["answered"]],
         "owed": (sum(not waits.is_job(entry["id"]) for entry in found["waits"])
                  + len(found["misfiled"])),

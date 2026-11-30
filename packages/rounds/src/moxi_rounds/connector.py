@@ -12,7 +12,8 @@ only interface 1 is offered, the provider gives no section and its status row sa
 When neither loads, importing this module raises `ImportError` with the reason.
 
 The section reads `moxi_rounds.api.operator_items()` and nothing else, so it runs no git
-and no other process. It shows the open questions and the unruled major decisions, titled
+and no other process. It shows the open questions and the decisions put to the operator,
+titled
 `Questions and decisions for you`, in the shape the connector's interface gives the
 `questions` kind: the counts; one line counting the open waiting items, which says how
 many are marked as agents' own work, when there are any; the questions by round, most
