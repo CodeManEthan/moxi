@@ -1160,7 +1160,7 @@ settings, each a flag of `queue add`:
 | `--after ID` | none | launch only once that job ended `done` (repeatable); bound at add to the job holding the id then |
 | `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
-| `--chain C` | the job's id | the chain its end notices count in |
+| `--chain C` | the job's id | the chain its end notices count in; reusing an ended job id starts a fresh run of notices at the new row even when this name stays the same |
 | `--notify NAME` | `queue.notify_default` | who is told of its failure, a cut-off and its chain's end; where comms is installed one is required (`no-notify`) |
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
@@ -1303,6 +1303,10 @@ while comms can't be reached or after its `name-reserved` refusal; any other ref
 kept as a `notice-refused` event and the notice counts as told. Without comms, or with a
 comms that offers no teller, nothing is sent and the queue's events keep the text. The
 teller's held sends are tried at every tick, the switch on or off.
+
+When you reuse an ended job id, by `--again` or a plain add, the new row begins a fresh
+run of that chain's notices. Older job rows, events and told records stay in the log, but
+they neither suppress nor duplicate the new job's notices.
 
 `queue tick` runs one tick now (with the switch off it settles and tells, and launches
 nothing). `queue list` shows each rotation entry (running `n of max`, its last room

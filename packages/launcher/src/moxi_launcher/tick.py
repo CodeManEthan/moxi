@@ -1161,9 +1161,21 @@ def _add_notices(conn, job: queue_store.Job, text: str, key: str) -> None:
 
 
 def _chain_done(conn, job: queue_store.Job) -> None:
-    """Tell a chain's end once no job of it is unfinished and every end since its last
-    done notice was `done`."""
-    chain = [j for j in queue_store.jobs(conn) if j.chain == job.chain]
+    """Tell the current generation of a chain once all of its jobs ended `done`.
+
+    Reusing an ended job id starts a new notice generation at the new row. The visible
+    chain name and every older job and event stay as they were.
+    """
+    jobs = queue_store.jobs(conn)
+    seen_ids: set[str] = set()
+    generation_start = 0
+    for candidate in jobs:
+        job_id = candidate.job_id.casefold()
+        if candidate.chain == job.chain and job_id in seen_ids:
+            generation_start = candidate.seq
+        seen_ids.add(job_id)
+    chain = [candidate for candidate in jobs
+             if candidate.chain == job.chain and candidate.seq >= generation_start]
     if any(not j.ended for j in chain):
         return
     last = queue_store.last_once(conn, f"chain-done:{job.chain}:")

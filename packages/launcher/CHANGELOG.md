@@ -2,6 +2,9 @@
 
 ## 0.1.4 (unreleased)
 
+- Re-adding a removed queue job under the same id now starts a fresh run of its chain's
+  notices. The older job and its told records stay in the log, and repeated ticks still
+  tell each notice once.
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
   kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
   are no longer read. The running-page data no longer carries `coverable`; `covered`

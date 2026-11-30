@@ -724,6 +724,51 @@ def test_a_run_ending_zero_is_done_and_its_chain_told(usage, brief, tmp_path):
     assert comms.sent[0][:2] == ("console", ["lead"])
 
 
+@pytest.mark.parametrize(("again", "new_id"), [
+    (True, "j"),
+    (False, "j"),
+    (True, "j-2"),
+])
+def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
+        usage, brief, tmp_path, again, new_id):
+    write_rotation(("a1", HARNESS_A, 1))
+    removed = add(brief, tmp_path, "--id", "j", "--notify", "old-lead")
+    queue.remove("j")
+    if again:
+        queue.add(queue.Asked(again="j", job_id=new_id, notify="new-lead",
+                              caller_cwd=str(tmp_path)))
+    else:
+        add(brief, tmp_path, "--id", new_id, "--notify", "new-lead")
+
+    teller = Teller()
+    run_tick(usage, comms=teller)
+    job = find(new_id)
+    assert job.state == "running" and job.seq != removed.seq
+    end_row(job.request_id, 0)
+    run_tick(usage, comms=teller)
+    run_tick(usage, comms=teller)
+
+    job = find(new_id)
+    assert job.state == "done"
+    assert [text for _, _, text in teller.sent] == [
+        f"queue: {new_id} done: 1 job(s), the last {new_id} at "
+        f"{job.ended_at[:16].replace('T', ' ')}Z."]
+    conn = store.connect()
+    try:
+        assert queue_store.get(conn, removed.seq).state == "removed"
+        events = queue_store.events(conn, job.seq)
+        notices = [event for event in events
+                   if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert "launch" in [event.kind for event in events]
+    assert "ended" in [event.kind for event in events]
+    assert len(notices) == 1 and notices[0].told["state"] == "sent"
+    assert queue.show(new_id).data["job"]["seq"] == job.seq
+    ended_seqs = {row["seq"] for row in tick.listing().data["ended"]}
+    assert {removed.seq, job.seq} <= ended_seqs
+
+
 def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 3)
