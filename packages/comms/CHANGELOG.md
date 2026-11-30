@@ -3,6 +3,9 @@
 ## Unreleased
 
 - The package metadata records why its operating-system support remains Linux-only.
+- A comms launch nested under another harness session waits for its own turns endpoint
+  instead of taking the ancestor's. If its Codex adapter fails during startup, its
+  adapter log names the cause before the host stops.
 - With launcher installed, a closed row whose top case is mail and that no session holds
   links `Launch`, which opens Home's box on that name and applies no preset, or on the
   seat whose identity that name is, with its preset. Without

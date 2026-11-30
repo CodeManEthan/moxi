@@ -3,6 +3,9 @@
 ## 0.2.10 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- `moxi_turns.find` and `wait_ready` accept `harness_pid` for an exact harness-process
+  match, without the ancestor walk used by `pid`, and `descendant_of_pid` for the nearest
+  harness strictly below a launcher process.
 - Every Codex run on the machine is guarded, one typed by hand and `codex exec`
   included: `moxi install turns` writes a `PreToolUse` hook running
   `moxi-turns-ping --guards-only --harness codex` into your Codex config folder
