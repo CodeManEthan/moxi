@@ -2054,7 +2054,7 @@ def _start_landers(found: dict) -> list[str]:
 
 def _declare_queue(verbs) -> None:
     said = ("Show each queue project's queue: whether its lander runs, a pause and its "
-            "reason, the running batch and its CI reading, the members still in the "
+            "reason, its running batches, stack cap and CI readings, the members in the "
             "queue in the order they are taken, and the target's last full run. Where a "
             "member waits and no lander runs, start one and say so. With --resume, lift "
             "a pause.")
@@ -2072,8 +2072,10 @@ def _declare_queue(verbs) -> None:
 
 def _queue(args, out) -> int:
     from . import lander, queue_file, queue_view, telling
+    from . import settings as own
 
-    repos = [args.repo] if args.repo else lander.queue_repos()
+    settings = own.load()
+    repos = [args.repo] if args.repo else lander.queue_repos(settings)
     if args.resume and args.drop_undelivered:
         raise BadArgument("--resume and --drop-undelivered each change the queue",
                           "give one of them")
@@ -2108,7 +2110,9 @@ def _queue(args, out) -> int:
         queue = queue_file.read(repo)
         for line in queue_view.lines(queue, lander_runs=started is not None
                                      or lander.held(repo),
-                                     started=None if started is None else started.how):
+                                     started=None if started is None else started.how,
+                                     batches_at_once=own.build_setting(
+                                         settings, repo, "batches_at_once")):
             print(line, file=out)
     return codes.OK
 
