@@ -125,7 +125,13 @@ export function lifetimeWords(ttl: number): string {
 
 /** Each harness as the Sessions page names one: `Claude Code`, `Codex`, `OpenCode`; one
  * the page does not know, as the record carries it. */
-const HARNESS_WORDS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+let HARNESS_WORDS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+
+export function setHarnessWords(value: unknown): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  const rows = Object.entries(value).filter((row): row is [string, string] => typeof row[1] === "string");
+  HARNESS_WORDS = Object.fromEntries(rows);
+}
 
 export function harnessWords(harness: string): string {
   return Object.hasOwn(HARNESS_WORDS, harness) ? HARNESS_WORDS[harness] : harness;

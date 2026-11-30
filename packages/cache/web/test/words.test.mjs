@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { dayWord, folderWords, harnessWords, isDay, lifetimeWords, newestDay, sessionName, spanWords,
+import { dayWord, folderWords, harnessWords, isDay, lifetimeWords, newestDay, sessionName, setHarnessWords, spanWords,
          whenWord } from "../src/words.ts";
 
 // A clock in UTC, so the words are the same in any zone and locale.
@@ -92,8 +92,14 @@ test("a session's name: typed, folder and start, and each null part", () => {
 });
 
 test("harness words and a folder under home", () => {
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                    grok: "Grok Build", copilot: "Copilot CLI" });
   assert.equal(harnessWords("claude"), "Claude Code");
+  assert.equal(harnessWords("codex"), "Codex");
   assert.equal(harnessWords("opencode"), "OpenCode");
+  assert.equal(harnessWords("grok"), "Grok Build");
+  assert.equal(harnessWords("copilot"), "Copilot CLI");
+  assert.equal(harnessWords("unlisted"), "unlisted");
   assert.equal(harnessWords("toString"), "toString");
   assert.equal(folderWords("/home/alice/code/proj-a", "/home/alice"), "~/code/proj-a");
   assert.equal(folderWords("/home/alice", "/home/alice/"), "~");

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 (unreleased)
+
+- The page names session harnesses from the core harness table.
+
 ## 0.1.7 (unreleased)
 
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
