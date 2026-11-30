@@ -1,5 +1,6 @@
 """Limit notices: their configuration, timer record, sends and doctor row."""
 
+import datetime
 import json
 from types import SimpleNamespace
 
@@ -384,17 +385,137 @@ def test_firing_key_keeps_the_configured_percent_exactly():
     assert key(0)[3] == "0" and key(0.0) == key(0)
 
 
+def real_told(key, sends, *, state, reached=(), why="", text="x"):
+    from moxi_comms.teller import Told
+
+    return Told(key=tuple(key), module="usage", name="usage", text=text,
+                first_at=datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc),
+                bound_s=3600.0, keep_days=8, sends=tuple(sends), state=state,
+                why=why, reached=tuple(reached))
+
+
+def real_send(to, *, state="sent", outcomes=("sent",)):
+    from moxi_comms.teller import Send, Try
+
+    at = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)
+    return Send(to=tuple(to), state=state,
+                tries=tuple(Try(n=i + 1, at=at, outcome=word)
+                            for i, word in enumerate(outcomes)))
+
+
+def test_copy_waits_for_unresolved_recipients_then_follows_on_a_later_pass(monkeypatch):
+    configured(GOOD.replace("tell_live_agents = true", 'to = ["one"]')
+               + 'copy_to = ["copy"]\n')
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+
+    class Delayed:
+        def __init__(self):
+            self.calls = []
+            self.records = ()
+
+        def retry_told(self, module):
+            return ()
+
+        def told_records(self, module):
+            return self.records
+
+        def tell(self, module, name, **kw):
+            self.calls.append((module, name, kw))
+            if kw["key"][-1] == "copy":
+                return real_told(kw["key"], [real_send(("copy",))], state="sent",
+                                 reached=("copy",), text=kw["text"])
+            return real_told(kw["key"], [], state="trying", why="resolving the recipients",
+                             text=kw["text"])
+
+    api = Delayed()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    assert len(api.calls) == 1
+    firing = notices.read_record()["firings"][0]
+    assert firing["delivery"]["state"] == "trying" and "copy_delivery" not in firing
+    key = firing["key"]
+    api.records = (real_told(key, [real_send(("one",))], state="sent", reached=("one",)),)
+    notices.run(now=NOW + 10)
+    assert len(api.calls) == 2
+    assert api.calls[1][2]["key"][-1] == "copy"
+    assert "Told one." in api.calls[1][2]["text"]
+    firing = notices.read_record()["firings"][0]
+    assert firing["delivery"]["reached"] == ["one"] and "copy_delivery" in firing
+    notices.run(now=NOW + 20)
+    assert len(api.calls) == 2
+
+
+def test_copy_follows_a_completed_resolution_with_nobody_to_tell(monkeypatch):
+    configured(GOOD.replace("tell_live_agents = true", 'to = ["one"]')
+               + 'copy_to = ["copy"]\n')
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+
+    class Nobody:
+        def __init__(self):
+            self.calls = []
+
+        def retry_told(self, module):
+            return ()
+
+        def told_records(self, module):
+            return ()
+
+        def tell(self, module, name, **kw):
+            self.calls.append((module, name, kw))
+            if kw["key"][-1] == "copy":
+                return real_told(kw["key"], [real_send(("copy",))], state="sent",
+                                 reached=("copy",), text=kw["text"])
+            return real_told(kw["key"], [], state="nobody", why="no recipient resolved",
+                             text=kw["text"])
+
+    api = Nobody()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    assert len(api.calls) == 2 and "Told no one." in api.calls[1][2]["text"]
+
+
 def test_dry_run_previews_the_first_message_and_its_copy(monkeypatch, capsys):
+    from moxi_comms.teller import Send
+
     configured(GOOD + 'copy_to = ["copy"]\n')
     put(reading(99, 10_080, NOW + DAY, NOW - 10))
-    api = Teller()
+
+    class DryTeller(Teller):
+        def tell(self, module, name, **kw):
+            self.calls.append((module, name, kw))
+            names = tuple(kw["to"])
+            sends = [Send(to=(one,), state="would-send") for one in names]
+            return real_told(kw["key"], sends, state="would-send", text=kw["text"])
+
+    api = DryTeller()
     monkeypatch.setattr(notices, "_comms", lambda: api)
     notices.run(now=NOW, dry_run=True)
     assert len(api.calls) == 2
     assert all(call[2]["dry_run"] is True for call in api.calls)
     assert api.calls[1][2]["key"][-1] == "copy"
-    assert capsys.readouterr().out == "preview\npreview\n"
+    out = capsys.readouterr().out
+    assert out.count("would tell") == 2 and "Told one" not in out
     assert not notices.path().exists()
+
+
+def test_an_idle_pass_persists_pruning_past_eight_days():
+    configured(GOOD)
+    notices.path().parent.mkdir(parents=True, exist_ok=True)
+    notices.path().write_text(json.dumps({
+        "v": 1, "checks": [],
+        "firings": [{"key": ["old"], "fired_epoch": NOW - 9 * DAY}]}))
+    notices.run(now=NOW)
+    assert notices.read_record()["firings"] == []
+
+
+def test_a_pass_after_every_row_was_removed_persists_pruning():
+    write_config("[notices]\nenabled = true\n")
+    notices.path().parent.mkdir(parents=True, exist_ok=True)
+    notices.path().write_text(json.dumps({
+        "v": 1, "checks": [],
+        "firings": [{"key": ["old"], "fired_epoch": NOW - 9 * DAY}]}))
+    notices.run(now=NOW)
+    assert notices.read_record()["firings"] == []
 
 
 def test_a_later_run_recovers_an_outcome_the_teller_already_has(monkeypatch):

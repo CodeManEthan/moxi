@@ -88,9 +88,16 @@ def run(*, dry_run: bool = False, now: float | None = None,
     rows = settings.notices(current)
     default_age = int(current["limits.max_age_s"])
     comms = _comms()
+    told_by_key: dict[tuple[str, ...], Any] = {}
     if comms is not None and not dry_run:
-        _sync_told(comms.retry_told(MODULE), env=env)
-        _sync_told(comms.told_records(MODULE), env=env)
+        for told in comms.retry_told(MODULE):
+            told_by_key[tuple(told.key)] = told
+        _sync_told(tuple(told_by_key.values()), env=env)
+        for told in comms.told_records(MODULE):
+            told_by_key[tuple(told.key)] = told
+        _sync_told(tuple(told_by_key.values()), env=env)
+    if not dry_run:
+        _persist_pruning(now=now, env=env)
     for row in rows:
         candidate = _candidate(row, now=now, env=env,
                                max_age_s=(default_age if row.max_age_s is None
@@ -98,6 +105,8 @@ def run(*, dry_run: bool = False, now: float | None = None,
         firing = _record(row, candidate, now=now, env=env, dry_run=dry_run,
                          comms_absent=comms is None)
         if firing is None:
+            if comms is not None and not dry_run and row.copy_to:
+                _send_owed_copies(comms, row, env=env, told_by_key=told_by_key)
             continue
         if comms is None:
             if dry_run:
@@ -108,12 +117,13 @@ def run(*, dry_run: bool = False, now: float | None = None,
         if dry_run:
             for line in told.lines():
                 say(line)
-            if row.copy_to and _first_tries_finished(told):
+            if row.copy_to and _copy_ready(told, dry_run=True):
                 copy = _tell_copy(comms, row, firing, told, dry_run=True)
                 for line in copy.lines():
                     say(line)
             continue
         _sync_told((told,), env=env)
+        told_by_key[tuple(told.key)] = told
         if row.copy_to and _first_tries_finished(told):
             copy = _tell_copy(comms, row, firing, told, dry_run=False)
             _sync_told((copy,), env=env)
@@ -148,7 +158,33 @@ def _tell_copy(comms, row: Notice, firing: dict[str, Any], told, *, dry_run: boo
 
 
 def _first_tries_finished(told) -> bool:
+    if not told.sends:
+        return getattr(told, "state", None) == "nobody"
     return all(send.tries and send.tries[0].outcome is not None for send in told.sends)
+
+
+def _copy_ready(told, *, dry_run: bool) -> bool:
+    if dry_run:
+        return getattr(told, "state", None) == "would-send"
+    return _first_tries_finished(told)
+
+
+def _send_owed_copies(comms, row: Notice, *, env: Mapping[str, str] | None,
+                      told_by_key: Mapping[tuple[str, ...], Any]) -> None:
+    if not path(env).exists():
+        return
+    record = read_record(env)
+    for firing in record["firings"]:
+        if (firing.get("harness"), firing.get("window"), firing.get("kind"),
+                firing.get("percent")) != (row.harness, row.window, row.kind, row.percent):
+            continue
+        if "copy_delivery" in firing:
+            continue
+        told = told_by_key.get(tuple(firing.get("key") or ()))
+        if told is None or not _first_tries_finished(told):
+            continue
+        copy = _tell_copy(comms, row, firing, told, dry_run=False)
+        _sync_told((copy,), env=env)
 
 
 def _told_words(told) -> str:
@@ -227,12 +263,12 @@ def _decide(record: dict[str, Any], row: Notice, candidate: Candidate | None, *,
             now: float, write: bool,
             comms_absent: bool) -> tuple[dict[str, Any] | None, bool]:
     """Decide one row against `record`; mutate it only when `write`."""
-    _prune(record, now=now, write=write)
+    pruned = _prune(record, now=now, write=write)
     identity = _identity(row)
     check = next((item for item in record["checks"]
                   if item.get("identity") == identity), None)
     previous = None if check is None else check.get("checked_at")
-    changed = False
+    changed = pruned
     if row.kind == "reset" and write:
         if check is None:
             record["checks"].append({"identity": identity, "checked_at": now})
@@ -248,7 +284,7 @@ def _decide(record: dict[str, Any], row: Notice, candidate: Candidate | None, *,
         return None, changed
     firing = _firing(row, candidate, now=now)
     if comms_absent and write:
-        firing["delivery"] = {"state": "comms-absent", "reached": [], "sends": []}
+        firing["delivery"] = {"state": "comms-absent", "why": "", "reached": [], "sends": []}
     if write:
         record["firings"].append(firing)
         changed = True
@@ -314,6 +350,7 @@ def _sync_told(told_records, *, env: Mapping[str, str] | None) -> None:
 def _delivery(told) -> dict[str, Any]:
     return {
         "state": told.state,
+        "why": str(getattr(told, "why", "") or ""),
         "reached": list(told.reached),
         "sends": [{
             "to": list(send.to),
@@ -360,15 +397,28 @@ def _reset_words(reset_at: float, *, now: float) -> str:
     return f"{WEEKDAYS[moment.weekday()]} {times.day(reset_at)} {times.clock(reset_at)}"
 
 
-def _prune(record: dict[str, Any], *, now: float, write: bool) -> None:
+def _prune(record: dict[str, Any], *, now: float, write: bool) -> bool:
     cutoff = now - KEEP_DAYS * DAY_S
     checks = [item for item in record["checks"] if _finite(item.get("checked_at"))
               and item["checked_at"] >= cutoff]
     firings = [item for item in record["firings"] if _finite(item.get("fired_epoch"))
                and item["fired_epoch"] >= cutoff]
+    changed = len(checks) != len(record["checks"]) or len(firings) != len(record["firings"])
     if write:
         record["checks"][:] = checks
         record["firings"][:] = firings
+        return changed
+    return False
+
+
+def _persist_pruning(*, now: float, env: Mapping[str, str] | None) -> None:
+    if not path(env).exists():
+        return
+    with files.lock(lock_path(env), timeout_s=LOCK_WAIT_S):
+        record = read_record(env)
+        if _prune(record, now=now, write=True):
+            files.atomic_write(path(env),
+                               json.dumps(record, indent=2, sort_keys=True) + "\n")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
