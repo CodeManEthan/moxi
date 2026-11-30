@@ -2098,3 +2098,56 @@ def test_a_pre_merge_past_its_bound_is_stopped_and_aborted(tmp_path):
     assert tick._git(str(repo_dir), "rev-parse", "HEAD") == head
     assert (repo_dir / "same.txt").read_text() == "main\n"
 
+# -- two launches from one name sequence in one tick -----------------------------------------
+
+
+class NamingLauncher(Launcher):
+    """`Launcher`, with the row holding the comms name its preset resolves to, as
+    `api.launch` writes it: the run has not bound it in comms yet."""
+
+    def __call__(self, request, *, env=None):
+        self.requests.append(request)
+        resolved = presets.resolve(request, env=env)
+        conn = store.connect()
+        try:
+            store.insert(conn, request_id=request.request_id, by="queue",
+                         harness=request.typed["harness"], target=request.typed["target"],
+                         cwd=request.cwd, values={}, argv=["x"], env={}, posture="go",
+                         session_id=str(uuid.uuid4()), identity=resolved.identity,
+                         scope=resolved.scope)
+            targets._on_started(conn, request.request_id, os.getpid())
+        finally:
+            conn.close()
+        return SimpleNamespace(state="started", target=request.typed["target"],
+                               reason=None)
+
+
+def test_two_launches_in_one_tick_on_one_name_sequence_take_two_names(usage, brief, tmp_path,
+                                                                      monkeypatch):
+    from moxi_launcher import slots
+
+    def identity_state(name, scope=None, *, timeout_s=2.0):
+        # Every name is free: neither run has bound its name in comms yet.
+        return SimpleNamespace(qualified=name, state="free", holder=None, module=None,
+                               reason=None, registered=False)
+
+    comms_api = SimpleNamespace(identity_state=identity_state,
+                                HEADLESS=frozenset({HARNESS_A}))
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms")
+    monkeypatch.setattr(presets, "comms_api", lambda: comms_api)
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f'[project.crew]\nharness = "{HARNESS_A}"\n\n'
+                    f'[rotation.x]\nharness = "{HARNESS_A}"\nmax_running = 2\n'
+                    'preset = "project.crew"\n' + RULE.format(name="x"))
+    add(brief, tmp_path, "--id", "one")
+    add(brief, tmp_path, "--id", "two")
+    launcher = NamingLauncher()
+    run_tick(usage, launcher)
+    assert (find("one").state, find("two").state) == ("running", "running")
+    conn = store.connect()
+    try:
+        names = [store.get(conn, r.request_id).identity for r in launcher.requests]
+    finally:
+        conn.close()
+    assert names == ["crew-lead", "crew-helper"]

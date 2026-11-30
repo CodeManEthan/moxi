@@ -149,7 +149,7 @@ def _move_it_back(ruling: states.Ruling, state: states.State, name: str) -> Unme
 def _rule_it_again(ruling: states.Ruling, state: states.State, name: str) -> Unmet:
     first = find(state, ruling.revokes or "")
     item = "ITEM" if first is None else first.rules
-    said = "" if first is not None and first.text is None else " --text TEXT"
+    said = "" if first is not None and first.text is None else " --text TEXT --said SAID"
     return Unmet(
         f"{ruling.id} took {ruling.revokes} back, and a taking back is not itself "
         f"taken back: what {ruling.revokes} ruled is ruled again",

@@ -73,7 +73,7 @@ def rounds(kit):
     opening.open_round(LEADLESS, description="run the payroll", by="builder-1", flow="fix")
     asking.ask(LEADLESS, "Is the payroll weekly?", by="builder-1", origin=SAID,
                options=["a=weekly", "b=monthly"])
-    ruling.rule(ROUND, text="The export is a CSV file.", record=SAID, by="atlas-lead",
+    ruling.rule(ROUND, text="The export is a CSV file.", said="the operator's words", record=SAID, by="atlas-lead",
                 at=C1_AT)
     return kit
 
@@ -158,9 +158,9 @@ def test_a_done_note_is_in_the_message_and_nowhere_in_rounds(rounds, comms):
 
 
 @pytest.mark.parametrize(("kind", "item", "says"), [
-    (WORDS, "Q1", "moxi rounds rule atlas/billing-export Q1 --text TEXT "
+    (WORDS, "Q1", "moxi rounds rule atlas/billing-export Q1 --text TEXT --said SAID "
                   "--record comms:<this message>"),
-    (CORRECT, "C1", "--text TEXT --supersedes C1 --record comms:<this message>"),
+    (CORRECT, "C1", "--text TEXT --said SAID --supersedes C1 --record comms:<this message>"),
     (EXPLAIN, "Q1", "- atlas/billing-export Q1: When does the export run?"),
 ])
 def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kind, item,
@@ -178,6 +178,9 @@ def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kin
     assert "    > nightly, at two" in message
     if kind != EXPLAIN:
         assert receipt["command"].endswith(f"--record comms:{receipt['message']['id']}")
+        # The message tells the agent that SAID is the quoted words, copied unchanged.
+        assert ("TEXT in each command is your wording of the words quoted above it, and "
+                "SAID is those words, copied unchanged:") in message
 
 
 SHELL_WORDS = 'costs $5 and `date` too, "quoted" and \\ a backslash\nline two'
@@ -375,7 +378,8 @@ def test_with_no_comms_own_words_are_kept_with_the_command_a_lead_runs(rounds):
     [receipt] = send([draft(WORDS, text="nightly")], comms=None)["receipts"]
 
     assert receipt["state"] == KEPT
-    assert receipt["fix"] == "moxi rounds rule atlas/billing-export Q1 --text TEXT --record PTR"
+    assert receipt["fix"] == ("moxi rounds rule atlas/billing-export Q1 --text TEXT --said SAID "
+                              "--record PTR")
     assert everything_logged(rounds) == before
 
 
