@@ -649,7 +649,8 @@ def test_a_row_gone_stale_is_warned_of_and_waits_for_nothing(round_dir, capsys):
 
 
 def test_an_unreadable_project_log_names_what_cannot_be_checked(round_dir, capsys):
-    ruling.rule("proj-a", text=SAID, record=PTR, by="planner")
+    ruling.rule("proj-a", text=SAID, said="the operator's words", record=PTR,
+                by="planner")
     project_log = log.project_log(round_dir.parent)
     with project_log.open("ab") as fh:
         fh.write(b"not an event\n")

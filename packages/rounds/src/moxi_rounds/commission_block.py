@@ -53,6 +53,9 @@ FINISH = "finish"
 BUILDER = "builder"
 
 _NUMBERS = {1: "one", 2: "two", 3: "three", 4: "four"}
+_STANDING = "S"
+
+
 @dataclass(frozen=True)
 class Block:
     """A build's commission block: its `lines`, the rulings it `gives`, and the

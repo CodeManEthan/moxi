@@ -671,7 +671,7 @@ def test_a_close_that_failed_is_reported_and_made_by_the_next_write(
     assert ("close waits for: nothing; the next write to the round closes it\n"
             in run(capsys, "show", ROUND))
 
-    rule(text="Another ruling.")
+    rule(text="Another ruling.", said="the operator's words")
 
     assert types(round_dir)[-3:] == ["ruling.recorded", "ruling.recorded", "round.closed"]
     assert status(round_dir) == "closed"
@@ -688,7 +688,7 @@ def test_a_verb_stopped_before_the_close_leaves_it_to_the_next_write(
             rule("skip:verify-design")
     assert types(round_dir)[-1] == "ruling.recorded" and status(round_dir) == "open"
 
-    rule(text="Another ruling.")
+    rule(text="Another ruling.", said="the operator's words")
 
     assert types(round_dir)[-1] == "round.closed"
 
@@ -701,7 +701,7 @@ def test_a_write_that_appends_nothing_still_makes_a_close_that_stopped_short(
             raise OSError("no room")
         patched.setattr(closing, "entry", fails)
         rule("skip:verify-design")
-        rule(text="Another ruling.")
+        rule(text="Another ruling.", said="the operator's words")
     assert types(round_dir)[-1] == "ruling.recorded" and status(round_dir) == "open"
     before = len(events(round_dir))
 
