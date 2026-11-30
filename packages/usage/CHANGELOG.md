@@ -390,6 +390,19 @@
   `borrowed_from`, as do `/api/restart-point` and `restart-point --json`; `restart-point`
   prints the row as `borrowed from claude-opus-5-5` and the thin line adds `borrows
   claude-opus-5-5's row`; an unavailable reason says when the row was borrowed.
+- Windows' bars, and Overview's stacked daily bars, are drawn in the palette's full series
+  colours; past periods are no longer dimmed. The picked window's bar carries an outline
+  in the accent instead, drawn around the bar so it crosses neither its figure nor its
+  percent.
+- Windows' inspector is a framed panel, on the raised background with a strong border,
+  its section headings heavier.
+- Sessions' first column is set in from the edge of the rows' box, so a row's check box
+  and the row cursor sit inside it.
+- Projects' charts follow the range select: the range's dearest places, by day, or by
+  month past 92 days and for All time, with the range in the heading and in each chart's
+  figure. They used to cover the last 30 days whatever the range.
+- Projects' table keeps inside its column at any width: its figures take the width their
+  words need, and a place's name, cut with an ellipsis, takes what is left.
 
 ## 0.2.1 (2026-11-10)
 
