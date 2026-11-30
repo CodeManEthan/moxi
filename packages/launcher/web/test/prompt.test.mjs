@@ -9,6 +9,7 @@ import {
   formUnread, NO_PLACE, notLaunched, placeTime, samePick, SCRATCH_PICK, takesInbox, takesScratch, tilde, typedFolder, valueOf, whereFace,
   withProjects,
 } from "../src/prompt-model.ts";
+import { setHarnessNames } from "../src/harness-names.ts";
 
 const place = (project_key, cwd, at = "2026-11-10T18:45:00Z") => ({ project_key, cwd, at });
 const ALICE = "/home/alice";
@@ -310,9 +311,14 @@ test("a harness with no effort row never shows the third part", () => {
 });
 
 test("the harnesses are drawn by their names, and one with no name as its value", () => {
+  setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                    grok: "Grok Build", copilot: "Copilot CLI" });
   assert.equal(harnessName("claude"), "Claude Code");
   assert.equal(harnessName("codex"), "Codex");
-  assert.equal(harnessName("grok"), "Grok");
+  assert.equal(harnessName("opencode"), "OpenCode");
+  assert.equal(harnessName("grok"), "Grok Build");
+  assert.equal(harnessName("copilot"), "Copilot CLI");
+  assert.equal(harnessName("unlisted"), "unlisted");
   assert.equal(harnessName("other"), "other");
   assert.equal(harnessName("constructor"), "constructor");
 });

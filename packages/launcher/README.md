@@ -1979,4 +1979,4 @@ upgrade moxi-cache first: a restart alone doesn't help.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.4/packages/launcher/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.5/packages/launcher/LICENSE).

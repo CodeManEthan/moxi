@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (unreleased)
+
+- The page names launch harnesses from the core harness table.
+
 ## 0.1.4 (unreleased)
 
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
