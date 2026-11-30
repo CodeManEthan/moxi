@@ -82,15 +82,17 @@ from __future__ import annotations
 
 from moxi import modules
 
+from . import harnesses
+
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
     raise ImportError(f"usage's page needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The harnesses a report can be cut to.
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = harnesses.SESSIONS
 #: The harnesses that have plan windows.
-LIMIT_HARNESSES = ("claude", "codex")
+LIMIT_HARNESSES = harnesses.LIMITS
 #: The most periods `/api/periods` answers; it answers 13 unless asked.
 PERIODS_MAX = 53
 #: The most sessions `/api/window` lists under a window's total.

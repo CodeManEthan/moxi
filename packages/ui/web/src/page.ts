@@ -1,5 +1,8 @@
 // <moxi-ui-page>: the shell's own panel. With `route` "" it is Home, drawn by
-// <moxi-ui-home>. With `route` "modules" it is the modules view: every module's block
+// <moxi-ui-home>, and so is an address that opens Home's box (`box/resume/<id>`,
+// `box/name/<id>`, `box/project/<id>`): the shell names that path Home, and the box,
+// which is the launcher's, reads the address itself. With `route` "modules" it is the
+// modules view: every module's block
 // that asks for home and has no seat on Home (each card says `Reading…` until its block
 // first takes up height), then every installed module with its state,
 // its page and its components, and a Check that shows the doctor's rows for it, then the
@@ -24,6 +27,7 @@ import { api, components, gateway, installed, navigate, place, subscribe } from 
 import "./home.ts";
 import "./settings.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
+import { isHomeRoute } from "./shell.ts";
 import { doctorRows, homeBlocks, moduleLines, moduleOrder, moduleState } from "./views.ts";
 import type { DoctorRow, ModuleView } from "./views.ts";
 
@@ -129,7 +133,7 @@ export class UiPage extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     const route = (this.getAttribute("route") ?? this.route ?? "").replace(/^\/+|\/+$/g, "");
-    if (route === "") {
+    if (isHomeRoute(route)) {
       this.#view = "home";
     } else if (route === "modules") {
       this.#view = "modules";

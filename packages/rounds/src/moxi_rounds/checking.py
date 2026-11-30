@@ -42,7 +42,8 @@ and to append:
    a private file of the repo (finish's gate 11, `private_files.held`). The tip `T` is
    read then, with the merge-base of `T`
    and the target's head. Any of these that does not hold refuses the verb, having run
-   nothing.
+   nothing. With repo's optional interface 2 available, a repo that registers commit
+   proof must also prove every commit from the target's head through `T`.
 2. With the round's lock released, the machine's check lock is taken (below), and the
    argv runs in the worktree, stdin closed, with the caller's environment less every
    `GIT_` variable, its stdout and stderr written straight to `check-<n>.log` in the
@@ -119,7 +120,7 @@ from pathlib import Path
 from moxi import proc
 
 from . import (builds, check_line, findings, flows, folders, gitreads, open_builds,
-               paths, places, write)
+               paths, places, proof_gate, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -1368,6 +1369,7 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
     found.tip = tip
     found.into_head = target_head
     found.merge_base = bases[0] if len(bases) == 1 else None
+    unmet.extend(proof_gate.unmet(worktree, target_head, tip))
     return unmet
 
 

@@ -28,9 +28,9 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                         "Windows and macOS runs are owed")]
 
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
-#: A time the page names against its own date: none on that date, else a weekday or
-#: `yesterday` or `tomorrow`.
-WHEN = rf"(?:(?:yesterday|tomorrow|[A-Z][a-z]{{2}}) )?(?:at )?{TIME}"
+#: A time the page names against its own date: none on that date, else `today`,
+#: `yesterday`, `tomorrow`, a weekday or a date (`Nov 3`, `Nov 3, 2027`).
+WHEN = rf"(?:(?:today|yesterday|tomorrow|[A-Z][a-z]{{2}}(?: \d{{1,2}}(?:, \d{{4}})?)?) )?(?:at )?{TIME}"
 MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
 #: A figure of tokens, as a headline of them would give it: `51.2M output tokens`, `Output 51.2M`.
 TOKENS_FIGURE = re.compile(r"\d[\d.,]*[kMB]?\s+(?:output\s+)?tokens|Output\s+\d", re.I)
@@ -115,7 +115,7 @@ def test_the_head_names_the_leading_window_and_says_when_it_fills_and_resets(pag
     expect(head.locator("[data-part=left]")).to_have_text("40% left")
     expect(head.locator(".ov-of")).to_have_text("of Claude's week")
     expect(head.locator("[data-part=sub]")).to_have_text(re.compile(
-        rf"^Resets {WHEN}, in \d+ d \d+ h\. Fills at {TIME} at the last hour's pace\. "
+        rf"^Resets {WHEN}, in \d+ d \d+ h\. Fills {WHEN} at the last hour's pace\. "
         rf"Read today {TIME} from .+\.how this is worked out$"))
     # The curve and the pace say when it fills too.
     expect(head.locator("[data-part=curve]")).to_be_visible()
@@ -138,7 +138,7 @@ def test_each_other_windows_line_says_its_fill_time_exactly_when_its_row_has_one
         if keyed[key]["full_at"] is None:
             expect(line).not_to_contain_text("fills")
         else:
-            expect(line).to_contain_text(re.compile(rf", fills at {TIME}"))
+            expect(line).to_contain_text(re.compile(rf", fills {WHEN}"))
     # Of the seeded windows only Codex's week fills before it resets.
     assert keyed["codex/codex/10080"]["full_at"] is not None
     assert keyed["claude/plan/300"]["full_at"] is None

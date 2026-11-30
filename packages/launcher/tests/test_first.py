@@ -93,6 +93,15 @@ def test_a_brief_alone_starts_with_its_header():
         "Brief from launcher, launched by ada\n\n" + BRIEF)
 
 
+def test_a_hand_off_destination_is_named_with_its_first_line_rule(tmp_path):
+    destination = tmp_path / "queue" / "job" / "1.md"
+    assert first.text(by="ada", brief=BRIEF, handoff_to=destination) == (
+        "Brief from launcher, launched by ada\n\n"
+        f"When you stop before the work is done, write your hand-off to {destination}. "
+        "Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.\n\n"
+        + BRIEF)
+
+
 def test_a_handoff_names_its_path_and_comes_before_the_brief(tmp_path):
     path = tmp_path / "2026-10-30-ada.md"
     path.write_text("# Handoff\n\nDone: the store.\n")

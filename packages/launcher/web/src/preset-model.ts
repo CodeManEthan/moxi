@@ -214,6 +214,24 @@ function bareName(identity: string): string {
   return identity.split("@", 1)[0];
 }
 
+/**
+ * The seat whose comms name is `name`, which a name address of Home's box opens in place of
+ * the bare name: the seat whose `identity` is `name` itself, else, for a name with no
+ * scope, the one seat whose identity has that name in any scope. Null when no seat, or
+ * more than one, has it.
+ */
+export function seatOfName(presets: readonly Preset[], name: string): Preset | null {
+  const seats = presets.filter((preset) => preset.kind === "seat");
+  const exact = seats.find((seat) => seatIdentity(seat) === name);
+  if (exact !== undefined) return exact;
+  if (name.includes("@")) return null;
+  const named = seats.filter((seat) => {
+    const identity = seatIdentity(seat);
+    return identity !== null && bareName(identity) === name;
+  });
+  return named.length === 1 ? named[0] : null;
+}
+
 /** Whether a launch running now holds the comms name `name`: its `identity`, without its
  * scope, is that name. */
 function holdsName(entry: RunningEntry, name: string): boolean {
