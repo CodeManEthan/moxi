@@ -381,6 +381,16 @@ def test_a_computed_key_is_refused_and_a_constant_is_read(repo):
     assert "reads MOXI_ALPHA_MODE" in found[1]
 
 
+def test_a_harness_table_home_constant_is_an_env_name(repo):
+    repo.src("core.py", """\
+        import os
+        from moxi import harnesses as harness_table
+        CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
+        os.environ.get(CODEX_HOME_ENV)
+        """)
+    assert repo.findings("5") == []
+
+
 def test_a_plugin_must_name_each_moxi_variable_it_reads_in_its_run_inputs(repo):
     repo.src("module.py", announcement(INTERNAL_ENV="{'MOXI_ALPHA_NAMES': 'the run sets it', "
                                                     "'MOXI_ALPHA_MORE': 'the run sets it'}"))

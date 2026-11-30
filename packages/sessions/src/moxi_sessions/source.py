@@ -346,12 +346,9 @@ def file_header(source: Source, handle: BinaryIO, end: int) -> Header:
 #: The config key that names each harness's root.
 ROOT_KEYS = {CLAUDE: "claude.projects", CODEX: "codex.sessions",
              OPENCODE: "opencode.database"}
-#: The home variables whose presence `root_origin` reports.  The assertions keep these
-#: contract-visible literals aligned with the core rows that own their definitions.
-CLAUDE_HOME_ENV = "CLAUDE_CONFIG_DIR"
-CODEX_HOME_ENV = "CODEX_HOME"
-assert CLAUDE_HOME_ENV == harness_table.built_in()[CLAUDE].own_dir_env
-assert CODEX_HOME_ENV == harness_table.built_in()[CODEX].own_dir_env
+#: The built-in rows' home variables whose presence `root_origin` reports.
+CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
+CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
 
 
 def _home(env: Mapping[str, str]) -> str:
