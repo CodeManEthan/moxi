@@ -18,15 +18,18 @@
 // of the last table (`guards-seen.json`), with its own copies of their cover rules and
 // stand-in reasons, and lets every other call run. With no usable record both are on.
 //
-// It finds the ping's command (`ping`, an argv) and the record's path (`guards_seen`) in
-// `moxi-turns-guards.json` beside this file, which turns writes. With no such file, or no
-// ping in it, every call is judged by the record alone.
+// It finds the ping's command (`ping`, an argv), the last table's path (`guards_seen`) and
+// the hook-results directory in `moxi-turns-guards.json` beside this file, which turns
+// writes. Just before it throws either kind of refusal, it keeps one JSON line for the
+// session. A settings file from before that directory was added keeps nothing.
 //
 // It uses only the runtime's own modules, so it runs wherever OpenCode does. Its only
 // export is the plugin: OpenCode calls every function a plugin module exports.
 
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs'
+import { open, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -34,6 +37,18 @@ import { fileURLToPath } from 'node:url'
 const SETTINGS_FILE = 'moxi-turns-guards.json'
 /** How long the plugin waits for the ping's answer, in milliseconds. */
 const WALL_MS = 10000
+/** The longest refusal text kept, in Unicode code points. */
+const TEXT_MAX_CHARS = 8000
+/** The most bytes in one session-file generation. */
+const FILE_MAX_BYTES = 128 * 1024
+/** The most bytes kept for one harness before its least recently written sessions go. */
+const HARNESS_MAX_BYTES = 64 * 1024 * 1024
+/** The shortest time between sweeps of the harness directory, in seconds. */
+const SWEEP_INTERVAL_S = 24 * 60 * 60
+/** A session id that can be its own file name on Windows, macOS and Linux. */
+const SAFE_SESSION = /^[A-Za-z0-9._-]{1,100}$/
+/** The shared sweep stamp in the harness directory. */
+const SWEEP_FILE = '.sweep'
 /** The removal guard's cover rule on `command`, a copy of the Python `REMOVAL_MATCH`. A
  *  Python test holds the two equal. */
 const REMOVAL_MATCH = String.raw`\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])`
@@ -54,6 +69,89 @@ function readJson(path) {
     return JSON.parse(readFileSync(path, 'utf8'))
   } catch {
     return null
+  }
+}
+
+/** The portable file-name part for a session id. */
+function sessionName(sessionID) {
+  return SAFE_SESSION.test(sessionID)
+    ? sessionID
+    : createHash('sha256').update(sessionID, 'utf8').digest('hex')
+}
+
+/** Append one refusal as one write, rolling to one older generation at the byte bound. */
+function recordRefusal(resultsDir, call, agentId, reason) {
+  if (typeof resultsDir !== 'string' || !resultsDir) return
+  const text = [...reason].slice(0, TEXT_MAX_CHARS).join('')
+  const record = {
+    at: Date.now() / 1000,
+    harness: 'opencode',
+    session_id: call.session_id,
+    agent_id: agentId ?? null,
+    event: 'tool.execute.before',
+    tool: call.tool_name,
+    tool_use_id: call.tool_use_id,
+    outcome: 'refused',
+    text,
+    text_bytes: Buffer.byteLength(reason, 'utf8'),
+  }
+  const line = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8')
+  mkdirSync(resultsDir, { recursive: true, mode: 0o700 })
+  const path = join(resultsDir, `${sessionName(call.session_id)}.jsonl`)
+  let size = 0
+  try { size = statSync(path).size } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  if (size + line.length > FILE_MAX_BYTES) renameSync(path, `${path}.1`)
+  const fd = openSync(path, 'a', 0o600)
+  try { writeSync(fd, line) } finally { closeSync(fd) }
+}
+
+/** Sweep least recently written sessions when this directory's daily stamp allows it. */
+async function sweep(resultsDir) {
+  if (typeof resultsDir !== 'string' || !resultsDir) return
+  try { mkdirSync(resultsDir, { recursive: true, mode: 0o700 }) } catch { return }
+  const stamp = join(resultsDir, SWEEP_FILE)
+  const lock = `${stamp}.lock`
+  let lockFile
+  try { lockFile = await open(lock, 'wx', 0o600) } catch { return }
+  try {
+    let stamped = null
+    try { stamped = await stat(stamp) } catch {}
+    if (stamped && Date.now() - stamped.mtimeMs < SWEEP_INTERVAL_S * 1000) return
+    await writeFile(stamp, `${Date.now()}\n`, { mode: 0o600 })
+
+    const sessions = new Map()
+    for (const entry of await readdir(resultsDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const found = /^(.+\.jsonl)(?:\.1)?$/.exec(entry.name)
+      if (!found) continue
+      const path = join(resultsDir, entry.name)
+      let info
+      try { info = await stat(path) } catch { continue }
+      const key = found[1]
+      const held = sessions.get(key) ?? { files: [], size: 0, written: 0 }
+      held.files.push({ path, size: info.size })
+      held.size += info.size
+      held.written = Math.max(held.written, info.mtimeMs)
+      sessions.set(key, held)
+    }
+    let total = [...sessions.values()].reduce((size, held) => size + held.size, 0)
+    const oldest = [...sessions.values()].sort((a, b) => a.written - b.written)
+    for (const held of oldest) {
+      if (total <= HARNESS_MAX_BYTES) break
+      for (const file of held.files) {
+        try {
+          await unlink(file.path)
+          total -= file.size
+        } catch {}
+      }
+    }
+  } catch {
+    // A later load or writer tries again when the stamp allows it.
+  } finally {
+    try { await lockFile.close() } catch {}
+    try { await unlink(lock) } catch {}
   }
 }
 
@@ -148,8 +246,10 @@ async function agentOf(client, sessionID) {
   }
 }
 
-export const MoxiTurnsGuards = async ({ client, directory }) => ({
-  'tool.execute.before': async (input, output) => {
+export const MoxiTurnsGuards = async ({ client, directory }) => {
+  const loaded = readJson(join(HERE, SETTINGS_FILE)) ?? {}
+  void sweep(loaded.hook_results)
+  return { 'tool.execute.before': async (input, output) => {
     const settings = readJson(join(HERE, SETTINGS_FILE)) ?? {}
     const call = { tool_name: input.tool, tool_input: output?.args ?? {},
                    session_id: input.sessionID, tool_use_id: input.callID, cwd: directory }
@@ -158,11 +258,13 @@ export const MoxiTurnsGuards = async ({ client, directory }) => ({
     const ping = Array.isArray(settings.ping) && settings.ping.length
       && settings.ping.every((w) => typeof w === 'string') ? settings.ping : null
     const answer = ping ? await askPing(ping, call, WALL_MS) : { answered: false }
-    if (answer.answered) {
-      if (answer.deny) throw new Error(answer.deny)
-      return
-    }
-    const reason = byRecord(call, factsOf(readJson(settings.guards_seen)))
-    if (reason) throw new Error(reason)
+    const reason = answer.answered
+      ? answer.deny
+      : byRecord(call, factsOf(readJson(settings.guards_seen)))
+    if (!reason) return
+    try { recordRefusal(settings.hook_results, call, agentId, reason) } catch {}
+    void sweep(settings.hook_results)
+    throw new Error(reason)
   },
-})
+  }
+}

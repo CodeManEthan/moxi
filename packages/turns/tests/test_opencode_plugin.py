@@ -20,7 +20,7 @@ import sys
 import pytest
 
 from conftest import write_config
-from moxi_turns import doctor, harness_setup, opencode, opencode_plugin
+from moxi_turns import doctor, harness_setup, hookresults, opencode, opencode_plugin
 from moxi_turns.guards import GUARDS, NO_NESTED_AGENTS_DENY, REMOVAL_MATCH, removal, seen
 
 NODE = shutil.which("node")
@@ -40,7 +40,7 @@ REAL_PING = [sys.executable, "-c",
 DRIVER = r"""
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-const [plugin, casesPath] = process.argv.slice(2)
+const [plugin, casesPath, mode] = process.argv.slice(2)
 const mod = await import(pathToFileURL(plugin).href)
 const client = { session: { get: async ({ path: { id } }) => {
   if (id.startsWith('throw-')) throw new Error('no server')
@@ -49,15 +49,20 @@ const client = { session: { get: async ({ path: { id } }) => {
 } } }
 const hooks = await mod.MoxiTurnsGuards({ client, directory: process.cwd() })
 const out = { exports: Object.keys(mod), answers: [] }
-for (const c of JSON.parse(readFileSync(casesPath, 'utf8'))) {
+async function runCase(c) {
   try {
-    await hooks['tool.execute.before']({ tool: c.tool, sessionID: c.session, callID: 'c-1' },
+    await hooks['tool.execute.before']({ tool: c.tool, sessionID: c.session,
+                                         callID: c.call ?? 'c-1' },
                                        { args: c.args })
-    out.answers.push(null)
+    return null
   } catch (e) {
-    out.answers.push(String(e.message))
+    return String(e.message)
   }
 }
+const cases = JSON.parse(readFileSync(casesPath, 'utf8'))
+if (mode === 'parallel') out.answers = await Promise.all(cases.map(runCase))
+else for (const c of cases) out.answers.push(await runCase(c))
+if (mode === 'wait-sweep') await new Promise(resolve => setTimeout(resolve, 200))
 console.log(JSON.stringify(out))
 """
 
@@ -70,21 +75,32 @@ MAIN_TASK = {**CHILD_TASK, "session": "main-1"}
 UNREAD_TASKS = [{**CHILD_TASK, "session": "error-1"}, {**CHILD_TASK, "session": "throw-1"}]
 
 
-def run_plugin(tmp_path, cases, *, ping, record=None, timeout=60) -> dict:
+def run_plugin(tmp_path, cases, *, ping, record=None, hook_results=None, settings=None,
+               constants=None, mode=None, timeout=60) -> dict:
     """Place the plugin with its settings file in a folder of its own and run `cases`."""
     plugin_dir = tmp_path / "plugin"
     plugin_dir.mkdir(exist_ok=True)
     target = plugin_dir / opencode_plugin.PLUGIN_FILE
-    shutil.copyfile(opencode_plugin.plugin_source(), target)
-    if ping is not False:
-        opencode_plugin.write_settings(plugin_dir, ping=ping)
+    source = opencode_plugin.plugin_source().read_text("utf-8")
+    for name, value in (constants or {}).items():
+        source, count = re.subn(rf"^const {name} = .*?$", f"const {name} = {value}", source,
+                                count=1, flags=re.MULTILINE)
+        assert count == 1, name
+    target.write_text(source)
+    if settings is not None:
+        (plugin_dir / opencode_plugin.SETTINGS_FILE).write_text(json.dumps(settings))
+    elif ping is not False:
+        opencode_plugin.write_settings(plugin_dir, ping=ping, hook_results=hook_results)
     if record is not None:
         seen.write_record(record)
     driver = tmp_path / "driver.mjs"
     driver.write_text(DRIVER)
     cases_path = tmp_path / "cases.json"
     cases_path.write_text(json.dumps(cases))
-    done = subprocess.run([NODE, str(driver), str(target), str(cases_path)],
+    argv = [NODE, str(driver), str(target), str(cases_path)]
+    if mode is not None:
+        argv.append(mode)
+    done = subprocess.run(argv,
                           capture_output=True, text=True, timeout=timeout,
                           env=dict(os.environ), cwd=tmp_path)
     assert done.returncode == 0, done.stderr
@@ -118,11 +134,24 @@ def test_its_reasons_are_the_stand_ins():
     assert json.loads(_const("NESTED_DENY")) == seen.STAND_IN_REASONS["no_nested_agents"]
 
 
+def test_its_hook_result_bounds_and_name_rule_are_turns_own():
+    assert int(_const("TEXT_MAX_CHARS")) == hookresults.TEXT_MAX_CHARS
+    assert eval(_const("FILE_MAX_BYTES"), {"__builtins__": {}}) == hookresults.FILE_MAX_BYTES
+    assert eval(_const("HARNESS_MAX_BYTES"), {"__builtins__": {}}) == \
+        hookresults.HARNESS_MAX_BYTES
+    assert eval(_const("SWEEP_INTERVAL_S"), {"__builtins__": {}}) == \
+        hookresults.SWEEP_INTERVAL_S
+    assert _const("SAFE_SESSION") == f"/{hookresults.SAFE_SESSION_PATTERN}/"
+
+
 def test_its_settings_file_names_the_ping_and_the_record(tmp_path):
     path = opencode_plugin.write_settings(tmp_path, ping=["/env/bin/moxi-turns-ping", "-x"])
     assert path.name == opencode_plugin.SETTINGS_FILE
-    assert json.loads(path.read_text()) == {"ping": ["/env/bin/moxi-turns-ping", "-x"],
-                                            "guards_seen": str(seen.record_path())}
+    assert json.loads(path.read_text()) == {
+        "ping": ["/env/bin/moxi-turns-ping", "-x"],
+        "guards_seen": str(seen.record_path()),
+        "hook_results": str(hookresults.harness_dir("opencode")),
+    }
 
 
 # -- under node --------------------------------------------------------------------------
@@ -134,6 +163,155 @@ def test_it_refuses_what_the_ping_refuses_and_passes_the_rest(turns_env, tmp_pat
     assert out["exports"] == ["MoxiTurnsGuards"]
     assert out["answers"] == [removal.HARNESS_REASONS["opencode"]["T"], None,
                               NO_NESTED_AGENTS_DENY, None]
+
+
+@needs_node
+def test_each_kind_of_refusal_is_recorded_before_it_is_thrown(turns_env, tmp_path):
+    ping_reason = "refused by the ping µ"
+    ping = [sys.executable, "-c",
+            f"import json; print(json.dumps({{'deny': {ping_reason!r}}}))"]
+    first = {**SHELL_LS, "call": "ping-call"}
+    out = run_plugin(tmp_path, [first], ping=ping)
+    assert out["answers"] == [ping_reason]
+
+    second = {**CHILD_TASK, "call": "record-call"}
+    out = run_plugin(tmp_path, [second], ping=[sys.executable, "-c", "pass"])
+    assert out["answers"] == [seen.STAND_IN_REASONS["no_nested_agents"]]
+
+    records = hookresults.read("opencode", "main-1") + \
+        hookresults.read("opencode", "child-1")
+    assert len(records) == 2
+    assert [{key: record[key] for key in record if key != "at"} for record in records] == [
+        {"harness": "opencode", "session_id": "main-1", "agent_id": None,
+         "event": "tool.execute.before", "tool": "bash", "tool_use_id": "ping-call",
+         "outcome": "refused", "text": ping_reason,
+         "text_bytes": len(ping_reason.encode())},
+        {"harness": "opencode", "session_id": "child-1", "agent_id": "child-1",
+         "event": "tool.execute.before", "tool": "task", "tool_use_id": "record-call",
+         "outcome": "refused", "text": seen.STAND_IN_REASONS["no_nested_agents"],
+         "text_bytes": len(seen.STAND_IN_REASONS["no_nested_agents"].encode())},
+    ]
+    assert all(isinstance(record["at"], float) for record in records)
+
+
+@needs_node
+def test_a_call_that_runs_writes_no_hook_result(turns_env, tmp_path):
+    out = run_plugin(tmp_path, [SHELL_LS], ping=[sys.executable, "-c", "print('{}')"])
+    assert out["answers"] == [None]
+    assert hookresults.read("opencode", "main-1") == []
+
+
+@needs_node
+def test_a_refusal_keeps_the_full_byte_count_and_cuts_text_by_code_points(turns_env,
+                                                                          tmp_path):
+    reason = chr(0x1F642) * (hookresults.TEXT_MAX_CHARS + 10)
+    ping_script = tmp_path / "long_ping.py"
+    ping_script.write_text(
+        "import json\n"
+        f"reason = chr(0x1f642) * {hookresults.TEXT_MAX_CHARS + 10}\n"
+        "print(json.dumps({'deny': reason}))\n")
+    ping = [sys.executable, str(ping_script)]
+    out = run_plugin(tmp_path, [SHELL_LS], ping=ping)
+    assert out["answers"] == [reason]
+    [record] = hookresults.read("opencode", "main-1")
+    assert record["text"] == reason[:hookresults.TEXT_MAX_CHARS]
+    assert record["text_bytes"] == len(reason.encode())
+
+
+@needs_node
+def test_a_failed_hook_result_write_still_throws_the_refusal(turns_env, tmp_path):
+    not_dir = tmp_path / "not-a-dir"
+    not_dir.write_text("x")
+    out = run_plugin(tmp_path, [SHELL_RM], ping=[sys.executable, "-c", "pass"],
+                     hook_results=not_dir)
+    assert out["answers"] == [seen.STAND_IN_REASONS["removal"]]
+
+
+@needs_node
+def test_parallel_refusals_write_whole_lines(turns_env, tmp_path):
+    results_dir = hookresults.harness_dir("opencode")
+    settings = {"guards_seen": str(seen.record_path()), "hook_results": str(results_dir)}
+    cases = [{**SHELL_RM, "call": f"c-{number}"} for number in range(32)]
+    out = run_plugin(tmp_path, cases, ping=False, settings=settings, mode="parallel")
+    assert out["answers"] == [seen.STAND_IN_REASONS["removal"]] * len(cases)
+    path = hookresults.record_path("opencode", "main-1")
+    raw = path.read_bytes()
+    assert raw.endswith(b"\n") and len(raw.splitlines()) == len(cases)
+    records = [json.loads(line) for line in raw.splitlines()]
+    assert {record["tool_use_id"] for record in records} == \
+        {case["call"] for case in cases}
+
+
+@needs_node
+def test_the_session_file_rolls_once_and_a_failed_rename_writes_nothing(turns_env,
+                                                                         tmp_path):
+    results_dir = hookresults.harness_dir("opencode")
+    settings = {"guards_seen": str(seen.record_path()), "hook_results": str(results_dir)}
+    cases = [{**SHELL_RM, "call": f"c-{number}"} for number in range(12)]
+    out = run_plugin(tmp_path, cases, ping=False, settings=settings,
+                     constants={"FILE_MAX_BYTES": "900"})
+    assert out["answers"] == [seen.STAND_IN_REASONS["removal"]] * len(cases)
+    path = hookresults.record_path("opencode", "main-1")
+    older = path.with_name(path.name + ".1")
+    assert path.is_file() and older.is_file()
+    assert not path.with_name(path.name + ".1.1").exists()
+    assert all(json.loads(line)["session_id"] == "main-1"
+               for file in (older, path) for line in file.read_text().splitlines())
+
+    before = b"x" * 850
+    path.write_bytes(before)
+    older.unlink()
+    older.mkdir()
+    out = run_plugin(tmp_path, [{**SHELL_RM, "call": "lost"}], ping=False,
+                     settings=settings, constants={"FILE_MAX_BYTES": "900"})
+    assert out["answers"] == [seen.STAND_IN_REASONS["removal"]]
+    assert path.read_bytes() == before
+
+
+@needs_node
+def test_an_unsafe_session_id_uses_turns_hashed_file_name(turns_env, tmp_path):
+    session_id = "unsafe/session?"
+    call = {**SHELL_RM, "session": session_id}
+    out = run_plugin(tmp_path, [call], ping=[sys.executable, "-c", "pass"])
+    assert out["answers"] == [seen.STAND_IN_REASONS["removal"]]
+    path = hookresults.record_path("opencode", session_id)
+    assert path.name == f"{hookresults.file_name(session_id)}.jsonl"
+    assert path.is_file() and json.loads(path.read_text())["session_id"] == session_id
+
+
+@needs_node
+def test_the_stamped_sweep_removes_the_least_recently_written_sessions(turns_env,
+                                                                        tmp_path):
+    results_dir = hookresults.harness_dir("opencode")
+    results_dir.mkdir(parents=True)
+    paths = [results_dir / name for name in
+             ("old.jsonl.1", "old.jsonl", "middle.jsonl", "new.jsonl")]
+    for number, path in enumerate(paths):
+        path.write_bytes(b"x" * 70)
+        os.utime(path, (100 + number, 100 + number))
+    settings = {"guards_seen": str(seen.record_path()), "hook_results": str(results_dir)}
+    run_plugin(tmp_path, [], ping=False, settings=settings,
+               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep")
+    assert not paths[0].exists() and not paths[1].exists()
+    assert paths[2].exists() and paths[3].exists()
+    stamp = results_dir / hookresults.SWEEP_FILE
+    assert stamp.is_file()
+
+    later = results_dir / "later.jsonl"
+    later.write_bytes(b"x" * 70)
+    os.utime(later, (50, 50))
+    run_plugin(tmp_path, [], ping=False, settings=settings,
+               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep")
+    assert later.exists(), "the fresh stamp should hold the second sweep"
+
+
+@needs_node
+def test_settings_from_before_hook_results_write_nothing(turns_env, tmp_path):
+    old_settings = {"ping": [sys.executable, "-c", "pass"],
+                    "guards_seen": str(seen.record_path())}
+    out = run_plugin(tmp_path, [SHELL_RM], ping=False, settings=old_settings)
+    assert out["answers"] == [seen.STAND_IN_REASONS["removal"]]
+    assert not hookresults.harness_dir("opencode").exists()
 
 
 @needs_node
@@ -231,7 +409,10 @@ def test_setup_places_the_plugin_and_its_settings_and_teardown_takes_them_out(
     assert (plugins_dir() / opencode_plugin.PLUGIN_FILE).read_bytes() == \
         opencode_plugin.plugin_source().read_bytes()
     assert json.loads((plugins_dir() / opencode_plugin.SETTINGS_FILE).read_text()) == {
-        "ping": opencode_plugin.ping_argv(), "guards_seen": str(seen.record_path())}
+        "ping": opencode_plugin.ping_argv(),
+        "guards_seen": str(seen.record_path()),
+        "hook_results": str(hookresults.harness_dir("opencode")),
+    }
     assert "placed the OpenCode guards plugin" in capsys.readouterr().out
     # The only script of turns' there is the plugin: OpenCode loads every top-level .js.
     assert sorted(p.name for p in plugins_dir().iterdir()) == sorted(

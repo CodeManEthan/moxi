@@ -5,7 +5,9 @@ The plugin (`opencode-plugin/moxi-turns-guards.js` in this package) judges each 
 tool call by the guards-only ping (`guards_ping`), and refuses a call the removal or
 no-nested-agents guard covers by the record of the last table when the ping doesn't
 answer. It reads the ping's command and the record's path from `SETTINGS_FILE` beside
-itself, which `write_settings` writes: `{"ping": [argv...], "guards_seen": path}`.
+itself, which `write_settings` writes: the ping's command, the last guard table's path and
+the hook-results directory. Each refusal the plugin throws is kept there for the Sessions
+page; a settings file from before that directory was added keeps no result.
 
 Where. turns' setup (`place`) puts both files in the user's OpenCode plugin folder
 (`plugin_dir`): `opencode/plugins` under `XDG_CONFIG_HOME` when it is set, else under
@@ -77,18 +79,22 @@ def ping_argv() -> list[str]:
     return [str(paths.script(PING_SCRIPT)), "--guards-only", "--harness", "opencode"]
 
 
-def write_settings(plugin_dir, *, ping: list[str] | None = None,
+def write_settings(plugin_dir, *, ping: list[str] | None = None, hook_results=None,
                    env: Mapping[str, str] | None = None) -> Path:
     """Write `SETTINGS_FILE` in `plugin_dir`, the directory the plugin sits in: the
-    ping's command (`ping`, default `ping_argv()`) and the record's path for `env`.
-    Returns its path; raises `OSError` when it can't be written."""
+    ping's command (`ping`, default `ping_argv()`), the guard-table record's path and the
+    OpenCode hook-results directory for `env`. `hook_results` overrides that directory for
+    a test. Returns its path; raises `OSError` when it can't be written."""
     from moxi import files
 
+    from . import hookresults
     from .guards import seen
 
     path = Path(plugin_dir) / SETTINGS_FILE
     data = {"ping": list(ping) if ping is not None else ping_argv(),
-            "guards_seen": str(seen.record_path(env))}
+            "guards_seen": str(seen.record_path(env)),
+            "hook_results": str(hookresults.harness_dir("opencode", env)
+                                if hook_results is None else hook_results)}
     files.atomic_write(path, json.dumps(data, indent=1) + "\n", mode=0o644)
     return path
 
@@ -120,12 +126,14 @@ def place(env: Mapping[str, str] | None = None, *, ping: list[str] | None = None
     ping."""
     from moxi import files
 
+    from . import hookresults
     from .guards import seen
 
     plugins_dir = plugin_dir(env)
     source = plugin_source().read_bytes()
     settings = {"ping": list(ping) if ping is not None else ping_argv(),
-                "guards_seen": str(seen.record_path(env))}
+                "guards_seen": str(seen.record_path(env)),
+                "hook_results": str(hookresults.harness_dir("opencode", env))}
     plugins_dir.mkdir(parents=True, exist_ok=True)
     wrote = False
     target = plugins_dir / PLUGIN_FILE
@@ -185,6 +193,7 @@ def row(env: Mapping[str, str] | None = None):
     warn."""
     from moxi.doctor import Row
 
+    from . import hookresults
     from .config import MODULE
     from .guards import seen
 
@@ -224,6 +233,8 @@ def row(env: Mapping[str, str] | None = None):
         warns.append(f"its settings name another environment's ping ({ping[0]})")
     if settings.get("guards_seen") != str(seen.record_path(env)):
         warns.append("its settings name another record of the last guard table")
+    if settings.get("hook_results") != str(hookresults.harness_dir("opencode", env)):
+        warns.append("its settings name another hook-results directory")
     if warns:
         return Row(MODULE, ROW, "warn", "; ".join(warns), _FIX)
     return Row(MODULE, ROW, "ok", f"in {plugins_dir}; every OpenCode run loads it but one "

@@ -88,6 +88,9 @@ BUDGETS = {"hook_ms": 2.0}
 STORES = {
     "hook-times": {"root": "state", "path": "hook-times.jsonl", "kind": "jsonl",
                    "retention": "7d", "rebuildable": True, "lazy": True},
+    "hook-results": {"root": "state", "path": "hook-results", "kind": "dir",
+                     "private": True, "retention": "128M", "rebuildable": False,
+                     "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
                     "retention": "keep", "rebuildable": True, "lazy": True},
 }
