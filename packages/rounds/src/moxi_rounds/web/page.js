@@ -48,7 +48,7 @@ var wt=globalThis,yt=wt.ShadowRoot&&(wt.ShadyCSS===void 0||wt.ShadyCSS.nativeSha
   /* Where it is and the age take the width of their text and no more, so the full flow's
      board fits a desk-width page; the rail's last half cell already sets where it is apart. */
   .phrase { white-space: nowrap; padding-left: 6px; }
-  .age { text-align: right; color: var(--moxi-text-dim); padding: 0 4px 0 8px; }
+  .age { text-align: right; color: var(--moxi-text-dim); padding: 0 4px; }
   /* A long name or branch on two lines: two 13 px lines inside the line's height. */
   .two { display: inline-flex; flex-direction: column; font-size: 13px; line-height: 16px; text-align: left; }
   /* A board line is 4 px taller than its 34 px rail, which it centres, so a line's ▼ (1 px over its rail)
