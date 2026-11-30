@@ -84,12 +84,14 @@ TYPES = _types(
     # brought here from another log also says the record it was there (`moved_from`),
     # what it held up in the round it left (`held`), what a parked one waits for
     # (`until`), the keys that were `retired` from it and every answer `prepared` for
-    # it, each with who recorded it there and when. A question that came up in
-    # a build names that build's `builder`, whom the asker asked it for.
+    # it, each with who recorded it there and when. It also keeps a mark that the
+    # operator answered it (`answered`) or replied in a way that may answer it
+    # (`replied`), and the pointers to the messages that put it (`put`). A question
+    # that came up in a build names that build's `builder`, whom the asker asked it for.
     EventType("question.asked",
               ("id", "text", "from", "blocks", "state", "asked_by", "asked_at", "record",
                "options", "prepared", "until", "retired", "moved_from", "held",
-               "builder"),
+               "builder", "answered", "replied", "put"),
               required=("id", "text", "from", "blocks", "state", "asked_by", "asked_at")),
     # A question changed by something that is no ruling: its state or what it holds
     # up, with who changed it and the operator's pointer when the change needs one;

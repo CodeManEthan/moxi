@@ -761,7 +761,29 @@ def _carried(value, *, by: str, at: str) -> tuple[Prepared, ...]:
     return tuple(one for one in found if one is not None)
 
 
+def _carried_mark(value, *, by: str, at: str) -> Mark | None:
+    """A mark a question brought from another log keeps, or None when the event has
+    none. Who wrote it and when stay as that log recorded them."""
+    if not isinstance(value, dict) or not isinstance(value.get("record"), str):
+        return None
+    words, told = value.get("words"), value.get("told")
+    return Mark(record=value["record"],
+                words=words if isinstance(words, str) else None,
+                told=told if isinstance(told, str) else None,
+                by=value["by"] if isinstance(value.get("by"), str) else by,
+                at=value["at"] if isinstance(value.get("at"), str) else at)
+
+
+def _carried_pointers(value) -> tuple[str, ...]:
+    """The message pointers a brought question keeps, oldest first."""
+    if not isinstance(value, list):
+        return ()
+    return tuple(one for one in value if isinstance(one, str))
+
+
 def _question_asked(state: State, event: dict) -> None:
+    # An answered mark ends a replied one, as a mark written here does.
+    answered = _carried_mark(event.get("answered"), by=event["actor"], at=event["at"])
     state.questions.append(Question(
         id=event.get("id"), text=event.get("text"), origin=event.get("from"),
         # A question that does not say what it holds up holds up every stage.
@@ -774,7 +796,11 @@ def _question_asked(state: State, event: dict) -> None:
         retired=tuple(event.get("retired") or ()),
         moved_from=event.get("moved_from"), held=_blocks(event.get("held")),
         builder=event.get("builder"),
-        prepared=_carried(event.get("prepared"), by=event["actor"], at=event["at"])))
+        prepared=_carried(event.get("prepared"), by=event["actor"], at=event["at"]),
+        answered=answered,
+        replied=None if answered is not None else _carried_mark(
+            event.get("replied"), by=event["actor"], at=event["at"]),
+        put=_carried_pointers(event.get("put"))))
 
 
 def _question_changed(state: State, event: dict) -> None:

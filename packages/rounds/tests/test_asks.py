@@ -9,8 +9,8 @@ from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     ENDED, PROJECT, ROUND, kit)
 from test_page_answers import OTHER, Comms, rounds  # noqa: F401 -- the fixtures
 
-from moxi_rounds import (answering, api, asks, folders, index, log, questions, ruling,
-                         telling)
+from moxi_rounds import (answering, api, asking, asks, folders, index, log, moving,
+                         questions, ruling, telling)
 
 SENDER = "asker-1"
 
@@ -208,6 +208,32 @@ def test_a_reply_to_a_message_that_put_several_marks_each_replied(rounds, told):
         assert found.answered is None and found.replied.record == "comms:5004"
     # Q1 was asked by atlas-lead and Q4 by the sender: one message each.
     assert len(told.to(SENDER)) == 1 and len(told.to("atlas-lead")) == 1
+
+
+def test_a_reply_to_one_question_moved_into_a_round_marks_the_arrival_answered(
+        rounds, told):
+    asked = asking.ask(PROJECT, "Is the export signed?", by=SENDER, origin="comms:6101")
+    arrived = moving.adopt(ROUND, asked.id, by="curator")
+
+    answer = asks.replied({"reply_id": "6102", "referent_id": "6101", "by": "you"})
+
+    found = question(ROUND, arrived.id)
+    assert found.answered.record == "comms:6102" and found.replied is None
+    assert question(PROJECT, asked.id).state == questions.MOVED
+    assert answer["lines"] == [f"{ROUND} {arrived.id} marked answered; {SENDER} told"]
+
+
+def test_a_reply_that_meets_one_open_question_of_several_marks_it_replied(rounds, told):
+    plan = asks.prepare(request(on=ROUND, ask=["Is the export signed?",
+                                               "Is the ledger named?"]))["plan"]
+    asks.record(plan, "6201")
+    answering.mark_answered(ROUND, "Q4", record="comms:6202", by="comms", comms=None)
+
+    answer = asks.replied({"reply_id": "6203", "referent_id": "6201", "by": "you"})
+
+    found = question(ROUND, "Q5")
+    assert found.answered is None and found.replied.record == "comms:6203"
+    assert answer["lines"] == [f"{ROUND} Q5 marked replied to; {SENDER} told"]
 
 
 def test_a_reply_to_a_message_that_put_nothing_marks_nothing(rounds, told):

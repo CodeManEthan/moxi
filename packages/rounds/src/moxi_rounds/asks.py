@@ -11,7 +11,8 @@ three functions of `PROVIDER`, each taking and answering plain dicts (comms' own
   sender, from `comms:<message id>`, holding no stage and with no options; and writes a
   `question.put` event on each question put by ref, with the same pointer.
 - `replied(reply)`, after a person's reply posts: finds the questions the message it
-  replies to put, and marks them (`answering`).
+  replies to put, and marks them (`answering`). A question that was moved counts once,
+  as the record it is now.
 
 **The target** is `on` when given, a round `<project>/<slug>` or a project's key, and a
 target that doesn't exist refuses the send. Else the sender's own folder, resolved to the
@@ -379,6 +380,42 @@ def _put_by(pointer: str, settings) -> list[tuple[str, states.Question, states.S
     return found
 
 
+def _record_key(holder: str, question_id: str) -> str:
+    """One key for a question in the logs a move joins."""
+    return f"{holder}:{question_id}"
+
+
+def _other_record(holder: str, question: states.Question) -> str | None:
+    """The other log's record of a moved question, or None when this one has not moved.
+
+    A round's question is `<project>/<slug>:Q<n>`. A project's question is named `P<n>`
+    on the move, and keyed here as `<project>:P<n>`."""
+    other = question.moved_to or question.moved_from
+    if not isinstance(other, str) or not other:
+        return None
+    if "/" in other and ":" in other:
+        return other
+    return f"{holder.partition('/')[0]}:{other}"
+
+
+def _canonical(listed: list[tuple[str, states.Question, states.State, str | None]]):
+    """The questions `listed` names, a moved question counted once.
+
+    The arrival counts when both records are in the list. A record whose other half is
+    not in the list still counts, so a question is not dropped. Distinct questions stay
+    distinct when only one of them is still open."""
+    present = {_record_key(holder, question.id)
+               for holder, question, _held, _lead in listed if question.id is not None}
+    kept = []
+    for holder, question, held, lead in listed:
+        other = _other_record(holder, question)
+        left = question.moved_to is not None or question.state == questions.MOVED
+        if left and other in present:
+            continue
+        kept.append((holder, question, held, lead))
+    return kept
+
+
 def replied(reply: Mapping) -> dict:
     """Mark the questions the message a person's reply answers put: answered when it put
     one, replied to when it put several. See `answering`."""
@@ -402,8 +439,9 @@ def replied(reply: Mapping) -> dict:
     chains = {key: answering.chain(question, held, lead)
               for key, (_holder, question, held, lead) in keyed.items()}
     # A message that put one question is paired with the reply; one that put several
-    # is not, since nothing says which of them the reply answers.
-    one = len(listed) == 1
+    # is not, since nothing says which of them the reply answers. A question moved to
+    # another log is that one question.
+    one = len(_canonical(listed)) == 1
 
     def text(_name: str, keys: list[str]) -> str:
         if one:
