@@ -2,6 +2,15 @@
 
 ## 0.1.4 (unreleased)
 
+- A child preset may start `fresh`: a launch of its own into a slot (its row's kind
+  reads `child`), on the harness its preset names or its parent's, whose context
+  (`none`, the firing `prompt`, or the parent's `recent-turns`) goes ahead of its brief
+  under `Context from the session that started you:`. A child may run on the
+  `subagent` route through turns' fork request, hold `timed` or not at all with a
+  report, deliver `while-running`, place a late report as its `late_report` says, and
+  deliver a nothing-found answer. Library: `api.LaunchRequest.child`,
+  `firing.launch_subagent`, `firing.fire_one`.
+- `moxi launcher child NAME` fires one of this session's children by name.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Ending a child because its invocation or parent ended now exits it while its turn is
   still running. Its granted sender remains revoked before the exit starts.

@@ -342,6 +342,25 @@ nothing-found text is accepted and only logged.
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
 `undeliverable`, `late`, `parent-gone`), with the stops each took.
 
+A prompt may hold for a child it fired in three ways (`Fired`'s `hold`): `none`, the
+prompt goes on at once; `timed`, it waits up to its seconds and a later report is
+placed by its timing; and `until-report`, it waits for the report. Where a report
+reads is its `delivery`: `with-prompt` rides the prompt it held for, and a report that
+arrives after that prompt has gone is a late report, which its `late_report` sends
+`at-once` into the running turn (or as a turn of its own), keeps for the session's
+next prompt, or logs only; `while-running` slips it into the running turn as it
+arrives. A nothing-found answer a child delivers (`deliver_nothing_found`) travels
+like any report; with it off, it is only logged.
+
+A child may run as a subagent in its parent's session: the fork request takes a
+`name` for the agent list and may start fresh, with no context. Its round's answer
+is its report: the endpoint checks it at the round's end, before the answer is
+returned, sends a refusal back as the next round's text while tries remain, and
+places an accepted answer by its invocation; the runner drops the engine's own
+notice of that round, so the agent reads it once. A prompt listener row may ask for
+the session's recent turns with its `recent_turns` option; turns reads them live
+from the harness and puts them on the prompt's event.
+
 ## Settings
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`

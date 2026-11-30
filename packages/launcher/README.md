@@ -507,9 +507,22 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-The child itself is a fork of its parent's session into a slot, named as above, whose
-first turn is the brief. It takes its child preset's rows over the rows a fork copies,
-and none of the parent's children. A child that reports to its parent is first granted
+A child starts as its `start` says: `fork`, a fork of its parent's session into a slot,
+named as above, whose first turn is the brief; or `fresh`, a launch of its own (its
+row's kind reads `child`) on the harness its preset names or its parent's. Only a fresh
+child takes a `context`: `none`, `prompt` (the prompt that fired it), or `recent-turns`
+(its parent's last `context_turns` turns, each prompt and answer, then the firing
+prompt), which goes ahead of its brief under `Context from the session that started
+you:`. A fork takes no context. With `route = "subagent"` the child runs as a subagent
+in its parent's session through turns' fork request, named for the child, a fresh
+subagent when it starts fresh; where the harness offers no fork request it is refused
+at check. An agent may fire one of its session's children itself with
+`moxi launcher child NAME`.
+
+The child itself, on the session route, is a fork of its parent's session into a slot,
+named as above, whose first turn is the brief. It takes its child preset's rows over
+the rows a fork copies, and none of the parent's children. A child that reports to its
+parent is first granted
 its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
 unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A

@@ -2,6 +2,19 @@
 
 ## 0.2.10 (unreleased)
 
+- A prompt's hold takes `timed` (up to its seconds) and `none` with a report, beside
+  `until-report`. A report's delivery is `with-prompt` or `while-running`; a late
+  `with-prompt` report goes `at-once`, to the next prompt, or to the log only, by its
+  `late_report`. `Fired` carries both, and wire method `invocation.register`
+  (`Session.register_invocation`) registers a firing made outside a prompt.
+- The fork request takes a `name` and a fresh start (`Session.fork(name=, fresh=,
+  report=)`): the runner labels the agent with the name and spawns a general
+  subagent for a fresh child, drops the engine's notice of a checked child fork's
+  round, and a child fork's round answer is checked at its end before it is
+  returned, a refusal going back as the next round's text. A nothing-found answer
+  with delivery on travels on every route.
+- A prompt listener row may ask for the session's recent turns (`recent_turns`
+  option); on Claude Code the runner reads them from the session's messages.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A listed `moxi turns report` command now accepts its report as one single-quoted
   argument, including multi-line text and backticked references. Other shell commands

@@ -1283,7 +1283,7 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                              description="Fire the child preset NAME, turned on for this "
                                          "session, now: it launches as its preset says and "
                                          "reports as it says.")
-    child.add_argument("name", metavar="NAME", help="the child preset's name")
+    child.add_argument("name", help="the child preset's name")
     end_child = verbs.add_parser("end-child", help="internal: end a child session",
                                  description="Internal: revoke a child launch's granted "
                                              "sender and exit its session.")
