@@ -1440,7 +1440,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["notes", "turns", "comms", "ui", "repo", "connector", "secrets", "sessions"]
+provides-extras = ["notes", "turns", "comms", "repo", "ui", "connector", "secrets", "sessions"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1540,7 +1540,7 @@ dev = [
 
 [[package]]
 name = "moxi-sessions"
-version = "0.2.10"
+version = "0.2.11"
 source = { editable = "packages/sessions" }
 dependencies = [
     { name = "moxi" },

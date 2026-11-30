@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.11 (unreleased)
+
+- Harness folders and their home-variable names come from the core harness table. Session
+  roots and retention files now follow `USERPROFILE` when a Windows environment has no
+  `HOME`; Codex paths also expand a quoted `CODEX_HOME="~/x"`, an edge where Codex itself
+  does not expand the tilde.
 
 - An opened session's foot and a session's transcript link `Resume`, which opens Home's
   box on that session, where launcher can resume it: launcher's past-sessions entry for
