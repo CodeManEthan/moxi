@@ -4,6 +4,7 @@ any process inside a live session, or one it can't place."""
 
 from __future__ import annotations
 
+import builtins
 import os
 import socket as sock
 import sys
@@ -347,8 +348,16 @@ def test_the_proc_reader_confirms_a_missing_real_pid_dir(monkeypatch, kill_exc, 
     def check(_pid, _sig):
         raise kill_exc
 
+    real_open = builtins.open
+
+    def open_stat(path, *args, **kwargs):
+        if str(path) == "/proc/40/stat":
+            raise FileNotFoundError
+        return real_open(path, *args, **kwargs)
+
     monkeypatch.setattr(os, "stat", missing)
     monkeypatch.setattr(os, "kill", check)
+    monkeypatch.setattr(builtins, "open", open_stat)
     read = ProcView(root="/proc").read_stat(40)
     assert read.gone is gone
 
