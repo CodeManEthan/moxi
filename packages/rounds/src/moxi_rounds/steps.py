@@ -59,14 +59,16 @@ other, so its row says when the stage reads as skipped.
   then ready until the build has work, which is when git reads it `building` or
   `merged`, and done from then on, and once the build is finished. It is read from
   what `Asked.seen` says of the stage's build.
-- `check` of a stage: done once the newest run of the repo's check passed at the
-  build's tip, with the argv the check gives now (`checking.passes`), or, where the
-  repo declares `ci`, once CI's form of the gate is met there apart from the target
-  (`ci.why_not`), and once the build is finished. Where neither is met in a repo with
-  `ci`, `Step.owes` says what each still owes. Until then it waits for the build to have work and for its
-  worktree to be clean. It is read from what `Asked.seen` says of the stage's build;
-  where that is not given the step waits on a read of git. A stage whose repo declares
-  no check has no `check` step, where `Asked.seen` says so.
+- `check` of a stage: done with no open finding once the newest run of the repo's check
+  passed at the build's tip, with the argv the check gives now (`checking.passes`), or,
+  where the repo declares `ci`, once CI's form of the gate is met there apart from the
+  target (`ci.why_not`), and once the build is finished. A report that leaves a finding
+  open after a run makes the check wait for its settlement. Where neither check form is
+  met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
+  the build to have work and for its worktree to be clean. It is read from what
+  `Asked.seen` says of the stage's build; where that is not given the step waits on a
+  read of git. A stage whose repo declares no check has no `check` step, where
+  `Asked.seen` says so.
 
 - `verify-build` of a stage: done once the build's verification counts at its tip
   (`findings.why_not_counted`): its newest build verdict is `publishable` and every
@@ -457,6 +459,11 @@ def _check(state: states.State, about: Asked) -> Step:
                          about.name)
     if seen.problem is not None:
         return Step(CHECK, WAITING, stage=stage, waits=(seen.problem,))
+    build = builds.current(state, stage)
+    finding_waits = (() if build is None else
+                     checking.finding_waits(state, build, name=about.name))
+    if finding_waits:
+        return Step(CHECK, WAITING, stage=stage, waits=finding_waits)
     # Read at the head: the tip, or the build's head once its branch is gone, which is
     # where a finish reads it.
     # In a queue project the newest run passing with the full check's argv meets it too.

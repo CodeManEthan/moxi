@@ -299,6 +299,12 @@ class _Reading:
             return None, None
         before = (steps.CHECK if (steps.CHECK, one.stage) in self.by_key else steps.BUILD)
         from_at = self.done(before, one.stage)
+        if from_at is None and before == steps.CHECK:
+            check = self.by_key.get((steps.CHECK, one.stage))
+            if check is not None:
+                # A finding can make the check wait again after its passing run. The
+                # verification that followed that run still began there.
+                _check_from_at, from_at = self.check(check)
         verdict = drift.newest_verdict(self.state, build)
         if verdict is None or verdict.verdict != report_block.PUBLISHABLE:
             return from_at, None
