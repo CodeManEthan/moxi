@@ -53,6 +53,11 @@
   session until its table holds the guard. A map's column also answers what refuses a
   list there (`Column.problems`), the stamp's value (`Column.stamp`) and `read-only`'s
   list (`Column.read_only`), which the launcher composes from.
+- A launch can bound each Claude Code turn's elapsed seconds and admitted tool calls in
+  `MOXI_TURNS_RUN_LIMIT`: the new `turns.run-limit` guard refuses every later call at
+  either bound with the calls and whole elapsed seconds, then starts both again on the
+  next turn. A reporting child's listed `moxi turns report` command remains available.
+  Library: `RUN_LIMIT_ENV` and `run_limit_stamp(seconds, calls)`.
 - `moxi_turns.find` and `wait_ready` accept `harness_pid` for an exact harness-process
   match, without the ancestor walk used by `pid`, and `descendant_of_pid` for the nearest
   harness strictly below a launcher process.
