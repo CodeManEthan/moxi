@@ -215,6 +215,9 @@ def _first_assignment_file(files: Mapping[Path, str], name: str) -> Path | None:
 
 def _env_d_records(text: str) -> Iterator[tuple[str, str | None]]:
     """The assignments parsed from one environment.d file, before expansion."""
+    if "\0" in text:
+        return
+
     pre_key, key_state, pre_value, value_state = range(4)
     value_escape, single_quote, double_quote, double_quote_escape = range(4, 8)
     comment, comment_escape = range(8, 10)
@@ -242,7 +245,7 @@ def _env_d_records(text: str) -> Iterator[tuple[str, str | None]]:
         last_key_whitespace = None
         last_value_whitespace = None
 
-    for character in text.split("\0", 1)[0]:
+    for character in text:
         if state == pre_key:
             if character in "#;":
                 state = comment

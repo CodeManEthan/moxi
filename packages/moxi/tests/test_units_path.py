@@ -245,6 +245,12 @@ _ENV_D_CASES = {
         "PATH=$A:$B:$C:$D:$E\n",
         {"A": "$ROOT", "B": "/inherited/suffix", "C": "/inherited",
          "D": "", "E": "$", "PATH": "$ROOT:/inherited/suffix:/inherited::$"}),
+    "nul-at-start": ("\0PATH=/wanted\n", {}),
+    "nul-in-middle": ("PATH=/wanted\0\n", {}),
+    "nul-at-end": ("PATH=/wanted\n\0", {}),
+    "nul-file-after-valid": (
+        {"10-good.conf": "PATH=/good\n", "20-nul.conf": "PATH=/bad\0\n"},
+        {"PATH": "/good"}),
 }
 
 
