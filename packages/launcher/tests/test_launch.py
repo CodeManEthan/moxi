@@ -229,6 +229,24 @@ def test_the_terminal_writes_its_pid_and_started_before_it_execs(work, harness, 
     assert handed["env"][terminal.STARTED_BY_ENV] == terminal.marked({})[terminal.STARTED_BY_ENV]
 
 
+def test_the_profile_and_usage_roots_reach_the_launch_and_its_record(work, harness,
+                                                                     no_exec):
+    caller = {**os.environ, "CLAUDE_CONFIG_DIR": "/profiles/main",
+              "MOXI_USAGE_STATE_HOME": "/usage/main"}
+    api.launch(request(work, brief=BRIEF, profile_dir="/profiles/second",
+                       usage_state_home="/usage/second"), env=caller)
+    [handed] = no_exec
+    assert handed["env"]["CLAUDE_CONFIG_DIR"] == "/profiles/second"
+    assert handed["env"]["MOXI_USAGE_STATE_HOME"] == "/usage/second"
+    got = row()
+    assert got.values["profile_dir"] == "/profiles/second"
+    assert got.values["usage_state_home"] == "/usage/second"
+    assert got.base_env["CLAUDE_CONFIG_DIR"] == "/profiles/second"
+    assert got.base_env["MOXI_USAGE_STATE_HOME"] == "/usage/second"
+    assert caller["CLAUDE_CONFIG_DIR"] == "/profiles/main"
+    assert caller["MOXI_USAGE_STATE_HOME"] == "/usage/main"
+
+
 def test_the_warnings_are_given_before_the_session_starts(work, harness, no_exec,
                                                           monkeypatch):
     real = modules.available

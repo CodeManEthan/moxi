@@ -206,6 +206,53 @@ def test_claude_without_comms_asks_turns_for_its_additions_once(turns, monkeypat
     assert call["env"]["MOXI_LAUNCHER_REQUEST"] == "r1" and "CLAUDECODE" not in call["env"]
 
 
+def test_profile_sensitive_claude_context_uses_the_resolved_launch_env(
+        turns, monkeypatch):
+    caller = {"CLAUDE_CONFIG_DIR": "/profiles/main",
+              "MOXI_USAGE_STATE_HOME": "/usage/main"}
+    seen = {}
+
+    def actor(env):
+        seen["actor"] = env
+        return "ann"
+
+    def roles(harness, *, cwd=None, env=None):
+        seen["roles"] = env
+        return frozenset({"reviewer"})
+
+    monkeypatch.setattr(first, "actor", actor)
+    monkeypatch.setattr(presets, "roles", roles)
+    values = {"harness": "claude", "cwd": "/work", "agent": "reviewer",
+              "profile_dir": "/profiles/second",
+              "usage_state_home": "/usage/second"}
+    got = compose.context(values, request_id="r1", session_id=SID, env=caller,
+                          modules=frozenset({"turns"}))
+    expected = {"CLAUDE_CONFIG_DIR": "/profiles/second",
+                "MOXI_USAGE_STATE_HOME": "/usage/second"}
+    assert got.role_found is True
+    assert seen["actor"] == expected and seen["roles"] == expected
+    assert {name: turns.calls[0]["env"][name] for name in expected} == expected
+    assert caller == {"CLAUDE_CONFIG_DIR": "/profiles/main",
+                      "MOXI_USAGE_STATE_HOME": "/usage/main"}
+
+
+def test_codex_trust_uses_the_resolved_profile_and_usage_env(monkeypatch):
+    seen = []
+    monkeypatch.setattr(compose.codex_trust, "settle",
+                        lambda cwd, env, *, trust_cwd: seen.append((cwd, env, trust_cwd)))
+    values = {"harness": "codex", "cwd": "/work", "trust_cwd": True,
+              "profile_dir": "/profiles/second",
+              "usage_state_home": "/usage/second"}
+    compose.context(values, request_id="r1",
+                    child_env={"CODEX_HOME": "/profiles/main",
+                               "MOXI_USAGE_STATE_HOME": "/usage/main"},
+                    modules=frozenset())
+    [(cwd, env, trust_cwd)] = seen
+    assert cwd == "/work" and trust_cwd is True
+    assert env["CODEX_HOME"] == "/profiles/second"
+    assert env["MOXI_USAGE_STATE_HOME"] == "/usage/second"
+
+
 @pytest.mark.parametrize("values, links", [
     ({"harness": "claude", "cwd": "/work", "identity": "p"}, {"turns", "comms"}),
     ({"harness": "codex", "cwd": "/work"}, {"turns"}),
@@ -550,6 +597,37 @@ def test_child_env_is_the_scrubbed_caller_with_the_launchs_stamps(tmp_path):
     env = api.child_env(req, composition, env=caller)
     assert env["KEEP_ME"] == "1" and env["PATH"] == "/bin" and "CLAUDECODE" not in env
     assert {k: env[k] for k in composition.env} == dict(composition.env)
+
+
+def test_native_and_nested_children_inherit_the_launch_roots(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    outer = api.LaunchRequest(
+        typed={"target": "headless", "brief": "b",
+               "profile_dir": "/profiles/second",
+               "usage_state_home": "/usage/second"},
+        cwd=str(work), request_id="r1", session_id=SID, actor="ann")
+    composition = api.preview(
+        outer, env={"CLAUDE_CONFIG_DIR": "/profiles/main",
+                    "MOXI_USAGE_STATE_HOME": "/usage/main"})
+    assert composition.values["profile_dir"] == "/profiles/second"
+    assert composition.values["usage_state_home"] == "/usage/second"
+    native = api.child_env(
+        outer, composition,
+        env={"CLAUDE_CONFIG_DIR": "/profiles/main",
+             "MOXI_USAGE_STATE_HOME": "/usage/main"})
+    assert native["CLAUDE_CONFIG_DIR"] == "/profiles/second"
+    assert native["MOXI_USAGE_STATE_HOME"] == "/usage/second"
+
+    nested = api.LaunchRequest(typed={"target": "headless", "brief": "nested"},
+                               cwd=str(work), request_id="r2", session_id=SID,
+                               actor="ann")
+    nested_composition = api.preview(nested, env=native)
+    nested_env = api.child_env(nested, nested_composition, env=native)
+    assert nested_composition.values["profile_dir"] == ""
+    assert nested_composition.values["usage_state_home"] == ""
+    assert nested_env["CLAUDE_CONFIG_DIR"] == "/profiles/second"
+    assert nested_env["MOXI_USAGE_STATE_HOME"] == "/usage/second"
 
 
 def test_settable_rows_name_every_row_a_request_may_leave_out():

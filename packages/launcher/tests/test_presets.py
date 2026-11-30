@@ -257,6 +257,24 @@ def test_typed_flags_win_over_the_preset_through_the_parser():
     assert "extra_flags" in got.chosen
 
 
+def test_the_profile_and_usage_roots_follow_the_normal_layers():
+    text = ('[defaults]\nprofile_dir = "/profiles/default"\n'
+            'usage_state_home = "/usage/default"\n'
+            '[seat.planner]\nprofile_dir = "/profiles/planner"\n')
+    got = resolve(text, available=only("usage"), seat="planner",
+                  typed={"usage_state_home": "/usage/typed"})
+    assert got.values["profile_dir"] == "/profiles/planner"
+    assert got.sources["profile_dir"] == presets.PRESET
+    assert got.values["usage_state_home"] == "/usage/typed"
+    assert got.sources["usage_state_home"] == presets.TYPED
+
+
+def test_a_profile_root_is_refused_for_a_harness_without_a_profile_variable():
+    with pytest.raises(NeedsModule) as caught:
+        resolve(typed={"harness": "muse", "profile_dir": "/profiles/muse"})
+    assert caught.value.row == "profile_dir" and "muse" in caught.value.problem
+
+
 def test_defaults_for_another_harness_are_left_out():
     got = resolve('[defaults]\nsandbox = "read-only"\nmodel = "opus"\n')
     assert "sandbox" not in got.values and got.values["model"] == "opus"

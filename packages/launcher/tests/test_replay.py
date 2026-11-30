@@ -240,7 +240,8 @@ def test_the_credentials(name):
 
 
 @pytest.mark.parametrize("name", ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK",
-                                  "CODEX_HOME", "AWS_REGION", "AWS_PROFILE",
+                                  "CODEX_HOME", "GROK_HOME", "OPENCODE_CONFIG_DIR",
+                                  "AWS_REGION", "AWS_PROFILE",
                                   "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION",
                                   "VERTEX_REGION_CLAUDE_SONNET", "OPENAI_IDENTITY_TOKEN_FILE"])
 def test_recorded_names(name):
@@ -434,6 +435,20 @@ def test_a_replay_env_holds_no_variable_of_the_replaying_shell(work, harness, no
     new = row("r2")
     assert new.base_env["PATH"] == stored_path
     assert "s3cr3t-value" not in new.base_env_json and "API_TOKEN" not in new.env_json
+
+
+def test_a_replay_keeps_the_rows_profile_and_usage_roots(work, harness, no_exec,
+                                                         monkeypatch):
+    api.launch(request(work, profile_dir="/profiles/second",
+                       usage_state_home="/usage/second"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/profiles/replaying")
+    monkeypatch.setenv("MOXI_USAGE_STATE_HOME", "/usage/replaying")
+    api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="ann"))
+    env = no_exec[-1]["env"]
+    assert env["CLAUDE_CONFIG_DIR"] == "/profiles/second"
+    assert env["MOXI_USAGE_STATE_HOME"] == "/usage/second"
+    assert row("r2").values["profile_dir"] == "/profiles/second"
+    assert row("r2").values["usage_state_home"] == "/usage/second"
 
 
 def test_a_replay_writes_its_row_where_the_callers_env_puts_the_store(

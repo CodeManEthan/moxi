@@ -4,6 +4,7 @@ the modes rule, the generated parser, pass-through refusals and the `--help` dif
 from __future__ import annotations
 
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -30,7 +31,8 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
                "resume", "max_budget_usd"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "update_check", "skip_git_check", "trust_cwd"}
-LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "identity", "scope",
+LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
+                 "usage_state_home", "identity", "scope",
                  "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
@@ -140,7 +142,8 @@ def test_the_appended_prompt_file_is_hidden():
                                                 ("takes_policy_directors", "comms"),
                                                 ("slot", "slots"),
                                                 ("notes_dir", "notes"),
-                                                ("warn_at", "usage")])
+                                                ("warn_at", "usage"),
+                                                ("usage_state_home", "usage")])
 def test_the_launcher_rows_that_need_a_module(name, requires):
     assert catalog.launcher()[name].requires == requires
 
@@ -151,6 +154,25 @@ def test_a_row_reads_as_a_config_key():
     assert key.type == "enum" and key.default == "default" and key.read == "use"
     assert "bypassPermissions" in key.values
     assert catalog.launcher()["slot"].key.needs == "slots"
+
+
+def test_the_profile_row_is_offered_only_for_a_harness_that_publishes_its_variable():
+    row = catalog.launcher()["profile_dir"]
+    assert row.offered(everything, "claude")
+    why = row.unoffered(everything, "muse")
+    assert why is not None and "muse" in why[0] and "profile variable" in why[0]
+
+
+def test_the_two_root_flags_are_optional_absolute_paths():
+    parsed = catalog.parse(["--profile-dir", "~/private", "--usage-state-home", "/usage"],
+                           "claude", available=everything)
+    assert parsed.values == {"profile_dir": str(Path("~/private").expanduser()),
+                             "usage_state_home": "/usage"}
+    for name in ("profile_dir", "usage_state_home"):
+        row = catalog.launcher()[name]
+        assert row.default == "" and row.fork == "copy"
+        with pytest.raises(BadValue, match="relative path"):
+            row.check("relative")
 
 
 # -- spellings per mode ---------------------------------------------------------------

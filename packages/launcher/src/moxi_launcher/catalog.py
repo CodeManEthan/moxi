@@ -1649,10 +1649,22 @@ def _slots_here(harness: str | None) -> str | None:
     return None if slots_here() else "needs tmux slots, which can't run here"
 
 
+def _profile_dir(harness: str | None) -> str | None:
+    """Why `harness` cannot take a private profile directory, or None when its core row
+    publishes the environment name that moves its own directory."""
+    from moxi import harnesses
+
+    facts = harnesses.built_in().get(str(harness or ""))
+    if facts is not None and facts.own_dir_env:
+        return None
+    return f"needs {harness or 'the selected harness'} to publish a profile variable"
+
+
 #: The conditions a row or a value may name, each giving the words for why it does not
 #: hold (after the row's name), or None when it holds.
 CONDITIONS: Mapping[str, Callable[[str | None], str | None]] = MappingProxyType({
     "cache-timer": lambda harness: _cache_timer(harness),
+    "profile-dir": lambda harness: _profile_dir(harness),
     "slots-here": lambda harness: _slots_here(harness),
 })
 

@@ -114,6 +114,36 @@ def test_the_scrub_leaves_the_callers_env_alone():
     assert caller == CALLER
 
 
+def test_the_launch_roots_set_only_the_selected_harness_and_usage_names():
+    caller = {"CLAUDE_CONFIG_DIR": "/profiles/main", "CODEX_HOME": "/codex/main",
+              "MOXI_USAGE_STATE_HOME": "/usage/main", "KEEP": "1"}
+    values = {"harness": "codex", "profile_dir": "/profiles/second",
+              "usage_state_home": "/usage/second"}
+    got = common.launch_env(values, caller, is_windows=False)
+    assert got == {"CLAUDE_CONFIG_DIR": "/profiles/main",
+                   "CODEX_HOME": "/profiles/second",
+                   "MOXI_USAGE_STATE_HOME": "/usage/second", "KEEP": "1"}
+    assert caller["CODEX_HOME"] == "/codex/main"
+
+
+def test_launch_root_replacement_is_case_insensitive_on_windows():
+    got = common.launch_env(
+        {"harness": "claude", "profile_dir": "C:\\Profiles\\Second",
+         "usage_state_home": "D:\\Usage\\Second"},
+        {"Claude_Config_Dir": "C:\\Profiles\\Main",
+         "moxi_usage_state_home": "D:\\Usage\\Main", "Path": "C:\\bin"},
+        is_windows=True)
+    assert got == {"CLAUDE_CONFIG_DIR": "C:\\Profiles\\Second",
+                   "MOXI_USAGE_STATE_HOME": "D:\\Usage\\Second", "Path": "C:\\bin"}
+
+
+def test_an_unset_root_inherits_the_callers_profile_and_usage_state():
+    caller = {"CLAUDE_CONFIG_DIR": "/profiles/outer",
+              "MOXI_USAGE_STATE_HOME": "/usage/outer"}
+    assert common.launch_env({"harness": "claude", "profile_dir": "",
+                              "usage_state_home": ""}, caller) == caller
+
+
 # -- stamp ----------------------------------------------------------------------------------
 
 
@@ -206,6 +236,17 @@ def test_the_childs_env_is_the_scrubbed_caller_with_the_stamps():
     assert not any(name.startswith("CLAUDE") for name in env) and "AI_AGENT" not in env
     # A launch records the stamps only, never the caller's environment.
     assert composition.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_LAUNCHER_REQUEST": "r1"}
+
+
+def test_the_childs_env_applies_the_launch_roots_before_the_scrub():
+    values = {"harness": "claude", "cwd": "/work", "profile_dir": "/profiles/second",
+              "usage_state_home": "/usage/second"}
+    composition = compose.compose(values, ctx())
+    env = common.child_env({"CLAUDE_CONFIG_DIR": "/profiles/main",
+                            "MOXI_USAGE_STATE_HOME": "/usage/main"}, composition,
+                           modules.session_env(), is_windows=False)
+    assert env["CLAUDE_CONFIG_DIR"] == "/profiles/second"
+    assert env["MOXI_USAGE_STATE_HOME"] == "/usage/second"
 
 
 # -- sizes ----------------------------------------------------------------------------------
