@@ -193,6 +193,28 @@ def seed_small(notes_root: Path) -> str:
     return tip
 
 
+def seed_older_ended_round(rounds_dir: Path) -> str:
+    """Make an ended round with a ruling older than the ten-build recent strip."""
+    name = "kestrel/older"
+    opening.open_round(name, description="an older ended round", by="planner")
+    ruling.rule(name, text="Older rulings stay correctable.",
+                said="the operator's older words", record=PTR, by="lead")
+    append(rounds_dir / "older", "round.closed")
+    old_log = log.round_log(rounds_dir / "older")
+    os.utime(old_log, (946684800, 946684800))
+
+    for number in range(10):
+        slug = f"newer-{number}"
+        newer = f"kestrel/{slug}"
+        opening.open_round(newer, description="a newer ended round", by="planner")
+        append(rounds_dir / slug, "build.commissioned", stage="B1", repo="kestrel",
+               branch=f"newer-{number}-b1", base=BASE, target="main", builder="builder-1",
+               build=f"{number:016x}", worktree=f"/w/newer-{number}")
+        append(rounds_dir / slug, "finish.done", stage="B1", tip=TIP)
+        append(rounds_dir / slug, "round.closed")
+    return name
+
+
 #: A Moxi locator variable the test kit sets for this process; the shell sets its own.
 _LOCATOR = re.compile(r"MOXI_(?:HOME|[A-Z0-9_]+_(?:HOME|RUNTIME_DIR))")
 

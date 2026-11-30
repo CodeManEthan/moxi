@@ -461,7 +461,7 @@ class Board:
 
     def _ruling(self, name: str, item_id: str | None) -> dict | None:
         """A ruling's record from its log, with the newest ruling that replaces it.
-        None when the log isn't held or has no such ruling."""
+        None when the round or project can't be read or has no such ruling."""
         found = _log_of(self.held, name) if item_id else None
         if found is None:
             return None
@@ -474,13 +474,15 @@ class Board:
 
 def _log_of(held: Held, name: str):
     """The log of the round or project `name` as it reads now, with `on_closed`, or
-    None. A round's comes from its part; a project's from the project's log as the
-    part of one of its open rounds holds it, else read now."""
+    None. A round's comes from its held part, else from the same log-backed part its
+    card uses; a project's comes from the project's log as the part of one of its open
+    rounds holds it, else read now."""
     part_ = held.parts.get(name)
     if part_ is not None:
         return part_.state, part_.found.on_closed
     if "/" in name:
-        return None
+        part_ = _closed_card(name, held.settings)
+        return None if part_ is None else (part_.state, part_.found.on_closed)
     register = next((one.found.register for one in held.parts.values()
                      if one.found.project.casefold() == name.casefold()
                      and one.state.ended is None and one.found.register is not None),

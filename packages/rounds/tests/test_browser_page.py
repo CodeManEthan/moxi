@@ -9,11 +9,12 @@ open with its build when the strip moves; the folds of a many-stage round; a sta
 name beside its line's rail, never on it; a current step's ▼ clear of the line
 above; a round's card and the key; an address that opens its popover; a ruling's view from
 a card's newest rulings, showing the operator's words and what it answers and offering
-its correction; a ruling of a round with no docket, by its address and its older one,
-under its line, its words keeping their line break; a sent correction recorded with who
-recorded it; a sent correction of a closed round's ruling finding what replaced it;
-a new question without a reload; the strip's way back to a line
-a filter hides; a closed round's card; and the phone layout at 390 px."""
+its correction; an older ended round's ruling outside the recent strip, from its card
+and its older address, offering its correction; a ruling of a round with no docket, by
+its address and its older one, under its line, its words keeping their line break; a sent
+correction recorded with who recorded it; a sent correction of a closed round's ruling
+finding what replaced it; a new question without a reload; the strip's way back to a
+line a filter hides; a closed round's card; and the phone layout at 390 px."""
 
 from __future__ import annotations
 
@@ -425,6 +426,29 @@ def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(sh
     row = panel.get_by_role("region", name="Your answers").locator(".trow")
     expect(row).to_contain_text("Not what I said")
     expect(row).to_contain_text("Exports keep no header row.")
+
+
+def test_an_older_ended_rounds_ruling_opens_from_its_card_and_old_address(
+        ui_shells, ui_shell_options, ui_contexts):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        older = page_kit.seed_older_ended_round(rounds_dir)
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(f'.recent [data-round="{older}"]')).to_have_count(0)
+    panel.get_by_role("button", name=re.compile(r"closed rounds?$")).click()
+    panel.locator(f'.closed [data-name="{older}"]').click()
+    pop = popover(panel)
+    expect(pop.locator(".title")).to_have_text("older")
+    pop.get_by_role("button", name="C1", exact=True).click()
+    expect(pop.locator(".title")).to_have_text("Ruling C1")
+    expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
+
+    panel = open_panel(page, f"shown/{older}/C1")
+    pop = popover(panel)
+    expect(pop.locator(".title")).to_have_text("Ruling C1")
+    expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
 
 
 def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_shell_options,

@@ -430,6 +430,19 @@ def test_a_closed_rounds_ruling_record_keeps_its_replacement(kit):
     assert record["replaced_by"] == _fields(second, by="builder-1")
 
 
+def test_an_older_ended_rounds_ruling_record_opens_outside_the_recent_strip(kit):
+    older = page_kit.seed_older_ended_round(kit)
+    [(status, value), (_, sent)] = run(
+        ("/api/rounds", None),
+        ("/api/record", {"what": "ruling", "round": older, "id": "C1"}))
+    assert status == 200
+    assert older not in [one["round"] for one in value["recent"]]
+    assert older not in ph.BOARD.held.parts
+    assert sent["gone"] is False
+    assert (sent["record"]["holder"], sent["record"]["ruling"]["text"]) == (
+        older, "Older rulings stay correctable.")
+
+
 def test_a_ruling_no_log_holds_is_gone(kit):
     [_, (_, missing), (_, nowhere)] = run(
         ("/api/rounds", None),
