@@ -103,6 +103,19 @@ record = json.loads(pathlib.Path({str(holder_file)!r}).read_text(encoding="utf-8
     assert not proc.alive(ident(left)) and not holder_file.exists()
 
 
+def test_the_local_run_fills_base(fenced, tmp_path):
+    script = tmp_path / "local.py"
+    script.write_text("import sys\nprint(sys.argv[-1])\n", encoding="utf-8")
+    found = ci.Declared(workflows=(), local=(PY, str(script), "base-{base}"),
+                        local_timeout_s=30, remote=None, status=(), ids=(),
+                        status_timeout_s=1)
+    done = queue_ci.QueueCi(found, local_log=tmp_path / "local.log").local(
+        tmp_path, {**VALUES, "base": "abc123"})
+
+    assert done is not None and done.exit_code == 0
+    assert done.argv == (PY, str(script), "base-abc123")
+
+
 def test_a_local_of_none_takes_no_place(fenced, tmp_path):
     found = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
                         status=(), ids=(), status_timeout_s=1)

@@ -30,9 +30,10 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
                "resume", "max_budget_usd"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "update_check", "skip_git_check", "trust_cwd"}
-LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "identity", "scope", "director",
-                 "takes_policy_directors",
+LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "identity", "scope",
+                 "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
+                 "handoff_to",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
@@ -50,6 +51,7 @@ def test_each_shipped_catalog_holds_exactly_its_rows():
 #: rows the launcher composes for each launch are its own.
 FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "posture",
                 "instructions", "instructions_file", "brief", "brief_file", "handoff",
+                "handoff_to",
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
                 "subconscious", "stop_at", "subconscious_route", "lead_fleet"}
@@ -92,6 +94,11 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("codex", "approval", "on-request"),
     ("grok", "permission_mode", "default"),
     ("grok", "sandbox_profile", ""),
+    ("muse", "approval_mode", "on-request"),
+    ("muse", "permission_profile", ""),
+    ("muse", "disable_approval", False),
+    ("muse", "disable_sandbox", False),
+    ("muse", "sandbox_network", "proxy-only"),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -104,7 +111,9 @@ def test_only_the_posture_rows_are_posture():
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
                        ("claude", "disallowed_tools"), ("codex", "sandbox"),
                        ("codex", "approval"), ("grok", "permission_mode"),
-                       ("grok", "sandbox_profile")}
+                       ("grok", "sandbox_profile"), ("muse", "approval_mode"),
+                       ("muse", "permission_profile"), ("muse", "disable_approval"),
+                       ("muse", "disable_sandbox"), ("muse", "sandbox_network")}
 
 
 def test_the_owned_rows():

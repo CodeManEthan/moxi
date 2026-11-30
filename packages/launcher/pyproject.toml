@@ -1,6 +1,6 @@
 [project]
 name = "moxi-launcher"
-version = "0.1.3"
+version = "0.1.4"
 description = "Launch Claude Code and Codex sessions from presets over a per-harness flag catalog, in this terminal, headless or in a tmux slot, and log every launch."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -35,7 +35,8 @@ projects = ["moxi-projects>=0.1,<0.2"]
 slots = ["moxi-slots>=0.1.2,<0.2"]
 # The browser UI shell: with it, the launcher's page shows there.
 ui = ["moxi-ui>=0.2.9,<0.3"]
-# notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use.
+# notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use;
+# the inbox row, a launch in a new inbox one-off, and the place menu's inbox and Topics.
 notes = ["moxi-notes>=0.1,<0.2"]
 # cache's timer, for keep-warm and recycle on expiry; its reads turn the wake guard on.
 cache = ["moxi-cache>=0.1.7,<0.2"]

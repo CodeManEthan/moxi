@@ -14,7 +14,8 @@ from conftest import POSIX_ONLY, change, commit, git, head
 
 from moxi_repo import api, cli, commit_proof, gitconf, settings
 from moxi_repo.commit_proof import (check_message, proof_line, proof_value, read_lines,
-                                   without_lines)
+                                    replay_pass, without_lines)
+from moxi_repo.run import quote_arg
 
 pytestmark = POSIX_ONLY
 
@@ -137,6 +138,14 @@ def test_each_refusal_names_the_rules_command_and_the_work_tree():
     assert "moxi repo rules '/srv/proj a'" in check_message("Fix it\n", want, "/srv/proj a")[0]
 
 
+def test_a_replay_distinguishes_one_matching_line_from_every_other_message():
+    want = "aaaaaaaaaaaa"
+    assert replay_pass(message(f"Commit-Check: {want}"), want, "#", ":") == "line"
+    for text in (message(), message("Commit-Check: bbbbbbbbbbbb"),
+                 message(f"Commit-Check: {want}", f"Commit-Check: {want}")):
+        assert replay_pass(text, want, "#", ":") == "replay"
+
+
 # -- registering --------------------------------------------------------------------------
 
 def test_it_is_declared_on_commit_msg_fail_closed_after_the_rules_piece(demo, capsys):
@@ -223,7 +232,8 @@ def test_the_config_key_registers_it_in_each_repo_add_and_refresh_touch(demo, ca
     code, out, _ = run(capsys, "git-hooks", "add", str(outside))
     assert code == 0
     assert [line.split()[1] for line in out.splitlines() if line.startswith("added")] == [
-        "repo/commit-rules", PIECE]
+        "repo/commit-rules", PIECE, "repo/commit-proof-replay",
+        "repo/commit-proof-record"]
 
 
 # -- through real commits -----------------------------------------------------------------
@@ -286,7 +296,7 @@ def test_a_missing_line_is_refused_naming_the_command_and_the_work_tree(demo):
     before = head(repo)
     said = refused(commit(repo, message="Add a note"))
     assert "the message has no Commit-Check line" in said
-    assert f"moxi repo rules {repo}" in said
+    assert f"moxi repo rules {quote_arg(repo)}" in said
     assert head(repo) == before
     # A line quoted in the body's prose is not the line.
     said = refused(commit(repo, message=f"Add a note\n\nThe line was\n{line_for(repo)}\n"))
@@ -300,7 +310,7 @@ def test_a_stale_line_is_refused(demo):
     change(repo, "second.md")
     said = refused(commit(repo, message=message(line)))
     assert f"line 5 doesn't match the tree being committed in {repo}" in said
-    assert f"moxi repo rules {repo}" in said
+    assert f"moxi repo rules {quote_arg(repo)}" in said
     # The line of the commit before is stale too.
     assert commit(repo, message=message(line_for(repo))).returncode == 0
     old = line_for(repo)
@@ -347,7 +357,7 @@ def test_two_lines_are_refused_even_when_both_match(demo):
     line = line_for(repo)
     said = refused(commit(repo, message=message(line, line)))
     assert "the message has 2 Commit-Check lines (lines 5, 6)" in said
-    assert f"moxi repo rules {repo}" in said
+    assert f"moxi repo rules {quote_arg(repo)}" in said
     said = refused(commit(repo, message=message(line + "\n", "Commit-Check: 000000000000")))
     assert "the message has 2 Commit-Check lines (lines 5, 7)" in said
 
@@ -372,7 +382,7 @@ def test_a_malformed_line_is_refused(demo):
                 "see above", f"{value} and more"):
         said = refused(commit(repo, message=message(f"Commit-Check: {bad}")))
         assert "line 5 is not a Commit-Check line" in said, bad
-        assert f"moxi repo rules {repo}" in said
+        assert f"moxi repo rules {quote_arg(repo)}" in said
 
 
 def test_a_repo_whose_salt_is_gone_is_refused_with_the_way_back(demo, capsys):
@@ -382,12 +392,12 @@ def test_a_repo_whose_salt_is_gone_is_refused_with_the_way_back(demo, capsys):
     git(repo, "config", "--unset-all", f"moxi-repo.piece.{PIECE}.salt")
     said = refused(commit(repo, message=message(line)))
     assert f"{PIECE} has no salt in this repo" in said
-    assert f"moxi repo git-hooks remove {repo} {PIECE}" in said
+    assert f"moxi repo git-hooks remove {quote_arg(repo)} {PIECE}" in said
     assert run(capsys, "rules", str(repo)) == (0, "\n".join([
         f"commit rules for {repo}",
         f"no Commit-Check line: {PIECE} has no salt in this repo; remove the piece and add "
-        f"it again: moxi repo git-hooks remove {repo} {PIECE}, then "
-        f"moxi repo git-hooks add {repo} {PIECE}"]) + "\n", "")
+        f"it again: moxi repo git-hooks remove {quote_arg(repo)} {PIECE}, then "
+        f"moxi repo git-hooks add {quote_arg(repo)} {PIECE}"]) + "\n", "")
 
 
 # -- what passes without a line -----------------------------------------------------------
@@ -449,6 +459,32 @@ def test_a_rebase_in_progress_passes_without_a_line(demo):
     done = git(repo, "-c", "core.editor=true", "rebase", "--continue", check=False)
     assert done.returncode == 0, done.stderr
     assert git(repo, "log", "-1", "--format=%s").stdout.strip() == "Change it on side"
+
+
+def test_a_rebase_conflict_commit_reads_the_line_for_its_resolved_tree(demo):
+    repo = with_piece(demo)
+    _diverge(repo)
+    git(repo, "checkout", "-q", "side")
+    assert git(repo, "rebase", "main", check=False).returncode != 0
+    _resolve(repo)
+    done = commit(repo, message=message(line_for(repo)))
+    assert done.returncode == 0, done.stderr
+    assert "Commit-Check:" not in message_of(repo)
+    assert api.proof(repo, "HEAD").commits[0].how == "line"
+    assert git(repo, "-c", "core.editor=true", "rebase", "--continue").returncode == 0
+
+
+def test_a_cherry_pick_conflict_commit_reads_the_line_for_its_resolved_tree(demo):
+    repo = with_piece(demo)
+    _diverge(repo)
+    assert git(repo, "cherry-pick", "side", check=False).returncode != 0
+    _resolve(repo)
+    merge_message = repo / ".git" / "MERGE_MSG"
+    merge_message.write_text(message(line_for(repo)), encoding="utf-8")
+    done = git(repo, "-c", "core.editor=true", "cherry-pick", "--continue", check=False)
+    assert done.returncode == 0, done.stderr
+    assert "Commit-Check:" not in message_of(repo)
+    assert api.proof(repo, "HEAD").commits[0].how == "line"
 
 
 def test_a_clean_merge_passes_without_a_line(demo):
@@ -541,6 +577,6 @@ def test_a_linked_work_tree_commits_with_the_line_for_its_own_index(demo):
     assert line_for(linked) != line_for(repo)
     said = refused(commit(linked, message=message(line_for(repo))))
     assert f"doesn't match the tree being committed in {linked}" in said
-    assert f"moxi repo rules {linked}" in said
+    assert f"moxi repo rules {quote_arg(linked)}" in said
     assert commit(linked, message=message(line_for(linked))).returncode == 0
     assert commit(repo, message=message(line_for(repo))).returncode == 0

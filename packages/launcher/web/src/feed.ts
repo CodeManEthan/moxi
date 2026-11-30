@@ -113,6 +113,28 @@ export interface Launches {
   launches: LaunchRow[];
 }
 
+/** One job in the run queue. A command job has harness `command` and its first three
+ * quoted argv words in `summary`. */
+export interface QueueJob {
+  job_id: string;
+  state: string;
+  reason: string | null;
+  work: string;
+  harness: string;
+  summary: string | null;
+  cwd: string;
+  entry: string | null;
+  created_at: string;
+  updated_at: string;
+  ended_at: string | null;
+}
+
+export interface QueueJobs {
+  state: "up" | "error";
+  detail: string | null;
+  jobs: QueueJob[];
+}
+
 /** A request that gave no readable value. */
 export interface Failure {
   /** The answer's status: 0 when no answer came, 200 for a body that can't be read. */
@@ -154,6 +176,11 @@ function isLaunch(value: unknown): value is LaunchRow {
     && typeof value.harness === "string" && typeof value.state === "string";
 }
 
+function isQueueJob(value: unknown): value is QueueJob {
+  return isTable(value) && typeof value.job_id === "string"
+    && typeof value.state === "string" && typeof value.harness === "string";
+}
+
 /** The value of `/api/state` or of the topic `sessions`, or null when it isn't one. */
 export function parseStates(data: unknown): States | null {
   const read = standing(data);
@@ -173,6 +200,16 @@ export function parseLaunches(data: unknown): Launches | null {
   const { launches } = read.fields;
   if (!Array.isArray(launches)) return null;
   return { state: "up", detail: null, launches: launches.filter(isLaunch) };
+}
+
+/** The value of `/api/queue` or the `queue` topic, or null when it is malformed. */
+export function parseQueue(data: unknown): QueueJobs | null {
+  const read = standing(data);
+  if (read === null) return null;
+  if (read.state === "error") return { state: "error", detail: read.detail, jobs: [] };
+  const { jobs } = read.fields;
+  if (!Array.isArray(jobs)) return null;
+  return { state: "up", detail: null, jobs: jobs.filter(isQueueJob) };
 }
 
 /**

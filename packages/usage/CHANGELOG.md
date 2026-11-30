@@ -5,6 +5,25 @@
 - A reset limits window that newer readings of the same harness and limit no longer name
   now reads `not reported` with its last-report time. It no longer ages the harness's
   whole limits line, while room rules still count it as a reset window at 0% used.
+- Chart grid lines and empty heat cells now paint with the quiet `track` theme token.
+- Internal: the harnesses usage reads are named once, in `moxi_usage.harnesses`, and every
+  list of them (the `--harness` choices, the page's query values, the connector's, the
+  latches') reads from there; nothing a user sees changes.
+- A Grok Build or Muse Code session's model now gets its context window and, where the
+  maker publishes one, its price. The lookup tries the `xai/` and `meta/` prefixes after
+  `anthropic/` and `openai/`, so the bare ids these harnesses record (`grok-4.7`,
+  `muse-wonder-1.0`, `muse-spark-1.3-contributor`) find the Grok and Muse rows the LiteLLM
+  snapshot already carried. The supplement adds what the snapshot lacks, each row with its
+  source and date: `grok-4.7-build` (what Grok Build records for Grok 4.7, $2 / $0.50
+  cached / $6, $4 / $1 / $12 from 200k prompt tokens) and `grok-4.7-build-fast` (Grok 4.7
+  Fast, $4 / $1 / $12, $6 / $1.50 / $18 from 200k), both with a 500,000-token window, from
+  xAI's docs; `muse-ember-1.0` ($0.10 / $0.004 / $0.50, $0.30 / $0.012 / $1.50 over 200K,
+  1,048,576-token window) from Meta's docs; and `muse-wonder-1.0-contributor`, Muse Code's
+  Contributor-mode Muse Wonder, with its 1,048,576-token window and no price, since Meta
+  publishes none. Muse Wonder Full has no published id or window and stays unknown.
+- `refresh_usage` now renders its text from its structured value alone. The value gains
+  `history_days` and `own_zone`, and usage publishes the tool's render for the
+  connector contract check.
 - The page is rebuilt as tabs: Overview, Windows, Sessions, Projects (Folders without
   projects) and Prices, a tab for each session you open (`+ Open…` or `/`), and Compare
   for two of them. The one-column page, its filter line, its chart and its sections that
@@ -375,6 +394,19 @@
   `borrowed_from`, as do `/api/restart-point` and `restart-point --json`; `restart-point`
   prints the row as `borrowed from claude-opus-5-5` and the thin line adds `borrows
   claude-opus-5-5's row`; an unavailable reason says when the row was borrowed.
+- Windows' bars, and Overview's stacked daily bars, are drawn in the palette's full series
+  colours; past periods are no longer dimmed. The picked window's bar carries an outline
+  in the accent instead, drawn around the bar so it crosses neither its figure nor its
+  percent.
+- Windows' inspector is a framed panel, on the raised background with a strong border,
+  its section headings heavier.
+- Sessions' first column is set in from the edge of the rows' box, so a row's check box
+  and the row cursor sit inside it.
+- Projects' charts follow the range select: the range's dearest places, by day, or by
+  month past 92 days and for All time, with the range in the heading and in each chart's
+  figure. They used to cover the last 30 days whatever the range.
+- Projects' table keeps inside its column at any width: its figures take the width their
+  words need, and a place's name, cut with an ellipsis, takes what is left.
 
 ## 0.2.1 (2026-11-10)
 
