@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 from moxi import proc
 
-from moxi_dev import check, temp, testing
+from moxi_dev import check, stamp, temp, testing
 from moxi_dev.testing import wait_for
 from test_release import METADATA, release_files
 
@@ -531,7 +531,8 @@ def test_a_ui_change_with_generated_declarations_and_stamps_picks_ui_and_the_che
         path.relative_to(REPO).as_posix()
         for path in REPO.glob("packages/*/src/*/web/build-stamp.txt")
     )
-    assert len(stamps) == 13
+    pages = stamp.web_packages(stamp._WorkTree(REPO).paths)
+    assert stamps == sorted(stamp.stamp_path(name) for name in pages)
     paths = [f"packages/ui/web/src/changed-{number}.ts" for number in range(10)]
     paths += ["tools/web/client.d.ts", *stamps]
     assert [package.dir for package in check.pick(

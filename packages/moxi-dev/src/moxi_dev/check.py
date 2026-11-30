@@ -425,12 +425,14 @@ class Touch:
 def touch(packages: Sequence[Package], path: str) -> Touch:
     """What `path` touches among the workspace's `packages`, under each rule.
 
-    A path under a member's folder touches that member; with the dependents, one in
-    `CHECK_DIST` picks every package but `CHECK_TABLE`. A path under `packages/` outside
-    every member touches nothing, and with the dependents picks every package. A root path
-    touches the package `READ_BY` names, nothing when its first part is in
-    `PICKS_NOTHING`, the readers `ROOT_READERS` names for the touched pick, and every
-    package otherwise; with the dependents only `READ_BY` and `PICKS_NOTHING` narrow it."""
+    A path under a member's folder touches that member, except a page's generated
+    `build-stamp.txt`, which touches nothing in the touched pick and its member with the
+    dependents. One in `CHECK_DIST` picks every package but `CHECK_TABLE`. A path under
+    `packages/` outside every member touches nothing, and with the dependents picks every
+    package. A root path touches the package `READ_BY` names, nothing when its first part
+    is in `PICKS_NOTHING`, the readers `ROOT_READERS` names for the touched pick (the
+    `tools/web/client.d.ts` readers are `ui` and `moxi-dev`), and every package otherwise;
+    with the dependents only `READ_BY` and `PICKS_NOTHING` narrow it."""
     by_dir = {package.dir: package for package in packages}
     parts = path.split("/")
     if parts[0] == "packages" and len(parts) >= 2:
