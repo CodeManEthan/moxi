@@ -418,6 +418,20 @@ def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
     assert "dropped 1 undelivered notice(s) from proj-a" in capsys.readouterr().out
 
 
+def test_queue_does_not_drop_an_offline_send_that_is_still_being_tried(repo):
+    queue_file.append("proj-a", told_event(
+        "old:lead", "old-lead", telling.OFFLINE, why="the daemon is down"))
+    queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
+                                           member=(ROUND, "B2")))
+
+    assert main(["queue", "--repo", "proj-a", "--drop-undelivered", "--as", "tester"]) == 0
+
+    found = queue_file.read("proj-a")
+    assert [one["delivery"] for one in found.told if one["key"] == "old:lead"] == [
+        telling.OFFLINE]
+    assert [one["key"] for one in telling.trying(found)] == ["old:lead"]
+
+
 def test_the_queue_names_a_fix_for_a_never_bound_lead_and_a_credential_refusal():
     events = [
         told_event("g:builder", "guard-builder", telling.REFUSED, text="guard landed.",

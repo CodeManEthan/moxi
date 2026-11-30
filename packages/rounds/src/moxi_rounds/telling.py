@@ -125,7 +125,8 @@ def undelivered(queue: queue_file.Queue) -> list[dict]:
 
 
 def stale(queue: queue_file.Queue) -> list[dict]:
-    """The newest undelivered records before the last successful send, oldest first."""
+    """The newest final undelivered records before the last successful send, oldest
+    first. An offline send is still being tried and is never stale."""
     indexed = _indexed_newest(queue)
     last_success = max((index for index, one in enumerate(queue.told) if _successful(one)),
                        default=-1)
@@ -133,6 +134,7 @@ def stale(queue: queue_file.Queue) -> list[dict]:
     held = {message_of(one) for _index, one in indexed if one.get("delivery") in IGNORED}
     return [one for index, one in indexed
             if index <= last_success and one.get("delivery") in NOT_DELIVERED
+            and one.get("delivery") != OFFLINE
             and message_of(one) not in reached and message_of(one) not in held]
 
 
