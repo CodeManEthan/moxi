@@ -161,6 +161,70 @@ def test_a_command_runs_without_a_rotation_entry_and_zero_ends_done(tmp_path):
     ended = wait_ended("zero")
     assert ended.state == "done" and ran.read_text() == "yes"
     assert ended.last_run["end"]["status"] == 0
+    conn = store.connect()
+    try:
+        notices = [event for event in queue_store.events(conn, ended.seq)
+                   if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert len(notices) == 1
+    assert "command" in notices[0].detail["text"]
+    assert "done (exit 0)" in notices[0].detail["text"]
+    assert "failed" not in notices[0].detail["text"]
+
+
+def test_missing_commands_each_end_once_and_announce_their_chain(tmp_path):
+    for job_id in ("first", "second"):
+        work_dir = tmp_path / job_id
+        work_dir.mkdir()
+        queue.add(queue.Asked(command=True, argv=("./missing",), job_id=job_id,
+                              chain="missing-chain", cwd=str(work_dir),
+                              caller_cwd=str(tmp_path), notify=f"{job_id}-lead"))
+
+    run_tick()
+    jobs = [find(job_id) for job_id in ("first", "second")]
+    assert [job.state for job in jobs] == ["failed", "failed"]
+    conn = store.connect()
+    try:
+        events = [event for job in queue_store.jobs(conn) for event in
+                  queue_store.events(conn, job.seq)]
+    finally:
+        conn.close()
+    notices = [event for event in events if event.kind == "notice"]
+    assert len(notices) == 3
+    assert sum("command ./missing failed (not-found" in event.detail["text"]
+               for event in notices) == 2
+    assert [event.detail["text"] for event in notices
+            if "queue: missing-chain done:" in event.detail["text"]] == [
+                "queue: missing-chain done: 2 job(s): first failed; second failed."
+            ]
+    run_tick()
+    conn = store.connect()
+    try:
+        assert sum(event.kind == "notice" for job in queue_store.jobs(conn)
+                   for event in queue_store.events(conn, job.seq)) == 3
+    finally:
+        conn.close()
+
+
+def test_removed_command_notice_names_removed(tmp_path):
+    program = script(tmp_path, "pass\n")
+    job = add_command(tmp_path, "removed", program)
+    conn = store.connect()
+    try:
+        running = queue_store.update(
+            conn, job.seq, expect=("waiting",), state="running", request_id="r-1",
+            runs=[{"n": 1, "request_id": "r-1", "ended_by_hand": True}])
+        ended = tick.settle(conn, running, None, {"status": -15, "signal": 15})
+        notices = [event for event in queue_store.events(conn, ended.seq)
+                   if event.kind == "notice"]
+    finally:
+        conn.close()
+    assert ended.state == "removed"
+    assert len(notices) == 1
+    assert "command" in notices[0].detail["text"]
+    assert "removed." in notices[0].detail["text"]
+    assert "failed" not in notices[0].detail["text"]
 
 
 def test_a_relative_program_runs_from_the_job_cwd(tmp_path, monkeypatch):

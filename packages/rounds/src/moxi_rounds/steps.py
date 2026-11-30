@@ -190,14 +190,19 @@ class Seen:
     when that could not be read; `tree`, the worktree as `finish` reads it: None where
     it no longer exists, else `clean`, `changed` (a tracked change or an untracked path)
     or `elsewhere` (made on another machine); `check_on` and `land`, the repo's settings
-    of those names; `has_generated_files`, whether the repo names `generated_files`; `actions`, the repo's finish actions, each with its `id`; `shares`, a
-    `builds.Share` for each build it shares commits with; `ratify`, the project's
+    of those names; `has_generated_files`, whether the repo names `generated_files`;
+    `actions`, the repo's finish actions, each with its `id`; `shares`, a `builds.Share`
+    for each build it shares commits with; `ratify`, the project's
     setting of that name; `design`, what `commission` refuses on while `design.md`
     holds other bytes than its current version was frozen from (`versions.unchanged`),
     None when it holds the same or that was not read; `private`, each private file of
     the repo some commit finish would bring holds (`private_files.held`);
-    `problem`, what kept the build from being read, in which case nothing else is
-    known. What was read for the round's own steps is kept under no stage (`None`),
+    `first_commit_at`, when the build's first commit past its base was committed;
+    `head_at`, when `head` was; and `check_from_at`, when the first commit after the
+    newest check run at an older tip was committed, each as the log writes a time and
+    None where git did not give it (`checking.first_commit_at`); `problem`, what kept
+    the build from being read, in which case nothing else is known. What was read for
+    the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
     state: str | None = None
@@ -223,6 +228,9 @@ class Seen:
     ratify: str = "majors"
     design: Unmet | None = None
     private: tuple = ()
+    first_commit_at: str | None = None
+    head_at: str | None = None
+    check_from_at: str | None = None
     problem: Unmet | None = None
 
 

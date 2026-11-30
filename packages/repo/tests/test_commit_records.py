@@ -15,6 +15,7 @@ import pytest
 import moxi_repo
 from moxi import doctor, files, paths
 from moxi_repo import _records, api, cli, committer
+from moxi_repo.run import quote_arg
 from tests.conftest import POSIX_ONLY, git, problems
 from tests.test_committer import AUTHOR, deny, make_remote, spec, write
 
@@ -94,7 +95,8 @@ def test_a_refusal_writes_one_record_that_counts_its_passes_and_a_good_pass_clea
     assert re.search(r"\(refused since \d\d:\d\d\)$", text(key).splitlines()[0]), text(key)
     assert state(repo)["refused_passes"] == 1
     assert "gate says no" in text(key)
-    assert doctor_records()[key]["fix"].endswith(f"moxi repo specs remove {repo} demo/snap")
+    assert doctor_records()[key]["fix"].endswith(
+        f"moxi repo specs remove {quote_arg(repo)} demo/snap")
     moxi_repo.commit(spec(repo))
     mine = [k for k in doctor_records() if "::spec::demo/snap::" in k]
     assert mine == [key] and "pass" not in text(key).splitlines()[0]
@@ -468,7 +470,7 @@ def test_the_sweep_clears_an_unsaved_specs_keys_once_its_state_file_is_gone(demo
     assert found.key == key and "neither saved nor in the repo's state file" in found.reason
     [row] = problems("ledger ")
     assert (row.name, row.state, row.fix) == (
-        f"ledger {key}", "warn", f"moxi repo git-hooks refresh {repo}")
+        f"ledger {key}", "warn", f"moxi repo git-hooks refresh {quote_arg(repo)}")
     assert "neither saved nor in the repo's state file" in row.detail
     api.specs(repo)
     assert is_open(key) == set()

@@ -3,6 +3,10 @@
 ## 0.1.4 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- Every queue job end, including removal, is now told once to that job's notify name,
+  independently of the other jobs in its chain. The chain waits for every member,
+  including an older running job when an id is reused, then announces once with every
+  member's result.
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
   kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
   are no longer read. The running-page data no longer carries `coverable`; `covered`
@@ -38,6 +42,8 @@
   git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
   earlier try of the job left in progress is aborted and made again.
 
+- `moxi doctor launcher` gains `queue.path`: it warns when a harness in rotation is on your
+  terminal's PATH but not on the PATH the queue's timer runs with, and names that system's fix.
 - `moxi launcher queue add --command -- ARGV` queues a no-shell command in its working
   folder. Command jobs need no rotation entry, have their own `queue.commands_max` lane
   (default 4), use the headless waiter for logs, PID, exit and process-tree wall clocks,

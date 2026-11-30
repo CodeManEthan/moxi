@@ -23,6 +23,16 @@
   yet, since it reaches the app-server by a Unix socket. It fails when the ping the
   hook names isn't there. `moxi install turns` turns turns' own hook back on when
   Codex lists it as disabled, and no other.
+- On Windows turns' Codex hook now runs: its command was quoted for cmd, but Codex runs
+  hooks through PowerShell, which couldn't start a ping at a path with a space, so Codex
+  ran the call. turns writes each Codex hook command, its own in your config and the
+  host's, for the shell Codex runs hooks through (PowerShell on Windows, your login shell
+  elsewhere), refuses a word that shell can't carry, and finds its own hook in any form
+  it wrote. `moxi doctor turns` gains the "Codex hook runs" row, which runs the hook's
+  command through that shell; `moxi install turns` runs it after writing and exits 1 when
+  it doesn't answer. The host's trust key for its own hooks is
+  `C:\<session-flags>\config.toml` on Windows, as Codex forms it, so Codex trusts the
+  host's hooks there (`codex_shell`).
 - Every OpenCode run on the machine is guarded, one typed by hand included:
   `moxi install turns` places turns' OpenCode plugin and its settings file in your
   OpenCode plugin folder (`opencode/plugins` under `XDG_CONFIG_HOME`, else `~/.config`),
@@ -51,6 +61,11 @@
   or warn on `endpoint.json` with a fix that would skip. Each guard on says it runs
   nowhere on Claude Code, and the `guards` row no longer says it runs there
   (`claude_setup.installed`).
+- `moxi doctor turns` reads the installed OpenCode's version (`opencode --version`): its
+  OpenCode row is ok on 1.x, fails on 2 or later, where OpenCode doesn't load turns'
+  plugin and its tool calls run unguarded, and warns when the version can't be read;
+  each names how to install a 1.x. The README states the versions turns is measured on,
+  OpenCode 1.18 to 1.19.
 
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
   answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are

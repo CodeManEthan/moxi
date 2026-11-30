@@ -3,6 +3,43 @@
 ## 0.1.6 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
+  deleting the queue log. Queue output ignores refusals before the lander's last
+  successful send and notices held for a cold session.
+- A check-line waiter is refused after six hours with no ticket, holder or run progress,
+  naming the place or lane it waited for and how to retry. Progress restarts the clock,
+  so a moving line has no total wait limit. This bounds the check line here and on a
+  lane's machine; the near side's wait for lane frames and the far side's wait for its
+  `shared_lock` remain unbounded.
+- `moxi rounds line --first ROUND STAGE` raises a waiting ticket's priority, records who
+  set it, orders higher priorities first and keeps equal priorities FIFO. Waiters
+  already running older code keep their old order until they end.
+
+- `moxi rounds claim [ROUND B<n>] [--role ROLE]`: a worker records itself on a build, in
+  a role the round's flow gives a stage's step from `build` on (`builder` by default). It
+  records the session turns finds above the command and whether only the session's main
+  loop could have run it, as `build.claimed`, and prints the act's line last. A
+  commission records its own session the same way, as `started_in` on
+  `build.commissioned`. The commission block names `claim` as the builder's first
+  command, and `next` names it, with the checker's role, where it says who verifies a
+  build.
+- Each claim and each commission run in a session starts the act's settler: one
+  detached process, alive at most 60 s, that reads the session's records through
+  sessions and records which agent ran the act (`act.agent`), a subagent by its own
+  record's id, or the main loop only when no subagent was busy at the act. The optional
+  `sessions` extra brings it.
+- A build's workers: each claim is a worker, whose record ends when its role is claimed
+  again (`superseded`), when the agent that started the build claims a role another
+  agent holds (`yielded`, at once), when the same known agent claims another build of
+  any open round (`moved`), or when the build ends (`build`). The page's board serves
+  each line's `workers` and `started_in`, each round's `started_in` and a stage step's
+  record's two; `moxi rounds show` lists them for each open build, and `--json` for
+  every build.
+- Each step's times: every cell of the page's board carries `from_at`, when its step
+  last became due, and `done_at`, when it last became settled, each null where rounds
+  can't name it. A build's step settles when its first commit past its base was
+  committed, read from git while its branch is there; `check.ran` and `finish.done`
+  record that time as `first_commit_at`, so it stays known once the branch is gone.
 - Ruling showing is retired: `mark --shown`, `rule PROJECT readback=TIME`, the
   read-back correction kind, shown-state counts and data (`not_shown`, `read_back`,
   `shown`, `shown_record`), and the page's read-back act are gone. A ruling can still

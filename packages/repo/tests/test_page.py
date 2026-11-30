@@ -19,6 +19,7 @@ import pytest
 import moxi_repo
 from moxi import modules, paths
 from moxi_repo import _records, api, committer, gitconf, page, pagehandlers, projects, shim
+from moxi_repo.run import quote_arg
 from tests.conftest import NEEDS_CONFIG_GIT, POSIX_ONLY, git
 from tests.test_commit_records import PREPARE, cgd, failed_push, push_key
 from tests.test_committer import spec, write
@@ -294,7 +295,8 @@ def test_a_problem_carries_its_state_detail_and_fix(demo):
     [problem] = read()["repos"][0]["problems"]
     assert problem == {"state": "fail",
                        "detail": "pre-commit: repo's shim is missing or another tool replaced it",
-                       "fix": f"moxi repo git-hooks refresh {repo}", "code": "shim-missing",
+                       "fix": f"moxi repo git-hooks refresh {quote_arg(repo)}",
+                       "code": "shim-missing",
                        "piece": None, "event": "pre-commit", "refresh": True}
 
 

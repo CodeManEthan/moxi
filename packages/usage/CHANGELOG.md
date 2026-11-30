@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- Chart grid lines and empty heat cells now paint with the quiet `track` theme token.
 - Internal: the harnesses usage reads are named once, in `moxi_usage.harnesses`, and every
   list of them (the `--harness` choices, the page's query values, the connector's, the
   latches') reads from there; nothing a user sees changes.

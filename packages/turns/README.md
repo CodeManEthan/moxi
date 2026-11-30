@@ -222,7 +222,11 @@ doctor turns` reads the row `off`, "not installed", and names no guard running o
 Run `moxi install turns` again once Codex is installed. A hook left from before while
 Codex is gone also reads `off`, and `moxi uninstall turns` takes it out either way. It writes one `PreToolUse` group into
 `CODEX_HOME` (else `~/.codex`): into `hooks.json`, or into `config.toml`'s `[hooks]`
-table when your hooks are there, after your own groups. Codex
+table when your hooks are there, after your own groups. The hook's command is written
+for the shell Codex runs hooks through: PowerShell on Windows, and your account's login
+shell on Linux and macOS (bash, zsh or sh, or PowerShell). A word that shell can't carry
+intact, such as a `%` under cmd or a `"` under PowerShell, makes `moxi install turns`
+refuse to write the hook and name the word. Codex
 runs a user hook only while `config.toml` holds its trust entry, so turns writes that
 too, and leaves the rest of the file as it is. Its matcher names the Codex patterns of
 every available guard, on or off: each shell command and subagent spawn, and each tool a
@@ -233,13 +237,24 @@ through install, rewrite and `moxi uninstall turns`, which takes the hook and it
 out. In a session under turns' Codex host, the host judges the tools its launch routes to
 it and this hook the rest, so each call is judged once. Codex skips a hook it doesn't
 trust without a word, so `moxi doctor turns` asks Codex on every run whether it trusts
-turns' hook; when Codex can't be asked it reads the files and warns. On Windows the doctor
+turns' hook; when Codex can't be asked it reads the files and warns. A Codex hook that
+can't start lets the call run: Codex decides that, and turns can't change it. So `moxi
+doctor turns` runs the hook's command through that shell on every run (the "Codex hook
+runs" row), and `moxi install turns` runs it after writing the hook and exits 1 when the
+ping doesn't answer; the hook stays written. On Windows the doctor
 can't ask Codex yet (it reaches Codex's app-server by a Unix socket), so there the row
-reads the files and warns at best. The row also fails when the ping the hook names is
+reads the files and warns at best; the "Codex hook runs" row still runs the hook's
+command there. The row also fails when the ping the hook names is
 gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
 they are. Two Codex calls
 reach no hook: input typed into a shell already running, and code mode's `wait`.
+
+What the run check can't see. turns finds Codex's hook shell by Codex 0.170's own rule;
+a later Codex that picks the shell another way gets a command the check runs under the
+shell turns names, not the one Codex then uses. The check runs the hook in your Codex
+config only. The commands turns' Codex host passes for its own session are written by
+the same code, and its tests run that code's form for every shell kind.
 
 turns ships an OpenCode plugin, `opencode-plugin/moxi-turns-guards.js` in the package,
 that runs that ping on each OpenCode tool call before it runs and throws its refusal, so
@@ -271,7 +286,8 @@ with `--pure` (or `OPENCODE_PURE=1`) loads no plugin and is unguarded. `moxi uni
 turns` takes the two files out and leaves the folder and the files OpenCode writes into
 its config folder (`package.json`, `node_modules` and the rest). Where OpenCode is
 installed, `moxi doctor turns` names a plugin that is missing, or whose settings name a
-ping that isn't there.
+ping that isn't there. It also fails the OpenCode row on OpenCode 2, which doesn't load
+the plugin.
 
 ## Settings
 
@@ -329,6 +345,18 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   "Codex binary" row all run it; one that isn't there refuses the host's start with
   "codex.program names VALUE, which is not a program here", and the row fails with the
   same words. The launcher's own Codex rows run the command its harness file names.
+  On Windows the named program is the one that runs. npm's shim is recognized only by
+  the command it runs, never by words in a comment: turns reads the `.cmd` command
+  lines, skips `rem` and `::` comments, and matches npm's invocation of node on the
+  `@openai/codex` package's `bin/codex.js` entry. That shim starts as the native
+  executable the installed package puts on disk. Turns reads
+  `vendor/<target-triple>/codex-package.json`'s `entrypoint` when that path stays
+  inside the triple directory, then `vendor/<target-triple>/bin/codex.exe`, then the
+  older `vendor/<target-triple>/codex/codex.exe`. A shim whose package has none of
+  those refuses to start. Any other `.cmd` program starts as named, through
+  `cmd.exe /d /s /c` and one command string turns builds, each argument in double
+  quotes with a quote inside an argument doubled, the same string on every launch. A
+  `.exe` starts directly.
 - `codex.ready_wait_s`: how long the Codex window waits for its thread to be ready, in
   seconds, read at each wait; its waiting line names it. Default 180. A value below 1 is
   read as 1, and `moxi doctor turns` warns of it.
@@ -456,7 +484,12 @@ the other modules give them.
   and warns on any other.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
-- OpenCode sessions (experimental) need `opencode` on PATH or in `~/.opencode/bin`.
+- OpenCode sessions (experimental) and turns' OpenCode plugin need OpenCode 1.x, on PATH
+  or in `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. OpenCode 2 doesn't
+  load turns' plugin, so on OpenCode 2 its tool calls run unguarded, and turns' host can't
+  start it. `moxi doctor turns` reads the installed version: its OpenCode row fails on 2
+  or later and warns when the version can't be read. To install a 1.x:
+  `npm install -g opencode-ai@1`.
 
 ## License
 
