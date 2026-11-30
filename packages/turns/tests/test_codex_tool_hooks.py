@@ -324,7 +324,7 @@ def test_without_guards_or_rows_no_tool_hook_is_in_the_flags():
 
 def test_session_flags_write_each_command_for_the_shell_given():
     ping = ["/env/it's dir/moxi-turns-ping"]
-    for shell, prefix in ((PWSH, "& '"), (SH, None)):
+    for shell, prefix, windows in ((PWSH, "& '", None), (SH, None, False)):
         argv, _keys = codex_hooks.session_flags(
             ping, "/run/hooks.sock", pre_matcher="Bash", shell=shell
         )
@@ -335,7 +335,7 @@ def test_session_flags_write_each_command_for_the_shell_given():
                 assert command.startswith(prefix)
             else:
                 assert command == shlex.join(shlex.split(command))
-            assert codex_shell.split_command(command)[0] == ping[0]
+            assert codex_shell.split_command(command, windows=windows)[0] == ping[0]
 
 
 def test_a_host_word_the_shell_cant_carry_stops_the_launch(monkeypatch, turns_env):
