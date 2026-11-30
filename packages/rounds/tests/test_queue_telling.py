@@ -401,7 +401,7 @@ def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
     lander_pass(now=60.0)
     assert len(comms.to("coder")) == 1 and len(comms.to("lead-a")) == 2
     said = queue_view.told_lines(queue())
-    assert "messages not delivered: 1" in said
+    assert "unresolved notices: 1" in said
     assert any(line.startswith("  landed: lead-a: error (the socket broke); coder: "
                                "refused (never-bound: ") for line in said)
     assert said[0] == ("director: no director set; 1 notice(s) about the queue went to "
@@ -431,7 +431,7 @@ def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
     ]
     found = telling.undelivered(queue_file.fold("proj-a", events))
     assert [one["key"] for one in found] == ["landed:b:coder"]
-    assert "messages not delivered: 1" in queue_view.told_lines(
+    assert "unresolved notices: 2" in queue_view.told_lines(
         queue_file.fold("proj-a", events))
 
 
@@ -462,6 +462,41 @@ def test_a_cold_held_notice_is_not_undelivered():
     events = [told_event("cold:lead", "old-lead", "held-cold")]
 
     assert telling.undelivered(queue_file.fold("proj-a", events)) == []
+    assert telling.unresolved(queue_file.fold("proj-a", events)) == events
+
+
+def test_legacy_failure_is_handed_to_the_first_owner_once_and_stays_unresolved(
+        repo, comms):
+    queue_file.append("proj-a", told_event(
+        "old:lead", "old-lead", telling.REFUSED, text="the full old notice",
+        why="never-bound: old-lead"))
+    # A successful copy and an unrelated later success do not hide the source.
+    queue_file.append("proj-a", told_event("old:builder", "builder", "live",
+                                           text="the full old notice"))
+    queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
+                                           member=(ROUND, "B2")))
+    comms.owner = "owner-a"
+
+    assert telling.handover("proj-a", comms=comms) == 1
+    assert telling.handover("proj-a", comms=comms) == 1
+    assert len(comms.to("owner-a")) == 1
+    notice = comms.to("owner-a")[0]
+    assert all(words in notice for words in (
+        "queue line 1", "old-lead", "delivery refused", "the full old notice",
+        "moxi rounds queue --repo proj-a"))
+    assert [one["key"] for one in telling.unresolved(queue_file.read("proj-a"))] == [
+        "old:lead"]
+
+
+def test_drop_undelivered_resolves_the_full_source_set(repo, capsys):
+    queue_file.append("proj-a", told_event("cold:lead", "old-lead", "held-cold"))
+    queue_file.append("proj-a", told_event("error:lead", "lead-a", telling.ERROR,
+                                           why="socket broke"))
+
+    assert main(["queue", "--repo", "proj-a", "--drop-undelivered",
+                 "--as", "tester"]) == 0
+    assert telling.unresolved(queue_file.read("proj-a")) == []
+    assert "dropped 2 undelivered notice(s)" in capsys.readouterr().out
 
 
 def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
@@ -511,7 +546,7 @@ def test_the_queue_names_a_fix_for_a_never_bound_lead_and_a_credential_refusal()
     ]
     said = queue_view.told_lines(queue_file.fold("proj-a", events))
     assert said == [
-        "messages not delivered: 3",
+        "unresolved notices: 2",
         "  landed: guard-builder: refused (never-bound: comms has never seen "
         "guard-builder bound); old-lead: refused (never-bound: comms has never seen "
         "old-lead bound)",
@@ -520,5 +555,4 @@ def test_the_queue_names_a_fix_for_a_never_bound_lead_and_a_credential_refusal()
         "  landed: stamp-builder: refused (credential: no token); old-lead: refused "
         "(credential: no token)",
         "    fix: the lander holds no comms token: moxi doctor comms",
-        "  landed: lead-a: tried again each pass (the daemon is down)",
     ]

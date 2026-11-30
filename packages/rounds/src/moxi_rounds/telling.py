@@ -141,6 +141,66 @@ def stale(queue: queue_file.Queue) -> list[dict]:
             and message_of(one) not in reached and message_of(one) not in held]
 
 
+def unresolved(queue: queue_file.Queue) -> list[dict]:
+    """Every newest unresolved source row from the full append-only record.
+
+    Unlike `undelivered`, this view has no last-success boundary and does not let a
+    successful copy hide a failed recipient. A later result or explicit `dropped` row
+    under the same local key closes that source.
+    """
+    failed = {*NOT_DELIVERED, "unbound", "held-cold"}
+    return [one for one in _newest(queue) if one.get("delivery") in failed
+            and (one.get("delivery") != OFFLINE or one.get("teller_key"))]
+
+
+def source_line(queue: queue_file.Queue, record: dict) -> int:
+    """The one-based queue-file line of `record`, or zero if it is detached."""
+    return next((index for index, one in enumerate(queue.events, 1) if one is record), 0)
+
+
+def legacy_sources(queue: queue_file.Queue) -> list[dict]:
+    """The unresolved pre-owner rows that need one owner handover."""
+    legacy = {REFUSED, ERROR, "unbound", "held-cold"}
+    return [one for one in unresolved(queue)
+            if one.get("delivery") in legacy and not one.get("owner")
+            and not one.get("teller_key")]
+
+
+def handover(repo: str, *, comms: Any = LOAD, env=None) -> int:
+    """Create the idempotent owner handover for every unresolved legacy source."""
+    api = comms_api() if comms is LOAD else comms
+    if api is None:
+        return 0
+    try:
+        if not api.queue_owner():
+            return 0
+    except Exception:  # an unreadable policy is not an owner to hand work to
+        return 0
+    queue = queue_file.read(repo, env)
+    attempted = 0
+    for one in legacy_sources(queue):
+        line = source_line(queue, one)
+        source = str(one.get("key") or "unknown")
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        text = (f"Unresolved legacy notice in {repo}, queue line {line}, recorded "
+                f"{one.get('at') or 'at an unknown time'} for {one.get('to') or 'nobody'}: "
+                f"{one.get('about') or 'notice'}; delivery {one.get('delivery')}"
+                + (f" ({one.get('why')})" if one.get("why") else "")
+                + f". Full notice: {one.get('text') or ''} Inspect it with: "
+                f"moxi rounds queue --repo {repo}")
+        try:
+            api.tell(MODULE, SENDER, ("lander-handover", repo, str(line), digest), None,
+                     text, to_queue_owner=True, split=True, retry_reserved=True,
+                     expires="never", fields={"repo": repo, "source_line": line,
+                                               "source_key": source})
+        except UnfencedTest:
+            raise
+        except Exception:  # the same deterministic key is attempted by a later pass
+            continue
+        attempted += 1
+    return attempted
+
+
 def sends_of(queue: queue_file.Queue, key: str) -> list[dict]:
     """The newest record of each send of the message `key`, each send's key being
     `<key>:<to>`, oldest first."""
@@ -319,5 +379,5 @@ class Teller:
 
 __all__ = ["MODULE", "SENDER", "UNSENT_S", "OFFLINE", "UNSENT", "REFUSED", "ERROR",
            "NOBODY", "DROPPED", "NOT_SENT", "NOT_DELIVERED", "IGNORED", "HELD", "LOAD",
-           "comms_api", "message_of", "undelivered", "stale", "sends_of", "trying",
-           "Teller"]
+           "comms_api", "handover", "legacy_sources", "message_of", "source_line",
+           "undelivered", "unresolved", "stale", "sends_of", "trying", "Teller"]

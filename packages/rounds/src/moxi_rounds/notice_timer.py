@@ -16,6 +16,7 @@ def _lander_retries(*, env=None, comms=telling.LOAD) -> None:
         return
     for entry in sorted(root.iterdir(), key=lambda path: path.name):
         if entry.is_dir():
+            telling.handover(entry.name, env=env, comms=comms)
             telling.Teller(entry.name, env=env, comms=comms, say=lambda _line: None).retry()
 
 
@@ -28,6 +29,7 @@ def _retry_stalls(comms) -> None:
         return
     try:
         comms.retry_told(telling.MODULE, prefix=("stall",))
+        comms.retry_told(telling.MODULE, prefix=("lander-handover",))
     except Exception:  # a later timer pass retries the same durable teller keys
         pass
 

@@ -2065,8 +2065,8 @@ def _declare_queue(verbs) -> None:
     parser.add_argument("--resume", action="store_true",
                         help="lift the repo's pause, once what paused it is dealt with")
     parser.add_argument("--drop-undelivered", action="store_true",
-                        help="record stale undelivered notices as dropped, without deleting "
-                             "the queue log")
+                        help="resolve every listed undelivered notice as dropped, without "
+                             "deleting the queue log")
     _writes(parser)
 
 
@@ -2097,7 +2097,7 @@ def _queue(args, out) -> int:
         if args.drop_undelivered:
             actor = _actor(args)
             queue = queue_file.read(repo)
-            old = telling.stale(queue)
+            old = telling.unresolved(queue)
             for one in old:
                 queue_file.append(repo, {
                     "event": queue_file.TOLD, "key": one.get("key"), "to": one.get("to"),
