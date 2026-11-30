@@ -51,7 +51,8 @@ the `moxi_turns` package, and the wire under it is described in
 [contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.10/packages/turns/contracts/socket-protocol.md).
 `moxi_turns.find` and `moxi_turns.wait_ready` each take one lookup: `session_id` names a
 session, `pid` walks up from a process to the nearest harness, and `harness_pid` matches
-only the endpoint whose harness process has that pid. `wait_ready` then waits for that
+only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
+the nearest harness strictly below a launcher process. `wait_ready` then waits for that
 session's ready event up to `timeout_s`.
 
 ## Install

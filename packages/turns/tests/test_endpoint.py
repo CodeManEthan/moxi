@@ -78,6 +78,30 @@ def test_find_by_harness_pid_matches_only_that_process(make_endpoint):
     assert turns.wait_ready(harness_pid=999999, timeout_s=1).dir == own.dir
 
 
+def test_find_by_descendant_pid_walks_down_to_the_nearest_harness(make_endpoint):
+    class Tree:
+        parents = {7000: 5000, 5000: 4000, 4000: 3000, 6000: 2000, 2000: 1000}
+
+        def ancestry(self, pid):
+            while pid:
+                yield pid
+                pid = self.parents.get(pid, 0)
+
+    ancestor, _ = make_endpoint(FakeHarness(pid=1000), session_id="ancestor")
+    sibling, _ = make_endpoint(FakeHarness(pid=6000), session_id="sibling")
+    host, _ = make_endpoint(FakeHarness(pid=5000), session_id="host")
+    later_child, _ = make_endpoint(FakeHarness(pid=7000), session_id="later-child")
+    host.ready("startup", "host")
+    later_child.ready("startup", "later-child")
+
+    found = turns.find(descendant_of_pid=3000, proc=Tree())
+    assert found.dir == host.dir
+    assert found.dir not in {ancestor.dir, sibling.dir, later_child.dir}
+    found.close()
+    assert turns.wait_ready(descendant_of_pid=3000, timeout_s=1,
+                            proc=Tree()).dir == host.dir
+
+
 def test_find_by_pid_walks_up_from_a_real_child_through_the_cores_parent(make_endpoint):
     import subprocess
 

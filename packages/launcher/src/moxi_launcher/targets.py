@@ -13,10 +13,10 @@ three things, in this order:
 **This terminal** (`terminal`, the default). The launcher becomes the harness. It writes
 its own pid to the row (exec keeps it) and `started`, starts the detached deliverer when a
 first turn is owed, then execs the harness in the launch's directory. On Windows, where
-there is no exec, the harness starts as a child with this terminal, its pid is recorded,
-the deliverer is given that pid, and the launcher waits and exits with the child's code.
-A Codex host starts through the base Python interpreter and its module instead of the
-console-script and virtual-environment launchers, so that child is the host process.
+there is no exec, the harness command starts as a child with this terminal, its pid is
+recorded, the deliverer is given that pid, and the launcher waits and exits with the
+child's code. The command may start the harness through launcher processes; the
+deliverer finds the nearest descendant host endpoint.
 The environment it runs the harness in carries the start mark (`moxi.terminal.marked`),
 which a replayed launch's environment, rebuilt from the one recorded, would otherwise
 lack: a terminal the session hands out is then known as one Moxi started, even after
@@ -176,11 +176,6 @@ SLOT_MADE = "slot-made"
 FLAGGED_AT_SCREENS = frozenset({startup.SCREEN_NOT_ANSWERED, startup.SCREEN_MISMATCH})
 
 WINDOWS = sys.platform == "win32"
-#: Run turns' Codex host after adding this environment's site-packages to the isolated
-#: base interpreter. This avoids both Windows launcher processes while loading the same
-#: package installation as the console script.
-_CODEX_HOST_MAIN = ("import site,sys;site.addsitedir(sys.argv.pop(1));"
-                    "from moxi_turns.codex_host import main;sys.exit(main())")
 
 # The calls a target starts processes through, named here so a test can stand in for
 # them.
@@ -414,7 +409,7 @@ class Terminal(Target):
     def _start_child(self, launch: Launch) -> Started:
         rid = launch.request_id
         try:
-            child = _popen(_windows_child_argv(launch),
+            child = _popen([launch.command, *launch.argv[1:]],
                            env=terminal.marked(launch.env), cwd=launch.cwd)
         except OSError as exc:
             return fail(launch.conn, rid, SPAWN_FAILED,
@@ -433,18 +428,6 @@ class Terminal(Target):
             # and so does the launch, with the code a retry of it would give.
             return replace(failed, pid=child.pid)
         return Started("started", code, pid=child.pid)
-
-
-def _windows_child_argv(launch: Launch) -> list[str]:
-    """The Windows terminal child's argv. A Codex host runs in the base interpreter
-    itself, rather than behind its console-script and virtual-environment launchers."""
-    if launch.composition.harness != "codex" or launch.composition.mode != "host":
-        return [launch.command, *launch.argv[1:]]
-    import sysconfig
-
-    return [sys._base_executable, "-I", "-S", "-c", _CODEX_HOST_MAIN,
-            sysconfig.get_path("purelib"), *launch.argv[1:]]
-
 
 class Headless(Target):
     """Headless: started detached, its output in the run log, and left. A launch under

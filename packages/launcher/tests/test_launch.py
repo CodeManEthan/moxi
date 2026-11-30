@@ -304,14 +304,16 @@ def test_on_windows_the_terminal_waits_for_its_child(work, harness, monkeypatch,
     assert Child.seen["env"][terminal.STARTED_BY_ENV] == marked
 
 
-def test_on_windows_the_codex_host_runs_in_the_recorded_child(work, monkeypatch):
-    import sysconfig
-
+@pytest.mark.parametrize("argv", [
+    (r"C:\env\Scripts\moxi-turns-codex-host.exe", "--model", "o3"),
+    (r"C:\env\Scripts\moxi.exe", "comms", "codex", "--name", "worker",
+     "--model", "o3"),
+])
+def test_on_windows_the_codex_host_runs_the_composed_command(work, monkeypatch, argv):
     seen = {}
-    launcher_pid = os.getpid()
 
     class Child:
-        pid = launcher_pid + 7919
+        pid = os.getpid() + 7919
 
         def __init__(self, argv, env, cwd):
             seen.update(argv=argv, env=env, cwd=cwd)
@@ -319,46 +321,20 @@ def test_on_windows_the_codex_host_runs_in_the_recorded_child(work, monkeypatch)
         def wait(self):
             return 0
 
-    class ProcView:
-        def parent(self, pid):
-            return launcher_pid if pid == Child.pid else 1
-
-    child_endpoint = SimpleNamespace(pid=Child.pid)
-    ancestor_endpoint = SimpleNamespace(pid=launcher_pid)
-
-    class Turns:
-        def wait_ready(self, *, session_id=None, pid=None, harness_pid=None, timeout_s):
-            assert (session_id, pid, timeout_s) == (None, None, 1)
-            assert ProcView().parent(harness_pid) == launcher_pid
-            return child_endpoint if harness_pid == Child.pid else ancestor_endpoint
-
     composition = common.Composition(
         harness="codex", mode="host", target="terminal",
-        argv=(r"C:\env\Scripts\moxi-turns-codex-host.exe", "--model", "o3"),
+        argv=argv,
         env={}, values={}, first=BRIEF)
     launch = targets.Launch(
         conn=None, request_id="r1", composition=composition, argv=composition.argv,
         command=composition.argv[0], env={}, cwd=str(work))
-    handed = []
-
-    def deliver(launch, pid):
-        row = SimpleNamespace(harness="codex", pid=pid, session_id=None)
-        handed.append((pid, first._wait_ready(Turns(), row, None, 1)))
-        return None
-
     monkeypatch.setattr(targets, "_popen", Child)
     monkeypatch.setattr(targets, "_on_started", lambda conn, rid, pid: None)
-    monkeypatch.setattr(targets, "_start_deliverer", deliver)
+    monkeypatch.setattr(targets, "_start_deliverer", lambda launch, pid: None)
 
     result = targets.Terminal()._start_child(launch)
 
-    assert seen["argv"][0] == sys._base_executable
-    assert seen["argv"][1:4] == ["-I", "-S", "-c"]
-    assert "moxi_turns.codex_host" in seen["argv"][4]
-    assert seen["argv"][5] == sysconfig.get_path("purelib")
-    assert seen["argv"][6:] == ["--model", "o3"]
-    assert handed == [(Child.pid, child_endpoint)]
-    assert all(endpoint is not ancestor_endpoint for _, endpoint in handed)
+    assert seen["argv"] == list(argv)
     assert result.pid == Child.pid
 
 

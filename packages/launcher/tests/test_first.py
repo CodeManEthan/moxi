@@ -425,7 +425,9 @@ def test_no_ready_ends_any_state_before_the_send(turns, conn, state):
     assert row(conn).state == "failed"
 
 
-def test_codex_is_found_by_the_host_s_pid_and_its_thread_id_learned(turns, conn):
+def test_codex_is_found_by_the_host_s_pid_and_its_thread_id_learned(
+        turns, conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", False)
     turns.script(session_id=THREAD_ID)
     launch(conn, harness="codex", pid=777)
     outcome = send(conn)
@@ -437,14 +439,16 @@ def test_codex_is_found_by_the_host_s_pid_and_its_thread_id_learned(turns, conn)
     assert store.resolve(conn, THREAD_ID).request_id == "r-1"
 
 
-def test_codex_takes_the_pid_it_is_given(turns, conn):
+def test_codex_takes_the_pid_it_is_given(turns, conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", False)
     turns.script(session_id=THREAD_ID)
     launch(conn, harness="codex", pid=777)
     send(conn, pid=888)
     assert turns.calls("wait_ready")[0]["harness_pid"] == 888
 
 
-def test_codex_waits_for_the_launched_host_not_a_ready_ancestor(conn):
+def test_codex_waits_for_the_launched_host_not_a_ready_ancestor(conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", False)
     launch(conn, harness="codex", pid=777)
     ancestor = fake.Session("codex", 111, "ancestor")
     child = fake.Session("codex", 777, THREAD_ID)
@@ -465,6 +469,21 @@ def test_codex_waits_for_the_launched_host_not_a_ready_ancestor(conn):
     found = first._wait_ready(turns, row(conn), None, 1)
     assert found is child
     assert turns.looks == [None, child]
+
+
+def test_a_windows_terminal_waits_for_the_host_below_its_launcher(conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", True)
+    launch(conn, harness="codex", pid=777)
+    child = fake.Session("codex", 999, THREAD_ID)
+
+    class NestedTurns:
+        def wait_ready(self, *, session_id=None, pid=None, harness_pid=None,
+                       descendant_of_pid=None, timeout_s):
+            assert (session_id, pid, harness_pid, descendant_of_pid, timeout_s) == (
+                None, None, None, 777, 1)
+            return child
+
+    assert first._wait_ready(NestedTurns(), row(conn), None, 1) is child
 
 
 def test_codex_with_no_pid_is_not_ready(turns, conn):

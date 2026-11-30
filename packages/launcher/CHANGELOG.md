@@ -37,9 +37,10 @@
   git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
   earlier try of the job left in progress is aborted and made again.
 
-- On Windows, a terminal launch of turns' Codex host starts its module with the base
-  Python interpreter, without the console-script and virtual-environment launchers, so
-  the pid recorded for the launch is the host pid its turns endpoint reports.
+- On Windows, a terminal launch runs its composed command unchanged and finds turns'
+  Codex host at any depth below the child process it started. This preserves the
+  installed environment and a comms identity wrapper while excluding ancestor and
+  sibling endpoints.
 - A project preset's next comms name skips a name a live launch of this launcher holds,
   even while comms calls it free, so two launches from one name sequence made one after
   the other (two jobs in one queue tick) take two names; the second no longer picks the

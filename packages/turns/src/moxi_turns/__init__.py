@@ -7,7 +7,8 @@ out of the harness. This package is turns' whole public API, the announcement's
 
     import moxi_turns as turns
 
-    s = turns.find(session_id="…")   # or pid=… (walk up), harness_pid=… (exact)
+    s = turns.find(session_id="…")   # or pid=… (walk up), harness_pid=… (exact),
+                                      # descendant_of_pid=… (walk down)
     s = turns.wait_ready(session_id="…", timeout_s=30)   # same lookups, and its Ready seen
     s.harness                        # "claude" | "codex" | "opencode"
     s.pid, s.endpoint_pid            # the harness process; the process serving the endpoint
