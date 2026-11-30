@@ -23,8 +23,8 @@ export interface TrayHost {
   edit(act: string | null): void;
   /** Posts these drafts and takes their receipts. */
   send(drafts: readonly Draft[]): void;
-  /** A recorded answer's read-back acts; nothing where the host offers none. */
-  readBack(draft: Draft): TemplateResult | typeof nothing;
+  /** The correction a recorded answer's ruling offers; nothing where the host offers none. */
+  correction(draft: Draft): TemplateResult | typeof nothing;
   /** Draws the host again. */
   redraw(): void;
 }
@@ -92,12 +92,12 @@ export function sentRow(draft: Draft, host: TrayHost): TemplateResult {
     ${receiptView(draft, host)}</div>`;
 }
 
-/** A receipt's lines, with what they offer: Send again, and the host's read-back. */
+/** A receipt's lines, with what they offer: Send again, and the host's correction. */
 export function receiptView(draft: Draft, host: TrayHost): TemplateResult {
   const lines = receiptLines(draft, { today: host.today });
   const line = (one: ReceiptLine) => html`<div class="${one.mono ? "mono well" : ""} ${one.tone ? `t-${one.tone}` : ""} ${one.keepsBreaks ? "keeps" : ""}"
     >${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn"
       ?disabled=${host.sending} @click=${() => host.send([draft])}>Send again</button></div>` : nothing}
-    ${one.offer === "read-back" ? host.readBack(draft) : nothing}`;
+    ${one.offer === "correct" ? host.correction(draft) : nothing}`;
   return html`<div class="receipt">${lines.map(line)}</div>`;
 }

@@ -186,7 +186,8 @@ from moxi.config import ConfigError
 from moxi.paths import Layout
 
 from . import (agent_names, api, catalog, first, identity, job, joiner, names, parks,
-               presets, relaunch, settings, slots, state, store, target, targets)
+               presets, queue, queue_store, relaunch, settings, slots, state, store,
+               target, targets)
 from . import resume as resuming
 from .compose import common
 from .live import alive, live
@@ -211,7 +212,7 @@ WITHHELD = presets.INLINE_TEXT
 #: saved screen, which the detail's text can't mark as a path.
 EVENT_CUT = ("text", "pane_id", "capture")
 #: The stream's topics.
-TOPICS = ("sessions", "launches", "running")
+TOPICS = ("sessions", "launches", "running", "queue")
 #: The facts of a running launch that are read beyond the launch log, each as it is when
 #: none was read.
 UNJOINED = {"cache": None, "waits": None, "covered": False,
@@ -1130,6 +1131,35 @@ def gather_launches() -> dict[str, Any]:
     return {key: found[key] for key in ("state", "detail", "launches")}
 
 
+def queue_entry(found: queue_store.Job) -> dict[str, Any]:
+    """One queued job as the page and Home send it, with command argv limited to the
+    same first three displayed words as `queue list`."""
+    return {"job_id": found.job_id, "state": found.state, "reason": found.reason,
+            "work": found.work, "harness": "command" if found.is_command else found.harness,
+            "summary": queue.command_line(found.command[:3]) if found.is_command else None,
+            "cwd": found.cwd, "entry": found.entry, "created_at": found.created_at,
+            "updated_at": found.updated_at, "ended_at": found.ended_at}
+
+
+def gather_queue() -> dict[str, Any]:
+    """The `queue` topic and `/api/queue`: every unfinished job and the last ten ended."""
+    try:
+        with _store() as conn:
+            jobs = [] if conn is None else queue_store.jobs(conn)
+        unfinished = [found for found in jobs if not found.ended]
+        ended = sorted((found for found in jobs if found.ended),
+                       key=lambda found: found.ended_at or "", reverse=True)[:10]
+        return _up(jobs=[queue_entry(found) for found in (*unfinished, *ended)])
+    except Exception as exc:
+        return _failed(exc, "reading the run queue failed", jobs=[])
+
+
+def read_queue(call: Any) -> dict[str, Any]:
+    """`GET /api/queue`: the run queue's unfinished jobs and last ten ended."""
+    with call.busy("read"):
+        return gather_queue()
+
+
 def running_entry(found: api.Running) -> dict[str, Any]:
     """A launch running now as `/api/running` sends it, with nothing joined: its folder
     is the last segment of its directory, and the directory itself is not sent."""
@@ -1195,7 +1225,7 @@ class _Version:
 
 
 class _Feed:
-    """The three topics, a Snapshot for each, the poller and the joiner, on one event loop.
+    """The topics, a Snapshot for each, the poller and the joiner, on one event loop.
 
     The joiner (`joiner.Joiner`) keeps, by request id, the facts of a running launch read
     beyond the launch log (the keys of `UNJOINED`), which `gather_running` lays over that
@@ -1210,7 +1240,8 @@ class _Feed:
         self.joiner = joiner.Joiner()
         self.snapshots = (lb.Snapshot(gather_sessions, self.topics, "sessions"),
                           lb.Snapshot(gather_launches, self.topics, "launches"),
-                          lb.Snapshot(self.running, self.topics, "running"))
+                          lb.Snapshot(self.running, self.topics, "running"),
+                          lb.Snapshot(gather_queue, self.topics, "queue"))
         self.version = _Version()
         self.joined_once = asyncio.Event()
         self._wake = asyncio.Event()
@@ -2374,10 +2405,10 @@ __all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "
            "NO_SLOTS", "PROJECTS", "RECENTS_MAX", "REFUSALS", "REGATHER",
            "RESUME_USED", "STATUS", "TICK", "TOPICS", "UNEXPECTED", "UNJOINED", "UNREADABLE", "USED", "WHOSE",
            "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
-           "gather_launches", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
+           "gather_launches", "gather_queue", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
            "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
            "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
-           "save_preset", "saved_preset", "read_form", "read_last", "read_launches",
+           "save_preset", "saved_preset", "read_form", "read_last", "read_launches", "read_queue",
            "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
            "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
            "session_state", "spelled", "spelled_table", "targets_now", "ticket", "tokens", "unreadable",

@@ -97,13 +97,12 @@ def round_data(name: str) -> dict:
 
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
-    "open", "parked", "waits", "decisions", "not_shown", "builds", "unreadable",
+    "open", "parked", "waits", "decisions", "builds", "unreadable",
     "no_folder"}`.
     `open` and `parked` hold the questions, each as the entry a questions export
     gives it; `waits` each open waiting item of an open round, with its round;
     `decisions` each major decision of an open round not yet ruled, as its entry;
-    `not_shown` holds, for each project that has any, its rulings not yet shown to
-    the operator; `builds` each open build to look at. `unreadable` names each log that can't
+    `builds` each open build to look at. `unreadable` names each log that can't
     be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
@@ -111,7 +110,7 @@ def waiting() -> dict:
 def questions(name: str, view: str | None = None) -> dict:
     """The questions of the round or the project `name`, written out: `{"of",
     "project", "round", "view", "computed", "entries", "ratify", "covers", "later",
-    "ended", "left", "unreadable", "read_back"}`, the open entries first, the parked
+    "ended", "left", "unreadable"}`, the open entries first, the parked
     ones after, then a round's decisions to ratify. A question's entry carries
     `prepared`, the newest answer prepared for it with whether it is `current`, when
     one was. For a round that
@@ -165,13 +164,13 @@ def builds(repo: str | None = None) -> dict:
 def operator_items() -> dict:
     """What waits on the operator's answer across every project, read with git off: no
     git, no other process, and no build listed. `{"open", "decisions", "waits",
-    "not_shown", "unreadable"}`.
+    "unreadable"}`.
 
     `open` holds every open question and `decisions` every major decision of an open
     round not yet ruled, as `waiting()` lists them, each as `{"project", "round", "id",
     "text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on
     the project's own list. `waits` is how many open waiting items open rounds hold,
-    `not_shown` how many rulings are not yet shown to the operator, and `unreadable` how
+    and `unreadable` how
     many logs can't be read, whose items are therefore not here. Parked questions and
     builds are left out.
 
@@ -184,7 +183,6 @@ def operator_items() -> dict:
         "decisions": [_item(entry) for entry in found["decisions"]
                       if entry.get("weight") == report_block.MAJOR],
         "waits": len(found["waits"]),
-        "not_shown": sum(len(back.get("rows") or ()) for back in found["not_shown"]),
         "unreadable": len(found["unreadable"]),
     }
 

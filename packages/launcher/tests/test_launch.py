@@ -451,7 +451,8 @@ def test_a_headless_spawn_that_fails_ends_the_row_failed(work, harness, monkeypa
 
 def test_the_row_is_inserted_with_full_sync_before_the_start(work, harness, monkeypatch):
     """The insert is written with `synchronous = FULL`, and every later write is back at
-    NORMAL; nothing starts before the insert."""
+    NORMAL; nothing starts before the insert, though the start may run inside a later
+    NORMAL write."""
     real = store._writing
     writes = []
 
@@ -469,8 +470,10 @@ def test_the_row_is_inserted_with_full_sync_before_the_start(work, harness, monk
     api.launch(request(work, target="headless", brief=BRIEF))
     full, normal = 2, 1
     assert writes[0] == ("write", full)
-    assert writes[1] == ("spawn", None)
-    assert writes[2:] and all(w == ("write", normal) for w in writes[2:])
+    spawned = writes.index(("spawn", None))
+    assert spawned > 0
+    rest = [w for i, w in enumerate(writes) if i and w[0] == "write"]
+    assert rest and all(w == ("write", normal) for w in rest)
 
 
 def test_a_duplicate_request_starts_nothing_and_gives_the_stored_outcome(work, harness,

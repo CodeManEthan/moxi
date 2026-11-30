@@ -20,7 +20,7 @@ const round = (name, lead) => ({ name, project: name.split("/")[0], lead: lead ?
 function board(questions) {
   return {
     today: "2026-11-21", home: null, read_at: "2026-11-21T12:00:00Z", state: "up", detail: null, columns: [],
-    waiting: { questions, decisions: [], waits: [], not_shown: [], parked: 0 },
+    waiting: { questions, decisions: [], waits: [], parked: 0 },
     recent: [], rounds: [round("kestrel/billing-export", "atlas"), round("kestrel/ledger", "orion")],
     closed: [], unreadable: [],
   };
