@@ -66,7 +66,7 @@ class Snapshot:
     chars: int
 
 
-def directory() -> Path:
+def instructions_dir() -> Path:
     """The current instructions directory from live settings."""
     configured = settings.load()["startup.instructions.directory"]
     return configured if configured is not None else Layout("connector").config_dir() / "instructions"
@@ -77,7 +77,7 @@ def target_path(identifier: str | None = None, *, pending: bool = False) -> Path
 
     Raises `ValueError` for an invalid identifier. No caller-supplied path is accepted.
     """
-    root = directory() / PENDING_DIR if pending else directory()
+    root = instructions_dir() / PENDING_DIR if pending else instructions_dir()
     if identifier is None:
         return root / GLOBAL_NAME
     component = identifier_component(identifier)
@@ -180,7 +180,7 @@ def propose(source: Path, identifier: str | None = None) -> Snapshot:
 
 def _lock_path(identifier: str | None) -> Path:
     key = "global" if identifier is None else hashlib.sha256(identifier.encode()).hexdigest()
-    return directory() / LOCKS_DIR / f"{key}.lock"
+    return instructions_dir() / LOCKS_DIR / f"{key}.lock"
 
 
 def accept(version: str, identifier: str | None = None) -> Snapshot:
@@ -215,7 +215,7 @@ def _one_status(identifier: str | None) -> dict[str, Any]:
 
 def _identifiers() -> list[str]:
     found: set[str] = set()
-    for base in (directory(), directory() / PENDING_DIR):
+    for base in (instructions_dir(), instructions_dir() / PENDING_DIR):
         identifiers_dir = base / IDENTIFIERS_DIR
         try:
             names = [entry.name for entry in identifiers_dir.iterdir() if entry.is_file()]
@@ -307,5 +307,5 @@ def accept_method(registry, calls):
 __all__ = ["BAD_PARAMS", "GLOBAL_NAME", "IDENTIFIERS_DIR", "InstructionError",
            "InstructionMissing", "MAX_BYTES", "MAX_CHARS", "NO_GATE", "NO_GATE_TEXT",
            "PENDING_DIR", "REFUSED", "Snapshot", "UNSCANNED", "VERSION_PATTERN", "accept",
-           "accept_method", "directory", "propose", "read", "read_target",
+           "accept_method", "instructions_dir", "propose", "read", "read_target",
            "scan_display", "status", "target_fields", "target_path"]

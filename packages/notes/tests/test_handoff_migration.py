@@ -49,10 +49,10 @@ def test_migration_previews_then_copies_without_changing_the_legacy_source(tmp_p
 def test_reads_are_strictly_keyed_and_ignore_legacy_and_mismatched_headers(tmp_path):
     root = make_root(tmp_path)
     _legacy(root)
-    folder = root / "chat-handoffs" / "by-identifier" / "id-beta"
+    handoffs_dir = root / "chat-handoffs" / "by-identifier" / "id-beta"
     source, _, text = _legacy(root, "2026-11-30-1201Z-beta.md")
-    folder.mkdir(parents=True)
-    keyed = folder / source.name
+    handoffs_dir.mkdir(parents=True)
+    keyed = handoffs_dir / source.name
     keyed.write_text(text.replace("description: Plans\n",
                                   "identifier: alpha\ndescription: Plans\n"), encoding="utf-8")
     source.unlink()

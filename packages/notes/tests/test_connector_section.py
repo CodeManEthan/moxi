@@ -275,9 +275,9 @@ def test_the_chats_dir_follows_the_prefix(root):
     configure(prefix="home")
     filed = _ago(minutes=2)
     name = f"{filed:%Y-%m-%d-%H%M}Z-x.md"
-    folder = root / "home" / "chat-handoffs" / "by-identifier" / "id-alpha"
-    folder.mkdir(parents=True)
-    path = folder / name
+    handoffs_dir = root / "home" / "chat-handoffs" / "by-identifier" / "id-alpha"
+    handoffs_dir.mkdir(parents=True)
+    path = handoffs_dir / name
     path.write_text(f"---\nidentifier: alpha\nfiled_at: "
                     f"{filed.strftime(chathandoffs.FILED_AT_FORMAT)}\ndigest: "
                     f"{chathandoffs.digest(BODY)}\n---\n{BODY}", encoding="utf-8")

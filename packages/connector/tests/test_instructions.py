@@ -34,7 +34,7 @@ def test_the_prefix_makes_windows_device_names_ordinary(identifier):
     assert PurePosixPath(component).name == component
 
 
-def test_targets_use_the_platform_directory_and_portable_mapping(config_file, tmp_path):
+def test_targets_use_the_platform_config_dir_and_portable_mapping(config_file, tmp_path):
     chosen = tmp_path / "chosen"
     root = config_file("""
         [startup.instructions]
