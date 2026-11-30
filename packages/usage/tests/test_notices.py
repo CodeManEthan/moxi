@@ -449,6 +449,56 @@ def test_copy_waits_for_unresolved_recipients_then_follows_on_a_later_pass(monke
     assert len(api.calls) == 2
 
 
+def test_owed_copy_goes_when_the_same_pass_fires_a_new_period(monkeypatch):
+    configured(GOOD.replace("tell_live_agents = true", 'to = ["one"]')
+               + 'copy_to = ["copy"]\n')
+    first_reset = NOW + 100
+    put(reading(99, 10_080, first_reset, NOW - 10))
+
+    class Rollover:
+        def __init__(self):
+            self.calls = []
+            self.records = ()
+            self.resolved = False
+
+        def retry_told(self, module):
+            return ()
+
+        def told_records(self, module):
+            return self.records
+
+        def tell(self, module, name, **kw):
+            self.calls.append((module, name, kw))
+            if kw["key"][-1] == "copy":
+                return real_told(kw["key"], [real_send(("copy",))], state="sent",
+                                 reached=("copy",), text=kw["text"])
+            if self.resolved:
+                return real_told(kw["key"], [real_send(("one",))], state="sent",
+                                 reached=("one",), text=kw["text"])
+            return real_told(kw["key"], [], state="trying", why="resolving the recipient",
+                             text=kw["text"])
+
+    api = Rollover()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    old_key = notices.read_record()["firings"][0]["key"]
+    api.records = (real_told(old_key, [real_send(("one",))], state="sent",
+                             reached=("one",)),)
+    api.resolved = True
+    put(reading(99, 10_080, first_reset + WEEK, NOW + 290), now=NOW + 300)
+
+    notices.run(now=NOW + 300)
+
+    firings = notices.read_record()["firings"]
+    assert len(firings) == 2
+    assert all("copy_delivery" in firing for firing in firings)
+    assert [call[2]["key"] for call in api.calls[1:]] == [
+        tuple(old_key) + ("copy",),
+        tuple(firings[1]["key"]),
+        tuple(firings[1]["key"]) + ("copy",),
+    ]
+
+
 def test_copy_follows_a_completed_resolution_with_nobody_to_tell(monkeypatch):
     configured(GOOD.replace("tell_live_agents = true", 'to = ["one"]')
                + 'copy_to = ["copy"]\n')
@@ -608,6 +658,17 @@ def test_doctor_flags_a_trying_delivery_with_no_sends(monkeypatch):
     found = doctor_row(monkeypatch)
     assert found.state == "warn" and "no outcome" in found.detail
     assert "resolving the recipients" in found.detail
+
+
+def test_doctor_flags_a_failed_recipient_lookup_with_no_sends(monkeypatch):
+    write_config("[notices]\nenabled = true\n")
+    write_notice_record({"harness": "claude", "window": "7d", "kind": "mark",
+                         "delivery": {"state": "incomplete",
+                                      "why": "recipient lookup broke",
+                                      "reached": [], "sends": []}})
+    found = doctor_row(monkeypatch)
+    assert found.state == "warn" and "no outcome" in found.detail
+    assert "recipient lookup broke" in found.detail
 
 
 def test_doctor_does_not_flag_a_completed_nobody_delivery(monkeypatch):

@@ -104,9 +104,9 @@ def run(*, dry_run: bool = False, now: float | None = None,
                                           else row.max_age_s))
         firing = _record(row, candidate, now=now, env=env, dry_run=dry_run,
                          comms_absent=comms is None)
+        if comms is not None and not dry_run and row.copy_to:
+            _send_owed_copies(comms, row, env=env, told_by_key=told_by_key)
         if firing is None:
-            if comms is not None and not dry_run and row.copy_to:
-                _send_owed_copies(comms, row, env=env, told_by_key=told_by_key)
             continue
         if comms is None:
             if dry_run:

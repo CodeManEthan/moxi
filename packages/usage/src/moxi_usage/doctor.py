@@ -628,7 +628,8 @@ def _unfinished_firings(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         if not deliveries:
             found.append(firing)
             continue
-        if any(not delivery.get("sends") and delivery.get("state") in ("trying", "sending")
+        if any(not delivery.get("sends")
+               and delivery.get("state") in ("trying", "sending", "incomplete")
                for delivery in deliveries):
             found.append(firing)
             continue
