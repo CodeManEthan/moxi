@@ -1452,6 +1452,23 @@ previewed and handed to a detached job as on the page, and a line under the box 
 where it started, or why it failed or was refused. A terminal launch is not run: its
 command is copied for you to paste.
 
+An address opens the same box on one thing and applies no preset, unless it names a
+seat's comms name.
+`/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
+a press sends, and the button resumes that session. A line at the top of the box names
+the session: its harness, where it ran, its comms name, its place and when it last ran,
+or its id until the launcher has answered or when no launch holds it. The press sends
+only the session and the brief, so the place, the harness and model chip and Options
+are shown off there. Nothing goes to `/api/resume` until the button. After a press the
+button stays off until the session is read again once the resume has ended, and again
+whenever a running launch starts or stops holding it, so a session the resume made live
+can't be pressed twice. A session the launcher never launched leaves the button off and
+says `Nothing to resume`. `/m/ui/box/name/<name>` fills the identity with that comms name,
+ready to launch. A name that is a seat's identity (its `identity` row, or, for a name
+with no scope, the one seat with that name in any scope) opens that seat instead, with
+its preset and its place, as a pick of it in the seat palette does. `/m/ui/box/project/<key>` puts the line on that project. The id is one
+path segment, encoded. The shell shows the address as Home.
+
 `Preview`, the last entry of the button's menu, previews the launch the button would
 start where it points, without starting it, and shows the page's whole preview under the
 box: every reason it would be refused, the harness and where it runs, the resolved comms

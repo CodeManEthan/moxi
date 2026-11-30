@@ -33,6 +33,9 @@
 //   the window's right edge, and the column moves aside where the window has the room.
 //   An opened project's `Edit`, its `Change folder` and the `edit/<key>` address open the
 //   Edit panel over it, its folder field focused; closing it leaves the project open.
+//   With launcher installed, the opened project's foot also links `Start a session`, which
+//   opens Home's box on that project and applies no preset. Without launcher, and on the
+//   phone, where Home seats no box, the link is absent.
 // - The remove step: an opened project's `Remove`, and the `remove/<key>` address, read
 //   `/api/remove-check` and draw under the foot either what goes and what stays, with
 //   `Remove from Moxi`, or each thing that refuses it now, with the button off. The step
@@ -56,7 +59,7 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 import { live } from "lit/directives/live.js";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, installed, navigate, place, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, components, gateway, installed, navigate, place, subscribe, WaitClock } from "/m/ui/client.js";
 
 import { keyIn, listState, noSuchProject, NOTHING_OPEN, parseRoute, pathToWrite, READING_AFTER_MS } from "./address.ts";
 import type { Address, ListState } from "./address.ts";
@@ -69,7 +72,7 @@ import { HOLD_MS, JOIN, listView, rowAttributes } from "./list-model.ts";
 import type { ListView, ProjectRow } from "./list-model.ts";
 import {
   addBackBody, emptySentence, folderAsk, folderGroup, GOES, MAY_BE_REMOVED, mintJob, NO_PROJECTS, NOTHING_CHANGED,
-  openedRows, pressedOf, refusedRows, refusedTitle, removedIndex, removedLine, removeStep,
+  openedRows, pressedOf, refusedRows, refusedTitle, removedIndex, removedLine, removeStep, sessionRoute,
 } from "./opened-model.ts";
 import type { FolderGroup, FolderRow, Pressed } from "./opened-model.ts";
 import type { OpenedRow } from "./opened-model.ts";
@@ -87,6 +90,7 @@ const ADD_A_PROJECT = "Add a project";
 const CHANGE_FOLDER = "Change folder";
 const EDIT = "Edit";
 const REMOVE = "Remove";
+const START_A_SESSION = "Start a session";
 const EARLIER = "Earlier";
 const FIND_LABEL = "Find a project by its name or folder";
 const KIND = "Kind";
@@ -206,11 +210,14 @@ const STYLES = [BASE, css`
   .orow button.oa { padding: 0 0 0 18px; margin: 0; border: 0; background: none; font: inherit; cursor: pointer;
                     color: var(--moxi-text); }
   /* Under the rows' words: Edit in the text's colour and Remove dim; while the remove step
-     is open, Remove in the text's colour and Edit dim. */
+     is open, Remove in the text's colour and Edit dim. Start a session, when launcher is
+     installed, follows them, dim. */
   .foot { display: flex; gap: 18px; padding: 9px 0 0 76px; }
   .foot button { padding: 0; margin: 0; border: 0; background: none; font: inherit; cursor: pointer;
                  color: var(--moxi-text-dim); }
   .foot button.on { color: var(--moxi-text); }
+  .foot a { color: var(--moxi-text-dim); text-decoration: none; }
+  .foot a:hover { text-decoration: underline; }
   /* The remove step, under the foot and in line with the rows' words: its question
      heavier, its rows labelled as the opened project's are, then its buttons. */
   .step { display: grid; gap: 6px; margin: 10px 0 2px 76px; padding-top: 10px; border-top: 1px solid var(--moxi-border);
@@ -910,8 +917,9 @@ export class ProjectsPage extends LitElement {
     void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>(focus)?.focus());
   }
 
-  /** The opened project: its labelled rows, then the foot, `Edit` and `Remove`, and under
-   * it the remove step while it is open for its remove. */
+  /** The opened project: its labelled rows, then the foot, `Edit` and `Remove`, and, with
+   * launcher installed and at the desk, `Start a session`, and under it the remove step
+   * while it is open for its remove. */
   #detail(project: Listed) {
     const listing = this.#list?.value;
     const rows = openedRows(project, { home: listing?.home ?? null, notesInstalled: listing?.notes_installed ?? false,
@@ -925,9 +933,20 @@ export class ProjectsPage extends LitElement {
         <button type="button" data-action="remove" class=${this.#openFor === "remove" ? "on" : ""}
           aria-pressed=${this.#openFor === "remove" ? "true" : "false"}
           @click=${() => this.#removeOpen(project)}>${REMOVE}</button>
+        ${installed("launcher") && !gateway() ? this.#startSession(project) : nothing}
       </div>
       ${this.#openFor === "remove" && this.#step?.key === project.key ? this.#stepPart(project, this.#step) : nothing}
     </div>`;
+  }
+
+  /** `Start a session` on an opened project: Home's box on that project, with no preset. */
+  #startSession(project: Listed) {
+    const route = sessionRoute(project.key);
+    return html`<a href=${`/m/ui/${route}`} data-action="start" @click=${(event: MouseEvent) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate("ui", route);
+    }}>${START_A_SESSION}</a>`;
   }
 
   /** The remove step: nothing until the check is read; then what goes and what stays,
