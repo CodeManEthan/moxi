@@ -2,6 +2,9 @@
 
 ## 0.1.12 (unreleased)
 
+- The POSIX IPC client keeps its socket non-blocking after it connects. A timed call
+  whose request fills the socket's write buffer now times out on macOS instead of
+  hanging; untimed reads and writes wait for the socket to become ready.
 - `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
   list written inline, so a module writes an inline table without the core's vendored
   tomlkit. An array inside an inline table now stays on one line, as TOML requires.
