@@ -69,8 +69,7 @@ def verify(path: Path, head: str) -> None:
     verdicts.record(ROUND, report, by="critic")
 
 
-@pytest.fixture
-def ready(repo, configure, tmp_path, capsys):
+def _make_ready(repo, configure, tmp_path, capsys):
     """The round in `fix` with B1 on `work`, one commit of work, checked and verified at
     its tip: every gate holds. Returns `(log, worktree repo)`."""
     opening.open_round(ROUND, description="a placeholder round", by="planner",
@@ -86,6 +85,19 @@ def ready(repo, configure, tmp_path, capsys):
     verify(path, tree.rev())
     capsys.readouterr()
     return path, tree
+
+
+@pytest.fixture
+def ready(repo, configure, tmp_path, capsys):
+    return _make_ready(repo, configure, tmp_path, capsys)
+
+
+@pytest.fixture
+def ready_with_history_home(repo, configure, tmp_path, capsys, monkeypatch):
+    worktree_parent = places.worktree_dir(own.load()) / "proj-a"
+    monkeypatch.setenv("HOME", str(worktree_parent))
+    monkeypatch.setenv("USERPROFILE", str(worktree_parent))
+    return _make_ready(repo, configure, tmp_path, capsys)
 
 
 def events(path: Path) -> list[dict]:
@@ -740,7 +752,8 @@ def test_show_lists_what_a_finish_kept_a_merge_checkout_included(
 
 
 def test_show_s_history_gives_a_kept_worktree_as_the_place_it_names_here(
-        ready, repo, monkeypatch, capsys):
+        ready_with_history_home, repo, monkeypatch, capsys):
+    ready = ready_with_history_home
     path, tree = ready
     ignored_file_in(repo, tree)
     # The worktree is under the home folder, so its record holds it from `~`.
