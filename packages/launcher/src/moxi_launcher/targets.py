@@ -737,11 +737,11 @@ def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str
     if cwd is None:
         found = shutil.which(command, path=path)
     else:
-        cwd = os.path.abspath(cwd)
+        cwd = cwd if os.path.isabs(cwd) else os.path.join(os.getcwd(), cwd)
         command_dir = os.path.dirname(command)
         if command_dir:
             candidate = command if os.path.isabs(command) else os.path.join(cwd, command)
-            found = shutil.which(os.path.abspath(candidate), path=path)
+            found = shutil.which(candidate, path=path)
         else:
             found = None
             path_dirs = path.split(os.pathsep)
@@ -750,13 +750,13 @@ def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str
             for path_dir in path_dirs if found is None else ():
                 if not os.path.isabs(path_dir):
                     path_dir = os.path.join(cwd, path_dir)
-                found = shutil.which(os.path.abspath(os.path.join(path_dir, command)),
-                                     path=path)
+                found = shutil.which(os.path.join(path_dir, command), path=path)
                 if found is not None:
                     break
     if found is None:
         raise NoCommand(command)
-    return os.path.abspath(found) if cwd is not None else found
+    return (found if os.path.isabs(found) else os.path.join(cwd, found)) \
+        if cwd is not None else found
 
 
 def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:

@@ -207,6 +207,56 @@ def test_a_relative_path_entry_is_read_from_the_job_cwd(tmp_path, monkeypatch):
     assert launch is not None and Path(launch.argv[0]).is_absolute()
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="symlinks on Windows need a privilege the test runner may not have")
+def test_a_relative_program_preserves_symlink_parent_components(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    other_dir = tmp_path / "other"
+    (other_dir / "subdir").mkdir(parents=True)
+    work_dir.mkdir()
+    (work_dir / "link").symlink_to(Path("../other/subdir"), target_is_directory=True)
+    wrong = command_program(work_dir, "tool")
+    wrong.write_text("#!/bin/sh\nprintf wrong > marker.txt\n", encoding="utf-8")
+    wrong.chmod(0o755)
+    intended = command_program(other_dir, "tool")
+    intended.write_text("#!/bin/sh\nprintf intended > marker.txt\n", encoding="utf-8")
+    intended.chmod(0o755)
+    queue.add(queue.Asked(command=True, argv=("link/../tool",), job_id="symlink-program",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    tick_dir = tmp_path / "tick"
+    tick_dir.mkdir()
+    monkeypatch.chdir(tick_dir)
+
+    run_tick()
+    ended = wait_ended("symlink-program")
+    assert ended.state == "done" and (work_dir / "marker.txt").read_text() == "intended"
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="symlinks on Windows need a privilege the test runner may not have")
+def test_a_relative_path_entry_preserves_symlink_parent_components(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    other_dir = tmp_path / "other"
+    (other_dir / "subdir").mkdir(parents=True)
+    work_dir.mkdir()
+    (work_dir / "link").symlink_to(Path("../other/subdir"), target_is_directory=True)
+    wrong = command_program(work_dir, "tool")
+    wrong.write_text("#!/bin/sh\nprintf wrong > marker.txt\n", encoding="utf-8")
+    wrong.chmod(0o755)
+    intended = command_program(other_dir, "tool")
+    intended.write_text("#!/bin/sh\nprintf intended > marker.txt\n", encoding="utf-8")
+    intended.chmod(0o755)
+    queue.add(queue.Asked(command=True, argv=("tool",), job_id="symlink-path",
+                          cwd=str(work_dir), caller_cwd=str(tmp_path), notify="lead"))
+    tick_dir = tmp_path / "tick"
+    tick_dir.mkdir()
+    monkeypatch.chdir(tick_dir)
+
+    run_tick(env={**os.environ, "PATH": "link/.."})
+    ended = wait_ended("symlink-path")
+    assert ended.state == "done" and (work_dir / "marker.txt").read_text() == "intended"
+
+
 def test_nonzero_fails_and_keeps_a_notice_with_argv_status_and_log(tmp_path):
     program = script(tmp_path, "raise SystemExit(7)\n")
     add_command(tmp_path, "seven", program)
