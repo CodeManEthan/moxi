@@ -547,6 +547,8 @@ class Daemon:
         self.expires: dict[str, int] = {}
         self._swept_at = 0.0
         self._expiry_cond = threading.Condition()
+        self._expiry_notice_dispatch = threading.Lock()
+        self._expiry_notices_ready = False
         #: The LAST DIGEST TEXT each live identity was shown.
         #: Carried on the `injected` ping and readable back out with
         #: `query kind="injected"`, so the explainer can show the input and not only
@@ -702,6 +704,8 @@ class Daemon:
         # it, and `mcp_endpoint` never answers from a half-started one.
         self._settle_endpoint()
         self.host.open()
+        self._expiry_notices_ready = True
+        self._spawn(self._dispatch_expiry_notices)
 
         self._sub = self.record.subscribe()
         self._spawn(self._event_loop)
@@ -1024,6 +1028,8 @@ class Daemon:
                 if not rows:
                     self.queue.pop(b.qualified, None)
         self._window_take(b, lambda mid: mid in asked)
+        if any(gone["reason"] == books_mod.EXPIRED for gone in opened.dropped):
+            self._spawn(self._dispatch_expiry_notices)
         return {"digest": opened.digest, "ids": opened.ids, "dropped": opened.dropped}
 
     def _injected(self, conn, params: dict) -> None:
@@ -2888,6 +2894,7 @@ class Daemon:
         if gone:
             log.info("expiry sweep: dropped %d row(s) past their expiry: %s", len(gone),
                      ", ".join(f"{mid} for {q}" for q, mid in gone[:10]))
+            self._spawn(self._dispatch_expiry_notices)
         return len(gone)
 
     def _drop_reserved(self, name: str | None = None) -> int:
@@ -2943,6 +2950,23 @@ class Daemon:
         except Exception:                                          # noqa: BLE001
             log.exception("could not %s %s in the delivery books; this daemon keeps "
                           "going on what it holds in memory", what, qualified)
+        else:
+            if what.startswith("drop"):
+                self._spawn(self._dispatch_expiry_notices)
+
+    def _dispatch_expiry_notices(self) -> None:
+        """Try pending expiry obligations once, without overlapping another pass."""
+        if not self._expiry_notices_ready or not self._expiry_notice_dispatch.acquire(
+                blocking=False):
+            return
+        try:
+            from . import expiry_notices
+
+            expiry_notices.dispatch(self.books)
+        except Exception:                                          # noqa: BLE001
+            log.exception("sending expiry notices failed; the next pass tries again")
+        finally:
+            self._expiry_notice_dispatch.release()
 
     def _queue_add(self, qualified: str, message_id: str, epoch: float | None) -> None:
         """One row: `message_id` waits for `qualified`. A row that exists is left as it

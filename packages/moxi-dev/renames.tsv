@@ -8049,3 +8049,10 @@ sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"changed_shown", "name", "folder"],	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"changed_shown", "folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	newest, _ = fake_newest([{**ROW, "name": "deploy this", "folder": None}])	keep	folder	folder
+comms	packages/comms/src/moxi_comms/expiry_notices.py	return ("delivered" if delivery in _DELIVERED else "queued",	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/expiry_notices.py	return "refused", None, send.why or send.code or send.state	keep	refused	refused
+comms	packages/comms/src/moxi_comms/store/schema.py	EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/store/schema.py	EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")	keep	refused	refused
+comms	packages/comms/tests/test_expiry_notices.py	("live", "delivered"), ("unchecked", "delivered"),	keep	delivered	delivered
+comms	packages/comms/tests/test_expiry_notices.py	calls.append(args) or result("refused", why="credential missing")))	keep	refused	refused
+comms	packages/comms/tests/test_expiry_notices.py	assert notice.state == "refused" and notice.reason == "credential missing"	keep	refused	refused

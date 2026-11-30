@@ -22,6 +22,11 @@ def last(rig):
     return rig.record.history(rig.names_channel)[-1]
 
 
+def expiry_keys(rig):
+    return {(notice.message_id, notice.expired_recipient)
+            for notice in rig.daemon.books.expiry_notices()}
+
+
 def test_line_zero_carries_interrupt_and_expiry():
     body = machine_line.compose(["a", "b"], "hi", interrupt=True, expires_at=1700000000,
                                 cold_at=["-", 5])
@@ -78,6 +83,7 @@ def test_a_waiting_row_past_its_expiry_is_swept_and_explained(rig):
     assert rig.daemon.sweep_expired() == 1
     assert not rig.daemon.queue.get("main@proj-a")
     assert rig.daemon.books.dropped_reason("main@proj-a", mid) == "expired"
+    assert (mid, "main@proj-a") in expiry_keys(rig)
     info = rig.daemon._explain_query({"identity": "main@proj-a", "message_id": mid})
     assert info["case"] == "expired"
 
@@ -89,6 +95,7 @@ def test_an_expired_message_is_dropped_at_routing(rig):
         machine_line.compose(["main@proj-a"], "stale", expires_at=now - 1))
     wait_until(lambda: rig.daemon.books.dropped_reason("main@proj-a", msg.id))
     assert rig.daemon.books.dropped_reason("main@proj-a", msg.id) == "expired"
+    assert (msg.id, "main@proj-a") in expiry_keys(rig)
     assert not rig.daemon.queue.get("main@proj-a")
 
 
@@ -182,6 +189,7 @@ def test_an_overflowed_push_past_its_expiry_is_dropped_when_the_window_frees(
     assert reader.open(first)["ids"] == [first]
     assert late not in reader.handed()
     assert rig.daemon.books.dropped_reason(REVIEWER, late) == "expired"
+    assert (late, REVIEWER) in expiry_keys(rig)
     assert late not in b.window and late not in b.delivered
     assert late not in {m for m, _, _ in store_rows(REVIEWER)}
 
@@ -199,6 +207,17 @@ def test_a_digest_that_ends_unhandled_past_its_expiry_is_dropped_not_replayed(
     assert reader.handed() == [mid], "handed once, never again"
     assert store_rows(REVIEWER) == []
     assert mid not in rig.daemon.queue.get(REVIEWER, {})
+    assert (mid, REVIEWER) in expiry_keys(rig)
+
+
+def test_a_handed_message_that_expires_before_digest_open_gets_an_obligation(rig, reader):
+    mid = post(rig, [REVIEWER], "expires before open", expires_at=int(rig.clock()) + 60)
+    assert wait_until(lambda: mid in reader.handed())
+    rig.clock.advance(120)
+    opened = reader.open(mid)
+    assert opened["ids"] == []
+    assert opened["dropped"] == [{"id": mid, "reason": "expired"}]
+    assert (mid, REVIEWER) in expiry_keys(rig)
 
 
 def test_a_waiting_message_past_its_expiry_is_dropped_at_the_bind(rig):

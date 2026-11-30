@@ -75,6 +75,8 @@ SEGMENT = None
 #: comms' whole loader over a config text alone, run by `moxi config set`, `unset` and
 #: `check`, so the verb never writes a file comms would refuse.
 CONFIG_CHECK = "moxi_comms.config:check_text"
+#: The non-expiring expiry notices comms sends to the configured queue owner.
+RESERVED_NAMES = ["comms-notices"]
 #: What comms keeps, for `moxi paths comms`, the doctor's checks and `moxi uninstall
 #: --purge`. comms.db is the one SQLite store; chat-address.json is the connector
 #: identity's chat address, written when a chat first gives `startup` its session id, and
