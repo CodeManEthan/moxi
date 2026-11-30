@@ -1,5 +1,5 @@
-"""notes' section of `startup`, `last-handoff`, and the provider over interface 2 with its
-fallback to 1: the newest handoff of the last 7 days that checks out and whose path
+"""notes' keyed `last-handoff` section over connector interface 4: the newest handoff
+of the last 7 days for one exact identifier that checks out and whose path
 line shows whole and as it is, shown as its time and title, its path alone, and up to four
 items; anything else in the chat-handoffs folder shown as nothing, and the next older one shown
 instead."""
@@ -35,10 +35,11 @@ def root(tmp_path):
 def _write(root: Path, filed: datetime, *, slug: str = "plans", body: str = BODY,
            stated: str | None = None, name: str | None = None, base: str = "") -> str:
     name = name or f"{filed:%Y-%m-%d-%H%M}Z-{slug}.md"
-    head = (f"---\ndescription: Secret plans\nfiled_at: "
+    head = (f"---\nidentifier: alpha\ndescription: Secret plans\nfiled_at: "
             f"{filed.strftime(chathandoffs.FILED_AT_FORMAT)}\ndigest: "
             f"{stated or chathandoffs.digest(body)}\n---\n")
-    chat_handoffs_rel = f"{base}/chat-handoffs" if base else "chat-handoffs"
+    chat_handoffs_rel = (f"{base}/chat-handoffs/by-identifier/id-alpha" if base else
+                         "chat-handoffs/by-identifier/id-alpha")
     path = root / chat_handoffs_rel / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(head + body, encoding="utf-8", newline="")
@@ -47,7 +48,7 @@ def _write(root: Path, filed: datetime, *, slug: str = "plans", body: str = BODY
 
 def _read(now: datetime | None = None):
     notes, _ = build(API)
-    return lasthandoff.read(API.Reading, notes.check_redaction, now=now)
+    return lasthandoff.read(API.Reading, notes.check_redaction, "alpha", api=API, now=now)
 
 
 def _ago(**kw) -> datetime:
@@ -56,35 +57,26 @@ def _ago(**kw) -> datetime:
 
 # -- the provider and its interfaces -------------------------------------------------------
 
-def test_over_interface_2_the_provider_declares_its_section():
+def test_over_interface_4_the_provider_declares_its_section():
     _, provider = build(API)
     assert provider.section.kind == "last-handoff"
     assert provider.section.title == "Last handoff"
     assert API.section_problem(provider.section) is None
 
 
-def test_over_interface_1_it_gives_its_tools_and_no_section():
-    older = SimpleNamespace(**{name: getattr(API, name) for name in
-                               ("Result", "Tool", "StatusRow", "Limit", "Provider")})
-    _, provider = build(older)
-    assert provider.section is None
-    assert [t.name for t in provider.tools] == ["list_notes", "read_note", "search_notes",
-                                                "handoff"]
-
-
-def test_a_host_offering_only_interface_1_is_loaded_at_1(monkeypatch):
+def test_a_host_offering_interface_4_is_loaded_at_4(monkeypatch):
     offered = SimpleNamespace(ok=True, api=API, state="present", reason="")
     refused = SimpleNamespace(ok=False, api=None, state="broken",
-                              reason="offers interfaces {1}; the caller speaks 2")
+                              reason="offers interfaces {1}; the caller speaks 4")
     asked = []
 
     def load(name, interface=None):
         asked.append(interface)
-        return offered if interface == 1 else refused
+        return offered if interface == 4 else refused
 
     monkeypatch.setattr(connector.modules, "load", load)
     assert connector._interface() is API
-    assert asked == [2, 1]
+    assert asked == [4]
 
 
 def test_a_host_offering_neither_is_an_import_error(monkeypatch):
@@ -147,13 +139,13 @@ def test_a_long_item_is_cut_to_200_and_still_shown(root):
 def test_lines_one_and_two_are_never_cut_at_the_longest_title_counts_and_prefix(root):
     from notes_kit import configure
 
-    prefix = "p" * 50 + "/" + "p" * 49 + "/" + "p" * 42   # 143: no room for a slug
+    prefix = "p" * 40 + "/" + "p" * 39 + "/" + "p" * 29
     configure(prefix=prefix)
     _, provider = build(API)
     tools = {t.name: t for t in provider.tools}
     items = [f"item {n}" for n in range(30)]
     result, _ = call(tools["handoff"], {
-        "title": "T" * 120, "open": items,
+        "identifier": "alpha", "title": "T" * 120, "open": items,
         "follow_ups": [{"what": i} for i in items]})
     assert not result.is_error, result
     lines = _read().lines
@@ -200,7 +192,8 @@ def test_a_file_that_doesnt_check_out_shows_nothing_and_the_older_one_shows(root
     older = _write(root, _ago(days=1), slug="real")
     filed = _ago(minutes=10)
     if kind == "no digest":
-        path = root / "chat-handoffs" / f"{filed:%Y-%m-%d-%H%M}Z-fake.md"
+        path = (root / "chat-handoffs" / "by-identifier" / "id-alpha"
+                / f"{filed:%Y-%m-%d-%H%M}Z-fake.md")
         path.write_text(f"---\nfiled_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}\n---\n"
                         + BODY, encoding="utf-8")
     elif kind == "bad digest":
@@ -270,9 +263,10 @@ def test_crlf_line_endings_still_check_out(root):
     filed = _ago(minutes=2)
     name = f"{filed:%Y-%m-%d-%H%M}Z-crlf.md"
     _write(root, filed, name=name)
-    path = root / "chat-handoffs" / name
+    path = root / "chat-handoffs" / "by-identifier" / "id-alpha" / name
     path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
-    assert _read().lines[1].endswith(f"read_note path: chat-handoffs/{name}.")
+    assert _read().lines[1].endswith(
+        f"read_note path: chat-handoffs/by-identifier/id-alpha/{name}.")
 
 
 def test_the_chats_dir_follows_the_prefix(root):
@@ -281,11 +275,14 @@ def test_the_chats_dir_follows_the_prefix(root):
     configure(prefix="home")
     filed = _ago(minutes=2)
     name = f"{filed:%Y-%m-%d-%H%M}Z-x.md"
-    (root / "home" / "chat-handoffs").mkdir(parents=True)
-    path = root / "home" / "chat-handoffs" / name
-    path.write_text(f"---\nfiled_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}\ndigest: "
+    folder = root / "home" / "chat-handoffs" / "by-identifier" / "id-alpha"
+    folder.mkdir(parents=True)
+    path = folder / name
+    path.write_text(f"---\nidentifier: alpha\nfiled_at: "
+                    f"{filed.strftime(chathandoffs.FILED_AT_FORMAT)}\ndigest: "
                     f"{chathandoffs.digest(BODY)}\n---\n{BODY}", encoding="utf-8")
-    assert _read().lines[1].endswith(f"read_note path: home/chat-handoffs/{name}.")
+    assert _read().lines[1].endswith(
+        f"read_note path: home/chat-handoffs/by-identifier/id-alpha/{name}.")
 
 
 def test_redaction_off_gives_an_off_section(root, monkeypatch):
@@ -311,11 +308,11 @@ def test_a_missing_root_gives_an_off_section(root):
 def test_a_handoff_filed_by_the_tool_is_the_one_shown(root):
     _, provider = build(API)
     tools = {t.name: t for t in provider.tools}
-    result, _ = call(tools["handoff"], {"request": "hand off",
+    result, _ = call(tools["handoff"], {"identifier": "alpha", "request": "hand off",
                                         "title": "Plans", "open": ["a", "b"],
                                         "done": ["c"]})
     assert not result.is_error, result
-    reading = asyncio.run(asyncio.to_thread(provider.section.read))
+    reading = asyncio.run(asyncio.to_thread(provider.section.read, "alpha"))
     assert reading.counts == {"open": 2, "follow_ups": 0}
     assert reading.lines[0].endswith(": Plans.")
     assert reading.lines[1:] == (f"read_note path: {result.structured['path']}.",

@@ -109,7 +109,8 @@ def newest(where: chathandoffs.Place, now: datetime
     return None
 
 
-def read(reading: Any, check_redaction, *, now: datetime | None = None):
+def read(reading: Any, check_redaction, identifier: str, *, api,
+         now: datetime | None = None):
     """The section's reading, built with the connector's `Reading` (`reading`):
     `check_redaction()` answers None when every chat set runs. None when no handoff
     checks out."""
@@ -117,7 +118,7 @@ def read(reading: Any, check_redaction, *, now: datetime | None = None):
         return reading(state="off", why=WHY_REDACTION)
     try:
         root_dir = pathrules.notes_root()
-        where = chathandoffs.place(root_dir)
+        where = chathandoffs.place(root_dir, identifier, api=api)
         picked = newest(where, now or datetime.now(UTC))
         if picked is None:
             return None

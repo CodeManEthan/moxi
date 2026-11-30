@@ -147,3 +147,19 @@ def test_before_its_start_the_redaction_row_says_so():
 
     _, provider = build(API)
     assert _rows(provider)["redaction"][0] == "warn"
+
+
+def test_status_counts_only_checked_legacy_flat_handoffs(tmp_path):
+    from moxi_notes.connector import chathandoffs
+
+    root = make_root(tmp_path)
+    folder = root / "chat-handoffs"
+    folder.mkdir()
+    body = "\n# Legacy\n"
+    (folder / "2026-11-30-1200Z-legacy.md").write_text(
+        "---\nfiled_at: 2026-11-30T12:00:00Z\n"
+        f"digest: {chathandoffs.digest(body)}\n---\n{body}", encoding="utf-8")
+    (folder / "2026-11-30-1201Z-bad.md").write_text("not a handoff", encoding="utf-8")
+    _, provider = _started()
+    level, text = _rows(provider)["legacy-handoffs"]
+    assert level == "warn" and text.startswith("1 legacy flat handoff")
