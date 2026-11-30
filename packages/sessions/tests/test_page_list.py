@@ -643,6 +643,21 @@ def test_the_start_hooks_of_a_session_with_no_turn_yet_grow_with_it(roots):
                                                          ("not yet", "refused")]
 
 
+def test_an_opened_codex_session_carries_hook_context_before_its_first_turn(roots):
+    r = CodexRollout(roots["codex"], thread_id=tid(5))
+    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
+    r.turn()
+    r.user("turn context", role="developer", kinds=["hooks.additional_context"])
+    r.write()
+    relisting()
+
+    hooks = read("/api/session", f"harness=codex&session={tid(5)}")["start_hooks"]
+
+    assert [(h["event"], h["label"], h["outcome"], h["text"]) for h in hooks] == [
+        (None, None, "added", "the start context")]
+    assert hooks[0]["truncated"] is False and hooks[0]["unknown"] == []
+
+
 def test_an_opened_session_with_nothing_read_is_nulls(roots):
     seeded = seed(roots)
 
@@ -657,7 +672,7 @@ def test_an_opened_session_with_nothing_read_is_nulls(roots):
     assert codex["reply"] == {"at": codex["reply"]["at"], "text": "Done.",
                               "truncated": False}
     assert codex["resume"] == {"command": f"codex resume {tid(1)}", "folder": None}
-    assert codex["prompts"] is None and codex["start_hooks"] is None
+    assert codex["prompts"] is None and codex["start_hooks"] == []
 
     opencode = read("/api/session", f"harness=opencode&session={seeded['opencode']}")
     assert opencode["reply"] is None and opencode["size"] is None

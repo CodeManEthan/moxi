@@ -20,8 +20,9 @@ shape, its limits readings, and the marks of an imported thread.
 * **Spawned threads** (`read_spawns`, `spawn_link`): the child threads a rollout's spawn
   items name, and the parent a spawned thread's line 1 names.
 
-Nothing here judges a line: which records count, and what an import or a missing reading
-means, are the caller's.
+A paginated history's completed `HookPrompt` item is left out because its persisted user
+message gives the same Stop-hook record. Otherwise which records count, and what an
+import or a missing reading means, are the caller's.
 """
 
 from __future__ import annotations
@@ -35,9 +36,9 @@ from typing import Any
 
 from .claude import (SAFE_ID_RE, _count, _said, decode, parse_line, parse_timestamp,
                      stream_entries)
-from .shape import (BAD_STRUCTURE, CODEX, NOT_OBJECT, UNKNOWN, LimitWindow, Limits,
-                    Malformed, Marker, Message, Other, Record, Request, ToolCall,
-                    ToolResult, tool_summary)
+from .shape import (ADDED, BAD_STRUCTURE, CODEX, NOT_OBJECT, REFUSED, UNKNOWN, Hook,
+                    LimitWindow, Limits, Malformed, Marker, Message, Other, Record,
+                    Request, ToolCall, ToolResult, tool_summary)
 from .writer import opening
 
 
@@ -149,6 +150,17 @@ HISTORY_MODES = ("legacy", "paginated")
 #: unknown.
 INJECTED_KINDS = frozenset({"plugins.recommendations", "agents_md.instructions",
                             "environments.environment_context", "generic.turn_aborted"})
+#: The content kind Codex writes on the developer message that carries a hook's added
+#: context. The exact kind is the mark: a developer message without it stays a message.
+HOOK_CONTENT_KIND = "hooks.additional_context"
+#: A Stop hook's block is a user message made only of one or more of these wrappers.
+#: Each wrapper gives one hook record; other text beside the wrappers leaves the whole
+#: message a message.
+HOOK_PROMPT_RE = re.compile(
+    r'<hook_prompt hook_run_id="[^"]+">(?P<text>.*?)</hook_prompt>', re.S)
+#: The fixed openings Codex puts on a call output when a PreToolUse hook refused it.
+HOOK_REFUSAL_OPENINGS = ("Command blocked by PreToolUse hook: ",
+                         "Tool call blocked by PreToolUse hook: ")
 #: The opening tags of the blocks Codex adds as a user message in older rollouts, which
 #: write no content kinds: a role-user message with no kinds that opens with one of these
 #: is injected. Where the kinds are written, they decide alone.
@@ -192,8 +204,12 @@ def _is_legacy(cli_version: Any) -> bool:
 # | `turn_aborted`, `thread_rolled_back`         | marker `turn_aborted`, `rollback`      |
 # | `compacted`, `context_compacted`, and the    | marker `compaction`                    |
 # | `compaction` response items                  |                                        |
+# | a hook-context developer message             | hook `added`                           |
+# | a hook-prompt user message                   | hook `refused` for each prompt         |
 # | `response_item/message`, `reasoning`         | message (`reasoning` for the second)   |
-# | `response_item` call items and their outputs | tool_call, tool_result                 |
+# | `response_item` call items and their outputs | tool_call, tool_result; a refused      |
+# |                                              | output also gives hook `refused`       |
+# | a completed `HookPrompt` item                | nothing (its user message has it)      |
 # | anything else                                | other, `recognised` from the lists     |
 # | a line that is not an object, or a known     | malformed                              |
 # | kind without its payload object              |                                        |
@@ -601,6 +617,10 @@ def _event(common: dict, sub: str, payload: dict, state: State, before: State,
         return [_marker(common, "turn_aborted")]
     if sub == "thread_rolled_back":
         return [_marker(common, "rollback")]
+    if sub == "item_completed":
+        item = payload.get("item")
+        if isinstance(item, dict) and item.get("type") == "HookPrompt":
+            return []
     return [Other(**common, recognised=sub in EVENT_KINDS)]
 
 
@@ -631,10 +651,38 @@ def _injected(payload: dict, role: Any, text: str) -> Any:
     return UNKNOWN
 
 
+def _content_item_kinds(payload: dict) -> Any:
+    """A message's content-item kinds as written, else None."""
+    passthrough = payload.get("internal_chat_message_metadata_passthrough")
+    return (passthrough.get("content_item_kinds")
+            if isinstance(passthrough, dict) else None)
+
+
+def _hook_prompt_texts(text: str) -> tuple[str, ...] | None:
+    """The texts of a user message made only of hook-prompt wrappers, else None."""
+    matches = tuple(HOOK_PROMPT_RE.finditer(text))
+    if not matches:
+        return None
+    position = 0
+    out = []
+    for match in matches:
+        if text[position:match.start()].strip():
+            return None
+        out.append(match.group("text"))
+        position = match.end()
+    return tuple(out) if not text[position:].strip() else None
+
+
 def _item(common: dict, sub: str, payload: dict) -> list[Record]:
     if sub == "message":
         text, kinds = _text_of(payload.get("content"))
         role = _said(payload, "role")
+        if role == "developer" and _content_item_kinds(payload) == [HOOK_CONTENT_KIND]:
+            return [Hook(**common, event=None, label=None, outcome=ADDED, text=text)]
+        prompts = _hook_prompt_texts(text) if role == "user" else None
+        if prompts is not None:
+            return [Hook(**common, event="Stop", label=None, outcome=REFUSED, text=prompt)
+                    for prompt in prompts]
         return [Message(**common, role=role, text=text, content_kinds=kinds,
                         synthetic=False, injected=_injected(payload, role, text))]
     if sub == "reasoning":
@@ -653,9 +701,17 @@ def _item(common: dict, sub: str, payload: dict) -> list[Record]:
         output, is_error = _output(payload)
         extra = {k: v for k, v in common["extra"].items()
                  if k not in ("call_id", "output")}
-        return [ToolResult(**{**common, "extra": extra}, call_id=_said(payload, "call_id"),
-                           output=output, is_error=is_error,
-                           size_bytes=len(output.encode("utf-8", "replace")))]
+        result = ToolResult(**{**common, "extra": extra},
+                            call_id=_said(payload, "call_id"), output=output,
+                            is_error=is_error,
+                            size_bytes=len(output.encode("utf-8", "replace")))
+        refused = (sub in {"function_call_output", "custom_tool_call_output"}
+                   and output.startswith(HOOK_REFUSAL_OPENINGS))
+        if refused:
+            hook = Hook(**common, event="PreToolUse", label=None, outcome=REFUSED,
+                        text=output)
+            return [result, hook]
+        return [result]
     return [Other(**common, recognised=sub in RESPONSE_KINDS)]
 
 
@@ -671,6 +727,8 @@ MARKER_BYTES: dict[str, tuple[bytes, ...]] = {
                b'"thread_rolled_back"', b'"compacted"', b'"context_compacted"',
                b'"compaction"', b'"context_compaction"'),
     "limits": (b'"rate_limits"',),
+    "hook": (HOOK_CONTENT_KIND.encode(), b"<hook_prompt ",
+             *(opening.encode() for opening in HOOK_REFUSAL_OPENINGS)),
 }
 
 #: In legacy mode a request also comes from a `token_count` event.

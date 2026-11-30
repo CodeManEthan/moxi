@@ -197,9 +197,12 @@ OPENED_MAX = 64
 #: The keys of a start hook (`Catalog.start_hooks`), as a window's hook row has them.
 START_HOOK_KEYS = ("time", "event", "label", "outcome", "text", "text_bytes", "truncated")
 
-#: What a line must hold to write a turn's `promptId` or a hook record, so the read of
+#: What a line must hold to open the first turn or write a hook record, so the read of
 #: the start hooks decodes no other line.
-_START_BYTES = (b'"promptId"', *claude.MARKER_BYTES["hook"])
+_START_BYTES = {
+    CLAUDE: (b'"promptId"', *claude.MARKER_BYTES["hook"]),
+    CODEX: (b'"task_started"', *codex.MARKER_BYTES["hook"]),
+}
 
 
 # --- what a catalog hands out ---------------------------------------------------------------
@@ -661,8 +664,7 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
 
 @dataclass(frozen=True)
 class Start:
-    """What one read of a Claude Code transcript found of the hooks before its first
-    turn.
+    """What one read of a session record found of the hooks before its first turn.
 
     * `dev`, `ino`, `size`, `mtime_ns`: the file, from the handle the read opened.
     * `offset`: the byte just after the last line read.
@@ -672,6 +674,7 @@ class Start:
       the first turn; no later line can add a start hook.
     * `hooks`: each hook record before that line as a row (`START_HOOK_KEYS`, plus
       `unknown`), its text cut at `TEXT_MAX` bytes.
+    * `state`: the Codex mapper state after the last line read; None for Claude Code.
     """
 
     dev: int
@@ -682,6 +685,7 @@ class Start:
     digest: bytes
     settled: bool
     hooks: tuple[dict[str, Any], ...]
+    state: dict[str, Any] | None = None
 
     @property
     def stamp(self) -> tuple[int, int, int, int]:
@@ -696,8 +700,8 @@ def _start_row(record: Any) -> dict[str, Any]:
 
 
 def read_start(listed: Listed, kept: Start | None = None) -> Start:
-    """The hook records of a Claude Code transcript before the first line that writes a
-    `promptId`, among its complete lines.
+    """The hook records before a Claude Code transcript's first `promptId` or a Codex
+    rollout's first `task_started`, among its complete lines.
 
     With the `Start` of an earlier read of the same path, a file whose device, inode,
     size and mtime are the kept ones is not read. One that is the same device and inode,
@@ -719,9 +723,13 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                     and kept.size <= end):
                 held = _still(fh, kept.offset, kept.digest)
             if held is not None and kept.settled:
-                return Start(*stamp, kept.offset, kept.digest, kept.settled, kept.hooks)
+                return Start(*stamp, kept.offset, kept.digest, kept.settled, kept.hooks,
+                             kept.state)
             offset, hooks, before = ((kept.offset, list(kept.hooks), held)
                                      if held is not None else (0, [], b""))
+            codex_state = (codex.State.from_json(kept.state)
+                           if held is not None and kept.state is not None
+                           else codex.State(session_id=source.session_id))
             settled = False
             fh.seek(offset)
             while offset < end:
@@ -731,19 +739,27 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                 position = offset
                 offset += len(line)
                 before = _behind(before, line)
-                if not any(mark in line for mark in _START_BYTES):
+                if not any(mark in line for mark in _START_BYTES[source.harness]):
                     continue
-                _request, records, turn = claude.line_records(
-                    line, position={"line": None, "offset": position},
-                    session_id=source.session_id, agent_id=source.agent_id)
-                if turn is not None:
-                    settled = True
+                if source.harness == CLAUDE:
+                    _request, records, turn = claude.line_records(
+                        line, position={"line": None, "offset": position},
+                        session_id=source.session_id, agent_id=source.agent_id)
+                    settled = turn is not None
+                else:
+                    records, codex_state = codex.line_records(
+                        line, position={"line": None, "offset": position},
+                        state=codex_state, agent_id=source.agent_id)
+                    settled = any(isinstance(record, Marker)
+                                  and record.marker == "turn_start" for record in records)
+                if settled:
                     break
                 hooks.extend(_start_row(r) for r in records if r.kind == "hook")
     except OSError as exc:
         raise Unreadable(
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
-    return Start(*stamp, offset, _digest(before), settled, tuple(hooks))
+    state = codex_state.to_json() if source.harness == CODEX else None
+    return Start(*stamp, offset, _digest(before), settled, tuple(hooks), state)
 
 
 # --- a subagent's times ----------------------------------------------------------------------
@@ -1485,11 +1501,11 @@ class Catalog:
         return found
 
     def start_hooks(self, entry: Entry) -> list[dict[str, Any]] | None:
-        """The hook records of a Claude Code session before its first turn
+        """The hook records of a Claude Code or Codex session before its first turn
         (`read_start`), oldest first; kept for at most `OPENED_MAX` sessions, least
-        recently used dropped. None for Codex and OpenCode, since hook records are read
-        from Claude Code only, and when the read failed, which keeps nothing new."""
-        if entry.harness != CLAUDE:
+        recently used dropped. None for OpenCode, whose record marks none, and when the
+        read failed, which keeps nothing new."""
+        if entry.harness not in (CLAUDE, CODEX):
             return None
         path = entry.path
         with self._lock:
