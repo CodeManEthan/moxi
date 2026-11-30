@@ -36,10 +36,10 @@ test("the themes: plain is the default, and midnight-neon keeps calm-workbench a
 test("every token is a --moxi- property on :root, each colour the default theme's light and dark values", () => {
   const css = themeCss(tokens);
   const names = properties(css, ":root");
-  assert.equal(names.length, 50);
+  assert.equal(names.length, 51);
   assert.deepEqual(names.map(([name]) => name), Object.keys(tokens).filter((name) => !name.startsWith("$")));
   const colours = names.filter(([, value]) => value.startsWith("light-dark("));
-  assert.equal(colours.length, 43);
+  assert.equal(colours.length, 44);
   for (const [name, value] of colours) {
     const values = tokens[name].$extensions.moxi.sets;
     assert.equal(value, `light-dark(${values["plain-day"]}, ${values["plain-night"]})`, name);
@@ -56,7 +56,7 @@ test("each other theme has one block of its colours, after :root, where the root
   assert.ok(css.indexOf(':root[data-theme-name="midnight-neon"] {') > css.indexOf(":root {"));
   assert.doesNotMatch(css, /data-theme-name="plain"/);
   const block = properties(css, ':root[data-theme-name="midnight-neon"]');
-  assert.equal(block.length, 43);
+  assert.equal(block.length, 44);
   assert.deepEqual(block.map(([name]) => name),
                    Object.keys(tokens).filter((name) => tokens[name].$type === "color"));
   for (const [name, value] of block) {
@@ -75,7 +75,7 @@ test("the header names every theme and its sets, the default first", () => {
 test("midnight-neon lost nothing: every colour it had keeps its two values", () => {
   const before = {
     bg: ["#f6f4f1", "#0a0918"], "bg-sunken": ["#efece7", "#0f0d22"], "bg-raised": ["#fffefd", "#141228"],
-    "bg-hover": ["#f1eee9", "#1b1836"], border: ["#e4dfd7", "#2a2650"], "border-strong": ["#8f877c", "#6e63a0"],
+    "bg-hover": ["#f1eee9", "#1b1836"], track: ["#e4dfd7", "#2a2650"], "border-strong": ["#847c70", "#7369a3"],
     text: ["#1e1a22", "#eeeaf8"], "text-dim": ["#4f4856", "#aca5cb"], "text-faint": ["#686170", "#8f88b4"],
     accent: ["#5a3ccf", "#a78bfa"], "accent-soft": ["#efebfc", "#211a44"], error: ["#a63a26", "#ff7461"],
     "error-soft": ["#fcede9", "#2b1424"], warn: ["#94520f", "#ff9f45"], "warn-soft": ["#fcf0e3", "#2a1b14"],

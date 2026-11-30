@@ -261,7 +261,7 @@ Each draws what its attributes carry and reads nothing, in the theme's colours o
 | `value` | The used part, `value` of `max`, held to the bar. Unset or not a number, the bar is empty and reports no value. |
 | `max` | The bar's whole: 100 when unset, not a number or not above 0. |
 | `tick` | A mark across the bar on the same scale, such as how much of a window's time has gone, in `--moxi-text` edged in `--moxi-bg`. Unset, none is drawn. |
-| `tone` | `warn`, `error` or `faint` draws the used part in `--moxi-warn`, `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`. The bar's ground is `--moxi-border`. |
+| `tone` | `warn`, `error` or `faint` draws the used part in `--moxi-warn`, `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`. The bar's ground is `--moxi-track`. |
 | `label` | The bar's accessible name. Unset, the label's text names it. |
 | its children | The label, after the bar: small, dim, cut with an ellipsis. |
 

@@ -375,7 +375,7 @@ button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset:
 *, *::before, *::after { box-sizing: border-box; }
 .m { display: contents; }
 .bar { position: relative; flex: none; width: var(--moxi-meter-width, 72px); height: var(--moxi-meter-height, 6px);
-       border-radius: 3px; background: var(--moxi-border); }
+       border-radius: 3px; background: var(--moxi-track); }
 .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: inherit; background: var(--moxi-text-dim); }
 .tone-warn .fill { background: var(--moxi-warn); }
 .tone-error .fill { background: var(--moxi-error); }

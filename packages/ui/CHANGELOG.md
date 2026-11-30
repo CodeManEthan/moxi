@@ -2,6 +2,10 @@
 
 ## 0.2.9 (unreleased)
 
+- Every page's existing borders are now visible: `border` and `border-strong` hold
+  3:1 against all four page backgrounds. The plain theme now distinguishes raised
+  surfaces from the page, and the new quiet `track` token keeps meter and chart grounds
+  at their former colour.
 - The shell treats `/m/ui/box/<state>/<id>` as Home. `resume`, `name` and `project` are
   the states, and the id is one encoded segment. The band shows Home current and the
   page is Home's. A state the box has no name for, or an id missing, is not Home.
