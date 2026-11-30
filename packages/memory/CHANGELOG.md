@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- Setup names harnesses from the core harness table, including names added or changed in
+  Moxi's settings.
 - The connector's `search_memory` and `recall` answers now carry every displayed fact
   in their structured values and render their text from those values. Search hits add
   `at_shown` and `line`; both answers add `source` and `unscanned`. Raw hit times use ISO
