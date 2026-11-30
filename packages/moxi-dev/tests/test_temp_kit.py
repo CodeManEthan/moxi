@@ -21,8 +21,7 @@ from moxi_dev import temp
 from moxi_dev.temp import FENCED_ENV, TEMP_ENV, TEMPROOT_ENV
 from moxi_dev.testing import DURATIONS_ENV
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="the fake machine is a Linux one")
+LINUX = sys.platform.startswith("linux")
 
 
 class FakeMachine:
@@ -304,6 +303,7 @@ def _ram_or_skip(lines: list[str]) -> None:
 
 
 @pytest.mark.live
+@pytest.mark.skipif(not LINUX, reason="uses Linux's live RAM temp root")
 def test_live_a_ram_run_uses_shm_and_leaves_nothing(pytester):
     child = _live_child(pytester, "ram")
     basetemp, process_dir, lines = _read_dirs(child)
@@ -316,6 +316,7 @@ def test_live_a_ram_run_uses_shm_and_leaves_nothing(pytester):
 
 
 @pytest.mark.live
+@pytest.mark.skipif(not LINUX, reason="uses Linux's live RAM temp root")
 def test_live_a_killed_run_is_swept_by_the_next(pytester):
     child = _live_child(pytester, "ram", hang=True)
     try:
@@ -336,6 +337,7 @@ def test_live_a_killed_run_is_swept_by_the_next(pytester):
 
 
 @pytest.mark.live
+@pytest.mark.skipif(not LINUX, reason="uses Linux's live disk temp root")
 def test_live_a_disk_runs_short_dirs_are_in_var_tmp_and_go(pytester):
     child = _live_child(pytester, "disk")
     _, process_dir, lines = _read_dirs(child)

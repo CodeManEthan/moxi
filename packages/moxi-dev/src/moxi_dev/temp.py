@@ -195,22 +195,46 @@ def _writable_dir(path: str) -> bool:
 
 
 def _same_path(one: str, other: str) -> bool:
-    return _normalized_path(one) == _normalized_path(other)
+    if os.path.exists(one) and os.path.exists(other):
+        try:
+            return os.path.samefile(one, other)
+        except OSError:
+            pass
+    return _path_identity(one) == _path_identity(other)
 
 
 def _normalized_path(path: str) -> str:
-    """`path` made absolute with symlinks resolved and the system's case rules."""
+    """`path` made absolute with symlinks resolved and Windows case normalized."""
     return os.path.normcase(os.path.realpath(path))
 
 
-def _contains_path(parent: str, child: str) -> bool:
-    """Whether `parent` is `child` or one of its ancestors, by real path."""
-    parent = _normalized_path(parent)
-    child = _normalized_path(child)
+def _path_identity(path: str) -> tuple[int, int, tuple[str, ...]] | tuple[str]:
+    """The existing ancestor's identity and the path below it, if any."""
+    current = os.path.realpath(path)
+    remaining: list[str] = []
+    while not os.path.exists(current):
+        parent, name = os.path.split(current)
+        if parent == current:
+            return (_normalized_path(path),)
+        remaining.append(os.path.normcase(name))
+        current = parent
     try:
-        return os.path.commonpath((parent, child)) == parent
-    except ValueError:
-        return False
+        found = os.stat(current)
+    except OSError:
+        return (_normalized_path(path),)
+    return found.st_dev, found.st_ino, tuple(reversed(remaining))
+
+
+def _contains_path(parent: str, child: str) -> bool:
+    """Whether `parent` is `child` or one of its ancestors, by identity."""
+    current = os.path.abspath(child)
+    while True:
+        if _same_path(parent, current):
+            return True
+        ancestor = os.path.dirname(current)
+        if ancestor == current:
+            return False
+        current = ancestor
 
 
 # --- room for a ram run ------------------------------------------------------------------

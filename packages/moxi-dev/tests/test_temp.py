@@ -195,11 +195,26 @@ def test_a_symlink_to_a_shared_root_is_refused(machine, tmp_path, needs_symlinks
         temp.choose({}, basetemp=str(link), where=machine.places())
 
 
-@pytest.mark.skipif(os.path.normcase("A") == "A", reason="the system preserves path case")
-def test_a_shared_root_basetemp_is_compared_with_the_systems_case_rules(machine):
-    changed_case = str(machine.system).swapcase()
-    with pytest.raises(temp.TempError, match="is the shared temp root"):
-        temp.choose({}, basetemp=changed_case, where=machine.places())
+def test_shared_basetemps_follow_the_filesystems_case_rules(machine, monkeypatch):
+    alias = machine.system.with_name(machine.system.name.swapcase())
+    if not alias.is_dir():
+        pytest.skip("the filesystem distinguishes names by case")
+    monkeypatch.setattr(temp, "_user", lambda: "tester")
+    container = machine.system / "pytest-of-tester"
+    container.mkdir()
+    for candidate, message in ((alias, "is the shared temp root"),
+                               (alias / container.name, "is pytest's shared container")):
+        with pytest.raises(temp.TempError, match=message):
+            temp.choose({}, basetemp=str(candidate), where=machine.places())
+
+
+def test_paths_that_differ_by_case_stay_distinct(machine):
+    other = machine.system.with_name(machine.system.name.swapcase())
+    if other.exists():
+        pytest.skip("the filesystem ignores case in names")
+    other.mkdir()
+    chosen = temp.choose({}, basetemp=str(other), where=machine.places())
+    assert chosen.source == temp.BY_BASETEMP and chosen.basetemp == str(other)
 
 
 def test_the_setting_overrides_another_temproot_and_says_so(machine, tmp_path):
