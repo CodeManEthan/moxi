@@ -246,8 +246,14 @@ def version_text(binary: str) -> str | None:
 
 def major_version(text: str | None) -> int | None:
     """The major version in `version_text`'s line (its first `N.N.N`), or None."""
-    found = re.search(r"(\d+)\.\d+\.\d+", text or "")
-    return int(found.group(1)) if found else None
+    found = version_number(text)
+    return int(found.split(".", 1)[0]) if found else None
+
+
+def version_number(text: str | None) -> str | None:
+    """The first `N.N.N` in `version_text`'s line, or None."""
+    found = re.search(r"\d+\.\d+\.\d+", text or "")
+    return found.group(0) if found else None
 
 
 @dataclass
@@ -1063,9 +1069,10 @@ def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
     if major == 1:
         return moxi_doctor.Row(MODULE, name, "ok", f"{binary}, OpenCode {text}")
     if major is not None and major >= 2:
+        version = version_number(text) or text
         return moxi_doctor.Row(
             MODULE, name, "fail",
-            f"{binary} is OpenCode {text}: OpenCode 2 doesn't load turns' plugin, so "
+            f"{binary} is OpenCode {version}: OpenCode 2 doesn't load turns' plugin, so "
             f"its tool calls run unguarded; turns is measured on OpenCode {MEASURED}",
             fix)
     if major is not None:

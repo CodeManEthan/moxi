@@ -685,18 +685,20 @@ def test_the_major_version_is_read_from_either_form():
     assert opencode.major_version(None) is None
 
 
-@pytest.mark.parametrize(("text", "state"), [
-    ("1.19.6", "ok"),
-    ("opencode v2.4.3", "fail"),
-    ("0.9.1", "warn"),
-    (None, "warn"),
-    ("opencode dev", "warn"),
+@pytest.mark.parametrize(("text", "state", "detail"), [
+    ("1.19.6", "ok", "/x/opencode, OpenCode 1.19.6"),
+    ("opencode v2.4.3", "fail", "/x/opencode is OpenCode 2.4.3"),
+    ("0.9.1", "warn", "/x/opencode is OpenCode 0.9.1"),
+    (None, "warn", "/x/opencode didn't say its version"),
+    ("opencode dev", "warn", "/x/opencode printed 'opencode dev'"),
 ])
-def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text, state):
+def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text, state,
+                                                              detail):
     monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
     monkeypatch.setattr(opencode, "version_text", lambda binary: text)
     row = opencode.rows()[0]
     assert row.state == state
+    assert detail in row.detail
     if state == "fail":
         assert "OpenCode 2 doesn't load turns' plugin" in row.detail
         assert "unguarded" in row.detail
