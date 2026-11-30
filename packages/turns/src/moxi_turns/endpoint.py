@@ -832,10 +832,10 @@ class Endpoint:
             self._cond.notify_all()
 
     def turn_ended(self, turn_id: str | None, outcome: str, *,
-                   answer: str | None = None) -> None:
+                   answer: str | None = None, error: str | None = None) -> None:
         """The open main-loop turn ended with `outcome` (one of `results.OUTCOMES`).
-        `answer` is the turn's final text where the harness gives it; every delivery the
-        turn took ends with it."""
+        `answer` is the turn's final text where the harness gives it, and `error` its
+        one-line error where it gives one; every delivery the turn took ends with it."""
         if outcome not in OUTCOMES:
             log.warning("turn %s ended with outcome %r, not one of %s; it counts as "
                         "error", turn_id, outcome, ", ".join(OUTCOMES))
@@ -848,6 +848,7 @@ class Endpoint:
                 log.warning("turn %s ended while no turn was open; ignored", turn_id)
                 return
             turn.answer = answer
+            turn.error = error
             if turn_id is not None and turn.turn_id is not None and turn_id != turn.turn_id:
                 log.warning("turn %s ended while the ledger held turn %s open; the open "
                             "one ends", turn_id, turn.turn_id)
@@ -1926,14 +1927,14 @@ class Endpoint:
             turn.ended_held = True   # its TurnEnded waits with its TurnStarted
             return
         outcome = turn.outcome or "error"
-        ended = Ended(turn.turn_id, outcome, answer=turn.answer)
+        ended = Ended(turn.turn_id, outcome, answer=turn.answer, error=turn.error)
         for delivery_id in [turn.delivery_id, *turn.steered]:
             d = self._deliveries.get(delivery_id) if delivery_id else None
             if d is not None and d.state != _DONE:
                 self._settle(d, ended=ended)
         self._last_closed = turn
         self._emit(TurnEnded(turn.turn_id, turn.session_id, turn.turn_number, outcome,
-                             self._turn_deliveries(turn), turn.command))
+                             self._turn_deliveries(turn), turn.command, turn.error))
         self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome))
 
     def _turn_started(self, turn: Turn) -> TurnStarted:

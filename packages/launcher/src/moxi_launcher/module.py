@@ -16,7 +16,8 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: launched session; and `slots_here`, whether tmux slots run on this machine.
 #: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
 #: `continue_headless`, a headless resume with the stored values and stamps; `run_log`, a
-#: launch's run log; `end_headless`, which ends a headless launch's whole process tree;
+#: launch's run log; `turn_result_path`, where its adapter records the latest turn;
+#: `end_headless`, which ends a headless launch's whole process tree;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
 #: get) and `settable_rows` (every row a request may type or leave out).
 INTERFACES = frozenset({1, 2, 3, 4})

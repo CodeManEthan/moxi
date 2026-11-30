@@ -64,7 +64,7 @@ VALUES = {
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
-    "ended": ("delivery", "ref", "turn_id", "outcome", "answer"),
+    "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error"),
     "ran": ("new_session_id", "shells"),
     "failed": ("reason",),
     "passed": (),
@@ -90,7 +90,7 @@ NOTIFICATIONS = {
     "turn.started": ("turn_id", "session_id", "turn_number", "deliveries", "command"),
     "turn.steered": ("turn_id", "session_id", "delivery"),
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
-                   "command"),
+                   "command", "error"),
     "session.gone": ("reason",),
 }
 
@@ -169,7 +169,7 @@ SAMPLES = [
     results.Refused("draft", "d1", "r1"),
     results.Refused("rate"),
     results.Lost("expired: no word", "d1", "r1"),
-    results.Ended("t", "answer", "d1", None),
+    results.Ended("t", "error", "d1", None, error="429 Too Many Requests"),
     results.Ran("s2"),
     results.Ran(None, results.Shells(("b1",), (results.LeftShell("b2", "timeout"),
                                     results.LeftShell(None, results.SHELL_UNLISTED)), complete=False)),
@@ -189,6 +189,7 @@ NOTE_SAMPLES = [
     results.TurnSteered("t", "s", results.DeliveryRef("d2", "r2")),
     results.TurnEnded("t", "s", 1, "answer", (results.DeliveryRef("d1", "r1", "opened"),
                                         results.DeliveryRef("d2", None, "steered"))),
+    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests"),
     results.Gone("the session ended"),
 ]
 

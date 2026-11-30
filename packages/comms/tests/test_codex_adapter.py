@@ -701,10 +701,10 @@ def headless(launch, monkeypatch):
     return build
 
 
-def brief_turn_ends(adapter, outcome="answer"):
+def brief_turn_ends(adapter, outcome="answer", *, error=None):
     """The brief's turn ends `outcome`, and the adapter has seen it."""
     assert wait_until(lambda: adapter.exit_watch.turn_running)
-    adapter.fake.end_turn(outcome)
+    adapter.fake.end_turn(outcome, error=error)
     assert wait_until(lambda: adapter.exit_watch.brief_outcome == outcome)
 
 
@@ -781,6 +781,34 @@ def test_a_brief_turn_that_ends_otherwise_than_answer_fails_the_brief(rig, headl
     assert adapter.fake.agents_calls == 1
     assert adapter.ended[0][0] == "brief-failed"
     assert adapter.ended[0][2] == f"the brief's turn ended {outcome}"
+
+
+def test_a_brief_turn_error_keeps_the_harness_error(rig, headless):
+    adapter = headless()
+    recorded = []
+    adapter._record_turn_result = lambda outcome, error=None, **facts: recorded.append(
+        (outcome, error, facts))
+    brief_turn_ends(adapter, "error", error="429 Too Many Requests")
+    assert adapter.headless_step() is None
+    assert adapter.headless_step() == "brief-failed"
+    assert recorded[-1] == ("error", "429 Too Many Requests",
+                            {"phase": "brief", "brief_completed": False})
+    assert adapter.ended[0][2] == "429 Too Many Requests"
+
+
+def test_a_later_turn_error_replaces_the_completed_brief_result(rig, headless):
+    adapter = headless()
+    recorded = []
+    adapter._record_turn_result = lambda outcome, error=None, **facts: recorded.append(
+        (outcome, error, facts))
+    brief_turn_ends(adapter)
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("error", error="server_overloaded")
+    assert wait_until(lambda: len(recorded) == 2)
+    assert recorded == [
+        ("answer", None, {"phase": "brief", "brief_completed": True}),
+        ("error", "server_overloaded", {"phase": "later", "brief_completed": True}),
+    ]
 
 
 def test_a_session_not_found_within_the_ready_bound_fails_the_brief(rig, headless):

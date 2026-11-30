@@ -59,14 +59,25 @@ hand-off reads `state: done`, else `continuing` as a cut-off, reason
 cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
 `wall-clock-loop`; a hand-off that reads `state: left`, `continuing` `left`, and the
 third such hand-off in a row that no wrap-up asked for `failed` `hand-off-loop`; status
-0, or a slot run's end (which has no status), `done`; non-zero while usage reads a window
-of its harness at its limit, `continuing` as a cut-off; other non-zero, `failed`
-`exit <n>` (or `signal <n>`). A continuation starts fresh with the brief and the last
-run's hand-off when it wrote one. A run is ended only by its one `ended` event, written
-by a live process that saw it end; one gone with no such event and no live waiter is
-`lost`, headless or slot. A cut-off writes a `cut-off` event naming its reason, `limit`
-or `wall-clock` (with the bound, where it came from, `job` or `entry`, and who ended the
-run).
+0, or a slot run's end (which has no status), `done` only when the brief turn completed;
+`brief-failed`, a host stopped before that completion, or a later harness turn ending in
+error before the session ends, `failed` with the turn's error; a turn error reported as
+HTTP 429 or 529, `server_overloaded`, at capacity, overloaded, or the harness's own
+rate-limit error, `waiting` for another launch under the same job id and a fresh brief,
+through five attempts; non-zero
+while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
+non-zero, `failed` `exit <n>` (or `signal <n>`). A continuation starts fresh with the
+brief and the last run's hand-off when it wrote one. A run is ended only by its one
+`ended` event, written by a live process that saw it end; one gone with no such event and
+no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event naming its
+reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or `entry`, and
+who ended the run).
+
+Each retry writes an event with the attempt, error and delay. Its rotation entry launches
+nothing new during that delay: 60 seconds for the first rate-limited attempt, doubling
+to at most 900 seconds. A launch whose brief turn completes resets the entry's delay. An
+adapter that cannot identify a turn error as rate-limited reports an ordinary failure,
+which is never retried and never releases jobs waiting with `--after`.
 
 A command job never continues: status 0 is `done`; non-zero, a signal, `spawn-failed`, a
 wall clock or a lost waiter is `failed`, told with its first argv words and run log. Its
@@ -100,7 +111,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -135,6 +146,11 @@ COMMANDS_MAX = (1, 32)
 COMMANDS_MAX_DEFAULT = 4
 COMMAND_WALL_CLOCK_S = (60, 86400)
 COMMAND_WALL_CLOCK_DEFAULT_S = 14400
+#: A rate-limited brief gets this many total attempts. Its lane waits from the first
+#: delay, doubling to the cap until a brief completes on that lane.
+BRIEF_ATTEMPTS = 5
+BRIEF_BACKOFF_S = 60
+BRIEF_BACKOFF_MAX_S = 900
 #: Characters whose meaning in `cmd.exe` prevents a batch file from preserving an argv
 #: word boundary. Plain spaces are safe because `subprocess.list2cmdline` quotes them.
 BATCH_ARGV_SPECIAL = frozenset('&|<>^%!"()\r\n')
@@ -160,7 +176,8 @@ HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy", "perso
          "harness-not-in-rotation", "no-entry-accepts")
 #: The holds that are no stall: a job held by hand, behind its chain or by a busy folder
 #: waits on a person or a job, not on room or an entry, so it is never stall-told.
-NOT_STALLS = ("held", "after", "after-failed", "after-unknown", "folder-busy")
+NOT_STALLS = ("held", "after", "after-failed", "after-unknown", "folder-busy",
+              "backoff")
 
 
 @dataclass(frozen=True)
@@ -320,7 +337,7 @@ class _Tick:
                 self._start(job, item, request_id=request_id)
                 return
             new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
-                         env=self.env)
+                         env=self.env, at=self.at)
             self._settled(new)
             return
         if row.state == "failed":
@@ -344,7 +361,7 @@ class _Tick:
             end = end_at_bound(self.conn, row)
         if end is not None:
             self._settled(settle(self.conn, job, row, end, room_api=self.room_api,
-                                 env=self.env))
+                                 env=self.env, at=self.at))
 
     def _settled(self, job: queue_store.Job | None) -> None:
         if job is None:
@@ -495,6 +512,9 @@ class _Tick:
                 continue
             for item in mine:
                 if not item.takes(job.work):
+                    continue
+                if until := lane_backoff(self.conn, item.name, at=self.at):
+                    reasons.append(f"backoff {item.name} until {store.stamp(until)}")
                     continue
                 refused_row = row_refused(job, item, self.found)
                 if refused_row:
@@ -778,9 +798,12 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     if not first and run["n"] > 1:
         # The run before this one: on a launch made again with its request id, the job's
         # runs already hold this run, so it is not the last of them.
-        last_handoff = handoff_path(job, {"n": run["n"] - 1})
-        if last_handoff.is_file():
-            typed["handoff"] = str(last_handoff)
+        prior = (job.runs[int(run["n"]) - 2]
+                 if len(job.runs) >= int(run["n"]) - 1 else {})
+        if (prior.get("end") or {}).get("outcome") != "rate-limited":
+            last_handoff = handoff_path(job, {"n": run["n"] - 1})
+            if last_handoff.is_file():
+                typed["handoff"] = str(last_handoff)
     if not catalog.plain(item.harness) or plain.not_carried(item.harness, "posture") is None:
         typed["posture"] = "go"
     for row in queue.TYPED_ROWS:
@@ -1094,7 +1117,8 @@ def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick") -> dict[str, A
 
 def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
            end: Mapping[str, Any], *, room_api: Any = ...,
-           env: Mapping[str, str] | None = None) -> queue_store.Job | None:
+           env: Mapping[str, str] | None = None,
+           at: datetime | None = None) -> queue_store.Job | None:
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
     `launching` or `running` (another settled it)."""
     runs = [dict(r) for r in job.runs]
@@ -1102,12 +1126,29 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     request_id = run.get("request_id") or job.request_id
     harness = run.get("harness") or (row.harness if row else None)
     status, signal = end.get("status"), end.get("signal")
+    moment = at or datetime.now(timezone.utc)
     lost_before = sum(1 for r in runs[:-1] if (r.get("end") or {}).get("outcome") == "lost")
     log_words = f" Run log: {_run_log(request_id, env)}." if request_id else ""
     tell, behind = None, False
     cut: dict[str, Any] | None = None
     moved = None if job.is_command else off_branch(run)
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
+    turn_result = None
+    if not job.is_command and request_id:
+        from . import brief
+
+        recorded = brief.read(str(request_id), env=env)
+        if recorded is not None:
+            turn_result = recorded
+        elif handoff.state is not None and (row is None or not brief.wrapped_headless(row.argv)):
+            turn_result = brief.Result(completed=True, brief_completed=True)
+        elif not end.get("lost") or (row is not None and brief.wrapped_headless(row.argv)):
+            turn_result = brief.from_end(
+                str(request_id), argv=row.argv if row is not None else (), status=status,
+                signal=signal, slot=bool(end.get("slot")), env=env)
+    retry_attempt = 0
+    retry_delay = 0
+    retry_until: datetime | None = None
     if moved:
         state, reason, outcome = "failed", "off-branch", "off-branch"
         tell, behind = f"failed (off-branch: {moved}).", True
@@ -1116,6 +1157,23 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     elif job.is_command and end.get("lost"):
         state, reason, outcome = "failed", "lost", "lost"
         tell, behind = "failed (lost: its waiter ended without writing an end).", True
+    elif (turn_result is not None and not turn_result.completed
+          and turn_result.reported):
+        retry_attempt = 1 + sum(
+            1 for prior in runs[:-1]
+            if (prior.get("end") or {}).get("outcome") == "rate-limited")
+        failure_cause = ("brief-failed" if turn_result.phase == "brief"
+                         else "turn-failed")
+        if turn_result.rate_limited and retry_attempt < BRIEF_ATTEMPTS:
+            state, reason, outcome = "waiting", "rate-limited", "rate-limited"
+            entry = str(run.get("entry") or job.entry or "")
+            streak = 0 if turn_result.brief_completed else lane_retry_streak(conn, entry)
+            retry_delay = min(BRIEF_BACKOFF_S * (2 ** streak),
+                              BRIEF_BACKOFF_MAX_S)
+            retry_until = moment + timedelta(seconds=retry_delay)
+        else:
+            state, reason, outcome = "failed", failure_cause, failure_cause
+            tell, behind = f"failed ({failure_cause}: {turn_result.error}).", True
     elif end.get("lost"):
         outcome = "lost"
         if lost_before:
@@ -1162,7 +1220,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
                 tell, behind = ("failed (hand-off-loop: 3 runs in a row handed off "
                                 "without being asked).", True)
-    elif status == 0 or end.get("slot"):
+    elif job.is_command and status == 0:
+        state, reason, outcome = "done", None, "done"
+    elif turn_result is not None and turn_result.completed:
         state, reason, outcome = "done", None, "done"
     elif not job.is_command and harness and (
             limit := room.limit_reached(harness, api=room_api)) is not None:
@@ -1180,10 +1240,20 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                       "at": end.get("at") or store.now(),
                       **({"reason": cut["reason"]} if cut else {}),
                       **({"by": cut["by"]} if cut and "by" in cut else {})}
+        if turn_result is not None and turn_result.error:
+            run["end"]["error"] = turn_result.error
         if end.get("cause") == waiter.WALL_CLOCK and not cut:
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
                                              "request_id": request_id})]
+    if turn_result is not None and turn_result.brief_completed:
+        events.append(queue_store.NewEvent("brief-completed", {
+            "entry": run.get("entry") or job.entry, "request_id": request_id}))
+    if retry_until is not None:
+        events.append(queue_store.NewEvent("retry", {
+            "entry": run.get("entry") or job.entry, "request_id": request_id,
+            "attempt": retry_attempt, "error": turn_result.error,
+            "delay_s": retry_delay, "until": store.stamp(retry_until)}))
     if cut:
         events.append(queue_store.NewEvent("cut-off", {**cut, "request_id": request_id}))
     if tell:
@@ -1202,14 +1272,44 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         events += notices(conn, job, text, f"{outcome}:{job.seq}:{request_id}",
                           behind=behind)
     changes: dict[str, Any] = {"state": state, "reason": reason, "runs": runs}
-    if state == "continuing":
+    if state in ("continuing", "waiting"):
         changes["settings"] = {k: v for k, v in job.settings.items()
                                if k != "waits_since"}
     new = queue_store.update(conn, job.seq, expect=("launching", "running"),
-                             events=events, **changes)
+                             events=events, at=store.stamp(moment), **changes)
     if new is not None and state == "done":
         _chain_done(conn, new)
     return new
+
+
+def lane_retry_streak(conn, entry: str) -> int:
+    """The retries on `entry` since its latest completed brief."""
+    count = 0
+    for event in queue_store.events_log(conn):
+        if event.detail.get("entry") != entry:
+            continue
+        if event.kind == "brief-completed":
+            break
+        if event.kind == "retry":
+            count += 1
+    return count
+
+
+def lane_backoff(conn, entry: str, *, at: datetime | None = None) -> datetime | None:
+    """The future retry hold on `entry`, or None when it is reset or elapsed."""
+    moment = at or datetime.now(timezone.utc)
+    for event in queue_store.events_log(conn):
+        if event.detail.get("entry") != entry \
+                or event.kind not in ("brief-completed", "retry"):
+            continue
+        if event.kind == "brief-completed":
+            return None
+        try:
+            until = store.parse_time(str(event.detail["until"]))
+        except (KeyError, TypeError, ValueError):
+            return None
+        return until if until > moment else None
+    return None
 
 
 def wall_clock_cutoffs() -> int:

@@ -1281,7 +1281,7 @@ __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_E
            "LaunchResult", "NoDirectory", "Refusal", "ReplayRequest", "Replayed", "Running",
            "ScratchRecycle", "ScratchRoot", "check", "child_env", "exit_code", "exit_session", "fork",
            "launch", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
-           "release_hold", "running", "settable_rows", "slots_here"]
+           "release_hold", "running", "settable_rows", "slots_here", "turn_result_path"]
 
 
 #: What `end_headless` did (`headless.Ended`), and its outcomes.
@@ -1305,6 +1305,17 @@ def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
     """Interface 4: the run log of the launch `request_id`, where a headless launch's
     output goes. Its path, whether or not it exists yet."""
     return targets.run_log(request_id, env)
+
+
+def turn_result_path(request_id: str | None = None,
+                     env: Mapping[str, str] | None = None) -> Path | None:
+    """Interface 4: the latest harness-turn result for `request_id`, or for the launch
+    in the current environment when omitted. None when that environment names none."""
+    from . import brief
+
+    source = os.environ if env is None else env
+    found = request_id or source.get(REQUEST_ENV)
+    return brief.result_path(found, env) if found else None
 
 
 def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> Ended:

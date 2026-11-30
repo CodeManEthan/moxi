@@ -1338,6 +1338,22 @@ kept as a `notice-refused` event and the notice counts as told. Without comms, o
 comms that offers no teller, nothing is sent and the queue's events keep the text. The
 teller's held sends are tried at every tick, the switch on or off.
 
+An agent job ends `done` only after its brief turn completes and no later harness turn
+ends in error before the session ends. A headless session that ends `brief-failed`, whose
+host stops before its first turn completes, or whose later turn ends in a harness error
+ends `failed`; its notice gives the turn's error in one line, and jobs waiting with
+`--after` stay waiting. Claude, Codex, Grok and Muse report the latest turn through the
+same queued-run adapter. If an adapter cannot tell a rate limit from another turn error,
+the job fails without a retry.
+
+HTTP 429 or 529, `server_overloaded`, "at capacity", another overloaded report, and a
+harness's own rate-limit error are retried. The job goes back to `waiting` under the same
+id and starts its brief afresh. Its rotation entry launches nothing new for 60 seconds,
+then 120, 240, 480 and at most 900 seconds for later failures in the same row. A brief
+turn that completes resets the entry's delay. Each retry is a queue event. Five
+rate-limited attempts end the job `failed` with the last error; until then a rate-limited
+attempt never releases a job waiting with `--after`.
+
 Command jobs use the same headless waiter for their process: stdout and stderr append to
 the run log, the process and waiter are recorded, the wall clock or `queue remove --end`
 ends the process tree, and its exit event settles the job. Exit 0 is `done`; non-zero, a
