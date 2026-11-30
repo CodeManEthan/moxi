@@ -885,7 +885,7 @@ requires-dist = [
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "services"]
+provides-extras = ["codex", "cache", "launcher", "ui", "connector", "secrets", "services"]
 
 [package.metadata.requires-dev]
 dev = [

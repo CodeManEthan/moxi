@@ -50,6 +50,14 @@ read = "start"
 label = "Where credentials are looked for, in order"
 line = "env (MOXI_COMMS_SECRET_*), keychain, store."
 
+[credentials.keychain_home]
+type = "path"
+default = ""
+doc = "A moved comms home that may use the keychain: its state directory, as the doctor prints it. Empty: only the account's default home uses the keychain."
+read = "start"
+label = "Moved comms home that may use the keychain"
+line = "Its state directory, as the doctor prints it. Empty: only the account's default home."
+
 [credentials.store]
 type = "path"
 default = ""

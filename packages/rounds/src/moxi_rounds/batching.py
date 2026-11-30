@@ -8,16 +8,19 @@ so a lander killed anywhere is finished by the next one. The lander's records na
 **Take** (`take`): every urgent member that waits, in join order, and no other; else,
 unless the queue is paused, every member that waits, in join order.
 
-**Build** the candidate on a local branch `queue-<M12>-<n>` (`BRANCH_PREFIX`) from the
-target's head `M`, in the lander's own worktree `<worktree_dir>/<repo>/.queue`
+**Build** the candidate on a local branch `queue-<B12>-<n>` (`BRANCH_PREFIX`) from its
+base `B`, in the lander's own worktree `<worktree_dir>/<repo>/.queue`
 (`place_of`), merging each member's joined tip `T` in turn with `git merge --no-ff` and
 the finish's message, so each merge runs the repo's commit hooks. A member whose round
 or build has ended, or whose branch moved off `T`, is recorded `left`. A member that
 conflicts is ejected with the member before it whose change it conflicts with (or the
 target, when none is), and one a hook refuses is ejected with the hook's output; either
-merge is aborted and the rest go on. Members are batched only with members of the same
-target. The batch is recorded `batch` (state `built`) with its candidate, and each
-member's round log gets `queue.batch`.
+merge is aborted and the rest go on. `B` is the target's head for an ordinary batch,
+or the newest running batch's candidate when the project has an open
+`batches_at_once` slot. A stacked batch records that lower batch as `on`. Members are
+batched only with members of the same target. No batch stacks on a split half or on a
+batch with a red, cancelled or absent read. The batch is recorded `batch` (state
+`built`) with its candidate, and each member's round log gets `queue.batch`.
 
 In a repo with `generated_files`, a merge whose every unmerged path is generated is
 rebuilt (`rebuilding.rebuild`): the commands remake the generated files on the merged
@@ -79,6 +82,11 @@ build, finished at the old one, has the next pass record it `left`.
 A candidate found on the target already (a lander killed after the fast-forward) is
 landed from its member finishes on, with no re-read.
 
+A stacked batch lands only after every older batch ends. When the batch below lands by
+fast-forward, the stacked batch's base is then the target's head, so its green candidate
+lands by fast-forward with no new run. When the batch below lands carried, the stacked
+batch goes through **Carry** and reads that carry as main's change.
+
 **Carry** (`carry_and_land`). A green batch, not behind an older one, whose target
 moved off `M` to `H`, is merged onto `H` and landed with no new CI run when the
 repo's `ci` declares `reach` and the two changes are disjoint. The batch's reach runs
@@ -127,6 +135,11 @@ and the new failures. With two or more, the batch is split in two by join order
 (`failures.halves`): it ends naming the halves, and the next passes build each as a
 batch of its own on the target's head then, run side by side by this same rule.
 
+A red stacked batch reruns and lists its failures, then waits while its batch below still
+runs. If the lower batch lands by fast-forward, `M` is the target and the red path above
+continues. If the lower batch lands carried, the red stacked batch ends because the
+target moved, with nothing pushed.
+
 **The target's full runs.** The lander pushes a head of the target to its `ci` ref for
 a full run in two cases only: a red batch needs the target's own failures at its `M`
 (above), or main is known red (the newest full run read on it is red) and the head is a
@@ -143,18 +156,22 @@ run read is recorded `green` or `red` with the landings it covers, which with sp
 reads can be several; the owner of a spell is the lead of the earliest covered landing
 with a lead, a likely owner, told every covered landing and its lead.
 
-**Several batches** run only as the halves of a split. A pass advances each, oldest
-first, and a batch lands only when no older one still runs: so the earlier half lands
-first, and a later green half waits for it. A half whose target moved, or that lost a
-member at the re-read, ends naming its remaining members as one group, which the next
-pass rebuilds on the target's head then. Members that join meanwhile wait until no
-batch runs and no group waits to be built. While the queue is paused, a group with no
-urgent member is not built and keeps no urgent member waiting.
+**Several batches** may run as a stack, up to the project's `batches_at_once`, or as the
+halves of a split. A pass advances each oldest first, and a batch lands only when no
+older one still runs. A waiting member is stacked eagerly when the newest batch has
+been pushed and has no red, cancelled or absent reading. Split halves keep their
+side-by-side rule, do not count against the cap, and run alone: nothing stacks while a
+half or an unbuilt group remains. A half whose target moved, or that lost a member at
+the re-read, ends naming its remaining members as one group, which the next pass
+rebuilds on the target's head then. While the queue is paused, a group with no urgent
+member is not built and keeps no urgent member waiting.
 
 When a batch ends, its ref is removed from the remote, its local branch deleted,
 and the carry's branch `<branch>-carry` with it,
 and each member still in it, back to waiting in its place, gets `queue.requeued` in its
-round's log with the batch and why it ended.
+round's log with the batch and why it ended. Every batch stacked on one that ended
+without landing ends too, oldest first, with the lower batch's id and reason. The next
+pass completes that cascade after a killed lander.
 
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
@@ -301,6 +318,7 @@ class _Pass:
         self.declared = found
         self.ref_template = None if found is None else found.ref
         self.has_local = found is not None and found.local is not None
+        self.batches_at_once = own.build_setting(settings, repo, "batches_at_once")
 
     # -- the pass ------------------------------------------------------------------------
 
@@ -319,27 +337,74 @@ class _Pass:
             self.main_afterwards()
 
     def batches(self, queue: queue_file.Queue) -> None:
-        """Advance each running batch, build each waiting group (while paused, only its
-        urgent members), and take new members when no batch ran and no group was
-        built."""
+        """Advance each running batch, cascade a batch whose lower batch did not land,
+        build each waiting group, and stack or take waiting members."""
         running = queue.running_batches()
         for batch in running:
             now = queue_file.read(self.repo, self.env)
             found = now.batch(batch.id)
             if found is not None and not found.ended:
+                if self.cascade(now, found):
+                    continue
                 self.advance(now, found)
         built = False
-        for source, members in queue_file.read(self.repo, self.env).regrouped():
+        groups = queue_file.read(self.repo, self.env).regrouped()
+        for source, members in groups:
             paused = queue_file.read(self.repo, self.env).paused
             members = [one for one in members if paused is None or one.urgent]
             if members:
                 self.build(queue_file.read(self.repo, self.env), members, source=source)
                 built = True
-        if running or built:
+        if built:
+            return
+        now = queue_file.read(self.repo, self.env)
+        still_running = now.running_batches()
+        if still_running:
+            if not groups:
+                self.stack(now, still_running)
+            return
+        if running:
+            return
+        members = take(now)
+        if members:
+            self.build(now, members)
+
+    def cascade(self, queue: queue_file.Queue, batch: queue_file.Batch) -> bool:
+        """End stacked `batch` when its batch below ended without landing."""
+        if batch.on is None:
+            return False
+        below = queue.batch(batch.on)
+        if below is None or not below.ended or below.why == LANDED_WHY:
+            return False
+        why = f"the batch below, {below.id}, ended: {below.why}"
+        self.end_batch(batch, why)
+        return True
+
+    def stack(self, queue: queue_file.Queue, running: list[queue_file.Batch]) -> None:
+        """Build one batch on the newest running candidate when the cap and the
+        running batches allow it."""
+        if len(running) >= self.batches_at_once or any(one.source for one in running):
+            return
+        below = running[-1]
+        if not self.stackable(below):
             return
         members = take(queue)
         if members:
-            self.build(queue, members)
+            self.build(queue, members, base=str(below.candidate), target=below.target,
+                       on=below.id)
+
+    def stackable(self, batch: queue_file.Batch) -> bool:
+        """Whether a new batch may be built on `batch` now."""
+        if batch.candidate is None or batch.target is None:
+            return False
+        if not any(one.get("kind") == PUSHED for one in batch.runs):
+            return False
+        stopped = {ci.RED, queue_ci.CANCELLED, ci.ABSENT}
+        if any(one.get("kind") == READ and one.get("reading") in stopped
+               for one in batch.runs):
+            return False
+        local = _newest(batch.runs, LOCAL)
+        return local is None or local.get("exit_code") in (None, 0)
 
     def read_member(self, member: queue_file.Member) -> tuple[write.Where, builds.Build]:
         """The member's round's place and its build; raises `_MemberGone` when the
@@ -361,11 +426,12 @@ class _Pass:
     # -- build ---------------------------------------------------------------------------
 
     def build(self, queue: queue_file.Queue, members: list[queue_file.Member], *,
-              source: tuple[str, int] | None = None) -> None:
-        """Build a batch of `members` on the target's head; `source` is the group of an
-        ended batch it is built from."""
+              source: tuple[str, int] | None = None, base: str | None = None,
+              target: str | None = None, on: str | None = None) -> None:
+        """Build a batch of `members` on the target's head, or on `base` when stacked
+        on batch `on`; `source` names an ended batch's group."""
         git = QueueGit(self.root)
-        target = None
+        wanted_target = target
         ready: list[tuple[queue_file.Member, builds.Build]] = []
         for member in members:
             try:
@@ -373,14 +439,14 @@ class _Pass:
             except _MemberGone as exc:
                 self.end_member(member, exc.kind, reason=exc.why)
                 continue
-            target = target or build.target
-            if build.target == target:
+            wanted_target = wanted_target or build.target
+            if build.target == wanted_target:
                 ready.append((member, build))
         if not ready:
             return
-        main = git.branch(str(target))
+        main = base or git.branch(str(wanted_target))
         if main is None:
-            self.say(f"lander of {self.repo}: the target {target} is not a branch")
+            self.say(f"lander of {self.repo}: the target {wanted_target} is not a branch")
             return
         n = max((one.n for one in queue.batches), default=0) + 1
         batch_id = f"{main[:12]}-{n}"
@@ -414,10 +480,10 @@ class _Pass:
                 # Nothing the failed commands wrote may be staged into the next merge.
                 there.run_git("clean", "-fdq")
             if conflicts:
-                blocker = self.blocker(conflicts, merged, main, str(target))
+                blocker = self.blocker(conflicts, merged, main, str(wanted_target), on=on)
                 self.end_member(member, queue_file.EJECTED, reason=(
                     f"conflict with {blocker}: once that has landed or left, "
-                    f"{self.merge_line(str(target))}, run moxi rounds check, make any "
+                    f"{self.merge_line(str(wanted_target))}, run moxi rounds check, make any "
                     "drift re-check owed, and finish again"
                     + ("" if failed is None else
                        f"; the rebuild of the generated files failed: {failed.failure}")),
@@ -431,10 +497,12 @@ class _Pass:
         candidate = there.head()
         queue_file.append(self.repo, {
             "event": queue_file.BATCH, "state": queue_file.BUILT, "id": batch_id, "n": n,
-            "main": main, "branch": branch, "candidate": candidate, "target": str(target),
+            "main": main, "branch": branch, "candidate": candidate,
+            "target": str(wanted_target),
             "members": [{"round": one.name, "stage": one.stage, "tip": one.tip}
                         for one, _build in merged],
-            **({} if source is None else {"source": list(source)})}, self.env)
+            **({} if source is None else {"source": list(source)}),
+            **({} if on is None else {"on": on})}, self.env)
         for member, _build in merged:
             paths = rebuilt.get(member.line)
             self.mirror(member.name, member.stage, queue_log.BATCHED,
@@ -479,14 +547,31 @@ class _Pass:
         return (f"merge {target} into the branch ({way})" if has_generated_files
                 else f"merge {target} into the branch")
 
-    def blocker(self, conflicts: frozenset[str], merged, main: str, target: str) -> str:
-        """The member merged before whose change a conflict on `conflicts` meets, by its
-        round and stage; the target when none changed those paths."""
+    def blocker(self, conflicts: frozenset[str], merged, main: str, target: str, *,
+                on: str | None = None) -> str:
+        """The newest member below the refused merge whose own change meets
+        `conflicts`; the target when none does."""
         git = QueueGit(self.root)
         for member, _build in reversed(merged):
-            if git.changed_paths(main, member.tip) & conflicts:
+            if self.member_paths(git, main, member.tip) & conflicts:
                 return f"{member.name} {member.stage}"
+        queue = queue_file.read(self.repo, self.env)
+        below_id = on
+        while below_id is not None:
+            below = queue.batch(below_id)
+            if below is None:
+                break
+            for name, stage, tip in reversed(below.members):
+                if self.member_paths(git, below.main, tip) & conflicts:
+                    return f"{name} {stage}"
+            below_id = below.on
         return target
+
+    @staticmethod
+    def member_paths(git: QueueGit, base: str, tip: str) -> frozenset[str]:
+        """One member's paths from its one merge base with `base`."""
+        bases = git.merge_bases(base, tip)
+        return git.changed_paths(bases[0], tip) if len(bases) == 1 else frozenset()
 
     # -- check ---------------------------------------------------------------------------
 
@@ -699,7 +784,18 @@ class _Pass:
             self.run_event(batch, FAILURES, failures=failures, runs=list(read.runs))
         else:
             failures = list(found.get("failures") or [])
+        if batch.on is not None:
+            below = queue_file.read(self.repo, self.env).batch(batch.on)
+            if below is not None and not below.ended:
+                self.wait(f"the batch below, {below.id}, to land", batch, on=below.id)
+                return
         moved = QueueGit(self.root).branch(target) not in (None, batch.main)
+        below_carried = (batch.on is not None and below is not None
+                         and any(one.get("kind") == CARRY
+                                 and one.get("carried") is True for one in below.runs))
+        if below_carried and moved:
+            self.end_batch(batch, MOVED_WHY)
+            return
         own, stalled = self.target_failures(batch, local=local_red, push=not moved)
         if stalled:
             return
@@ -1204,11 +1300,12 @@ class _Pass:
                  and one.state == queue_file.IN_BATCH and one.batch == batch.id]
         return [group] if group else None
 
-    def wait(self, reason: str, batch: queue_file.Batch) -> None:
+    def wait(self, reason: str, batch: queue_file.Batch, *, on: str | None = None) -> None:
         """Record that the lander waits on `reason`, once while it lasts."""
         if (queue_file.read(self.repo, self.env).waiting_on or {}).get("reason") != reason:
             queue_file.append(self.repo, {"event": queue_file.WAITING, "reason": reason,
-                                          "batch": batch.id}, self.env)
+                                          "batch": batch.id,
+                                          **({} if on is None else {"on": on})}, self.env)
 
     # -- carry ---------------------------------------------------------------------------
 
@@ -1728,11 +1825,9 @@ class _Pass:
         """End the batch, naming the groups of its members to build as batches of their
         own (`regroups`), and remove its ref and branch. Each member still in it waits
         again, and its round's log says so."""
-        with queue_file.appending(self.repo, self.env) as (queue, add):
-            back = [one for one in queue.members.values()
-                    if one.state == queue_file.IN_BATCH and one.batch == batch.id]
-            add({"event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
-                 "why": why, **({"regroups": regroups} if regroups else {})})
+        queue = queue_file.read(self.repo, self.env)
+        back = [one for one in queue.members.values()
+                if one.state == queue_file.IN_BATCH and one.batch == batch.id]
         for member in back:
             self.mirror(member.name, member.stage, queue_log.REQUEUED,
                         {"tip": member.tip, "batch": batch.id, "why": why})
@@ -1741,6 +1836,9 @@ class _Pass:
         self.drop_branch(batch.branch, ref if any(
             one.get("kind") == PUSHED for one in batch.runs) else None)
         self.drop_branch(f"{batch.branch}-carry", None)
+        queue_file.append(self.repo, {
+            "event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
+            "why": why, **({"regroups": regroups} if regroups else {})}, self.env)
 
     def pause(self, reason: str, batch: queue_file.Batch | None) -> None:
         paused = queue_file.append(self.repo, {"event": queue_file.PAUSED,

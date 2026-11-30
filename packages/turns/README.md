@@ -99,13 +99,13 @@ true`:
   Claude Code's other removal stops (your working directory or a directory above it, a
   path it can't read, a shell's `-c` script) can be refused by a guard of your own at the
   ask step, below. The same rule covers Codex's shell call (`Bash`) and OpenCode's
-  (`bash`). Neither has an approval stop, so there the reason says why the command is
+  (`bash` on OpenCode 1, `shell` on OpenCode 2). Neither has an approval stop, so there the reason says why the command is
   still refused: with nobody watching, a `*` after a change of folder can delete files in
   a folder nobody checked.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
   (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex
-  0.153.0's hook gives a spawn, and `spawn_agent`; OpenCode's `task` from a child
+  0.153.0's hook gives a spawn, and `spawn_agent`; OpenCode's `task`, `subagent` on OpenCode 2, from a child
   session), and tells it to report to its parent instead.
 - **Question mode** (`turns.question-mode`, switch `guards.question_mode`): lets Claude
   Code's `AskUserQuestion` run only in a turn where you typed something that mentions a
@@ -113,6 +113,21 @@ true`:
   gets a one-line reminder of this. Until the session's endpoint has sent its guards,
   Claude Code's runner can't tell whether question mode is on, so it refuses every
   `AskUserQuestion` call and tells the agent to ask in prose.
+
+- **The tool-list guard** (`turns.tool-list`, no switch): on only in a session whose
+  launch stamped a tool list in `MOXI_TURNS_TOOLS`, such as a launcher preset with
+  `tool_limit`. A tool list is written once, in one form: `read`, `search`, `edit` and
+  `command:<words>`. turns keeps the map from each entry to each harness's calls
+  (`moxi_turns.tool_map`): on Claude Code `read` admits `Read`, `search` `Grep` and
+  `Glob`, `edit` `Write`, `Edit` and `NotebookEdit` inside the session's starting folder,
+  and every list `TodoWrite`. A shell call is admitted only when it reads whole as a
+  plain pipeline (no redirection, substitution, chaining, comment or background, only
+  `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
+  `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
+  those words. Every other call is refused with `not in this session's tool list:
+  <tool>`. It fails closed: a broken judge refuses, and a stamped session whose guard
+  table lacks it refuses every call. Codex's column is written but not yet live, so a
+  tool list on Codex is refused at launch.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
@@ -135,7 +150,7 @@ environment, so a guard on only in certain sessions reads off there.
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
 its order. Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one
-`write` entry; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
+`write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
 call names it, not joined with its working directory, and any other call gives none.
 
@@ -268,11 +283,13 @@ child session (a subagent's) by that session's id, so no-nested-agents can tell;
 session whose parent can't be read counts as a child. It acts on the ping's first answer
 line without waiting for the ping to finish writing the record. When the ping doesn't
 answer within 10 s, exits without an answer or can't start, the plugin
-refuses a shell command with an `rm` word and a subagent's `task` call by the record of
+refuses a shell command with an `rm` word and a subagent's `task` or `subagent` call by the record of
 the last table, as the Claude Code runner does before its table, and lets every other call
 run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
 beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
-modules.
+modules. It is one default export with the id `moxi.turns.guards`, which OpenCode 1 loads
+through its `server` and OpenCode 2 through its `setup`, so an OpenCode 2 run is guarded
+as an OpenCode 1 run is; turns' OpenCode host itself starts OpenCode 1 only.
 
 `moxi install turns` places that plugin and its settings file in your OpenCode plugin
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
@@ -291,8 +308,39 @@ with `--pure` (or `OPENCODE_PURE=1`) loads no plugin and is unguarded. `moxi uni
 turns` takes the two files out and leaves the folder and the files OpenCode writes into
 its config folder (`package.json`, `node_modules` and the rest). Where OpenCode is
 installed, `moxi doctor turns` names a plugin that is missing, or whose settings name a
-ping that isn't there. It also fails the OpenCode row on OpenCode 2, which doesn't load
-the plugin.
+ping that isn't there. Its plugin row passes only when a short dry run of OpenCode
+reports the guard plugin active by its id `moxi.turns.guards`; a plugin OpenCode
+reports failed fails the row with OpenCode's reason, and when OpenCode can't be asked
+the row warns that activation is unconfirmed at best, never passes. On OpenCode 2,
+turns' guard plugin loads and refuses covered calls; turns' host doesn't run on
+OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
+
+## A child's report
+
+A launcher can start a session as a child of another, owing it one report, and stamps the
+child with `MOXI_TURNS_REPORT`: the parent's session id, the firing's invocation id, the
+grant of its sending name, the report's format, how many refusals its stop may take
+(`tries`) and its nothing-found text. The child's agent is told its duty at its start,
+and sends the report itself:
+
+    moxi turns report "Found: ..."
+    moxi turns report --file report.md
+
+The command hands the text to the session's own endpoint, which holds it for the check
+(`held for check`); nothing is sent yet. At each Stop the endpoint checks it: the fields
+it must hold (lines starting `<field>:`) and the references that must point to something
+real (`path`: a backticked path, relative to the child's folder; a module can register
+more kinds in `moxi.turns.reference_kinds`). A failing report refuses the stop with the
+reason, up to `tries` times; after that the stop goes through and the report fails,
+loudly. A passing one is announced to the parent's endpoint and, once it answers, posted
+through the report route a module registers in `moxi.turns.report_routes` (comms, for a
+session child), all before the stop goes through. A report that is exactly the
+nothing-found text is accepted and only logged.
+
+    moxi turns reports [SESSION] [--json]
+
+lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
+`undeliverable`, `late`, `parent-gone`), with the stops each took.
 
 ## Settings
 
@@ -306,6 +354,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   environment's `moxi-turns-endpoint`.
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
   milliseconds. Default 2000.
+- `report.flight_s`: the most a child's accepted report may take, once announced, to
+  reach the session that fired the child, in seconds. Default 10. Past it the report is
+  undeliverable and the firing ends so.
 - `listen.wait_ms`: how long an event waits for the registered listeners, in
   milliseconds. Default 2000. A module's prompt listener can ask for a longer wait on a
   prompt in the sessions it serves; that session's prompt then waits the longer bound,
@@ -489,12 +540,12 @@ the other modules give them.
   and warns on any other.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
-- OpenCode sessions (experimental) and turns' OpenCode plugin need OpenCode 1.x, on PATH
-  or in `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. OpenCode 2 doesn't
-  load turns' plugin, so on OpenCode 2 its tool calls run unguarded, and turns' host can't
-  start it. `moxi doctor turns` reads the installed version: its OpenCode row fails on 2
-  or later and warns when the version can't be read. To install a 1.x:
-  `npm install -g opencode-ai@1`.
+- OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
+  `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
+  plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered
+  calls, but turns' host doesn't run on OpenCode 2 yet. `moxi doctor turns` reads the
+  installed version: its OpenCode row fails on 2 or later and warns when the version
+  can't be read. To install a 1.x: `npm install -g opencode-ai@1`.
 
 ## License
 

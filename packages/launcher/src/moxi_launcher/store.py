@@ -48,6 +48,11 @@ round step an event was made for (a JSON list: round, stage, step and the brief'
 sha256), empty for every other event; an event of a step whose add was refused has no
 job.
 
+Schema version 8 adds a child launch's mark: `launches.child_of`, the session id of the
+parent session that launched it as a child (`moxi_launcher.children`), `launches.child`,
+the name it runs under, and `launches.lifetime`, when it ends; all three null on every
+other row and on every row made before version 8.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -396,9 +401,16 @@ CREATE INDEX queue_events_step ON queue_events(step_key);
 CREATE INDEX queue_events_at ON queue_events(at);
 """
 
+SCHEMA_8 = """
+ALTER TABLE launches ADD COLUMN child_of TEXT;
+ALTER TABLE launches ADD COLUMN child TEXT;
+ALTER TABLE launches ADD COLUMN lifetime TEXT;
+CREATE INDEX launches_child_of ON launches(child_of);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7)
+                          SCHEMA_7, SCHEMA_8)
 
 
 class TooLarge(store.StoreError):
@@ -479,6 +491,8 @@ class LaunchRow:
     `base_env_json` is null on a row made before schema version 2. `fork_of` is the
     session id a fork launch copied, null on any other launch. `declaration` is the id of
     the declaration the launch used (`run --declaration`), null on any other launch.
+    `child_of`, `child` and `lifetime` mark a child launch: its parent's session id, the
+    name it runs under and when it ends; null on any other launch.
     """
 
     request_id: str
@@ -512,6 +526,9 @@ class LaunchRow:
     base_env_json: str | None = None
     fork_of: str | None = None
     declaration: str | None = None
+    child_of: str | None = None
+    child: str | None = None
+    lifetime: str | None = None
     newest_session_id: str | None = None
 
     @property
@@ -687,7 +704,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
            handoff_key: str | None = None, relaunch_of: str | None = None,
            resume_of: str | None = None, base_env: Mapping[str, str | None] | None = None,
            fork_of: str | None = None, starting_s: float | None = None,
-           declaration: str | None = None,
+           declaration: str | None = None, child_of: str | None = None,
+           child: str | None = None, lifetime: str | None = None,
            declaration_check: Callable[[Declaration | None], BaseException | None]
            | None = None,
            at: str | None = None) -> Inserted:
@@ -710,6 +728,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
 
     `fork_of` is the session id a fork launch copies (`moxi launcher fork`); the fork's
     own session id is minted for it, like any new launch's.
+
+    `child_of`, `child` and `lifetime` mark a child launch (`LaunchRow`).
 
     `declaration` is the id of the declaration the launch uses (`run --declaration`). The
     same transaction reads it and hands it, or None when there is none, to
@@ -754,6 +774,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         "updated_at": at,
         "base_env_json": None if base_env is None else _encode(dict(base_env)),
         "fork_of": fork_of, "declaration": declaration,
+        "child_of": child_of, "child": child, "lifetime": lifetime,
     }
     conn.execute("PRAGMA synchronous = FULL")
     try:
@@ -1111,6 +1132,22 @@ def get(conn: sqlite3.Connection, request_id: str) -> LaunchRow | None:
     """The row of one launch, or None."""
     cursor = conn.execute(f"{_SELECT} WHERE request_id = ?", (request_id,))
     return _row(cursor, cursor.fetchone())
+
+
+def children_of(conn: sqlite3.Connection, session_ids: Iterable[str], *,
+                child: str | None = None) -> list[LaunchRow]:
+    """The child launches whose parent is any of `session_ids` (`child_of`), oldest first;
+    only those running as `child` when it is given."""
+    ids = sorted({i for i in session_ids if i})
+    if not ids:
+        return []
+    where = f"child_of IN ({', '.join('?' * len(ids))})"
+    params: list[Any] = list(ids)
+    if child is not None:
+        where += " AND child = ?"
+        params.append(child)
+    cursor = conn.execute(f"{_SELECT} WHERE {where} ORDER BY created_at, rowid", params)
+    return [_row(cursor, values) for values in cursor.fetchall()]
 
 
 def resolve(conn: sqlite3.Connection, session_id: str) -> LaunchRow | None:
@@ -2322,6 +2359,6 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "made_by", "reading",
            "new_run_id",
            "now", "open_hold", "open_holds", "open_run", "parse_endpoint", "parse_time", "path",
-           "picked", "places", "prune", "release_hold", "resolve",
+           "picked", "places", "prune", "release_hold", "resolve", "children_of",
            "running", "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
            "set_run_job", "set_state", "stale_after_s", "stamp", "table", "table_lines"]

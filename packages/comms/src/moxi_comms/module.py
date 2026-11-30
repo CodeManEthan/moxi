@@ -5,8 +5,9 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 """
 
 #: Interface 3 is interface 2 plus scoped senders (`api.send_scoped` and its reads) and
-#: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus the
-#: teller (`api.tell`, `api.retry_told`, `api.told_records`).
+#: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus
+#: granted senders (`api.grant_sender`) and the teller (`api.tell`, `api.retry_told`,
+#: `api.told_records`).
 INTERFACES = frozenset({2, 3, 4})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
@@ -25,6 +26,8 @@ OPTIONAL = {
              "its next turn, and a cache comms cannot read refuses the send. Without it "
              "every agent reads as having no cache, gets its mail at once, and each "
              "send reports it unchecked.",
+    "launcher": "Revocation of a granted sender when its launch ends. Without it the "
+                "grant stays until its claiming process ends or it is revoked directly.",
     "ui": "The comms panel, its roster of agents and its row on Home, in the browser UI shell.",
     "connector": "comms' tools in the Claude apps, text chat and voice mode, through the "
                  "public MCP host, and the mail waiting for them in its startup tool; it "
