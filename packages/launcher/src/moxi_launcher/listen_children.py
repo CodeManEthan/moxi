@@ -11,10 +11,9 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
   person's own prompts; `own-and-deliveries` those and turns deliveries, less one whose
   every sender is a granted sender of one of this launch's children, so a child's report
   never fires a child. What only the running session can tell (the session has no comms
-  name for a child that reports to it through comms, slots don't run here) fails the
-  firing: its invocation ends `launch-failed` and one line, `[child NAME not started:
-  REASON]`, goes into the prompt's context, the first time and again when the reason
-  changes.
+  name for a child that reports to it through comms, slots don't run here) prevents the
+  firing. One line, `[child NAME not started: REASON]`, goes into the prompt's context
+  the first time and again when the reason changes.
 - `wait_ms`, the `prompt` row's own bound, read once at the session's start: the longest
   hold among its children that fire at prompts, in milliseconds (a `timed` child's
   `hold_s`; an `until-report` child's `hold_cap_s` plus turns' flight bound).
@@ -194,6 +193,8 @@ def prompt(event):
             elif _told.get(key) != problem:
                 _told[key] = problem
                 out.append(f"[child {name} not started: {problem}]")
+        if problem is not None:
+            continue
         invocation = uuid.uuid4().hex
         launch_s = _launch_s(child, flight_s)
         job = firing.Job(invocation=invocation, parent=event.session_id,

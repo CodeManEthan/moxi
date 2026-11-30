@@ -6,6 +6,8 @@
   still running. Its granted sender remains revoked before the exit starts.
 - Crash discovery ends a live child whose parent endpoint is gone. `moxi doctor` also
   warns about such a child and gives its `moxi launcher end-child` repair command.
+- A child blocked at its prompt trigger now adds one not-started line, repeats it only
+  when the reason changes, and starts no detached firing while that reason holds.
 - `subconscious_route`'s `slot` value is retired, pointing to the subconscious child
   preset (`--child subconscious`), which runs a fork in a slot; a stored launch with it
   replays with the row unset and a warning. The catalog's `when` tables no longer take

@@ -172,14 +172,24 @@ def test_a_delivery_from_the_launchs_own_children_fires_nothing(conn, started):
     assert [f.child for f in listen_children.prompt(mixed)] == ["all"]
 
 
-def test_a_reason_at_the_trigger_fails_the_firing_and_is_told_once(conn, started):
+def test_a_reason_at_the_trigger_is_told_once_without_starting_a_firing(conn, started):
     parent(conn, kids=[child("sub")], identity=None)
     out = listen_children.prompt(prompt())
     line = "[child sub not started: the session has no comms name for its report to reach]"
-    assert out[0] == line and out[1].child == "sub"
-    assert started["jobs"][0].failed.startswith("the session has no comms name")
-    again = listen_children.prompt(prompt())
-    assert line not in again and len(again) == 1
+    assert out == [line] and started["jobs"] == []
+    assert listen_children.prompt(prompt()) is None and started["jobs"] == []
+
+
+def test_a_changed_trigger_reason_is_told_once_and_a_cleared_reason_fires(
+        conn, started, monkeypatch):
+    parent(conn, kids=[child("sub")])
+    reasons = iter(["first reason", "first reason", "second reason", None])
+    monkeypatch.setattr(listen_children, "trigger_problem", lambda child, row: next(reasons))
+    assert listen_children.prompt(prompt()) == ["[child sub not started: first reason]"]
+    assert listen_children.prompt(prompt()) is None
+    assert listen_children.prompt(prompt()) == ["[child sub not started: second reason]"]
+    fired = listen_children.prompt(prompt())
+    assert len(fired) == 1 and fired[0].child == "sub" and len(started["jobs"]) == 1
 
 
 def test_a_prompt_of_no_launch_fires_nothing(conn, started):
