@@ -229,20 +229,20 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
                      by=CHECKER)
     assert "finding B1.L1: major, open: the reader drops the last line" in sent_back
 
-    # The fix, checked again and re-checked.
+    # The fix is re-checked first, settling the finding before the command runs again.
     s.read(cwd=reader)
     s.names(f"owes:  the newest report of B1, at {tree.rev()[:7]}, is fold-first: a "
             "re-check is owed")
     tree.commit("reader.txt", "the reader\nand its last line")
     s.read(cwd=reader)
     s.names(f"round {FULL}   flow full   stage B1   step check")
-    s.do("moxi rounds check", by=BUILDER, cwd=reader)
+    s.do("moxi rounds check", by=BUILDER, cwd=reader, code=3)
+    recheck = build_report(reports, "b1-check-2.md", "B1", tree.rev(), "publishable",
+                           "re-check", *finding("fixed"), *DECISION)
+    s.run(["verdict", "proj-a/scripted", str(recheck), "--as", CHECKER])
     s.read(cwd=reader)
-    s.names(f"round {FULL}   flow full   stage B1   step verify-build   by "
-            "checker, tier third")
-    s.do("moxi rounds verdict proj-a/scripted <your report>",
-         build_report(reports, "b1-check-2.md", "B1", tree.rev(), "publishable",
-                      "re-check", *finding("fixed"), *DECISION), by=CHECKER)
+    s.names(f"round {FULL}   flow full   stage B1   step check")
+    s.do("moxi rounds check", by=BUILDER, cwd=reader)
     s.read(cwd=reader)
     s.names(f"round {FULL}   flow full   stage B1   step finish   by builder")
     finished = s.do("moxi rounds finish", by=BUILDER, cwd=reader)
