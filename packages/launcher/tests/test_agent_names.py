@@ -156,6 +156,14 @@ def test_preset_with_identity_and_seat_preset_have_no_sequence():
         assert list(agent_names.candidates(item, _project("kestrel"))) == []
 
 
+def test_a_project_preset_on_a_plain_harness_has_no_sequence():
+    grok = _project_preset("kestrel-grok", project="kestrel", harness="grok")
+    claude = _project_preset("kestrel-claude", project="kestrel", harness="claude")
+    assert not agent_names.has_sequence(grok)
+    assert list(agent_names.candidates(grok, _project("kestrel"))) == []
+    assert agent_names.has_sequence(claude)
+
+
 def test_two_project_presets_of_one_project_share_one_sequence():
     proj = _project("kestrel", lead="kestrel-lead", associated=("kestrel-review",))
     one = _project_preset("kestrel", project="kestrel")
