@@ -16,7 +16,8 @@ The fence, around every test (the autouse fixture `fence`):
   `MOXI_TEST_REAL_SUPERVISOR`, which opts a run into the system's real supervisor: a
   test sees it at call time as pytest started with it, and doesn't when it was unset. Then
   every harness home a package reads is pointed into the test's tmp: `HOME` and the XDG
-  homes under `tmp_path / "home"`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` inside it, and
+  homes under `tmp_path / "home"`, and every built-in row with a `~/` default (Claude
+  Code, Codex and Grok) inside it, and
   `XDG_RUNTIME_DIR` and each installed module's `MOXI_<MODULE>_HOME` in a short
   per-test directory (see `short_dir`), so a socket under them keeps a short path (on
   Windows the module homes are in the test's profile instead; see below).
@@ -344,6 +345,7 @@ from typing import Any, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from moxi import _harness_rows
 from moxi.files import LOCK_FD_ENV
 from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
 from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
@@ -442,8 +444,9 @@ HARNESS_HOMES = {
     "XDG_DATA_HOME": ".local/share",
     "XDG_STATE_HOME": ".local/state",
     "XDG_CACHE_HOME": ".cache",
-    "CLAUDE_CONFIG_DIR": ".claude",
-    "CODEX_HOME": ".codex",
+    **{row["own_dir_env"]: row["own_dir"].removeprefix("~/")
+       for row in _harness_rows.ROWS
+       if row["own_dir_env"] and row["own_dir"].startswith("~/")},
 }
 
 #: `1`: a proof row may drive the system's real supervisor (systemd, launchd, Task
@@ -474,6 +477,11 @@ AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
 #: sets `AI_AGENT`, and on its tool commands the other three.
 AGENT_ENV_NAMES = ("AI_AGENT", "GIT_EDITOR", "COREPACK_ENABLE_AUTO_PIN",
                    "NoDefaultCurrentDirectoryInExePath")
+#: Every built-in harness home variable and tool mark. These come from the core table even
+#: when their names do not follow one of the kit's broader harness prefixes.
+HARNESS_ENV_NAMES = tuple(dict.fromkeys(
+    name for row in _harness_rows.ROWS
+    for name in (row["own_dir_env"], *row["tool_marks"]) if name))
 #: The prefix of every variable a Moxi program or module sets, which the clear removes
 #: but for `KEPT_MOXI_ENV`, the locators and the run's inputs.
 MOXI_ENV_PREFIX = "MOXI_"
@@ -992,15 +1000,16 @@ def run_inputs(plugins: Iterable[object]) -> frozenset[str]:
 def cleared_names(env: Mapping[str, str], inputs: Iterable[str] = (), *,
                   fold: bool | None = None) -> list[str]:
     """The names in `env` the run-level clear removes: every name under a harness's prefix
-    (`AGENT_ENV_PREFIXES`), `AGENT_ENV_NAMES`, and every `MOXI_` name the kit doesn't keep
-    (`is_kept_moxi_name`) and no plugin lists among the run's `inputs`. With `fold`
-    (None: `WINDOWS`) names match without case, as Windows reads them."""
+    (`AGENT_ENV_PREFIXES`), `AGENT_ENV_NAMES`, the built-in rows' home variables and marks,
+    and every `MOXI_` name the kit doesn't keep (`is_kept_moxi_name`) and no plugin lists
+    among the run's `inputs`. With `fold` (None: `WINDOWS`) names match without case, as
+    Windows reads them."""
     fold = WINDOWS if fold is None else fold
 
     def norm(name: str) -> str:
         return name.upper() if fold else name
 
-    names = {norm(name) for name in AGENT_ENV_NAMES}
+    names = {norm(name) for name in (*AGENT_ENV_NAMES, *HARNESS_ENV_NAMES)}
     prefixes = tuple(norm(prefix) for prefix in AGENT_ENV_PREFIXES)
     kept = {norm(name) for name in inputs}
     found = []

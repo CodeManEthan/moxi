@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (unreleased)
+
+- The test kit derives built-in harness home variables, relative default folders and tool
+  marks from the core harness table. `GROK_HOME` now points under each test's fenced home,
+  and the run-level clear removes every built-in row's home variable and mark in addition
+  to the kit's broader harness prefixes.
+- The contract check counts the core's public `harnesses` module among the modules another
+  package may import.
 
 - `moxi-dev check`'s touched pick ignores a page's generated `build-stamp.txt`.
   `--with-dependents`, `--full` and the build-stamp check keep their wider coverage.
