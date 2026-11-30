@@ -683,6 +683,9 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
     """`env` with the launch's profile and usage roots applied under their owners'
     published names. An unset row inherits the caller's value.
 
+    Raises `NotYet` when a set root's owner does not publish its variable here (a harness
+    with no profile variable, or usage lacking interface 7).
+
     Windows environment names compare without case. Replacing a name there removes the
     caller's spelling before adding the owner's spelling, so the child receives one
     value for that name.
@@ -690,8 +693,6 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
     out = dict(env)
 
     def replace(name: str, value: object) -> None:
-        if not name or not value:
-            return
         if is_windows:
             folded = name.upper()
             for old in tuple(out):
@@ -703,12 +704,21 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
     if profile_dir:
         harness = str(values.get("harness") or "claude")
         facts = harnesses.built_in().get(harness)
-        replace(facts.own_dir_env if facts is not None else "", profile_dir)
+        if facts is None or not facts.own_dir_env:
+            raise NotYet("profile_dir",
+                         f"profile_dir needs {harness} to publish a profile variable",
+                         "leave profile_dir out")
+        replace(facts.own_dir_env, profile_dir)
 
     usage_state_home = values.get("usage_state_home")
     if usage_state_home:
-        found = modules.load("usage", interface=7)
-        name = getattr(found.api, "STATE_HOME_ENV", "") if found.ok else ""
+        name = catalog.usage_state_home_env()
+        if name is None:
+            raise NotYet("usage_state_home",
+                         "usage_state_home needs a newer usage that publishes its "
+                         "state-home variable",
+                         f"upgrade {names.distribution('usage')}, or leave "
+                         "usage_state_home out")
         replace(name, usage_state_home)
     return out
 

@@ -882,6 +882,24 @@ def _posture_problem(where: str, posture: object, avail) -> Problem | None:
     return None
 
 
+def _effective_roots(harness: str, values: Mapping[str, object],
+                     defaults: Mapping[str, object], avail) -> dict[str, object]:
+    """The effective launch roots (`profile_dir`, `usage_state_home`) for a preset over
+    `defaults`, following the same layering and offered-row rules as `layered`."""
+    rows = catalog.offered(harness, avail)
+    effective: dict[str, object] = {"harness": harness}
+    for key in ("profile_dir", "usage_state_home"):
+        if key not in rows:
+            continue
+        value = rows[key].default
+        if key in defaults:
+            value = _unset_as_default(rows[key], defaults[key])
+        if key in values:
+            value = _unset_as_default(rows[key], values[key])
+        effective[key] = value
+    return effective
+
+
 def _check_deep(preset: Preset, values: Mapping[str, object],
                 defaults: Mapping[str, object], base_harness: str, avail,
                 env) -> list[Problem]:
@@ -889,7 +907,7 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
     agent role, and the Codex start-context ceiling."""
     where = preset.where
     problems: list[Problem] = []
-    harness = values.get("harness", base_harness)
+    harness = values.get("harness") or base_harness
     root = None
     key = _project_key_of(values)
     if key is not None:
@@ -915,12 +933,22 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
         text = str(values["instructions"])
     role = values.get("agent")
     if role:
-        found = roles(harness, cwd=root, env=env)
-        if role not in found:
-            problems.append(Problem(where, "agent", f"agent role {role!r} is not among "
-                                    f"{harness}'s role files",
-                                    "add the role's file to the harness's agents folder, "
-                                    "or fix the name", "no-role", ERROR, codes.REFUSED))
+        from .compose import common
+
+        caller_env = os.environ if env is None else env
+        try:
+            role_env = common.launch_env(
+                _effective_roots(harness, values, defaults, avail), caller_env)
+        except Refused as exc:
+            problems.append(Problem.of(where, exc.row, exc))
+            role_env = None
+        if role_env is not None:
+            found = roles(harness, cwd=root, env=role_env)
+            if role not in found:
+                problems.append(Problem(where, "agent", f"agent role {role!r} is not among "
+                                        f"{harness}'s role files",
+                                        "add the role's file to the harness's agents folder, "
+                                        "or fix the name", "no-role", ERROR, codes.REFUSED))
     if harness == "codex" and text is not None:
         size = _codex_start_size(values, defaults, root, text, avail, env)
         if size > CODEX_START_CEILING:

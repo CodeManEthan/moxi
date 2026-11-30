@@ -164,11 +164,29 @@ def test_the_profile_row_is_offered_only_for_a_harness_that_publishes_its_variab
     assert why is not None and "muse" in why[0] and "profile variable" in why[0]
 
 
-def test_the_two_root_flags_are_optional_absolute_paths():
-    parsed = catalog.parse(["--profile-dir", "~/private", "--usage-state-home", "/usage"],
+def test_usage_state_home_is_not_offered_without_usage_interface_7(monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 7
+        else real(name, **kw)))
+    row = catalog.launcher()["usage_state_home"]
+    assert not row.offered(everything)
+    assert not row.offered(everything, "claude")
+    why = row.unoffered(everything, "claude")
+    assert why is not None and "usage" in why[0] and "state-home" in why[0]
+    assert "usage_state_home" not in catalog.offered("claude", everything)
+
+
+def test_the_two_root_flags_are_optional_absolute_paths(tmp_path):
+    usage_dir = tmp_path / "usage"
+    parsed = catalog.parse(["--profile-dir", "~/private", "--usage-state-home", str(usage_dir)],
                            "claude", available=everything)
     assert parsed.values == {"profile_dir": str(Path("~/private").expanduser()),
-                             "usage_state_home": "/usage"}
+                             "usage_state_home": str(usage_dir)}
     for name in ("profile_dir", "usage_state_home"):
         row = catalog.launcher()[name]
         assert row.default == "" and row.fork == "copy"

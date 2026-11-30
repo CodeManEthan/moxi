@@ -144,6 +144,28 @@ def test_an_unset_root_inherits_the_callers_profile_and_usage_state():
                               "usage_state_home": ""}, caller) == caller
 
 
+def test_usage_state_home_refuses_when_usage_lacks_interface_7(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 7
+        else real(name, **kw)))
+    main_usage = str(tmp_path / "usage" / "main")
+    backup_usage = str(tmp_path / "usage" / "backup")
+    caller = {"MOXI_USAGE_STATE_HOME": main_usage}
+    with pytest.raises(common.NotYet) as caught:
+        common.launch_env({"harness": "claude", "usage_state_home": backup_usage}, caller)
+    assert caught.value.row == "usage_state_home" and "usage" in caught.value.problem
+    composition = compose.compose(
+        {"harness": "claude", "cwd": str(tmp_path), "usage_state_home": backup_usage}, ctx())
+    with pytest.raises(common.NotYet) as caught_child:
+        common.child_env(caller, composition, modules.session_env())
+    assert caught_child.value.row == "usage_state_home"
+    # An unset row still inherits the caller's usage root without interface 7.
+    assert common.launch_env({"harness": "claude", "usage_state_home": ""}, caller) == caller
+
+
 # -- stamp ----------------------------------------------------------------------------------
 
 

@@ -230,21 +230,48 @@ def test_the_terminal_writes_its_pid_and_started_before_it_execs(work, harness, 
 
 
 def test_the_profile_and_usage_roots_reach_the_launch_and_its_record(work, harness,
-                                                                     no_exec):
-    caller = {**os.environ, "CLAUDE_CONFIG_DIR": "/profiles/main",
-              "MOXI_USAGE_STATE_HOME": "/usage/main"}
-    api.launch(request(work, brief=BRIEF, profile_dir="/profiles/second",
-                       usage_state_home="/usage/second"), env=caller)
+                                                                     no_exec, tmp_path):
+    main_profile = str(tmp_path / "profiles" / "main")
+    second_profile = str(tmp_path / "profiles" / "second")
+    main_usage = str(tmp_path / "usage" / "main")
+    second_usage = str(tmp_path / "usage" / "second")
+    caller = {**os.environ, "CLAUDE_CONFIG_DIR": main_profile,
+              "MOXI_USAGE_STATE_HOME": main_usage}
+    api.launch(request(work, brief=BRIEF, profile_dir=second_profile,
+                       usage_state_home=second_usage), env=caller)
     [handed] = no_exec
-    assert handed["env"]["CLAUDE_CONFIG_DIR"] == "/profiles/second"
-    assert handed["env"]["MOXI_USAGE_STATE_HOME"] == "/usage/second"
+    assert handed["env"]["CLAUDE_CONFIG_DIR"] == second_profile
+    assert handed["env"]["MOXI_USAGE_STATE_HOME"] == second_usage
     got = row()
-    assert got.values["profile_dir"] == "/profiles/second"
-    assert got.values["usage_state_home"] == "/usage/second"
-    assert got.base_env["CLAUDE_CONFIG_DIR"] == "/profiles/second"
-    assert got.base_env["MOXI_USAGE_STATE_HOME"] == "/usage/second"
-    assert caller["CLAUDE_CONFIG_DIR"] == "/profiles/main"
-    assert caller["MOXI_USAGE_STATE_HOME"] == "/usage/main"
+    assert got.values["profile_dir"] == second_profile
+    assert got.values["usage_state_home"] == second_usage
+    assert got.base_env["CLAUDE_CONFIG_DIR"] == second_profile
+    assert got.base_env["MOXI_USAGE_STATE_HOME"] == second_usage
+    assert caller["CLAUDE_CONFIG_DIR"] == main_profile
+    assert caller["MOXI_USAGE_STATE_HOME"] == main_usage
+
+
+def test_a_launch_refuses_usage_state_home_without_usage_interface_7_and_keeps_inheritance(
+        work, harness, no_exec, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from moxi_launcher.catalog import NeedsModule
+
+    main_usage = str(tmp_path / "usage" / "main")
+    backup_usage = str(tmp_path / "usage" / "backup")
+    caller = {**os.environ, "MOXI_USAGE_STATE_HOME": main_usage}
+    real_load = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 7
+        else real_load(name, **kw)))
+    with pytest.raises(NeedsModule) as caught:
+        api.launch(request(work, rid="r-refused", brief=BRIEF,
+                           usage_state_home=backup_usage), env=caller)
+    assert caught.value.row == "usage_state_home"
+    assert no_exec == []
+    # Without an override, the launch still runs and inherits the caller's usage root.
+    api.launch(request(work, rid="r-inherit", brief=BRIEF), env=caller)
+    assert no_exec[-1]["env"]["MOXI_USAGE_STATE_HOME"] == main_usage
 
 
 def test_the_warnings_are_given_before_the_session_starts(work, harness, no_exec,

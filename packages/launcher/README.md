@@ -60,7 +60,8 @@ merge it into its own; see below.)
 
 `--profile-dir DIR` sets the selected harness's published profile variable in the
 launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`
-sets usage's published state-root variable and is offered when usage is installed. Both
+sets usage's published state-root variable and is offered when the installed usage
+publishes that variable; an explicit override is refused otherwise. Both
 rows take an absolute path after `~` expansion, work in defaults and presets as well as
 on the command line, and default to empty. Empty inherits the invoking environment;
 setting either row leaves that environment unchanged. Native children and nested Moxi
