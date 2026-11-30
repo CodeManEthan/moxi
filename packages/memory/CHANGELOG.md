@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The recall brief tells a child to send its multi-line report as one single-quoted
+  argument and to leave apostrophes out of the report text.
 - memory no longer owns the `subconscious` scoped sender or runs recalls through its
   old slot route. The `subconscious` child preset owns that work now. A session that
   still carries a `slot` route stamp records `slot route moved to the subconscious

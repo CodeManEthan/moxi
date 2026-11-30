@@ -2,6 +2,9 @@
 
 ## 0.2.10 (unreleased)
 
+- A listed `moxi turns report` command now accepts its report as one single-quoted
+  argument, including multi-line text and backticked references. Other shell commands
+  keep the same restrictions, and malformed report commands name the required form.
 - A child's report that failed its check, for an invocation with no hold open, is told to
   the session that fired it: the line `[child NAME failed to report: REASON]` is steered
   into the running turn, or handed in as a turn of its own when none runs.

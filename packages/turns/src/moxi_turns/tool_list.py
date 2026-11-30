@@ -37,7 +37,9 @@ background), and every command of the pipeline is admitted by an entry: `read` a
 `READ_COMMANDS`, `search` admits `SEARCH_COMMANDS`, and `command:<words>` a command whose
 leading words are those words. A call that asks to run in the background or with a
 timeout of its own (`run_in_background`, `timeout`) is not admitted, nor one whose
-command is not text.
+command is not text. One narrow exception lets the listed `moxi turns report` command
+take exactly one single-quoted argument. That argument may contain any character except
+an apostrophe, including newlines; no other command or argument may follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
@@ -85,6 +87,8 @@ SEARCH_COMMANDS = ("grep", "ls")
 REFUSED_CHARS = frozenset(";&<>(){}`$\\!")
 #: The refusals.
 REFUSAL = "not in this session's tool list: {tool}"
+REPORT_REFUSAL = ("a report's text goes in one single-quoted argument and cannot contain "
+                  "an apostrophe")
 BAD_STAMP = "this session's tool list does not read, so every call is refused"
 NO_GUARD = ("turns' tool-list guard didn't load, so this session's tool list can't be "
             "checked; nothing ran")
@@ -314,15 +318,45 @@ def _command_admitted(argv: list[str], entries: Iterable[str]) -> bool:
     return False
 
 
+def _report_admitted(command: object, entries: Iterable[str]) -> bool:
+    """Whether `command` is the report command with its one safe text argument."""
+    if not isinstance(command, str):
+        return False
+    report = ("moxi", "turns", "report")
+    if not any(tuple(command_words(entry)) == report for entry in entries):
+        return False
+    from .guards.shell import read_shell
+
+    read = read_shell(command)
+    if read.marks or len(read.commands) != 1:
+        return False
+    one = read.commands[0]
+    return (not one.redirects and not one.ended_by and len(one.words) == 4
+            and tuple(word.text for word in one.words[:3]) == report
+            and one.words[3].quote == "single")
+
+
+def _report_attempt(command: object, entries: Iterable[str]) -> bool:
+    """Whether text appears to invoke the listed report command."""
+    if not isinstance(command, str):
+        return False
+    report = ("moxi", "turns", "report")
+    if not any(tuple(command_words(entry)) == report for entry in entries):
+        return False
+    return command.lstrip().startswith("moxi turns report")
+
+
 def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
     """Whether a shell call with input `tool_input` is admitted by the shell part of the
     list `entries`."""
     if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
         return False
+    entries = list(entries)
+    if _report_attempt(tool_input.get("command"), entries):
+        return _report_admitted(tool_input.get("command"), entries)
     commands = plain_pipeline(tool_input.get("command"))
     if commands is None:
         return False
-    entries = list(entries)
     return all(_command_admitted(argv, entries) for argv in commands)
 
 
@@ -382,12 +416,16 @@ def judge(call):
         return Deny(BAD_STAMP)
     column = tool_map(call.harness, env=call.env)
     if column is None or not admits(call, the_stamp, column):
+        if column is not None and call.tool == column.shell \
+                and _report_attempt((call.input or {}).get("command"), the_stamp.entries):
+            return Deny(REPORT_REFUSAL)
         return Deny(REFUSAL.format(tool=call.tool))
     return None
 
 
 __all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ_ONLY",
-           "READ_COMMANDS", "SEARCH_COMMANDS", "REFUSED_CHARS", "REFUSAL", "BAD_STAMP",
+           "READ_COMMANDS", "SEARCH_COMMANDS", "REFUSED_CHARS", "REFUSAL",
+           "REPORT_REFUSAL", "BAD_STAMP",
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
            "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
            "read_stamp", "stamped", "plain_pipeline", "shell_admits", "admits", "judge"]

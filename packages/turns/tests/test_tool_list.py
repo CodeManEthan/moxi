@@ -74,6 +74,26 @@ def test_a_plain_pipeline_of_admitted_commands_runs(command):
     assert denied(call("Bash", {"command": command})) is None
 
 
+def test_the_report_command_takes_one_single_quoted_argument_with_any_other_character():
+    report = "# Recall\n- `notes/handoff.md` costs $5; use $(nothing) & keep | text"
+    command = f"moxi turns report '{report}'"
+    entries = ["command:moxi turns report"]
+    assert tl.shell_admits({"command": command}, entries)
+    assert denied(call("Bash", {"command": command}, entries=entries)) is None
+
+
+@pytest.mark.parametrize("command", [
+    'moxi turns report "$(touch x)"',
+    'moxi turns report "`touch x`"',
+    "moxi turns report 'ok'; rm x",
+    "moxi turns report 'ok' extra",
+    "moxi turns report 'can'\\''t'",
+])
+def test_any_other_report_command_form_is_refused_with_its_form(command):
+    assert denied(call("Bash", {"command": command},
+                       entries=["command:moxi turns report"])) == tl.REPORT_REFUSAL
+
+
 @pytest.mark.parametrize("command", [
     "rm -rf x", "cat a > b", "cat a; rm b", "cat a && ls", "cat a || ls", "cat $(ls)",
     "cat `ls`", "ls &", "cat a | python3", "moxi memory forget x", "moxi memory",

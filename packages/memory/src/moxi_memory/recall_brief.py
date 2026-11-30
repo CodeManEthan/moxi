@@ -183,6 +183,8 @@ further:
 - After a point you may add where it came from: a session as [session <id>], or a file
   path in backticks. A citation never stands in for the fact.
 - No preamble, no advice on how to answer, nothing already known.
+- Send the whole report as one single-quoted argument to moxi turns report. The report
+  cannot contain an apostrophe.
 """
 
 JOB_FORK = ("Your one job: find facts from past work that the main agent needs for this "

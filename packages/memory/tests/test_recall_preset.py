@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi_turns import report as turns_report
+from moxi_turns import tool_list
 
 from moxi_memory import index, recall_brief, references
 
@@ -74,6 +76,32 @@ def test_the_brief_example_is_not_itself_a_reference():
                                places=lambda cwd, override: (None, None))
     assert re.compile(references.SESSION.pattern).search(text) is None
     assert "[session <id>]" in text
+
+
+def test_the_briefs_report_form_passes_the_shipped_guard_and_report_check(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "handoff.md").write_text("source", encoding="utf-8")
+    with index.writer() as writer:
+        conn = writer.connect()
+        try:
+            conn.execute("INSERT INTO rows (key, harness, session_id, kind, text) "
+                         "VALUES ('brief-proof', 'claude', 'sess-proof', 'user', 'fact')")
+        finally:
+            conn.close()
+    report = ('Recalled from past sessions and notes for "the lock":\n'
+              '- The lock is held in `notes/handoff.md`. [session sess-proof]')
+    command = f"moxi turns report '{report}'"
+    entries = tomllib.loads(_preset_text())["child"]["subconscious"]["tool_limit_list"]
+    assert tool_list.shell_admits({"command": command}, entries)
+    entry = SimpleNamespace(name="session", load=lambda: references.SESSION)
+    known = turns_report.kinds(entries=[entry])
+    duty = turns_report.Duty(child="subconscious", parent="p", invocation="i",
+                             references=("path", "session"))
+    assert turns_report.check(report, duty, str(tmp_path), known).verdict == "passed"
+    missing = report.replace("notes/handoff.md", "notes/missing.md")
+    assert turns_report.check(missing, duty, str(tmp_path), known).reason == \
+        "path reference not found: notes/missing.md"
 
 
 def _preset_text() -> str:

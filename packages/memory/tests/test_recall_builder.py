@@ -69,7 +69,8 @@ def test_a_parent_session_gets_the_fork_brief_and_skips_itself(monkeypatch):
     assert "--project" not in search_line
     assert "End of recall." not in text
     assert "your last message" not in text
-    assert "moxi turns report" not in text
+    assert "one single-quoted argument to moxi turns report" in text
+    assert "cannot contain an apostrophe" in text
     assert "at most 8 tool calls" not in text
 
 
