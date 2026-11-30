@@ -2390,6 +2390,9 @@ moxi	packages/moxi/src/moxi/doctor/_run.py	_placement_row	kwonly	present	present
 moxi	packages/moxi/src/moxi/doctor/_run.py	_unwritable	name	folder	check_dir
 moxi	packages/moxi/src/moxi/doctor/_run.py	f"the record at {record} can't be read ({_record._reason(held.exc)})",	use	held.exc	held.error
 moxi	packages/moxi/src/moxi/doctor/_run.py	terminal_row	name	no	exc
+moxi	packages/moxi/src/moxi/doctor/_run.py	f"{'folder' if count == 1 else 'folders'}")	keep	folder	folder
+moxi	packages/moxi/src/moxi/doctor/_run.py	f"{'folder' if count == 1 else 'folders'}")	keep	folders	folders
+moxi	packages/moxi/src/moxi/doctor/_run.py	"record": (f"type {RECORD_COMMAND} in your own terminal, then moxi install each "	keep	record	record
 moxi	packages/moxi/src/moxi/files.py	"""Append `record` to the log `path` as one JSON line.	keep	record	record
 moxi	packages/moxi/src/moxi/files.py	-	name	CLAIM_VARIABLE	LOCK_FD_ENV
 moxi	packages/moxi/src/moxi/files.py	Collapse._take	kwonly	durable	durable
@@ -2595,11 +2598,15 @@ moxi	packages/moxi/src/moxi/units/_home.py	locators_set	name	environ	effective_e
 moxi	packages/moxi/src/moxi/units/_launchd.py	_load	name	handle	fh
 moxi	packages/moxi/src/moxi/units/_launchd.py	body["EnvironmentVariables"] = {"MOXI_LOG_FILE": log, **dict(spec.environment)}	use	environment	env
 moxi	packages/moxi/src/moxi/units/_launchd.py	body["EnvironmentVariables"] = {LOG_FILE_ENV: log, **dict(spec.environment)}	use	spec.environment	spec.env
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), "there is no terminal record", "record")	keep	record	record
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), f"there is no terminal record: {exc.cause}", "record")	keep	record	record
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), problem, "record")	keep	record	record
 moxi	packages/moxi/src/moxi/units/_plan.py	_Planner.__init__	name	environ	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	_Planner.__init__	name	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	env=self.environment)	use	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	self.environment = tuple(sorted((unit_env or {}).items()))	use	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_schtasks.py	-	name	FOLDER	TASK_DIR
+moxi	packages/moxi/src/moxi/units/_schtasks.py	USER_PATH_KEY = "Environment"	keep	Environment	Environment
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend	name	home_folder	home_dir
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend.__init__	name	folder	task_dir
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend.marked	name	folder	task_dir
@@ -2617,6 +2624,7 @@ moxi	packages/moxi/src/moxi/units/_systemd.py	effective_env.get("HOME") or os.pa
 moxi	packages/moxi/src/moxi/units/_systemd.py	return [environment_line(name, value) for name, value in spec.environment]	use	spec.environment	spec.env
 moxi	packages/moxi/src/moxi/units/_systemd.py	unit_dir	name	environ	effective_env
 moxi	packages/moxi/src/moxi/units/_types.py	"""One backend unit that `stop(..., record=...)` stopped, so `resume` can start it	use	record=...	stopped=...
+moxi	packages/moxi/src/moxi/units/_types.py	`record`, `unreadable` or `path` for a missing value, and None for a value.	keep	record	record
 moxi	packages/moxi/tests/conftest.py	-	name	FOLDER_LINK	DIR_LINK
 moxi	packages/moxi/tests/conftest.py	-	name	link_folder	link_dir
 moxi	packages/moxi/tests/fake_backend.py	env = [f"env = {name}={value}" for name, value in spec.environment]	use	spec.environment	spec.env
@@ -2835,6 +2843,7 @@ moxi	packages/moxi/tests/test_paths.py	-	name	test_a_created_runtime_directory_g
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_created_runtime_directory_is_private	test_a_created_runtime_dir_is_private
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_long_socket_path_is_hashed_into_a_private_directory	test_a_long_socket_path_is_hashed_into_a_private_dir
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_short_socket_path_is_in_the_runtime_directory	test_a_short_socket_path_is_in_the_runtime_dir
+moxi	packages/moxi/tests/test_paths.py	-	name	test_a_socket_path_follows_the_given_environment	test_a_socket_path_follows_the_given_env
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_windows_account_with_no_local_folder_has_no_anchor	test_a_windows_account_with_no_local_dir_has_no_anchor
 moxi	packages/moxi/tests/test_paths.py	-	name	test_an_old_host_folder_is_read_in_place_until_moved	test_an_old_host_dir_is_read_in_place_until_moved
 moxi	packages/moxi/tests/test_paths.py	-	name	test_python_without_one_in_the_scripts_directory_is_this_interpreter	test_python_without_one_in_the_scripts_dir_is_this_interpreter
@@ -3114,6 +3123,12 @@ moxi	packages/moxi/tests/test_units_launchd.py	installed	name	timer	include_time
 moxi	packages/moxi/tests/test_units_launchd.py	monkeypatch.setenv("HOME", "/Users/ana")	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_launchd.py	test_a_failed_domain_read_stops_nothing_and_records_nothing	name	record	stopped
 moxi	packages/moxi/tests/test_units_launchd.py	test_stop_with_replace_takes_an_unmarked_job_by_its_label_and_resume_starts_it	name	record	stopped
+moxi	packages/moxi/tests/test_units_path.py	None, (), "there is no terminal record", "record")	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	None, (), "there is no terminal record: cause words", "record")	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	assert newer.case == "record"	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"HOME": str(home)}) \	keep	HOME	HOME
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"XDG_CONFIG_HOME": "relative/cfg", "HOME": str(home)}) \	keep	HOME	HOME
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"XDG_CONFIG_HOME": str(absolute), "HOME": str(home)}) \	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_ported.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_schtasks.py	-	name	test_a_real_task_under_a_test_folder_is_created_run_read_ended_and_deleted	test_a_real_task_under_a_test_dir_is_created_run_read_ended_and_deleted
 moxi	packages/moxi/tests/test_units_schtasks.py	-	name	test_cwd_is_the_working_directory_and_text_is_escaped	test_cwd_is_the_working_dir_and_text_is_escaped
@@ -8026,6 +8041,7 @@ launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui
 comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
 comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused
 moxi-dev	packages/moxi-dev/tests/test_shown_times.py	@pytest.mark.parametrize("prior", [None, ("UTC", "12-hour")], ids=["unset", "set"])	keep	set	set
+moxi	packages/moxi/tests/test_units_path.py	for name in ("HOME", "USERPROFILE", "MOXI_HOME", "MOXI_ANCHOR_HOME",	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"required": ["session", "harness", "agent", "kind", "title", "folder", "heading",	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	if value["folder"]:	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	lines.append(f"folder: {value['folder']}")	keep	folder	folder

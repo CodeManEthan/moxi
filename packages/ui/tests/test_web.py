@@ -40,9 +40,9 @@ def _block(css: str, selector: str) -> dict[str, str]:
     return dict(re.findall(r"^  --moxi-([a-z0-9-]+): (.*);$", block, re.M))
 
 
-def test_tokens_become_theme_css_50_tokens_on_the_root_and_a_block_per_other_theme():
+def test_tokens_become_theme_css_51_tokens_on_the_root_and_a_block_per_other_theme():
     names = [name for name in TOKENS if not name.startswith("$")]
-    assert len(names) == 50
+    assert len(names) == 51
     themes = TOKENS["$themes"]
     assert themes == {"plain": {"light": "plain-day", "dark": "plain-night"},
                       "midnight-neon": {"light": "calm-workbench", "dark": "midnight-neon"}}
@@ -52,7 +52,7 @@ def test_tokens_become_theme_css_50_tokens_on_the_root_and_a_block_per_other_the
         "calm-workbench": "light", "midnight-neon": "dark"}
     css = _built("theme.css")
     colours = [name for name in names if TOKENS[name]["$type"] == "color"]
-    assert len(colours) == 43
+    assert len(colours) == 44
 
     def pair(name: str, theme: str) -> str:
         values = TOKENS[name]["$extensions"]["moxi"]["sets"]

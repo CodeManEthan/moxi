@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 from test_finish import ignored_file_in, kept_write_locked
 
-from moxi_rounds import (batching, checking, ci, commissioning, finishing, joining, log,
-                         opening, places, queue_ci, queue_file, queue_log, queue_view,
-                         verdicts)
+from moxi_rounds import (batching, check_line, checking, ci, commissioning, finishing,
+                         joining, log, opening, places, queue_ci, queue_file, queue_log,
+                         queue_view, verdicts)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -49,6 +49,7 @@ class FakeCi:
         self.refusal: str | None = None
         self.local_code = 0
         self.local_codes: dict[str, int] = {}
+        self.local_refusal: str | None = None
         self.failed: list[dict] = []
         self.failed_at: dict[str, list[dict]] = {}
         self.pushes: list[tuple[str, str]] = []
@@ -74,6 +75,8 @@ class FakeCi:
     def local(self, place, values):
         self.locals.append(values["tip"])
         self.local_values.append(dict(values))
+        if self.local_refusal is not None:
+            raise check_line.NotFree(self.local_refusal, timed_out=True)
         return queue_ci.Local(("ci-local", values["tip"]),
                               self.local_codes.get(values["tip"], self.local_code), 0.5,
                               str(place / "local.log"), {"check_lock": 1})
@@ -330,6 +333,12 @@ def test_the_check_gate_accepts_a_candidate_read_green_with_its_local_run(
     state = states.fold(log.read_round(round_log_of(tmp_path, ROUND)))
     local = events(tmp_path, ROUND, checking.RAN)[-1]
     assert local["step"] == ci.LOCAL and local["candidate"] == repo.rev("main")
+    base = events(tmp_path, ROUND, "build.commissioned")[-1]["base"]
+    first = repo.git("rev-list", "--first-parent", f"{base}..{tip}").split()[-1]
+    assert local["first_commit_at"] == log.stamp(
+        int(repo.git("log", "-1", "--format=%ct", first)))
+    assert events(tmp_path, ROUND, finishing.DONE)[-1]["first_commit_at"] == local[
+        "first_commit_at"]
     assert local["check_lock"] == 1 and "available_mib" not in local
     assert ci.candidate_why_not(state, "B1", tip=tip, has_local=True) is None
     without = states.fold([one for one in log.read_round(round_log_of(tmp_path, ROUND))
@@ -364,6 +373,26 @@ def test_a_lander_killed_during_its_local_run_runs_it_before_landing(
     ran = events(tmp_path, ROUND, checking.RAN)[-1]
     assert (ran["step"], ran["commit"], ran["candidate"]) == (ci.LOCAL, tip,
                                                               batch.candidate)
+
+
+def test_a_stalled_local_check_keeps_the_batch_for_the_next_lander_pass(
+        repo, ready, fake, lander_pass, configure):
+    configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
+    ready()
+    fake.local_refusal = "the check line made no progress for 21600 s"
+
+    said = lander_pass()
+
+    batch = queue().running()
+    assert batch is not None
+    assert [one["kind"] for one in batch.runs] == [batching.PUSHED, batching.LOCAL_WAIT]
+    assert batch.runs[-1]["reason"] == fake.local_refusal
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert any("trying again at the next pass" in line for line in said)
+
+    fake.local_refusal = None
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
 
 def test_two_members_that_change_one_file_and_merge_cleanly_both_land_in_order(
@@ -1054,6 +1083,29 @@ def test_a_failing_local_run_is_rerun_then_compared_with_local_at_m(
     lander_pass()
     assert fake.locals == [candidate, candidate, main_head]
     assert events(tmp_path, ROUND, "queue.ejected")[-1]["failures"] == [LOCAL_FAILED]
+
+
+def test_a_stalled_local_comparison_keeps_a_moved_target_batch_for_retry(
+        repo, ready, fake, lander_pass, configure):
+    configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
+    main_head = repo.rev("main")
+    ready()
+    fake.local_code = 1
+    lander_pass()
+    batch = queue().running()
+    lander_pass()
+
+    repo.commit("hand.txt", "a hand commit on main")
+    fake.local_refusal = "check line stalled while waiting for its holder"
+    lander_pass()
+
+    found = queue()
+    kept = found.batch(batch.id)
+    assert found.running().id == batch.id
+    assert kept.why is None and len(found.batches) == 1
+    assert found.member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert kept.runs[-1]["kind"] == batching.LOCAL_WAIT
+    assert kept.runs[-1]["commit"] == main_head
 
 
 def test_a_local_failure_main_has_too_lands_and_the_gate_accepts_it(
