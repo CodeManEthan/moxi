@@ -4,9 +4,9 @@ Version 1 is the whole store, version 2 renames the operator's `author_kind`, ve
 adds `mcp_tokens`, the hashes of the per-session tokens comms' tools take, version 4
 adds `reserved.holder`, which says who holds a send-only name, version 5 adds
 `scoped`, the words modules declare for scoped senders, version 6 adds `spans`, the
-session ids each binding served and when, and version 7 adds `grants`, one launch's
-granted sender, and `grant_posts`, the invocation id of each message posted under a
-grant. Each table names what it holds; the rules about who writes which table live in
+session ids each binding served and when, version 7 adds `grants` and `grant_posts`,
+and version 8 adds durable expiry notices. Each table names what it holds; the rules
+about who writes which table live in
 `store/__init__.py`.
 
 Times are the record's own spelling, `%Y-%m-%dT%H:%M:%SZ` in UTC, which sorts as it
@@ -50,6 +50,8 @@ ROOM_KINDS = ("names",)
 SCOPED_STATES = ("active", "conflict")
 #: Why a per-session tool token was revoked (`mcp/tokens.py`).
 REVOKED_WHY = ("session-ended", "name-lost", "superseded", "port-taken", "uninstall")
+#: What the queue owner's attempt for one expired recipient came to.
+EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")
 
 
 def _among(column: str, values) -> str:
@@ -301,16 +303,46 @@ CREATE TABLE grant_posts (
 );
 """
 
+#: Version 8: one owner obligation per expired recipient. Existing expired drops become
+#: pending obligations at upgrade; the same anti-join recovers any late old-format row.
+#: Resolution marks a row and never deletes it.
+V8 = f"""
+CREATE TABLE expiry_notices (
+    message_id          INTEGER NOT NULL,
+    expired_recipient   TEXT NOT NULL,
+    source_author       TEXT,
+    source_sent_at      TEXT,
+    expired_at          TEXT NOT NULL,
+    state               TEXT NOT NULL DEFAULT 'pending' {_among("state", EXPIRY_NOTICE_STATES)},
+    owner               TEXT,
+    attempted_at        TEXT,
+    delivery            TEXT,
+    reason              TEXT,
+    resolved_at         TEXT,
+    resolved_by         TEXT,
+    PRIMARY KEY (message_id, expired_recipient)
+);
+CREATE INDEX expiry_notices_open ON expiry_notices(expired_at)
+    WHERE resolved_at IS NULL;
+INSERT OR IGNORE INTO expiry_notices(
+    message_id, expired_recipient, source_author, source_sent_at, expired_at
+)
+SELECT d.message_id, d.name, m.author_display, m.timestamp, d.at
+FROM dropped d LEFT JOIN messages m ON m.id = d.message_id
+WHERE d.reason = 'expired';
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5, V6, V7)
+STEPS = (V1, V2, V3, V4, V5, V6, V7, V8)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
           "identities", "operators", "reserved", "dropped", "principals", "denied",
-          "mcp_tokens", "scoped", "spans", "grants", "grant_posts")
+          "mcp_tokens", "scoped", "spans", "grants", "grant_posts", "expiry_notices")
 
 __all__ = ["ID_BASE", "META_NEXT_ID", "META_MIGRATED_FROM", "META_AUTHOR_STAMPS",
            "META_QUEUE_MIGRATED", "QUEUE_STATES", "BINDING_KINDS",
            "IDENTITY_KINDS", "IDENTITY_STATUSES", "RESERVED_STATES", "RESERVED_HOLDERS",
-           "DROP_REASONS", "ROOM_KINDS", "REVOKED_WHY", "SCOPED_STATES", "STEPS", "TABLES",
-           "V1", "V2", "V3", "V4", "V5", "V6", "V7"]
+           "DROP_REASONS", "EXPIRY_NOTICE_STATES", "ROOM_KINDS", "REVOKED_WHY",
+           "SCOPED_STATES", "STEPS", "TABLES", "V1", "V2", "V3", "V4", "V5",
+           "V6", "V7", "V8"]
