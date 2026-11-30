@@ -7516,7 +7516,7 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	f"its holder, pid {gone.get('pi
 rounds	packages/rounds/src/moxi_rounds/queue_ci.py	fields = {**check_line.me(), "round": values.get("round"),	keep	round	round
 rounds	packages/rounds/tests/test_check_run_ends.py	"""`rounds_proc(round)`: a real rounds process running the check of B1 in `round`;	keep	round	round
 rounds	packages/rounds/tests/test_check_run_ends.py	with check_line.slot(checking.lock_file(), {**check_line.me(), "round": "x/y"},	keep	round	round
-rounds	packages/rounds/tests/test_check_slots.py	"pid": held.pid, "created": ident.started, "round": name, "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_check_slots.py	"pid": held.own_pid, "created": ident.started, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	"round": "proj-a/gone", "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	assert check_line.orphan(path)["round"] == "proj-a/gone"	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	return check_line.Held(k, {"round": f"r{k}", "stage": "B1",	keep	round	round
@@ -7868,7 +7868,7 @@ launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": 
 launcher	packages/launcher/src/moxi_launcher/presets.py	if any(p.level == ERROR for p in problems):	keep	any	any
 launcher	packages/launcher/src/moxi_launcher/presets.py	if any(problem.level == ERROR for problem in problems):	keep	any	any
 launcher	packages/launcher/src/moxi_launcher/presets.py	last = max((i for i, (key, _) in enumerate(body) if key is not None), default=-1)	keep	default	default
-launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "planner", "model=opus", "add_dir=[\"/a\"]", "--unset",	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "planner", "model=opus",	keep	set	set
 launcher	packages/launcher/tests/test_cli.py	{"action": "set", "kind": "seat", "name": "planner",	keep	set	set
 launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "project", "web", "--unset", "a", "--unset", "b"],	keep	set	set
 launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "x", "extra_flags=[\"--verbose=a=b\"]"],	keep	set	set
@@ -7881,7 +7881,7 @@ launcher	packages/launcher/tests/test_cli.py	["presets", "set", "seat", "planner
 launcher	packages/launcher/tests/test_cli.py	["presets", "set", "seat", "planner", "model=a", "model=b"],	keep	set	set
 launcher	packages/launcher/tests/test_cli.py	["presets", "set", "seat", "planner", "--project", "moxi"],	keep	set	set
 launcher	packages/launcher/tests/test_cli.py	code, out, err = run(["presets", "set", "seat", "planner", "effort=high",	keep	set	set
-launcher	packages/launcher/tests/test_cli.py	code, out, _ = run(["presets", "set", "project", "web", "harness=codex", "cwd=/work/web",	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	code, out, _ = run(["presets", "set", "project", "web", "harness=codex",	keep	set	set
 launcher	packages/launcher/tests/test_cli.py	assert shown["set"] == ["harness", "cwd", "search"] and shown["unset"] == []	keep	set	set
 launcher	packages/launcher/tests/test_cli.py	code, out, _ = run(["presets", "set", "project", "web", "search=true"], capsys)	keep	set	set
 launcher	packages/launcher/tests/test_cli.py	code, out, err = run(["presets", "set", "seat", "coder", "identity=coder"], capsys)	keep	set	set
