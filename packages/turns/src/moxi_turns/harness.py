@@ -265,6 +265,14 @@ class Delivery:
     #: A fork's or a round's bound in seconds, as its asker set it; None for the
     #: adapter's default, and for every delivery that is no fork.
     round_timeout_s: float | None = None
+    #: A fork's name (its label in the agent list), or None for the runner's default.
+    name: str | None = None
+    #: A fresh subagent instead of a fork of the session: it starts with no context.
+    fresh: bool = False
+    #: A child fork's invocation id and report check, or None: the endpoint checks its
+    #: round's answer before it is returned (a mapping with `invocation`, `fields`,
+    #: `references`, `tries`, `nothing_found`, `deliver_nothing_found`, `cwd`).
+    report: object | None = None
 
 
 @dataclass(frozen=True)
@@ -330,6 +338,11 @@ class Harness:
     def loading(self) -> bool:
         """Whether this adapter has no accepted load to receive input."""
         return False
+
+    def recent_turns(self, count: int) -> tuple:
+        """The session's last `count` turns, each a `(prompt, answer)` pair of text,
+        oldest first, read live from the harness. The base gives none."""
+        return ()
 
     def steering(self, delivery_id: str) -> None:
         """A steer is being recorded, under the endpoint's lock: no harness call here."""
