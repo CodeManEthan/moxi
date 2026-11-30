@@ -55,6 +55,7 @@ class FakeCi:
         self.removed: list[str] = []
         self.reruns: list[tuple[tuple[str, ...], bool]] = []
         self.locals: list[str] = []
+        self.local_values: list[dict] = []
         self.full_reads: list[str] = []
         self.full_word: str | None = None
         self.failure_reads: list[str] = []
@@ -72,6 +73,7 @@ class FakeCi:
 
     def local(self, place, values):
         self.locals.append(values["tip"])
+        self.local_values.append(dict(values))
         return queue_ci.Local(("ci-local", values["tip"]),
                               self.local_codes.get(values["tip"], self.local_code), 0.5,
                               str(place / "local.log"), {"check_lock": 1})
