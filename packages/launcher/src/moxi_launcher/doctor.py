@@ -139,14 +139,13 @@ def _reads_row(harness: str, row: Row) -> Row:
     paths = ", ".join(_shown_path(target.path) for target, _read in found)
     warning = f"Moxi placed {count} {things} where {command} reads them: {paths}"
     fixes: list[str] = []
-    if any(target.source == "built-in" for target, _read in found):
+    sources = [(target, *_target_source(target, read)) for target, read in found]
+    if any(source == "built-in" for _target, source, _key in sources):
         fixes.append("run moxi install to move them")
     keys = []
-    for target, read in found:
-        if target.source != "setting":
+    for _target, source, key in sources:
+        if source != "setting":
             continue
-        key = target.key or ("project_folders" if target.owner == "loadout"
-                             and not read.startswith(("~", "/")) else None)
         if key is not None and key not in keys:
             keys.append(key)
     fixes.extend(f"your setting {key} points there; point it at another folder and run "
@@ -155,6 +154,29 @@ def _reads_row(harness: str, row: Row) -> Row:
     fix = "; ".join(filter(None, (row.fix, *fixes))) or None
     return Row(row.module, row.name, "warn" if row.state == "ok" else row.state,
                detail, fix, needs=row.needs)
+
+
+def _target_source(target: Any, read: str) -> tuple[str | None, str | None]:
+    """Where a matched target's directory came from, including loadout's project row."""
+    if target.owner != "loadout" or read.startswith(("~", "/")):
+        return target.source, target.key
+    from moxi import config, modules
+
+    found = modules.load("loadout")
+    if not found.ok:
+        return None, None
+    try:
+        settings = config.load("loadout", config.schema_for(found))
+    except config.ConfigError:
+        return None, None
+    key = "project_folders"
+    if settings.source(key) != config.FILE:
+        return "built-in", None
+    row = settings[key].get(target.harness)
+    kind = "skills" if target.kind == "skill" else "agents"
+    if isinstance(row, Mapping) and kind in row:
+        return "setting", key
+    return "built-in", None
 
 
 def _read_location(target: os.PathLike[str], reads: Sequence[str]) -> str | None:

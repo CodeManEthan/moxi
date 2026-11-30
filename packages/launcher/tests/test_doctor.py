@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import paths, place, terminal, units
+from moxi import config, paths, place, terminal, units
 from moxi.doctor import Row
 
 from moxi_launcher import catalog, doctor, joiner, presets, rotation, store
@@ -150,7 +150,17 @@ def test_a_placement_under_the_persons_setting_warns_naming_it():
                        "and run moxi install")
 
 
-def test_a_project_relative_read_names_loadouts_setting(tmp_path):
+def test_an_old_built_in_project_relative_read_warns_to_install(tmp_path):
+    target = tmp_path / "project" / ".agents" / "skills" / "commit"
+    seed_placed(target, owner="loadout", dest=True)
+    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
+    assert row.state == "warn" and str(target) in row.detail
+    assert row.fix == "run moxi install to move them"
+
+
+def test_a_project_relative_read_names_an_explicit_loadout_setting(tmp_path):
+    config.set_value("loadout", "project_folders",
+                     {"codex": {"skills": ".agents/skills"}}, by="test")
     target = tmp_path / "project" / ".agents" / "skills" / "commit"
     seed_placed(target, owner="loadout", dest=True)
     row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]

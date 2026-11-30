@@ -104,13 +104,86 @@ OPENERS: Mapping[str, tuple[str, ...]] = {
     "explorer": (), "invoke-item": (), "ii": (),
 }
 
-_VALUED_OPTIONS = frozenset({
-    "-a", "-b", "-c", "-d", "-e", "-f", "-g", "-i", "-l", "-m", "-n", "-o",
-    "-p", "-s", "-t", "-u", "-w", "-x", "-C", "-D", "-E", "-F", "-L", "-M",
-    "-O", "-P", "-S", "-T", "-U", "-W", "--app", "--chdir", "--command",
-    "--directory", "--host", "--machine", "--name", "--property", "--session-name",
-    "--shell", "--title", "--unit", "--working-directory",
-})
+_TMUX_OPTION_VALUES: Mapping[str, frozenset[str]] = {
+    "new-session": frozenset({"-c", "-e", "-F", "-f", "-n", "-s", "-t", "-x", "-y"}),
+    "new": frozenset({"-c", "-e", "-F", "-f", "-n", "-s", "-t", "-x", "-y"}),
+    "new-window": frozenset({"-c", "-e", "-F", "-n", "-t"}),
+    "neww": frozenset({"-c", "-e", "-F", "-n", "-t"}),
+    "split-window": frozenset({"-c", "-e", "-F", "-l", "-t"}),
+    "splitw": frozenset({"-c", "-e", "-F", "-l", "-t"}),
+    "respawn-pane": frozenset({"-c", "-e", "-t"}),
+    "respawnp": frozenset({"-c", "-e", "-t"}),
+    "respawn-window": frozenset({"-c", "-e", "-t"}),
+    "respawnw": frozenset({"-c", "-e", "-t"}),
+    "send-keys": frozenset({"-N", "-t"}),
+    "send": frozenset({"-N", "-t"}),
+    "run-shell": frozenset({"-d", "-t"}),
+    "run": frozenset({"-d", "-t"}),
+    "display-popup": frozenset({"-b", "-c", "-d", "-e", "-h", "-S", "-s", "-T",
+                                  "-t", "-w", "-x", "-y"}),
+    "displayp": frozenset({"-b", "-c", "-d", "-e", "-h", "-S", "-s", "-T",
+                            "-t", "-w", "-x", "-y"}),
+}
+
+_STARTER_OPTION_VALUES: Mapping[str, frozenset[str]] = {
+    "screen": frozenset({"-c", "-e", "-h", "-Logfile", "-S", "-t"}),
+    "zellij": frozenset({"--cwd", "--direction", "--height", "--name", "--width", "--x",
+                          "--y"}),
+    "systemd-run": frozenset({"-p", "--description", "--expand-environment", "--gid",
+                               "--nice", "--property", "--service-type", "--slice",
+                               "--unit", "--uid", "--working-directory"}),
+    "ssh": frozenset({"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J",
+                       "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S",
+                       "-W", "-w"}),
+    "watch": frozenset({"-n", "--interval"}),
+    "xargs": frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
+                         "--arg-file", "--delimiter", "--eof", "--max-args", "--max-chars",
+                         "--max-lines", "--max-procs", "--replace"}),
+    "parallel": frozenset({"-a", "-j", "-S", "--arg-file", "--block", "--delay",
+                            "--jobs", "--sshlogin", "--workdir"}),
+    "flock": frozenset({"-E", "-w", "--conflict-exit-code", "--timeout"}),
+    "runuser": frozenset({"-g", "-G", "-u", "--group", "--supp-group", "--user"}),
+    "machinectl": frozenset({"-H", "-M", "--host", "--machine", "--uid"}),
+    "toolbox": frozenset({"-c", "--container"}),
+    "wsl": frozenset({"-d", "-u", "--cd", "--distribution", "--user"}),
+    "uv": frozenset({"-m", "-p", "--directory", "--env-file", "--index",
+                      "--module", "--package", "--project", "--python",
+                      "--python-platform", "--with", "--with-editable"}),
+    "uvx": frozenset({"-f", "-p", "--from", "--index", "--python", "--with"}),
+    "npx": frozenset({"-c", "-p", "--call", "--package", "--script-shell",
+                       "--userconfig"}),
+    "pipx": frozenset({"--index-url", "--pip-args", "--python", "--spec", "--suffix"}),
+    "nix": frozenset({"--arg", "--argstr", "--file", "--inputs-from", "--override-flake",
+                       "--store"}),
+    "flatpak": frozenset({"--arch", "--branch", "--command", "--cwd", "--env",
+                           "--instance-id-fd"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata",
+                          "--pid", "--pgid", "--uid"}),
+    "taskset": frozenset({"-c", "--cpu-list"}),
+    "chrt": frozenset({"-T", "-P", "-D", "--sched-deadline", "--sched-period",
+                        "--sched-runtime"}),
+    "prlimit": frozenset({"-p", "--as", "--core", "--cpu", "--data", "--fsize",
+                           "--locks", "--memlock", "--msgqueue", "--nice", "--nofile",
+                           "--nproc", "--pid", "--rss", "--rtprio", "--rttime", "--sigpending",
+                           "--stack"}),
+    "cpulimit": frozenset({"-e", "-l", "-p", "--exe", "--limit", "--pid"}),
+    "unshare": frozenset({"-G", "-R", "-S", "--gid", "--kill-child", "--map-group",
+                           "--map-user", "--mount-proc", "--propagation", "--root", "--setgroups",
+                           "--setuid", "--time", "--user", "--wd"}),
+    "firejail": frozenset({"--appimage", "--blacklist", "--chroot", "--env", "--name",
+                            "--net", "--private", "--profile", "--whitelist"}),
+    "caffeinate": frozenset({"-t", "-w"}),
+    "kitty": frozenset({"--class", "--directory", "--listen-on", "--name", "--session",
+                         "--title"}),
+    "foot": frozenset({"-a", "-D", "-d", "-m", "-T", "-t", "-w"}),
+}
+
+_OPENER_OPTION_VALUES: Mapping[str, frozenset[str]] = {
+    "open": frozenset({"-a", "-b"}),
+    "gio": frozenset({"--content-type"}),
+    "gtk-launch": frozenset({"--display"}),
+    "dex": frozenset({"-a", "-d", "--autostart", "--environment"}),
+}
 
 
 def on_for(env: Mapping[str, str]) -> bool:
@@ -278,22 +351,30 @@ def _starter_command(program: str, rest: Sequence[str]) -> list[str] | None:
         return None
     words = list(rest)
     verbs = STARTERS[program]
+    verb = None
     if verbs:
         found = next((index for index, word in enumerate(words)
                       if word.casefold() in verbs), None)
         if found is None:
             return None
+        verb = words[found].casefold()
         words = words[found + 1:]
+    if program == "tmux":
+        at = _past_options(words, _TMUX_OPTION_VALUES.get(verb or "", frozenset()))
+        return words[at:] if at < len(words) else None
     if program == "ssh":
-        at = _past_options(words)
+        at = _past_options(words, _STARTER_OPTION_VALUES[program])
         return words[at + 1:] if at < len(words) else None
     if program == "flock":
-        at = _past_options(words)
+        at = _past_options(words, _STARTER_OPTION_VALUES[program])
         return words[at + 1:] if at < len(words) else None
     if program in {"script", "su", "runuser"}:
         for index, word in enumerate(words):
             if word.casefold() in {"-c", "--command"} and index + 1 < len(words):
                 return [words[index + 1]]
+        if program == "runuser":
+            at = _past_options(words, _STARTER_OPTION_VALUES[program])
+            return words[at:] if at < len(words) else None
         return None
     if program == "find":
         for index, word in enumerate(words):
@@ -301,15 +382,18 @@ def _starter_command(program: str, rest: Sequence[str]) -> list[str] | None:
                 return words[index + 1:]
         return None
     if program == "machinectl":
-        at = _past_options(words)
+        at = _past_options(words, _STARTER_OPTION_VALUES[program])
         return words[at + 1:] if at < len(words) else None
     if program == "distrobox":
         return words[words.index("--") + 1:] if "--" in words else None
     if program == "taskset":
-        at = _past_options(words)
-        return words[at + 1:] if at < len(words) else None
+        at = _past_options(words, _STARTER_OPTION_VALUES[program])
+        has_list = any((word.startswith("-c") and not word.startswith("--"))
+                       or word.startswith("--cpu-list") for word in words[:at])
+        command_at = at if has_list else at + 1
+        return words[command_at:] if command_at < len(words) else None
     if program == "chrt":
-        at = _past_options(words)
+        at = _past_options(words, _STARTER_OPTION_VALUES[program])
         return words[at + 1:] if at < len(words) else None
     if program in {"x-terminal-emulator", "gnome-terminal", "ptyxis", "kgx", "konsole",
                    "xterm", "kitty", "alacritty", "wezterm", "foot", "tilix", "terminator",
@@ -321,7 +405,7 @@ def _starter_command(program: str, rest: Sequence[str]) -> list[str] | None:
         return None  # another language: handled by _unreadable
     if program in {"at", "batch"}:
         return None  # commands arrive on stdin and are handled when present as a redirect
-    at = _past_options(words)
+    at = _past_options(words, _STARTER_OPTION_VALUES.get(program, frozenset()))
     return words[at:] if at < len(words) else None
 
 
@@ -340,22 +424,24 @@ def _opener_argument(program: str, rest: Sequence[str]) -> str | None:
         for index, word in enumerate(words):
             if word in {"-a", "-b"} and index + 1 < len(words):
                 return words[index + 1]
-    at = _past_options(words)
+    at = _past_options(words, _OPENER_OPTION_VALUES.get(program, frozenset()))
     return words[at] if at < len(words) else None
 
 
-def _past_options(words: Sequence[str]) -> int:
+def _past_options(words: Sequence[str], valued: frozenset[str]) -> int:
     index = 0
     while index < len(words):
         word = words[index]
         if word == "--":
             return index + 1
-        if not word.startswith(('-', '/')) or word == "-":
+        if not word.startswith("-") or word == "-":
             return index
         if "=" in word:
             index += 1
-        elif word in _VALUED_OPTIONS:
+        elif word in valued:
             index += 2
+        elif any(len(option) == 2 and word.startswith(option) for option in valued):
+            index += 1
         else:
             index += 1
     return index

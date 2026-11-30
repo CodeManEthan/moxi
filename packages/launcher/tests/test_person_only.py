@@ -30,13 +30,9 @@ def work(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def agy(tmp_path: Path, monkeypatch) -> Path:
-    """A never-run agy file on PATH; terminal launches stand exec in separately."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    path = bin_dir / "agy"
-    path.write_text("this test file is never run\n", encoding="utf-8")
-    path.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    """The command lookup result; no platform searches PATH for a real executable."""
+    path = tmp_path / "bin" / "agy.exe"
+    monkeypatch.setattr(targets, "find", lambda command, env: str(path))
     return path
 
 
@@ -45,9 +41,19 @@ def no_exec(monkeypatch):
     seen = []
 
     def execve(command, argv, env):
-        seen.append((command, tuple(argv), env))
+        seen.append(("exec", command, tuple(argv), env))
+
+    class Child:
+        pid = 12345
+
+        def __init__(self, argv, env, cwd):
+            seen.append(("child", argv[0], tuple(argv), env))
+
+        def wait(self):
+            return 0
 
     monkeypatch.setattr(targets, "_execve", execve)
+    monkeypatch.setattr(targets, "_popen", Child)
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -195,22 +201,29 @@ def test_a_typed_launch_without_the_person_at_the_keyboard_is_refused(
     refused(lambda: api.launch(request(work)))
 
 
+@pytest.mark.parametrize("windows", [False, True], ids=["exec", "windows-child"])
 def test_the_persons_typed_terminal_launch_composes_bare_agy(
-        work, agy, no_exec, monkeypatch):
+        work, agy, no_exec, monkeypatch, windows):
+    monkeypatch.setattr(targets, "WINDOWS", windows)
     monkeypatch.setattr(terminal, "keyboard", lambda: True)
     monkeypatch.setattr(terminal, "agent", lambda: None)
     result = api.launch(request(work))
-    [(command, argv, _)] = no_exec
-    assert command == str(agy) and argv == ("agy",)
+    [(kind, command, started_argv, _)] = no_exec
+    assert kind == ("child" if windows else "exec") and command == str(agy)
+    assert started_argv == ((str(agy),) if windows else ("agy",))
     assert result.state == "started" and result.argv == ("agy",)
 
 
+@pytest.mark.parametrize("windows", [False, True], ids=["exec", "windows-child"])
 def test_the_page_path_uses_the_agent_test_in_place_of_the_keyboard_test(
-        work, agy, no_exec, monkeypatch):
+        work, agy, no_exec, monkeypatch, windows):
+    monkeypatch.setattr(targets, "WINDOWS", windows)
     monkeypatch.setattr(terminal, "keyboard", lambda: False)
     monkeypatch.setattr(terminal, "agent", lambda: None)
     result = api.launch(request(work), page=True)
-    assert result.state == "started" and no_exec[0][1] == ("agy",)
+    assert result.state == "started" and result.argv == ("agy",)
+    assert no_exec[0][0] == ("child" if windows else "exec")
+    assert no_exec[0][2] == ((str(agy),) if windows else ("agy",))
 
 
 def test_the_job_passes_the_page_mark_to_the_launch(work, monkeypatch):

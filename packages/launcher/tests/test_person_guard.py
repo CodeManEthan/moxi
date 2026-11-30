@@ -117,6 +117,38 @@ def test_every_starter_form_is_refused(command):
     assert decided(command, tool=tool) == person_guard.REFUSAL
 
 
+@pytest.mark.parametrize("command", [
+    "tmux new-window -d agy",
+    "tmux split-window -d agy",
+    "tmux new-session -d -s demo agy",
+    'tmux new-window -d "moxi launcher run --harness antigravity"',
+    "ssh -t host agy",
+    "ssh -t -p 2222 host agy",
+    "ssh -tp2222 host agy",
+    "caffeinate -i agy",
+    "taskset -c 0 agy",
+    "taskset -c0 agy",
+    "runuser -u somebody -- agy",
+])
+def test_starter_options_leave_the_handed_command_visible(command):
+    assert decided(command) == person_guard.REFUSAL
+
+
+@pytest.mark.parametrize("command", [
+    "tmux new-window -d echo agy",
+    "tmux new-session -d -s demo echo agy",
+    "ssh -t host echo agy",
+    "ssh -t -p 2222 host echo agy",
+    "ssh -tp2222 host echo agy",
+    "caffeinate -i echo agy",
+    "taskset -c 0 echo agy",
+    "taskset -c0 echo agy",
+    "runuser -u somebody -- echo agy",
+])
+def test_starter_options_do_not_turn_an_ordinary_command_into_agy(command):
+    assert decided(command) is None
+
+
 OPENER_CASES = {
     "open": "open -a agy",
     "xdg-open": "xdg-open agy.desktop",
@@ -140,6 +172,22 @@ def test_every_opener_has_a_judged_example():
 def test_every_opener_form_is_refused(command):
     tool = "PowerShell" if command.startswith(("Invoke-Item", "ii ")) else "Bash"
     assert decided(command, tool=tool) == person_guard.REFUSAL
+
+
+@pytest.mark.parametrize("command", [
+    "open /Applications/Antigravity.app",
+    "xdg-open /opt/Antigravity.app",
+])
+def test_openers_keep_absolute_path_operands(command):
+    assert decided(command) == person_guard.REFUSAL
+
+
+@pytest.mark.parametrize("command", [
+    "open /Applications/Calculator.app",
+    "xdg-open /opt/ordinary.desktop",
+])
+def test_ordinary_absolute_path_operands_pass(command):
+    assert decided(command) is None
 
 
 @pytest.mark.parametrize("command", [
