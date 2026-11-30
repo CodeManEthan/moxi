@@ -6,8 +6,8 @@
   an ended build as agents' work while leaving it open and holding the close. The
   verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts
   the operator's items under `Waiting on you` and agents' work under `Owed by agents,
-  not you`; `--summary` counts the operator's questions, decisions, jobs and rulings to
-  read back by project without reading git.
+  not you`; `--summary` counts the operator's questions, decisions and jobs by project
+  without reading git.
 - Open questions carry the rulings made since they were asked and any still-unpaired
   reply. An answer in comms or on the page marks a paired question answered and tells
   its asker or lead to word it; a reply to a message that put several questions leaves
