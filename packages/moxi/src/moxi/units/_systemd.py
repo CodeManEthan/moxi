@@ -13,9 +13,9 @@ specifier, and copies no variable of this shell. A tagged home's services carry
 (`moxi.units.recorded_path`), unless the person's own environment.d sets PATH or cannot
 be read (`path_source`): then it carries none, or, while the directory cannot be read,
 the line it already had. Moxi reads `*.conf` files directly in `user_env_d_dir`, in name
-order, and reads quoted and continued logical assignments as systemd's environment
-generator does. Hidden and non-regular files are skipped, as are comment lines starting
-with `#` or `;`. A `.timer`, `.socket` and wrap drop-in carries no PATH.
+order, and parses quoting, escapes, continuations, expansion, comments and overrides as
+systemd's environment generator does. Hidden and non-regular files are skipped. A
+`.timer`, `.socket` and wrap drop-in carries no PATH.
 
 A daemon with a `socket` gets one socket unit per address, `<stem>.socket` for the first
 address and `<stem>-<k>.socket` for the k-th after it, so one address that can't be bound
@@ -139,6 +139,7 @@ def env_d_path_source(env_d_dir: Path) -> PathSource | None:
                           env_d_dir)
 
     first_problem: tuple[str, Path] | None = None
+    files: dict[Path, str] = {}
     for name in names:
         if name.startswith(".") or not name.endswith(".conf"):
             continue
@@ -165,88 +166,262 @@ def env_d_path_source(env_d_dir: Path) -> PathSource | None:
             if first_problem is None:
                 first_problem = (f"{path} could not be read: it is not UTF-8", path)
             continue
-        for line in _logical_lines(text):
-            stripped = line.lstrip(" \t")
-            if stripped.startswith(("#", ";")):
-                continue
-            found = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*=(.*)", stripped,
-                                 flags=re.DOTALL)
-            if found and found.group(1) == "PATH" and _unquoted_value(found.group(2)):
-                return PathSource(f"your environment.d ({name})", None, path)
+        files[path] = text
+    if "PATH" in _parse_env_d(files):
+        path = _first_assignment_file(files, "PATH")
+        assert path is not None
+        return PathSource(f"your environment.d ({path.name})", None, path)
     if first_problem is not None:
         problem, path = first_problem
         return PathSource("the user manager", problem, path)
     return None
 
 
-def _logical_lines(text: str) -> Iterator[str]:
-    """The complete assignments in `text`, joining quoted and backslash continuations."""
-    pending: list[str] = []
-    quote: str | None = None
-    for physical in text.splitlines(keepends=True):
-        if not pending and physical.lstrip(" \t").startswith(("#", ";")):
-            yield physical.rstrip("\r\n")
-            continue
-        pending.append(physical)
-        escaped = False
-        for character in physical.rstrip("\r\n"):
-            if quote == "'":
-                if character == "'":
-                    quote = None
-            elif escaped:
-                escaped = False
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_NAME_CHARACTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_ENV_WHITESPACE = frozenset(" \t\n\r")
+_ENV_NEWLINE = frozenset("\n\r")
+_DOUBLE_QUOTE_ESCAPES = frozenset('"\\`$')
+
+
+def _parse_env_d(files: Mapping[Path, str],
+                 env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """For any set of environment.d files, return exactly the assignments systemd's
+    user environment generator produces from them.
+
+    Files are read in filename order. Values use the generator process's environment
+    and assignments from earlier records for expansion; the returned mapping contains
+    only assignments made by the files.
+    """
+    expanded: dict[str, str] = {}
+    inherited = os.environ if env is None else env
+    for _path, text in sorted(files.items(), key=lambda item: item[0].name):
+        for name, value in _env_d_records(text):
+            if value is None or _ENV_NAME.fullmatch(name) is None:
+                continue
+            expanded[name] = _expand_env_d(value, expanded, inherited)
+    return expanded
+
+
+def _first_assignment_file(files: Mapping[Path, str], name: str) -> Path | None:
+    """The first file with a syntactically accepted assignment to `name`."""
+    for path, text in sorted(files.items(), key=lambda item: item[0].name):
+        for found_name, value in _env_d_records(text):
+            if found_name == name and value is not None:
+                return path
+    return None
+
+
+def _env_d_records(text: str) -> Iterator[tuple[str, str | None]]:
+    """The assignments parsed from one environment.d file, before expansion."""
+    pre_key, key_state, pre_value, value_state = range(4)
+    value_escape, single_quote, double_quote, double_quote_escape = range(4, 8)
+    comment, comment_escape = range(8, 10)
+    value_states = {
+        pre_value, value_state, value_escape, single_quote, double_quote,
+        double_quote_escape,
+    }
+    state = pre_key
+    key: list[str] = []
+    value: list[str] | None = None
+    last_key_whitespace: int | None = None
+    last_value_whitespace: int | None = None
+
+    def assignment() -> tuple[str, str | None]:
+        key_end = len(key) if last_key_whitespace is None else last_key_whitespace
+        value_end = 0 if value is None else len(value)
+        if state == value_state and last_value_whitespace is not None:
+            value_end = last_value_whitespace
+        return "".join(key[:key_end]), None if value is None else "".join(value[:value_end])
+
+    def reset() -> None:
+        nonlocal key, value, last_key_whitespace, last_value_whitespace
+        key = []
+        value = None
+        last_key_whitespace = None
+        last_value_whitespace = None
+
+    for character in text.split("\0", 1)[0]:
+        if state == pre_key:
+            if character in "#;":
+                state = comment
+            elif character not in _ENV_WHITESPACE:
+                state = key_state
+                key.append(character)
+        elif state == key_state:
+            if character in _ENV_NEWLINE:
+                state = pre_key
+                reset()
+            elif character == "=":
+                state = pre_value
+                last_value_whitespace = None
+            else:
+                if character not in _ENV_WHITESPACE:
+                    last_key_whitespace = None
+                elif last_key_whitespace is None:
+                    last_key_whitespace = len(key)
+                key.append(character)
+        elif state == pre_value:
+            if character in _ENV_NEWLINE:
+                yield assignment()
+                state = pre_key
+                reset()
+            elif character == "'":
+                state = single_quote
+            elif character == '"':
+                state = double_quote
             elif character == "\\":
-                escaped = True
-            elif quote is None and character in "'\"":
-                quote = character
-            elif character == quote:
-                quote = None
-        if quote is None and not escaped:
-            yield "".join(pending).rstrip("\r\n")
-            pending.clear()
+                state = value_escape
+            elif character not in _ENV_WHITESPACE:
+                state = value_state
+                value = [character]
+        elif state == value_state:
+            if character in _ENV_NEWLINE:
+                yield assignment()
+                state = pre_key
+                reset()
+            elif character == "\\":
+                state = value_escape
+                last_value_whitespace = None
+            else:
+                assert value is not None
+                if character not in _ENV_WHITESPACE:
+                    last_value_whitespace = None
+                elif last_value_whitespace is None:
+                    last_value_whitespace = len(value)
+                value.append(character)
+        elif state == value_escape:
+            state = value_state
+            if character not in _ENV_NEWLINE:
+                if value is None:
+                    value = []
+                value.append(character)
+        elif state == single_quote:
+            if character == "'":
+                state = pre_value
+            else:
+                if value is None:
+                    value = []
+                value.append(character)
+        elif state == double_quote:
+            if character == '"':
+                state = pre_value
+            elif character == "\\":
+                state = double_quote_escape
+            else:
+                if value is None:
+                    value = []
+                value.append(character)
+        elif state == double_quote_escape:
+            state = double_quote
+            if character in _DOUBLE_QUOTE_ESCAPES:
+                if value is None:
+                    value = []
+                value.append(character)
+            elif character != "\n":
+                if value is None:
+                    value = []
+                value.extend(("\\", character))
+        elif state == comment:
+            if character == "\\":
+                state = comment_escape
+            elif character in _ENV_NEWLINE:
+                state = pre_key
+        else:
+            assert state == comment_escape
+            state = pre_key if character in _ENV_NEWLINE else comment
+
+    if state in value_states:
+        yield assignment()
 
 
-def _unquoted_value(value: str) -> str:
-    """`value` after systemd-style quotes, escapes and outside edge blanks."""
-    out: list[tuple[str, bool]] = []
-    quote: str | None = None
+def _expand_env_d(value: str, assigned: Mapping[str, str],
+                  env: Mapping[str, str]) -> str:
+    """One environment.d value after the generator's variable substitutions."""
+    word, curly, variable, raw_variable = range(4)
+    test, default_value, alternate_value = range(4, 7)
+    state = word
+    start = 0
+    test_start = 0
+    variable_chars = 0
+    nested = 0
+    out: list[str] = []
     place = 0
+
+    def lookup(name: str) -> str | None:
+        if _ENV_NAME.fullmatch(name) is None:
+            return None
+        return assigned[name] if name in assigned else env.get(name)
+
     while place < len(value):
         character = value[place]
-        if quote == "'":
-            if character == "'":
-                quote = None
+        if state == word:
+            if character == "$":
+                state = curly
+        elif state == curly:
+            if character == "{":
+                out.append(value[start:place - 1])
+                start = place - 1
+                state = variable
+                nested += 1
+            elif character == "$":
+                out.append(value[start:place])
+                start = place + 1
+                state = word
+            elif character in _ENV_NAME_CHARACTERS:
+                out.append(value[start:place - 1])
+                start = place - 1
+                state = raw_variable
             else:
-                out.append((character, True))
-            place += 1
-            continue
-        if character == "\\" and place + 1 < len(value):
-            following = value[place + 1]
-            if following == "\r" and place + 2 < len(value) and value[place + 2] == "\n":
-                place += 3
-            elif following == "\n":
-                place += 2
+                state = word
+        elif state == variable:
+            if character == "}":
+                out.append(lookup(value[start + 2:place]) or "")
+                start = place + 1
+                state = word
+                nested -= 1
+            elif character == ":":
+                variable_chars = place - start - 2
+                state = test
+        elif state == test:
+            if character == "-":
+                state = default_value
+            elif character == "+":
+                state = alternate_value
             else:
-                out.append((following, quote is not None))
-                place += 2
-            continue
-        if character in "'\"":
-            if quote is None:
-                quote = character
-                place += 1
+                state = word
+            test_start = place + 1
+        elif state in (default_value, alternate_value):
+            if character == "{":
+                nested += 1
+            elif character == "}":
+                nested -= 1
+                if nested == 0:
+                    found = lookup(value[start + 2:start + 2 + variable_chars])
+                    if found is not None and state == alternate_value:
+                        found = _expand_env_d(
+                            value[test_start:place], assigned, env)
+                    elif found is None and state == default_value:
+                        found = _expand_env_d(
+                            value[test_start:place], assigned, env)
+                    out.append(found or "")
+                    start = place + 1
+                    state = word
+        else:
+            assert state == raw_variable
+            if character not in _ENV_NAME_CHARACTERS:
+                out.append(lookup(value[start + 1:place]) or "")
+                start = place
+                state = word
                 continue
-            if character == quote:
-                quote = None
-                place += 1
-                continue
-        out.append((character, quote is not None))
         place += 1
-    start, end = 0, len(out)
-    while start < end and not out[start][1] and out[start][0] in " \t":
-        start += 1
-    while end > start and not out[end - 1][1] and out[end - 1][0] in " \t":
-        end -= 1
-    return "".join(character for character, _quoted in out[start:end])
+
+    if state == raw_variable:
+        out.append(lookup(value[start + 1:place]) or "")
+    else:
+        out.append(value[start:place])
+    return "".join(out)
 
 
 def quote(arg: str) -> str:

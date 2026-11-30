@@ -168,6 +168,174 @@ def systemd(tmp_path) -> SystemdBackend:
     return SystemdBackend(root=tmp_path / "unit", env_d_dir=tmp_path / "environment.d")
 
 
+_ENV_D_CASES = [
+    pytest.param(
+        {"10-case.conf": "FOO=don't\nBAR=a\"b\nPATH=/wanted\"\n"},
+        {"FOO": "don't", "BAR": 'a"b', "PATH": '/wanted"'},
+        id="quotes-inside-unquoted-values",
+    ),
+    pytest.param(
+        {"10-case.conf": 'PATH="/wanted'},
+        {"PATH": "/wanted"},
+        id="accepted-value-at-end-of-file",
+    ),
+    pytest.param(
+        {"10-case.conf": "PATH=\\ \n"},
+        {"PATH": " "},
+        id="escaped-edge-space",
+    ),
+    pytest.param(
+        {"10-case.conf": "FOO=hello\\\nworld\nPATH=/one\\\n:/two\n"},
+        {"FOO": "helloworld", "PATH": "/one:/two"},
+        id="line-continuation",
+    ),
+    pytest.param(
+        {"10-case.conf": (
+            "ROOT=/opt\n"
+            "BIN=$ROOT/bin\n"
+            "DEFAULT=${MISSING:-/default}\n"
+            "ALTERNATE=${ROOT:+yes}\n"
+            "LITERAL=$$ROOT\n"
+            "BRACED=${BIN}\n"
+        )},
+        {"ROOT": "/opt", "BIN": "/opt/bin", "DEFAULT": "/default",
+         "ALTERNATE": "yes", "LITERAL": "$ROOT", "BRACED": "/opt/bin"},
+        id="expansion-from-earlier-assignments-and-defaults",
+    ),
+    pytest.param(
+        {"10-case.conf": (
+            "# first comment\n ; second comment\nFOO=one # value\nBAR=two; value\n"
+        )},
+        {"FOO": "one # value", "BAR": "two; value"},
+        id="whole-line-comments-only",
+    ),
+    pytest.param(
+        {"10-first.conf": "FOO=first\nPATH=/first\n",
+         "20-last.conf": "FOO=last\nPATH=/last\n"},
+        {"FOO": "last", "PATH": "/last"},
+        id="later-file-overrides",
+    ),
+    pytest.param(
+        {"10-first.conf": "PATH=/one:$PATH\n",
+         "20-last.conf": "PATH=$PATH:/two\n"},
+        {"PATH": "/one:/base:/two"},
+        id="path-built-across-two-files",
+    ),
+    pytest.param(
+        {"10-case.conf": "FOO=don't\nPATH=/wanted\n"},
+        {"FOO": "don't", "PATH": "/wanted"},
+        id="apostrophe-does-not-open-a-quote",
+    ),
+    pytest.param(
+        {"10-case.conf": 'FOO=a"b\nPATH=/wanted\n'},
+        {"FOO": 'a"b', "PATH": "/wanted"},
+        id="double-quote-does-not-open-inside-an-unquoted-value",
+    ),
+    pytest.param(
+        {"10-case.conf": 'PATH=/wanted"\n'},
+        {"PATH": '/wanted"'},
+        id="quote-at-end-of-unquoted-path",
+    ),
+    pytest.param(
+        {"10-case.conf": "PATH='\n"},
+        {"PATH": "\n"},
+        id="unclosed-single-quote-keeps-newline",
+    ),
+    pytest.param(
+        {"10-case.conf": 'PATH=""/wanted\n'},
+        {"PATH": "/wanted"},
+        id="empty-quoted-prefix",
+    ),
+    pytest.param(
+        {"10-case.conf": 'PATH=/one\nPATH=""\n'},
+        {"PATH": "/one"},
+        id="empty-quoted-override-is-invalid",
+    ),
+    pytest.param(
+        {"10-case.conf": "PATH=\n"},
+        {},
+        id="empty-unquoted-value-is-invalid",
+    ),
+    pytest.param(
+        {"10-case.conf": 'PATH=""\n'},
+        {},
+        id="empty-quoted-value-is-invalid",
+    ),
+    pytest.param(
+        {"10-case.conf": 'FOO="hello\nPATH=/not-a-path\nend"\n'},
+        {"FOO": "hello\nPATH=/not-a-path\nend"},
+        id="path-text-inside-quoted-value",
+    ),
+    pytest.param(
+        {"10-case.conf": "FOO=hello\\\nPATH=/not-a-path\n"},
+        {"FOO": "helloPATH=/not-a-path"},
+        id="path-text-inside-continued-value",
+    ),
+]
+
+
+@pytest.mark.parametrize(("files", "expected"), _ENV_D_CASES)
+def test_env_d_parser_matches_pinned_generator_outputs(tmp_path, files, expected):  # noqa: MX3 -- the name states what the table proves
+    """The literals came from the installed systemd user environment generator.
+
+    The capture rooted HOME and every XDG path in scratch, then masked lower-priority
+    configuration with same-name links to /dev/null in the scratch environment.d.
+    """
+    env_d_dir = tmp_path / "environment.d"
+    env_d_dir.mkdir()
+    paths_by_name = {name: env_d_dir / name for name in files}
+    for name, text in files.items():
+        paths_by_name[name].write_text(text)
+
+    parsed = _systemd._parse_env_d(
+        {paths_by_name[name]: text for name, text in files.items()}, {"PATH": "/base"})
+    assert parsed == expected
+    source = systemd(tmp_path).path_source()
+    assert (source is not None) == ("PATH" in expected)
+
+
+def test_env_d_parser_matches_the_installed_generator(tmp_path):  # noqa: MX3 -- the name states the comparison
+    generator = next((path for path in (
+        Path("/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator"),
+        Path("/lib/systemd/user-environment-generators/30-systemd-environment-d-generator"),
+    ) if path.is_file()), None)
+    if generator is None:
+        pytest.skip("the systemd user environment generator is not installed")
+
+    probe_root = tmp_path / "generator"
+    probe_env = {"PATH": "/base",
+                 "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"}
+    for name in ("HOME", "MOXI_HOME", "MOXI_ANCHOR_HOME", "XDG_CONFIG_HOME",
+                 "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+                 "XDG_RUNTIME_DIR"):
+        path = probe_root / name
+        path.mkdir(parents=True)
+        probe_env[name] = str(path)
+    env_d_dir = Path(probe_env["XDG_CONFIG_HOME"]) / "environment.d"
+    env_d_dir.mkdir()
+    for system_dir in (Path("/etc/environment.d"), Path("/run/environment.d"),
+                       Path("/usr/local/lib/environment.d"), Path("/usr/lib/environment.d")):
+        if not system_dir.is_dir():
+            continue
+        for path in system_dir.glob("*.conf"):
+            mask = env_d_dir / path.name
+            if not mask.exists():
+                mask.symlink_to("/dev/null")
+    files = {
+        env_d_dir / "zz-10-moxi.conf": "ONE=alpha\nPATH=/one:$PATH\n",
+        env_d_dir / "zz-20-moxi.conf": "PATH=$PATH:/two\nDEFAULT=${MISSING:-fallback}\n",
+    }
+    for path, text in files.items():
+        path.write_text(text)
+
+    generated = subprocess.run([generator], env=probe_env, check=True, text=True,
+                               capture_output=True)
+    generated_values = dict(line.split("=", 1) for line in generated.stdout.splitlines())
+    expected = {"ONE": "alpha", "PATH": "/one:/base:/two", "DEFAULT": "fallback"}
+    assert generated_values == expected
+    assert _systemd._parse_env_d(files, probe_env) == generated_values
+
+
 def test_env_d_with_no_folder_gives_none(tmp_path):  # noqa: MX3 -- pinned test name
     assert systemd(tmp_path).path_source() is None
 
