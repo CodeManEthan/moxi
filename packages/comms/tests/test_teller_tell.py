@@ -107,6 +107,39 @@ def test_recipients_are_named_then_live_then_directors_each_once(clock, comms,
                                           ("chief",)]
 
 
+def test_queue_owner_is_first_non_expiring_and_de_duplicated(clock, monkeypatch):
+    calls = []
+
+    def send(module, name, to, text, *, expires, interrupt):
+        calls.append((tuple(to), expires))
+        return SendResult("sent", message_id=f"m{len(calls)}",
+                          recipients=tuple(Recipient(n, "live") for n in to))
+
+    monkeypatch.setattr(teller, "_send_as", send)
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "boss")
+    told = teller.tell(MODULE, "usage", KEY, ["lead", "boss@global"], "hi",
+                       to_queue_owner=True, expires="2h")
+    assert [s.to for s in told.sends] == [("boss",), ("lead",)]
+    assert calls == [(("boss",), "never"), (("lead",), "2h")]
+
+
+@pytest.mark.parametrize("delivery", ["live", "unbound", "held-cold"])
+def test_queue_owner_keeps_each_delivery_state(clock, monkeypatch, delivery):
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "owner")
+    monkeypatch.setattr(teller, "_send_as", lambda *args, **kwargs: SendResult(
+        "sent", message_id="m", recipients=(Recipient("owner", delivery),)))
+    told = teller.tell(MODULE, "usage", KEY, None, "hi", to_queue_owner=True)
+    assert told.sends[0].deliveries == {"owner": delivery}
+
+
+def test_empty_queue_owner_is_nobody_not_an_argument_error(clock, comms, monkeypatch):
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "")
+    told = teller.tell(MODULE, "usage", KEY, None, "hi", to_queue_owner=True,
+                       why_nobody="no queue owner set")
+    assert told.state == "nobody" and told.why == "no queue owner set"
+    assert comms.calls == []
+
+
 def test_no_recipient_is_nobody_and_sends_nothing(clock, comms, monkeypatch):
     monkeypatch.setattr(teller, "_policy_directors", lambda: ())
     told = teller.tell(MODULE, "usage", KEY, None, "hi", to_directors=True,

@@ -1,7 +1,8 @@
-"""comms' interfaces 2, 3 and 4: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 5: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
-plus the teller (all below), so a module for which comms is optional loads comms with
-`interface=3` or `interface=4` to tell an older comms without them.
+plus the teller. Interface 5 adds the configured queue owner and the teller's owner
+route, so a module for which comms is optional loads the interface it needs to tell an
+older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -94,14 +95,15 @@ so a send goes at most once per try. A send comms couldn't take because it could
 reached (`offline`, `cache-unread`: `RETRIED`) is tried again until `bound_s` after the
 key's first line; every other refusal, an error and comms' `unknown` end the send.
 
-* `tell(module, name, key, to, text, *, to_live_agents, to_directors, split, expires,
+* `tell(module, name, key, to, text, *, to_live_agents, to_directors, to_queue_owner, split, expires,
   interrupt, bound_s, hold_s, retry_reserved, keep_days, fields, why_nobody, dry_run)`
   tells `key` once and returns its `Told`; a key already recorded (and kept) sends
   nothing and returns its record with `already_told`. `key` is a tuple of one or more
   non-empty strings (a bare string is one segment), at most 512 characters together. The
-  recipients are `to`, then every live agent holding a session (`to_live_agents`), then
+  recipients are the configured queue owner (`to_queue_owner`), `to`, then every live agent holding a session (`to_live_agents`), then
   `policy_directors()` (`to_directors`), each once as comms qualifies a name, read at the
-  first try that can read them and kept; `split` sends to each alone. `hold_s` keeps the
+  first try that can read them and kept. The owner is sent alone with no expiry; the
+  remaining recipients share one send unless `split` sends each alone. `hold_s` keeps the
   call trying (waits of 2 s, doubling, up to 60 s), and a hold equal to `bound_s` ends
   what is left before it returns. `retry_reserved` also tries again after
   `name-reserved`. `keep_days` is how long the key is remembered after its last line.
@@ -205,8 +207,8 @@ from ..ring import RINGING_STATES, Ringing
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2, 3 and 4).
-INTERFACE = 4
+#: The newest interface this module is (it offers 2 through 5).
+INTERFACE = 5
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -378,7 +380,8 @@ Try = _teller.Try
 
 
 def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = False,
-         to_directors: bool = False, split: bool = False, expires=None,
+         to_directors: bool = False, to_queue_owner: bool = False,
+         split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
          why_nobody: str = "", dry_run: bool = False) -> Told:
@@ -387,7 +390,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     key's record.
 
     `to` is a name, a comma-separated string or a sequence of names (may be empty with
-    `to_live_agents` or `to_directors`). `split` gives each name its own send.
+    `to_live_agents`, `to_directors` or `to_queue_owner`). The queue owner gets a
+    non-expiring send of its own; `split` gives each remaining name its own send.
     `expires` and `interrupt` go to every try. `offline` and `cache-unread` are tried
     again until `bound_s` after the key's first line, `name-reserved` too with
     `retry_reserved`; `hold_s` (at most `bound_s`) is how long this call keeps trying.
@@ -401,10 +405,16 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     process holds it; nothing is then written or sent. Once the key is recorded it
     raises nothing: what comms said is in the returned record."""
     return _teller.tell(module, name, key, to, text, to_live_agents=to_live_agents,
-                        to_directors=to_directors, split=split, expires=expires,
+                        to_directors=to_directors, to_queue_owner=to_queue_owner,
+                        split=split, expires=expires,
                         interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
                         fields=fields, why_nobody=why_nobody, dry_run=dry_run)
+
+
+def queue_owner() -> str:
+    """The configured queue notice owner, qualified, or an empty string."""
+    return _config.load().policy.queue_owner
 
 
 def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
@@ -1053,6 +1063,7 @@ __all__ = [
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
     "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
+    "queue_owner",
     "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",

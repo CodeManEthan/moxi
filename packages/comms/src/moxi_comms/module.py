@@ -6,8 +6,9 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 
 #: Interface 3 is interface 2 plus scoped senders (`api.send_scoped` and its reads) and
 #: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus the
-#: teller (`api.tell`, `api.retry_told`, `api.told_records`).
-INTERFACES = frozenset({2, 3, 4})
+#: teller (`api.tell`, `api.retry_told`, `api.told_records`); interface 5 adds the queue
+#: owner route (`api.queue_owner`, `api.tell(to_queue_owner=True)`).
+INTERFACES = frozenset({2, 3, 4, 5})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.

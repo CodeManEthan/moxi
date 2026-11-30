@@ -44,9 +44,36 @@ def doctor_rows(env=None) -> list:
     from . import reserved, teller
     from .store import upgrade_0_2
 
-    return (upgrade_0_2.doctor_rows(env) + reserved.doctor_rows(env)
+    return (queue_owner_rows(env) + upgrade_0_2.doctor_rows(env) + reserved.doctor_rows(env)
             + mcp_rows(env=env) + adapter_rows(env=env)
             + teller.doctor_rows(env, restart=restart))
+
+
+def queue_owner_rows(env=None) -> list:
+    """The configured queue notice owner: off when empty, warn when not standing."""
+    from moxi.doctor import Row
+
+    from . import config, directory
+
+    try:
+        owner = config.load(env).policy.queue_owner
+    except config.ConfigError as exc:
+        return [Row(MODULE, "queue owner", "fail", f"the setting is invalid: {exc}",
+                    "correct policy.queue_owner in comms' config")]
+    if not owner:
+        return [Row(MODULE, "queue owner", "off",
+                    "policy.queue_owner is empty, so queue notices have no owner copy",
+                    "moxi config set comms policy.queue_owner NAME")]
+    held = directory.provisioned([owner], env=env)
+    if held is None:
+        return [Row(MODULE, "queue owner", "warn",
+                    f"{owner}; comms.db cannot be read, so its standing is unknown",
+                    "moxi doctor comms")]
+    if owner not in held:
+        return [Row(MODULE, "queue owner", "warn",
+                    f"{owner} is not a standing identity, so anyone could take the name",
+                    f"moxi-comms-provision --standing {owner}")]
+    return [Row(MODULE, "queue owner", "ok", f"{owner}, a standing identity")]
 
 
 def adapter_rows(*, env=None, proc=None) -> list:
@@ -300,4 +327,4 @@ def _port_of(url) -> int | None:
 
 __all__ = ["ASK_WAIT", "MODULE", "RELAUNCH", "REVOKED_WINDOW", "STOPPED_FIX", "SUPERVISED",
            "adapter_rows", "doctor_rows", "endpoint_row", "health", "mcp_rows", "port_row",
-           "port_taken_fix", "revoked_rows", "tokens_row"]
+           "port_taken_fix", "queue_owner_rows", "revoked_rows", "tokens_row"]

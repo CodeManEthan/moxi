@@ -83,6 +83,14 @@ read = "start"
 label = "Send-only identities"
 line = "Each qualified name, with the words its refusal uses."
 
+[policy.queue_owner]
+type = "string"
+default = ""
+doc = "The standing identity that owns queue notices; a bare name is global, name@scope names that scope, and empty sends no owner copy."
+read = "use"
+label = "Queue notice owner"
+line = "A qualified standing identity. Empty: no owner copy."
+
 [policy.directors]
 type = "list"
 default = ["fleet-lead"]

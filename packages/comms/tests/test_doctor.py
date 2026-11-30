@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from moxi import exit as moxi_exit
-from moxi_comms import cli, config, paths
+from moxi_comms import checks, cli, config, paths
 
 
 def doctor(env=None, socket_path=None):
@@ -62,8 +62,8 @@ def test_a_box_with_its_daemon_up(rig):
     assert r["credentials"] == "env, keychain, store (the default)"
     assert r["daemon"].startswith("answers at ")
     assert set(r) == {"device", "DATA", "STATE", "CACHE", "CONFIG", "RUNTIME", "config",
-                      "backend", "credentials", "directors", "cache", "claude", "codex",
-                      "opencode", "daemon", "waiting"}, out
+                      "backend", "credentials", "queue owner", "directors", "cache",
+                      "claude", "codex", "opencode", "daemon", "waiting"}, out
 
 
 def test_adapter_binaries_and_their_versions(tmp_path):
@@ -229,3 +229,32 @@ def test_an_empty_policy_says_so(tmp_path):
     _code, out = doctor(socket_path=tmp_path / "none.sock")
     assert rows(out)["directors"] == "policy: none ([policy] directors is empty)"
     assert "warning:" not in out
+
+
+def test_queue_owner_doctor_rows_cover_empty_invalid_and_not_standing(tmp_path):
+    from conftest import write_config
+
+    empty = checks.queue_owner_rows()[0]
+    assert empty.state == "off" and "policy.queue_owner is empty" in empty.detail
+
+    write_config(None, '[policy]\nqueue_owner = "bad name"\n')
+    invalid = checks.queue_owner_rows()[0]
+    assert invalid.state == "fail" and "setting is invalid" in invalid.detail
+
+    write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
+    missing = checks.queue_owner_rows()[0]
+    assert missing.state == "warn" and "not a standing identity" in missing.detail
+
+
+def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
+    from conftest import write_config
+    from moxi_comms.mock_record import MockRecord
+    from moxi_comms.provision import provision
+
+    write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
+    provision(MockRecord(), paths.comms_db(), standing=[("queue-lead", "global")])
+    found = checks.queue_owner_rows()[0]
+    assert found.state == "ok" and found.detail == "queue-lead, a standing identity"
+
+    _code, out = doctor(socket_path=tmp_path / "none.sock")
+    assert rows(out)["queue owner"] == "queue-lead, a standing identity"

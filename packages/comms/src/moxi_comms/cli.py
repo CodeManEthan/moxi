@@ -155,7 +155,7 @@ import time
 
 from moxi import exit as moxi_exit
 
-from . import (api, archive, attribution, cache, cards, claimfile, claimhold, config,
+from . import (api, archive, attribution, cache, cards, checks, claimfile, claimhold, config,
                directory, glossary, machine_line, policy, sending)
 from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, VersionMismatch
 from .constants import BACKEND_ENV
@@ -795,6 +795,8 @@ def cmd_doctor(args, ctx: Context) -> int:
             + ("" if tuple(cfg.credentials.chain) != tuple(secrets.default_chain())
                else " (the default)"))
         required = cfg.cache.required
+        owner_row = checks.queue_owner_rows(ctx.env)[0]
+        row("queue owner", owner_row.detail)
         for label, line in policy_rows(cfg.policy.directors, env=ctx.env):
             row(label, line)
     except (config.ConfigError, RecordError) as exc:
