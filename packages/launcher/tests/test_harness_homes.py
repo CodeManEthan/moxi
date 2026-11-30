@@ -40,12 +40,31 @@ def test_every_shipped_catalog_has_an_agent_test_row():
                for name in catalog.HARNESSES)
 
 
-def test_a_catalog_without_an_agent_test_row_warns(monkeypatch):
+def test_a_catalog_without_an_agent_test_row_warns_beside_a_removed_flag(monkeypatch):
     rows = doctor.harness_table.built_in()
     rows.pop("grok")
     monkeypatch.setattr(doctor.harness_table, "known", lambda: rows)
+    changed = SimpleNamespace(command="grok --help", removed=("--needed",), error=None,
+                              version=None)
 
-    row = doctor.catalog_row(catalog.Diff("grok", ()))
+    found = list(doctor.catalog_rows(SimpleNamespace(
+        harness="grok", missing=False, helps=(changed,))))
 
-    assert row.state == "warn"
-    assert "catalog grok has no harnesses row naming its programs" in row.detail
+    assert [(row.name, row.state) for row in found] == [
+        ("catalog.grok", "fail"), ("catalog.grok.table", "warn")]
+    assert "grok --help no longer lists --needed" in found[0].detail
+    assert "catalog grok has no harnesses row naming its programs" in found[1].detail
+
+
+def test_an_uninstalled_catalog_keeps_its_table_warning(monkeypatch):
+    rows = doctor.harness_table.built_in()
+    rows.pop("grok")
+    monkeypatch.setattr(doctor.harness_table, "known", lambda: rows)
+    help_ = catalog.load("grok").helps[0]
+    diff = catalog.Diff("grok", (catalog.HelpDiff(help_, missing=True),))
+
+    found = list(doctor.catalog_rows(diff))
+
+    assert diff.missing is True
+    assert [(row.name, row.state) for row in found] == [
+        ("catalog.grok", "off"), ("catalog.grok.table", "warn")]
