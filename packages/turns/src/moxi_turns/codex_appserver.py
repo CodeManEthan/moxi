@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import platform
 import shutil
 import signal
 import socket as socketlib
@@ -53,6 +54,46 @@ class ProgramMissing(RuntimeError):
     """`codex.program` names a program that isn't there."""
 
 
+def native_program(given: str, *, windows: bool | None = None,
+                   machine: str | None = None) -> str:
+    """The native Codex executable behind an npm Windows wrapper.
+
+    npm installs ``codex.CMD`` beside ``node_modules``. Starting that wrapper lets
+    ``cmd.exe`` reinterpret metacharacters in hook flags, so turns starts the native
+    executable shipped by the same package instead. Other programs are unchanged.
+    """
+    windows = os.name == "nt" if windows is None else windows
+    wrapper = Path(given)
+    if not windows or wrapper.suffix.lower() != ".cmd":
+        return given
+    architecture = (platform.machine() if machine is None else machine).lower()
+    targets = {
+        "amd64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "x86_64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "arm64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        "aarch64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+    }
+    target = targets.get(architecture)
+    if target is None:
+        raise ProgramMissing(
+            f"{given} is an npm Codex wrapper, but {architecture or 'this architecture'} "
+            "has no known native Codex package"
+        )
+    package, triple = target
+    roots = [wrapper.parent / "node_modules"]
+    if wrapper.parent.name.lower() == ".bin":
+        roots.insert(0, wrapper.parent.parent)
+    for root in roots:
+        for packages_dir in (root, root / "@openai" / "codex" / "node_modules"):
+            candidate = (packages_dir / "@openai" / package / "vendor" / triple /
+                         "codex" / "codex.exe")
+            if candidate.is_file():
+                return str(candidate)
+    raise ProgramMissing(
+        f"{given} is an npm Codex wrapper, but its native Codex executable is missing"
+    )
+
+
 def program(env=None) -> str | None:
     """The Codex program to run, found now. With `codex.program` set: a bare name looked
     up on `env`'s `PATH` (Windows adds `PATHEXT`), or a full path (`~` expanded) used as
@@ -64,7 +105,8 @@ def program(env=None) -> str | None:
     value = str(config.load(env)[PROGRAM_KEY] or "").strip()
     path = (os.environ if env is None else env).get("PATH")
     if not value:
-        return shutil.which(BINARY, path=path)
+        found = shutil.which(BINARY, path=path)
+        return native_program(found) if found is not None else None
     expanded = os.path.expanduser(value)
     if os.path.dirname(expanded):
         found = shutil.which(expanded) if os.path.isabs(expanded) else None
@@ -72,7 +114,7 @@ def program(env=None) -> str | None:
         found = shutil.which(expanded, path=path)
     if found is None:
         raise ProgramMissing(f"{PROGRAM_KEY} names {value}, which is not a program here")
-    return found
+    return native_program(found)
 
 
 class AppServerBusy(AppServerOffline):
@@ -80,7 +122,7 @@ class AppServerBusy(AppServerOffline):
 
 
 def listen_argv(socket_path, binary: str = BINARY) -> list[str]:
-    return [binary, "app-server", "--listen", f"unix://{socket_path}"]
+    return [native_program(binary), "app-server", "--listen", f"unix://{socket_path}"]
 
 
 def socket_answers(socket_path, timeout: float = 1.0) -> bool:
@@ -306,5 +348,5 @@ def _from_app_server(binary: str, deadline: float) -> CodexLimits:
 
 
 __all__ = ["AppServer", "AppServerBusy", "BINARY", "CodexLimits", "LIMITS_READ",
-           "PROGRAM_KEY", "ProgramMissing", "program",
+           "PROGRAM_KEY", "ProgramMissing", "native_program", "program",
            "LIMITS_UPDATED", "codex_rate_limits", "listen_argv", "socket_answers"]

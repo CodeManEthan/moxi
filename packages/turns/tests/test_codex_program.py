@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ import pytest
 import fake_codex
 import moxi_turns
 from conftest import write_config
-from moxi_turns import codex_appserver
+from moxi_turns import codex_appserver, codex_hooks, codex_shell
 from moxi_turns.codex import CodexHarness, rows
 from moxi_turns.endpoint import Endpoint
 from test_codex_host import FakeAppServer, FakeClient
@@ -90,6 +91,63 @@ def test_a_bare_name_is_looked_up_on_path(turns_env, stub, monkeypatch):
     monkeypatch.setenv("PATH", str(path.parent))
     _program(turns_env, "other-codex")
     assert Path(codex_appserver.program()).resolve() == path.resolve()
+
+
+def test_an_npm_cmd_wrapper_resolves_to_its_native_windows_binary(tmp_path):
+    wrapper = tmp_path / "npm" / "codex.CMD"
+    wrapper.parent.mkdir()
+    wrapper.write_text("@echo off\n")
+    native = (wrapper.parent / "node_modules" / "@openai" / "codex-win32-x64" /
+              "vendor" / "x86_64-pc-windows-msvc" / "codex" / "codex.exe")
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b"native")
+
+    assert codex_appserver.native_program(
+        str(wrapper), windows=True, machine="AMD64"
+    ) == str(native)
+
+
+def test_the_host_launches_the_native_binary_with_each_hook_flag_whole(
+        turns_env, monkeypatch, tmp_path):
+    wrapper = tmp_path / "codex.CMD"
+    native = tmp_path / "codex.exe"
+    wrapper.write_text("@echo off\n")
+    native.write_bytes(b"native")
+    monkeypatch.setattr(
+        codex_appserver, "native_program",
+        lambda given: str(native) if given == str(wrapper) else given,
+    )
+    shell = codex_shell.HookShell(
+        codex_shell.POWERSHELL, "powershell.exe", ("-NoProfile", "-Command")
+    )
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: shell)
+
+    harness = None
+    Recording.argvs = []
+
+    def clients(**kwargs):
+        return FakeClient(harness, **kwargs)
+
+    harness = CodexHarness(
+        turns_env, window=False, binary=str(wrapper),
+        ping=["C:\\tools\\moxi-turns-ping.exe"], client_factory=clients,
+        app_server_factory=Recording,
+    )
+    endpoint = Endpoint(harness, session_id=None, env=harness.env).open()
+    try:
+        argv = Recording.argvs[0]
+        assert argv[0] == str(native)
+        hook_flags = [argv[index + 1] for index, word in enumerate(argv[:-1])
+                      if word == "-c" and argv[index + 1].startswith("hooks.")]
+        assert hook_flags
+        commands = [tomllib.loads(f"value = {flag.partition('=')[2]}")["value"][0]
+                    ["hooks"][0]["command"] for flag in hook_flags
+                    if not flag.startswith("hooks.state=")]
+        assert commands
+        assert all(command.startswith("& 'C:\\tools\\moxi-turns-ping.exe'")
+                   for command in commands)
+    finally:
+        endpoint.stop("the test ended")
 
 
 def test_with_it_empty_the_host_runs_codex_from_path(turns_env, bare_path, monkeypatch,

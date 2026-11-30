@@ -26,7 +26,8 @@ import pytest
 import fake_codex
 from conftest import write_config
 from moxi_dev.testing import PROC_WAIT_S
-from moxi_turns import codex, codex_hooks, codex_shell, codex_user, guards_ping, harness_setup
+from moxi_turns import codex, codex_appserver, codex_hooks, codex_shell, codex_user
+from moxi_turns import guards_ping, harness_setup
 from moxi_turns import codex_protocol, codex_ws
 from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
 from test_codex_shell import stand_in_ping
@@ -38,7 +39,8 @@ PWSH = codex_shell.HookShell(
     codex_shell.POWERSHELL, "pwsh", ("-NoProfile", "-Command")
 )
 CMD = codex_shell.HookShell(codex_shell.CMD, "cmd.exe", ("/c",))
-REAL_CODEX = shutil.which("codex")
+_FOUND_CODEX = shutil.which("codex")
+REAL_CODEX = codex_appserver.native_program(_FOUND_CODEX) if _FOUND_CODEX else None
 needs_codex = pytest.mark.skipif(REAL_CODEX is None, reason="no Codex program on PATH")
 #: The tests that reach an app-server or the host's hook server by a Unix socket.
 needs_unix_sockets = pytest.mark.skipif(sys.platform == "win32",

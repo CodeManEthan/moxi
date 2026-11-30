@@ -422,11 +422,13 @@ class CodexHarness(Harness):
             after_tool=bool(endpoint.floors.rows), after_wait_s=endpoint.after_tool_wait_s,
         )
 
-        from .codex_appserver import AppServer, listen_argv, program
+        from .codex_appserver import AppServer, listen_argv, native_program, program
 
         if self.binary is None:
             # A set codex.program that isn't there refuses the launch here.
             self.binary = program(self.env) or BINARY
+        else:
+            self.binary = native_program(self.binary)
         argv = listen_argv(self.app_socket, self.binary) + flags
         factory = self._app_server_factory or AppServer
         # Every hook Codex runs for this session reads the app-server's environment, so
