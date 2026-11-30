@@ -20,7 +20,7 @@ from moxi_rounds import (actors, asking, corrections, folders, listing, log, mar
                          opening, pageacts, pointers, questions, ruling, settling, state,
                          write)
 from moxi_rounds.pageacts import (ACCEPT, CORRECT, DONE, EACH, EXPLAIN, KEPT, NOT_TOLD,
-                                  PARK, PICK, READ_BACK, RECORDED, REFUSED, REJECT, SENT,
+                                  PARK, PICK, RECORDED, REFUSED, REJECT, SENT,
                                   UNPARK, WORDS, Draft, Receipts)
 
 #: A second round of atlas, with a lead of its own.
@@ -110,11 +110,9 @@ PAGE_DRAFTS = [
     (PICK, ROUND, "Q1", {"chose": "a"}, "ruling.recorded"),
     (ACCEPT, ROUND, "B1.M1", {}, "ruling.recorded"),
     (REJECT, ROUND, "B1.M1", {}, "ruling.recorded"),
-    (READ_BACK, ROUND, "C1", {}, "ruling.shown"),
     (DONE, ROUND, "B1.W1", {"text": "checked on two phones"}, "wait.marked"),
     (PARK, ROUND, "Q2", {}, "ruling.recorded"),
     (PICK, PROJECT, "P1", {"chose": "b"}, "ruling.recorded"),
-    (READ_BACK, PROJECT, "S1", {}, "ruling.shown"),
 ]
 
 
@@ -312,7 +310,7 @@ LEADLESS_DRAFTS = [
 ]
 #: A draft of every kind, for a round with no lead.
 EVERY_LEADLESS_DRAFT = LEADLESS_DRAFTS + [
-    (ACCEPT, "B1.M1", {}), (REJECT, "B1.M1", {}), (READ_BACK, "C1", {}),
+    (ACCEPT, "B1.M1", {}), (REJECT, "B1.M1", {}),
     (DONE, "B1.W1", {"text": "done by hand"}), (UNPARK, "Q1", {}),
     (CORRECT, "C1", {"text": "monthly, not weekly"}),
 ]
@@ -438,7 +436,7 @@ def test_send_again_refused_again_runs_again_on_its_next_try(rounds, comms):
 # -- an act posted twice runs once --------------------------------------------------------
 
 def every_kind() -> list[Draft]:
-    return [draft(PICK, chose="a"), draft(ACCEPT, item="B1.M1"), draft(READ_BACK, item="C1"),
+    return [draft(PICK, chose="a"), draft(ACCEPT, item="B1.M1"),
             draft(DONE, item="B1.W1"), draft(PARK, item="Q2"),
             draft(WORDS, item="Q3", text="yes"), draft(CORRECT, item="C1", text="a TSV"),
             draft(EXPLAIN, item="Q3"), draft(PICK, OTHER, chose="a")]
@@ -500,7 +498,7 @@ def test_a_repeat_that_comes_while_the_first_runs_waits_for_it(rounds, comms):
 # -- after a restart ----------------------------------------------------------------------
 
 @pytest.mark.parametrize(("kind", "item", "more"), [
-    (PICK, "Q1", {"chose": "a"}), (READ_BACK, "C1", {}), (DONE, "B1.W1", {}),
+    (PICK, "Q1", {"chose": "a"}), (DONE, "B1.W1", {}),
     (PARK, "Q2", {}), (ACCEPT, "B1.M1", {})])
 def test_after_a_restart_a_recorded_act_reads_recorded_with_no_second_event(
         rounds, comms, kind, item, more):

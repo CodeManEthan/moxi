@@ -25,7 +25,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets, targets
+from moxi_launcher import presets, queue_store, targets
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
@@ -70,12 +70,36 @@ def fill_launch(panel, **values: str) -> None:
     form.locator("button.submit").click()
 
 
+def seed_command(shell, job_id: str) -> None:
+    """One waiting command job in the page server's isolated launch log."""
+    with kit.launch_log(shell) as conn:
+        queue_store.add(conn, job_id=job_id, by="ann", work="command",
+                        harness="command", chain=job_id, notify="lead", cwd="/work/page",
+                        brief="", settings={"command": True,
+                                             "argv": [sys.executable, "command.py", "check"],
+                                             "cwd": "/work/page", "one_per": "repo"})
+
+
 # --- the contract ---------------------------------------------------------------------------
 
 def test_the_panel_keeps_the_contract(ui_shell, ui_page, ui_component_check):
     check = ui_component_check(ui_page, "launcher", "page")
     assert check.element == "moxi-launcher-page"
     assert any(url.endswith("/m/launcher/api/catalog") for url in check.requests), check.requests
+
+
+def test_command_jobs_show_as_command_on_the_page_and_home_component(
+        ui_shell, ui_page, ui_component_check):
+    seed_command(ui_shell, "page-command")
+    panel = kit.open_panel(ui_page)
+    row = panel.locator('[data-part="queue"] moxi-launcher-queue li[data-job="page-command"]')
+    expect(row).to_have_attribute("data-harness", "command")
+    expect(row.locator(".kind")).to_contain_text("command")
+    expect(row.locator(".kind")).to_contain_text("command.py")
+    check = ui_component_check(ui_page, "launcher", "queue", keep=True)
+    home_row = check.locator.locator('li[data-job="page-command"]')
+    expect(home_row).to_have_attribute("data-harness", "command")
+    expect(home_row.locator(".kind")).to_contain_text("command")
 
 
 def test_the_sessions_block_keeps_the_contract_and_shows_red_in_the_error_colour(

@@ -8,6 +8,7 @@ committer's specs.
     moxi repo git-hooks enable|disable PATH PIECE
     moxi repo git-hooks refresh [PATH]
     moxi repo rules [PATH]
+    moxi repo proof RANGE [PATH] [--json]
     moxi repo commit PATH [--spec NAME] [--wait-s SECONDS] [--json]
     moxi repo specs [PATH] [--json]
     moxi repo specs remove PATH NAME
@@ -110,6 +111,14 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                     "registered, the Commit-Check line for what is staged in that work "
                     "tree. A repo with none says so.", epilog=note)
     ru.add_argument("path", nargs="?", metavar="PATH")
+
+    pf = verbs.add_parser(
+        "proof", help="which commits in a range hold commit proof",
+        description="Read local commit proof for RANGE in the repo at PATH, oldest first.",
+        epilog=note)
+    pf.add_argument("range", metavar="RANGE")
+    pf.add_argument("path", nargs="?", metavar="PATH")
+    pf.add_argument("--json", action="store_true", help="print one JSON object")
 
     cm = verbs.add_parser(
         "commit", allow_abbrev=False, help="run a repo's saved committer specs",
@@ -304,6 +313,28 @@ def _rules(args) -> int:
     return 0
 
 
+def _proof(args) -> int:
+    found = api.proof(args.path if args.path is not None else os.curdir, args.range)
+    if args.json:
+        print(json.dumps(found.as_dict(), indent=2, sort_keys=True))
+        return 1 if found.problem or found.unproved else 0
+    if not found.present:
+        print("no commit proof here")
+        return 0
+    if found.problem:
+        print(found.problem)
+        return 1
+    for commit in found.commits:
+        if commit.proved:
+            of = "" if not commit.of else " of " + " ".join(value[:12] for value in commit.of)
+            print(f"{commit.commit[:12]} proved ({commit.how}{of})")
+        else:
+            print(f"{commit.commit[:12]} unproved")
+            for line in commit.fix.splitlines():
+                print(f"  {line}")
+    return 1 if found.unproved else 0
+
+
 def _commit(args) -> int:
     from moxi_repo import committer
 
@@ -379,4 +410,4 @@ def _specs(args) -> int:
 
 _ACTIONS = {"list": _list, "available": _available, "add": _add, "remove": _remove,
             "enable": _enable, "disable": _disable, "refresh": _refresh,
-            "rules": _rules, "commit": _commit, "specs": _specs}
+            "rules": _rules, "proof": _proof, "commit": _commit, "specs": _specs}

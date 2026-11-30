@@ -1830,7 +1830,8 @@ def test_two_jobs_with_no_cwd_never_share_the_place_their_preset_resolves_to(usa
     shared_dir.mkdir()
     file = presets.path()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(f'[project.web]\nharness = "{HARNESS_A}"\ncwd = "{shared_dir}"\n\n'
+    file.write_text(f'[project.web]\nharness = "{HARNESS_A}"\n'
+                    f'cwd = {catalog.toml_literal(shared_dir)}\n\n'
                     f'[rotation.a1]\nharness = "{HARNESS_A}"\nmax_running = 3\n'
                     'preset = "project.web"\n')
     for job_id in ("one", "two"):

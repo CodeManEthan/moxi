@@ -37,6 +37,20 @@
   git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
   earlier try of the job left in progress is aborted and made again.
 
+- `moxi launcher queue add --command -- ARGV` queues a no-shell command in its working
+  folder. Command jobs need no rotation entry, have their own `queue.commands_max` lane
+  (default 4), use the headless waiter for logs, PID, exit and process-tree wall clocks,
+  and default to `queue.command_wall_clock_s` (14400 seconds). Exit 0 is done; every other
+  end fails and tells the notify name. Queue list, show, Home and the launcher page show
+  command jobs, and `--again` copies their argv and settings. The program is resolved as
+  the child sees it in its working folder when it runs, including relative program paths
+  and PATH entries; a missing program fails `not-found`. A command too large for the
+  launch log fails `too-large` without stopping later jobs. A `.cmd` or `.bat`
+  program refuses `batch-argv` when an argument contains `cmd.exe` syntax, instead of
+  allowing that syntax to run, while arguments containing plain spaces remain supported.
+  A waiter startup failure fails the launch row too, and a late waiter cannot start the
+  command after its job has ended.
+
 - A project preset's next comms name skips a name a live launch of this launcher holds,
   even while comms calls it free, so two launches from one name sequence made one after
   the other (two jobs in one queue tick) take two names; the second no longer picks the
