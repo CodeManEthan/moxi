@@ -462,6 +462,9 @@ def test_the_wall_clock_ends_a_command_process_tree(tmp_path, monkeypatch):
                   "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
                   "time.sleep(60)\n")
     add_command(tmp_path, "bounded", tree, str(child_pid))
+    stale_handoff = tick.handoff_path(find("bounded"), {"n": 1})
+    stale_handoff.parent.mkdir(parents=True)
+    stale_handoff.write_text("state: done\n", encoding="utf-8")
     run_tick()
     wait_for(child_pid.exists, timeout=10)
     ended = wait_ended("bounded")
@@ -521,9 +524,26 @@ def test_show_and_list_print_command_argv_status_and_log(tmp_path):
     text = "\n".join(shown.lines)
     assert "command" in text and "argv:" in text and "an argument" in text
     assert "exit status: exit 4" in text and "run log:" in text
+    assert "hand-off" not in text and shown.data["handoffs"] == []
     listed = tick.listing()
     ended_line = next(line for line in listed.lines if "shown" in line)
     assert "command" in ended_line and Path(sys.executable).name in ended_line
+
+
+def test_queue_first_ranks_lists_and_shows_a_command_job(tmp_path):
+    program = script(tmp_path, "pass\n")
+    add_command(tmp_path, "added-first", program)
+    add_command(tmp_path, "moved-command", program)
+
+    moved = queue.move_first(["moved-command"])
+    assert moved.data["jobs"][0]["position"] == 1
+    assert moved.data["jobs"][0]["first_rank"] is not None
+    waiting = tick.listing().data["waiting"]
+    assert [job["job_id"] for job in waiting] == ["moved-command", "added-first"]
+    assert waiting[0]["moved_first"] is True
+    shown = queue.show("moved-command")
+    assert shown.data["position"] == 1 and shown.data["moved_first"] is True
+    assert any("moved first (rank" in line for line in shown.lines)
 
 
 def test_again_copies_a_command_argv_and_settings(tmp_path):

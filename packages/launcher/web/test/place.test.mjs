@@ -30,7 +30,7 @@ const PLACES = [
 ];
 const running = (identity) => ({ request_id: "r1", harness: "claude", session_id: "s1", name: "n", identity, seat: null,
                                  where: { target: "slot", slot: "2" }, started_at: "", cache: null, waits: null, covered: false,
-                                 coverable: null, activity: null });
+                                 activity: null });
 const facts = (more = {}) => ({ places: PLACES, listed: LISTED, inbox: INBOX, running: [], scratch: true, newInbox: true,
                                 slug: "2026-11-26-paint-the-fence", home: HOME, ...more });
 const CHOOSE = { kind: "choose" };
