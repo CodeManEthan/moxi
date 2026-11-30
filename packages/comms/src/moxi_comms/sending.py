@@ -1396,8 +1396,9 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
          for each recipient;
       6. the audience table, on the referent read in step 4;
       7. the questions (`_question_checks`): `--ask` and `--asks` with nothing that
-         records them, a sentence that isn't one line, the provider's own checks, and
-         the gate on a message to a person that wants an answer and names no question.
+         records them, a sentence that isn't one line, the provider's own checks, a
+         prepare failure (nothing is posted), and the gate on a message to a person
+         that wants an answer and names no question.
 
     A posture refusal never applies to the exempt sender (`_exempt`): the operator.
     """
@@ -1707,8 +1708,6 @@ ASKS_REQUIRED_TOOL = (
     "posture is never checked. Nothing was sent.")
 ASKS_OFF = "{option}: {why}. Nothing was sent."
 ASK_SHAPE = ("{option} takes one sentence on one line; {what}. Nothing was sent.")
-#: What a send the gate had to decide says when the provider's check failed.
-ASKS_UNCHECKED = "NOTE: the question check didn't run ({error}), so it held nothing back."
 #: A failure after the post.
 NOT_RECORDED = "NOT recorded: {why}"
 NOT_MARKED = "not marked: {why}"
@@ -1791,7 +1790,8 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
       * a send that names questions asks the provider to check them; its refusal is the
         send's. With a target that keeps questions, its block goes after the text and
         `record` runs after the post. With none, each sentence goes as a `Question:` line
-        and the send carries the no-target note.
+        and the send carries the no-target note. A prepare failure refuses the send,
+        whether it names questions or the gate asked for the check, and nothing is posted.
     A person's reply is marked for the provider's `replied` after the post.
     """
     tool = _tool(ctx)
@@ -1833,12 +1833,9 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
         answer = provider.prepare(request)
     except Exception as exc:  # noqa: BLE001 - a provider's failure is said, never raised
         log.exception("the asks provider's prepare failed")
-        if naming:
-            _refuse(ctx, "asks-failed", f"the questions couldn't be checked "
-                    f"({type(exc).__name__}: {exc}). Nothing was sent.")
-            return _FAILED
-        plan.notes.append(ASKS_UNCHECKED.format(error=f"{type(exc).__name__}: {exc}"))
-        return None
+        _refuse(ctx, "asks-failed", f"the questions couldn't be checked "
+                f"({type(exc).__name__}: {exc}). Nothing was sent.")
+        return _FAILED
     refusal, uses_rounds, block, notes, asks_plan = asks_mod.prepared(answer)
     if refusal is not None:
         _refuse(ctx, "asks-refused", f"{refusal.rstrip()} Nothing was sent."

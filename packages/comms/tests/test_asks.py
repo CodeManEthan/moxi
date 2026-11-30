@@ -230,14 +230,17 @@ def test_no_target_posts_with_the_note_and_question_lines(rig, stub, planner):
     assert stub.of("record") == []
 
 
-def test_a_failed_prepare_lets_a_gated_send_through_with_a_note(rig, stub, planner):
+def test_a_failed_prepare_refuses_a_gated_send(rig, stub, planner):
     def broken(request):
         raise OSError("disk")
 
     stub.prepare = broken
+    before = len(posted(rig))
     code, out = send(rig, "operator")
-    assert code == 0, out
-    assert "NOTE: the question check didn't run (OSError: disk)" in out
+    assert code == 1, out
+    assert "OSError: disk" in out
+    assert out.rstrip().endswith("Nothing was sent.")
+    assert len(posted(rig)) == before
 
 
 # --------------------------------------------------------------------------- naming
