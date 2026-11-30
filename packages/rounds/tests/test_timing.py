@@ -160,10 +160,10 @@ def test_verification_is_done_at_the_last_mark_of_a_finding_its_verdict_left_ope
     verified_and_built(made)
     made.ran(6)
     made.build_verdict(7, findings=[
-        {"id": "L1", "severity": "minor", "state": "open", "text": "a"},
-        {"id": "L2", "severity": "minor", "state": "fixed", "text": "b"}])
-    made.add(10, "finding.marked", id="B1.L1", state="fixed")
-    made.add(11, "finding.marked", id="B1.L2", state="open")
+        {"id": "one", "severity": "minor", "state": "open", "text": "a"},
+        {"id": "two", "severity": "minor", "state": "fixed", "text": "b"}])
+    made.add(10, "finding.marked", id="B1.one", state="fixed")
+    made.add(11, "finding.marked", id="B1.two", state="open")
 
     found = times_of(made, seen(first_commit_at=at(5), head_at=at(5)))
 

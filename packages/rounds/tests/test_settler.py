@@ -257,7 +257,7 @@ def test_settle_finds_the_session_s_record_and_records_its_agent(tmp_path, monke
         def find(harness, session):
             return sessions.find(harness, session, root=tmp_path)
 
-    given = {"round": "proj-a/a-round", "stage": "B1", "build": "0" * 16, "act": ACT,
+    given = {"name": "proj-a/a-round", "stage": "B1", "build": "0" * 16, "act": ACT,
              "verb": "claim", "harness": "claude", "session": main.session_id,
              "sole": False, "deadline_s": 2.0}
     clock = Clock()
@@ -269,7 +269,7 @@ def test_settle_finds_the_session_s_record_and_records_its_agent(tmp_path, monke
 
 def test_a_session_no_root_holds_is_given_up_at_the_deadline(tmp_path):
     clock = Clock()
-    given = {"round": "proj-a/a-round", "act": ACT, "verb": "claim", "harness": "claude",
+    given = {"name": "proj-a/a-round", "act": ACT, "verb": "claim", "harness": "claude",
              "session": "00000000-0000-4000-8000-000000000000", "sole": True,
              "deadline_s": 2.0}
 

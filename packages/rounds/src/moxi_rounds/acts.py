@@ -144,7 +144,7 @@ def start_settler(*, name: str, stage: str, build: str, act: str, verb: str,
     if not caller_.has_session or sessions_api() is None:
         return False
     at_s = time.time() if at_s is None else at_s
-    given = {"round": name, "stage": stage, "build": build, "act": act, "verb": verb,
+    given = {"name": name, "stage": stage, "build": build, "act": act, "verb": verb,
              "harness": caller_.harness, "session": caller_.session,
              "sole": caller_.sole, "deadline_s": at_s + SETTLE_S}
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}

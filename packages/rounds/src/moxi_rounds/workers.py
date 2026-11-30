@@ -53,7 +53,7 @@ class Claim:
     `stage`, the build's id (`build`), the `role`, the `harness` and `session` the act
     found, and its `agent` when `known`."""
 
-    round: str
+    name: str
     n: int
     at: str | None
     stage: str
@@ -66,7 +66,7 @@ class Claim:
 
     @property
     def key(self) -> tuple[str, str]:
-        return (self.round, self.build)
+        return (self.name, self.build)
 
     def is_same_agent(self, other: Claim) -> bool:
         """Whether `other` was made by this claim's agent: both known, of one session."""
@@ -129,7 +129,7 @@ def round_started_in(history: Sequence[Mapping]) -> dict | None:
 
 @dataclass(frozen=True)
 class _End:
-    round: str
+    name: str
     n: int
     at: str | None
     builds: tuple[str, ...]
@@ -161,7 +161,7 @@ def _entries(name: str, history: Sequence[Mapping],
             act = event.get("act")
             known = isinstance(act, str) and act in agents
             made.append(Claim(
-                round=name, n=n, at=at, stage=stage, build=event["build"],
+                name=name, n=n, at=at, stage=stage, build=event["build"],
                 role=event["role"], harness=event.get("harness"),
                 session=event.get("session"),
                 agent=agents[act] if known else None, known=known))
@@ -226,7 +226,7 @@ def read(logs: Mapping[str, Sequence[Mapping]]) -> Workers:
     for entry in heapq.merge(*rounds, key=_when):
         if isinstance(entry, _End):
             for one in [one for one in open_ if one.key in
-                        {(entry.round, build) for build in entry.builds}]:
+                        {(entry.name, build) for build in entry.builds}]:
                 end(one, BUILD, entry.at)
             continue
         records.setdefault(entry.key, []).append(entry)

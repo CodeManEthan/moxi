@@ -216,7 +216,7 @@ def settle(given: dict, *, api=None, clock: Callable[[], float] = time.time,
                  sole=given.get("sole") is True, deadline_s=deadline_s, clock=clock,
                  sleep=sleep)
     if found is not None:
-        record_agent(given["round"], given["act"], found.agent)
+        record_agent(given["name"], given["act"], found.agent)
     return found
 
 

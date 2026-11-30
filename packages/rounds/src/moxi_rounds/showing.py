@@ -489,7 +489,7 @@ def _builds(found: Shown) -> list:
     every = builds.builds(found.state)
     if not every:
         return []
-    known = workers.read({**_other_logs(found), found.name: found.state.history})
+    known = workers.read({found.name: found.state.history, **_other_logs(found)})
     events = {event["n"]: event for event in found.state.history}
     read = open_builds.of_round(found.name, [one.repo for one in every if one.ended is None],
                                 settings=found.settings)

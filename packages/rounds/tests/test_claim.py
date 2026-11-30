@@ -233,7 +233,7 @@ class FakeTurns:
 class FakeSession:
     def __init__(self, agents=None, raises=None, harness="opencode", session_id="ses_1"):
         self.harness, self.session_id = harness, session_id
-        self._agents, self._raises, self.closed = agents, raises, False
+        self._agents, self._raises, self.was_closed = agents, raises, False
 
     def agents(self):
         if self._raises is not None:
@@ -241,7 +241,7 @@ class FakeSession:
         return self._agents
 
     def close(self):
-        self.closed = True
+        self.was_closed = True
 
 
 @pytest.mark.parametrize(("entries", "complete", "sole"), [
@@ -262,7 +262,7 @@ def test_the_session_comes_from_turns_walk_up_from_this_process():
 
     assert acts.caller(turns=turns) == acts.Caller("opencode", "ses_1", sole=True)
     assert turns.asked == [os.getpid()]
-    assert found.closed
+    assert found.was_closed
 
 
 @pytest.mark.parametrize("turns", [None, FakeTurns(None), FakeTurns(raises=OSError("x")),
