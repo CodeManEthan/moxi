@@ -353,6 +353,8 @@ test("a preview reads whole, and a refusal keeps only its four fields", () => {
   assert.equal(preview.ticket, "q1.123.abc");
   assert.deepEqual(preview.left_out, []);
   assert.deepEqual(parsePreview({ ...PREVIEW, left_out: ["model", "add_dir", 3] }).left_out, ["model", "add_dir"]);
+  assert.deepEqual(preview.removes, []);
+  assert.deepEqual(parsePreview({ ...PREVIEW, removes: ["GROK_SANDBOX", null] }).removes, ["GROK_SANDBOX"]);
   assert.equal(parsePreview({ refused: [] }), null);
   assert.equal(parsePreview(null), null);
 });

@@ -44,9 +44,9 @@ def item(round_, id_, text="Which way?", at=T1, project=None):
             "id": id_, "text": text, "at": at}
 
 
-def found(open_=(), decisions=(), *, waits=0, not_shown=0, unreadable=0):
+def found(open_=(), decisions=(), *, waits=0, unreadable=0):
     return {"open": list(open_), "decisions": list(decisions), "waits": waits,
-            "not_shown": not_shown, "unreadable": unreadable}
+            "unreadable": unreadable}
 
 
 def token(seed: int = 1) -> str:
@@ -82,8 +82,6 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
         "waits": [{"round": A, "id": "B1.W1"}, {"round": C, "id": "B1.W2"}],
         "decisions": [{**question, "id": "B1.M1", "weight": "major", "at": T3},
                       {**question, "id": "B1.M2", "weight": "minor"}],
-        "not_shown": [{"project": "proj-a", "rows": [{"id": "C1"}, {"id": "C2"}]},
-                      {"project": "proj-b", "rows": [{"id": "S1"}]}],
         "builds": [{"round": A}],
         "unreadable": ["one log", "another"], "no_folder": []}
 
@@ -96,13 +94,13 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
     got = api.operator_items()
 
     assert asked == [((), {"refresh": False, "read_git": False})]
-    assert set(got) == {"open", "decisions", "waits", "not_shown", "unreadable"}
+    assert set(got) == {"open", "decisions", "waits", "unreadable"}
     assert got["open"] == [
         {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1},
         {"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2}]
     assert got["decisions"] == [
         {"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]
-    assert (got["waits"], got["not_shown"], got["unreadable"]) == (2, 3, 2)
+    assert (got["waits"], got["unreadable"]) == (2, 2)
 
 
 @pytest.fixture
@@ -150,7 +148,7 @@ def test_operator_items_from_the_rounds_runs_no_process_and_writes_nothing(
     assert [(one["project"], one["id"]) for one in got["open"]
             if one["round"] is None] == [("proj-a", "P1")]
     assert got["decisions"] == []
-    assert (got["waits"], got["not_shown"], got["unreadable"]) == (0, 0, 0)
+    assert (got["waits"], got["unreadable"]) == (0, 0)
 
 
 # -- the section's lines ----------------------------------------------------------------
@@ -195,16 +193,13 @@ def test_logs_that_couldnt_be_read_get_a_line(count, said):
                      f"{said}, so this list may be short."]
 
 
-@pytest.mark.parametrize("waits,not_shown,said", [
-    (26, 3, "Also 26 waits, which may include agents' own work, and 3 rulings not yet "
-            "shown to you."),
-    (1, 1, "Also 1 wait, which may be an agent's own work, and 1 ruling not yet shown "
-           "to you."),
-    (2, 0, "Also 2 waits, which may include agents' own work."),
-    (0, 4, "Also 4 rulings not yet shown to you.")])
-def test_waits_and_rulings_not_shown_get_one_line_after_the_counts(waits, not_shown, said):
+@pytest.mark.parametrize("waits,said", [
+    (26, "Also 26 waits, which may include agents' own work."),
+    (1, "Also 1 wait, which may be an agent's own work."),
+    (2, "Also 2 waits, which may include agents' own work.")])
+def test_waits_get_one_line_after_the_counts(waits, said):
     got = found([item(A, "Q1", "First?", T1)], [item(B, "B1.M1", "Keep it?", T2)],
-                waits=waits, not_shown=not_shown, unreadable=1)
+                waits=waits, unreadable=1)
 
     lines, _ = connector.section_lines(got, NOW, plain)
 
@@ -266,7 +261,7 @@ def test_a_local_path_in_a_question_is_cut_and_a_key_is_redacted():
     assert "/home/you" not in text and "plans/" not in text
     assert planted not in text and "[REDACTED:" in text
     assert reading.counts == {"questions": 2, "decisions": 0, "waits": 0,
-                              "not_shown": 0, "unreadable": 0}
+                              "unreadable": 0}
 
 
 def _missing(name):
@@ -293,16 +288,15 @@ def test_without_sessions_or_secrets_the_section_is_off(monkeypatch, name, why):
     assert row[:2] == ("questions", "warn") and why in row[2]
 
 
-def test_a_reading_counts_the_waits_and_the_rulings_not_shown():
-    state = questions(found([item(A, "Q1")], waits=5, not_shown=2, unreadable=1))
+def test_a_reading_counts_the_waits():
+    state = questions(found([item(A, "Q1")], waits=5, unreadable=1))
     state.env = {"HOME": "/home/you"}
 
     reading = state.read()
 
     assert reading.counts == {"questions": 1, "decisions": 0, "waits": 5,
-                              "not_shown": 2, "unreadable": 1}
-    assert reading.lines[1] == ("Also 5 waits, which may include agents' own work, "
-                                "and 2 rulings not yet shown to you.")
+                              "unreadable": 1}
+    assert reading.lines[1] == "Also 5 waits, which may include agents' own work."
 
 
 def test_a_redaction_that_breaks_mid_read_leaves_the_section_off():
@@ -323,7 +317,7 @@ def test_a_read_from_the_rounds_holds_their_items(rounds):
 
     assert reading.state == "ok"
     assert reading.counts == {"questions": 4, "decisions": 0, "waits": 0,
-                              "not_shown": 0, "unreadable": 0}
+                              "unreadable": 0}
     assert reading.lines[0] == "4 questions and no decisions wait on you."
     assert reading.lines[1] == f"Questions: {A} 2, proj-a 1, {C} 1."
     assert reading.lines[2] == "proj-a P1, 2 days ago: Is a project list read first?"

@@ -519,7 +519,7 @@ def test_a_stage_whose_build_was_dropped_is_taken_out(round_dir):
 
 def test_only_what_still_stands_is_applied(round_dir):
     taken_away(round_dir)
-    ruling.rule(ROUND, item="Q1", text="They follow the settings.",
+    ruling.rule(ROUND, item="Q1", text="They follow the settings.", said="the operator's words",
                 record="comms:1234567", by="planner")
     ruling.rule(ROUND, item="unstage:B4", record="comms:1234567", by="planner")
     ruling.rule(ROUND, item="unafter:B3=B1", record="comms:1234567", by="planner")
@@ -551,7 +551,7 @@ def test_a_hold_a_verdict_made_smaller_stays_so_when_an_earlier_ruling_is_taken_
 def test_a_question_a_design_declared_reads_as_open_again_when_its_answer_is_taken_back(
         round_dir):
     fold(round_dir, question("Q1", blocks='["B1"]'), stage("B1"))
-    ruling.rule(ROUND, item="Q1", text="They follow the settings.",
+    ruling.rule(ROUND, item="Q1", text="They follow the settings.", said="the operator's words",
                 record="comms:1234567", by="planner")
     assert questions.find(folded(round_dir), "Q1").state == questions.RULED
 
@@ -1203,7 +1203,7 @@ def traced(opened, write_config):
         """)
     round_dir = opened()
     ruling.rule(ROUND, record="comms:1234567", by="planner",
-                text="Agent-read times follow the settings.")
+                text="Agent-read times follow the settings.", said="the operator's words")
     fold(round_dir)
     return round_dir
 

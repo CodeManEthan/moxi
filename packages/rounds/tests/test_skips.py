@@ -212,7 +212,7 @@ def test_a_skip_that_cant_be_read_is_a_usage_error(path, target, item, more):
 
 
 def test_a_skip_may_carry_a_sentence_and_a_reason(path):
-    rule("skip:retro", text="No retro for this one.", reason="it is a one-line fix")
+    rule("skip:retro", text="No retro for this one.", said="the operator's words", reason="it is a one-line fix")
 
     assert last(path)["text"] == "No retro for this one."
     assert last(path)["reason"] == "it is a one-line fix"
@@ -381,7 +381,7 @@ def test_a_listed_question_narrowed_to_a_list_that_keeps_the_stage_stays_let_pas
 def test_a_listed_question_answered_and_opened_again_stays_let_past(path):
     ask()
     rule("skip:docket:B2")
-    rule("Q1", record="comms:13", text="They do.")
+    rule("Q1", record="comms:13", text="They do.", said="the operator's words")
 
     rule("revoke:C2", record="comms:14")
 

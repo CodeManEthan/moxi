@@ -730,7 +730,7 @@ def answer(name: str, question: states.Question) -> str:
     `name`: the operator chooses a key where the question offers options, and says a
     sentence where it offers none. Everything that prints the command for a question asks
     here, so the line is one that runs once its placeholders are filled."""
-    how = "--chose K" if question.options else "--text TEXT"
+    how = "--chose K" if question.options else "--text TEXT --said SAID"
     return f"moxi rounds rule {name} {question.id} {how} --record PTR"
 
 
