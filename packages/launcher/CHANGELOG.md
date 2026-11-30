@@ -2,6 +2,68 @@
 
 ## Unreleased
 
+- A project preset's next comms name skips a name a live launch of this launcher holds,
+  even while comms calls it free, so two launches from one name sequence made one after
+  the other (two jobs in one queue tick) take two names; the second no longer picks the
+  first's name before its wrapper binds it and fails `already bound`. `presets show`,
+  `GET /api/agent-names` and the side sheet count those launches the same way.
+- The launcher launches Muse (`--harness muse`), a plain harness from one catalog file,
+  `muse.toml`: in the terminal (`muse`, its first turn on the command line) and headless
+  (`--target headless`, `muse exec`, its first turn in a run file). A Muse slot launch is
+  refused `no-mode`, and on Windows a terminal launch with a brief to `muse.cmd` is
+  refused `batch-prompt`. The doctor checks `muse --help` and `muse exec --help`.
+  `META_API_KEY` is taken out of a Muse launch's environment and of its doctor help runs.
+  A passed-on `--contributor-mode off`, or a `-c`/`--config` key starting `contributor`,
+  is refused (`HeldValue`, with the new tables `HELD_VALUES` and `HELD_KEYS`); `--yolo`
+  is refused standing in for `disable_approval`; and a `-c` key starting `permissions.`,
+  `approval` or `sandbox` is refused standing in for a posture row. A `POSTURE_KEYS` key
+  ending in `*` is now a prefix, compared case-blind (`catalog.key_matches`); whole keys
+  match as before.
+- `show` and `exit-session` take a launch's request id. `exit-session` ends a plain
+  harness's launch by its process tree at once, where it was refused `plain-harness`, and
+  refuses a non-plain launch with no session id `no-session-id`. `log` and `log --json`
+  (`end`) say how a launch's process ended, including the waiter's status or signal.
+  `catalog` ends each reason with a full stop and calls a retired row `retired`.
+- The page and command-line launch forms leave out `identity`, `scope`, `posture`,
+  `instructions` and `instructions_file` for plain harnesses, and `/api/preview` adds
+  `removes` for environment variables a launch takes out.
+- Home's box opens from an address, `/m/ui/box/<state>/<id>`, and applies no preset
+  unless it names a seat's comms name.
+  `resume/<session id>` puts the box on that one past session: the text in the box is the
+  brief a press sends, and the button resumes the session. A line in the box names the
+  session (its harness, where it ran, its comms name, its place and when it last ran),
+  and the place, the harness and model chip and Options are shown off, since the press
+  sends only the session and the brief. Nothing is sent to `/api/resume` until the
+  button, and after a press the button waits for the session to be read again. A
+  session the launcher never launched leaves the button off and says `Nothing to
+  resume`. `name/<name>` fills the box with that comms name, ready to launch; a name that
+  is a seat's identity opens that seat instead, with its preset and place. `project/<key>` puts the line on that project. `GET
+  /api/sessions?session=<id>`, asked alone, returns the one past entry that id belongs
+  to, or none.
+- Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
+  (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders
+  launched in, a typed path), `Projects`, `Topics` (projects rows of kind `topic`, with
+  notes) and `Agents` (rows of kind `agent`, agent homes only; seats stay in the Seat
+  preset palette). Typing searches the open tab, each tab counts its matches, and a
+  search with no match names the tabs that have one; on a phone the menu fills the
+  screen. The line's word follows the kind (`Project`, `Topic`, `Agent`, `One-off`,
+  `Folder`). Picking an agent home sets no seat; one a running launch holds reads
+  `running` with `Open`, and a line under the box says so once it is picked. Without
+  projects the menu is One-offs' list, with no tabs. The box no longer places projects'
+  picker.
+- New `inbox` row (`--inbox SLUG`, needs notes): the launch starts in a new notes inbox
+  one-off, the folder notes keeps for that slug, made through notes at launch after the
+  row is written, so a refused launch leaves none. A bad slug is refused at preview in
+  notes' words (`bad-value`); a notes that can't be read refuses `notes-unreadable`. A
+  relaunch, recycle or resume starts in the recorded folder and makes no new one. A
+  preset may name it as its place. Home's `+ New inbox folder` sets it to a slug made
+  from the box's first words after today's date, and a line under the box names the
+  folder notes will make. Library: `presets.INBOX`, `presets.PLACE_ROWS`,
+  `presets.inbox_dir`, `presets.make_inbox` and `presets.NotesUnreadable`.
+- `GET /api/places` gains `listed`, every projects row as `{key, kind, root}` (present
+  with projects), `inbox`, notes' inbox one-offs as `{slug, path, modified}` (present
+  with notes), and `unread`, null or why either list could not be read, that list then
+  empty. `root` and `path` are marked paths.
 - Every queued run has a wall-clock bound: a rotation entry's `wall_clock_s` (seconds, 60
   to 86400, default 14400) or the job's `queue add --wall-clock-s`, copied by `--again`.
   The tick passes it on the launch (`LaunchRequest.wall_clock_s`, kept in the row's values
@@ -97,7 +159,7 @@
   instructions (`not-carried`), mints no session id, and starts no turns host.
   `Composition` gains `unset_env` (the catalog's `env_remove`, dropped from the child's
   environment after the scrub and shown on `preview`'s new `removes:` line and in
-  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`, exit-session,
+  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`,
   keep-warm and clear-expired refuse a plain launch (`plain-harness`), and park leaves
   one alone. A first turn on the command line of a command found as a `.cmd` or `.bat`
   file is refused (`batch-prompt`). Grok shares Claude's `permission_mode`;

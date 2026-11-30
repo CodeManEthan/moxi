@@ -434,7 +434,7 @@ export function launchBody(choice: Choice, request: FormRequest, offPosture: boo
 
 /** The rows of which a launch takes one: the place rows, and each text's two spellings. */
 export const GROUPS: readonly (readonly string[])[] = [
-  ["cwd", "project", "scratch"], ["brief", "brief_file"], ["instructions", "instructions_file"],
+  ["cwd", "project", "scratch", "inbox"], ["brief", "brief_file"], ["instructions", "instructions_file"],
 ];
 
 /** What a field shows before the user touches it, as the form would send it. */
@@ -525,6 +525,8 @@ export interface Preview {
   warnings: string[];
   /** The rows the request leaves out. */
   left_out: string[];
+  /** The environment variables the launch takes out of the harness's environment. */
+  removes: string[];
   /** The `moxi launcher run` command to copy, for a launch in a terminal. */
   command: string | null;
   request_id: string | null;
@@ -543,6 +545,7 @@ export function parsePreview(data: unknown): Preview | null {
     identity: text(data.identity), scope: text(data.scope), identity_filled: data.identity_filled === true,
     argv: texts(data.argv), stamps, first_turn: text(data.first_turn),
     not_applied: texts(data.not_applied), warnings: texts(data.warnings), left_out: texts(data.left_out),
+    removes: texts(data.removes),
     command: text(data.command), request_id: text(data.request_id), ticket: text(data.ticket),
     expires_at: text(data.expires_at),
   };

@@ -3683,6 +3683,8 @@ rounds	packages/rounds/src/moxi_rounds/cli.py	name = args.round	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	name = by_branch.find(os.getcwd(), verb="next").round	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	name, stage = args.round, args.stage	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	name, stage = found.round, found.stage	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cli.py	parser.add_argument("--said", metavar="SAID", help=(	keep	help	help
+rounds	packages/rounds/src/moxi_rounds/cli.py	project, or of the one named, and `--json` gives it as data. `show` and `list` record	keep	show	show
 rounds	packages/rounds/src/moxi_rounds/cli.py	opened = opening.open_round(args.round, description=args.description,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	parser.add_argument("--as", dest="actor", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/cli.py	parser.add_argument("--branch", metavar="NAME",	keep	NAME	NAME
@@ -3700,6 +3702,12 @@ rounds	packages/rounds/src/moxi_rounds/closing.py	`closed`, the answer it read t
 rounds	packages/rounds/src/moxi_rounds/closing.py	reads = questions.current(question, state, closed=closed)	use	closed=	on_closed=
 rounds	packages/rounds/src/moxi_rounds/closing.py	reads = questions.current(question, state, closed=on_closed)	use	closed=	on_closed=
 rounds	packages/rounds/src/moxi_rounds/closing.py	waits	name	closed	on_closed
+rounds	packages/rounds/src/moxi_rounds/commission_block.py	"record": self.ruling.record, "replaces": self.replaces,	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/commission_block.py	and any(part.get("repo") == stage.repo for part in one.scope))	keep	any	any
+rounds	packages/rounds/src/moxi_rounds/commission_block.py	owed = set(state.inherits) | {row["id"] for row in tracing.rows(state)}	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/commission_block.py	pointer = "" if one.ruling.record is None else f" ({one.ruling.record})"	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/commission_block.py	seen, back = set(), one	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/commission_block.py	"block", "Change", "changed", "lines"]	keep	changed	changed
 rounds	packages/rounds/src/moxi_rounds/commissioning.py	"its own round first", f"moxi rounds show {holder.round}")]	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/commissioning.py	"of its own and has no build", f"moxi rounds next {stage.round}"))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/commissioning.py	_add_worktree	name	error	exc
@@ -3944,6 +3952,7 @@ rounds	packages/rounds/src/moxi_rounds/next_step.py	every = steps.of(found.state
 rounds	packages/rounds/src/moxi_rounds/next_step.py	every = steps.of(found.state, name=found.name, on_closed=found.closed,	use	found.closed	found.on_closed
 rounds	packages/rounds/src/moxi_rounds/next_step.py	f"the reports in {found.folder}", *_named(step)],	use	found.folder	found.round_dir
 rounds	packages/rounds/src/moxi_rounds/next_step.py	found.state, on_closed=found.closed,	use	found.closed	found.on_closed
+rounds	packages/rounds/src/moxi_rounds/next_step.py	group["changed"] = [one.data() for one in commission_block.changed(	keep	changed	changed
 rounds	packages/rounds/src/moxi_rounds/next_step.py	lines = [f"round {said['round']}   flow {said['flow']}   {rest}"]	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/next_step.py	lines = [f"round {said['round']}   unreadable", f"folder: {said['folder']}",	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/next_step.py	moved = versions.unchanged(state, found.folder, name)	use	found.folder	found.round_dir
@@ -3953,6 +3962,7 @@ rounds	packages/rounds/src/moxi_rounds/next_step.py	planned = [stage.id for stag
 rounds	packages/rounds/src/moxi_rounds/next_step.py	reads = [str(versions.file(found.folder, asked.version))]	use	found.folder	found.round_dir
 rounds	packages/rounds/src/moxi_rounds/next_step.py	return {"reads": ["the numbers below", str(found.folder / rendering.NOTE_FILE),	use	found.folder	found.round_dir
 rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name, "folder": str(found.folder), "notice": found.notice}	use	found.folder	found.round_dir
+rounds	packages/rounds/src/moxi_rounds/next_step.py	lines += [line for one in group.get("changed", ())	keep	changed	changed
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"""One open build: `round`, the name of the round that holds it, the `build` as its	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"own_commits", "hand_merge")	use	"own_commits"	"has_own_commits"
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"unreadable": list(self.unreadable), "no_folder": list(self.unplaced)}	keep	no_folder	no_folder
@@ -4018,6 +4028,8 @@ rounds	packages/rounds/src/moxi_rounds/queue_file.py	key = (event.get("round"), 
 rounds	packages/rounds/src/moxi_rounds/queue_file.py	members=tuple((str(one["round"]), str(one["stage"]), str(one["tip"]))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_file.py	name=str(event.get("round")), stage=str(event.get("stage")),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_view.py	return (f"last landing: {landed.get('round')} {landed.get('stage')} at "	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/readback.py	if time is not None), default=None)	keep	default	default
+rounds	packages/rounds/src/moxi_rounds/readback.py	"record": ruling.record, "said": ruling.said,	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/removal.py	-	name	_real_folders	_real_dirs
 rounds	packages/rounds/src/moxi_rounds/removal.py	_delete	name	folder	target_dir
 rounds	packages/rounds/src/moxi_rounds/removal.py	_no_lost_work	name	error	exc
@@ -4510,6 +4522,11 @@ rounds	packages/rounds/tests/test_commission_block.py	test_the_block_gives_the_l
 rounds	packages/rounds/tests/test_commission_block.py	test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what	name	folder	round_dir
 rounds	packages/rounds/tests/test_commission_block.py	test_the_lead_is_told_each_unshown_ruling_and_the_build_is_commissioned_anyway	name	folder	round_dir
 rounds	packages/rounds/tests/test_commission_block.py	test_with_the_trace_check_on_the_block_gives_the_replacement_a_fold_cites	name	folder	round_dir
+rounds	packages/rounds/tests/test_commission_block.py	assert [one["id"] for one in group["changed"]] == [later, taken]	keep	changed	changed
+rounds	packages/rounds/tests/test_commission_block.py	assert [one["id"] for one in group["changed"]] == [second, taken]	keep	changed	changed
+rounds	packages/rounds/tests/test_commission_block.py	assert [(one["said"], one["answers"]) for one in group["changed"]] == [	keep	changed	changed
+rounds	packages/rounds/tests/test_corrections.py	"record": "comms:12", "kind": "substance", "rules": "Q1", "supersedes": "C1"}	keep	record	record
+rounds	packages/rounds/tests/test_corrections.py	"revokes": "C1", "record": "comms:13", "kind": "process", "rules": "revoke:C1"}	keep	record	record
 rounds	packages/rounds/tests/test_corrections.py	"rules": "hold:B2"}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_corrections.py	@pytest.mark.parametrize("how", ["closed", "dropped"])	keep	closed	closed
 rounds	packages/rounds/tests/test_credit.py	"after": []}, actor="planner")	use	actor=	by=
@@ -4602,6 +4619,9 @@ rounds	packages/rounds/tests/test_export.py	for root_dir in folders for path in 
 rounds	packages/rounds/tests/test_export.py	rounds	name	folder	rounds_dir
 rounds	packages/rounds/tests/test_export.py	test_a_round_whose_log_cant_be_read_is_not_exported_as_empty	name	file	fh
 rounds	packages/rounds/tests/test_export.py	{"by": "operator", "record": "comms:13"}, actor="planner")	use	actor=	by=
+rounds	packages/rounds/tests/test_export.py	{"stage": stage, "by": "operator", "record": "comms:40"},	keep	record	record
+rounds	packages/rounds/tests/test_export.py	assert set(entry) == BARE | {"options", "prepared"}	keep	set	set
+rounds	packages/rounds/tests/test_export.py	"record": "comms:12", "supersedes": None, "revokes": None, "at": T2,	keep	record	record
 rounds	packages/rounds/tests/test_finish.py	-	name	test_the_cleanup_removes_both_folders_and_deletes_the_merged_branch	test_the_cleanup_removes_both_dirs_and_deletes_the_merged_branch
 rounds	packages/rounds/tests/test_finish.py	-	name	test_the_cleanup_writes_the_scratch_folders_trash_entry_to_the_sweeps_log	test_the_cleanup_writes_the_scratch_dirs_trash_entry_to_the_sweeps_log
 rounds	packages/rounds/tests/test_finish.py	-	name	test_with_keep_branch_the_cleanup_removes_the_folders_and_keeps_the_branch	test_with_keep_branch_the_cleanup_removes_the_dirs_and_keeps_the_branch
@@ -5001,6 +5021,9 @@ rounds	packages/rounds/tests/test_queue_batch.py	queue_file.append("proj-a", {"e
 rounds	packages/rounds/tests/test_queue_batch.py	for event in ({"event": queue_file.LEFT, "round": ROUND, "stage": "B1", "tip": old,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	{"event": queue_file.JOIN, "round": ROUND, "stage": "B1", "tip": new,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	landed = {"event": queue_file.LANDED, "round": ROUND, "stage": "B1", "tip": "t" * 40,	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND]	keep	round	round
@@ -7504,6 +7527,33 @@ launcher	packages/launcher/tests/test_replay.py	assert common.replay_env(base, {
 launcher	packages/launcher/tests/test_replay.py	assert common.replay_env({"HOME": "/h"}, {"HOME": "/elsewhere"}) == {"HOME": "/h"}	keep	HOME	HOME
 loadout	packages/loadout/src/moxi_loadout/strays.py	harness's `project_folders` entry. A folder that isn't there has nothing in it.	keep	project_folders	project_folders
 loadout	packages/loadout/src/moxi_loadout/strays.py	rel = plan.project_dirs.get(name, {}).get(dir_key)	keep	project_dirs	project_dirs
+loadout	packages/loadout/src/moxi_loadout/strays.py	held = set(place.placed_targets())	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/strays.py	seen: set[str] = set()	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/strays.py	tracked = _tracked(key, git) if names else set()	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/strays.py	return set()	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/strays.py	kind_dir.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+loadout	packages/loadout/src/moxi_loadout/strays.py	__all__ = ["KIND_DIRS", "AGENT_SUFFIX", "Stray", "Refused", "place_dirs", "find", "stray_at",	keep	find	find
+memory	packages/memory/tests/test_delivered.py	session_id=f"0190b000-0000-7000-8000-{n:012d}", start=START)	keep	start	start
+memory	packages/memory/tests/test_delivered.py	assert set(writers()) == {"typed by the person"}	keep	set	set
+projects	packages/projects/tests/test_questions.py	return site.contribution("fake", ASKS.format(preset=preset or {}, fail=fail))	keep	fail	fail
+projects	packages/projects/tests/test_questions.py	assert set(json.loads(out)) == set(api.get("web").as_dict())	keep	set	set
+projects	packages/projects/tests/test_questions.py	site.contribution("bad", source)	keep	bad	bad
+projects	packages/projects/tests/test_questions.py	assert [m for m, _r in found.unloadable] == ["bad"]	keep	bad	bad
+publishing	packages/publishing/src/moxi_publishing/approval.py	"fail": "closed",	keep	closed	closed
+publishing	packages/publishing/src/moxi_publishing/approval.py	return any(fnmatchcase(name, pattern) for pattern in patterns)	keep	any	any
+publishing	packages/publishing/tests/test_clean.py	assert set(flag.registered(str(repo))) == {flag.MESSAGE, flag.CONTENT}	keep	set	set
+publishing	packages/publishing/tests/test_clean.py	assert rules_of(repo)["refused-trailer"] == ["Fixes", "round", "Reconciles"]	keep	round	round
+publishing	packages/publishing/tests/test_clean.py	assert not any(line.startswith("kept") for line in lines)	keep	any	any
+publishing	packages/publishing/tests/test_clean.py	assert not any("refuses" in line for line in lines)	keep	any	any
+publishing	packages/publishing/tests/test_clean.py	assert set(flag.registered(str(repo))) == set(flag.PIECES)	keep	set	set
+publishing	packages/publishing/tests/test_disable.py	assert any(line.endswith("is no longer marked public") for line in lines)	keep	any	any
+publishing	packages/publishing/tests/test_list.py	assert set(mine["pieces"]) == {"publishing/message", "publishing/content",	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/board.py	"""A ruling as a record gives it: its `id`, its sentence, its pointer (`record`),	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/board.py	return {"id": ruling.id, "text": ruling.text or ruling.rules, "record": ruling.record,	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/corrections.py	"KINDS", "kind_of", "item_of", "stands", "live", "find", "newest_replacing",	keep	find	find
+rounds	packages/rounds/src/moxi_rounds/page.py	RULING = lb.Out("table", nullable=True, items={	keep	nullable	nullable
+rounds	packages/rounds/src/moxi_rounds/page.py	ANSWERED = lb.Out("table", nullable=True, items={	keep	nullable	nullable
+rounds	packages/rounds/tests/test_browser_page.py	"id": "7000001", "delivery": "delivered"}}}	keep	delivered	delivered
 rounds	packages/rounds/tests/test_page.py	calls += [{"what": what, "round": row["holder"], "id": row["id"]}	keep	round	round
 rounds	packages/rounds/tests/test_page.py	({"what": "ruling", "round": BUSY}, "id"),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	*(("/api/record", {"what": "ruling", "round": holder, "id": one})	keep	round	round

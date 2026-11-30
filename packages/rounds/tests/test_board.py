@@ -179,7 +179,7 @@ def test_a_docket_with_an_open_question_is_the_operators_with_its_count(kit):
 def test_a_docket_all_ruled_with_a_ruling_not_read_back_is_the_operators_before_done(kit):
     round_dir = kit()
     verified(round_dir, question("Q1"), stage("B1"))
-    ruling.rule(ROUND, item="Q1", text="Yes.", record=PTR, by="lead")
+    ruling.rule(ROUND, item="Q1", text="Yes.", said="the operator's words", record=PTR, by="lead")
     made = part()
     assert made.step("docket", None).state == steps.DONE
     found = cell_of(made, "docket", items=board.Items(not_shown=("C1",)))

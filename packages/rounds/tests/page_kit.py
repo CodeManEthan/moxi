@@ -141,7 +141,7 @@ def seed(notes_root: Path) -> Path:
                options=("old=the old name", "new=the new name"))
     asking.ask(BUSY, "Why? " * 900, by="scout", origin=PTR)
     asking.ask("kestrel", "Which repo keeps the ledgers?", by="scout", origin=PTR)
-    ruling.rule(BUSY, text="Exports keep a header row.", record=PTR, by="lead",
+    ruling.rule(BUSY, text="Exports keep a header row.", said="the operator's words", record=PTR, by="lead",
                 at="2026-01-02T00:00:00Z")
     for one in ("B1", "B2"):
         append(busy, "build.commissioned", stage=one, repo="kestrel",

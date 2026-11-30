@@ -32,10 +32,12 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 #: Where each settable row is drawn: group, then subgroup, then the rows in it.
 ASSIGNED = {
     ("model", None): {"harness", "model", "effort", "max_budget_usd"},
-    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile"},
+    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
+                           "approval_mode", "approval_judge", "permission_profile",
+                           "disable_approval", "disable_sandbox", "sandbox_network"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
-    ("tools", None): {"subagents"},
+    ("tools", None): {"subagents", "disable_request_user_input"},
     ("tools", "MCP"): {"mcp_config"},
     ("tools", "Web & browser"): {"search"},
     ("seat", "Role"): {"agent", "lead_fleet"},
@@ -43,9 +45,9 @@ ASSIGNED = {
     ("seat", "Instructions"): {"instructions", "instructions_file"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir"},
     ("seat", None): {"handoff"},
-    ("runs-in", None): {"output_format"},
+    ("runs-in", None): {"output_format", "emit_json"},
     ("runs-in", "Remote"): {"remote_control"},
-    ("lifecycle", None): {"max_turns"},
+    ("lifecycle", None): {"max_turns", "max_model_steps"},
     ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at"},
     ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
@@ -55,14 +57,14 @@ ASSIGNED = {
     ("config", None): {"scratch"},
 }
 #: The settable rows with no group: another control of the page sets each.
-ELSEWHERE = {"cwd", "project", "target", "slot", "brief", "brief_file"}
+ELSEWHERE = {"cwd", "project", "inbox", "target", "slot", "brief", "brief_file"}
 #: The rows never filled from an earlier launch.
-NOT_CARRIED = {"cwd", "project", "scratch", "brief", "brief_file", "handoff", "target", "slot",
-               "name"}
+NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "handoff", "target",
+               "slot", "name"}
 LABELS = {
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "max_budget_usd": "Budget (USD)",
-    "cwd": "Folder", "project": "Project", "scratch": "Scratch folder",
+    "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",
     "identity": "Comms identity", "scope": "Comms scope", "director": "Directors",
     "takes_policy_directors": "Takes policy directors",
     "posture": "Start posture", "instructions": "Standing instructions (inline)",
@@ -82,6 +84,11 @@ LABELS = {
     "search": "Web search", "config": "Config overrides key=value",
     "trust_cwd": "Trust the launch folder", "sandbox_profile": "Sandbox profile",
     "subagents": "Subagents", "max_turns": "Max turns", "output_format": "Output format",
+    "approval_mode": "Approval mode", "approval_judge": "Approval judge",
+    "permission_profile": "Permission profile", "disable_approval": "No approval prompts",
+    "disable_sandbox": "No sandbox", "sandbox_network": "Sandbox network",
+    "disable_request_user_input": "No questions to a person", "emit_json": "JSON events",
+    "max_model_steps": "Max model steps",
 }
 
 

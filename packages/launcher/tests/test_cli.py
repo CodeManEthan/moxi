@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
-from moxi import modules
+from moxi import modules, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
 
@@ -562,6 +562,41 @@ def test_log_marks_a_row_stale(capsys):
     assert "spawning, stale" in run(["log"], capsys)[1]
 
 
+def test_log_says_a_launch_ended(capsys):
+    stored("r-1")
+    conn = store.connect()
+    try:
+        store.set_facts(conn, "r-1", pid=os.getpid(), pid_started=1.0)
+    finally:
+        conn.close()
+    assert "started, ended" in run(["log"], capsys)[1]
+    conn = store.connect()
+    try:
+        store.add_event(conn, "ended", {"status": 3, "signal": None},
+                        request_id="r-1")
+    finally:
+        conn.close()
+    assert "started, ended, status 3" in run(["log"], capsys)[1]
+
+
+def test_log_json_says_how_a_launch_ended(capsys):
+    ident = proc.identity(os.getpid())
+    stored("ended")
+    stored("running")
+    conn = store.connect()
+    try:
+        store.set_facts(conn, "ended", pid=ident.pid, pid_started=ident.started)
+        store.add_event(conn, "ended", {"status": 3, "signal": None},
+                        request_id="ended")
+        store.set_facts(conn, "running", pid=ident.pid, pid_started=ident.started)
+    finally:
+        conn.close()
+    rows = {row["request_id"]: row
+            for row in map(json.loads, run(["log", "--json"], capsys)[1].splitlines())}
+    assert rows["ended"]["end"] == "ended, status 3"
+    assert rows["running"]["end"] is None
+
+
 def test_log_json_and_paging_go_to_the_store(monkeypatch, capsys):
     seen = {}
 
@@ -837,7 +872,7 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex", "grok"]
+    assert groups == ["launcher", "claude", "codex", "grok", "muse"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
@@ -869,6 +904,16 @@ def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(c
     assert "--brief" in lines["brief"]
 
 
+def test_catalog_ends_each_reason_before_the_description(capsys):
+    assert cli.main(["catalog", "grok"]) == codes.OK
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+             if line.startswith("  ")}
+    assert "Claude and Codex sessions only. The comms name" in lines["identity"]
+    assert "director is not taken by grok launches. " in lines["director"]
+    assert "retired." in lines["limit_at"]
+    assert "needs None" not in lines["limit_at"]
+
+
 @pytest.mark.parametrize("harness", ["claude", "codex"])
 def test_catalog_for_claude_or_codex_lists_the_launcher_rows_as_before(harness, capsys):
     assert cli.main(["catalog", "--json"]) == codes.OK
@@ -881,7 +926,7 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out.splitlines()
     left = out[out.index("grok") + 1]
-    assert left.startswith("  grok launches leave out the launcher rows identity, scope, ")
+    assert left.startswith("  grok launches leave out the launcher rows inbox, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("grok")])
 
