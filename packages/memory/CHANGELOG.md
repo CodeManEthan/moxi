@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The recall brief tells a child to send its multi-line report as one single-quoted
   argument and to leave apostrophes out of the report text.
 - memory no longer owns the `subconscious` scoped sender or runs recalls through its

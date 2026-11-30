@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi-dev check` refuses a package whose classifiers omit Linux, macOS or Windows
+  unless its own metadata records a one-line reason and a pointer to the work that ends
+  the exception. The check prints every exception, and `moxi-dev new` gives new packages
+  all three classifiers.
 - The test kit's run-level clear also removes every name starting `GROK_` or `MUSE_`.
   When `GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID` is
   non-empty, it removes Grok's pagers, color switches, git prompt, sequence editor and

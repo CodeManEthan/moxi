@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 The first version.
 
 - The public flag in a repo's git config, and `moxi publishing enable`, `disable` and

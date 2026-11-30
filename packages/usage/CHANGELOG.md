@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A reset limits window that newer readings of the same harness and limit no longer name
   now reads `not reported` with its last-report time. It no longer ages the harness's
   whole limits line, while room rules still count it as a reset window at 0% used.

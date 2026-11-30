@@ -2,6 +2,7 @@
 
 ## 0.1.6 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - New project setting `batches_at_once`, also available under `[defaults]`, sets how
   many merge-queue batches may run at once. It is a whole number of at least 1 and
   defaults to 1. With a higher value, a pass eagerly builds one batch on the newest

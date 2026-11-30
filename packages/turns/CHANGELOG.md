@@ -2,6 +2,7 @@
 
 ## 0.2.10 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A listed `moxi turns report` command now accepts its report as one single-quoted
   argument, including multi-line text and backticked references. Other shell commands
   keep the same restrictions, and malformed report commands name the required form.

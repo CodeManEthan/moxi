@@ -2,6 +2,7 @@
 
 ## 0.1.4 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Ending a child because its invocation or parent ended now exits it while its turn is
   still running. Its granted sender remains revoked before the exit starts.
 - Crash discovery ends a live child whose parent endpoint is gone. `moxi doctor` also

@@ -2,6 +2,7 @@
 
 ## 0.1.1 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Private names fold the 28 case pairs Unicode 17 added (three rare Latin pairs and the
   Beria Erfe script), so a name written with one of those letters is found in its other
   case too, on every Python and both engines. The fold table is generated on CPython

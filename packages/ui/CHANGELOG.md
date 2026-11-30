@@ -2,6 +2,7 @@
 
 ## 0.2.9 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Every page's existing borders are now visible: `border` and `border-strong` hold
   3:1 against all four page backgrounds. The plain theme now distinguishes raised
   surfaces from the page, and the new quiet `track` token keeps meter and chart grounds

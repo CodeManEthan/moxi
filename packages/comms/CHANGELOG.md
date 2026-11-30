@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata records why its operating-system support remains Linux-only.
 - Queue notices can name one generic owner with `[policy] queue_owner`, whose shipped
   default is empty. Comms API interface 5 adds `api.queue_owner` and the teller's
   `to_queue_owner`: the configured standing identity is always included, named copies

@@ -2,6 +2,7 @@
 
 ## 0.1.3 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A refused commit's line says `repo:` once (`repo: demo/snap refused: pre-commit refused
   by demo/gate: ...`); `Result.detail` no longer repeats the piece's `repo: ` lead.
   `git-hooks list` heads an indexed repo it can't open with `gone` or `git can't read

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A session's address opens its own page. Its head names the session by the name comms
   bound to it, else by the list's name, with where it runs, launcher's state of a running
   launch, and its facts: `Session` (with the launch's effort, how many prompts a person

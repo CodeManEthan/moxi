@@ -30,6 +30,7 @@
 
 ## 0.1.12 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - On Windows, a named pipe's name now includes its home's runtime directory, so two
   homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
   and daemons that were already running; they still serve under the old name.
