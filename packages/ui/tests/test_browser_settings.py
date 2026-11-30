@@ -159,7 +159,7 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     expect(skills.locator("[data-line=key]")).to_have_text("skills.harnesses")
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
-    expect(more.locator("[data-line=more]")).to_have_text("2 settings: how skills are placed, harness folders")
+    expect(more.locator("[data-line=more]")).to_have_text("2 settings: how skills are placed, harnesses")
     expect(_row(view, "skills.form")).to_have_count(0)
     more.get_by_role("button", name="Show").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings/moxi/more")
@@ -184,7 +184,7 @@ _POLICY = """document.addEventListener("securitypolicyviolation", (event) => {
 
 
 def _side_by_side(row):
-    """The core's harness folders drawn as a table: its column heads on one line, left to right."""
+    """The core's harnesses table: its column heads on one line, left to right."""
     heads = row.get_by_role("table").locator("[role=columnheader]")
     expect(heads).to_have_text(["name", "skills", "agents"])
     boxes = [head.bounding_box() for head in heads.all()]
@@ -208,7 +208,7 @@ def test_a_list_of_tables_is_drawn_as_a_table_wherever_it_is_drawn(ui_shells, ui
     _side_by_side(_row(view, "harnesses"))
     # Found.
     _all_read(view)
-    _find(view, "harness folders")
+    _find(view, "harnesses")
     _side_by_side(_group(view, "moxi").locator(".set[data-key=harnesses]"))
     # In the changed view.
     view = _settings(page, "settings")

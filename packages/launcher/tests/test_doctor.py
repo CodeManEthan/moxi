@@ -1,15 +1,17 @@
-"""The launcher's doctor rows: one per harness, the `--help` diff's verdict, and with cache
-the row that says whether cache's watcher asks about the launched sessions."""
+"""The launcher's doctor rows: harness help, the queue timer's PATH and cache keep-warm."""
 
 from __future__ import annotations
 
+import os
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import paths, terminal, units
 from moxi.doctor import Row
 
-from moxi_launcher import catalog, doctor, joiner, store
+from moxi_launcher import catalog, doctor, joiner, presets, rotation, store
 
 from test_catalog import FakeHarness, expected_flags, help_text, matching
 from test_keepwarm import SID, launched
@@ -25,6 +27,14 @@ def no_cache(monkeypatch):
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def no_queue_timer(monkeypatch):
+    """The queue timer is not written unless a test gives it a PATH."""
+    monkeypatch.setattr(
+        units, "search_path",
+        lambda *args, **kwargs: units.SearchPath(None, "", units.NOT_INSTALLED))
+
+
 def every_matching() -> dict:
     """A matching `--help` for every harness's every help."""
     return {key: text for harness in catalog.HARNESSES
@@ -38,10 +48,15 @@ def rows_for(read) -> dict[str, Row]:
 def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok"}
-    assert all(row.module == "launcher" and row.state == "ok" for row in rows.values())
+    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
+                         "queue.path"}
+    assert all(row.module == "launcher" for row in rows.values())
+    assert all(row.state == "ok" for name, row in rows.items() if name != "queue.path")
+    assert rows["queue.path"].state == "off"
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
+    assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
+                                           "--help (muse 2.1.314)")
 
 
 def test_a_removed_flag_fails_with_a_fix():
@@ -98,7 +113,156 @@ def test_the_announcement_names_these_rows():
     from moxi_launcher import module
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
-    assert catalog.HARNESSES == ("claude", "codex", "grok")
+    assert catalog.HARNESSES == ("claude", "codex", "grok", "muse")
+
+
+# -- queue.path -------------------------------------------------------------------------
+
+def tool(bin_dir: Path, name: str) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    path = bin_dir / (name + (".exe" if os.name == "nt" else ""))
+    path.write_text("")
+    path.chmod(0o755)
+    return path
+
+
+def write_path(value: str) -> None:
+    env = {"PATH": value}
+    if os.name == "nt":
+        env["PATHEXT"] = ".EXE"
+    terminal.write(env)
+
+
+def queue_search(monkeypatch, search: units.SearchPath) -> None:
+    monkeypatch.setattr(units, "search_path", lambda *args, **kwargs: search)
+    monkeypatch.setattr(units, "path_source", lambda: units.PathSource("another source"))
+    monkeypatch.setattr(doctor, "_rotation_commands", lambda: ["claude"])
+
+
+def test_rotation_commands_lists_each_harness_in_rotation_once(monkeypatch):
+    entries = [SimpleNamespace(harness="claude", in_rotation=True),
+               SimpleNamespace(harness="claude", in_rotation=True),
+               SimpleNamespace(harness="codex", in_rotation=True),
+               SimpleNamespace(harness="grok", in_rotation=False)]
+    monkeypatch.setattr(presets, "read", lambda: object())
+    monkeypatch.setattr(rotation, "entries", lambda found: entries)
+    assert doctor._rotation_commands() == ["claude", "codex"]
+
+
+def test_queue_path_ok_when_the_timer_finds_the_harness(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    tool(bin_dir, "claude")
+    write_path(str(bin_dir))
+    queue_search(monkeypatch, units.SearchPath(str(bin_dir), "the unit file", None,
+                                               "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert (row.state, row.detail, row.fix) == (
+        "ok", "the queue's timer finds claude where your terminal does", None)
+
+
+def test_queue_path_warns_when_only_the_record_finds_it(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    there = tool(there_dir, "claude")
+    timer_dir.mkdir()
+    write_path(str(there_dir))
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the user manager", None,
+                                               "add it to environment.d"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn" and row.fix == "add it to environment.d"
+    assert f"claude is on your terminal's PATH ({there.parent})" in row.detail
+    assert "not on the PATH the queue's timer runs with (the user manager)" in row.detail
+
+
+def test_queue_path_warns_when_the_timer_finds_another_file(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    tool(there_dir, "claude")
+    tool(timer_dir, "claude")
+    write_path(str(there_dir))
+    lookup = {"PATHEXT": ".EXE"} if os.name == "nt" else {}
+    there = paths.which("claude", {"PATH": str(there_dir), **lookup})
+    timer = paths.which("claude", {"PATH": str(timer_dir), **lookup})
+    assert there is not None and timer is not None
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the user manager", None,
+                                               "fix the timer PATH"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn" and row.fix == "fix the timer PATH"
+    assert row.detail == (f"claude on your terminal's PATH is {there}, but the queue's "
+                          f"timer would start {timer}")
+
+
+def test_queue_path_stale_written_override_fixes_with_install(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    tool(there_dir, "claude")
+    timer_dir.mkdir()
+    write_path(str(there_dir))
+    queue_search(monkeypatch, units.SearchPath(
+        str(timer_dir), "the unit file, from your terminal record", None,
+        "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn" and row.fix == "moxi install launcher"
+    assert "the unit file, from your terminal record" in row.detail
+
+
+def test_queue_path_is_off_when_the_timer_is_not_written():
+    row = doctor.queue_path_row()
+    assert (row.state, row.detail) == ("off", "the queue's timer isn't written")
+
+
+def test_queue_path_is_off_with_no_record(tmp_path, monkeypatch):
+    queue_search(monkeypatch, units.SearchPath(str(tmp_path), "the unit file", None,
+                                               "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert row.state == "off"
+    assert row.detail == ("no terminal record to compare with; the core's units PATH row "
+                          "says why")
+
+
+def test_queue_path_warns_when_the_timers_path_is_unknown(tmp_path, monkeypatch):
+    write_path(str(tmp_path))
+    queue_search(monkeypatch, units.SearchPath(None, "the user manager", "manager failed"))
+    row = doctor.queue_path_row()
+    assert (row.state, row.detail, row.fix) == (
+        "warn", "the PATH the queue's timer runs with can't be told: manager failed", None)
+
+
+def test_queue_path_skips_a_harness_on_neither_path(tmp_path, monkeypatch):
+    there_dir, timer_dir = tmp_path / "there", tmp_path / "timer"
+    there_dir.mkdir()
+    timer_dir.mkdir()
+    write_path(str(there_dir))
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the unit file", None,
+                                               "moxi install launcher"))
+    row = doctor.queue_path_row()
+    assert row.state == "ok" and row.fix is None
+
+
+def test_queue_path_names_the_take_rule_that_left_a_folder_out(  # noqa: MX3 -- pinned test name
+        tmp_path, monkeypatch):
+    bin_dir, timer_dir = tmp_path / "venv" / "bin", tmp_path / "timer"
+    tool(bin_dir, "claude")
+    timer_dir.mkdir()
+    write_path(str(bin_dir))
+    queue_search(monkeypatch, units.SearchPath(str(timer_dir), "the unit file", None,
+                                               "moxi install launcher"))
+    monkeypatch.setattr(units, "path_source", lambda: None)
+    monkeypatch.setattr(
+        units, "recorded_path",
+        lambda: units.TakenPath(None, ((str(bin_dir), "a venv's"),), "nothing taken", "path"))
+    row = doctor.queue_path_row()
+    assert row.state == "warn"
+    assert row.fix == (f"{bin_dir} is left out of units' PATH (a venv's); put claude in a "
+                       "folder that is a full path, exists and isn't a virtual environment's, "
+                       "then type moxi modules in your own terminal and moxi install launcher")
+
+
+def test_queue_path_is_off_when_presets_cannot_be_read(tmp_path, monkeypatch):
+    write_path(str(tmp_path))
+    monkeypatch.setattr(units, "search_path",
+                        lambda *args, **kwargs: units.SearchPath(str(tmp_path), "unit", None))
+    monkeypatch.setattr(doctor, "_rotation_commands",
+                        lambda: (_ for _ in ()).throw(OSError("denied")))
+    row = doctor.queue_path_row()
+    assert (row.state, row.detail) == ("off", "presets.toml can't be read: denied")
 
 
 # -- keep-warm.timer ---------------------------------------------------------------------
@@ -142,7 +306,9 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     monkeypatch.setattr(joiner, "cache_api", lambda: cache())
     helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
-    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "keep-warm.timer"]
+    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
+                     "queue.path",
+                     "keep-warm.timer"]
 
 
 def test_the_row_is_absent_without_cache():

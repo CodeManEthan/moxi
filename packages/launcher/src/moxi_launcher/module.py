@@ -132,6 +132,11 @@ COMPONENTS = {
                         "and its live state, newest first, older pages in place",
                  "attributes": {"open": {"type": "bool",
                                          "doc": "set by Home while the row is shown opened"}}},
+    "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
+              "place": "block", "home": True,
+              "doc": "Queued agent and command jobs, with their current state",
+              "attributes": {"open": {"type": "bool",
+                                        "doc": "show ended jobs and folders too"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
@@ -149,8 +154,14 @@ COMPONENTS = {
                                               "doc": "the key of the opened project"}}},
 }
 
-# The announcement's version, and the optional names it declares.
-ANNOUNCES = 1
+# The announcement's version, and the optional names it declares. Schema 3 brings a
+# timer's `stop`.
+ANNOUNCES = 3
+#: The run queue's tick, every minute behind its switch. What a tick starts (a run's
+#: waiter and the harness under it) outlives the tick: `stop = "process"`.
+TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
+                    "switch": "queue.enabled", "stop": "process",
+                    "doc": "run the next queued jobs that have room"}}
 #: The launch log, the per-launch run files (prompt files and headless logs) and the
 #: handoff folder used when notes is absent. Each is made at its first write. The run
 #: files' age is the shipped default of the `runs.keep_days` setting; the sweep that

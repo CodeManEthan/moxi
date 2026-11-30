@@ -77,6 +77,60 @@ def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(page):
     expect(view.locator(".wmain [data-part=legend] li")).to_have_text(["Claude"])
 
 
+def test_each_windows_column_uses_the_palettes_full_series_colours_and_the_picked_one_is_outlined_clear_of_its_words(page):
+    """In each palette every segment is its series colour at full strength, and the picked
+    column alone carries an outline in the accent, drawn around its bar below its figure
+    and its percent and above the words under it, so the outline crosses none of them."""
+    _panel, view = windows(page)
+    bars = view.locator("svg[data-part=bars]")
+    for palette, mode in (("plain", "light"), ("midnight-neon", "dark")):
+        page.evaluate("([name, theme]) => { document.documentElement.dataset.themeName = name;"
+                      " document.documentElement.dataset.theme = theme; }", [palette, mode])
+        seen = bars.locator(".wb").evaluate_all("""(columns) => {
+          const resolve = (node, property, token) => {
+            const probe = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            probe.style.setProperty(property, `var(${token})`);
+            node.ownerSVGElement.append(probe);
+            const value = getComputedStyle(probe).getPropertyValue(property);
+            probe.remove();
+            return value;
+          };
+          const box = (node, grow = 0) => {
+            const rect = node.getBoundingClientRect();
+            return {left: rect.left - grow, right: rect.right + grow, top: rect.top - grow, bottom: rect.bottom + grow};
+          };
+          return columns.map((column) => ({
+            picked: column.classList.contains("picked"),
+            outlines: [...column.querySelectorAll("rect")].filter((rect) => getComputedStyle(rect).stroke !== "none")
+              .map((rect) => ({stroke: getComputedStyle(rect).stroke, accent: resolve(rect, "stroke", "--moxi-accent"),
+                               box: box(rect, parseFloat(getComputedStyle(rect).strokeWidth) / 2)})),
+            words: [...column.querySelectorAll("text")].filter((text) => text.textContent.trim())
+              .map((text) => ({text: text.textContent, box: box(text)})),
+            segments: [...column.querySelectorAll(".seg")].map((segment) => {
+              const shade = [...segment.classList].find((name) => /^s[1-4]$/.test(name));
+              return {fill: getComputedStyle(segment).fill,
+                      token: resolve(segment, "fill", `--moxi-series-${shade.slice(1)}`),
+                      opacity: getComputedStyle(segment).fillOpacity};
+            }),
+          }));
+        }""")
+        assert seen and any(column["segments"] for column in seen), (palette, seen)
+        for column in seen:
+            assert all(segment["fill"] == segment["token"] and segment["opacity"] == "1"
+                       for segment in column["segments"]), (palette, column)
+        assert all(not column["outlines"] for column in seen if not column["picked"]), (palette, seen)
+        picked = next(column for column in seen if column["picked"])
+        assert any(word["text"] == "60% so far" for word in picked["words"]), picked
+        assert len(picked["outlines"]) == 1, (palette, picked)
+        outline = picked["outlines"][0]
+        assert outline["stroke"] == outline["accent"], (palette, outline)
+        for word in picked["words"]:
+            one, other = outline["box"], word["box"]
+            apart = (one["right"] <= other["left"] or other["right"] <= one["left"]
+                     or one["bottom"] <= other["top"] or other["bottom"] <= one["top"])
+            assert apart, (palette, outline, word)
+
+
 def test_the_bars_show_output_tokens_on_the_switch_and_their_table_on_table(page):
     _panel, view = windows(page)
     switch = view.get_by_role("radiogroup", name="Bars show")
@@ -95,6 +149,20 @@ def test_the_bars_show_output_tokens_on_the_switch_and_their_table_on_table(page
 def test_the_inspector_gives_the_open_periods_figures_models_and_dearest_sessions(page):
     _panel, view = windows(page)
     inspector = view.locator("[data-part=inspector]")
+    panel_style = inspector.evaluate("""(node) => {
+      const probe = document.createElement("span");
+      node.parentElement.append(probe);
+      probe.style.color = "var(--moxi-border-strong)";
+      const border = getComputedStyle(probe).color;
+      probe.style.color = "var(--moxi-bg-raised)";
+      const background = getComputedStyle(probe).color;
+      probe.remove();
+      const style = getComputedStyle(node);
+      return {border, background, actualBorder: style.borderTopColor,
+              actualBackground: style.backgroundColor};
+    }""")
+    assert panel_style["actualBorder"] == panel_style["border"], panel_style
+    assert panel_style["actualBackground"] == panel_style["background"], panel_style
     expect(inspector.locator("h3")).to_have_text(re.compile(rf"^{DAY} to {DAY}$"))
     expect(inspector.locator("[data-part=period-status]")).to_have_text(
         re.compile(rf"^Open now\. Claude at 60%, resets [A-Z][a-z]{{2}} {TIME}\.$"))

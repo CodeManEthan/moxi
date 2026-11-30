@@ -1,6 +1,6 @@
 [project]
 name = "moxi-launcher"
-version = "0.1.3"
+version = "0.1.4"
 description = "Launch Claude Code and Codex sessions from presets over a per-harness flag catalog, in this terminal, headless or in a tmux slot, and log every launch."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,7 +22,7 @@ classifiers = [
 # projects, notes, cache, usage, ui, sessions, memory, connector, secrets, fleet) is an
 # optional link it reaches through moxi.modules.load where a feature needs it, and never
 # imports.
-dependencies = ["moxi>=0.1.11,<0.2", "psutil>=5.9"]
+dependencies = ["moxi>=0.1.12,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
 # The first turn, readiness, Codex ids, the start listeners and the wake guard.
@@ -35,7 +35,8 @@ projects = ["moxi-projects>=0.1,<0.2"]
 slots = ["moxi-slots>=0.1.2,<0.2"]
 # The browser UI shell: with it, the launcher's page shows there.
 ui = ["moxi-ui>=0.2.9,<0.3"]
-# notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use.
+# notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use;
+# the inbox row, a launch in a new inbox one-off, and the place menu's inbox and Topics.
 notes = ["moxi-notes>=0.1,<0.2"]
 # cache's timer, for keep-warm and recycle on expiry; its reads turn the wake guard on.
 cache = ["moxi-cache>=0.1.7,<0.2"]
@@ -97,12 +98,13 @@ launcher = "moxi_launcher.connector:PROVIDER"
 launcher = "moxi_launcher.notices:hold_line"
 
 # The launcher's commands run as `moxi launcher <verb>` (only the core declares `moxi`),
-# the detached first-turn sender (`moxi launcher deliver`) among them. One console script
-# of its own: the detached runs (a relaunch, a repair, an expiry or keep-warm ask, and the
-# retired limit compact's stub), spawned and never typed, found through
-# `moxi.paths.script`.
+# the detached first-turn sender (`moxi launcher deliver`) among them. Two console
+# scripts of its own: the detached runs (a relaunch, a repair, an expiry or keep-warm ask,
+# and the retired limit compact's stub), spawned and never typed, found through
+# `moxi.paths.script`; and the run queue's timer command, one tick.
 [project.scripts]
 moxi-launcher-job = "moxi_launcher.job:main"
+moxi-launcher-queue = "moxi_launcher.tick:main"
 
 [dependency-groups]
 # moxi-ui's pytest plugin runs the launcher's page in a real shell; its testing extra brings

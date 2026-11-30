@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An opened session's foot and a session's transcript link `Resume`, which opens Home's
+  box on that session, where launcher can resume it: launcher's past-sessions entry for
+  the session says so (`/api/sessions?session=<id>`). A session launcher never launched,
+  a live one, every session without launcher, and every session on the phone, where Home
+  seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
+  its label reads `Resume command`.
 - The connector's `list_sessions` and `read_session` answers now carry every displayed
   fact in their structured values and render their text from those values. They add
   `around`, `around_shown`, `turns`, `heading`, `source`, `unscanned`, `changed_shown`

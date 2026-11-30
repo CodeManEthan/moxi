@@ -221,7 +221,8 @@ def pick_preset(piece, kind: str, key: str) -> None:
 def pick_place(piece, key: str) -> None:
     """The project `key` picked from the places on the line above the box."""
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] .places .row').filter(has_text=key).click()
+    piece.locator('[data-menu="where"] [data-tab="project"]').click()
+    piece.locator(f'[data-menu="where"] .prow[data-place="key:{key}"]').click()
 
 
 def expect_seat_line(piece, name: str, rest: str):
