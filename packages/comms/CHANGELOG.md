@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (unreleased)
+
+- The Codex adapter resolves its rollout folder through the core harness table using the
+  agent's environment. On Windows it follows `USERPROFILE` when `HOME` is absent. A
+  quoted `CODEX_HOME="~/x"` now expands under that environment's home, an edge where
+  Codex itself does not expand the tilde.
 
 - Questions a message puts to the user: `moxi comms send` and `reply`, `api.send` and the
   `send` and `reply` tools take `--ask "<sentence>"` (`ask`), `--asks REF,...` (`asks`)

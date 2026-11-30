@@ -108,6 +108,8 @@ import threading
 import time
 from pathlib import Path
 
+from moxi import harnesses as harness_table
+
 from .. import codex_threads
 from ..client import DaemonClient
 from . import headless as headless_mod
@@ -369,13 +371,9 @@ class CodexAdapter(HarnessAdapter):
     def cache_source(self) -> str | None:
         """Where Codex writes rollouts: `$CODEX_HOME/sessions`, else
         `~/.codex/sessions`, in the environment the session gets."""
-        env = self.agent.env()
-        home = env.get("CODEX_HOME")
-        if home:
-            return str(Path(home).expanduser() / "sessions")
-        base = env.get("HOME")
-        root = Path(base) if base else Path.home()
-        return str(root / ".codex" / "sessions")
+        home = harness_table.own_dir("codex", self.agent.env())
+        assert home is not None
+        return str(home / "sessions")
 
     def record_read(self) -> tuple:
         """The base class's record read. No launch calls it: a launch starts its own

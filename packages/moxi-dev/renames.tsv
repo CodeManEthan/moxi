@@ -8308,6 +8308,41 @@ sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"changed_shown", "name", "folder"],	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"changed_shown", "folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	newest, _ = fake_newest([{**ROW, "name": "deploy this", "folder": None}])	keep	folder	folder
+comms	packages/comms/tests/test_harness_homes.py	{"HOME": "/agent", "CODEX_HOME": "~/alt"}) == str(	keep	HOME	HOME
+launcher	packages/launcher/tests/test_harness_homes.py	base_env={"HOME": "/launch", "CLAUDE_CONFIG_DIR": "~/claude",	keep	HOME	HOME
+loadout	packages/loadout/tests/test_harness_homes.py	env = {"HOME": "/supplied", "CLAUDE_CONFIG_DIR": "~/claude",	keep	HOME	HOME
+turns	packages/turns/tests/test_harness_homes.py	env = {"HOME": str(tmp_path), "CODEX_HOME": "~/link"}	keep	HOME	HOME
+cache	packages/cache/tests/test_harness_homes.py	assert watch.sessions_dir({"HOME": "/h"}) == Path("/h/.claude/sessions")	keep	HOME	HOME
+cache	packages/cache/tests/test_harness_homes.py	{"HOME": "/h", "CLAUDE_CONFIG_DIR": "~/alt"}) == Path(	keep	HOME	HOME
+cache	packages/cache/tests/test_api.py	env = {"HOME": "/home/someone"}	keep	HOME	HOME
+cache	packages/cache/tests/test_api.py	env = {"HOME": "/home/someone", "CLAUDE_CONFIG_DIR": "~/elsewhere"}	keep	HOME	HOME
+cache	packages/cache/tests/test_harness_homes.py	env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
+cache	packages/cache/tests/test_watch.py	assert watch.sessions_dir({"HOME": "/h"}) == Path("/h/.claude/sessions")	keep	HOME	HOME
+cache	packages/cache/tests/test_watch.py	env = {"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}	keep	HOME	HOME
+comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
+comms	packages/comms/tests/test_harness_homes.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
+launcher	packages/launcher/tests/test_codex_trust.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tree)}	keep	HOME	HOME
+launcher	packages/launcher/tests/test_harness_homes.py	home_name = "USERPROFILE" if core_paths._WINDOWS else "HOME"	keep	HOME	HOME
+launcher	packages/launcher/tests/test_recycle.py	home_name = "USERPROFILE" if paths._WINDOWS else "HOME"	keep	HOME	HOME
+loadout	packages/loadout/tests/test_entries.py	home = Path(os.environ["HOME"])	keep	HOME	HOME
+loadout	packages/loadout/tests/test_entries.py	given = {"HOME": "/given/home", "CLAUDE_CONFIG_DIR": "~/cc"}	keep	HOME	HOME
+loadout	packages/loadout/tests/test_harness_homes.py	env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home),	keep	HOME	HOME
+sessions	packages/sessions/tests/test_claude.py	assert projects_root({"CLAUDE_CONFIG_DIR": "/cfg", "HOME": "/h"}) == Path("/cfg/projects")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_claude.py	assert projects_root({"HOME": "/h"}) == Path("/h/.claude/projects")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_claude.py	assert projects_root({"HOME": "/h", "CLAUDE_CONFIG_DIR": ""}) == Path("/h/.claude/projects")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_claude.py	assert projects_root({"HOME": "/s", "CLAUDE_CONFIG_DIR": "~/alt"}) == Path("/s/alt/projects")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_claude.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
+sessions	packages/sessions/tests/test_claude.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
+sessions	packages/sessions/tests/test_retention.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
+sessions	packages/sessions/tests/test_retention.py	assert by_harness({"HOME": str(other)})["claude"].value == 7	keep	HOME	HOME
+sessions	packages/sessions/tests/test_source.py	assert codex_root({"HOME": "/h"}) == Path("/h/.codex/sessions")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_source.py	assert codex_root({"HOME": "/h", "CODEX_HOME": "~/cx"}) == Path("/h/cx/sessions")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_source.py	assert opencode_root({"HOME": "/h"}) == Path("/h/.local/share/opencode/opencode.db")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_source.py	assert opencode_root({"HOME": "/h", "XDG_DATA_HOME": "/d"}) == \	keep	HOME	HOME
+sessions	packages/sessions/tests/test_source.py	assert root("codex", {"HOME": "/h"}) == Path("/h/.codex/sessions")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_source.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
+turns	packages/turns/tests/test_codex_user.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tmp_path)}	keep	HOME	HOME
+turns	packages/turns/tests/test_harness_homes.py	env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tmp_path),	keep	HOME	HOME
 comms	packages/comms/src/moxi_comms/expiry_notices.py	return ("delivered" if delivery in _DELIVERED else "queued",	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/expiry_notices.py	return "refused", None, send.why or send.code or send.state	keep	refused	refused
 comms	packages/comms/src/moxi_comms/store/schema.py	EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")	keep	delivered	delivered
