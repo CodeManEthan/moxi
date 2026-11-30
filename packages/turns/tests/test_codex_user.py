@@ -935,6 +935,7 @@ def test_the_host_trust_key_is_the_key_codex_reports(tmp_path):
     config_dir().mkdir(parents=True)     # Codex starts only with its folder there
     flags, keys = codex_hooks.session_flags(["ping"], tmp_path / "h.sock",
                                             pre_matcher="Bash")
+    assert all('"' not in word for word in flags)
     listed = {h["key"]: h for h in hooks_list_stdio(REAL_CODEX, tmp_path, flags)
               if h.get("source") == "sessionFlags"}
     assert set(listed) == set(keys)

@@ -297,6 +297,7 @@ def test_tool_hooks_join_the_flags_with_their_matcher_and_one_state_holds_every_
         ["/env/bin/moxi-turns-ping"], "/run/hooks.sock", pre_matcher="Bash|spawn_agent",
         guard_wait_s=3, after_tool=True, after_wait_s=0.3, shell=SH)
     parsed = hook_groups(argv)
+    assert all('"' not in word for word in argv)
     assert set(keys) == {codex_hooks.hook_key(e.label) for e in codex_hooks.EVENTS} | {
         f"{codex_hooks.key_source()}:pre_tool_use:0:0",
         f"{codex_hooks.key_source()}:post_tool_use:0:0"}

@@ -314,7 +314,7 @@ def _toml(value) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str):
-        return json.dumps(value)
+        return _toml_string(value)
     if isinstance(value, list):
         return "[" + ",".join(_toml(item) for item in value) + "]"
     if isinstance(value, dict):
@@ -326,7 +326,18 @@ def _toml(value) -> str:
 
 def _toml_key(key: str) -> str:
     bare = key.replace("_", "").replace("-", "").isalnum()
-    return key if bare else json.dumps(key)
+    return key if bare else _toml_string(key)
+
+
+def _toml_string(value: str) -> str:
+    """A literal TOML string when it can hold `value`, else a basic string.
+
+    Literal strings leave backslashes, double quotes and shell metacharacters alone.
+    A single quote cannot occur inside their single-line form, so that value keeps the
+    basic form used before literal strings were introduced. The Windows ``cmd.exe``
+    launch gate refuses that form; a native executable can still receive it.
+    """
+    return f"'{value}'" if "'" not in value else json.dumps(value)
 
 
 def session_flags(ping: list[str], socket_path, *, hold_wait_s: float = PING_TIMEOUT - 1,

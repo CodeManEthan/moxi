@@ -7,10 +7,18 @@ where the installed package puts it: ``vendor/<target-triple>/codex-package.json
 ``vendor/<target-triple>/bin/codex.exe``, else the older
 ``vendor/<target-triple>/codex/codex.exe``. A shim whose package has no native binary
 refuses. Any other ``.cmd``, a custom ``codex.program`` included, is launched as named
-through ``cmd.exe /d /s /c`` with one command string built here, each argument in
-double quotes and backslashes before quotes or the closing quote escaped for the
+through ``cmd.exe /d /s /c`` with one command string built here, each quote-free
+argument enclosed in double quotes and its trailing backslashes escaped for the
 program's Windows argument parser, and that same string is what
 ``Popen``, the stdin route and ``os.execv`` run. A ``.exe`` is launched directly.
+
+No argument that goes through ``cmd.exe`` carries a double quote. A batch file
+re-parses every argument it forwards, so no escaping makes a double quote safe there.
+Every ``-c`` flag turns generates uses TOML literal strings for its keys and values
+when they can represent the value, leaving the parsed key, value and trust hash
+unchanged. If a flag value contains a single quote, the ``cmd.exe`` route refuses the
+launch, names the value's path and the character, and says that a ``.exe`` or npm's
+Codex shim launches it; a direct executable keeps the argument unchanged.
 
 The child is a foreign binary, so it holds no lifeline of its own: it runs under
 ``moxi.proc.spawn(lifeline="watch")``, whose watchdog ends it and its descendants when
@@ -41,6 +49,7 @@ import socket as socketlib
 import subprocess
 import tempfile
 import time
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -66,6 +75,10 @@ PULL_S = 3.0
 
 class ProgramMissing(RuntimeError):
     """`codex.program` names a program that isn't there."""
+
+
+class ProgramLaunchError(RuntimeError):
+    """The selected program cannot receive an argument through its launch route."""
 
 
 #: The package entry npm's generated Windows shim runs. A `.cmd` is that shim
@@ -123,24 +136,21 @@ def _is_npm_codex_wrapper(wrapper: Path) -> bool:
 def _cmd_quote(word: str) -> str:
     """One argument in double quotes for `cmd.exe`.
 
-    The command string eventually reaches the program's MSVC-compatible argv
-    parser. A run of backslashes before a quote must therefore be doubled, with
-    one more backslash escaping the quote; a run before the closing quote must
-    also be doubled. Other backslashes are copied unchanged. ``%`` is escaped
-    outside the quoted part because cmd expands it even inside quotes; closing
-    and reopening the quoted part keeps the escaped percent in the same argv
-    word. The surrounding quotes keep spaces and cmd's ``&``, ``|``, ``<``,
-    ``>`` and ``^`` operators inside the argument.
+    The launch gate has already refused a word containing a double quote. A run of
+    backslashes before the closing quote is doubled for the program's Windows argument
+    parser. Other backslashes are copied unchanged. ``%`` is escaped outside the
+    quoted part because cmd expands it even inside quotes; closing and reopening the
+    quoted part keeps the escaped percent in the same argv word. The surrounding
+    quotes keep spaces and cmd's ``&``, ``|``, ``<``, ``>`` and ``^`` operators inside
+    the argument.
     """
+    if '"' in word:
+        raise ValueError("a cmd.exe argument cannot contain a double quote")
     quoted = ['"']
     backslashes = 0
     for char in word:
         if char == "\\":
             backslashes += 1
-        elif char == '"':
-            quoted.append("\\" * (backslashes * 2 + 1))
-            quoted.append('"')
-            backslashes = 0
         elif char == "%":
             quoted.append('"')
             quoted.append("\\" * backslashes)
@@ -154,6 +164,56 @@ def _cmd_quote(word: str) -> str:
     quoted.append("\\" * (backslashes * 2))
     quoted.append('"')
     return "".join(quoted)
+
+
+def _quote_in_value(value, path: str) -> tuple[str, str] | None:
+    """The first quote a TOML value would carry through cmd, and its value path."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key_path = f"{path}.{key}" if path else str(key)
+            for character in ("'", '"'):
+                if character in key:
+                    return key_path, character
+            found = _quote_in_value(item, key_path)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found = _quote_in_value(item, f"{path}[{index}]")
+            if found is not None:
+                return found
+    elif isinstance(value, str):
+        for character in ("'", '"'):
+            if character in value:
+                return path, character
+    return None
+
+
+def _config_quote(word: str) -> tuple[str, str] | None:
+    """The value path and source character behind a quote in one ``-c`` word."""
+    try:
+        parsed = tomllib.loads(word)
+    except (tomllib.TOMLDecodeError, UnicodeError):
+        return None
+    found = _quote_in_value(parsed, "")
+    if found is not None:
+        return found
+    return word.partition("=")[0] or "-c", '"'
+
+
+def _refuse_cmd_quotes(given: str, args) -> None:
+    """Refuse any argument content that a batch file would re-parse as quote syntax."""
+    words = list(args)
+    for index, word in enumerate(words):
+        if '"' not in word:
+            continue
+        problem = _config_quote(word) if index and words[index - 1] == "-c" else None
+        path, character = problem or (f"argument {index + 1}", '"')
+        name = "single quote" if character == "'" else "double quote"
+        raise ProgramLaunchError(
+            f"turns can't launch {given} through cmd.exe: {path} contains the {name} "
+            f"character {character!r}; a .exe or npm's Codex shim launches this value"
+        )
 
 
 def launch_argv(given: str, args, *, windows: bool | None = None,
@@ -172,6 +232,7 @@ def launch_argv(given: str, args, *, windows: bool | None = None,
     resolved = native_program(given, windows=windows, machine=machine)
     if not windows or Path(resolved).suffix.lower() != ".cmd":
         return [resolved, *args]
+    _refuse_cmd_quotes(given, args)
     inner = " ".join(_cmd_quote(word) for word in (resolved, *args))
     return ["cmd.exe", "/d", "/s", "/c", f'"{inner}"']
 
@@ -532,6 +593,6 @@ def _from_app_server(binary: str, deadline: float) -> CodexLimits:
 
 
 __all__ = ["AppServer", "AppServerBusy", "BINARY", "CodexLimits", "LIMITS_READ",
-           "NPM_ENTRY", "PROGRAM_KEY", "ProgramMissing", "launch_argv",
-           "native_program", "program", "windows_command_line",
+           "NPM_ENTRY", "PROGRAM_KEY", "ProgramLaunchError", "ProgramMissing",
+           "launch_argv", "native_program", "program", "windows_command_line",
            "LIMITS_UPDATED", "codex_rate_limits", "listen_argv", "socket_answers"]

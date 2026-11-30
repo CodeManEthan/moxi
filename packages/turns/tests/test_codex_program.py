@@ -130,8 +130,6 @@ COMMENTED = (
 )
 SPACED = "with space"
 META = "a & b | c < d > e ^ f"
-FLAG = ('hooks.Stop=[{hooks=[{type="command",command="& '
-        "'C:\\\\R&D\\\\ping.exe'\",timeout=30,async=false}]}]")
 
 
 def _quoted(word: str) -> str:
@@ -161,9 +159,7 @@ def _quoted(word: str) -> str:
 
 CMD_QUOTE_CASES = [
     ("trailing backslash", ["C:\\with space\\"]),
-    ("backslash before quote", ['a\\"b']),
     ("runs of backslashes", ["slashes\\\\\\\\end"]),
-    ("quotes alone", ['"']),
     ("spaces", [SPACED]),
     ("ampersand", ["&"]),
     ("pipe", ["|"]),
@@ -196,6 +192,7 @@ def _vendor(wrapper: Path, relative: str, *, entrypoint: str | None) -> Path:
 
 def _assert_named_cmd(custom: Path, args: list[str], monkeypatch) -> None:
     """`custom` is launched as named, and every launch path carries one string."""
+    assert all('"' not in word for word in args)
     assert codex_appserver.native_program(
         str(custom), windows=True, machine="AMD64") == str(custom)
     argv = codex_appserver.launch_argv(
@@ -232,6 +229,82 @@ def test_cmd_quote_cases_are_one_argument_on_every_launch_route(
     custom.parent.mkdir()
     custom.write_text(COMMENTED)
     _assert_named_cmd(custom, args, monkeypatch)
+
+
+def test_real_session_flags_are_quote_free_on_every_cmd_launch_route(
+        tmp_path, monkeypatch):
+    custom = tmp_path / "dir with space" / "custom.cmd"
+    custom.parent.mkdir()
+    custom.write_text(COMMENTED)
+    flags, _keys = codex_hooks.session_flags(
+        [r"C:\tools\moxi-turns-ping.exe"], r"C:\run\hooks.sock",
+        pre_matcher="Bash", shell=codex_shell.HookShell(
+            codex_shell.CMD, "cmd.exe", ("/c",)),
+    )
+    assert all('"' not in word for word in flags)
+    _assert_named_cmd(custom, flags, monkeypatch)
+
+
+def test_literal_config_paths_cross_cmd_with_spaces_metacharacters_and_percent(
+        tmp_path, monkeypatch):
+    custom = tmp_path / "dir with space & 50%" / "custom.cmd"
+    custom.parent.mkdir()
+    custom.write_text(COMMENTED)
+    flag = r"config_path='C:\with space\R&D\50%\config.toml'"
+    assert tomllib.loads(flag)["config_path"] == r"C:\with space\R&D\50%\config.toml"
+    _assert_named_cmd(custom, ["-c", flag], monkeypatch)
+
+
+def test_an_apostrophe_in_a_config_value_refuses_only_the_cmd_route(tmp_path):
+    custom = tmp_path / "custom.cmd"
+    custom.write_text(COMMENTED)
+    native = tmp_path / "codex.exe"
+    native.write_bytes(b"native")
+    flag = "config_path=\"C:\\\\user's files\\\\config.toml\""
+
+    with pytest.raises(codex_appserver.ProgramLaunchError) as caught:
+        codex_appserver.launch_argv(str(custom), ["-c", flag], windows=True)
+    assert "config_path" in str(caught.value)
+    assert "single quote character" in str(caught.value)
+    assert ".exe or npm's Codex shim" in str(caught.value)
+    assert codex_appserver.launch_argv(str(native), ["-c", flag], windows=True) == [
+        str(native), "-c", flag,
+    ]
+    shim = tmp_path / "codex.cmd"
+    shim.write_text(NPM_SHIM)
+    packaged = _vendor(shim, "bin/codex.exe", entrypoint="bin/codex.exe")
+    assert codex_appserver.launch_argv(str(shim), ["-c", flag], windows=True) == [
+        str(packaged), "-c", flag,
+    ]
+
+
+def test_generated_apostrophe_value_names_its_path_and_only_cmd_refuses(tmp_path):
+    custom = tmp_path / "custom.cmd"
+    custom.write_text(COMMENTED)
+    native = tmp_path / "codex.exe"
+    native.write_bytes(b"native")
+    flags, _keys = codex_hooks.session_flags(
+        [r"C:\users\it's here\moxi-turns-ping.exe"], r"C:\run\hooks.sock",
+        shell=codex_shell.HookShell(
+            codex_shell.POWERSHELL, "powershell.exe", ("-NoProfile", "-Command")),
+    )
+
+    with pytest.raises(codex_appserver.ProgramLaunchError) as caught:
+        codex_appserver.launch_argv(str(custom), ["app-server", *flags], windows=True)
+    assert "hooks.SessionStart[0].hooks[0].command" in str(caught.value)
+    assert "single quote character" in str(caught.value)
+    assert codex_appserver.launch_argv(
+        str(native), ["app-server", *flags], windows=True
+    ) == [str(native), "app-server", *flags]
+
+
+@pytest.mark.parametrize("word", ['a\\"b', '"'], ids=("backslash quote", "quote"))
+def test_a_double_quote_in_an_ordinary_argument_refuses_cmd(tmp_path, word):
+    custom = tmp_path / "custom.cmd"
+    custom.write_text(COMMENTED)
+
+    with pytest.raises(codex_appserver.ProgramLaunchError, match="argument 1"):
+        codex_appserver.launch_argv(str(custom), [word], windows=True)
 
 
 def test_an_npm_0170_shim_resolves_to_the_package_executable(tmp_path):
@@ -330,7 +403,7 @@ def test_a_custom_cmd_whose_comment_names_npms_tokens_runs_as_named(
     custom.write_text(COMMENTED)
     if layout == "beside":
         _vendor(custom, "bin/codex.exe", entrypoint="bin/codex.exe")
-    _assert_named_cmd(custom, [SPACED, META, FLAG], monkeypatch)
+    _assert_named_cmd(custom, [SPACED, META], monkeypatch)
 
 
 def test_the_host_launches_the_native_binary_with_each_hook_flag_whole(
