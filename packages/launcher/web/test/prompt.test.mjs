@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { fieldsFor, filledFields, NO_PRESET, parseCatalog, parseForm, parsePreview } from "../src/panel.ts";
+import { fieldsFor, filledFields, launchBodyForPreview, NO_PRESET, parseCatalog, parseForm, parsePreview } from "../src/panel.ts";
 import {
-  briefFileOf, buttonWords, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, notesOf, NO_TARGETS,
-  afterNoAnswer, aroundPage, parseTargets, PRESSED, UNREAD_TARGETS, previewed, runMenu, runOf, slotWords, startedWords, stopped,
+  briefFileOf, buttonWords, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, nextAgentName, notesOf, NO_TARGETS,
+  afterNoAnswer, aroundLaunches, parseAgentNames, parseTargets, PRESSED, UNREAD_TARGETS, previewed, relabelOf, runMenu, runOf, slotWords, startedWords, stopped,
   chipFace, chipMenu, firstOpen, folderFace, formValues, harnessName, hasEffort, HOME, openWhere, parsePlaces, pickOf, pickValues, placed, placeRows,
   formUnread, NO_PLACE, notLaunched, placeTime, projectKeys, samePick, SCRATCH_PICK, takesScratch, tilde, typedFolder, valueOf, whereFace, withProjects,
 } from "../src/prompt-model.ts";
@@ -295,6 +295,7 @@ test("a harness with no effort row never shows the third part", () => {
 test("the harnesses are drawn by their names, and one with no name as its value", () => {
   assert.equal(harnessName("claude"), "Claude Code");
   assert.equal(harnessName("codex"), "Codex");
+  assert.equal(harnessName("grok"), "Grok");
   assert.equal(harnessName("other"), "other");
   assert.equal(harnessName("constructor"), "constructor");
 });
@@ -771,9 +772,14 @@ test("a preview that can't be read ends the launch and says why", () => {
 });
 
 test("a preview with a ticket is launched, and one for the terminal gives its command to copy", () => {
-  assert.deepEqual(previewed(ok(PREVIEW)), { next: "launch", ticket: "r1.9.abc", notes: [] });
+  const go = previewed(ok(PREVIEW));
+  assert.equal(go.next, "launch");
+  assert.equal(go.ticket, "r1.9.abc");
+  assert.deepEqual(go.notes, []);
   const terminal = previewed(ok({ ...PREVIEW, target: "terminal", ticket: null, command: "moxi launcher run --cwd /srv/x" }));
-  assert.deepEqual(terminal, { next: "copy", command: "moxi launcher run --cwd /srv/x", notes: [] });
+  assert.equal(terminal.next, "copy");
+  assert.equal(terminal.command, "moxi launcher run --cwd /srv/x");
+  assert.deepEqual(terminal.notes, []);
 });
 
 test("the command copied ends the launch with a line, and one the browser would not copy is shown", () => {
@@ -853,13 +859,17 @@ test("a failed row shows the sentence recorded for it, and its reason word where
   assert.deepEqual(texts(followed(flight, status(row))), ["The launch failed: occupied"]);
 });
 
-test("the two lines that send the user to the launcher's page are cut around its name", () => {
+test("the two lines that send the user to Home's Launches list name the launch and are cut around the list's name", () => {
   const flight = launched(STARTED, SLOT_2, []).flight;
   const late = followed(flight, status(launch("spawning", { stale: true })));
-  assert.deepEqual(aroundPage(late.lines[0]), ["Not started yet, and it should have been by now. The ", " lists it."]);
-  assert.deepEqual(aroundPage(stopped(flight).lines[0]), ["Stopped watching this launch. The ", " lists it."]);
-  assert.equal(aroundPage(flight.lines[0]), null);
-  assert.equal(aroundPage({ name: "warning", tone: "dim", text: "The Launcher page is elsewhere" }), null);
+  assert.equal(late.lines[0].request, "r1");
+  assert.deepEqual(aroundLaunches(late.lines[0]), ["Not started yet, and it should have been by now. ", ", below, lists it."]);
+  // A launch whose row never came is still named by the request id its status path holds.
+  assert.equal(stopped(flight).lines[0].request, "r1");
+  assert.deepEqual(aroundLaunches(stopped(flight).lines[0]), ["Stopped watching this launch. ", ", below, lists it."]);
+  assert.equal(aroundLaunches(flight.lines[0]), null);
+  assert.equal(aroundLaunches({ name: "warning", tone: "dim", text: "Launches are elsewhere", request: "r1" }), null);
+  assert.equal(aroundLaunches({ name: "late", tone: "plain", text: "Launches, below, lists it." }), null);
 });
 
 test("no row yet, a row still starting, and a read that failed change nothing", () => {
@@ -874,7 +884,7 @@ test("a row that should have started gives the button back and is followed on to
   const { flight } = launched(STARTED, SLOT_2, []);
   const late = followed(flight, status(launch("spawning", { stale: true })));
   assert.deepEqual([late.phase, back(late), following(late), late.started, texts(late)],
-                   ["late", true, true, false, ["Not started yet, and it should have been by now. The Launcher page lists it."]]);
+                   ["late", true, true, false, ["Not started yet, and it should have been by now. Launches, below, lists it."]]);
   assert.equal(followed(late, status(launch("spawning", { stale: true }))), late);
   assert.deepEqual(texts(followed(late, status(launch("started")), clock)), ["Started in slot 2 · 20:42"]);
   assert.deepEqual(texts(followed(late, status(launch("failed", { reason: "tmux is gone" })))), ["The launch failed: tmux is gone"]);
@@ -886,7 +896,7 @@ test("the end of the follow gives the button back, with no row or a row still st
   for (const open of [flight, late]) {
     const done = stopped(open);
     assert.deepEqual([back(done), following(done), done.started, texts(done)],
-                     [true, false, false, ["Stopped watching this launch. The Launcher page lists it."]]);
+                     [true, false, false, ["Stopped watching this launch. Launches, below, lists it."]]);
   }
   assert.equal(stopped(IDLE), IDLE);
 });
@@ -921,9 +931,9 @@ test("a resume that goes stale, or is watched to the end, has the launch's two l
   const { flight } = resumeSent(STARTED);
   const late = followed(flight, status(launch("spawning", { stale: true })));
   assert.deepEqual([late.phase, back(late), texts(late)],
-                   ["late", true, ["Not started yet, and it should have been by now. The Launcher page lists it."]]);
+                   ["late", true, ["Not started yet, and it should have been by now. Launches, below, lists it."]]);
   assert.deepEqual(texts(followed(late, status(launch("started", { slot: "3" })), clock)), ["Resumed in slot 3 · 20:42"]);
-  assert.deepEqual(texts(stopped(flight)), ["Stopped watching this launch. The Launcher page lists it."]);
+  assert.deepEqual(texts(stopped(flight)), ["Stopped watching this launch. Launches, below, lists it."]);
 });
 
 test("a resume refused, used already, copied as a command or unanswered gives the button back", () => {
@@ -937,4 +947,117 @@ test("a resume refused, used already, copied as a command or unanswered gives th
   assert.equal(command.copy, "moxi launcher resume 5f6e");
   const gone = resumeSent({ status: 0, data: null });
   assert.deepEqual([back(gone.flight), texts(gone.flight)], [true, ["The resume failed: no answer from the shell"]]);
+});
+
+// --- project preset agent names, button label and relabel ----------------------------------
+
+test("parseAgentNames reads projects and seats, and rejects non-objects", () => {
+  const parsed = parseAgentNames({
+    state: "up", detail: null, comms: true, checked: true,
+    projects: [{
+      preset: "kestrel", next: "kestrel-helper", then: "kestrel-worker-1",
+      names: [
+        { name: "kestrel-lead", state: "running", source: "lead" },
+        { name: "kestrel-helper", state: "next", source: "pattern" },
+        { name: "kestrel-worker-1", state: "then", source: "pattern" },
+      ],
+    }],
+    seats: [{ preset: "planner", identity: "planner", state: "running" }],
+  });
+  assert.equal(parsed.comms, true);
+  assert.equal(parsed.checked, true);
+  assert.equal(parsed.projects[0].next, "kestrel-helper");
+  assert.equal(parsed.seats[0].state, "running");
+  assert.equal(parseAgentNames(null), null);
+  assert.equal(parseAgentNames({ state: "unknown" }), null);
+});
+
+test("buttonWords labels a project preset from /api/agent-names and relabels when taken", () => {
+  const slot = { target: "slot", slot: 2, named: false };
+  const terminal = { target: "terminal" };
+  const names = parseAgentNames({
+    state: "up", detail: null, comms: true, checked: true,
+    projects: [{ preset: "kestrel", next: "kestrel-helper", then: "kestrel-worker-1", names: [] }],
+    seats: [],
+  });
+  const choice = { kind: "project", name: "kestrel" };
+  assert.equal(nextAgentName(names, choice, ""), "kestrel-helper");
+  assert.equal(nextAgentName(names, choice, "custom"), null);
+  assert.equal(nextAgentName(names, { kind: "seat", name: "planner" }, ""), null);
+  assert.equal(nextAgentName({ ...names, comms: false }, choice, ""), null);
+
+  assert.equal(buttonWords(slot, "kestrel-helper"), "Launch kestrel-helper");
+  assert.equal(buttonWords(slot, "kestrel-worker-1", "kestrel-helper"),
+               "kestrel-helper was taken · Launch kestrel-worker-1");
+  assert.equal(buttonWords(terminal, "kestrel-helper"), "Copy command for kestrel-helper");
+  assert.equal(buttonWords(terminal, "kestrel-worker-1", "kestrel-helper"),
+               "kestrel-helper was taken · Copy command for kestrel-worker-1");
+  assert.equal(buttonWords(slot), "Launch in slot 2");
+});
+
+test("relabelOf triggers only when a project preset preview shifts the sequence-filled name", () => {
+  const choice = { kind: "project", name: "kestrel" };
+  const shifted = parsePreview({ ...PREVIEW, identity: "kestrel-worker-1", identity_filled: true });
+  assert.deepEqual(relabelOf("kestrel-helper", shifted, choice),
+                   { preset: "kestrel", was: "kestrel-helper", now: "kestrel-worker-1", taken: true,
+                     harness: shifted.harness ?? "", target: shifted.target ?? "" });
+  assert.equal(relabelOf("kestrel-worker-1", shifted, choice), null);
+  assert.equal(relabelOf(null, shifted, choice), null);
+  const explicit = parsePreview({ ...PREVIEW, identity: "kestrel-worker-1", identity_filled: false });
+  assert.equal(relabelOf("kestrel-helper", explicit, choice), null);
+  assert.equal(relabelOf("kestrel-helper", shifted, { kind: "seat", name: "planner" }), null);
+});
+
+test("a relabel says the name changed when the preview's name comes before the promised one", () => {
+  const choice = { kind: "project", name: "kestrel" };
+  const names = parseAgentNames({
+    state: "up", comms: true, checked: true, seats: [],
+    projects: [{ preset: "kestrel", next: "kestrel-helper", then: "kestrel-worker-1", names: [
+      { name: "kestrel-lead", state: "running", source: "lead" },
+      { name: "kestrel-helper", state: "next", source: "pattern" },
+      { name: "kestrel-worker-1", state: "then", source: "pattern" },
+    ] }],
+  });
+  const earlier = parsePreview({ ...PREVIEW, identity: "kestrel-lead", identity_filled: true });
+  const changed = relabelOf("kestrel-helper", earlier, choice, names);
+  assert.equal(changed.taken, false);
+  const later = parsePreview({ ...PREVIEW, identity: "kestrel-worker-1", identity_filled: true });
+  assert.equal(relabelOf("kestrel-helper", later, choice, names).taken, true);
+  const beyond = parsePreview({ ...PREVIEW, identity: "kestrel-worker-3", identity_filled: true });
+  assert.equal(relabelOf("kestrel-helper", beyond, choice, names).taken, true);
+  const slot = { target: "slot", slot: 2, named: true };
+  assert.equal(buttonWords(slot, "kestrel-lead", "kestrel-helper", false),
+               "Name changed from kestrel-helper · Launch kestrel-lead");
+});
+
+test("a preview that fills no name drops the name from the button for its harness and place", () => {
+  const choice = { kind: "project", name: "kestrel" };
+  const nameless = parsePreview({ ...PREVIEW, harness: "claude", target: "headless", identity: null,
+                                  identity_filled: false, warnings: ["agent name kestrel-helper is not filled: …"] });
+  assert.deepEqual(relabelOf("kestrel-helper", nameless, choice),
+                   { preset: "kestrel", was: "kestrel-helper", now: null, taken: false, harness: "claude",
+                     target: "headless" });
+  assert.equal(relabelOf(null, nameless, choice), null);
+  assert.equal(buttonWords({ target: "headless" }, null, "kestrel-helper", false), "Launch headless");
+});
+
+test("launchBodyForPreview sends a sequence-filled identity in values and filled", () => {
+  const base = { project_preset: "kestrel", values: { target: "slot" }, leave_out: ["identity", "brief"] };
+  const filledPreview = parsePreview({ ...PREVIEW, identity: "kestrel-helper", identity_filled: true });
+  assert.deepEqual(launchBodyForPreview(base, filledPreview), {
+    project_preset: "kestrel",
+    values: { target: "slot", identity: "kestrel-helper" },
+    leave_out: ["brief"],
+    filled: ["identity"],
+  });
+  const unfiledPreview = parsePreview({ ...PREVIEW, identity: "planner", identity_filled: false });
+  assert.deepEqual(launchBodyForPreview(base, unfiledPreview), base);
+});
+
+test("a name filled in a scope is sent back and compared bare, as the ticket signs it", () => {
+  const choice = { kind: "project", name: "kestrel" };
+  const scoped = parsePreview({ ...PREVIEW, identity: "kestrel-lead", scope: "kestrel", identity_filled: true });
+  const base = { project_preset: "kestrel", values: { target: "slot" }, leave_out: ["identity"] };
+  assert.equal(launchBodyForPreview(base, scoped).values.identity, "kestrel-lead");
+  assert.equal(relabelOf("kestrel-lead", scoped, choice), null);
 });
