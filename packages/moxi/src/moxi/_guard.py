@@ -14,6 +14,10 @@ import sys
 
 from . import _mark
 
+#: The variable that lets a test run the real supervisor. The write guard reads it only
+#: to lift unit-folder protection; the supervisor fence uses the same name.
+REAL_SUPERVISOR_ENV = "MOXI_TEST_REAL_SUPERVISOR"  # noqa: MX2 -- test plumbing
+
 #: The function ``moxi.paths.register_fence`` registered, in a list of at most one.
 FENCE = []
 
@@ -94,6 +98,12 @@ def _audit(event: str, args: tuple) -> None:
         implementation.handoff(args)
     else:
         implementation.audit(event, args, caller)
+
+
+def real_supervisor_lifted() -> bool:
+    """Whether this run explicitly permits the real supervisor."""
+    return _OS.environ.get(REAL_SUPERVISOR_ENV) == "1"
+
 
 def __getattr__(name: str):
     """Expose implementation seams to the core's focused guard tests."""

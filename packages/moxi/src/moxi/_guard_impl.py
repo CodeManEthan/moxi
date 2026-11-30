@@ -437,9 +437,7 @@ def _long_path(path: str) -> str | None:
 
 
 def _lifted() -> bool:
-    from .units._fence import REAL_SUPERVISOR_ENV
-
-    return os.environ.get(REAL_SUPERVISOR_ENV) == "1"
+    return _guard.real_supervisor_lifted()
 
 
 def moxi_code_on_stack(frame) -> bool:
