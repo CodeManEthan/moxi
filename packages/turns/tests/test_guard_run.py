@@ -1001,7 +1001,8 @@ def test_a_config_that_doesnt_read_takes_the_record_and_stands_in_for_each_true_
 @pytest.mark.parametrize("harness,shell,spawns", [
     ("claude", "Bash", ("Agent", "Task")),
     ("codex", "Bash", ("spawn_agent", "collaborationspawn_agent")),
-    ("opencode", "bash", ("task",))])
+    ("opencode", "bash", ("task", "subagent")),
+    ("opencode", "shell", ("task", "subagent"))])
 def test_the_stand_ins_refuse_by_the_cover_rules_on_each_harness(harness, shell, spawns):
     entries = seen.stand_ins(ALL_ON, Loaded(), harness, config_ok=False)
     assert [e.id for e in entries] == ["stand-in:removal", "stand-in:no_nested_agents"]

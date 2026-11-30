@@ -515,10 +515,25 @@ def resolved_plugins(env, cwd) -> list[dict]:
     return json.loads(done.stdout).get("plugin_origins") or []
 
 
+def real_major() -> int | None:
+    """The major version `opencode --version` prints for the OpenCode on PATH: `1.18.34`
+    on OpenCode 1, `opencode v2.4.3` on OpenCode 2. None when it can't be read."""
+    try:
+        done = subprocess.run([REAL_OPENCODE, "--version"], capture_output=True,
+                              text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r"(\d+)\.\d+\.\d+", done.stdout)
+    return int(found.group(1)) if done.returncode == 0 and found else None
+
+
 @needs_opencode
 @pytest.mark.parametrize("who", ["by hand", "hosted"])
 def test_opencode_itself_loads_the_placed_plugin_once_and_not_its_settings(
         who, tmp_path):
+    if (real_major() or 0) >= 2:
+        pytest.skip("OpenCode 2's debug config names no plugin_origins, and turns' host "
+                    "starts OpenCode 1 only; the real run below covers OpenCode 2")
     opencode_plugin.place(ping=["/opt/moxi/bin/moxi-turns-ping"])
     work = tmp_path / "work"
     work.mkdir()
@@ -529,6 +544,95 @@ def test_opencode_itself_loads_the_placed_plugin_once_and_not_its_settings(
     assert origins[0]["scope"] == "global"
     opencode_plugin.remove()
     assert resolved_plugins(env, work) == []
+
+
+#: The command the stand-in model has a real OpenCode run: one the removal guard refuses.
+REAL_RM = "cd sub && rm -rf *"
+
+
+class FakeModel(BaseHTTPRequestHandler):
+    """An OpenAI-compatible chat endpoint standing in for OpenCode's model. Its first
+    request that offers a shell tool (`bash` on OpenCode 1, `shell` on OpenCode 2) gets
+    one call of that tool running `REAL_RM`; every other request gets the text `done`.
+    The server it runs under keeps each request's body in `bodies`."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):  # noqa: N802 -- http.server's handler name
+        size = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(size) or b"{}")
+        names = [t.get("function", {}).get("name") for t in body.get("tools") or []]
+        shell = next((n for n in ("bash", "shell") if n in names), None)
+        with self.server.lock:
+            self.server.bodies.append(body)
+            first = shell is not None and not self.server.called
+            self.server.called = self.server.called or first
+        if first:
+            delta = {"role": "assistant", "tool_calls": [{
+                "index": 0, "id": "call_1", "type": "function",
+                "function": {"name": shell, "arguments": json.dumps(
+                    {"command": REAL_RM, "description": "clean sub"})}}]}
+            finish = "tool_calls"
+        else:
+            delta, finish = {"role": "assistant", "content": "done"}, "stop"
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        for choice in ({"index": 0, "delta": delta, "finish_reason": None},
+                       {"index": 0, "delta": {}, "finish_reason": finish}):
+            chunk = {"id": "c-1", "object": "chat.completion.chunk", "created": 0,
+                     "model": "m", "choices": [choice]}
+            self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+@pytest.fixture
+def fake_model():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
+    server.bodies, server.called, server.lock = [], False, threading.Lock()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+@needs_opencode
+@pytest.mark.live
+def test_a_real_opencode_loads_the_plugin_and_refuses_a_covered_call(
+        turns_env, tmp_path, fake_model):
+    # The OpenCode on PATH, in this test's home, its model the stand-in: the plugin turns
+    # places refuses the shell call the removal guard covers, so nothing is removed and
+    # the model reads the guard's reason. Live: OpenCode 1 installs its plugin package
+    # from npm into the config folder before it loads a plugin.
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    opencode_plugin.place(ping=REAL_PING)
+    major = real_major()
+    assert major is not None, "opencode --version printed no version"
+    work = tmp_path / "work"
+    (work / "sub").mkdir(parents=True)
+    (work / "sub" / "keep.txt").write_text("keep")
+    url = f"http://127.0.0.1:{fake_model.server_address[1]}/v1"
+    config = {"provider": {"fake": {"npm": "@ai-sdk/openai-compatible", "name": "fake",
+                                      "options": {"baseURL": url, "apiKey": "x"},
+                                      "models": {"m": {"name": "m", "tool_call": True}}}},
+              "model": "fake/m", "permission": {"bash": "allow"}}
+    env = {**os.environ, "OPENCODE_CONFIG_CONTENT": json.dumps(config),
+           "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1"}
+    # OpenCode 2 runs this one run on a private server, not its background service.
+    argv = [REAL_OPENCODE, "run", *( ["--standalone"] if major >= 2 else []), "clean sub"]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=180, env=env,
+                          cwd=work, stdin=subprocess.DEVNULL)
+    said = (done.returncode, done.stdout[-2000:], done.stderr[-2000:])
+    assert fake_model.called, said
+    assert (work / "sub" / "keep.txt").is_file(), said
+    told = [m for b in fake_model.bodies for m in b.get("messages") or []
+            if m.get("role") == "tool"]
+    assert told and "turns removal guard" in json.dumps(told), said
 
 
 # -- the doctor ----------------------------------------------------------------------------
