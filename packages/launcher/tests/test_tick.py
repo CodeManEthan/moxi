@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
+from moxi_dev.testing import toml_string
 
 from moxi_launcher import (catalog, cli, module, presets, queue, queue_store, rotation, store,
                            targets, tick, waiter)
@@ -1576,7 +1577,8 @@ def test_two_jobs_with_no_cwd_never_share_the_place_their_preset_resolves_to(usa
     shared_dir.mkdir()
     file = presets.path()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(f'[project.web]\nharness = "{HARNESS_A}"\ncwd = "{shared_dir}"\n\n'
+    file.write_text(f'[project.web]\nharness = "{HARNESS_A}"\n'
+                    f'cwd = {toml_string(shared_dir)}\n\n'
                     f'[rotation.a1]\nharness = "{HARNESS_A}"\nmax_running = 3\n'
                     'preset = "project.web"\n')
     for job_id in ("one", "two"):

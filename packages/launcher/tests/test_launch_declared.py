@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -157,6 +158,8 @@ def test_a_launch_with_no_identity_and_no_seat_is_refused_other_name(work, harne
     assert read("r1") is None
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="a named launch runs comms' wrapper, which forks and takes a pidfd")
 def test_a_scoped_launch_matches_a_declaration_of_its_name_at_scope(work, harness,
                                                                    no_exec, free_comms):
     mark = declare("planner@moxi")

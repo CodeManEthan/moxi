@@ -13,17 +13,13 @@ from moxi import exit as codes
 from moxi import modules
 from moxi.config import ConfigError
 
+from launcher_rooted import rooted
+
 from moxi_launcher import catalog, presets
 from moxi_launcher.catalog import NeedsModule
 from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
 from moxi_dev.testing import toml_string
-
-
-def rooted(path: str) -> str:
-    """`path`, written from the root, as an absolute path on this system: itself on
-    POSIX, on this process's drive on Windows (where `/work` names no drive)."""
-    return os.path.abspath(path)
 
 
 #: Absolute paths as a presets file spells them (TOML strings) and as a launch reads them.
