@@ -109,6 +109,13 @@ test("a day added sits under its own label, and Before moves down carrying the n
   assert.deepEqual([older.groups[0].label, older.before], ["Sun Nov 1", null]);
 });
 
+test("the yesterday group stays yesterday east of the date line", () => {
+  const kiritimati = timesFor({ zone: "Pacific/Kiritimati", clock: "24-hour" });
+  const yesterday = day([message("1")], 0, null, "2026-11-30");
+  const view = messagesView(null, [yesterday], readers(), kiritimati.clock, "2026-12-01", kiritimati);
+  assert.equal(view.groups[0].label, "Yesterday");
+});
+
 test("a day added is read again from its cursor, as many as it shows, so its read states follow the books", () => {
   const cursor = "1000000000000000101";
   const held = { ...day([message("1000000000000000100", { rows: [waiting("builder-1")] }),

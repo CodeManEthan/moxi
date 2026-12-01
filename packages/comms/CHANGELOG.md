@@ -8,7 +8,6 @@
   through ui's shared formatter (moxi-ui 0.2.9 or later). Days on the page are cut
   in the shown zone. The MCP history rows keep ISO UTC, as ruled.
 
-
 - Mail status names a session's harness from the core harness table. Its Claude adapter
   now reads `Claude Code`, matching the product's display name.
 

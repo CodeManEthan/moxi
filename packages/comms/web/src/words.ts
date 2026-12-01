@@ -2,7 +2,7 @@
 // what a message wants back, a recipient's read state, and what the send box and `Take back`
 // say for every answer of comms' acts and every way a request can fail to get one. Chosen by
 // outcome first and by code within it; a code with no words of its own is named only in the
-// one catch-all line. No DOM here; the clock is passed in, so the Node tests read the same
+// one catch-all line. No DOM here; the formatter is passed in, so the Node tests read the same
 // words in any zone and locale. Every string here goes into the page as text.
 
 import type { Times } from "/m/ui/client.js";
@@ -19,30 +19,41 @@ function stamp(day: string): number {
 }
 
 /** A date alone: `Oct 12`; the day as given when it is not one. */
-export function dateWord(day: string, clock: Times): string {
-  return clock.date(day);
+export function dateWord(day: string, times: Times): string {
+  return times.date(day);
 }
 
 /** A day with its weekday, as `back to` names one: `Mon Oct 12`. */
-export function fullDayWord(day: string, clock: Times): string {
+export function fullDayWord(day: string, times: Times): string {
   const at = stamp(day);
   if (Number.isNaN(at)) return day;
-  const weekday = clock.date(day, { now: at / 1000 - 3 * 86_400, words: true });
-  return `${weekday} ${dateWord(day, clock)}`;
+  const weekday = times.date(day, { now: at / 1000 - 3 * 86_400, words: true });
+  return `${weekday} ${dateWord(day, times)}`;
+}
+
+/** A moment inside `day` in the formatter's zone. */
+function nowOnDay(day: string, times: Times): number {
+  const midnight = stamp(day);
+  if (Number.isNaN(midnight)) return midnight;
+  for (let hour = 0; hour < 24; hour += 1) {
+    const candidate = midnight / 1000 + hour * 3600;
+    if (times.day(candidate) === day) return candidate;
+  }
+  return midnight / 1000 + 12 * 3600;
 }
 
 /** A day against `today`, as the Usage page words it: `today`, `yesterday`, `tomorrow`, the
  * weekday within six days either side (`Wed`), else the date (`Nov 3`). */
-export function dayWord(day: string, today: string, clock: Times): string {
-  if (Number.isNaN(stamp(today))) return dateWord(day, clock);
-  return clock.date(day, { now: `${today}T12:00:00Z`, words: true });
+export function dayWord(day: string, today: string, times: Times): string {
+  if (Number.isNaN(stamp(today))) return dateWord(day, times);
+  return times.date(day, { now: nowOnDay(today, times), words: true });
 }
 
 /** A moment: the time alone on `today`'s date, else its day and the time (`yesterday 21:15`,
  * `Wed 23:58`, `Nov 3 08:52`). With no `today` held the time stands alone. */
-export function whenWords(at: number, today: string | null, clock: Times): string {
-  if (today === null) return clock.clock(at);
-  return clock.near(at, { now: `${today}T12:00:00Z`, words: true });
+export function whenWords(at: number, today: string | null, times: Times): string {
+  if (today === null) return times.clock(at);
+  return times.near(at, { now: nowOnDay(today, times), words: true });
 }
 
 /** The newer of two days the page holds; a value that is not a day is passed over. */

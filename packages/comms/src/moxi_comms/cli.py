@@ -928,7 +928,7 @@ def cmd_notices(args, ctx: Context) -> int:
         for notice in notices:
             owner = notice["owner"] or "no queue owner"
             detail = f"; {notice['reason']}" if notice["reason"] else ""
-            ctx.say(f"{notice['expired_at']}  {notice['state']:<9}  message "
+            ctx.say(f"{times.moment(notice['expired_at'])}  {notice['state']:<9}  message "
                     f"{notice['message_id']} to {notice['expired_recipient']}  "
                     f"owner {owner}{detail}")
     return moxi_exit.OK

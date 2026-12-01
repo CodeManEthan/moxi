@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import cursor_of, queued, wait_for_queue, wait_until
+from moxi_dev.testing import assert_no_raw_times, time_settings
 
 from moxi_comms import client as client_mod
 from moxi_comms import machine_line, wire
@@ -231,6 +232,8 @@ def test_any_socket_caller_may_ask_and_every_caller_gets_the_same_answer(rig):
 def test_the_read_answers_no_more_than_history_already_shows(rig):
     """It widens nothing: the answer is the message, its author as attributed, and its
     recipients. No posting credential, slot, webhook id or binding fact rides it."""
+    time_settings("Asia/Kolkata", "12-hour")
+    rig.clock.t = 1_794_146_589.0  # 2026-11-08T14:03:09Z
     rig.shim(**PLANNER)
     reviewer = rig.shim(**REVIEWER)
     msg = send(rig, R, "just the facts")
@@ -240,10 +243,9 @@ def test_the_read_answers_no_more_than_history_already_shows(rig):
     assert set(answer["author"]) == {"name", "tier", "attribution"}
     code, out = rig.cli(["history", R], **REVIEWER)
     assert code == 0
-    from moxi import times
-
-    assert (f"{msg.id}  {times.near(answer['timestamp'], show_seconds=True)}  "
+    assert (f"{msg.id}  Nov 8 7:33:09 PM  "
             f"to   {P} (chosen, verified)  -> reviewer@proj-a") in out
+    assert_no_raw_times(out, "12-hour")
 
 
 def test_the_module_function_closes_its_connection(rig, monkeypatch):

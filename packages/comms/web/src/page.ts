@@ -704,7 +704,7 @@ export class CommsPage extends LitElement {
     return html`<div class=${stale ? "grps stale" : "grps"} data-part="notices">
       <section class="grp" data-group="expiry-notices"><div class="gk">Expiry notices</div>
         <div class="gl">${repeat(notices, (notice) => `${notice.message_id}:${notice.expired_recipient}`, (notice) => {
-          const row = noticeRow(notice);
+          const row = noticeRow(notice, times);
           return html`<moxi-ui-row name=${row.name} where=${row.where} fact=${row.fact} lead=${row.lead}></moxi-ui-row>`;
         })}</div></section>
     </div>`;

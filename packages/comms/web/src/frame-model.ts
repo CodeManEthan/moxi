@@ -239,9 +239,9 @@ function dimmed(row: AgentRow): AgentRow {
 }
 
 /** The frame at `facts.now`. */
-export function frameModel(facts: FrameFacts, clock: Times): Frame {
+export function frameModel(facts: FrameFacts, times: Times): Frame {
   const { roster, kept, mail, today } = facts;
-  const when = (at: number): string => whenWords(at, today, clock);
+  const when = (at: number): string => whenWords(at, today, times);
   const blank: Frame = { state: "loading", reading: null, down: null, lastRead: null, stale: false, label: null,
                          rows: [], others: [], empty: null, foot: null, lines: [], opened: { kind: "pending" },
                          placed: facts.placed ?? null };

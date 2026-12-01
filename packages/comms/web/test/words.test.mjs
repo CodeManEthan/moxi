@@ -43,6 +43,18 @@ test("a moment in the shown zone and clock, opposite to the browser's own", () =
   noRawTimes(text, "12-hour");
 });
 
+test("today stays today in zones where noon UTC is tomorrow", () => {
+  for (const zone of ["Pacific/Auckland", "Pacific/Kiritimati"]) {
+    const times = timesFor({ zone, clock: "24-hour" });
+    const today = "2026-12-01";
+    const todayAt14 = at(zone === "Pacific/Kiritimati"
+      ? "2026-12-01T00:00:00Z" : "2026-12-01T01:00:00Z");
+    assert.equal(whenWords(todayAt14, today, times), "14:00", zone);
+    assert.equal(dayWord(today, today, times), "today", zone);
+    assert.equal(dayWord("2026-11-30", today, times), "yesterday", zone);
+  }
+});
+
 test("the newest today the page holds", () => {
   assert.equal(newestDay(null, "2026-11-12"), "2026-11-12");
   assert.equal(newestDay("2026-11-12", "2026-11-11"), "2026-11-12");

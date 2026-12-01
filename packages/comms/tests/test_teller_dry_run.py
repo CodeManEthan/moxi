@@ -108,7 +108,7 @@ def test_a_told_records_words(clock, monkeypatch):
     monkeypatch.setattr(teller, "_send_as", lambda *a, **k: SendResult(
         "refused", refusal=Refusal("credential", "the token can't be read")))
     told = teller.tell(MODULE, "usage", ("k",), "lead", "hi")
-    assert told.lines() == ( "told k at 2027-01-15 08:00:00: refused for lead "
+    assert told.lines() == ("told k at 2027-01-15 08:00:00: refused for lead "
                             "(credential: the token can't be read)",)
     monkeypatch.setattr(teller, "_policy_directors", lambda: ())
     told = teller.tell(MODULE, "usage", ("n",), None, "hi", to_directors=True,

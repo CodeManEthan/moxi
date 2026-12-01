@@ -119,33 +119,33 @@ export function folderWord(folder: string): string {
 
 /** `started today 15:50`, `started yesterday 21:15`, `started Nov 3 08:52`; the time alone
  * after `started` with no `today` held. */
-export function startedWords(at: number, today: string | null, clock: Times): string {
-  if (today !== null && clock.day(at) === today) return `started today ${clock.clock(at)}`;
-  return `started ${whenWords(at, today, clock)}`;
+export function startedWords(at: number, today: string | null, times: Times): string {
+  if (today !== null && times.day(at) === today) return `started today ${times.clock(at)}`;
+  return `started ${whenWords(at, today, times)}`;
 }
 
 /** The pieces after the first: when it started, and its harness. */
-function rest(header: SessionHeader, today: string | null, clock: Times): string[] {
-  return [...(header.started !== null ? [startedWords(header.started, today, clock)] : []), header.harness];
+function rest(header: SessionHeader, today: string | null, times: Times): string[] {
+  return [...(header.started !== null ? [startedWords(header.started, today, times)] : []), header.harness];
 }
 
 /** Line one's dim where from the session's header: `<folder> · started <time> · <harness>`;
  * null for no header, and for one that names neither a folder nor a start. */
-export function sessionWhere(header: SessionHeader | null, today: string | null, clock: Times)
+export function sessionWhere(header: SessionHeader | null, today: string | null, times: Times)
   : string | null {
   if (header === null || (header.folder === null && header.started === null)) return null;
-  return [...(header.folder !== null ? [folderWord(header.folder)] : []), ...rest(header, today, clock)].join(" · ");
+  return [...(header.folder !== null ? [folderWord(header.folder)] : []), ...rest(header, today, times)].join(" · ");
 }
 
 /** The opened row's `Session` line from the header: its name, else its folder, then when it
  * started and its harness, with the route of its transcript on the Sessions page; null where
  * `sessionWhere` is. */
-export function sessionLine(header: SessionHeader | null, today: string | null, clock: Times)
+export function sessionLine(header: SessionHeader | null, today: string | null, times: Times)
   : { value: string; route: string } | null {
-  if (sessionWhere(header, today, clock) === null || header === null) return null;
+  if (sessionWhere(header, today, times) === null || header === null) return null;
   const first = header.name ?? (header.folder !== null ? folderWord(header.folder) : null);
   return {
-    value: [...(first !== null ? [first] : []), ...rest(header, today, clock)].join(" · "),
+    value: [...(first !== null ? [first] : []), ...rest(header, today, times)].join(" · "),
     route: [header.harness, header.session].map(encodeURIComponent).join("/"),
   };
 }

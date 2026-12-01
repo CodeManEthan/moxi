@@ -1,5 +1,5 @@
 // What comms' row on Home says, worked out with no DOM so the Node tests can read it: the
-// answer of `/api/mail` read and checked, and the row's line for Home. The clock is passed
+// answer of `/api/mail` read and checked, and the row's line for Home. The formatter is passed
 // in, so the tests read the same words in any zone and locale. The line holds names, a
 // count and a time, never a message's text.
 
@@ -56,8 +56,8 @@ export function namesWords(names: string[]): string {
 
 /** When the oldest message came, against the day of `now`: `14:02` today, its weekday
  * within six days either side (`Wed 14:02`, `yesterday 14:02`), else its date. */
-export function sinceWords(at: number, now: number, clock: Times): string {
-  return clock.near(at, { now, words: true });
+export function sinceWords(at: number, now: number, times: Times): string {
+  return times.near(at, { now, words: true });
 }
 
 /**
@@ -67,7 +67,7 @@ export function sinceWords(at: number, now: number, clock: Times): string {
  * `3 messages waiting` (heavy) then ` · curator and scout aren't running`, with `since
  * 14:02`, the oldest message's time, at the right; the row needs the user (20).
  */
-export function mailLine(value: Mail | null, now: number, clock: Times): MailLine | null {
+export function mailLine(value: Mail | null, now: number, times: Times): MailLine | null {
   if (value === null || value.state !== "up" || value.waiting.length === 0) return null;
   const count = value.waiting.reduce((sum, name) => sum + name.count, 0);
   const names = value.waiting.map((name) => name.name);
@@ -75,7 +75,7 @@ export function mailLine(value: Mail | null, now: number, clock: Times): MailLin
   return {
     parts: [{ text: count === 1 ? "1 message waiting" : `${count} messages waiting`, heavy: true },
             { text: ` · ${namesWords(names)} ${names.length === 1 ? "isn't" : "aren't"} running` }],
-    time: `since ${sinceWords(oldest, now, clock)}`,
+    time: `since ${sinceWords(oldest, now, times)}`,
     needs: WAITS,
   };
 }
