@@ -12,6 +12,8 @@
   shows in the clock set. A day in the past week reads as its weekday (`Fri 22:10`), and a
   day of another year as its ISO date (`2025-11-06`). The `ui` extra now needs
   `moxi-ui>=0.2.9`.
+- `moxi_sessions.testing.today_at` takes a `zone`, for a test whose page cuts days in a
+  zone other than the machine's.
 - The page server's new `/api/shells` read gives a Claude Code or Codex session's
   background shells, including those started by its subagents or spawned threads: the
   command, start and end, status, exit code and last 4 KiB of output. It reads each

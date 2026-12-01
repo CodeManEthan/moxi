@@ -236,7 +236,7 @@ def seed(env: dict[str, str], now: float) -> str:
                                  ("general-purpose", "List the callers", "Found three callers.")))
     claude(root, home, PARSER, now - 1500, work_dir="code/proj-b", typed=PARSER_PROMPT, reply=PARSER_REPLY)
     claude(root, home, SCRATCH, now - 2700, work_dir="scratch", reply=SCRATCH_REPLY)
-    claude(root, home, NIGHTLY, today_at(120, oldest_s=120, now=now), program=True, took=60)
+    claude(root, home, NIGHTLY, today_at(120, oldest_s=120, now=now, zone=ZONE), program=True, took=60)
 
     claude(root, home, CHANGELOG, noon(1).timestamp() + 1800, typed="Draft the changelog entry.")
     claude(root, home, QUIET, noon(1).timestamp(), work_dir="code/proj-b")
