@@ -74,9 +74,9 @@ import json
 from collections.abc import Callable, Sequence
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
-               commission_block, drift, flows, leads, log, model_tiers, places, queue_file,
-               queue_view, rendering, report_block, showing, sizing, stages, steps, notices,
-               tracing, versions)
+               commission_block, decisions, drift, flows, holds, leads, log, model_tiers,
+               places, queue_file, queue_view, rendering, report_block, showing, sizing,
+               stages, steps, notices, tracing, versions)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -358,6 +358,44 @@ def _waits(step: steps.Step) -> list[dict]:
     return [{"reason": one.reason, "fix": one.fix} for one in step.waits]
 
 
+def _causes(found: showing.Shown, step: steps.Step, seen) -> list[dict]:
+    """The typed records that actively cause `step`, plus each unmatched internal
+    cause. These identities let the stall scanner decide operator waits without
+    parsing rendered prose."""
+    causes: list[dict] = []
+    matched: set[tuple[str, str]] = set()
+    question_ids = list(step.questions)
+    if step.stage is not None:
+        held = holds.on_stage(found.state, step.stage, on_closed=found.on_closed)
+        held_waits = steps.held_by(found.state, step.stage, name=found.name,
+                                   on_closed=found.on_closed)
+        active = {(one.reason, one.fix) for one in step.waits}
+        for question, wait in zip(held, held_waits, strict=True):
+            pair = (wait.reason, wait.fix)
+            if pair in active:
+                question_ids.append(str(question.id))
+                matched.add(pair)
+    for question_id in dict.fromkeys(question_ids):
+        newest = max((int(event.get("n", 0)) for event in found.state.history
+                      if event.get("id") == question_id
+                      and str(event.get("type", "")).startswith("question.")), default=0)
+        causes.append({"kind": "question", "id": question_id, "event": newest})
+    if step.step == steps.RATIFY and step.state == steps.READY:
+        ratify = (seen or {}).get(None)
+        setting = getattr(ratify, "ratify", "majors")
+        for decision in decisions.to_rule(found.state, setting):
+            causes.append({"kind": "decision", "id": decision.key,
+                           "event": decision.raised, "ratify": setting})
+            matched.add((f"decision {decision.key}, {decision.weight} and not yet ruled: "
+                         f"{decision.text}", decisions.rule_line(found.name, decision.key)))
+    for wait in step.waits:
+        pair = (wait.reason, wait.fix)
+        if pair not in matched:
+            causes.append({"kind": "internal", "reason": wait.reason,
+                           "fix": wait.fix})
+    return causes
+
+
 def _told(group: dict) -> dict | None:
     """The wait of a group that its `pass` and `instead` already say line by line:
     what the brake says to do in place of a pass. None where it has none."""
@@ -405,6 +443,7 @@ def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
              "by": OPERATOR if step.step in _OPERATOR_STEPS else entry.get("by"),
              "tier": entry.get("model"), "model": None, "reads": [], "write": None,
              "then": [], "questions": list(step.questions), "waits": _waits(step)}
+    group["causes"] = _causes(found, step, seen)
     if step.owes:
         group["owes"] = list(step.owes)
     lines = LINES.get(step.step)
@@ -677,6 +716,12 @@ def as_text(said: dict) -> str:
         lines.append(f"warning: {warning['text']}")
         if warning["fix"] is not None:
             lines.append(f"  fix: {warning['fix']}")
+    for stall in said.get("stalls", ()):
+        delivery = ", ".join(
+            f"{one.get('to') or 'nobody'} {one.get('delivery')}"
+            for one in stall.get("delivery") or ()) or "delivery pending"
+        lines.append(f"stalled: {stall.get('scope')} step {stall.get('step')} since "
+                     f"{stall.get('since')}; {delivery}")
     if said["notice"] is not None:
         lines.append(said["notice"])
     return "\n".join(lines) + "\n"

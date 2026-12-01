@@ -26,6 +26,7 @@ class FakeComms:
         self.states: dict[str, str] = {}
         self.owner = ""
         self.told: dict[tuple[str, ...], SimpleNamespace] = {}
+        self.fail_before_record = False
 
     def queue_owner(self):
         return self.owner
@@ -58,6 +59,8 @@ class FakeComms:
 
     def tell(self, module_name, name, key, to, text, *, to_queue_owner=False,
              fields=None, why_nobody="", **_options):
+        if self.fail_before_record:
+            raise OSError("the teller record is unavailable")
         key = tuple(key)
         if key in self.told:
             return self.told[key]
@@ -70,19 +73,41 @@ class FakeComms:
         self.told[key] = told
         return told
 
-    def retry_told(self, module_name, *, prefix):
+    def retry_told(self, module_name, *, prefix, recheck=None):
         touched = []
-        for key, told in self.told.items():
+        for key, told in list(self.told.items()):
             if key[:len(prefix)] != tuple(prefix) or told.state != "trying":
                 continue
-            sends = tuple(self._send(module_name, "rounds", one.to[0], told.text)
-                          if one.state == "trying" else one for one in told.sends)
+            gone = None if recheck is None else recheck(told, told.fields)
+            if gone is None:
+                sends = tuple(self._send(module_name, "rounds", one.to[0], told.text)
+                              if one.state == "trying" else one for one in told.sends)
+            else:
+                sends = tuple(SimpleNamespace(
+                    to=one.to, state="unsent", tries=one.tries, deliveries={},
+                    message_id=one.message_id, why=gone)
+                    if one.state == "trying" else one for one in told.sends)
             told.sends = sends
             told.state = "trying" if any(one.state == "trying" for one in sends) else "told"
             touched.append(told)
         return tuple(touched)
 
+    def told_records(self, module_name, *, key=None, prefix=None):
+        assert module_name == telling.MODULE
+        if key is not None:
+            found = self.told.get(tuple(key))
+            return () if found is None else (found,)
+        lead = tuple(prefix or ())
+        return tuple(one for found_key, one in self.told.items()
+                     if found_key[:len(lead)] == lead)
+
     def _send(self, module_name, name, who, text):
+        if self.outcome.get(who) == "unsent":
+            tried = SimpleNamespace(outcome="offline", why="the retry window ended",
+                                    message_id=None)
+            return SimpleNamespace(to=(who,), state="unsent", tries=(tried,),
+                                   deliveries={}, message_id=None,
+                                   why="the retry window ended")
         try:
             result = self.send_as(module_name, name, [who], text)
         except RuntimeError as exc:
@@ -271,6 +296,24 @@ def test_a_notice_the_shared_teller_is_still_retrying_does_not_fall_back(
         telling.OFFLINE)
 
 
+def test_a_member_notice_that_the_shared_teller_ends_goes_to_the_director(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(table='director = "dir-a"'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    comms.outcome["lead-a"] = "offline"
+    lander_pass()
+    lander_pass()
+
+    comms.outcome["lead-a"] = "unsent"
+    lander_pass(60.0)
+
+    assert told("landed")[-1]["delivery"] == telling.UNSENT
+    [director] = comms.to("dir-a")
+    assert "It reached nobody: lead-a: unsent (the retry window ended)" in director
+
+
 def test_a_notice_one_send_of_which_reached_its_name_is_not_sent_to_the_director(
         repo, ready, lander_pass, comms, write_config):
     write_config(config_text(table='director = "dir-a"'))
@@ -385,6 +428,45 @@ def test_a_sender_error_is_retried_under_the_same_key_by_a_fresh_pass(
     assert len({tuple(one["teller_key"]) for one in results}) == 1
 
 
+def test_a_fresh_pass_submits_a_local_source_written_before_the_teller_record(repo,
+                                                                               comms):
+    comms.owner = "owner-a"
+    comms.fail_before_record = True
+    first = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
+    [failed] = first.tell_many(["lead-a"], "landed", "landed:one", "B1 landed.")
+    assert failed["delivery"] == telling.ERROR
+    assert comms.told == {}
+
+    comms.fail_before_record = False
+    written = telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+    assert {one["to"]: one["delivery"] for one in written if one.get("to")} == {
+        "lead-a": "live", "owner-a": "live"}
+    assert len(comms.told) == 1
+
+
+def test_a_fresh_pass_reconciles_a_completed_teller_record_after_a_local_crash(repo,
+                                                                                comms):
+    comms.owner = "owner-a"
+    source = "landed:one"
+    teller = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
+    told_result = comms.tell(
+        telling.MODULE, telling.SENDER, teller.key(source), ["lead-a"], "B1 landed.",
+        to_queue_owner=True, split=True,
+        fields={"repo": "proj-a", "source_key": source, "about": "landed"})
+    assert told_result.state == "told"
+    queue_file.append("proj-a", {**told_event(f"{source}:owner", None, telling.ERROR),
+                                  "owner": True, "source_key": source,
+                                  "recipients": ["lead-a"],
+                                  "teller_key": list(teller.key(source))})
+
+    written = telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+    assert {one["to"]: one["delivery"] for one in written if one.get("to")} == {
+        "lead-a": "live", "owner-a": "live"}
+    assert telling.unresolved(queue_file.read("proj-a")) == []
+
+
 def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
         repo, ready, lander_pass, comms):
     ready()
@@ -404,8 +486,7 @@ def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
     assert "unresolved notices: 1" in said
     assert any(line.startswith("  landed: lead-a: error (the socket broke); coder: "
                                "refused (never-bound: ") for line in said)
-    assert said[0] == ("director: no director set; 1 notice(s) about the queue went to "
-                       "nobody")
+    assert not any(line.startswith("director:") for line in said)
 
 
 # -- what the queue says of undelivered messages -----------------------------------------
@@ -465,6 +546,27 @@ def test_a_cold_held_notice_is_not_undelivered():
     assert telling.unresolved(queue_file.fold("proj-a", events)) == events
 
 
+def test_owner_era_queued_delivery_is_not_an_unresolved_source():
+    current = told_event("new:owner", "owner-a", "unbound")
+    current["owner"] = True
+    current["teller_key"] = ["lander", "proj-a", "key"]
+    cold = {**current, "key": "new:cold", "delivery": "held-cold"}
+
+    assert telling.unresolved(queue_file.fold("proj-a", [current, cold])) == []
+
+
+def test_unresolved_rows_collect_every_repo_with_source_lines(repo):
+    queue_file.append("proj-b", told_event("b:lead", "lead-b", telling.ERROR,
+                                            why="socket broke"))
+    queue_file.append("proj-a", told_event("a:lead", "lead-a", telling.REFUSED))
+
+    assert [(one["repo"], one["line"], one["key"], one["delivery"])
+            for one in telling.unresolved_rows()] == [
+                ("proj-a", 1, "a:lead", telling.REFUSED),
+                ("proj-b", 1, "b:lead", telling.ERROR),
+            ]
+
+
 def test_legacy_failure_is_handed_to_the_first_owner_once_and_stays_unresolved(
         repo, comms):
     queue_file.append("proj-a", told_event(
@@ -497,6 +599,28 @@ def test_drop_undelivered_resolves_the_full_source_set(repo, capsys):
                  "--as", "tester"]) == 0
     assert telling.unresolved(queue_file.read("proj-a")) == []
     assert "dropped 2 undelivered notice(s)" in capsys.readouterr().out
+
+
+def test_a_shared_teller_result_does_not_reopen_an_explicit_resolution(repo, comms):
+    key = "landed:one"
+    teller_key = telling.Teller("proj-a", comms=None).key(key)
+    queue_file.append("proj-a", {**told_event(f"{key}:lead-a", "lead-a", telling.ERROR),
+                                  "teller_key": list(teller_key),
+                                  "source_key": key})
+    assert main(["queue", "--repo", "proj-a", "--drop-undelivered",
+                 "--as", "tester"]) == 0
+    comms.tell(telling.MODULE, telling.SENDER, teller_key,
+               ["lead-a"], "B1 landed.", fields={"repo": "proj-a",
+                                                  "source_key": key,
+                                                  "about": "landed"})
+
+    telling.Teller("proj-a", comms=comms).retry()
+
+    assert telling.unresolved(queue_file.read("proj-a")) == []
+    records = [one for one in queue_file.read("proj-a").told
+               if one["key"] == f"{key}:lead-a"]
+    assert [one["delivery"] for one in records] == [telling.ERROR, telling.DROPPED,
+                                                     "live"]
 
 
 def test_queue_can_drop_stale_undelivered_records_without_erasing_them(

@@ -127,6 +127,15 @@ export interface QueueJob {
   created_at: string;
   updated_at: string;
   ended_at: string | null;
+  notices: QueueNotice[];
+}
+
+export interface QueueNotice {
+  kind: string;
+  state: string;
+  resolved: boolean;
+  owner: { name?: string | null; state?: string | null };
+  copies: { name: string; state: string }[];
 }
 
 export interface QueueJobs {
@@ -178,7 +187,8 @@ function isLaunch(value: unknown): value is LaunchRow {
 
 function isQueueJob(value: unknown): value is QueueJob {
   return isTable(value) && typeof value.job_id === "string"
-    && typeof value.state === "string" && typeof value.harness === "string";
+    && typeof value.state === "string" && typeof value.harness === "string"
+    && Array.isArray(value.notices);
 }
 
 /** The value of `/api/state` or of the topic `sessions`, or null when it isn't one. */

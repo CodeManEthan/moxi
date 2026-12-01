@@ -73,11 +73,19 @@ def fill_launch(panel, **values: str) -> None:
 def seed_command(shell, job_id: str) -> None:
     """One waiting command job in the page server's isolated launch log."""
     with kit.launch_log(shell) as conn:
-        queue_store.add(conn, job_id=job_id, by="ann", work="command",
-                        harness="command", chain=job_id, notify="lead", cwd="/work/page",
-                        brief="", settings={"command": True,
-                                             "argv": [sys.executable, "command.py", "check"],
-                                             "cwd": "/work/page", "one_per": "repo"})
+        job = queue_store.add(conn, job_id=job_id, by="ann", work="command",
+                              harness="command", chain=job_id, notify="lead",
+                              cwd="/work/page", brief="", settings={
+                                  "command": True,
+                                  "argv": [sys.executable, "command.py", "check"],
+                                  "cwd": "/work/page", "one_per": "repo"})
+        queue_store.add_event(conn, job, "notice", {"kind": "terminal", "text": "done"},
+                              once_key=f"terminal:{job_id}")
+        [notice] = queue_store.untold(conn, job.seq)
+        queue_store.set_told(conn, notice.id, {
+            "state": "incomplete", "resolved": False,
+            "owner": {"name": "owner-a", "state": "error"},
+            "copies": [{"name": "lead", "state": "live"}]})
 
 
 # --- the contract ---------------------------------------------------------------------------
@@ -96,10 +104,13 @@ def test_command_jobs_show_as_command_on_the_page_and_home_component(
     expect(row).to_have_attribute("data-harness", "command")
     expect(row.locator(".kind")).to_contain_text("command")
     expect(row.locator(".kind")).to_contain_text("command.py")
+    expect(row.locator('[data-notice="terminal"]')).to_have_text(
+        "terminal: owner owner-a error; copies lead live; unresolved")
     check = ui_component_check(ui_page, "launcher", "queue", keep=True)
     home_row = check.locator.locator('li[data-job="page-command"]')
     expect(home_row).to_have_attribute("data-harness", "command")
     expect(home_row.locator(".kind")).to_contain_text("command")
+    expect(home_row.locator('[data-notice="terminal"]')).to_contain_text("owner-a error")
 
 
 def test_the_sessions_block_keeps_the_contract_and_shows_red_in_the_error_colour(

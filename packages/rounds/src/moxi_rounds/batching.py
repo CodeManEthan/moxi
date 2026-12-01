@@ -322,7 +322,9 @@ class _Pass:
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
-        self.teller.retry()
+        for ended in self.teller.retry(reread=self.reread_owner):
+            if ended.get("delivery") == telling.UNSENT:
+                self.tell_unsent(ended)
         queue = queue_file.read(self.repo, self.env)
         if self.ci is None:
             if queue.queued() and queue.paused is None:
@@ -1190,7 +1192,7 @@ class _Pass:
         state = self.identity(owner) if owner else "no owner"
         if owner:
             self.teller.tell_many([str(owner)], about, key, text, owner_state=state,
-                                  spell=red.get("head"), spell_key=key)
+                                  spell_owner=owner, spell=red.get("head"), spell_key=key)
         self.tell_no_session(red, key, text, owner, state)
 
     def tell_no_session(self, red: dict, key: str, text: str, owner: str | None,
@@ -1204,29 +1206,31 @@ class _Pass:
             [director] if director else [], "director", f"{key}:director",
             self.director_notice(red, text, owner, state),
             why_nobody="no director set", spell_owner=owner, owner_state=state,
+            spell_director=director,
             director_state=self.identity(director) if director else None,
             spell=red.get("head"), spell_key=key)
 
-    def reread_owner(self, record: dict, fields: dict) -> str | None:
+    def reread_owner(self, record, fields: dict) -> str | None:
         """Before a red spell's notice is tried again, read its owner's state again: an
         owner with no running session now gets the director told, once; a director's
         notice whose owner has one now is no longer owed, and that is why."""
         head = fields.get("spell")
         if head is None:
             return None
-        to_director = record.get("about") == "director"
-        owner = fields.get("spell_owner") if to_director else record.get("to")
+        to_director = fields.get("about") == "director"
+        owner = fields.get("spell_owner")
         if not owner:
             return None
         state = self.identity(str(owner))
         fields["owner_state"] = state
         if to_director:
-            director = record.get("to")
+            director = fields.get("spell_director")
             fields["director_state"] = self.identity(str(director)) if director else None
             return f"{owner} has a running session now" if state == HELD else None
         red = queue_file.read(self.repo, self.env).main_at(str(head))
         if red is not None:
-            self.tell_no_session(red, str(fields.get("spell_key")), str(record.get("text")),
+            self.tell_no_session(red, str(fields.get("spell_key")),
+                                 str(getattr(record, "text", "")),
                                  str(owner), state)
         return None
 

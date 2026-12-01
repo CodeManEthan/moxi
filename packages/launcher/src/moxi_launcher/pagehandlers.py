@@ -1142,7 +1142,11 @@ def queue_entry(found: queue_store.Job,
             "updated_at": found.updated_at, "ended_at": found.ended_at,
             "notices": [{"kind": str(event.detail.get("kind") or "notice"),
                          "state": str((event.told or {}).get("state") or "not-yet-told"),
-                         "resolved": queue_store.notice_resolved(event)}
+                         "resolved": queue_store.notice_resolved(event),
+                         "owner": dict((event.told or {}).get("owner")
+                                       or {"name": None, "state": None}),
+                         "copies": [dict(one) for one in
+                                    (event.told or {}).get("copies") or ()]}
                         for event in notices]}
 
 

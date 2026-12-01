@@ -35,6 +35,8 @@ export class LauncherQueue extends LitElement {
     li[data-state="failed"] .state, .problem { color: var(--moxi-error); }
     code { font-family: var(--moxi-font-mono); font-size: 12px; overflow-wrap: anywhere; }
     .folder { color: var(--moxi-text-dim); }
+    .notice { color: var(--moxi-text-dim); }
+    .notice[data-resolved="false"] { color: var(--moxi-error); }
   `;
 
   static properties = { open: { type: Boolean, reflect: true } };
@@ -90,6 +92,14 @@ export class LauncherQueue extends LitElement {
       <div class="line"><span class="name">${job.job_id}</span><span class="kind">${kind}</span>
         <span class="state">${job.state}</span></div>
       ${job.reason ? html`<p class="dim">${job.reason}</p>` : nothing}
+      ${job.notices.map((notice) => {
+        const owner = notice.owner.name
+          ? `owner ${notice.owner.name} ${notice.owner.state ?? notice.state}` : `owner ${notice.state}`;
+        const copies = notice.copies.map((copy) => `${copy.name} ${copy.state}`).join(", ");
+        return html`<p class="notice" data-notice=${notice.kind} data-resolved=${String(notice.resolved)}>
+          ${notice.kind}: ${owner}${copies ? `; copies ${copies}` : ""}; ${notice.resolved ? "resolved" : "unresolved"}
+        </p>`;
+      })}
       ${this.open ? html`<code class="folder">${job.cwd}</code>` : nothing}
     </li>`;
   }

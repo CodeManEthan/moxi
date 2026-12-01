@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import time
 
-from . import folders, leads, next_step, notices, queue_file, showing, telling
+from . import checking, folders, leads, next_step, notices, queue_file, showing, telling
 from . import settings as own
 from .errors import RoundsError, UnfencedTest
 
@@ -24,16 +24,70 @@ def _comms(comms):
     return telling.comms_api() if comms is telling.LOAD else comms
 
 
-def _retry_stalls(comms) -> None:
+def _retry_stalls(comms, *, env=None, now: float | None = None) -> list[dict]:
     if comms is None:
-        return
+        return []
+    found = []
     try:
-        comms.retry_told(telling.MODULE, prefix=("stall",))
+        found.extend(comms.retry_told(telling.MODULE, prefix=("stall",)))
         comms.retry_told(telling.MODULE, prefix=("lander-handover",))
     except UnfencedTest:
         raise
     except Exception:  # a later timer pass retries the same durable teller keys
         pass
+    records = getattr(comms, "told_records", None)
+    if records is not None:
+        try:
+            found.extend(records(telling.MODULE, prefix=("stall",)))
+        except UnfencedTest:
+            raise
+        except Exception:  # the source record remains for the next pass
+            pass
+    by_key = {tuple(getattr(one, "key", ())): one for one in found}
+    current = notices.folded(env=env)
+    written = []
+    for told in by_key.values():
+        fields = getattr(told, "fields", {}) or {}
+        key = (str(fields.get("round_name") or ""), str(fields.get("scope") or ""),
+               str(fields.get("step") or ""))
+        revision = str(fields.get("revision") or "")
+        row = current.get(key)
+        if not all(key) or not revision or row is None or row.get("revision") != revision:
+            continue
+        delivery = _deliveries(comms, told)
+        if delivery == (row.get("sent") or {}).get("delivery"):
+            continue
+        event = notices.append({"event": notices.SENT, "obligation": list(key),
+                                "revision": revision, "delivery": delivery},
+                               env=env, now=now)
+        written.append(event)
+        row["sent"] = event
+    return written
+
+
+def _deliveries(comms, told) -> list[dict]:
+    """One shared teller result as the rounds notice record keeps it."""
+    try:
+        owner = str(comms.queue_owner() or "")
+    except UnfencedTest:
+        raise
+    except Exception:
+        owner = ""
+    rows = []
+    for send in getattr(told, "sends", ()) or ():
+        tries = getattr(send, "tries", ()) or ()
+        last = tries[-1] if tries else None
+        delivery = (telling.ERROR if getattr(last, "outcome", None) == telling.ERROR
+                    else {"trying": telling.OFFLINE, "refused": telling.REFUSED,
+                          "unsent": telling.UNSENT}.get(send.state, send.state))
+        for name in send.to:
+            rows.append({"to": name, "delivery": send.deliveries.get(name, delivery),
+                         "owner": bool(owner and name == owner),
+                         "why": send.why or getattr(last, "why", ""),
+                         "message_id": send.message_id})
+    return rows or [{"to": None, "delivery": telling.NOT_SENT, "owner": True,
+                     "why": getattr(told, "why", "") or "no recipient resolved",
+                     "message_id": None}]
 
 
 def _tell_stall(comms, key, revision: str, lead: str | None, text: str) -> list[dict]:
@@ -45,25 +99,7 @@ def _tell_stall(comms, key, revision: str, lead: str | None, text: str) -> list[
                       retry_reserved=True,
                       fields={"round_name": key[0], "scope": key[1],
                               "step": key[2], "revision": revision})
-    try:
-        owner = str(comms.queue_owner() or "")
-    except UnfencedTest:
-        raise
-    except Exception:
-        owner = ""
-    rows = []
-    for send in told.sends:
-        last = send.tries[-1] if send.tries else None
-        delivery = (telling.ERROR if getattr(last, "outcome", None) == telling.ERROR
-                    else {"trying": telling.OFFLINE, "refused": telling.REFUSED,
-                          "unsent": telling.UNSENT}.get(send.state, send.state))
-        for name in send.to:
-            rows.append({"to": name, "delivery": send.deliveries.get(name, delivery),
-                         "owner": bool(owner and name == owner),
-                         "why": send.why or getattr(last, "why", ""),
-                         "message_id": send.message_id})
-    return rows or [{"to": None, "delivery": telling.NOT_SENT, "owner": True,
-                     "why": told.why or "no recipient resolved"}]
+    return _deliveries(comms, told)
 
 
 def _lead(name: str, settings) -> str | None:
@@ -79,8 +115,8 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
     now = clock()
     api = _comms(comms)
     _lander_retries(env=env, comms=api)
-    _retry_stalls(api)
-    current: dict[tuple[str, str, str], tuple[dict, object]] = {}
+    written = _retry_stalls(api, env=env, now=now)
+    current: dict[tuple[str, str, str], tuple[dict, object, object]] = {}
     for home in folders.homes(settings)[0]:
         for slug in folders.slugs(home.rounds_dir):
             name = f"{home.project}/{slug}"
@@ -89,15 +125,16 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
                 if found.state is None:
                     continue
                 data = next_step.read(name, settings=settings)
+                seen = checking.seen_of(found.state, name, settings=settings)
             except RoundsError:
                 continue
             for group in data.get("groups") or ():
                 if notices.operator_wait(group, found.state):
                     continue
-                current[notices.obligation(name, group)] = (group, found.state)
+                current[notices.obligation(name, group)] = (
+                    group, found.state, seen.get(group.get("stage")))
 
     prior = notices.folded(env=env)
-    written: list[dict] = []
     for key, row in prior.items():
         if row.get("cleared") is None and key not in current:
             written.append(notices.append({"event": notices.CLEARED,
@@ -105,17 +142,31 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
                                            "revision": row.get("revision")},
                                           env=env, now=now))
 
-    for key, (group, _state) in current.items():
-        revision = notices.revision(group)
+    for key, (group, state, seen) in current.items():
+        minutes = own.round_setting(settings, key[0].split("/", 1)[0],
+                                    "stall_notice_minutes")
+        revision = notices.revision(group, state, seen=seen,
+                                    stall_notice_minutes=minutes)
         row = prior.get(key)
         if row is None or row.get("revision") != revision or row.get("cleared") is not None:
             row = notices.append({"event": notices.SEEN, "obligation": list(key),
                                   "revision": revision, "group": group}, env=env, now=now)
-            row = {**row, "sent": None, "cleared": None}
+            row = {**row, "due": None, "sent": None, "cleared": None}
             written.append(row)
-        minutes = own.round_setting(settings, key[0].split("/", 1)[0],
-                                    "stall_notice_minutes")
-        if row.get("sent") is not None or notices.elapsed(str(row.get("at")), now) < minutes * 60:
+        if notices.elapsed(str(row.get("at")), now) < minutes * 60:
+            continue
+        if row.get("due") is None:
+            due = notices.append({"event": notices.DUE, "obligation": list(key),
+                                  "revision": revision}, env=env, now=now)
+            written.append(due)
+            row["due"] = due
+        delivery = (row.get("sent") or {}).get("delivery") or []
+        needs_attempt = row.get("sent") is None or (
+            api is not None and delivery
+            and all(one.get("to") is None
+                    and one.get("delivery") in (telling.NOT_SENT, telling.ERROR)
+                    for one in delivery))
+        if not needs_attempt:
             continue
         waits = "; ".join(str(one.get("reason")) for one in group.get("waits") or ())
         elapsed = max(minutes, int(notices.elapsed(str(row.get("at")), now) // 60))
@@ -123,7 +174,13 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
                 f"minutes" + (f": {waits}." if waits else ".")
                 + f" Read it with: moxi rounds next {key[0]}")
         lead = _lead(key[0], settings)
-        delivery = _tell_stall(api, key, revision, lead, text)
+        try:
+            delivery = _tell_stall(api, key, revision, lead, text)
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # one failed source cannot hide later due obligations
+            delivery = [{"to": None, "delivery": telling.ERROR, "owner": True,
+                         "why": str(exc) or type(exc).__name__, "message_id": None}]
         sent = notices.append({"event": notices.SENT, "obligation": list(key),
                                "revision": revision, "delivery": delivery},
                               env=env, now=now)

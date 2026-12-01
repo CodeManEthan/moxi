@@ -123,9 +123,35 @@ def unresolved(queue: queue_file.Queue) -> list[dict]:
     successful copy hide a failed recipient. A later result or explicit `dropped` row
     under the same local key closes that source.
     """
-    failed = {*NOT_DELIVERED, "unbound", "held-cold"}
-    return [one for one in _newest(queue) if one.get("delivery") in failed
+    resolved = {str(one.get("key")) for one in queue.told
+                if one.get("delivery") == DROPPED}
+    return [one for one in _newest(queue)
+            if str(one.get("key")) not in resolved
+            and (one.get("delivery") in NOT_DELIVERED
+                 or (one.get("delivery") in ("unbound", "held-cold")
+                     and not one.get("teller_key")))
             and (one.get("delivery") != OFFLINE or one.get("teller_key"))]
+
+
+def unresolved_rows(*, env=None) -> list[dict]:
+    """Every repo's unresolved queue notice as a page-safe row."""
+    root = queue_file.queue_dir("placeholder", env).parent
+    if not root.is_dir():
+        return []
+    rows = []
+    for entry in sorted(root.iterdir(), key=lambda path: path.name):
+        if not entry.is_dir():
+            continue
+        queue = queue_file.read(entry.name, env)
+        for one in unresolved(queue):
+            rows.append({
+                "repo": entry.name, "line": source_line(queue, one),
+                "key": str(one.get("key") or ""), "to": one.get("to"),
+                "about": one.get("about"), "delivery": str(one.get("delivery") or ""),
+                "owner": bool(one.get("owner")), "why": one.get("why"),
+                "at": one.get("at"), "text": one.get("text"),
+            })
+    return rows
 
 
 def source_line(queue: queue_file.Queue, record: dict) -> int:
@@ -254,36 +280,108 @@ class Teller:
                 return []
             return [self.record(local, None, about, text, ERROR, owner=True,
                                 retryable=False, why=str(exc) or type(exc).__name__,
-                                teller_key=list(teller_key), **fields)]
+                                teller_key=list(teller_key), source_key=key,
+                                recipients=names, why_nobody=why_nobody, **fields)]
         return self.reconcile(told, about=about, key=key, text=text, fields=fields,
                               why_nobody=why_nobody)
 
-    def retry(self, **_ignored) -> list[dict]:
+    def retry(self, *, reread: Callable[[Any, dict], str | None] | None = None
+              ) -> list[dict]:
         """Retry the lander's pending shared-teller keys and reconcile their results.
 
         Retry state belongs only to comms; this method never runs a caller-side retry
-        loop or timeout.
+        loop or timeout. A local source written before comms could make its own record
+        is submitted once under the same deterministic key. Existing teller records are
+        read as well as retried, closing the gap after comms completed a send but before
+        rounds appended its result.
         """
         if self.comms is None:
             return []
+        told_by_key: dict[tuple[str, ...], Any] = {}
+        queue = queue_file.read(self.repo, self.env)
+        for source_row in unresolved(queue):
+            raw_key = source_row.get("teller_key")
+            if not isinstance(raw_key, list) or not all(isinstance(one, str)
+                                                        for one in raw_key):
+                continue
+            teller_key = tuple(raw_key)
+            existing = self._records(key=teller_key)
+            for one in existing:
+                told_by_key[tuple(getattr(one, "key", ()))] = one
+            if existing:
+                continue
+            source = str(source_row.get("source_key")
+                         or str(source_row.get("key") or "").rsplit(":", 1)[0])
+            names = [str(one) for one in source_row.get("recipients") or () if one]
+            fields = self._source_fields(source_row)
+            try:
+                made = self.comms.tell(
+                    MODULE, SENDER, teller_key, names, str(source_row.get("text") or ""),
+                    to_queue_owner=True, split=True, retry_reserved=True,
+                    fields={"repo": self.repo, "source_key": source,
+                            "about": str(source_row.get("about") or "notice"), **fields},
+                    why_nobody=str(source_row.get("why_nobody") or ""))
+            except UnfencedTest:
+                raise
+            except Exception:  # the same local source remains for the next pass
+                continue
+            told_by_key[tuple(getattr(made, "key", teller_key))] = made
         try:
-            told = self.comms.retry_told(MODULE, prefix=("lander", self.repo))
+            retried = self.comms.retry_told(MODULE, prefix=("lander", self.repo),
+                                             recheck=reread)
         except UnfencedTest:
             raise
         except Exception:  # a timer or later lander pass gets another chance
-            return []
+            retried = ()
+        for one in retried:
+            told_by_key[tuple(getattr(one, "key", ()))] = one
+        for one in self._records(prefix=("lander", self.repo)):
+            told_by_key[tuple(getattr(one, "key", ()))] = one
         written: list[dict] = []
-        for one in told:
+        for one in told_by_key.values():
             source = str(getattr(one, "fields", {}).get("source_key") or "")
             about = str(getattr(one, "fields", {}).get("about") or "notice")
             if not source:
                 continue
             fields = {name: value for name, value in getattr(one, "fields", {}).items()
                       if name not in ("repo", "source_key", "about")}
-            written.extend(self.reconcile(one, about=about, key=source,
-                                          text=str(getattr(one, "text", "")),
-                                          fields=fields))
+            reconciled = self.reconcile(one, about=about, key=source,
+                                        text=str(getattr(one, "text", "")),
+                                        fields=fields)
+            written.extend(reconciled)
+            if getattr(one, "state", "trying") != "trying":
+                local = self.record_of(f"{source}:owner")
+                if (local is not None and local.get("to") is None
+                        and local.get("delivery") in NOT_DELIVERED):
+                    written.append(self.record(
+                        f"{source}:owner", None, about, str(getattr(one, "text", "")),
+                        "reconciled", owner=True,
+                        teller_key=list(getattr(one, "key", self.key(source))),
+                        source_key=source, why="the shared teller holds the result",
+                        **fields))
         return written
+
+    def _records(self, *, key=None, prefix=None) -> tuple:
+        """The shared teller records selected by `key` or `prefix`, or none when an
+        older optional comms interface cannot read them."""
+        read = getattr(self.comms, "told_records", None)
+        if read is None:
+            return ()
+        try:
+            return tuple(read(MODULE, **({"key": key} if key is not None
+                                         else {"prefix": prefix})))
+        except UnfencedTest:
+            raise
+        except Exception:  # the local source remains visible for a later pass
+            return ()
+
+    @staticmethod
+    def _source_fields(record: dict) -> dict:
+        """The caller fields retained on a local source row."""
+        local = {"event", "at", "key", "to", "about", "text", "delivery", "owner",
+                 "retryable", "why", "message_id", "teller_key", "teller_try",
+                 "source_key", "recipients", "why_nobody"}
+        return {name: value for name, value in record.items() if name not in local}
 
     def key(self, source: str) -> tuple[str, str, str]:
         """The bounded shared-teller key derived from a repo queue notice key."""
@@ -311,7 +409,8 @@ class Teller:
                     local, None, about, text, delivery, owner=True,
                     retryable=getattr(told, "state", "") == "trying", teller_try=0,
                     why=why,
-                    teller_key=list(getattr(told, "key", self.key(key))), **fields))
+                    teller_key=list(getattr(told, "key", self.key(key))),
+                    source_key=key, **fields))
             return written
         for send in sends:
             tries = tuple(getattr(send, "tries", ()) or ())
@@ -335,7 +434,7 @@ class Teller:
                     local, name, about, text, name_delivery, owner=bool(owner and name == owner),
                     retryable=state in ("trying", "sending"), teller_try=attempt,
                     teller_key=list(getattr(told, "key", self.key(key))), why=why,
-                    message_id=message_id, **fields))
+                    message_id=message_id, source_key=key, **fields))
         return written
 
     def _changed(self, key: str, delivery: str, attempt: int, why: str) -> bool:
@@ -359,4 +458,5 @@ class Teller:
 __all__ = ["MODULE", "SENDER", "UNSENT_S", "OFFLINE", "UNSENT", "REFUSED", "ERROR",
            "NOBODY", "DROPPED", "NOT_SENT", "NOT_DELIVERED", "IGNORED", "HELD", "LOAD",
            "comms_api", "handover", "legacy_sources", "message_of", "source_line",
-           "undelivered", "unresolved", "stale", "sends_of", "trying", "Teller"]
+           "undelivered", "unresolved", "unresolved_rows", "stale", "sends_of",
+           "trying", "Teller"]

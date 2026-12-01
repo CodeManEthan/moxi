@@ -503,17 +503,31 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "write": f"a report in {round_dir} with the block from: moxi rounds next "
                       "--schema design",
              "then": [f"moxi rounds verdict {ROUND} <your report>"],
-             "questions": [], "waits": [], "pass": "re-check",
+             "questions": [], "waits": [], "causes": [], "pass": "re-check",
              "why": "the design changed since v1, the last version a pass read",
              "version": 2, "since": 1, "instead": [], "files": [first, second]},
             {"step": "commission", "stage": "B1", "state": "waiting", "built": True,
              "by": None, "tier": None, "model": None, "reads": [], "write": None,
              "then": [f"moxi rounds commission {ROUND} B1 --builder NAME"],
              "questions": [],
+             "causes": [{"kind": "internal",
+                          "reason": "the design is not verified: it stands at none",
+                          "fix": f"moxi rounds next {ROUND}"}],
              "waits": [{"reason": "the design is not verified: it stands at none",
                         "fix": f"moxi rounds next {ROUND}"}]}],
         "close": {"waits": list(closing.waits(showing.show(ROUND).state))},
             "warnings": [], "stalls": []}
+
+
+def test_text_names_each_open_stall(opened):
+    opened()
+    data = next_step.read(ROUND)
+    data["stalls"] = [{"scope": "B1", "step": "check",
+                       "since": "2026-11-30T10:00:00Z",
+                       "delivery": [{"to": "owner-a", "delivery": "error"}]}]
+
+    assert "stalled: B1 step check since 2026-11-30T10:00:00Z; owner-a error\n" \
+        in next_step.as_text(data)
 
 
 # -- the model of a tier -----------------------------------------------------------------

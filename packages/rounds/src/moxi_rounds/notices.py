@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import time
+from collections.abc import Mapping
+from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
 
 from moxi import files
 
-from . import log, paths, waits
+from . import builds, decisions, log, paths, questions, waits
 
 RECORD = "notices.jsonl"
 SEEN = "seen"
 SENT = "sent"
 CLEARED = "cleared"
-_WAIT_ID = re.compile(r"\bB[1-9][0-9]*\.[WM][1-9][0-9]*\b")
+DUE = "due"
 
 
 def record_file(env=None):
@@ -47,16 +48,57 @@ def obligation(name: str, group: dict) -> tuple[str, str, str]:
     return name, str(group.get("stage") or "whole"), str(group.get("step"))
 
 
-def revision(group: dict) -> str:
-    """A stable revision of the structured inputs exposed by the read-only next API.
+def _plain(value):
+    """`value` as deterministic JSON data."""
+    if is_dataclass(value):
+        return _plain(asdict(value))
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_plain(item) for item in value]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
 
-    Presentation-only commands and paths are excluded. Wait causes, question ids,
-    state, build/check/queue facts and setting-derived fields remain.
+
+def _events(state, stage: str | None) -> list[dict]:
+    """The authoritative event inputs applicable to one obligation's scope."""
+    if state is None:
+        return []
+    global_types = ("design.", "flow.", "round.")
+    scoped_types = ("build.", "check.", "ci.", "finish.", "verdict.", "wait.")
+    found = []
+    for event in getattr(state, "history", ()):
+        kind = str(event.get("type") or "")
+        if kind.startswith(global_types) or (
+                kind.startswith(scoped_types) and event.get("stage") == stage):
+            found.append(_plain(event))
+    return found
+
+
+def revision(group: dict, state=None, *, seen=None,
+             stall_notice_minutes: int | None = None) -> str:
+    """A stable revision of one obligation's structured and authoritative inputs.
+
+    Commands and paths used only to present the step are excluded. The current build,
+    git, check, queue, typed cause, event and setting inputs remain, so a state change
+    starts a new clock even when its rendered words do not change.
     """
+    stage = group.get("stage")
     semantic = {key: group.get(key) for key in (
-        "step", "stage", "state", "by", "questions", "waits", "owes", "pass", "why",
-        "instead", "changed", "claim", "ci", "checklist", "stepped", "close")
-        if key in group}
+        "step", "stage", "state", "by", "questions", "causes", "waits", "owes",
+        "pass", "why", "instead", "changed", "claim", "ci", "queue", "checklist",
+        "stepped", "close") if key in group}
+    try:
+        build = None if state is None or stage is None else builds.current(state, str(stage))
+    except AttributeError:
+        build = None
+    semantic["authoritative"] = {
+        "events": _events(state, None if stage is None else str(stage)),
+        "build": None if build is None else build.n,
+        "seen": _plain(seen),
+        "stall_notice_minutes": stall_notice_minutes,
+    }
     raw = json.dumps(semantic, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -71,8 +113,11 @@ def folded(*, env=None) -> dict[tuple[str, str, str], dict]:
         key = tuple(map(str, raw))
         row = found.setdefault(key, {"obligation": list(key)})
         if event.get("event") == SEEN:
-            row = {**event, "obligation": list(key), "sent": None, "cleared": None}
+            row = {**event, "obligation": list(key), "due": None, "sent": None,
+                   "cleared": None}
             found[key] = row
+        elif event.get("event") == DUE and event.get("revision") == row.get("revision"):
+            row["due"] = event
         elif event.get("event") == SENT and event.get("revision") == row.get("revision"):
             row["sent"] = event
         elif event.get("event") == CLEARED and event.get("revision") == row.get("revision"):
@@ -87,14 +132,17 @@ def open_rows(*, env=None) -> list[dict]:
 
 def stalled_rows(name: str | None = None, *, env=None) -> list[dict]:
     """Open clocks whose notice threshold was reached, optionally for one round."""
-    rows = [row for row in open_rows(env=env) if row.get("sent") is not None]
+    rows = [row for row in open_rows(env=env) if row.get("due") is not None]
     if name is not None:
         rows = [row for row in rows if row.get("obligation", [None])[0] == name]
     return [{"name": row["obligation"][0], "scope": row["obligation"][1],
              "step": row["obligation"][2], "since": row.get("at"),
              "delivery": [{key: delivery.get(key) for key in
                            ("to", "delivery", "owner", "why", "message_id")}
-                          for delivery in (row.get("sent") or {}).get("delivery", [])]}
+                          for delivery in ((row.get("sent") or {}).get("delivery")
+                                           or [{"to": None, "delivery": "pending",
+                                                "owner": True, "why": "",
+                                                "message_id": None}])]}
             for row in rows]
 
 
@@ -109,25 +157,27 @@ def elapsed(first_at: str, now: float) -> float:
 
 def operator_wait(group: dict, state) -> bool:
     """Whether every active cause is durably in the operator's hands."""
-    if group.get("state") == "ready" and group.get("by") == "operator":
-        return True
-    causes = list(group.get("waits") or ())
+    causes = list(group.get("causes") or ())
     if not causes:
         return False
-    ids: list[str] = []
     for cause in causes:
-        words = f"{cause.get('reason', '')} {cause.get('fix', '')}"
-        found = _WAIT_ID.findall(words)
-        if not found:
+        kind, key = cause.get("kind"), str(cause.get("id") or "")
+        if kind == "question":
+            question = questions.find(state, key)
+            if question is None or questions.current(question, state) != questions.OPEN:
+                return False
+        elif kind == "decision":
+            setting = str(cause.get("ratify") or "majors")
+            if key not in {one.key for one in decisions.to_rule(state, setting)}:
+                return False
+        elif kind == "wait":
+            if ".M" in key or key not in {one.key for one in waits.open_of(state)}:
+                return False
+        else:
             return False
-        ids.extend(found)
-    # A rejected Bn.Mn fix is internal; only verdict-declared W items are operator work.
-    if not ids or any(".M" in key for key in ids):
-        return False
-    open_ids = {one.key for one in waits.open_of(state)}
-    return set(ids) <= open_ids
+    return True
 
 
-__all__ = ["CLEARED", "RECORD", "SEEN", "SENT", "append", "elapsed", "folded",
+__all__ = ["CLEARED", "DUE", "RECORD", "SEEN", "SENT", "append", "elapsed", "folded",
            "obligation", "open_rows", "operator_wait", "read", "record_file", "revision",
            "stalled_rows"]

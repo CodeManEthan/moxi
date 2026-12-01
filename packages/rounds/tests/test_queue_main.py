@@ -562,14 +562,14 @@ def test_a_shared_teller_retry_keeps_the_resolved_recipient_set(
     delivered = [one for one in told("director") if one["delivery"] == "unbound"]
     assert len(delivered) == 1
     assert (delivered[0]["owner_state"], delivered[0]["director_state"]) == (
-        "offline", "offline")
-    assert told("red")[-1]["owner_state"] == "offline"
+        "standing", "free")
+    assert told("red")[-1]["owner_state"] == "standing"
     assert queue_view.spell_line(queue()) == (
         f"main red since {read_at(head)}; lead-a and dir-a have no running session; the "
         "notice waits")
 
 
-def test_a_directors_resolved_copy_is_not_withdrawn_when_the_spell_owner_returns(
+def test_a_directors_pending_copy_ends_when_the_spell_owner_returns(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -582,12 +582,13 @@ def test_a_directors_resolved_copy_is_not_withdrawn_when_the_spell_owner_returns
     comms.states["lead-a"] = "held"
     comms.outcome.clear()
     lander_pass(batching.ABSENT_S + 60)
-    assert told("director")[-1]["delivery"] == "live"
+    assert told("director")[-1]["delivery"] == telling.UNSENT
+    assert told("director")[-1]["why"] == "lead-a has a running session now"
     assert told("red")[-1]["delivery"] == "live"
     assert not telling.trying(queue())
 
 
-def test_a_retry_does_not_add_a_director_absent_from_the_resolved_recipient_set(
+def test_a_retry_adds_the_director_when_the_spell_owner_loses_its_session(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -600,7 +601,8 @@ def test_a_retry_does_not_add_a_director_absent_from_the_resolved_recipient_set(
     comms.states["lead-a"] = "standing"
     comms.outcome.clear()
     lander_pass(batching.ABSENT_S + 60)
-    assert told("director") == []
+    assert len(told("director")) == 1
+    assert told("director")[-1]["owner_state"] == "standing"
     assert told("red")[-1]["delivery"] == "live"
 
 

@@ -45,7 +45,8 @@
                         one seat or project preset taken out of the presets file
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
-    GET  /api/queue     the run queue's unfinished jobs and last ten ended
+    GET  /api/queue     the run queue's unfinished jobs and last ten ended, with each
+                        terminal and hold notice's owner, copies and resolution state
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
 
 **The page server only translates requests.** Every key a body may carry and every key an
@@ -371,7 +372,11 @@ QUEUE_JOB = _table(job_id=_text(), state=_text(), reason=_text(nullable=True),
                    cwd=_text(mark="path"), entry=_text(nullable=True), created_at=_text(),
                    updated_at=_text(), ended_at=_text(nullable=True),
                    notices=Out("list", items=_table(kind=_text(), state=_text(),
-                                                     resolved=Out("bool"))))
+                                                     resolved=Out("bool"),
+                                                     owner=_table(name=_text(nullable=True),
+                                                                  state=_text(nullable=True)),
+                                                     copies=Out("list", items=_table(
+                                                         name=_text(), state=_text())))))
 QUEUE = {**STANDING, "jobs": Out("list", items=QUEUE_JOB)}
 
 #: One place the user launched in: a project's key, or null for a folder, with the folder

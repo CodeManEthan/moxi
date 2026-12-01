@@ -343,6 +343,8 @@ def _check_project(file, name, table) -> None:
             _PROJECT_CHECKS[other](file, where, value)
         elif other != "dir":
             _check_as_default(file, where, other, value)
+        if other == "stall_notice_minutes":
+            _check_stall_minutes(file, where, value)
     if "ci" in table and "check" not in table:
         raise ConfigError(
             file, f"{key}.ci", "is set in a project that declares no check, and the full "
