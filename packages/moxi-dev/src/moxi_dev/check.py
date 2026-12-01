@@ -582,14 +582,63 @@ def suite_bound(env: Mapping[str, str]) -> float:
     return bound_s
 
 
+#: Windows console control events by their number, as `SetConsoleCtrlHandler` reports
+#: them. A handler that records one and returns False passes it on: the process keeps
+#: its usual handling, so a real Ctrl-C still interrupts the check.
+_CONSOLE_EVENTS = {0: "ctrl-c", 1: "ctrl-break", 2: "console-close", 5: "logoff",
+                   6: "shutdown"}
+
+
+def _record_console_event(events: list, code: int) -> bool:
+    """Record one console control event in `events` and pass it on (False)."""
+    events.append((_CONSOLE_EVENTS.get(code, f"event-{code}"), time.monotonic()))
+    return False
+
+
+@contextlib.contextmanager
+def _console_events() -> Iterator[list]:
+    """The console control events this process receives while the block runs, as
+    (name, monotonic time) pairs. Windows only: elsewhere the list stays empty.
+    The handler records and passes every event on, so it changes no handling."""
+    events: list = []
+    if sys.platform != "win32":
+        yield events
+        return
+    import ctypes
+
+    handler_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_uint)
+
+    def handle(code):
+        return _record_console_event(events, code)
+
+    handler = handler_type(handle)
+    kernel32 = ctypes.windll.kernel32  # noqa: B009 -- Windows only, guarded above
+    add, remove = True, False
+    kernel32.SetConsoleCtrlHandler(handler, add)
+    try:
+        yield events
+    finally:
+        kernel32.SetConsoleCtrlHandler(handler, remove)
+
+
 def _run(cmd: Sequence[str], cwd: Path, env: Mapping[str, str], /, *,
          timeout_s: float | None = None) -> int:
     try:
-        if timeout_s is None:
-            return subprocess.run(list(cmd), cwd=cwd, env=dict(env)).returncode
-        # Its own process group (a job on Windows), so the whole tree ends at the bound.
-        return proc.run(list(cmd), timeout_s=timeout_s, env=dict(env), cwd=cwd,
-                        capture=False).returncode
+        with _console_events() as events:
+            try:
+                if timeout_s is None:
+                    return subprocess.run(list(cmd), cwd=cwd, env=dict(env)).returncode
+                # Its own process group (a job on Windows), so the whole tree ends at
+                # the bound.
+                return proc.run(list(cmd), timeout_s=timeout_s, env=dict(env), cwd=cwd,
+                                capture=False).returncode
+            except KeyboardInterrupt:
+                record = proc.last_interrupt()
+                print(f"check: interrupted while running {cmd[0]} "
+                      f"(child {record['pid'] if record else '?'}); console events "
+                      f"this process received: {events or 'none'}",
+                      file=sys.stderr)
+                raise
     except OSError as exc:
         raise CheckError(f"could not run {cmd[0]} ({exc})") from exc
 

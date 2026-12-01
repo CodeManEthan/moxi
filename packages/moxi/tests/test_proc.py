@@ -1754,3 +1754,20 @@ def test_importing_the_module_loads_no_psutil_or_ctypes():
     code = "import sys, moxi.proc; print('psutil' in sys.modules, 'ctypes' in sys.modules)"
     done = subprocess.run([PY, "-I", "-c", code], capture_output=True, text=True, check=True)
     assert done.stdout.split() == ["False", "False"]
+
+
+def test_an_interrupted_run_records_it_and_raises_it_on(monkeypatch):
+    """A `KeyboardInterrupt` in the wait kills the child, is kept by
+    `last_interrupt()` for the caller to read, and is raised on: a real user
+    interrupt is never swallowed."""
+    real_popen = subprocess.Popen
+
+    class Interrupted(real_popen):
+        def communicate(self, *args, **kwargs):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        proc.run([PY, "-c", "pass"], timeout_s=30)
+    record = proc.last_interrupt()
+    assert record is not None and record["argv"][0] == PY and record["pid"] > 0

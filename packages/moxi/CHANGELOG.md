@@ -2,6 +2,11 @@
 
 ## 0.1.13 (unreleased)
 
+- `moxi.proc.last_interrupt()` reads the record `run` keeps when a
+  `KeyboardInterrupt` ends its wait (the command, the child's pid and when):
+  a caller that catches the interrupt can say which run was under way. The
+  interrupt is raised on as before.
+
 - One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
   variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
   Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in

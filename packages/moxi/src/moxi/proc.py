@@ -65,6 +65,17 @@ LIFELINES = ("stdin", "fd", "watch")
 
 Argv = Sequence[str | os.PathLike]
 
+#: The last `KeyboardInterrupt` that ended a `run`, as {"argv", "pid", "at"} (the
+#: child's pid and a `time.monotonic` reading), or None when no run has been
+#: interrupted. A caller that catches the interrupt reads it to say which run
+#: was under way; the interrupt itself is always raised on.
+_LAST_INTERRUPT: dict | None = None
+
+
+def last_interrupt() -> dict | None:
+    """The record `run` kept of the last interrupt that ended one of its waits."""
+    return _LAST_INTERRUPT
+
 
 # -- run ---------------------------------------------------------------------------------
 
@@ -125,6 +136,7 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
       grace sends SIGKILL at once. Windows: the job is made kill-on-close, so the tree
       also ends when this process dies, and it is terminated on every end.
     """
+    global _LAST_INTERRUPT
     text = isinstance(stdin_data, str)
     pipe = subprocess.PIPE if capture else None
     options: dict = {}
@@ -179,7 +191,12 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
             _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s)
         elif end_tree:
             _end_left(proc, job)
-    except BaseException:
+    except BaseException as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            import time
+
+            _LAST_INTERRUPT = {"argv": list(proc.args), "pid": proc.pid,
+                               "at": time.monotonic()}
         if end_leftovers and not ended:
             _end_run(proc, job, tag, first_signal=first_signal, grace_s=grace_s)
         elif proc.returncode is None:
@@ -1400,4 +1417,4 @@ def _pairs(entries) -> dict[str, str]:
 
 
 __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "exec_env", "lifeline",
-           "lifeline_kind", "identity", "alive", "process_env", "cmdline", "status", "parent"]
+           "lifeline_kind", "last_interrupt", "identity", "alive", "process_env", "cmdline", "status", "parent"]

@@ -2409,3 +2409,29 @@ def test_a_suite_in_memory_after_all_is_named_in_the_summary(repo):
     result = run_check(repo, Writing())
     assert ("| temp disk (2 suites in memory at /tmp: /var/tmp is not writable) |"
             in result.line())
+
+
+def test_a_console_event_is_recorded_and_passed_on():
+    """The console handler records the event and returns False, so the process
+    keeps its usual handling: a real Ctrl-C still interrupts the check."""
+    events = []
+    assert check._record_console_event(events, 1) is False
+    assert check._record_console_event(events, 0) is False
+    assert [name for name, _at in events] == ["ctrl-break", "ctrl-c"]
+
+
+def test_an_interrupted_run_says_what_was_running_and_raises_on(monkeypatch, tmp_path,
+                                                                capsys):
+    """An interrupt during a suite run names the command and the child, says
+    what console events arrived, and raises on."""
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(check.proc, "run", interrupted)
+    monkeypatch.setattr(check.proc, "last_interrupt",
+                        lambda: {"argv": ["pytest"], "pid": 4321, "at": 0.0})
+    with pytest.raises(KeyboardInterrupt):
+        check._run(["pytest", "-q"], tmp_path, {}, timeout_s=30)
+    said = capsys.readouterr().err
+    assert "interrupted while running pytest (child 4321)" in said
