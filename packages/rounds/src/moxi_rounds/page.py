@@ -74,9 +74,10 @@ CELL = lb.Out("table", nullable=True, items={
     "from_at": _s(), "done_at": _s(),
 })
 
-#: A "where it is" phrase: its parts in order, each with its weight (`yours`, `bad`,
-#: `waits`, `moves` or `quiet`).
+#: A "where it is" phrase: its parts in order, each with its words, short code and
+#: weight (`yours`, `bad`, `waits`, `moves` or `quiet`).
 PHRASE = _list(lb.Out("table", items={"text": lb.Out("string", mark="scrub"),
+                                       "code": TEXT,
                                        "weight": TEXT}))
 
 COLUMN = lb.Out("table", items={"id": TEXT, "label": TEXT, "part": TEXT})
@@ -153,12 +154,13 @@ WAITING = lb.Out("table", items={
 })
 
 #: One build of the strip: its round and stage, the line of its commission, whether the
-#: round has closed, its act in words and when, its builder and branch, and its stage's
-#: steps with their cells.
+#: round has closed, its act in words and when, the step it is on and that step's state,
+#: its builder and branch, and its stage's steps with their cells.
 RECENT = lb.Out("table", items={
     "round": TEXT, "project": TEXT, "stage": TEXT, "build": INT, "closed": BOOL,
     "act_at": _s(),
     "act": lb.Out("string", mark="scrub"), "builder": _s(), "branch": _s(),
+    "on": lb.Out("table", items={"step": TEXT, "state": TEXT}),
     "steps": WORDS, "cells": _list(CELL),
 })
 

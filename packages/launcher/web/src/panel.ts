@@ -11,6 +11,7 @@
 // Every string here goes into the page as text.
 
 import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
+import { setHarnessNames } from "./harness-names.ts";
 
 import type { LaunchRow, Launches, Refusal, States } from "./feed.ts";
 import { launchLabel, launchWhere, when } from "./views.ts";
@@ -72,6 +73,7 @@ export interface Catalog {
 export function parseCatalog(data: unknown): Catalog | null {
   const read = standing(data);
   if (read === null) return null;
+  setHarnessNames(read.fields.harness_names);
   if (read.state === "error") return { state: "error", detail: read.detail, harnesses: [] };
   const { harnesses } = read.fields;
   if (!Array.isArray(harnesses)) return null;

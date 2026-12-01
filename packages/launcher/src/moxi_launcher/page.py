@@ -148,6 +148,8 @@ FIELD = _table(
 )
 
 CATALOG = {**STANDING,
+           "harness_names": Out("table", items={name: _text() for name in (
+               "claude", "codex", "grok", "muse", "antigravity")}),
            "harnesses": Out("list", items=_table(
                name=_text(), person_only=Out("bool"), fields=Out("list", items=FIELD)))}
 

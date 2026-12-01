@@ -258,7 +258,7 @@ def test_a_failed_catalog_read_says_only_the_class(monkeypatch):
     status, said, raw = get("/api/catalog")
     assert status == 200 and said == {
         "state": "error", "detail": pagehandlers.UNEXPECTED.format("RuntimeError"),
-        "harnesses": []}
+        "harnesses": [], "harness_names": {}}
     assert b"someone" not in raw
 
 

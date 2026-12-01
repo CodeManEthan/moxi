@@ -912,6 +912,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+secrets = [
+    { name = "moxi-secrets", extra = ["personal-data"] },
+]
 tunnel = [
     { name = "moxi-tunnel" },
 ]
@@ -930,11 +933,12 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.20,<5" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
     { name = "starlette", specifier = ">=1.10,<2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["tunnel"]
+provides-extras = ["tunnel", "secrets"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1165,7 +1169,7 @@ dev = [
 
 [[package]]
 name = "moxi-memory"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/memory" }
 dependencies = [
     { name = "moxi" },
@@ -1786,7 +1790,7 @@ dev = [
 
 [[package]]
 name = "moxi-usage"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "packages/usage" }
 dependencies = [
     { name = "moxi" },

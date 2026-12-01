@@ -338,14 +338,18 @@ def read_catalog(call: Any) -> dict[str, Any]:
     """`GET /api/catalog`: per harness, the rows a launch may set."""
     with call.busy("read"):
         try:
+            from moxi.harnesses import display_name
+
             available = _available()
             harnesses = [{"name": harness,
                           "person_only": fence.person_only(harness),
                           "fields": fields(harness, available)}
                          for harness in catalog.HARNESSES]
+            harness_names = {name: display_name(name)
+                             for name in catalog.HARNESSES}
         except Exception as exc:
-            return _failed(exc, "reading the catalog failed", harnesses=[])
-        return _up(harnesses=harnesses)
+            return _failed(exc, "reading the catalog failed", harnesses=[], harness_names={})
+        return _up(harnesses=harnesses, harness_names=harness_names)
 
 
 # -- /api/presets ---------------------------------------------------------------------------
