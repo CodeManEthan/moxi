@@ -215,6 +215,20 @@ def _backoff_delays(rng=random):
         delay = min(delay * BACKOFF_FACTOR, BACKOFF_MAX)
 
 
+def _turn_error(value) -> str | None:
+    """One line from Codex's turn error, including its machine reason when distinct."""
+    if not isinstance(value, dict):
+        return None
+    message = " ".join(str(value.get("message") or "").split())
+    info = value.get("codexErrorInfo") or value.get("codex_error_info")
+    if isinstance(info, dict):
+        info = info.get("type") or info.get("code") or info.get("reason")
+    reason = " ".join(str(info or "").split())
+    if reason and reason.casefold() not in message.casefold():
+        return f"{message} ({reason})" if message else reason
+    return message or reason or None
+
+
 class Generation:
     """One app-server connection, from connect until close or replacement."""
 
@@ -1599,7 +1613,7 @@ class CodexHarness(Harness):
         status = turn.get("status")
         outcome = {"completed": "answer", "interrupted": "aborted",
                    "failed": "error"}.get(status, "refusal")
-        self.settle_turn(turn.get("id"), outcome)
+        self.settle_turn(turn.get("id"), outcome, error=_turn_error(turn.get("error")))
 
     def stop_answered(self, turn_id: str | None) -> None:
         """The hold did not block the Stop of `turn_id`, and its answer is about to go
@@ -1620,7 +1634,8 @@ class CodexHarness(Harness):
                 log.warning("a turn/steer for turn %s was not answered within %g s of its "
                             "Stop; the Stop is answered anyway", turn, STEER_DRAIN_WAIT)
 
-    def settle_turn(self, turn_id: str | None, outcome: str) -> None:
+    def settle_turn(self, turn_id: str | None, outcome: str, *,
+                    error: str | None = None) -> None:
         with self._lock:
             actual = turn_id or self.active_turn_id
             if actual is None or actual in self._settled_turns:
@@ -1637,7 +1652,7 @@ class CodexHarness(Harness):
             said, text = self._last_message
             # An empty agent message is no answer (None), as on Claude Code.
             answer = text if said == actual and text else None
-        self.endpoint.turn_ended(actual, outcome, answer=answer)
+        self.endpoint.turn_ended(actual, outcome, answer=answer, error=error)
 
     def stop_facts(self, frame: dict) -> StopFacts:
         task_types = frame.get("task_types")
@@ -1862,6 +1877,7 @@ def launch_args(argv) -> dict:
 
 def rows() -> list[moxi_doctor.Row]:
     """The Codex rows. The host is optional: a missing extra or binary is `off`; a
+    missing extra needs `turns[codex]`; a
     missing hook command in an installed turns is a fault, and so is a `codex.program`
     that names no program here. With Codex not installed (`codex_user.installed`) the hook
     command row reads `off` in the words of the hook's row. Last, the guards hook in the
@@ -1874,7 +1890,8 @@ def rows() -> list[moxi_doctor.Row]:
     output = [moxi_doctor.Row(
         MODULE, "Codex extra", "ok" if installed else "off",
         f"{EXTRA_IMPORT} is installed" if installed else "the Codex host is not installed",
-        None if installed else "moxi install turns --with codex")]
+        None if installed else "moxi install turns --with codex",
+        needs=None if installed else "turns[codex]")]
     from .codex_appserver import program
 
     try:

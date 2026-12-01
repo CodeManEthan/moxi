@@ -475,7 +475,7 @@ Codex, read 11 h 10 min ago, so it may be behind: 5-hour has reset since, at 09:
 hasn't been read since. Weekly 22% used, resets Sat 16 May 13:00, in 3 d 20 h 40 min.
 Today, 12 May: about $23.41 at API prices, an estimate. The index was brought up to date \
 just now.
-Dearest sessions today: Claude "Fix the login flow", $9.12; Codex "api", $4.80; Claude \
+Dearest sessions today: Claude Code "Fix the login flow", $9.12; Codex "api", $4.80; Claude Code \
 "Notes in draft.md", $3.05."""
 
 
@@ -487,6 +487,7 @@ def test_the_example_answer_validates_and_reads_with_its_sessions_and_text(env):
     value = found.structured
     assert value["now"] == "2026-05-12T14:20:00Z" and value["limits_off"] is None
     assert (value["history_days"], value["own_zone"]) == (8, False)
+    assert value["harness_names"]["grok"] == "Grok Build"
     assert len(value["limits"]) == 4 and found.rows == 4
     assert (value["today"]["cost_usd"], value["today"]["requests"]) == (23.41, 1812)
     assert value["sessions_off"] is None and found.sessions == 3
@@ -731,6 +732,7 @@ TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 PLANTED = ("/home/someone/private", "/srv/projects/acme-secret", "Fix the payroll leak",
            "model-xyz-secret", TOKEN)
 FIXED = {"claude", "codex", "fresh", "reset", "unavailable", "5h", "7d", "other",
+         "Claude Code", "Codex", "OpenCode", "Grok Build", "Muse Code", "Antigravity",
          *answer.WHYS, *answer.INDEX_STATES, *answer.PASSES}
 PATTERNS = [re.compile(p) for p in (
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", r"\d{4}-\d{2}-\d{2}", r"[+-]\d{2}:\d{2}",
@@ -1581,4 +1583,19 @@ def test_an_incomplete_session_says_at_least(env):
     found = answer.build(env, now=NOW, tz=PLUS_2)
     (row,) = found.structured["sessions"]
     assert (row["complete"], row["cost_usd"], row["requests"]) == (False, 1.0, 3)
-    assert found.text.splitlines()[-1] == "Dearest sessions today: Claude, at least $1.00."
+    assert found.text.splitlines()[-1] == "Dearest sessions today: Claude Code, at least $1.00."
+
+
+def test_dearest_sessions_use_table_names_and_raw_fallback(env):
+    from moxi import config
+
+    config.add_item("moxi", "harnesses", {"name": "copilot",
+                                            "display_name": "Copilot CLI"}, by="test")
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    names = found.structured["harness_names"]
+    assert [names[name] for name in ("claude", "codex", "opencode", "grok", "copilot")] == [
+        "Claude Code", "Codex", "OpenCode", "Grok Build", "Copilot CLI"]
+    rows = [dict(harness=name, name=None, folder=None, complete=True, cost_usd=1.0)
+            for name in ("grok", "copilot", "unlisted")]
+    assert answer.sessions_text(rows, None, names) == (
+        "Dearest sessions today: Grok Build, $1.00; Copilot CLI, $1.00; unlisted, $1.00.")

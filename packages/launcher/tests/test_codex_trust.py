@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from moxi_dev.testing import need_symlinks
 
+from moxi import paths as core_paths
 from moxi_launcher import catalog, codex_trust, compose
 from moxi_launcher.compose import codex
 
@@ -167,7 +168,8 @@ def test_a_config_that_does_not_parse_counts_as_no_entry_and_says_so(tree):
 
 
 def test_codex_home_defaults_to_codex_under_home(tree):
-    assert codex_trust.config_file({"HOME": str(tree)}) == tree / ".codex" / "config.toml"
+    home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tree)}
+    assert codex_trust.config_file(home_env) == tree / ".codex" / "config.toml"
 
 
 def test_the_trust_root_follows_codex(tree):

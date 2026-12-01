@@ -137,7 +137,8 @@ def test_the_fence_clears_everything_else(monkeypatch):
         "HOME": "/t/home", "XDG_CONFIG_HOME": "/t/home/.config",
         "XDG_DATA_HOME": "/t/home/.local/share", "XDG_STATE_HOME": "/t/home/.local/state",
         "XDG_CACHE_HOME": "/t/home/.cache", "CLAUDE_CONFIG_DIR": "/t/home/.claude",
-        "CODEX_HOME": "/t/home/.codex", "XDG_RUNTIME_DIR": "/s/run",
+        "CODEX_HOME": "/t/home/.codex", "GROK_HOME": "/t/home/.grok",
+        "XDG_RUNTIME_DIR": "/s/run",
         "MOXI_COMMS_HOME": "/s/comms", "MOXI_ANCHOR_HOME": "/t/home"}
 
 
@@ -195,7 +196,8 @@ def test_on_windows_the_fence_moves_the_user_s_dirs_and_keeps_the_system_s(
         "XDG_DATA_HOME": "D:\\t\\home\\.local\\share",
         "XDG_STATE_HOME": "D:\\t\\home\\.local\\state",
         "XDG_CACHE_HOME": "D:\\t\\home\\.cache", "CLAUDE_CONFIG_DIR": "D:\\t\\home\\.claude",
-        "CODEX_HOME": "D:\\t\\home\\.codex", "XDG_RUNTIME_DIR": "D:\\s\\run",
+        "CODEX_HOME": "D:\\t\\home\\.codex", "GROK_HOME": "D:\\t\\home\\.grok",
+        "XDG_RUNTIME_DIR": "D:\\s\\run",
         "MOXI_COMMS_HOME": "D:\\t\\home\\AppData\\Local\\moxi\\comms",
         "USERPROFILE": "D:\\t\\home", "HOMEDRIVE": "D:", "HOMEPATH": "\\t\\home",
         "LOCALAPPDATA": "D:\\t\\home\\AppData\\Local",

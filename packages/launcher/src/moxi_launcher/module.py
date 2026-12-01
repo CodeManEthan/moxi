@@ -16,7 +16,8 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: launched session; and `slots_here`, whether tmux slots run on this machine.
 #: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
 #: `continue_headless`, a headless resume with the stored values and stamps; `run_log`, a
-#: launch's run log; `end_headless`, which ends a headless launch's whole process tree;
+#: launch's run log; `turn_result_path`, where its adapter records answers until the
+#: first turn error; `end_headless`, which ends a headless launch's whole process tree;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
 #: get) and `settable_rows` (every row a request may type or leave out).
 INTERFACES = frozenset({1, 2, 3, 4})
@@ -75,6 +76,9 @@ OPTIONAL = {
     "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
              "the fleet lead, whose start text gives its role, its task paths and the "
              "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
+    "loadout": "Loadout's project placements: the doctor reads project_folders to say "
+               "when that setting still points at a folder a person-only harness reads. "
+               "Without it the doctor still warns about the stale placement but gives no repair.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the

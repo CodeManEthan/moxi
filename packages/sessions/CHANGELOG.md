@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.11 (unreleased)
 
 - On Windows the transcript-read guard refuses what it refuses elsewhere. It read only
   POSIX paths, so a Windows path (`C:\...`) never matched a root and nothing was refused.
@@ -25,6 +25,17 @@
   slashes are dropped as they are for a POSIX folder, and `find` matches its last part.
 - `read --around` takes any time to the end of year 9999 on Windows too, whose `gmtime`
   stops at year 3000. The time a read prints is computed the same way.
+- A Codex subagent thread's and an OpenCode child session's page names its parent session
+  in the head as a link to the parent's page, and its `Parent session` header fact is a
+  link there too.
+- Lines and the page name harnesses from the core harness table, including names added
+  or changed in Moxi's settings.
+- Harness folders and their home-variable names come from the core harness table. Session
+  roots and retention files now follow `USERPROFILE` when a Windows environment has no
+  `HOME`; Codex paths also expand a quoted `CODEX_HOME="~/x"`, an edge where Codex itself
+  does not expand the tilde.
+
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A session's address opens its own page. Its head names the session by the name comms
   bound to it, else by the list's name, with where it runs, launcher's state of a running
   launch, and its facts: `Session` (with the launch's effort, how many prompts a person
@@ -101,6 +112,15 @@
   field's placeholder reads `Find a session by its name, id or folder`. A find reads the
   last turn of each Claude Code session its id and folder did not match, once until the
   file changes, and the catalog keeps up to 50,000 names in place of 5,000.
+- `read_session`'s 40,000-character cap counts the whole answer, the text and the
+  structured rows as JSON together, where it counted the text alone and an answer could
+  run to about twice the cap. Past the cap the oldest turns go first on either side of
+  `around`, so a turn after `around`'s goes before a newer one; `around`'s turn, or the
+  last, still stays.
+- The `connector` extra brings the `secrets` extra with it, so
+  `moxi install sessions --with connector` alone gives `list_sessions` and
+  `read_session` that redact and answer, where before they refused `redaction-off` until
+  secrets was installed too.
 - `moxi sessions read --results` prints each tool result's output under its `Result:`
   line, and `--json` gives each tool result row `output`, `output_cut_chars` and
   `withheld_why`. The output is redacted with the read's redaction before it is cut to its

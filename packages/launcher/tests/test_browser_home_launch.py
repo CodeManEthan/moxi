@@ -18,6 +18,7 @@ import json
 import re
 
 import pytest
+from moxi import harnesses
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
@@ -37,9 +38,6 @@ STOPPED = "Stopped watching this launch. Launches, below, lists it."
 COPIED = "Copied. Paste it in your terminal."
 #: The line for a headless launch from an empty box.
 NOTHING_TO_DO = "A headless launch needs something to do. Type what the agent should do, then launch."
-#: Each harness by the name the chip's menu gives it.
-HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok",
-                 "muse": "muse"}
 #: A time of day as a browser's locale writes it.
 HOUR = r"\d{1,2}[:.]\d{2}.*"
 
@@ -132,15 +130,16 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
     def rows(name: str) -> list[str]:
         return menu.locator(f'[data-list="{name}"] .row .name').all_inner_texts()
 
-    # Every harness the catalog Home read offers a Claude launch, by its name.
+    # Every harness the catalog Home read offers a Claude launch, by its table display name.
     [claude] = [found for found in read.value.json()["harnesses"] if found["name"] == "claude"]
     [offered] = [found["values"] for found in claude["fields"] if found["name"] == "harness"]
     assert offered[0] == "claude", offered
-    assert rows("harness") == [HARNESS_NAMES[value] for value in offered]
+    assert rows("harness") == [harnesses.display_name(value, env=ui_shell.env) for value in offered]
     assert rows("model") == ["Default", "fable", "opus", "sonnet", "older…"]
     assert rows("effort") == ["Default", "low", "medium", "high", "xhigh", "max"]
     current = menu.locator('.row[data-current="true"] .name')
-    assert current.all_inner_texts() == ["Claude Code", "Default", "Default"]
+    assert current.all_inner_texts() == [harnesses.display_name("claude", env=ui_shell.env),
+                                         "Default", "Default"]
 
     def pick(name: str, label: str) -> None:
         menu.locator(f'[data-list="{name}"] .row', has_text=re.compile(f"^\\W*{label}$")).click()

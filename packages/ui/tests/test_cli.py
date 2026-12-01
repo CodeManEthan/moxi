@@ -507,3 +507,24 @@ def test_open_print_starts_a_shell_and_its_ticket_signs_in(monkeypatch, capsys):
     # TerminateProcess, which no process outlives to clean up.
     if os.name == "posix":
         assert read_runtime("ui") is None
+
+
+
+
+def test_serve_in_the_foreground_shows_times_by_the_settings_not_the_commands_tz(monkeypatch):
+    """`moxi ui serve` runs the shell in the `moxi` command's own process, whose `TZ`
+    set the run's zone; the shell's documents and its times route follow the settings."""
+    from moxi import times
+    from moxi_dev.testing import time_settings
+    from moxi_ui import document, serve
+
+    time_settings("Asia/Kolkata", "12-hour")
+    seen = []
+    monkeypatch.setattr(serve, "main", lambda argv: seen.append(
+        (document.time_attributes(), times.read().zone_source)) or 0)
+    times.use_run_zone("UTC")
+    try:
+        assert cli.main(["serve"]) == 0
+    finally:
+        times.use_run_zone(None)
+    assert seen == [({"data-time-zone": "Asia/Kolkata", "data-clock": "12-hour"}, "setting")]

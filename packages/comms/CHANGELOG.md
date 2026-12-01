@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (unreleased)
 
 - On Windows a claim file's write is no longer lost while something reads the file. It
   went in by a plain replace, which Windows refuses while another reader holds the file
@@ -42,6 +42,26 @@
   holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
   is named for this comms' runtime folder, refuses any other pipe stamped there by its
   name without opening it, and removes its lock file from that folder.
+- Mail status names a session's harness from the core harness table. Its Claude adapter
+  now reads `Claude Code`, matching the product's display name.
+
+- The Codex adapter resolves its rollout folder through the core harness table using the
+  agent's environment. On Windows it follows `USERPROFILE` when `HOME` is absent. A
+  quoted `CODEX_HOME="~/x"` now expands under that environment's home, an edge where
+  Codex itself does not expand the tilde.
+
+- Questions a message puts to the user: `moxi comms send` and `reply`, `api.send` and the
+  `send` and `reply` tools take `--ask "<sentence>"` (`ask`), `--asks REF,...` (`asks`)
+  and `--on ROUND|PROJECT` (`on`). A module that keeps questions plugs into the new
+  entry-point group `moxi.comms.asks`, checks them before the post and records them after
+  it; comms records none itself. While one answers and the new `[asks] person_answers` is
+  `require` (the default), a message to a person other than the chat whose typed posture
+  wants an answer and that names no question is refused where its project keeps
+  questions, and comms' context block, the two tools' descriptions and `--help` carry
+  the line that teaches the options. Every adapter's `bind` names `folder`, the folder
+  its session was launched in, which the tools hand on as the sender's own. The tool
+  list's bound is now 7,000 characters.
+- The package metadata records why its operating-system support remains Linux-only.
 - Queue notices can name one generic owner with `[policy] queue_owner`, whose shipped
   default is empty. Comms API interface 5 adds `api.queue_owner` and the teller's
   `to_queue_owner`: the configured standing identity is always included, named copies

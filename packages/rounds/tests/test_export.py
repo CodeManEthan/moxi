@@ -286,7 +286,8 @@ def test_a_bare_question_is_exported_bare(rounds, capsys):
     ask(by="scout", origin="comms:11", at=T1)
 
     assert entries() == [{"holder": A, "id": "Q1", "text": SAID, "from": "comms:11",
-                          "blocks": "all", "state": "open", "by": "scout", "at": T1}]
+                          "blocks": "all", "state": "open", "by": "scout", "at": T1,
+                          "since": {"count": 0, "newest": []}}]
     section = printed(capsys, A, "--questions").split("## Open\n")[1].split("\n## ")[0]
     assert section.strip().splitlines() == [
         f"### {A} Q1: {SAID}", "", "- from: comms:11", "- blocks: all",
@@ -303,7 +304,7 @@ def test_a_question_with_options_is_exported_with_them_in_the_order_added(
     assert entry["options"] == [{"key": "b", "text": "both follow the settings"},
                                 {"key": "a", "text": "prose yes, parsed rows no"},
                                 {"key": "c", "text": "neither does"}]
-    assert set(entry) == BARE | {"options"}
+    assert set(entry) == BARE | {"options", "since"}
     assert ("- options:\n  - b: both follow the settings\n"
             "  - a: prose yes, parsed rows no\n  - c: neither does\n"
             ) in printed(capsys, A, "--questions")
@@ -331,7 +332,7 @@ def test_a_prepared_question_is_exported_with_its_newest_answer(rounds, tmp_path
 
     [entry] = entries()
 
-    assert set(entry) == BARE | {"options", "prepared"}
+    assert set(entry) == BARE | {"options", "prepared", "since"}
     assert entry["prepared"] == {
         "by": "builder-1", "model": "a-model", "recommend": "a", "sure": "medium",
         "why": "prose is what a person reads", "flips": "a parsed row read aloud",

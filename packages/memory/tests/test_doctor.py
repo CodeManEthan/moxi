@@ -16,8 +16,10 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
 T = api.testing
 #: The doctor's own live check, kept before the fixture below stands one in for it.
 LIVE_SUBCONSCIOUS = doctor.live_subconscious
-NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "links", "retention",
-         "subconscious"]
+#: With comms, the launcher and notes absent, as the fixture below has them, each link is
+#: a row of its own and there is no `links` row.
+NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "comms link",
+         "launcher link", "notes link", "retention", "subconscious"]
 
 
 def write_config(name, text):
@@ -247,18 +249,57 @@ def test_the_start_row_reads_turns_start_list():
     assert row.fix == "moxi config set turns start.order --add memory"
 
 
-def test_the_links_row_says_what_memory_does_without_each(monkeypatch):
-    detail = by_name()["links"].detail
-    assert "comms not linked" in detail and "no agent list" in detail
-    assert "launcher not linked" in detail and "may be listed" in detail
-    assert "notes not linked" in detail and "no notes" in detail
-    assert "slots" not in detail
+def link_rows():
+    return {name: row for name, row in by_name().items() if "link" in name}
+
+
+def test_each_absent_link_is_an_off_row_that_needs_its_module():
+    rows = link_rows()
+    assert list(rows) == ["comms link", "launcher link", "notes link"]
+    assert rows["comms link"] == Row(
+        "memory", "comms link", "off", "comms not linked (comms is not installed): no "
+        "identities: no agent list, and the project list names harnesses", needs="comms")
+    assert rows["launcher link"] == Row(
+        "memory", "launcher link", "off", "launcher not linked (launcher is not "
+        "installed): no launch kinds: every session is searched by default and may be "
+        "listed", needs="launcher")
+    assert rows["notes link"] == Row(
+        "memory", "notes link", "off", "notes not linked (notes is not installed): a "
+        "recall reads past sessions only, no notes", needs="notes")
+
+
+def test_one_absent_link_is_its_own_row_beside_the_links_row(monkeypatch):
+    monkeypatch.setattr(links, "comms", lambda: links.Link(links.READY, object()))
+    monkeypatch.setattr(links, "launcher", lambda: links.Link(links.READY, object()))
+    rows = link_rows()
+    assert list(rows) == ["links", "notes link"]
+    assert rows["links"] == Row("memory", "links", "ok", "comms loads; launcher loads")
+    assert rows["notes link"].state == "off" and rows["notes link"].needs == "notes"
+    assert rows["notes link"].detail.startswith("notes not linked (notes is not installed)")
+
+
+def test_a_module_without_the_interface_stays_in_the_links_row(monkeypatch):
+    monkeypatch.setattr(links, "comms", lambda: links.Link(
+        links.NONE, reason=f"comms 0.2.0 {links.NO_INTERFACE} 2"))
+    rows = link_rows()
+    assert list(rows) == ["links", "launcher link", "notes link"]
+    assert rows["links"] == Row(
+        "memory", "links", "ok", f"comms not linked (comms 0.2.0 {links.NO_INTERFACE} "
+        "2): no identities: no agent list, and the project list names harnesses")
+
+
+def test_a_link_that_fails_to_load_warns_in_the_links_row(monkeypatch):
     monkeypatch.setattr(links, "comms", lambda: links.Link(links.READY, object()))
     monkeypatch.setattr(links, "launcher",
                         lambda: links.Link(links.FAILING, reason="it broke"))
-    row = by_name()["links"]
-    assert row.state == "warn"
-    assert "comms loads" in row.detail and "launcher fails to load (it broke)" in row.detail
+    monkeypatch.setattr(links, "notes", lambda: links.Link(links.READY, object()))
+    rows = link_rows()
+    assert list(rows) == ["links"]
+    row = rows["links"]
+    assert row.state == "warn" and row.needs is None
+    assert row.detail == ("comms loads; launcher fails to load (it broke): no launch "
+                          "kinds: every session is searched by default and may be "
+                          "listed; notes loads")
 
 
 def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():

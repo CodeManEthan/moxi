@@ -180,9 +180,10 @@ index.
 its folder raised waits on that folder, recorded in memory's state store. Every later
 walk reads it again from its start, whether or not the file changed, once the folder
 lists again, so a session a rebuild kept without reading it gets its rows written again
-with their writer. A source stops waiting when a read reaches its end, or when its
-folder answers and the file is gone. One that exists and keeps failing waits on, and
-`moxi doctor memory`'s `index` row counts the sessions waiting. A compressed Codex
+with their writer. A source stops waiting when a read reaches its end, when its
+folder answers and the file is gone, or at the first walk after its harness leaves
+config `harnesses`, which no walk reads again. One that exists and keeps failing waits
+on, and `moxi doctor memory`'s `index` row counts the sessions waiting. A compressed Codex
 rollout never waits: sessions can't read it, at a walk or at a rebuild.
 
 `--relabel` also derives each session's project
@@ -823,7 +824,8 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `sets` | memory's redaction sets load in secrets | `fail` for a set secrets doesn't have (fix: the `moxi config` line that removes it) or can't run, which stops every ingest; `off` when memory's config can't be read |
 | `start` | memory is on turns' start list for each harness it reads, and its listener rows import | `warn` when it is off the list; `fail` when a row doesn't import |
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
-| `links` | whether comms, the launcher and notes load, and what memory does without each | `warn` when one is installed but fails to load |
+| `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
+| `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
 | `subconscious` | how many live sessions have the subconscious on, and that a recall fork's permission asks are refused; or that none has it on | `warn` for a live session launched with it on where no route can run now, with the reason (fix: `moxi memory subconscious list`); while memory's config is in error, for the recalls it stopped since the config last read cleanly for a recall, with the newest error (fix: `moxi config memory`); for a recall line whose child and taker are gone, with its age, until the next recall child or session end takes it; for a stored line from the retired comms route still `sending`, which can be ended with `moxi memory subconscious discard RECALL_ID`; for recalls in the last day whose child could not start (reason `spawn`), with the newest error; for a recall `starting` or `hurried` 30 seconds on with no fork and no log line naming its child (the child gone before it wrote its line, or with no identity of its own to write); and for one on the subagent route whose holder still runs past its wait for the fork's id, with its state and age. Last, the chat recall: off, or on with the fence's outcome for the `claude` the launcher would start (passed, or not probed yet); `warn` while it is on and none can start, with the reason (`no-launcher`, `no-harness` when the launcher can't find `claude` on its PATH, `refused` with the launcher's refusal, or `fence` with the failed part, which stands until `claude` changes) |
 
@@ -1038,7 +1040,7 @@ and `refusal`, never the words, the context or the label.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.0/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -1071,4 +1073,4 @@ The extra `secrets` names that set, `moxi-secrets[personal-data]`, and adds noth
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.0/packages/memory/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/memory/LICENSE).

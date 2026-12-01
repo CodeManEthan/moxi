@@ -78,12 +78,15 @@ def test_a_fork_copies_the_request_rows_unsets_the_dropped_and_leaves_its_own_ou
               "permission_mode": "plan", "extra_flags": ["--verbose"], "name": "lead",
               "posture": "go", "brief": "b", "identity": "planner", "director": ["lead"],
               "warn_at": "2x", "keep_warm": "on", "remote_control": "x",
-              "native_name": "lead", "target": "slot", "slot": "3", "trust": {"case": "x"}}
+              "native_name": "lead", "target": "slot", "slot": "3", "trust": {"case": "x"},
+              "profile_dir": "/profiles/second", "usage_state_home": "/usage/second"}
     got = catalog.forked("claude", values)
     assert {k: got[k] for k in ("harness", "cwd", "model", "effort", "permission_mode",
-                                "extra_flags", "trust")} == \
+                                "extra_flags", "trust", "profile_dir",
+                                "usage_state_home")} == \
         {k: values[k] for k in ("harness", "cwd", "model", "effort", "permission_mode",
-                                "extra_flags", "trust")}
+                                "extra_flags", "trust", "profile_dir",
+                                "usage_state_home")}
     assert (got["name"], got["posture"], got["brief"], got["identity"], got["director"],
             got["warn_at"], got["keep_warm"], got["remote_control"], got["native_name"]) == \
         ("", "", "", "", [], "", "off", False, "")

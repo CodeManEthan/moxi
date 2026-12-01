@@ -25,7 +25,7 @@ your home directory, and the CLI and the adapters reach the daemon over Unix soc
 The daemon also serves comms' tools to sessions over MCP on `127.0.0.1:8450`, a loopback
 TCP port on by default; every request needs the token minted for one session, and
 `[mcp] enabled = false` in the config file and a daemon restart turn it off. Any account
-on the machine can connect to that port, so read [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/security.md)
+on the machine can connect to that port, so read [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md)
 before using comms on a machine other people log in to.
 
 ```
@@ -168,6 +168,7 @@ meets.
 |---|---|
 | `moxi comms send <name> --posture none\|optional\|once\|open "text"` | message one or more names (comma-separated) |
 | `moxi comms reply <message-id> "text"` | answer a message |
+| `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps (also on `reply`) |
 | `moxi comms remove <message-id>` | take back a message you sent from whoever hasn't had it yet |
 | `moxi comms agents` | who you can message (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
 | `moxi comms history <name>` | an identity's record |
@@ -208,7 +209,7 @@ nobody mails it, no session binds it and no roster lists it; its messages read
 `(send-only)` and `[no reply]`. A module declares the word by an entry point in
 `moxi.comms.scoped_senders` and sends with `moxi_comms.api.send_scoped` (comms' API,
 interface 3);
-[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md#scoped-senders)
+[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md#scoped-senders)
 says how, with the refusals and the read-back.
 
 A launch may be granted a sender formed the same way, for a word of its own
@@ -281,6 +282,27 @@ posting and then stop: it prints `would send <N> message(s) to <names>`, any `he
 lines and every NOTE the post would print, or the send's own refusal with its exit code,
 and sends nothing).
 
+A message that wants the user's answer names its questions: `--ask "<sentence>"`, once
+for each new question, one line each, or `--asks <ref>,...` for questions already
+recorded (`<round>:Q<n>` or `<project>:P<n>`), on `moxi comms send` and `moxi comms
+reply`, with `--on ROUND|PROJECT` to say where they go. comms records none of them
+itself. A module that keeps questions plugs into the `moxi.comms.asks` entry-point group
+(Moxi rounds does): it checks them before the post, adds them after your text, and
+records them once the message is posted. A record that fails after the post says `NOT
+recorded`, prints the command that records it by hand, and the send exits 1. Without
+`--on`, the questions go to the project of the folder you send from; through comms'
+tools, the folder the session was launched in, which its adapter names when it binds.
+While such a module is installed and `[asks] person_answers` is `require` (the default),
+a send or reply to a person other than the chat (the operator, or a binding of a person
+kind) whose `--posture` is `once`, `open` or `optional` and that names no question is
+refused where its project keeps questions. Elsewhere it posts, with a line saying nothing
+was recorded, and each `--ask` sentence goes as a `Question:` line. A reply with no
+`--posture` is never checked, nor is a person's own send, and a person's reply is handed
+to the module after it posts. Without such a module, or with `person_answers = "off"`,
+`--ask` and `--asks` are refused and nothing is checked. While one answers, comms'
+context block, the `send` and `reply` tools' descriptions and `moxi comms send --help`
+carry the line that teaches the options.
+
 No message reaches an agent live while its prompt cache is cold, because a message that
 wakes an agent on an expired cache writes all of its context to cache again at full
 price. A send to an agent whose cache has expired,
@@ -308,7 +330,7 @@ recipient this same text as its `reason`, null where the send says nothing for i
 
 ## Other agents (experimental)
 
-[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md) says what each adapter supports, what makes a CLI
+[docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md) says what each adapter supports, what makes a CLI
 a harness comms can reach, and how to add one.
 
 comms reads a Codex agent's cache from its thread's rollout and an OpenCode agent's
@@ -316,7 +338,7 @@ from `opencode.db`, for the lifetime its harness, provider and model have in the
 comms ships. Under the cold-cache rule above, a message to one is delivered while its
 cache counts warm and held once it is cold, as for a Claude session; an OpenCode agent
 on one of Zen's free models is reached at any age, and so is one on a model the table
-has no row for, which comms has no clock for. [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md) has
+has no row for, which comms has no clock for. [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md) has
 the detail.
 
 - **Codex**: `moxi comms codex --name <name>` launches one identity's thread through Moxi
@@ -728,7 +750,7 @@ the attempt.
 A name is a claim made by a process running as your user. comms keeps agents from
 confusing each other and shows who said what, but any process running as you can speak
 as any name, read the token store, or write comms' store. It is not access control. Read
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/security.md) before running agents you don't trust, and before
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md) before running agents you don't trust, and before
 using comms on a machine other people log in to: it also covers the tools' loopback port
 and the OpenCode adapter's server.
 
@@ -782,7 +804,7 @@ token. A sandbox that denies an agent the token store but lets it read comms'
 
 Nothing needs configuring for the default path. Everything that can be set, every
 environment variable and every key of the one config file, is in
-[docs/configuration.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/configuration.md); `moxi config comms` shows each key with
+[docs/configuration.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/configuration.md); `moxi config comms` shows each key with
 its value. By default:
 
 - data: `~/.local/share/moxi/comms/`
@@ -791,7 +813,7 @@ its value. By default:
 - sockets: `$XDG_RUNTIME_DIR/moxi/comms/`
 
 How messages are routed, delivered and attributed is in
-[docs/protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/protocol.md).
+[docs/protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/protocol.md).
 
 ## Troubleshooting
 
@@ -806,13 +828,13 @@ How messages are routed, delivered and attributed is in
   restart comms/daemon`, or with the supervisor (`systemctl --user restart` on its unit).
   Or run the daemon in a terminal: `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"`.
 - **The daemon refuses to start because a token is missing.** The token store lost
-  credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/security.md).
+  credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/CONTRIBUTING.md). Changes are listed in
-[CHANGELOG.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/CHANGELOG.md).
+See [CONTRIBUTING.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/CONTRIBUTING.md). Changes are listed in
+[CHANGELOG.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/CHANGELOG.md).
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/LICENSE).

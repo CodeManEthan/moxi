@@ -1,6 +1,6 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code, Codex, Grok and Muse sessions. A launch is one call: it
+Moxi's launcher starts Claude Code, Codex, Grok, Muse and Antigravity sessions. A launch is one call: it
 takes at most one preset, lays the flags you type over it, checks the result against a
 catalog of each harness's flags, composes the command, writes a row to the launch log, and
 starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
@@ -36,12 +36,13 @@ name that is no row of any harness, are refused. A row the harness doesn't offer
 sets a Codex row can still be launched under Claude.
 
 The flags are the catalog's rows: the launcher's own (`--harness`, `--cwd`, `--project`,
-`--scratch`, `--inbox`, `--brief`, `--brief-file`, `--handoff`, `--handoff-to`, `--target`,
-`--slot`, `--instructions`, `--identity` and the rest) and the harness's (`--model`,
-`--permission-mode`, `--sandbox`, `--add-dir` and so on). `moxi launcher catalog` lists
-every row this install offers, and marks the rows the launcher sets itself and the rows
-whose module is not installed. `moxi launcher catalog grok` (a plain harness, below) also
-marks the launcher rows a Grok launch doesn't take, each with why. `--name` is the
+`--scratch`, `--inbox`, `--profile-dir`, `--usage-state-home`, `--brief`, `--brief-file`,
+`--handoff`, `--handoff-to`, `--target`, `--slot`, `--instructions`, `--identity` and the
+rest) and the harness's (`--model`, `--permission-mode`, `--sandbox`, `--add-dir` and so
+on). `moxi launcher catalog` lists every row this install offers, and marks the rows the
+launcher sets itself and the rows whose module is not installed. `moxi launcher catalog
+grok` (a plain harness, below) also marks the launcher rows a Grok launch doesn't take,
+each with why. `--name` is the
 launcher's own row, the session's name (below); it used to be passed on to the harness
 with a warning, which for Claude Code set its display name. Claude Code still shows the
 name you give, and Codex, which has no name flag, is no longer handed it. A flag the
@@ -56,6 +57,21 @@ aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `-
 item) keyed `sandbox_mode` or `approval_policy`. A settings file, or a Codex profile, is
 not checked: what it sets is up to you. (A bypass slot launch reads your settings file to
 merge it into its own; see below.)
+
+`--profile-dir DIR` sets the selected harness's published profile variable in the
+launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`
+sets usage's published state-root variable and is offered when the installed usage
+publishes that variable; an explicit override is refused otherwise. Both
+rows take an absolute path after `~` expansion, work in defaults and presets as well as
+on the command line, and default to empty. Empty inherits the invoking environment;
+setting either row leaves that environment unchanged. Native children and nested Moxi
+launches inherit the resolved roots, and replay and fork keep them.
+
+Every harness catalog also needs a row in the core harness table with at least one
+program or tool mark, so Moxi's agent test can distinguish that harness's shells from
+yours. Add a built-in row when Moxi ships the catalog, or a `moxi config set moxi
+harnesses --add ...` row for a catalog of your own; `moxi doctor` warns when one is
+missing.
 
 **Permission rows.** A row that sets how much the session may do without asking (Claude's
 permission mode and tool lists, Codex's sandbox and approval) is a posture row. A launch
@@ -118,6 +134,23 @@ Codex; `emit_json` (`--json`) and `max_model_steps` (a cap on the run's model st
 headless only. Muse shares the `model` and `effort` rows, so a `[defaults] model` reaches
 every Muse launch; its effort takes none, minimal, low, medium, high, xhigh, max and
 ultra.
+
+**Antigravity.** Antigravity starts as bare `agy`, in a terminal or a slot, with nothing
+sent into it. Only your own typed `moxi launcher run --harness antigravity` command or
+the page's Launch button may start it, on every sign-in; presets, agents, the queue,
+replays and other launcher paths are refused. Moxi adds no first turn, system text, hook,
+MCP server or settings file to the session. The person guard also refuses a hosted
+agent's tool call that would start or drive `agy`, directly or through the command
+starters it reads.
+
+Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
+`terminal_sandbox` (`--sandbox`), `skip_permissions`
+(`--dangerously-skip-permissions`) and repeatable `add_dir` (`--add-dir`). Nothing past
+those rows is passed on. `mode`, `terminal_sandbox` and `skip_permissions` are permission
+posture rows, so setting one off its default needs `--off-posture`. `moxi doctor` warns
+while a Moxi placement remains in `~/.agents`, `~/.gemini` or a project's `.agents`,
+where Antigravity reads it, and says whether `moxi install` can move it or which setting
+you must point elsewhere first.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
@@ -1387,10 +1420,10 @@ the folders of the jobs it deletes. A folder that can't be made fails that job
 `handoff-folder`. The first line is read as UTF-8, with or without a byte-order mark. The
 first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
-`blocked` fails and is told before any exit-status outcome; `left` continues, and three
-unasked hand-offs in a row fail `hand-off-loop`. A continuation is a fresh launch with
-the original brief, the last run's hand-off when it wrote one, a new destination, and no
-declaration.
+`blocked` fails and is told before any exit-status outcome; `left` continues after a
+completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
+fail `hand-off-loop`. A continuation is a fresh launch with the original brief, the last
+run's hand-off when it wrote one, a new destination, and no declaration.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
@@ -1475,6 +1508,31 @@ while comms can't be reached or after its `name-reserved` refusal; any other ref
 kept as a `notice-refused` event and the notice counts as told. Without comms, or with a
 comms that offers no teller, nothing is sent and the queue's events keep the text. The
 teller's held sends are tried at every tick, the switch on or off.
+
+An agent job ends `done` only after its brief turn completes and no later harness turn
+ends in error before the session ends. A headless session that ends `brief-failed`, whose
+host stops before its first turn completes, or whose later turn ends in a harness error
+ends `failed`; its notice gives the turn's error in one line, and jobs waiting with
+`--after` stay waiting. Claude, Codex, Grok and Muse report each answer through the same
+queued-run adapter until the first turn error, which later answers do not replace. If an
+adapter cannot tell a rate limit from another turn error, the job fails without a retry.
+
+A plain harness whose process exits 0, and a slot whose end is clean, succeeds regardless
+of free text in its run log. Only the harness's structured JSON output with `is_error`
+true or type `error`, or the queued-run adapter's recorded turn error, overrides that
+success. Text such as 429, 529, `rate limit`, `overloaded`, `Selected model is at
+capacity` or `API Error: ...` classifies a run only after a nonzero exit or structured
+error has already made it fail; the text then distinguishes rate-limited backoff from an
+ordinary failure.
+
+HTTP 429 or 529, `server_overloaded`, "at capacity", another overloaded report, and a
+harness's own rate-limit error are retried. The job goes back to `waiting` under the same
+id and starts its brief afresh. Its rotation entry launches nothing new for 60 seconds,
+then 120, 240, 480 and at most 900 seconds for later failures in the same row. A brief
+turn that completes resets the entry's delay. Each retry is a queue event. The lane keeps
+its backoff after the sixth rate-limited attempt ends the job `failed`, capped at 900
+seconds. A job gets at most five retries after its first attempt, and a rate-limited
+attempt never releases a job waiting with `--after`.
 
 Every job ever added under a chain belongs to it until it ends, whatever later job
 reuses its id; every job's end, success or failure, is told to that job's notify name,
@@ -2125,4 +2183,4 @@ upgrade moxi-cache first: a restart alone doesn't help.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.4/packages/launcher/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.5/packages/launcher/LICENSE).

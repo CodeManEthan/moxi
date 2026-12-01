@@ -1,5 +1,6 @@
-"""moxi_ui.testing: the plugin's load, the test shell over the fixture module, and the
-contract and width checks in a browser."""
+"""moxi_ui.testing: the plugin's load, the test shell over the fixture module, the
+contract and width checks in a browser, and the time arrangements a page's times are
+tested in."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from moxi_dev.testing import short_dir, wait_for
 from moxi_ui.session import LIMIT
 from moxi_ui.testing import LANDING_PATH, WAIT_S
 from moxi_ui.testing.shell import Session
+from moxi_ui.testing.times import ARRANGEMENTS, TimeArrangement, no_raw_times
 from playwright.sync_api import expect
 
 import fixture_kit
@@ -671,3 +673,81 @@ def _stopped(listed: Path) -> list:
         except psutil.Error:
             pass
     return found
+
+
+# --- the time arrangements -------------------------------------------------------------------
+
+#: Texts and whether each clock passes them.
+SHOWN = [
+    ("2026-11-08 7:33 PM", {"12-hour": True, "24-hour": False}),
+    ("2026-11-08 19:33", {"12-hour": False, "24-hour": True}),
+    ("today 9:05 am", {"12-hour": True, "24-hour": False}),
+    ("at 09:05", {"12-hour": False, "24-hour": True}),
+    ("at 9:05", {"12-hour": True, "24-hour": True}),
+    ("2026-11-08T14:03:09Z", {"12-hour": False, "24-hour": False}),
+    ("14:03 UTC", {"12-hour": False, "24-hour": False}),
+    ("3h 05m, 14 items, version 1:2:3", {"12-hour": True, "24-hour": True}),
+]
+
+
+@pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
+@pytest.mark.parametrize(("text", "passes"), SHOWN)
+def test_no_raw_times_refuses_what_moxi_devs_check_refuses(text, passes, clock):
+    from moxi_dev.testing import assert_no_raw_times
+
+    for check in (no_raw_times, assert_no_raw_times):
+        if passes[clock]:
+            check(text, clock)
+        else:
+            with pytest.raises(AssertionError):
+                check(text, clock)
+
+
+def test_ui_times_gives_each_arrangement_with_the_browser_opposite_the_root(ui_times):
+    assert ui_times.zone == "Asia/Kolkata"
+    assert ui_times.context_args == {"timezone_id": "America/St_Johns",
+                                     "locale": ARRANGEMENTS[ui_times.clock]}
+    assert (ui_times.clock, ui_times.locale) in (("12-hour", "en-GB"), ("24-hour", "en-US"))
+
+
+def test_an_arrangement_is_one_of_the_two_and_opens_no_context_without_the_fixture():
+    with pytest.raises(ValueError, match="no arrangement for the clock 'machine'"):
+        TimeArrangement("machine")
+    with pytest.raises(RuntimeError, match="made without the ui_times fixture"):
+        TimeArrangement("24-hour").context()
+
+
+def test_applying_an_arrangement_sets_the_shells_root_once(ui_shell, ui_times, monkeypatch):
+    ui_times.apply(ui_shell)
+    status, data = ui_shell.session().get("/m/ui/api/times")
+    assert (status, data) == (200, {"zone": ui_times.zone, "clock": ui_times.clock})
+    # Set already, it runs no command.
+    monkeypatch.setattr(ui_shell, "moxi", lambda *args, **kwargs: pytest.fail(f"ran {args}"))
+    ui_times.apply(ui_shell)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_ui_times_opens_a_context_in_the_browsers_zone_and_checks_text_in_shadow_roots(
+        ui_shell, ui_contexts, ui_times):
+    page = ui_times.context(ui_shell).pages[0]
+    html = page.locator("html")
+    expect(html).to_have_attribute("data-time-zone", ui_times.zone)
+    expect(html).to_have_attribute("data-clock", ui_times.clock)
+    assert page.evaluate("() => Intl.DateTimeFormat().resolvedOptions().timeZone") == \
+        ui_times.timezone_id
+    assert page.evaluate("() => navigator.language") == ui_times.locale
+    ui_times.check(page)
+    # A time the browser formats itself, inside a shadow root: 20:03 UTC is 16:33 in the
+    # browser's zone, in its locale's clock, the one opposite the root's.
+    page.evaluate("""() => {
+      const host = document.createElement("div");
+      host.id = "own";
+      host.attachShadow({mode: "open"}).append(
+        new Date(Date.UTC(2026, 10, 8, 20, 3)).toLocaleTimeString());
+      document.body.append(host);
+    }""")
+    own = ui_times.text(page.locator("#own")).replace("\u202f", " ")
+    assert own == {"en-GB": "16:33:00", "en-US": "4:33:00 PM"}[ui_times.locale]
+    with pytest.raises(AssertionError, match=f"under {ui_times.clock}"):
+        ui_times.check(page)

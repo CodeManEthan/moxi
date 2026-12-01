@@ -4,10 +4,11 @@
 # A merge queue's candidate, pushed to a ci/queue- branch, is checked by queue.yml
 # instead, and this workflow ignores those branches; it runs on every other one.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
-# after the merge, and to a ci-full/ branch, and gate nothing while the packages are
-# Linux-only. On Windows the check is split over two jobs, each inside its time limit:
-# rounds-windows checks rounds, and other's Windows leg every other package; macOS's leg
-# checks every package. secrets' tests also run in a Windows job of their own, on the same terms:
+# after the merge, and to a ci-full/ branch, and gate nothing while any package declares
+# an operating-system classifier exception. On Windows the check is split over two jobs,
+# each inside its time limit: rounds-windows checks rounds, and other's Windows leg every
+# other package; macOS's leg checks every package. secrets' tests also run in a Windows job
+# of their own, on the same terms:
 # on pushes to main and to a ci-full/ branch, gating nothing, with only secrets and what
 # it needs installed and line-ending conversion on.
 # The every-os job runs each named package's tests on Windows and macOS, on those
@@ -70,7 +71,8 @@ jobs:
 
   other:
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
-    # Linux-only packages today: these runs report and gate nothing.
+    # These Windows and macOS runs report and gate nothing while any package declares
+    # an operating-system classifier exception.
     continue-on-error: true
     strategy:
       fail-fast: false

@@ -355,8 +355,8 @@ def test_a_codex_session_reads_its_cache_with_the_codex_sessions_dir(conn):
     verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
                                  slots_api=FakeSlots(), cache=cache, settings=SETTINGS)
     assert verdict.outcome == "cleared"
-    sessions = str(Path("/home/x/.cx") / "sessions")
-    assert cache.reads == [("codex", NEW, {"cache_source": sessions})]
+    assert len(cache.reads) == 1 and cache.reads[0][:2] == ("codex", NEW)
+    assert Path(cache.reads[0][2]["cache_source"]) == Path("/home/x/.cx/sessions")
 
 
 def test_a_claude_cache_read_names_the_harness_and_newest_id(conn):
@@ -377,12 +377,15 @@ class RootedCache(FakeCache):
 
 def test_a_claude_launch_with_its_own_config_dir_reads_its_cache_under_it(tmp_path):
     conn = store.connect(tmp_path / "rooted.db")
+    home = tmp_path / "users" / "ann"
+    home_name = "USERPROFILE" if paths._WINDOWS else "HOME"
     try:
-        launched(conn, base_env={"HOME": "/users/ann", "CLAUDE_CONFIG_DIR": "~/.seat",
-                                       "CLAUDE_CODE_OAUTH_TOKEN": None})
+        launched(conn, base_env={home_name: str(home), "CLAUDE_CONFIG_DIR": "~/.seat",
+                                 "CLAUDE_CODE_OAUTH_TOKEN": None})
         cache = RootedCache()
         ask(conn, cache=cache)
-        assert cache.reads == [("claude", SID, {"projects_root": "/users/ann/.seat/projects"})]
+        assert len(cache.reads) == 1 and cache.reads[0][:2] == ("claude", SID)
+        assert Path(cache.reads[0][2]["projects_root"]) == home / ".seat" / "projects"
     finally:
         conn.close()
 

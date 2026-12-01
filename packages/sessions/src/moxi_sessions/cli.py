@@ -477,11 +477,10 @@ def _read_text(args, session: str, source, shown: view.Shown, redactor) -> None:
 
 def _header_lines(out, harness: str, session: str, source, header: dict) -> None:
     title = header.get("title")
-    out.write(f"{view.HARNESS_LABELS.get(harness, harness)} session {session}"
+    out.write(f"{view.harness_label(harness)} session {session}"
               + (f": {title}" if isinstance(title, str) and title else "") + "\n")
     if isinstance(header.get("cwd"), str):
         out.write(f"directory: {header['cwd']}\n")
     if isinstance(header.get("parent"), str):
         out.write(f"parent session: {header['parent']}\n")
     out.write(f"read from: {source.path}\n")
-

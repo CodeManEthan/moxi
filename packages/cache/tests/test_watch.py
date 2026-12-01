@@ -12,6 +12,7 @@ import pytest
 from moxi_dev.testing import console_script
 from conftest import (add_lines, assistant_line, claude_config, transcript,
                       write_cache_config, write_transcript)
+from moxi import paths as core_paths
 
 from moxi_cache import api, records, watch
 from moxi_cache.clock import Clock
@@ -107,7 +108,8 @@ def test_parse_agents_names_a_shape_it_does_not_know(doc, words):
         watch.parse_agents(doc)
 
 
-def test_sessions_dir_follows_claude_config_dir(tmp_path):
+def test_sessions_dir_follows_claude_config_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(core_paths, "_WINDOWS", False)
     assert watch.sessions_dir({"CLAUDE_CONFIG_DIR": "/c"}) == Path("/c/sessions")
     assert watch.sessions_dir({"HOME": "/h"}) == Path("/h/.claude/sessions")
 

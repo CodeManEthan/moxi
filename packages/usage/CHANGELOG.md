@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (unreleased)
 
 - On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
   volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
@@ -13,6 +13,22 @@
   drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
   as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
   its own hand-off commit.
+- The dearest-sessions line and the page name session harnesses from the core harness
+  table. The plan-limit lines keep their plan names.
+
+- Module interface 7 publishes `STATE_HOME_ENV` (`MOXI_USAGE_STATE_HOME`), the locator
+  that moves the index, readings, marks, worker-ceiling markers, stop latches and restart
+  point together while leaving usage's data and config roots shared.
+- Limit notices run every five minutes when `notices.enabled` is true. Each `[[notice]]`
+  row announces a current window mark once per period or a used window's reset, through
+  comms' teller under the reserved name `usage`; recipients may be named directly, be
+  every live agent or be the policy directors, with an optional non-interrupting copy
+  that says who was reached. Firings and delivery outcomes are kept for eight days in
+  `STATE/usage/notices.json`, written before delivery; comms retries offline and
+  cache-unread sends for an hour. Without the optional `comms` extra, firings are still
+  recorded and sent to no one. `moxi-usage-notice --dry-run` prints the delivery check
+  and records and sends nothing. `moxi doctor usage` reports every notice delivery state.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A reset limits window that newer readings of the same harness and limit no longer name
   now reads `not reported` with its last-report time. It no longer ages the harness's
   whole limits line, while room rules still count it as a reset window at 0% used.
@@ -131,6 +147,10 @@
   percent wins only among readings observed within 15 minutes of the newest
   (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
   row stuck on its old number.
+- The doctor's `turns` row, `off` while turns is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "turns"` on it. Its words
+  are unchanged. usage needs moxi 0.1.10 or later.
+
 - The restart point is worked out live, in each session, from its own calls: the main
   session and each of its agents take S, P, g, w and r from their own requests as they
   come, g blending a shipped starting growth of 1,500 tokens (counted as 10 calls) with

@@ -84,12 +84,14 @@ TYPES = _types(
     # brought here from another log also says the record it was there (`moved_from`),
     # what it held up in the round it left (`held`), what a parked one waits for
     # (`until`), the keys that were `retired` from it and every answer `prepared` for
-    # it, each with who recorded it there and when. A question that came up in
-    # a build names that build's `builder`, whom the asker asked it for.
+    # it, each with who recorded it there and when. It also keeps a mark that the
+    # operator answered it (`answered`) or replied in a way that may answer it
+    # (`replied`), and the pointers to the messages that put it (`put`). A question
+    # that came up in a build names that build's `builder`, whom the asker asked it for.
     EventType("question.asked",
               ("id", "text", "from", "blocks", "state", "asked_by", "asked_at", "record",
                "options", "prepared", "until", "retired", "moved_from", "held",
-               "builder"),
+               "builder", "answered", "replied", "put"),
               required=("id", "text", "from", "blocks", "state", "asked_by", "asked_at")),
     # A question changed by something that is no ruling: its state or what it holds
     # up, with who changed it and the operator's pointer when the change needs one;
@@ -101,6 +103,19 @@ TYPES = _types(
               ("id", "state", "blocks", "until", "by", "record", "options",
                "retired", "prepared", "moved_to"),
               required=("id",)),
+    # The operator's answer to a question reached it and an agent is to word it: the
+    # question's `id`, the pointer to the operator's words (`record`), the `words`
+    # themselves when no message carries them, and who was `told` to word it, or None
+    # for nobody. The question stays open until the ruling that words it.
+    EventType("question.answered", ("id", "record", "words", "told"),
+              required=("id", "record")),
+    # The operator replied to a message that put several questions, so the reply may
+    # answer this one: its `id`, the pointer to the reply (`record`) and who was
+    # `told` to pair it. The question stays in the operator's list.
+    EventType("question.replied", ("id", "record", "told"), required=("id", "record")),
+    # A message put a question already recorded to the user: the question's `id` and
+    # the pointer to the message (`record`). The question changes in no other way.
+    EventType("question.put", ("id", "record"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
     # round it stands for, the stages it comes after, and its slices.
     EventType("stage.declared",
@@ -123,7 +138,9 @@ TYPES = _types(
     # and its `steps`, and is the whole of the move. The operator's credit of a
     # fast-forward names the build by its commission's line (`build`) and holds the
     # head it credits (`head`). A ruling of a decision the lead settled names the
-    # settlement's line, `settlement`, which it replaces. A ruling
+    # settlement's line, `settlement`, which it replaces. An answer that an earlier
+    # ruling gives names that ruling, `answered_by`, as `C<n>`, `S<n>` or
+    # `<round>:C<n>`. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
     # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
     # holds the operator's words, and the ask they answered, as whoever heard them
@@ -132,7 +149,7 @@ TYPES = _types(
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "said"),
+               "settlement", "answered_by", "said"),
               required=("id", "record", "kind")),
     # An old event kept so logs that recorded it still load. Nothing writes one now.
     EventType("ruling.shown", ("ids", "record"), required=("ids", "record")),
@@ -189,6 +206,9 @@ TYPES = _types(
     # A finding or a waiting item moved to a new state.
     EventType("finding.marked", ("id", "state", "commits", "record")),
     EventType("wait.marked", ("id", "state", "commits", "record")),
+    # The lead marked a waiting item agents' work, filed wrongly as the operator's: its
+    # key (`id`) and the pointer to where the lead wrote why. The item stays open.
+    EventType("wait.misfiled", ("id", "record"), required=("id", "record")),
     # The lead settled a minor decision that is not the operator's to rule: its key
     # (`id`), what was chosen of it (`accept` or `reject`), the pointer, and `by`, the
     # role, `lead`. It is never the operator's ruling.

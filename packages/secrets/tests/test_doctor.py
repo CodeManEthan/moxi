@@ -366,7 +366,7 @@ def test_no_row_prints_the_config_path(config_home, tmp_path):
 
 def test_personal_data_ok_when_stdnum_imports():
     row = doctor.personal_data_row()
-    assert row.state == "ok"
+    assert row.state == "ok" and row.needs is None
     assert row.detail.startswith("python-stdnum ") and row.detail.endswith(" imports")
 
 
@@ -376,7 +376,8 @@ def test_personal_data_off_without_the_extra(monkeypatch):
     row = doctor.personal_data_row()
     assert row == Row("secrets", "personal-data", "off",
                       "python-stdnum is not installed, so the personal-data set is off",
-                      "moxi install secrets --with personal-data")
+                      "moxi install secrets --with personal-data",
+                      needs="secrets[personal-data]")
 
 
 def test_personal_data_fail_when_installed_but_broken(monkeypatch):

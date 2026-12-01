@@ -15,7 +15,7 @@ from moxi_dev.testing import toml_string
 import moxi.store
 from moxi import modules
 from moxi_sessions import api as sessions
-from moxi_usage import doctor, index, models, readings, store
+from moxi_usage import doctor, index, models, notices, readings, store
 
 from conftest import doc, write_config
 
@@ -68,7 +68,8 @@ def rollout(thread, **kw):
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
     assert [r.name for r in found] == ["models.snapshot", "models.unpriced", "index",
-                                       "codex.imports", "marks", "turns", "windows"]
+                                       "codex.imports", "marks", "turns", "notices",
+                                       "windows"]
     assert {r.module for r in found} == {"usage"}
 
 
@@ -431,7 +432,7 @@ def test_without_turns_the_row_is_off_and_says_what_needs_it(monkeypatch):
     monkeypatch.setitem(sys.modules, "moxi_turns", None)
     assert not modules.available("turns")
     found = row("turns")
-    assert found.state == "off"
+    assert found.state == "off" and found.needs == "turns"
     assert found.detail == ("turns is not installed: Claude limits, Codex limits from the "
                             "app-server, the warn-at mark, the worker ceiling and the stop "
                             "need turns")
@@ -440,7 +441,7 @@ def test_without_turns_the_row_is_off_and_says_what_needs_it(monkeypatch):
 def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
     monkeypatch.setattr(modules, "available", lambda name: name == "turns")
     found = row("turns")
-    assert found.state == "ok"
+    assert found.state == "ok" and found.needs is None
     assert found.detail == (
         "turns is installed; usage registers after-tool (the warn-at mark, with its "
         "floor), gone (forgetting a session's fired marks), usage (Claude limits), "
@@ -498,13 +499,15 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert found.ok, found.reason
     assert found.doctor == "moxi_usage.doctor:rows"
     assert set(found.stores) == {"index", "index_lock", "readings", "marks", "ceiling",
-                                 "stop", "restart_point", "snapshot"}
+                                 "stop", "restart_point", "snapshot", "notices"}
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
     assert set(found.session_env) == {"MOXI_USAGE_WARN_AT", "MOXI_USAGE_CROSSING_AT",
                                       "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
-    assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets"}
+    assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets",
+                                   "comms"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
-    assert not found.timers
+    assert set(found.timers) == {"notice"}
+    assert found.reserved_names == ("usage",)
     # each store's path is the one the code writes
     from moxi.paths import Layout
 
@@ -516,6 +519,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert where["index"] == store.index_path()
     assert where["index_lock"] == store.lock_path()
     assert where["readings"] == readings.path()
+    assert where["notices"] == notices.path()
     assert where["snapshot"] == models.snapshot_path()
     from moxi_usage import stop
 

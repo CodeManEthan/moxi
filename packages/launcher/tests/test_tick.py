@@ -19,8 +19,8 @@ import pytest
 from moxi import exit as codes
 from moxi_dev.testing import toml_string
 
-from moxi_launcher import (catalog, cli, module, presets, queue, queue_store, rotation, store,
-                           targets, tick, waiter)
+from moxi_launcher import (brief as brief_result, catalog, cli, module, presets, queue,
+                           queue_store, rotation, store, targets, tick, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 
@@ -155,8 +155,9 @@ class Launcher:
     """The launcher's `launch`: writes the row and starts nothing; the row's pid is this
     test process, so the run reads as running until a test ends it."""
 
-    def __init__(self) -> None:
+    def __init__(self, argv=("x",)) -> None:
         self.requests: list = []
+        self.argv = list(argv)
 
     def __call__(self, request, *, env=None):
         self.requests.append(request)
@@ -168,7 +169,7 @@ class Launcher:
                              target=request.typed["target"], cwd=request.cwd,
                              values={waiter.BOUND: request.wall_clock_s}
                              if request.wall_clock_s else {},
-                             argv=["x"], env={}, posture="go",
+                             argv=self.argv, env={}, posture="go",
                              session_id=str(uuid.uuid4())
                              if request.typed["harness"] == "claude" else None)
                 targets._on_started(conn, request.request_id, os.getpid())
@@ -202,6 +203,97 @@ def end_row(request_id: str, status: int | None = 0, *, lost: bool = False) -> N
                                             "at": store.now()}, request_id=request_id)
     finally:
         conn.close()
+
+
+def write_run_log(request_id: str, text: str) -> None:
+    path = targets.run_log(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def write_brief_result(request_id: str, outcome: str, error: str | None = None) -> None:
+    path = brief_result.result_path(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"outcome": outcome, "error": error, "turn": "brief",
+                                "brief_completed": outcome == "answer"}) + "\n")
+
+
+def write_later_result(request_id: str, outcome: str, error: str | None = None) -> None:
+    path = brief_result.result_path(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"outcome": outcome, "error": error, "turn": "later",
+                                "brief_completed": True}) + "\n")
+
+
+@pytest.mark.parametrize(("harness", "native", "error"), [
+    ("claude", '{"type":"result","is_error":true,"api_error_status":529,'
+               '"result":"API Error: 529 overloaded"}\n', "API Error: 529 overloaded"),
+    ("codex", "exceeded retry limit, last status: 429 Too Many Requests\n",
+     "exceeded retry limit, last status: 429 Too Many Requests"),
+    ("grok", '{"error":{"message":"server_overloaded"}}\n', "server_overloaded"),
+    ("muse", '{"type":"error","message":"rate_limit exceeded"}\n',
+     "rate_limit exceeded"),
+    ("codex", "Selected model is at capacity\n", "Selected model is at capacity"),
+])
+def test_each_native_harness_rate_limit_has_one_turn_result(harness, native, error):
+    request_id = f"native-{harness}"
+    write_run_log(request_id, native)
+    result = brief_result.from_end(request_id, argv=(harness,), status=1, signal=None)
+    assert (result.completed, result.error, result.rate_limited, result.reported) == (
+        False, error, True, True)
+
+
+@pytest.mark.parametrize("native", [
+    '{"type":"result","is_error":false,"result":"All tests passed"}\n',
+    "Fixed error handling; 0 failed tests.\n",
+    '{"type":"message","message":"Work completed"}\n',
+    "429 tests passed.\n",
+    "529 passed in 5.0s\n",
+    "API Error: 529 overloaded\n",
+    "Selected model is at capacity\n",
+    '{"error":{"message":"server_overloaded"}}\n',
+])
+def test_successful_native_output_settles_done(
+        usage, brief, tmp_path, native):
+    job = launched(usage, brief, tmp_path)
+    write_run_log(job.request_id, native)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "done", None, "done")
+
+
+@pytest.mark.parametrize(("native", "error"), [
+    ('{"type":"error","message":"authentication failed"}\n',
+     "authentication failed"),
+    ('{"type":"result","is_error":true,"result":"permission denied"}\n',
+     "permission denied"),
+])
+def test_structured_native_error_overrides_a_successful_exit(native, error):
+    request_id = "structured-native-error"
+    write_run_log(request_id, native)
+    result = brief_result.from_end(request_id, argv=("claude",), status=0, signal=None)
+    assert (result.completed, result.error, result.rate_limited, result.reported) == (
+        False, error, False, True)
+
+
+@pytest.mark.parametrize("native", [
+    '{"type":"result","is_error":true}\n',
+    '{"type":"error","message":""}\n',
+    '{"type":"error","message":null}\n',
+    '{"type":"error","code":0}\n',
+])
+def test_structured_error_without_detail_fails_a_successful_run(
+        usage, brief, tmp_path, native):
+    job = launched(usage, brief, tmp_path)
+    write_run_log(job.request_id, native)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"],
+            job.runs[0]["end"]["error"]) == (
+        "failed", "brief-failed", "brief-failed", "error with no detail")
 
 
 @contextlib.contextmanager
@@ -967,16 +1059,21 @@ def test_chain_boundaries_match_names_exactly_when_episodes_interleave(
         assert len(end_sends) == 2
 
 
-def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_path):
+def test_a_run_ending_non_zero_fails_told_with_its_exit_and_run_log(
+        usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
+    add(brief, tmp_path, "--id", "k", "--after", "j")
+    write_run_log(job.request_id, "authentication failed\n")
     end_row(job.request_id, 3)
     comms = Comms()
     run_tick(usage, comms=comms)
     job = find("j")
     assert (job.state, job.reason) == ("failed", "exit 3")
     [(_, to, text)] = comms.sent
-    assert to == ["lead"] and "j failed (exit 3). Held behind it: 0 job(s)." in text
+    assert to == ["lead"] and "failed (exit 3)." in text
+    assert "Held behind it: 1 job(s), first k." in text
     assert "Run log:" in text
+    assert find("k").reason == "after-failed j"
     comms2 = Comms()
     run_tick(usage, comms=comms2)
     assert comms2.sent == []
@@ -1058,13 +1155,180 @@ def test_wall_clock_reads_blocked_and_done_before_continuing(
     assert (new.state, new.reason) == expected
 
 
-def test_a_non_zero_end_at_the_limit_is_a_cut_off(usage, brief, tmp_path):
+def test_an_unidentified_non_zero_end_at_the_limit_is_a_cut_off(
+        usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     usage.at_limit = {HARNESS_A}
     end_row(job.request_id, 1)
     run_tick(usage, launcher=Launcher())
     job = find("j")
     assert job.runs[0]["end"]["outcome"] == "cut-off"
+
+
+def test_a_rate_limited_brief_retries_after_backoff_then_completes(
+        usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--harness", HARNESS_B)
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    start = datetime.now(timezone.utc)
+    run_tick(usage, launcher, at=start)
+    job = find("j")
+    write_brief_result(job.request_id, "error", "429 Too Many Requests")
+    handoff = tick.handoff_path(job, job.last_run)
+    handoff.write_text("state: left\n\nstale work from the failed attempt\n")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher, at=start)
+    job = find("j")
+    assert job.state == "waiting" and job.reason.startswith("backoff c1 until ")
+    assert len(job.runs) == 1 and find("k").state == "waiting"
+    run_tick(usage, launcher, at=start + timedelta(seconds=59))
+    assert len(find("j").runs) == 1
+    run_tick(usage, launcher, at=start + timedelta(seconds=60))
+    job = find("j")
+    assert job.state == "running" and len(job.runs) == 2
+    assert "handoff" not in launcher.requests[-1].typed, "a retry starts its brief afresh"
+    write_brief_result(job.request_id, "answer")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher, at=start + timedelta(seconds=61))
+    assert find("j").state == "done"
+    assert find("k").state == "running", "the completed brief reset the lane backoff"
+    conn = store.connect()
+    try:
+        retries = [e for e in queue_store.events(conn, job.seq) if e.kind == "retry"]
+    finally:
+        conn.close()
+    assert [(e.detail["attempt"], e.detail["delay_s"], e.detail["error"])
+            for e in retries] == [(1, 60, "429 Too Many Requests")]
+
+
+def test_six_rate_limited_attempts_fail_and_hold_the_lane_at_the_cap(
+        usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--harness", HARNESS_B)
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    now = datetime.now(timezone.utc)
+    run_tick(usage, launcher, at=now)
+    delays = [60, 120, 240, 480, 900]
+    for attempt in range(1, 7):
+        job = find("j")
+        error = f"HTTP 429 Too Many Requests, attempt {attempt}"
+        write_brief_result(job.request_id, "error", error)
+        end_row(job.request_id, 0)
+        comms = Comms()
+        run_tick(usage, launcher, comms=comms, at=now)
+        job = find("j")
+        if attempt == 6:
+            assert (job.state, job.reason) == ("failed", "brief-failed")
+            assert error in comms.sent[0][2]
+            assert find("k").state == "waiting"
+            break
+        assert job.state == "waiting"
+        now += timedelta(seconds=delays[attempt - 1])
+        run_tick(usage, launcher, at=now)
+        assert find("j").state == "running"
+    conn = store.connect()
+    try:
+        retries = [e for e in queue_store.events(conn, job.seq) if e.kind == "retry"]
+        backoffs = [e for e in queue_store.events(conn, job.seq)
+                    if e.kind == "lane-backoff"]
+        until = tick.lane_backoff(conn, "c1", at=now)
+    finally:
+        conn.close()
+    assert [e.detail["delay_s"] for e in retries] == delays
+    assert [e.detail["delay_s"] for e in backoffs] == [*delays, 900]
+    assert until == now + timedelta(seconds=900)
+    run_tick(usage, launcher, at=now + timedelta(seconds=899))
+    assert find("k").state == "waiting"
+    run_tick(usage, launcher, at=now + timedelta(seconds=900))
+    assert find("k").state == "running"
+
+
+def test_a_later_turn_error_from_the_adapter_settles_failed(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    write_later_result(job.request_id, "error", "the tool server crashed")
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["error"]) == (
+        "failed", "turn-failed", "the tool server crashed")
+
+
+@pytest.mark.parametrize("handoff_state", ["done", "left"])
+def test_a_plain_harness_error_takes_precedence_over_its_hand_off(
+        usage, brief, tmp_path, handoff_state):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text(f"state: {handoff_state}\n")
+    write_run_log(job.request_id, "API Error: 529 overloaded\n")
+    end_row(job.request_id, 1)
+    now = datetime.now(timezone.utc)
+    run_tick(usage, at=now)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "waiting", "backoff a1 until " + store.stamp(now + timedelta(seconds=60)),
+        "rate-limited")
+
+
+def test_an_ordinary_nonzero_exit_takes_precedence_over_a_left_hand_off(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text("state: left\n")
+    write_run_log(job.request_id, "")
+    end_row(job.request_id, 1)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "failed", "exit 1", "exit 1")
+
+
+def test_a_wrapped_host_stopped_before_its_brief_fails(usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    run_tick(usage, launcher)
+    job = find("j")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, launcher, comms=comms)
+    assert (find("j").state, find("j").reason) == ("failed", "brief-failed")
+    assert "host stopped before its first turn completed" in comms.sent[0][2]
+
+
+def test_a_later_turn_error_fails_after_the_brief_completed(usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B, "--notify", "lead")
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    run_tick(usage, launcher)
+    job = find("j")
+    write_later_result(job.request_id, "error", "the tool server crashed")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, launcher, comms=comms)
+    assert (find("j").state, find("j").reason) == ("failed", "turn-failed")
+    assert "turn-failed: the tool server crashed" in comms.sent[0][2]
+
+
+def test_server_overloaded_after_the_brief_retries_from_sixty_seconds(
+        usage, brief, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_B)
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    now = datetime.now(timezone.utc)
+    run_tick(usage, launcher, at=now)
+    job = find("j")
+    write_later_result(job.request_id, "error", "server_overloaded: model is at capacity")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher, at=now)
+    job = find("j")
+    conn = store.connect()
+    try:
+        [retry] = [event for event in queue_store.events(conn, job.seq)
+                   if event.kind == "retry"]
+    finally:
+        conn.close()
+    assert job.state == "waiting" and retry.detail["delay_s"] == 60
 
 
 def test_a_run_lost_once_continues_and_twice_fails(usage, brief, tmp_path):

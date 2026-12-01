@@ -7,12 +7,18 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import dataclass, field
 
 import pytest
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S
 
-from moxi_launcher import (children, firing, first, fork, listen_children, listeners, live,
-                           store)
+from launcher_fake_harness import Harness
+from moxi_launcher import (api, children, firing, first, fork, listen_children, listeners,
+                           live, presets, slots, store, targets)
+from moxi_launcher.api import LaunchRequest
 
 turns = first.turns_api(quiet=True)
 if turns is None:
@@ -154,6 +160,33 @@ def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
         == ("p1", "fix the bug", "sub", None)
     second = listen_children.prompt(prompt())
     assert second[0].invocation != fired.invocation
+
+
+def test_an_own_prompt_fires_a_child_recorded_by_a_real_launch(
+        conn, started, tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    Harness.on_path(tmp_path, monkeypatch)
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        '[child.probe]\ntarget = ["slot"]\ntrigger = "prompt-submit"\n'
+        'lifetime = "until-report"\nbrief = "look"\n', encoding="utf-8")
+    monkeypatch.setattr(slots, "links", lambda name: name in {"slots", "turns"})
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: None)
+    monkeypatch.setattr(targets, "_execve", lambda command, argv, env: None)
+    here = os.getcwd()
+    try:
+        api.launch(LaunchRequest(cwd=str(work), request_id="p1", session_id=PARENT_SID,
+                                 actor="ann", children=("probe",)))
+    finally:
+        os.chdir(here)
+    recorded = store.get(conn, "p1")
+    assert recorded is not None and recorded.values["children"][0]["preset"] == "probe"
+    out = listen_children.prompt(prompt())
+    assert len(out) == 1 and out[0].child == "probe"
+    [job] = started["jobs"]
+    assert job.child == recorded.values["children"][0]
 
 
 def test_a_prompt_not_the_persons_fires_only_own_and_deliveries(conn, started):
@@ -447,8 +480,8 @@ class FakeComms:
 class Started:
     """`fork.start`, recorded: answers a launch `outcome`, or raises `error`."""
 
-    def __init__(self, exit_code=0, error=None, reason=None):
-        self.exit_code, self.error, self.reason = exit_code, error, reason
+    def __init__(self, exit_code=0, error=None, reason=None, pid=None):
+        self.exit_code, self.error, self.reason, self.pid = exit_code, error, reason, pid
         self.calls: list = []
 
     def __call__(self, session_id, **kw):
@@ -458,6 +491,7 @@ class Started:
         result = type("Result", (), {"exit_code": self.exit_code,
                                      "request_id": kw["request_id"],
                                      "session_id": CHILD_SID, "reason": self.reason,
+                                     "pid": self.pid,
                                      "line": "launch failed"})()
         return result, session_id
 
@@ -510,6 +544,36 @@ def test_a_launch_that_fails_revokes_the_grant_it_was_given(conn, start):
         firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
     assert str(caught.value) in ("slot 3 is held", "the harness did not start")
     assert comms.calls[-1] == ("revoke", "g-new")
+
+
+def test_a_failed_launch_with_a_process_is_ended(conn):
+    named_parent(conn)
+    comms = FakeComms()
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def start(session_id, **kw):
+        child_launch(conn, kw["request_id"], grant="g-new")
+        ident = proc.identity(process.pid)
+        store.set_state(conn, kw["request_id"], "started", pid=process.pid,
+                        pid_started=ident.started)
+        store.set_state(conn, kw["request_id"], "failed", reason="screen-not-answered")
+        result = type("Result", (), {"exit_code": 1, "request_id": kw["request_id"],
+                                     "session_id": CHILD_SID,
+                                     "reason": "screen-not-answered",
+                                     "pid": process.pid, "line": "launch failed"})()
+        return result, session_id
+
+    try:
+        with pytest.raises(firing.LaunchFailed, match="screen-not-answered"):
+            firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
+        assert process.wait(timeout=PROC_WAIT_S) is not None
+        assert comms.calls[0][:3] == ("grant", "builder@acme", "sub")
+        assert comms.calls[-1] == ("revoke", "g-new")
+        [ended] = store.exits_log(conn)
+        assert ended.verdict == "exited" and ended.request_id == comms.calls[0][3]
+    finally:
+        if process.poll() is None:
+            process.kill()
 
 
 def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn):

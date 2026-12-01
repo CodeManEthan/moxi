@@ -361,7 +361,7 @@ class TurnEnded(_Notification):
 
     `deliveries` holds every delivery the turn took: the opening one first (`opened`),
     then each steered one in the order taken (`steered`). `command` is as on
-    `TurnStarted`.
+    `TurnStarted`. `error` is the harness's one-line error when it supplied one.
     """
 
     METHOD = "turn.ended"
@@ -372,6 +372,7 @@ class TurnEnded(_Notification):
     outcome: str
     deliveries: tuple[DeliveryRef, ...] = ()
     command: str | None = None
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -520,7 +521,8 @@ class Ended(_Value):
     """The turn that took a delivery ended, with its outcome (one of `OUTCOMES`) and
     `answer`, the turn's final text: on Claude Code the assistant's final visible text,
     on Codex the turn's last agent message; None when the turn had no text, on either
-    harness, and where the harness gave none."""
+    harness, and where the harness gave none. `error` is the harness's one-line error
+    when it supplied one."""
 
     KIND = "ended"
     turn_id: str | None
@@ -528,6 +530,7 @@ class Ended(_Value):
     delivery: str | None = None
     ref: str | None = None
     answer: str | None = None
+    error: str | None = None
 
 
 @dataclass(frozen=True)

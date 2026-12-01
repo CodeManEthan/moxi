@@ -340,7 +340,7 @@ def test_the_upstream_reopens_once_50_ms_after_the_union_last_changed():
         loop = asyncio.get_running_loop()
         now = [loop.time()]
         loop.time = lambda: now[0]
-        upstream = push_mod.REOPEN_AFTER
+        reopen_after = push_mod.REOPEN_AFTER
 
         async def until(done, what):
             for _ in range(500):
@@ -355,30 +355,21 @@ def test_the_upstream_reopens_once_50_ms_after_the_union_last_changed():
             for _ in range(50):
                 await asyncio.sleep(0)
 
-        def reopen_at(at):
-            held = push.upstream("fx")
-            timer = None if held is None else held.timer
-            return timer is not None and abs(timer.when() - at) < 1e-6
-
-        push, client = fake_push()
-        readers = []
-        for topics in ("fx.one", "fx.two", "fx.three"):
-            readers.append(Reader(push, ask(topics)).start())
-            await until(lambda: reopen_at(now[0] + upstream), f"{topics} moves the reopen")
+            await until(lambda: reopen_at(now[0] + reopen_after), f"{topics} moves the reopen")
             await later(0.02)
         # 30 ms before the reopen is due: more than the one clock step (15.6 ms) by which
         # asyncio fires a timer early on Windows.
         assert client.requests == [], "the last change was 20 ms ago"
-        await later(upstream - 0.02)
+        await later(reopen_after - 0.02)
         await until(lambda: client.requests, "the reopen")
         assert client.requests == [("fx", "/api/events?topics=one,three,two")]
 
         readers[2].leave()
-        await readers[2].task
-        await until(lambda: reopen_at(now[0] + upstream), "the leave moves the reopen")
+        await finished(readers[2].task, "the third reader ends")
+        await until(lambda: reopen_at(now[0] + reopen_after), "the leave moves the reopen")
         await later(0.02)
         assert len(client.requests) == 1
-        await later(upstream - 0.02)
+        await later(reopen_after - 0.02)
         await until(lambda: len(client.requests) == 2, "the second reopen")
         assert client.requests[-1] == ("fx", "/api/events?topics=one,two")
         await until(lambda: len(client.live()) == 1 and client.open[0].closed,
@@ -388,7 +379,7 @@ def test_the_upstream_reopens_once_50_ms_after_the_union_last_changed():
         assert [data["state"] for _, data in states] in (["up"], ["starting", "up"])
         for reader in readers[:2]:
             reader.leave()
-            await reader.task
+            await finished(reader.task, "the reader ends")
 
     run(body)
 

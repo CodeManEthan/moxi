@@ -141,10 +141,15 @@ class FakeClient:
             return {"data": data}
         raise AssertionError(f"unexpected app-server call {method}")
 
-    def complete(self, status="completed"):
+    def complete(self, status="completed", *, error=None, error_info=None):
         turn_id, self.live_turn = self.live_turn, None
+        turn = {"id": turn_id, "status": status}
+        if error is not None:
+            turn["error"] = {"message": error}
+            if error_info is not None:
+                turn["error"]["codexErrorInfo"] = error_info
         self.on_notification(
-            "turn/completed", {"turn": {"id": turn_id, "status": status}}, None
+            "turn/completed", {"turn": turn}, None
         )
 
     def status(self, kind):
@@ -1532,6 +1537,30 @@ def test_an_interrupt_ends_the_turn_at_its_completion_not_at_the_ping(
         assert not endpoint.facts().turn_open
     finally:
         end_endpoint(endpoint)
+
+
+def test_a_failed_turn_reports_the_codex_error(turns_env):
+    endpoint, _harness, app = _host(turns_env)
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    events = []
+    watcher = threading.Thread(target=lambda: events.extend(session.watch()), daemon=True)
+    watcher.start()
+    try:
+        delivery = session.deliver("first", only_if_idle=True)
+        assert delivery.wait_started(2).turn_id == "turn-1"
+        app.complete("failed", error="Selected model is at capacity.",
+                     error_info="server_overloaded")
+        ended_delivery = delivery.wait_ended(2)
+        assert ended_delivery.error == \
+            "Selected model is at capacity. (server_overloaded)"
+        wait_for(lambda: any(type(event).__name__ == "TurnEnded" for event in events),
+                 timeout=2)
+        ended = next(event for event in events if type(event).__name__ == "TurnEnded")
+        assert (ended.outcome, ended.error) == (
+            "error", "Selected model is at capacity. (server_overloaded)")
+    finally:
+        end_endpoint(endpoint)
+        watcher.join(2)
 
 
 def test_codex_going_idle_without_completing_ends_the_turn_after_the_grace(

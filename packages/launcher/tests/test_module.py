@@ -30,7 +30,7 @@ def test_the_launcher_loads_present(found):
 def test_it_declares_its_optional_links_as_extras(found):
     assert set(found.optional) == {"turns", "comms", "slots", "projects", "ui", "notes",
                                    "cache", "usage", "sessions", "memory", "connector",
-                                   "secrets", "fleet"}
+                                   "secrets", "fleet", "loadout"}
     extras = set(metadata.distribution("moxi-launcher").metadata.get_all("Provides-Extra"))
     assert set(found.optional) == extras
 
@@ -53,6 +53,7 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("catalog.codex", "off"),
                                                        ("catalog.grok", "off"),
                                                        ("catalog.muse", "off"),
+                                                       ("catalog.antigravity", "off"),
                                                        ("queue.path", "off")]
 
 

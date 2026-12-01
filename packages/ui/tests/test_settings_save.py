@@ -398,7 +398,8 @@ def test_the_save_answer_holds_its_declared_shape():
     keys = [_key("count", "int", 3, 1)]
     result, _ = _save_one("count", "5", was="3", keys=keys)
     project({"saved_at": 1.5, "results": [result]},
-            settings.ROUTES[-1].shape, strict=True)
+            next(route for route in settings.ROUTES if route.path == "/api/settings/save").shape,
+            strict=True)
 
 
 # --- a table's keys ---------------------------------------------------------------------------

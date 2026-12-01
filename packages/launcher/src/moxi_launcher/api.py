@@ -167,8 +167,9 @@ from moxi import exit as exits
 from moxi import files
 from moxi import modules as moxi_modules
 from moxi import store as core_store
+from moxi import terminal
 
-from . import (catalog, compose, first, handoffs, headless, identity, live, names, parks,
+from . import (catalog, compose, fence, first, handoffs, headless, identity, live, names, parks,
                presets, recycle, slots, store, targets, waiter)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
@@ -416,7 +417,7 @@ class LaunchResult:
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
-           warn: Callable[[str], None] | None = None) -> LaunchResult:
+           warn: Callable[[str], None] | None = None, page: bool = False) -> LaunchResult:
     """Launch what `request` asks for. Raises a refusal, with nothing written, before the
     row; returns the row's outcome after it. See the module's text for the order.
 
@@ -431,6 +432,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     if known is not None:
         return _stored(known)
     resolved = _resolve(request, env)
+    _person_only(request, resolved, page=page)
     if resolved.target == "slot":
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
@@ -604,6 +606,32 @@ def _resolve(request, env: Mapping[str, str] | None = None):
     if getattr(request, "replay", False):
         return _replayed(request)
     return presets.resolve(request, env=env)
+
+
+def _person_only(request, resolved, *, page: bool) -> None:
+    """Apply the last person-only check before a launch writes anything."""
+    if not fence.person_only(resolved.harness):
+        return
+    if (getattr(request, "replay", False) or getattr(request, "filled", ())
+            or getattr(request, "declaration", None) is not None):
+        fence.refuse_person_only(resolved.harness)
+    if resolved.target not in fence.PAGE_TARGETS:
+        fence.refuse_person_only(resolved.harness)
+    if page:
+        fence.refuse_page_request(
+            resolved.harness,
+            seat=getattr(request, "seat", None),
+            project_preset=getattr(request, "project_preset", None),
+            values=getattr(request, "typed", None),
+            extra=getattr(request, "extra", ()),
+            left_out=getattr(request, "left_out", ()),
+            filled=getattr(request, "filled", ()),
+        )
+        if terminal.agent() is not None:
+            fence.refuse_person_only(resolved.harness)
+        return
+    if not terminal.keyboard() or terminal.agent() is not None:
+        fence.refuse_person_only(resolved.harness)
 
 
 def _named(request, resolved, env: Mapping[str, str] | None = None):
@@ -1322,7 +1350,7 @@ __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_E
            "LaunchResult", "NoDirectory", "Refusal", "ReplayRequest", "Replayed", "Running",
            "ScratchRecycle", "ScratchRoot", "check", "child_env", "exit_code", "exit_session", "fork",
            "launch", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
-           "release_hold", "running", "settable_rows", "slots_here"]
+           "release_hold", "running", "settable_rows", "slots_here", "turn_result_path"]
 
 
 #: What `end_headless` did (`headless.Ended`), and its outcomes.
@@ -1346,6 +1374,17 @@ def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
     """Interface 4: the run log of the launch `request_id`, where a headless launch's
     output goes. Its path, whether or not it exists yet."""
     return targets.run_log(request_id, env)
+
+
+def turn_result_path(request_id: str | None = None,
+                     env: Mapping[str, str] | None = None) -> Path | None:
+    """Interface 4: the latest harness-turn result for `request_id`, or for the launch
+    in the current environment when omitted. None when that environment names none."""
+    from . import brief
+
+    source = os.environ if env is None else env
+    found = request_id or source.get(REQUEST_ENV)
+    return brief.result_path(found, env) if found else None
 
 
 def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> Ended:

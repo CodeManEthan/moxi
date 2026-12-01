@@ -52,7 +52,7 @@ from pathlib import Path
 
 from moxi import store
 
-from . import builds, decisions, folders, log, paths, questions, state, versions
+from . import builds, decisions, folders, log, paths, questions, since, state, versions
 from .errors import NoLog, Unreadable
 
 #: The schema, one step per version of it (`moxi.store.migrate`). A step is never
@@ -111,7 +111,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 30
+DERIVED = 33
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -138,6 +138,9 @@ BUILD = "build"
 #: round's flow puts no decision to the operator (`not_ratified`), None when it does.
 WAIT = "wait"
 DECISION = "decision"
+#: And each ruling that stands, one replaced or taken back aside: the rulings an open
+#: question shows as made since it was asked (`since`).
+STANDING = "standing"
 
 
 def _step(folded: state.State):
@@ -162,8 +165,8 @@ def _stages(folded: state.State):
 
 
 def _waits(folded: state.State):
-    # The waiting items' module marks one done through the write path, which updates
-    # the index: it too is loaded when a log is first read.
+    # The waiting items' module marks one done or misfiled through the write path,
+    # which updates the index: it too is loaded when a log is first read.
     from . import waits
     return waits.items(folded)
 
@@ -172,7 +175,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     QUESTION: questions.waiting, STAGE: _stages, VERSION: versions.newest,
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
-    DECISION: decisions.items}
+    DECISION: decisions.items, STANDING: since.standing}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -622,7 +625,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
-           "BUILD",
+           "BUILD", "WAIT", "DECISION", "STANDING",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "landings", "usable",
            "disagreements"]

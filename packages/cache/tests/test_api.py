@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import modules
+from moxi import modules, paths as core_paths
 from moxi.config import Schema
 from moxi_cache import api, claude, clock, module, timer
 from moxi_sessions import api as sessions_api
@@ -63,13 +63,14 @@ def test_the_read_signature_is_fixed():
     assert list(inspect.signature(api.open_store).parameters) == ["learn"]
 
 
-def test_projects_root_is_sessions_rule_re_exported(tmp_path):
+def test_projects_root_is_sessions_rule_re_exported(tmp_path, monkeypatch):
+    monkeypatch.setattr(core_paths, "_WINDOWS", False)
     env = {"HOME": "/home/someone"}
-    assert api.projects_root(env) == str(Path("/home/someone/.claude/projects"))
+    assert Path(api.projects_root(env)) == Path("/home/someone/.claude/projects")
     env = {"HOME": "/home/someone", "CLAUDE_CONFIG_DIR": "~/elsewhere"}
-    assert api.projects_root(env) == str(Path("/home/someone/elsewhere/projects"))
-    assert api.projects_root(env) == str(sessions_api.projects_root(env))
-    assert api.projects_root(None) == str(claude_config() / "projects")
+    assert Path(api.projects_root(env)) == Path("/home/someone/elsewhere/projects")
+    assert Path(api.projects_root(env)) == sessions_api.projects_root(env)
+    assert Path(api.projects_root(None)) == claude_config() / "projects"
 
 
 def test_an_unknown_harness_reads_no_cache():
@@ -129,8 +130,8 @@ def test_the_tiers_are_one_hour_and_five_minutes():
     assert claude.TIER_5M == ("cache_creation_5m_input_tokens", 300)
 
 
-def test_the_version_is_0_1_7():
-    assert metadata.version("moxi-cache") == "0.1.7"
+def test_the_version_is_0_1_8():
+    assert metadata.version("moxi-cache") == "0.1.8"
     assert module.INTERFACES == frozenset({1})
 
 
