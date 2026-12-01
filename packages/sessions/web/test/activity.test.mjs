@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  bgWords, chatOnly, chatPressed, countsOf, DEFAULT_LEVELS, deliveryWords, firstLine, freshKeys, hideOnly, hookWords, JUST_THE_CHAT,
-  KINDS, kindOf, LEVEL_CHOICES, levelOf, loadedFrom, mailKind, mailPath, namedPath, openQuestions, parseLevels, parseMailPage, parseNamed,
+  bgWords, chatOnly, chatPressed, countsOf, DEFAULT_LEVELS, deliveryWords, firstLine, freshKeys, hideOnly, hooksPath, hookWords,
+  JUST_THE_CHAT, keptCut, KINDS, kindOf, parseKept, LEVEL_CHOICES, levelOf, loadedFrom, mailKind, mailPath, namedPath, openQuestions, parseLevels, parseMailPage, parseNamed,
   parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, showOnly, spanBounds, startHooksOf, startWords, threadOf,
   toolsWords, toWords,
 } from "../src/activity.ts";
@@ -13,7 +13,7 @@ let line = 0;
 const row = (kind, fields = {}) => ({ kind, raw_kind: kind, at: { line: ++line, offset: line * 100 }, unknown: [], ...fields });
 const say = (writer, role, text, time, fields = {}) => row("message", { role, text, writer, time, ...fields });
 const facts = (rows, over = {}) => ({
-  rows, items: rows.map(itemOf), atStart: false, startHooks: null, mail: null, operators: new Set(["you@desk"]),
+  rows, items: rows.map(itemOf), atStart: false, startHooks: null, kept: null, mail: null, operators: new Set(["you@desk"]),
   named: null, subagents: null, ...over,
 });
 const mail = (id, at, author, to, over = {}) => ({
@@ -96,6 +96,59 @@ test("start hooks that carry the first turn's id are still only the start item, 
   const thread = threadOf(facts(rows, { atStart: true, startHooks: hooks }));
   assert.deepEqual(thread.map((item) => item.type), ["start", "tools", "record", "record", "hook"]);
   assert.equal(thread[4].row.time, 200);
+});
+
+const kept = (callId, at, over = {}) => ({
+  at, event: "tool.execute.before", tool: "bash", tool_use_id: callId, outcome: "refused", text: "no", text_bytes: 2, ...over,
+});
+
+test("a hook result turns kept follows its call's result, or its call where no result is read, and splits the run", () => {
+  const rows = [
+    say("person", "user", "go", 100, { turn_id: "p1" }),
+    row("tool_call", { name: "bash", call_id: "c1", writer: "model", time: 101 }),
+    row("tool_result", { call_id: "c1", is_error: true, time: 102 }),
+    row("tool_call", { name: "read", call_id: "c2", writer: "model", time: 103 }),
+    row("tool_result", { call_id: "c2", time: 104 }),
+    row("tool_call", { name: "bash", call_id: "c3", writer: "model", time: 105 }),
+    say("model", "assistant", "done", 106),
+  ];
+  const thread = threadOf(facts(rows, { kept: [kept("c1", 101.5), kept("c3", 105.5)] }));
+  assert.deepEqual(thread.map((item) => item.type), ["record", "tools", "kept", "tools", "kept", "record"]);
+  assert.deepEqual(thread[1].items.map((item) => item.type), ["call", "result"]);
+  assert.deepEqual(thread[3].items.map((item) => item.type), ["call", "result", "call"]);
+  assert.equal(kindOf(thread[2]), "hook");
+  assert.equal(thread[2].key, "kept:c1:101.5");
+  assert.equal(countsOf(thread).hook, 2);
+});
+
+test("a kept hook result whose call isn't read is placed by its time inside the records' span, and none before it", () => {
+  const rows = [say("person", "user", "go", 100, { turn_id: "p1" }), say("model", "assistant", "done", 110)];
+  const thread = threadOf(facts(rows, { kept: [kept("gone", 90), kept("c9", 105)] }));
+  assert.deepEqual(thread.map((item) => item.type), ["record", "kept", "record"]);
+  assert.equal(thread[1].hook.tool_use_id, "c9");
+  assert.deepEqual(threadOf(facts(rows, { kept: [] })).map((item) => item.type), ["record", "record"]);
+});
+
+test("turns' kept hook results are read since a time, and an answer that isn't one gives nothing", () => {
+  assert.equal(hooksPath("opencode", "ses_1", 100.5), "api/hooks?harness=opencode&session_id=ses_1&since=100.5");
+  assert.equal(hooksPath("opencode", "a b", null), "api/hooks?harness=opencode&session_id=a+b");
+  const record = { at: 5, harness: "opencode", session_id: "s", agent_id: null, event: "tool.execute.before", tool: "bash",
+                   tool_use_id: "c1", outcome: "refused", text: "no", text_bytes: 2 };
+  assert.deepEqual(parseKept({ records: [record, { ...record, at: "x" }, { ...record, tool_use_id: null }] }),
+                   [{ at: 5, event: "tool.execute.before", tool: "bash", tool_use_id: "c1", outcome: "refused", text: "no",
+                      text_bytes: 2 }]);
+  assert.equal(parseKept({ records: [{ ...record, text: null }] })[0].text, null);
+  assert.equal(parseKept({ state: "error" }), null);
+  assert.equal(parseKept(null), null);
+});
+
+test("a kept refusal names its tool, and a cut text says where it was cut and how big it was", () => {
+  assert.equal(hookWords(kept("c1", 1)), "tool.execute.before refused bash");
+  assert.equal(hookWords({ ...kept("c1", 1), tool: null }), "tool.execute.before refused");
+  assert.equal(keptCut(kept("c1", 1)), null);
+  const text = "é".repeat(8000);
+  assert.equal(keptCut(kept("c1", 1, { text, text_bytes: 20_000 })), "cut at 8,000 characters of 19.5 KB");
+  assert.equal(keptCut(kept("c1", 1, { text: null, text_bytes: 12_700 })), null);
 });
 
 test("mail is drawn by time among the records, only inside its span and the records' span", () => {
@@ -188,6 +241,8 @@ test("what a read brings the first time it is drawn is not new; what a later rea
   assert.deepEqual([...freshKeys(items, seen, 100, new Set(["mail", "yours", "round", "question"]))], ["r"]);
   assert.deepEqual([...freshKeys(items, seen, 100, new Set(["round", "question"]))], ["r", "mail:1", "mail:2"]);
   assert.deepEqual([...freshKeys(items, seen, 100)], ["r", "mail:1", "mail:2", "round:a", "q:a"]);
+  const hooks = [item("record", "r", 210), item("kept", "kept:c1:220", 220)];
+  assert.deepEqual([...freshKeys(hooks, seen, 100, new Set(["kept"]))], ["r"]);
 });
 
 test("a subagent's start and end are Background items where the harness says them", () => {
