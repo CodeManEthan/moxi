@@ -21,8 +21,8 @@ from test_page_launch import Spawned, requested, row
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, catalog, first, job, pagehandlers, presets, slots, store,
-                           targets)
+from moxi_launcher import (api, catalog, first, job, pagehandlers, presets, resume, slots,
+                           store, targets)
 
 TESTS = Path(__file__).resolve().parent
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
@@ -348,30 +348,35 @@ def test_the_pages_past_sessions_can_read_one_launch_by_request():
 
     _, paged, _ = get("/api/sessions", "limit=1")
     _, requested, _ = get("/api/sessions", "request=r2")
+    _, by_session, _ = get("/api/sessions", f"session={OTHER}")
 
-    assert requested["sessions"] == paged["sessions"]
+    assert requested["sessions"] == paged["sessions"] == by_session["sessions"]
     entry = requested["sessions"][0]
     assert (entry["session_id"], entry["live"], entry["resumable"]) == (OTHER, False, True)
+    # One-entry reads go through resume.entry; resume does not overload "session" for a request id.
+    assert not hasattr(resume, "session")
 
 
 def test_the_pages_past_sessions_unknown_request_is_empty():
     seed()
 
     status, said, _ = get("/api/sessions", "request=missing")
-
     assert status == 200 and said["sessions"] == []
+    status, blank, _ = get("/api/sessions", "request=%20")
+    assert status == 200 and blank["sessions"] == []
 
 
-@pytest.mark.parametrize("query", [
-    "request=r1&limit=1",
-    "request=r1&before=2026-01-02T00:00:00.000000Z",
+@pytest.mark.parametrize("query, prefix", [
+    ("request=r1&limit=1", "request is asked alone"),
+    ("request=r1&before=2026-01-02T00:00:00.000000Z", "request is asked alone"),
+    (f"request=r1&session={SID}", "session is asked alone"),
 ])
-def test_the_pages_past_sessions_request_must_be_alone(query):
+def test_the_pages_past_sessions_request_must_be_alone(query, prefix):
     seed()
 
     status, said, _ = get("/api/sessions", query)
 
-    assert status == 422 and said["refused"].startswith("request is asked alone")
+    assert status == 422 and said["refused"].startswith(prefix)
 
 
 def test_the_pages_past_sessions_request_keeps_ended_and_live_resumable_values():

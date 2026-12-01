@@ -599,6 +599,7 @@ def test_a_launch_carries_its_name_model_and_effort_as_the_running_launches_do(c
     # One launch asked by its id carries the same.
     _, said, _ = get("/api/launches", "request=r4")
     assert said["launches"][0]["name"] == "kestrel-helper"
+    assert not hasattr(pagehandlers, "_recorded")
 
 
 def test_launches_page_on_by_limit_and_before(conn):
