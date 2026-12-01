@@ -10,6 +10,8 @@
 - `moxi-dev timed show` names a machine's newest tick and each result's run in the
   core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
   and `--json` keep their UTC stamps.
+- The tick's `TICK_VERSION` is 3: run `moxi-dev timed schedule` again on each machine
+  to copy the new tick in.
 - The test kit derives built-in harness home variables, relative default folders and tool
   marks from the core harness table. `GROK_HOME` now points under each test's fenced home,
   and the run-level clear removes every built-in row's home variable and mark in addition

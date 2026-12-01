@@ -56,7 +56,7 @@ try:
 except ImportError:                     # Windows: `show` reads the numbers below there
     fcntl = None
 
-TICK_VERSION = 2
+TICK_VERSION = 3
 TICK_FORMAT = 1
 STAMP_FORMAT = 1
 SCHEDULE_FORMAT = 1

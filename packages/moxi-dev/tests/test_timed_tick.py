@@ -774,7 +774,7 @@ def test_tick_imports_nothing_outside_the_standard_library():
 
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (2, "eb2aa367c8f081594a06ef04986cf11c83d5ee2b69287df0f0b46672a0c0b01e")
+TICK_DIGEST = (3, "98557d09a32a0607b167c29d219eb56b06853c8410b67d7d8708d39a3915616f")
 
 
 def test_tick_py_is_pinned_beside_its_version():
