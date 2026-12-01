@@ -2,6 +2,7 @@
 
     GET /api/sessions   every session turns can reach, now, with the server's `now`
     GET /api/shells     running Codex shell tails for one live session
+    GET /api/hooks      kept OpenCode hook results for one session
     GET /api/events     the stream; its one topic, `sessions`, is the same list without
                         `now`, sent whole at each change
 
@@ -45,6 +46,20 @@ _MAYBE_WHEN = lb.Out("float", nullable=True)
 #: raised for, and `at`, wall-clock seconds.
 READY = lb.Out("table", nullable=True, items={"source": _MAYBE, "session_id": _MAYBE,
                                               "at": _MAYBE_WHEN})
+
+#: One OpenCode refusal turns' plugin kept. Only its text is marked for redaction.
+HOOK_RESULT = lb.Out("table", items={
+    "at": _WHEN,
+    "harness": _TEXT,
+    "session_id": _TEXT,
+    "agent_id": _MAYBE,
+    "event": _TEXT,
+    "tool": _TEXT,
+    "tool_use_id": _TEXT,
+    "outcome": _TEXT,
+    "text": lb.Out("string", mark="redact"),
+    "text_bytes": lb.Out("int"),
+})
 
 #: One observation of a session, `facts()`: null until the first read answers.
 #: `session_id` is the id the reading was taken under; `turn_started_at` is the open
@@ -161,6 +176,10 @@ LIST = {
 
 TOPIC = "sessions"
 
+#: The hook-results read accepts absent and unknown words so it can answer an empty list.
+HOOKS_QUERY = {key: lb.Field("string", required=False)
+               for key in ("harness", "session_id", "since")}
+
 
 def _target(name: str) -> str:
     return f"moxi_turns.pagehandlers:{name}"
@@ -182,10 +201,12 @@ PAGE = lb.Page(
                  returns={"now": _WHEN, **LIST}),
         lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
                  returns=SHELLS),
+        lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
+                 returns={"records": lb.Out("list", items=HOOK_RESULT)}),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={TOPIC: lb.Out("table", items=LIST)}),
     ),
 )
 
-__all__ = ["AGENT", "AGENTS", "BUDGET", "FACTS", "LIST", "PAGE", "REACH", "READY", "SESSION",
-           "SHELL", "SHELLS", "SHELLS_QUERY", "TOPIC"]
+__all__ = ["AGENT", "AGENTS", "BUDGET", "FACTS", "HOOKS_QUERY", "HOOK_RESULT", "LIST",
+           "PAGE", "REACH", "READY", "SESSION", "SHELL", "SHELLS", "SHELLS_QUERY", "TOPIC"]

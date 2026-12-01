@@ -360,9 +360,13 @@ adds `unanswered` for a command it wrote and got no answer to, and `not-exited` 
 - **Claude Code, `fork`.** The runner spawns a background fork of the main loop with a
   one-word warm-up task of its own, waits for the warm-up's answer (30 s at most), then
   sends `text` as the fork's first resumed round; that round's answer is the delivery's.
-  Claude Code announces a resumed round's answer to the main loop, which it does not do
-  for the first answer of a fork a plugin spawned, and the runner leaves that notice as
-  Claude Code sends it. A refused spawn reads `lost` `denied`. A warm-up with no answer in
+  The runner labels the fork with the line's `name`; a `fresh` line spawns a general
+  subagent with `text` as its prompt and no warm-up. Claude Code announces a resumed
+  round's answer to the main loop, which it does not do for the first answer of a fork
+  a plugin spawned, and the runner leaves that notice as Claude Code sends it, but for
+  a checked child fork (`drop_notice` on its line), whose notice it drops so the agent
+  reads the placed report once. A refused spawn reads `lost` `denied`. A warm-up with
+  no answer in
   30 s or one that ends other than with an answer, a task or round Claude Code does not
   deliver, and a round with no end within its bound (the asker's `round_timeout_ms`, or
   120 s when it set none) read `lost` `gone`. `fork.continue` sends
@@ -405,7 +409,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `shells` | `{}` | `{entries, complete, at}` |
 | `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?}` | `{delivery, ref, result?}` |
 | `steer` | `{text, ref?}` | `{delivery, ref, result?}` |
-| `fork` | `{text, by, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
+| `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
 | `fork.continue` | `{delivery, text, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
 | `wait` | `delivery` or `ref`, `until`, `timeout_ms` | `{result}` or `{pending: true}`, with `delivery` when asked by `ref` |
 | `ack` | `{ref}` | `{ref, removed}` |
@@ -420,6 +424,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
+| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?}` | `{state, end}` |
 | `report` | `{text}` | `{held, reason, invocation}` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
@@ -543,11 +548,16 @@ required); `ref`; `keep`, as `deliver`'s; `round_timeout_ms`, a number of millis
 0 and at most 2147483647 (about 24.8 days, the longest timer a runner keeps), or null: how
 long the harness's half waits for the fork's answer to its task before the fork reads
 `lost` `gone`. Absent or null, the harness's half waits its own default (120 s on Claude
-Code). An endpoint of an older turns ignores it, as it ignores any param it does not know,
-and waits its default. Needs `fork`.
+Code). `name` labels the agent in the session's agent list; `fresh` starts a subagent
+with no context instead of a fork; `report`, a child fork's check (`invocation`,
+`fields`, `references`, `tries`, `nothing_found`, `deliver_nothing_found`, `cwd`),
+makes the endpoint check each round's answer before it is returned, a refusal going
+back as the next round's text. An endpoint of an older turns ignores these, as it
+ignores any param it does not know, and waits its default. Needs `fork`.
 
-Starts a fork of the session's main loop: an agent that holds the session's conversation
-up to now and runs `text` as its task beside the main loop. It holds no slot and waits on
+Starts a fork of the session's main loop (or, `fresh`, a new subagent): an agent that
+holds the session's conversation up to now and runs `text` as its task beside the main
+loop. It holds no slot and waits on
 no turn: it is handed on at once, whatever turn runs, and a `deliver` or `steer` made
 while it runs goes as it would without it. The endpoint records it and answers as
 `deliver` does, `{delivery, ref, result?}`, with `result` present only when the session
@@ -778,7 +788,7 @@ joins it; one that comes later waits for it and then for one more settle, which 
 until then joins. So a call answers within 10 s, or within 20 s when it waited; a caller's
 request timeout is above 20 s (the library's `Session.mcp_reload` uses 22 s).
 
-### `report.accepted`, `report.ended`, `launched` and `invocation`
+### `report.accepted`, `report.ended`, `launched`, `invocation` and `invocation.register`
 
 The calls between endpoints that keep a child's invocation. A session that fires a child
 (a launcher's child preset at a prompt) holds an **invocation** for each firing: an id
@@ -813,6 +823,9 @@ changes nothing.
   `launched`.
 - `invocation {invocation}`: reads the invocation's `state` and `end` and writes nothing,
   so the process firing a newer child can wait for an earlier one's flight to end.
+- `invocation.register {invocation, child, hold?, wait_s?, launch_s?, lifetime?,
+  delivery?, late_report?}`: registers an invocation for a firing made outside a
+  prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an

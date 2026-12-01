@@ -23,14 +23,15 @@ import sys
 import textwrap
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import pytest
 
 from fake_harness import FakeHarness
 import moxi_turns as turns
-from moxi import ipc, modules
-from moxi_turns import client, page, pagehandlers, pagereader, protocol
+from moxi import files, ipc, modules
+from moxi_turns import client, hookresults, page, pagehandlers, pagereader, protocol
 from moxi_turns.results import Agent
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -360,7 +361,7 @@ def test_the_gate_matrix_passes():
 def test_the_page_has_two_reads_and_one_stream_and_no_act():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
-    assert list(routes) == ["/api/sessions", "/api/shells", "/api/events"]
+    assert list(routes) == ["/api/sessions", "/api/shells", "/api/hooks", "/api/events"]
     assert all(r["kind"] == "read" and not r["gateway"] for r in routes.values())
     assert not routes["/api/sessions"]["stream"]
     assert routes["/api/events"]["stream"]
@@ -369,11 +370,54 @@ def test_the_page_has_two_reads_and_one_stream_and_no_act():
                                                         "detail", "home", "reach", "sessions"]
     assert list(routes["/api/shells"]["query"]) == ["harness", "session"]
     assert list(routes["/api/shells"]["returns"]) == ["entries", "complete"]
+    assert list(routes["/api/hooks"]["returns"]) == ["records"]
+    hook_record = routes["/api/hooks"]["returns"]["records"]["items"]["items"]
+    assert list(hook_record) == ["at", "harness", "session_id", "agent_id", "event", "tool",
+                                 "tool_use_id", "outcome", "text", "text_bytes"]
+    assert {key: value["mark"] for key, value in hook_record.items()
+            if value.get("mark") is not None} == {"text": "redact"}
     assert routes["/api/events"]["topics"]["sessions"]["items"] == {
         key: value for key, value in routes["/api/sessions"]["returns"].items()
         if key != "now"}
     assert exported["budget"] == page.BUDGET
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
+
+
+def _hook_record(session_id: str, at: float, text: str, *, call_id: str) -> dict:
+    return {"at": at, "harness": "opencode", "session_id": session_id,
+            "agent_id": None, "event": "tool.execute.before", "tool": "bash",
+            "tool_use_id": call_id, "outcome": "refused", "text": text,
+            "text_bytes": len(text.encode())}
+
+
+def test_hooks_reads_both_generations_oldest_first_and_filters_session_and_since():
+    path = hookresults.record_path("opencode", "session/unsafe")
+    first = _hook_record("session/unsafe", 10.0, "first", call_id="c-1")
+    wrong = _hook_record("another", 11.0, "wrong", call_id="c-x")
+    second = _hook_record("session/unsafe", 12.0, "second", call_id="c-2")
+    def line_size(record):
+        return len((json.dumps(record, separators=(",", ":")) + "\n").encode())
+
+    generation_max = line_size(first) + line_size(wrong)
+    files.append_record(path, first, max_bytes=generation_max)
+    files.append_record(path, wrong, max_bytes=generation_max)
+    files.append_record(path, second, max_bytes=generation_max)
+
+    query = urllib.parse.urlencode({"harness": "opencode", "session_id": "session/unsafe",
+                                    "since": "9"}).encode()
+    status, data = run(get(served(), "/api/hooks", query))
+    assert status == 200
+    assert data == {"records": [first, second]}
+
+
+@pytest.mark.parametrize("query", [
+    {},
+    {"harness": "unknown", "session_id": "s-1"},
+    {"harness": "opencode", "session_id": ""},
+    {"harness": "opencode", "session_id": "missing"},
+])
+def test_hooks_unknown_or_malformed_queries_are_empty(query):
+    assert pagehandlers.hooks(type("Call", (), {"query": query})()) == {"records": []}
 
 
 def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():

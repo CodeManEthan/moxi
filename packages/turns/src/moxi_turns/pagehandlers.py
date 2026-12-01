@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import logging
+import math
 import threading
 import time
 from typing import Any
@@ -101,6 +102,26 @@ def shells(call: Any) -> dict[str, Any]:
             session.close()
 
 
+def hooks(call: Any) -> dict[str, Any]:
+    """`GET /api/hooks?harness=&session_id=&since=`: kept results for one session."""
+    from . import hookresults
+
+    harness = call.query.get("harness")
+    session_id = call.query.get("session_id")
+    if not isinstance(harness, str) or not isinstance(session_id, str) or not session_id:
+        return {"records": []}
+    raw_since = call.query.get("since")
+    since = None
+    if raw_since is not None:
+        try:
+            since = float(raw_since)
+        except (TypeError, ValueError):
+            return {"records": []}
+        if not math.isfinite(since):
+            return {"records": []}
+    return {"records": hookresults.read(harness, session_id, since=since)}
+
+
 async def events(call: Any) -> Any:
     """`GET /api/events`: the stream over the `sessions` topic."""
     return call.stream(_feed().topics)
@@ -158,4 +179,4 @@ def _feed() -> _Feed:
     return _feed_now
 
 
-__all__ = ["FIRST_S", "events", "sessions", "shells"]
+__all__ = ["FIRST_S", "events", "hooks", "sessions", "shells"]

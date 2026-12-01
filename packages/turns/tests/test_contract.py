@@ -155,6 +155,7 @@ METHODS = {
     "report.ended": (None, {"taken", "state", "end"}),
     "launched": (None, {"taken", "state", "end"}),
     "invocation": (None, {"state", "end"}),
+    "invocation.register": (None, {"state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
 }
 

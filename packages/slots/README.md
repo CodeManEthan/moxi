@@ -62,9 +62,11 @@ The first line installs `moxi`, the core. The repository lists the other modules
 ## Slots
 
 A slot is tmux session `slot-<n>`, n from 1 to 999, with an optional name. Its first
-window is a shell of its own; a launch runs in one run window. A window you open yourself
-is yours, and slots ignores it. A slot is `free` (no run window), `occupied` (the run
-pane is live), `ended` (the run pane is dead and its last screen stays), or `missing`
+window is a shell of its own; a launch runs in one run window, and when that run ends
+the slot switches to its shell window instead of showing the dead run pane. A window
+you open yourself is yours, and slots ignores it. A slot is `free` (no run window),
+`occupied` (the run pane is live), `ended` (the run pane is dead and its last screen
+stays), or `missing`
 (registered, but the session is gone, as after a reboot).
 
 `moxi slots list --json` and `moxi slots show --json` include `home_runs_shell`: whether
