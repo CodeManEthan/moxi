@@ -192,7 +192,7 @@ test("older pages pair launches and sessions on the same before and keep earlier
 
   const firstPage = pastByRequest([past("n2"), past("n1")]);
   const bothPages = pastByRequest([past("o2", { session_id: "s-o2" }), past("o1", { resumable: false })], firstPage);
-  const view = launchesView(up(newest), null, new Set(), older);
+  const view = launchesView(up(newest), null, TIMES, new Set(), older);
   const shown = view.rows.map((entry) => [entry.request, homeLaunch(entry, TIMES, NOW, bothPages).resume]);
   assert.deepEqual(shown, [["n2", "s-n2"], ["n1", "s-n1"], ["o2", "s-o2"], ["o1", null]]);
 
@@ -203,9 +203,9 @@ test("older pages pair launches and sessions on the same before and keep earlier
 });
 
 test("state transitions from running to ended and unseen launches trigger re-reads", () => {
-  const beforeView = launchesView(up([row("r1"), row("r2"), row("r3", { state: "spawning" })]), live("r1"));
+  const beforeView = launchesView(up([row("r1"), row("r2"), row("r3", { state: "spawning" })]), live("r1"), TIMES);
   const before = stateWords(beforeView.rows);
-  const afterView = launchesView(up([row("r1"), row("r2"), row("r3", { state: "failed" })]), live("r2"));
+  const afterView = launchesView(up([row("r1"), row("r2"), row("r3", { state: "failed" })]), live("r2"), TIMES);
   // r1 went running -> ended; r2 went ended -> running; r3 went spawning -> failed.
   assert.deepEqual(endedFromRunning(before, afterView.rows), ["r1"]);
 
