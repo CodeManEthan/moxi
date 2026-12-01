@@ -614,8 +614,9 @@ On a machine with no session the page says so in place of the list.
 **One session.** A session's address is `<harness>/<session id>`, or
 `claude/<session id>/<agent id>` for a Claude Code subagent, which opens its parent
 session's page with the subagent in the reading pane. An OpenCode child session and a Codex
-subagent thread each open at their own id. A session the list holds opens its own page,
-one thread of what happened in it and around it.
+subagent thread each open at their own id; on its page the head names its parent session
+as a link to the parent's page, and the header's `Parent session` is a link there too. A
+session the list holds opens its own page, one thread of what happened in it and around it.
 
 With launcher installed, the page lists the sessions launcher runs now beside it, in the
 running group's order: at 900 px and wider as a `Running` column at the left, narrower as
