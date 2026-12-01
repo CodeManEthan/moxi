@@ -66,6 +66,15 @@
   in a field of their own: `"needs": "ui[gateway]"`. With the extra they are a switch
   that is off and carry none. Their words are unchanged. ui needs moxi 0.1.10 or later.
 
+- The gateway's `scrub` mark finds host paths in every system's forms, the same on
+  Windows, macOS and Linux: a drive-letter path (`C:\x`, `c:/x`), a UNC or rooted
+  backslash path (`\\server\share\x`, `\x`), and a path glued after a quote, a bracket or
+  any other character but a letter, a digit, `_`, `.` or `-` (`"/srv/x"`, `(/srv/x)`). A
+  folder name with spaces no longer lets part of its path through: a path now runs
+  through the last later word of the text that holds a `/` or `\`, so a name such as
+  `hooks C:\Users\you\My Projects\repo` reaches the phone as `hooks repo`. The cost
+  falls on every field with the mark, prose included: the words between a path and that
+  last word go too (`hooks /a/x and /b/y` sends `hooks y`).
 - The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
   `<moxi-ui-frame>`, a list with a pane beside it that any control opens, at a width the
   page may set (`pane-width-px`), the pane taking the list's place under the shell's
