@@ -419,6 +419,19 @@ class Endpoint:
         #: The invocations of the children this session fired, one end each.
         #: The prompts' open holds, by invocation id (`_hold`).
         self._holds: dict[str, _Hold] = {}
+        #: Each registered invocation's `Fired`, by id: how its report is delivered.
+        self._fired_meta: dict[str, Fired] = {}
+        #: Late reports kept for the session's next prompt, in arrival order.
+        self._late_reports: list[str] = []
+        #: A child fork's report refusals by agent, and each retry round's round before it.
+        self._fork_tries: dict[str, int] = {}
+        self._fork_chain: dict[str, str] = {}
+        self._fork_reason: dict[str, str] = {}
+        #: Retry deliveries held until the adapter says the rejected round's completion
+        #: hook returned, by that rejected round's delivery id.
+        self._fork_retries: dict[str, str] = {}
+        #: Fork deliveries whose invocations ended before or after their agent id arrived.
+        self._cancelled_forks: set[str] = set()
         self.invocations = turns_invocations.Invocations(
             flight_s=self.flight_s, on_end=self._invocation_ended,
             session=lambda: self.ledger.session_id)
@@ -744,16 +757,42 @@ class Endpoint:
         by, senders = (None, None) if d is None else (d.spec.by, d.spec.senders)
         if d is not None and d.spec.kind == "steer":
             text = d.spec.text
+        recent = self._recent_turns()
         event = self._event("prompt", text=text, origin=origin, own=self._own(origin),
-                            delivery_by=by, delivery_senders=senders, opens=opens)
+                            delivery_by=by, delivery_senders=senders, opens=opens,
+                            recent_turns=recent)
         started = time.monotonic()
         context, fired = turns_listeners.ask_prompt(self.registry, event,
                                                     self.prompt_wait_s,
                                                     after=self.floors.after_call)
+        with self._lock:
+            late, self._late_reports = self._late_reports, []
+        parts = [t for t in (context, *late) if t]
         if not fired:
-            return context
+            return turns_listeners.JOIN.join(parts) or None
         lines = self._hold(fired, started)
-        return turns_listeners.JOIN.join([t for t in (context, *lines) if t]) or None
+        return turns_listeners.JOIN.join([*parts, *lines]) or None
+
+    def _recent_turns(self) -> tuple | None:
+        """The session's recent turns for this prompt, when a `prompt` row asks for
+        them: the most any row wants, read live from the harness; None when no row
+        asks, or the harness gives none."""
+        try:
+            wanted = turns_listeners.recent_turns_wanted(self.registry, self.env)
+        except Exception:  # noqa: BLE001 - a row's fault costs its own context
+            log.warning("recent_turns: a row's ask failed", exc_info=True)
+            return None
+        if not wanted:
+            return None
+        read = getattr(self.harness, "recent_turns", None)
+        if read is None:
+            return ()
+        try:
+            turns = read(wanted)
+        except Exception:  # noqa: BLE001 - unreadable turns give none
+            log.warning("recent_turns: the harness gave none", exc_info=True)
+            return ()
+        return tuple(turns or ())
 
     def _hold(self, fired: list[Fired], started: float) -> list[str]:
         """Register each fired child's invocation, keep the prompt until each hold has
@@ -775,6 +814,8 @@ class Endpoint:
             if not self.invocations.register(f.invocation, f.child, launch_s=launch_s,
                                              lifetime=f.lifetime):
                 continue
+            with self._lock:
+                self._fired_meta[f.invocation] = f
             if f.hold != "none":
                 with self._lock:
                     self._holds[f.invocation] = _Hold(f.child)
@@ -812,25 +853,59 @@ class Endpoint:
                 lines.append(line)
         return lines
 
+    def register_child(self, invocation: str, child: str, *, hold: str = "none",
+                       wait_s: float = 0.0, launch_s: float | None = None,
+                       lifetime: str = "until-report", delivery: str = "while-running",
+                       late_report: str = "at-once") -> dict:
+        """Register one invocation a caller fired outside a prompt (an agent firing a
+        child itself): the same registration a `Fired` answer gets, with no hold."""
+        turns_invocations.check_id(invocation)
+        if hold not in HOLDS:
+            raise ValueError(f"hold {hold!r} is not one of {', '.join(HOLDS)}")
+        fired = Fired(invocation, child, hold=hold, wait_s=wait_s, launch_s=launch_s,
+                      lifetime=lifetime, delivery=delivery, late_report=late_report)
+        taken = self.invocations.register(
+            invocation, child,
+            launch_s=launch_s if launch_s is not None else max(wait_s, 30.0),
+            lifetime=lifetime)
+        if taken:
+            with self._lock:
+                self._fired_meta[invocation] = fired
+        return self.invocations.state(invocation)
+
     def place_report(self, invocation: str, text: str, *, kind: str,
                      ref: str | None = None, by: str | None = None,
                      senders: tuple[str, ...] = ()) -> Handed | None:
         """A hand-in carrying a child's report for `invocation` (`deliver` or `steer`
         with `report`). In flight with its hold open: the text goes into the held prompt
         under `Report from NAME:` and the invocation ends `passed`. In flight with no
-        hold: it ends `passed` and the hand-in goes its own way (None). Ended or unknown:
+        hold open: `while-running` hands it in as its own way; a late `with-prompt`
+        report goes where its `late_report` says (`at-once` as `while-running`,
+        `next-prompt` kept for the next prompt, `log` logged only). Ended or unknown:
         logged, and goes nowhere. A hand-in the endpoint takes is settled at once."""
         with self._lock:
             if self._gone is not None:
                 return None
             state = self.invocations.state(invocation)["state"]
             hold = self._holds.get(invocation)
+            meta = self._fired_meta.get(invocation)
             into_hold = (state == turns_invocations.IN_FLIGHT and hold is not None
                          and hold.open)
+            late = (state == turns_invocations.IN_FLIGHT and not into_hold
+                    and meta is not None and meta.delivery == "with-prompt"
+                    and meta.late_report in ("next-prompt", "log"))
             d = None
-            if into_hold or state != turns_invocations.IN_FLIGHT:
+            if into_hold or state != turns_invocations.IN_FLIGHT or late:
                 if into_hold:
                     hold.text = text
+                elif late and meta is not None and meta.late_report == "next-prompt":
+                    self._late_reports.append(f"Report from {meta.child}:\n{text}")
+                    log.info("report.late-kept session=%s invocation=%s child=%s",
+                             self.ledger.session_id, invocation, meta.child)
+                elif late:
+                    log.info("report.late-logged session=%s invocation=%s child=%s "
+                             "(%d characters)", self.ledger.session_id, invocation,
+                             meta.child if meta else "?", len(text))
                 d = self._new(kind, text, ref, by=by, senders=tuple(senders))
                 self._settle(d, started=Started(None), ended=Ended(None, "answer"))
         if state == turns_invocations.IN_FLIGHT:
@@ -1040,11 +1115,14 @@ class Endpoint:
                 return
             self._unsteer(d)
             lost = Lost(reason)
-            self._settle(d, started=lost if d.started is None else None, ended=lost)
+            for handed in self._fork_report_chain(d):
+                self._settle(handed, started=lost if handed.started is None else None,
+                             ended=lost)
             if self._inflight == d.id:
                 self._inflight = None
             with contextlib.suppress(ValueError):
                 self._queue.remove(d.id)
+            self._end_lost_fork_invocation(d, reason)
         self._pump()
 
     def is_waiting(self, delivery_id: str) -> bool:
@@ -1104,7 +1182,14 @@ class Endpoint:
             if d is None or d.state == _DONE:
                 return
             self._unsteer(d)
-            self._refuse(d, reason)
+            refused = Refused(reason)
+            chain = self._fork_report_chain(d)
+            self._refuse(chain[0], reason)
+            for handed in chain[1:]:
+                self._settle(handed,
+                             started=refused if handed.started is None else None,
+                             ended=refused)
+            self._end_lost_fork_invocation(d, reason)
         self._pump()
 
     def on_steered(self, delivery_id: str) -> None:
@@ -1503,18 +1588,29 @@ class Endpoint:
             return d
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
-             round_timeout_s: float | None = None) -> Handed:
-        """Start a fork of the session's main loop with `text` as its task. The fork runs
-        beside the main loop's turns and holds no slot: it is handed on at once, whatever
-        turn runs. `started` names the fork (`Started.agent_id`) once the harness has
-        started it; `ended` carries its answer, or the fork's `Lost` (`denied`, `gone`).
+             round_timeout_s: float | None = None, name: str | None = None,
+             fresh: bool = False, report: object | None = None,
+             tools: tuple[str, ...] = (), model: str | None = None) -> Handed:
+        """Start a fork of the session's main loop with `text` as its task, or a fresh
+        subagent (`fresh`) that starts with no context. The fork runs beside the main
+        loop's turns and holds no slot: it is handed on at once, whatever turn runs.
+        `name` labels it in the agent list. `report`, a child fork's check, makes the
+        endpoint check each round's answer before it is returned (see `fork_ended`).
+        `started` names the fork (`Started.agent_id`) once the harness has started it;
+        `ended` carries its answer, or the fork's `Lost` (`denied`, `gone`).
         `unsupported` in the answer when the session cannot fork. `keep` as `deliver`'s.
         `round_timeout_s`: how long the adapter waits for the task round's answer before
         the fork reads `Lost` `gone`; None for the adapter's default. Never waits on the
         harness, as `deliver`."""
         with self._lock:
             d = self._new("fork", text, ref, keep=keep, by=by,
-                          round_timeout_s=round_timeout_s)
+                          round_timeout_s=round_timeout_s, name=name, fresh=fresh,
+                          report=report, tools=tuple(tools or ()),
+                          model=model if fresh else None)
+            if isinstance(report, Mapping):
+                inv_id = str(report.get("invocation") or "")
+                if inv_id and self.invocations.state(inv_id).get("end") is not None:
+                    self._cancelled_forks.add(d.id)
             reason = self._unable("fork")
             if reason is not None:
                 self._refuse(d, reason, early=True)
@@ -1540,7 +1636,8 @@ class Endpoint:
             agent_id = fork.agent if fork is not None else None
             d = self._new("fork", text, ref, keep=keep,
                           by=fork.spec.by if fork is not None else None, agent_id=agent_id,
-                          round_timeout_s=round_timeout_s)
+                          round_timeout_s=round_timeout_s,
+                          tools=fork.spec.tools if fork is not None else ())
             reason = self._unable("fork")
             if reason is not None:
                 self._refuse(d, reason, early=True)
@@ -1581,19 +1678,205 @@ class Endpoint:
                 return
             d.state = _STARTED
             self._settle(d, started=Started(None, agent_id=agent_id))
+            self._register_fork_tools(d, agent_id)
+            if delivery_id in self._cancelled_forks:
+                self._hand_fork_cancel(d)
 
     def fork_ended(self, delivery_id: str, answer: str | None, *,
-                   outcome: str = "answer") -> None:
+                   outcome: str = "answer", defer_retry: bool = False) -> str:
         """The fork `delivery_id` asked for answered its task: `answer` is its final text,
-        None when it had none."""
+        None when it had none. A child fork (its delivery carries a report check) is
+        checked here, before its answer is returned: a refusal goes back as the next
+        round's text while tries remain; an accepted answer is placed by its invocation
+        and only then is the round let end. Returns the decision for an adapter that
+        gates that end: `accepted`, `nothing-found`, `retry`, `failed` or `retired`.
+        With `defer_retry`, a retry is handed to the adapter only after
+        `fork_released(delivery_id)`."""
         if outcome not in OUTCOMES:
             outcome = "error"
+        settled: list[Handed] = []
+        final_answer = answer
+        with self._lock:
+            d = self._deliveries.get(delivery_id)
+            if d is None or d.spec.kind != "fork" or d.state == _DONE:
+                return "retired"
+            spec = d.spec.report
+            if not isinstance(spec, Mapping):
+                self._settle(d, started=Started(None) if d.started is None else None,
+                             ended=Ended(None, outcome, answer=answer))
+                return "accepted"
+            verdict = self._check_fork_answer(d, answer)
+            if verdict == "retry":
+                agent = d.agent
+                retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
+                                  by=d.spec.by, agent_id=agent,
+                                  round_timeout_s=d.spec.round_timeout_s,
+                                  name=d.spec.name, fresh=d.spec.fresh, report=spec,
+                                  tools=d.spec.tools, model=d.spec.model)
+                retry.state = _FORKING
+                retry.handed_at = time.monotonic()
+                self._fork_chain[retry.id] = delivery_id
+                if defer_retry:
+                    self._fork_retries[delivery_id] = retry.id
+                else:
+                    self._worker.put(self._handoff(retry, self.harness.fork))
+                return verdict
+            # Accepted or finally failed: settle this round and every round it retried.
+            chain = [d]
+            seen = delivery_id
+            while seen in self._fork_chain:
+                seen = self._fork_chain.pop(seen)
+                earlier = self._deliveries.get(seen)
+                if earlier is not None:
+                    chain.append(earlier)
+            settled = chain
+            if verdict in ("failed", "retired"):
+                final_answer = None
+        for handed in settled:
+            with self._lock:
+                if handed.state != _DONE:
+                    self._settle(handed,
+                                 started=Started(None) if handed.started is None else None,
+                                 ended=Ended(None, outcome if verdict != "failed" else "error",
+                                             answer=final_answer))
+        return verdict
+
+    def fork_released(self, delivery_id: str) -> None:
+        """The adapter returned the checked round's completion hook. Hand its held retry
+        over now. Safe to repeat, including after the endpoint or invocation ended."""
+        with self._lock:
+            retry_id = self._fork_retries.pop(delivery_id, None)
+            retry = self._deliveries.get(retry_id) if retry_id is not None else None
+            if retry is None or retry.state != _FORKING or self._gone is not None:
+                return
+            self._worker.put(self._handoff(retry, self.harness.fork))
+
+    # -- a child fork's report check ---------------------------------------------------
+
+    def _check_fork_answer(self, d: Handed, answer: str | None) -> str:
+        """Under the lock: check a child fork round's answer. Return the adapter's
+        decision and place an accepted report by its invocation before returning."""
+        spec = dict(d.spec.report)  # type: ignore[arg-type]
+        invocation = str(spec.get("invocation") or "")
+        child = str(spec.get("child") or d.spec.name or "child")
+        duty = turns_report.Duty(
+            child=child, parent=str(self.ledger.session_id or ""), invocation=invocation,
+            fields=tuple(str(f) for f in spec.get("fields") or ()),
+            references=tuple(str(r) for r in spec.get("references") or ()),
+            tries=int(spec.get("tries") or 1),
+            nothing_found=str(spec.get("nothing_found") or ""),
+            deliver_nothing_found=bool(spec.get("deliver_nothing_found")))
+        verdict = turns_report.check(answer, duty, str(spec.get("cwd") or self.harness.cwd
+                                                       or ""), turns_report.kinds())
+        key = d.agent or d.id
+        if verdict.verdict == "refused":
+            self._fork_reason[key] = verdict.reason or "it did not pass"
+            self._fork_tries[key] = self._fork_tries.get(key, 0) + 1
+            if self._fork_tries[key] <= duty.tries:
+                log.info("report.refused session=%s invocation=%s try=%d: %s",
+                         self.ledger.session_id, invocation, self._fork_tries[key],
+                         verdict.reason)
+                return "retry"
+            log.warning("report.failed session=%s invocation=%s: %s",
+                        self.ledger.session_id, invocation, verdict.reason)
+            self.invocations.ended(invocation, "failed", verdict.reason, by="endpoint")
+            turns_report.record({"parent": self.ledger.session_id, "child": child,
+                                 "invocation": invocation, "outcome": "failed",
+                                 "tries": self._fork_tries[key], "reason": verdict.reason},
+                                env=self.env)
+            return "failed"
+        if verdict.verdict == "nothing-found" and not duty.deliver_nothing_found:
+            self.invocations.ended(invocation, "nothing-found", None, by="endpoint")
+            turns_report.record({"parent": self.ledger.session_id, "child": child,
+                                 "invocation": invocation, "outcome": "nothing-found",
+                                 "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
+            return "nothing-found"
+        if not self._place_child_report(invocation, answer or "", child):
+            turns_report.record({"parent": self.ledger.session_id, "child": child,
+                                 "invocation": invocation, "outcome": "late",
+                                 "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
+            return "retired"
+        turns_report.record({"parent": self.ledger.session_id, "child": child,
+                             "invocation": invocation,
+                             "outcome": "nothing-found" if verdict.verdict == "nothing-found"
+                             else "passed",
+                             "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
+        return "nothing-found" if verdict.verdict == "nothing-found" else "accepted"
+
+    def _fork_retry_text(self, d: Handed) -> str:
+        reason = self._fork_reason.get(d.agent or d.id, "it did not pass")
+        return (f"Your previous answer was refused by the report check: {reason}. "
+                "Answer again with a report that passes it.")
+
+    def _place_child_report(self, invocation: str, text: str, child: str) -> bool:
+        """Place a subagent child's accepted report by its invocation: into its open
+        hold, kept for the next prompt, logged, or handed in while running; then end
+        the invocation `passed`."""
+        taken = self.invocations.ended(
+            invocation, "passed", "the subagent's report was placed", by="endpoint")
+        if not taken["taken"]:
+            log.info("report.nowhere session=%s invocation=%s child=%s: the invocation "
+                     "is %s; its text goes nowhere (%d characters)",
+                     self.ledger.session_id, invocation, child, taken["state"], len(text))
+            return False
+        meta = self._fired_meta.get(invocation)
+        hold = self._holds.get(invocation)
+        if hold is not None and hold.open:
+            hold.text = text
+        elif meta is not None and meta.delivery == "with-prompt" \
+                and meta.late_report == "next-prompt":
+            self._late_reports.append(f"Report from {child}:\n{text}")
+        elif meta is not None and meta.delivery == "with-prompt" \
+                and meta.late_report == "log":
+            log.info("report.late-logged session=%s invocation=%s child=%s",
+                     self.ledger.session_id, invocation, child)
+        else:
+            handed = f"Report from {child}:\n{text}"
+            turn = self.ledger.open
+            if turn is not None and not turn.ending:
+                self.steer(handed, by="turns")
+            else:
+                self.deliver(handed, by="turns")
+        return True
+
+    def _fork_report_chain(self, d: Handed) -> list[Handed]:
+        """Under the endpoint lock, `d` and the report rounds it retries, newest first."""
+        if d.spec.kind != "fork" or not isinstance(d.spec.report, Mapping):
+            return [d]
+        chain = [d]
+        seen = d.id
+        while seen in self._fork_chain:
+            seen = self._fork_chain.pop(seen)
+            earlier = self._deliveries.get(seen)
+            if earlier is not None:
+                chain.append(earlier)
+        return chain
+
+    def _end_lost_fork_invocation(self, d: Handed, reason: str) -> None:
+        """Under the endpoint lock, end the invocation whose checked round was lost."""
+        if d.spec.kind != "fork" or not isinstance(d.spec.report, Mapping):
+            return
+        invocation = str(d.spec.report.get("invocation") or "")
+        if invocation:
+            self.invocations.ended(invocation, "failed", reason, by="endpoint")
+
+    def _cancel_fork(self, delivery_id: str) -> None:
+        """End a checked fork whose invocation has ended, now or when its id arrives."""
         with self._lock:
             d = self._deliveries.get(delivery_id)
             if d is None or d.spec.kind != "fork" or d.state == _DONE:
                 return
-            self._settle(d, started=Started(None) if d.started is None else None,
-                         ended=Ended(None, outcome, answer=answer))
+            self._cancelled_forks.add(delivery_id)
+            if d.agent is not None:
+                self._hand_fork_cancel(d)
+
+    def _hand_fork_cancel(self, d: Handed) -> None:
+        """Under the endpoint lock, hand one fork cancellation to the adapter."""
+        if d.agent is None:
+            return
+        self._cancelled_forks.discard(d.id)
+        delivery = replace(d.spec, agent_id=d.agent)
+        self._worker.put(lambda: self.harness.cancel_fork(delivery))
 
     def wait(self, delivery_id: str, until: str, timeout: float | None):
         """`Started | Refused | Lost` (until "started") or `Ended | Refused | Lost`
@@ -1938,11 +2221,46 @@ class Endpoint:
         with contextlib.suppress(ValueError):
             self._queue.remove(d.id)
 
+    def _register_fork_tools(self, d: Handed, agent_id: str) -> None:
+        """Under the lock: key a fork's tool list to its agent id on the guard runner."""
+        if not d.spec.tools:
+            return
+        guards = getattr(self.harness, "guards", None)
+        setter = getattr(guards, "set_fork_list", None)
+        if setter is None:
+            return
+        from . import tool_list as turns_tool_list
+
+        spec = d.spec.report if isinstance(d.spec.report, Mapping) else {}
+        start_dir = str(spec.get("cwd") or getattr(self.harness, "cwd", "") or "")
+        setter(agent_id, turns_tool_list.stamp(d.spec.tools, start_dir or None))
+
+    def _clear_fork_tools(self, d: Handed) -> None:
+        agent = d.agent
+        if not agent or not d.spec.tools:
+            return
+        self._clear_fork_tools_for_agent(agent)
+
+    def _clear_fork_tools_for_agent(self, agent_id: str) -> None:
+        guards = getattr(self.harness, "guards", None)
+        clearer = getattr(guards, "clear_fork_list", None)
+        if clearer is not None:
+            clearer(agent_id)
+
+    def fork_agent_ended(self, agent_id: str) -> None:
+        """The agent `agent_id`'s own round has ended: drop its fork tool list."""
+        with self._lock:
+            self._clear_fork_tools_for_agent(agent_id)
+
     def _settle(self, d: Handed, *, started=None, ended=None) -> None:
         if started is not None:
             d.started = started
         if ended is not None:
             d.ended = ended
+            # A lost fork's agent may still be running (its round lapsed, or a
+            # cancel's stop failed), so its list holds until its own round ends.
+            if d.spec.kind == "fork" and not isinstance(ended, Lost):
+                self._clear_fork_tools(d)
         if d.ended is not None and d.state != _DONE:
             d.state = _DONE
             # A kept end stays in the record, out of the settled ones, until acked.
@@ -2139,6 +2457,17 @@ class Endpoint:
             log.info("report.failed-told session=%s invocation=%s how=%s delivery=%s",
                      self.ledger.session_id, inv.id, "steer" if running else "deliver",
                      d.id)
+        if inv.launch is not None and inv.end not in (
+                "passed", "nothing-found", "failed", "undeliverable"):
+            self._cancel_fork(inv.launch)
+        elif inv.end not in ("passed", "nothing-found", "failed", "undeliverable"):
+            with self._lock:
+                by_inv = [d.id for d in self._deliveries.values()
+                          if d.spec.kind == "fork" and d.state != _DONE
+                          and isinstance(d.spec.report, Mapping)
+                          and str(d.spec.report.get("invocation") or "") == inv.id]
+            for delivery_id in by_inv:
+                self._cancel_fork(delivery_id)
         self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
                               end=inv.end, reason=inv.reason))
 

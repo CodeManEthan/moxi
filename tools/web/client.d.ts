@@ -399,12 +399,13 @@ export interface TabEvent {
     key: string | null;
 }
 /**
- * `<moxi-ui-meter>`, a small bar with its used part, a tick and a label beside it, defined
- * by this script. It draws what its attributes carry:
+ * `<moxi-ui-meter>`, a small bar with its used part, one or more ticks and a label beside
+ * it, defined by this script. It draws what its attributes carry:
  *
  * - `value` of `max` (100 when unset) is the used part, held to the bar; unset, the bar is
- *   empty. `tick` is a mark across the bar on the same scale, such as how much of a
- *   window's time has passed, in `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
+ *   empty. `tick` is one or more numbers, separated by commas or spaces, each a mark
+ *   across the bar on the same scale, such as how much of a window's time has passed, in
+ *   `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
  * - `tone`: `warn`, `error` or `faint` draws the used part in `--moxi-warn`,
  *   `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`.
  * - its own children are the label, drawn after the bar, dim and small, cut with an

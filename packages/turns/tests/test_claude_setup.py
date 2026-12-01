@@ -257,23 +257,43 @@ def test_setup_updates_a_plugin_installed_at_another_version(turns_env, claude_r
 
 
 def test_install_plugins_updates_a_user_cache_holding_the_previous_runner_version(
-        turns_env, fake_claude):
-    package = Path(claude_setup.__file__).resolve().parent / "claude"
+        turns_env, claude_root, fake_claude):
     gate_version = claude_setup._manifest_version(
-        claude_setup.plugin_dir(claude_setup.GATE, package))
+        claude_setup.plugin_dir(claude_setup.GATE, claude_root))
     runner_version = claude_setup._manifest_version(
-        claude_setup.plugin_dir(claude_setup.RUNNER, package))
+        claude_setup.plugin_dir(claude_setup.RUNNER, claude_root))
     (fake_claude / "markets.json").write_text(json.dumps(
-        [{"name": "moxi-turns", "source": "directory", "path": str(package)}]))
+        [{"name": "moxi-turns", "source": "directory", "path": str(claude_root)}]))
     (fake_claude / "plugins.json").write_text(json.dumps([
         {"id": "moxi-turns@moxi-turns", "scope": "user", "version": "0.3.4"},
         {"id": "moxi-turns-gate@moxi-turns", "scope": "user", "version": gate_version},
     ]))
-    lines = claude_setup.install_plugins(package)
+    lines = claude_setup.install_plugins(claude_root)
     calls = [line for line in _log(fake_claude) if "--json" not in line]
     assert calls == ["plugin update moxi-turns@moxi-turns --scope user"]
     assert f"updated moxi-turns@moxi-turns from 0.3.4 to {runner_version}" in lines
     assert "moxi-turns-gate@moxi-turns is already installed" in lines
+
+
+def test_setup_refreshes_a_user_cache_holding_the_previous_runner_version(
+        turns_env, claude_root, fake_claude, capsys):
+    assert claude_setup.setup() == 0
+    placed = claude_setup.placed_root()
+    manifest = placed / "moxi-turns" / ".claude-plugin" / "plugin.json"
+    data = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps({**data, "version": "0.3.7"}))
+    (fake_claude / "markets.json").write_text(json.dumps(
+        [{"name": "moxi-turns", "source": "directory", "path": str(placed)}]))
+    (fake_claude / "plugins.json").write_text(json.dumps([
+        {"id": "moxi-turns@moxi-turns", "scope": "user", "version": "0.3.6"},
+        {"id": "moxi-turns-gate@moxi-turns", "scope": "user", "version": "0.1.0"},
+    ]))
+    (fake_claude / "log").unlink()
+    capsys.readouterr()
+    lines = claude_setup.install_plugins()
+    calls = [line for line in _log(fake_claude) if "--json" not in line]
+    assert calls == ["plugin update moxi-turns@moxi-turns --scope user"]
+    assert any("from 0.3.6 to 0.3.7" in line for line in lines)
 
 
 SKIPPED_LINE = ("turns: Claude Code not found; skipped its plugin. Run moxi install turns "
