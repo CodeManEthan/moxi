@@ -1158,9 +1158,18 @@ one merge is refused, since the lander only merges. When the gates hold, finish 
 `join` to the repo's queue file and `queue.join` (the tip, the target's head, whether it
 is urgent) to the round's log, prints the build's position, and returns. A build already
 queued at its tip joins nothing new; one queued at an older tip leaves as moved and
-joins again at the back. `finish --urgent` joins ahead of every member that is not
+joins again at the back. `finish --urgent` marks the build urgent (`queue.urgent` in
+the round's log, with who passed it) and joins it ahead of every member that is not
 urgent; urgent members are batched only with each other, and even while the queue is
-paused. `finish --leave` takes the build out at once, and says so when it was inside a
+paused. The mark belongs to the build, not to one join: every later finish of it joins
+urgent, with `--urgent` or without, through an ejection, a move of its branch, a split, a
+pause and every check again, until it lands or is dropped. `finish --urgent` on a build
+already waiting at its tip and not urgent makes that member urgent where it stands, so it
+is taken ahead of every member that is not. While the mark holds, `show` gives the
+build's queue line with who marked it, `next` and `queue` say it stays urgent when it is
+out of the queue (`queue` lists it under `urgent, out of the queue`), and the lander's
+notices of its ejection or of a red batch it is in say it stays urgent and that its fix
+job is queued with `moxi launcher queue add --urgent`. `finish --leave` takes the build out at once, and says so when it was inside a
 running batch, which the lander builds again without it. A direct finish in a queue
 project is refused: `land is queue: finish enqueues`.
 

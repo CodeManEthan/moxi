@@ -263,6 +263,10 @@ NO_REF_WHY = "no ref"
 #: Why a pushed head is given up quietly: its push showed no run and nothing still
 #: wants its run (`_Pass.needed`). A red batch that needs it later pushes it again.
 UNNEEDED_WHY = "no batch needs it"
+#: The notices about a member out of the queue or under a red batch's diagnosis: one
+#: about an urgent member says it stays urgent and how its fix job is queued.
+URGENT_NOTICES = (queue_file.EJECTED, queue_file.LEFT, "held", "diagnosis", "each-alone",
+                  "confirmation", "blocker")
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5
 #: The wait, in seconds, before a candidate's CI is read again after a read that failed
@@ -2240,10 +2244,13 @@ class _Pass:
     def tell_member(self, member: queue_file.Member, about: str, key: str,
                     text: str) -> None:
         """Tell the member's round's lead, and its builder only while comms reads that
-        name held by a running session (`telling.Teller.can_receive`), each once; a
+        name held by a running session (`telling.Teller.can_receive`), each once, a
+        notice of `URGENT_NOTICES` about an urgent member saying it stays urgent; a
         builder passed over is neither sent nor recorded. With no lead recorded, that is
         recorded. Then the director is told when no send reached a name
         (`tell_unreached`)."""
+        if member.urgent and about in URGENT_NOTICES:
+            text += f" {queue_log.STAYS_URGENT[0].upper()}{queue_log.STAYS_URGENT[1:]}."
         builder, lead = self.people(member.name, member.stage)
         passed = None
         if builder and builder != lead and not self.teller.can_receive(builder):

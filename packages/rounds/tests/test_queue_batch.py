@@ -456,6 +456,52 @@ def test_a_member_a_commit_hook_refuses_is_ejected_with_the_hooks_output(
     assert [one[:2] for one in queue().running().members] == [(ROUND, "B1")]
 
 
+def test_an_urgent_build_ejected_stays_urgent_and_a_plain_finish_joins_it_urgent(
+        repo, ready, fake, lander_pass, tmp_path, capsys):
+    ready()
+    ready(OTHER, branch="other", file="secret.txt", joins=False)
+    joining.join(OTHER, "B1", by="fixer", urgent=True)
+    fake.refusal = "the scan refused: secret.txt holds a key"
+    lander_pass()
+    assert queue().member(OTHER, "B1").state == queue_file.EJECTED
+    told = [one["text"] for one in queue().events
+            if one.get("event") == queue_file.TOLD and one.get("about") == "ejected"]
+    assert told and all("It stays urgent" in one and "moxi launcher queue add --urgent"
+                        in one for one in told)
+    assert joining.still_urgent(OTHER, "B1")
+    capsys.readouterr()
+    assert main(["queue", "--repo", "proj-a"]) == 0
+    out = capsys.readouterr().out
+    assert "urgent, out of the queue:" in out and f"{OTHER} B1 at" in out
+    assert main(["next", OTHER]) == 0
+    assert "it stays urgent" in capsys.readouterr().out
+    assert main(["show", OTHER]) == 0
+    assert "it stays urgent" in capsys.readouterr().out
+    fake.refusal = None
+    again = joining.join(OTHER, "B1", by="coder")
+    assert again.urgent and queue().member(OTHER, "B1").urgent
+    assert events(tmp_path, OTHER, "queue.join")[-1]["urgent"] is True
+    assert [one.name for one in queue().waiting()][0] == OTHER
+
+
+def test_landing_ends_an_urgent_mark(repo, ready, fake, lander_pass):
+    ready(joins=False)
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
+    assert joining.still_urgent(ROUND, "B1")
+    lander_pass()
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert not joining.still_urgent(ROUND, "B1")
+
+
+def test_a_dropped_builds_urgent_mark_ends(repo, ready, fake):
+    ready(joins=False)
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
+    dropping.drop_build(ROUND, "B1", by="operator", record="comms:7654321",
+                        run_by="planner")
+    assert not joining.still_urgent(ROUND, "B1")
+
+
 def test_a_scan_refusal_naming_a_member_ejects_it_and_the_rest_are_rebuilt(
         repo, ready, fake, lander_pass, tmp_path):
     ready()

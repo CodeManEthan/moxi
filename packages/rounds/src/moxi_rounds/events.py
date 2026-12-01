@@ -237,6 +237,9 @@ TYPES = _types(
     # head being `main`; `urgent` puts it ahead of every member that is not.
     EventType("queue.join", ("stage", "tip", "main", "urgent", "by"),
               required=("stage", "tip")),
+    # The build was marked urgent by `by`, by a finish with --urgent at `tip`: every join
+    # of it is urgent from then on, until it lands or is dropped.
+    EventType("queue.urgent", ("stage", "tip", "by"), required=("stage", "by")),
     # A member left the queue: by hand, because its branch moved, or a gate it failed.
     EventType("queue.left", ("stage", "tip", "reason", "by", "batch"),
               required=("stage", "reason")),
