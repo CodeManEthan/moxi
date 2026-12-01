@@ -590,8 +590,10 @@ def test_refused_after_started_does_not_become_a_no_run_answer(tmp_path):
         Session(), "far", {"host": "far-test"}, {"timeout_s": 60},
         sending._Log(tmp_path / "check-1.log"), lambda _line: None)
 
-    with pytest.raises(RoundsError, match="could not start"):
+    with pytest.raises(RoundsError, match="could not start") as caught:
         exchange.result(321.0)
+
+    assert not isinstance(caught.value, sending.NotReady)
 
 
 def test_a_malformed_frame_before_started_is_lost(tmp_path):
