@@ -29,7 +29,7 @@ from urllib.parse import urlencode
 import pytest
 
 import moxi.store
-from moxi import modules
+from moxi import modules, times
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_sessions import api as sessions
@@ -371,15 +371,16 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_7_and_no_other():
+def test_usage_offers_interfaces_1_to_8_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7}
-    for interface in (1, 2, 3, 4, 5, 6, 7):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=8).ok
+    assert not modules.load("usage", interface=9).ok
+    # what interface 7 adds: the passive job protocol, account and state-root helpers
     assert callable(api.begin_job) and callable(api.finish_job)
     assert callable(api.account_home) and callable(api.state_home)
     assert (api.ACCOUNT_ENV, api.STATE_HOME_ENV) == ("MOXI_USAGE_ACCOUNT",
@@ -482,9 +483,9 @@ def test_a_range_is_two_days_included_and_an_empty_day_leaves_its_end_open(seede
     assert get("/api/daily", since="", utc="true")["since"] is None
 
 
-def test_days_are_the_servers_local_days_without_utc(seeded):
+def test_days_are_the_servers_days_in_the_shown_zone_without_utc(seeded):
     body = get("/api/daily")
-    assert body["tz"] == "local"
+    assert body["tz"] == times.read().zone_name
     expected = reports.report("daily", fresh=False).as_dict()
     assert [row["period"] for row in body["rows"]] == [row["day"] for row in expected["rows"]]
 
@@ -875,7 +876,7 @@ def test_models_send_the_price_provenance_without_its_source(seeded):
 def test_cost_sends_today_and_the_six_days_before_it(seeded, monkeypatch):
     monkeypatch.setattr(pagehandlers, "_today", lambda: dt.date(2026, 10, 3))
     body = get("/api/cost")
-    assert body["today"] == "2026-10-03" and body["tz"] == "local"
+    assert body["today"] == "2026-10-03" and body["tz"] == times.read().zone_name
     local = dt.datetime(2026, 9, 27).astimezone().timestamp()
     assert body["since"] == local and body["until"] is None
     expected = reports.report("daily", since="2026-09-27", fresh=False)

@@ -20,6 +20,7 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: first turn error; `end_headless`, which ends a headless launch's whole process tree;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
 #: get) and `settable_rows` (every row a request may type or leave out). Interface 5 adds
+#: fresh-request reuse, the headless fork fields, bounded headless continuation and
 #: `usage_state_home`, the usage store last observed by a queue tick.
 INTERFACES = frozenset({1, 2, 3, 4, 5})
 API = "moxi_launcher.api"

@@ -813,11 +813,11 @@ def test_a_red_batch_whose_target_moved_is_not_carried(
     lander_pass(0.0)
     lander_pass(0.0)
     lander_pass(batching.ABSENT_S)
-    assert queue().running() is not None
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
     repo.commit("hand.txt", "a hand commit on main")
     lander_pass(batching.ABSENT_S)
 
-    assert queue().batches[-1].why == batching.MOVED_WHY
+    assert queue().batches[-1].why == batching.HELD_WHY
     assert reach_events() == [] and carry_events() == []
 
 

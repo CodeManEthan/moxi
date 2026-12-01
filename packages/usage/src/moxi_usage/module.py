@@ -10,9 +10,11 @@
 #: `LimitMark` and `RuleError`. Interface 7 is 6 plus the passive job-observation
 #: protocol and launcher account contract: `begin_job`, `finish_job`, `JobStart`,
 #: `JobResult`, `account_home`, `state_home`, `AccountHome`, `ACCOUNT_ENV` and
-#: `STATE_HOME_ENV`. A caller that needs a name asks for the interface that adds it or a
-#: later one; one written against 1 still loads.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7})
+#: `STATE_HOME_ENV`. Interface 8 is 7 plus `session_roots` on `context`, `mark` and
+#: `session_restart_point`, so a caller can read a launch under its recorded transcript
+#: root. A caller that needs a name asks for the interface that adds it or a later one;
+#: one written against 1 still loads.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "

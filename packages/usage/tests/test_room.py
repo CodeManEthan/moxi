@@ -64,21 +64,13 @@ def put(*found, now=NOW):
 
 @pytest.fixture
 def india():
-    """The machine's zone pinned to UTC+05:30 for one test, so a local time reads the
-    same on every machine and differs from UTC by more than whole hours."""
-    if not hasattr(time, "tzset"):
-        pytest.skip("the process's zone can be pinned only where time.tzset exists")
-    before = os.environ.get("TZ")
-    os.environ["TZ"] = "Asia/Kolkata"
-    time.tzset()
-    try:
-        yield
-    finally:
-        if before is None:
-            del os.environ["TZ"]
-        else:
-            os.environ["TZ"] = before
-        time.tzset()
+    """The shown zone pinned to UTC+05:30, on a 24-hour clock, for one test, so a
+    shown time reads the same on every machine and differs from UTC by more than
+    whole hours."""
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "24-hour")
+    yield
 
 
 def ask(harness, rule, now=NOW):
@@ -482,11 +474,12 @@ def test_room_is_on_usage_interface_6():
     from moxi_usage import api, module
     from moxi_usage import windows as window_names
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
     found = modules.load("usage", interface=6)
     assert found.ok and found.api is api
     assert modules.load("usage", interface=7).ok
-    assert not modules.load("usage", interface=8).ok
+    assert modules.load("usage", interface=8).ok
+    assert not modules.load("usage", interface=9).ok
     assert api.room is limits.room
     assert api.windows is window_names.windows
     assert api.rule is limits.rule and api.check_rule is limits.check_rule

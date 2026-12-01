@@ -5,6 +5,20 @@
 - Usage accounts now provide launcher-safe home selection, and interface 7 brackets
   queued runs with durable, account-scoped passive observations. The doctor prints the
   canonical usage store and checks the launcher's last observation.
+- Every time usage shows follows the core's time zone and clock settings: the limits
+  reset and fill words, the marks and doctor moments, the requests clock, the day
+  reports are cut in, and every time on the page, through the shared formatter. Days
+  typed back (`--since`, `--until`) accept the forms the formatter prints, such as
+  `Nov 5` or `today`, besides a compact day (`20261105`) and a time
+  (`2026-11-05T10:00`); under `--utc`, `today`, `yesterday` and `tomorrow` are UTC's days.
+  A report's footer and the page's answers name the zone days are cut in, and the Windows
+  tab names its weekdays short (`Sat to Fri`). This needs moxi-ui 0.2.9 or newer for the
+  page.
+- `refresh_usage`'s text shows its times and today's date in the core's clock and forms
+  (`9:35 PM`, `Fri May 15 11:00`, `Today, May 12`). Its structured value gains a field
+  ending in `_shown` beside each time and day the text shows (`resets_at_shown`,
+  `full_at_shown`, `read_at_shown`, `day_shown`), written when the answer is built; the
+  UTC fields are as before.
 - The page needs moxi-ui 0.2.9, the first whose meter draws several ticks and the first
   with the kit's tabs, switch, popover and spark it is built from, so the `ui` extra asks
   for moxi-ui 0.2.9 or later. An older meter drew no mark ticks on Sessions.

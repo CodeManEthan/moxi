@@ -317,6 +317,12 @@ def _finish(found: showing.Shown, step: steps.Step) -> dict:
                     "merges it"]
     queue = queue_file.read(build.repo)
     member = queue.member(found.name, step.stage)
+    if member is not None and member.state == queue_file.HELD:
+        said["held"] = {
+            "reason": member.reason or "comparison did not prove the failure new",
+            "retry": f"moxi rounds finish {found.name} {step.stage}",
+            "leave": f"moxi rounds finish {found.name} {step.stage} --leave"}
+        return said
     if member is not None and member.waiting:
         said["queue"] = {"repo": build.repo, "position": queue.position(found.name,
                                                                         step.stage),
@@ -611,6 +617,11 @@ def _group_lines(said: dict, group: dict) -> list[str]:
     lines += [line for one in group.get("changed", ())
               for line in commission_block.lines(one)]
     if group["built"]:
+        if group.get("held") is not None:
+            held = group["held"]
+            lines.append(f"held: {held['reason']}; other builds keep landing")
+            lines.append(f"do:    retry it: {held['retry']}")
+            lines.append(f"do:    leave it: {held['leave']}")
         if "pass" in group:
             lines.append(_pass_line(group))
             lines += [f"do:    {line}" for line in group["instead"]]

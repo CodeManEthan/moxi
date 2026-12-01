@@ -48,6 +48,7 @@ DEFAULTS = {
     "queue.commands_max": 4,
     "queue.command_wall_clock_s": 14400,
     "queue.wall_clock_cutoffs": 3,
+    "queue.context_handoffs": 3,
     "queue.notify_default": "",
 }
 #: The list settings whose defaults are texts: checked for their count only.
@@ -122,7 +123,8 @@ GROUPS = {
     "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
               "queue.keep_days", "queue.commands_max", "queue.command_wall_clock_s",
-              "queue.wall_clock_cutoffs", "queue.notify_default"],
+              "queue.wall_clock_cutoffs", "queue.context_handoffs",
+              "queue.notify_default"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}

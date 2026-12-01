@@ -332,10 +332,12 @@ is removed. A directory that no longer exists is never looked up.
 Each report runs the token index's pass first, so it counts what the harnesses have
 written up to now; `--no-pass` reads the index as it is. A request that sits in several
 files (an archive copy, a resumed session) is counted once. `daily` and `monthly` group by
-day or month and model, cut in local time, or UTC with `--utc`; `sessions` puts a session
-and its subagents together; `models` shows where each price came from; `projects` groups
-by the project each session was recorded under, or by its directory when none was.
-`--since` and `--until` are dates, both included.
+day or month and model, cut in the shown zone (the time settings' `time.zone`), or UTC
+with `--utc`; `sessions` puts a session and its subagents together; `models` shows where
+each price came from; `projects` groups by the project each session was recorded under,
+or by its directory when none was.
+`--since` and `--until` are days (`2026-11-05`, `20261105`, `Nov 5`, `today`, `yesterday`,
+`tomorrow`), both included, or times (`2026-11-05T10:00`) in the zone days are cut in.
 
     moxi usage terms [--by model|day|month|agent] [--session ID] [common flags]
     moxi usage requests SESSION [--agent ID] [common flags]
@@ -1094,7 +1096,7 @@ The page reads the index as it is: no view runs a pass, so none waits on the ind
 `Read new sessions` (and `Read again` and `Read sessions now`) runs one in the page server,
 which the page also asks for when it opens and the last pass is over 10 minutes old. With
 no index yet, or one an older usage wrote, the page says to run `moxi usage index`, and it
-builds or migrates nothing itself. Days are the page server's local days, or UTC when
+builds or migrates nothing itself. Days are the page server's days in the shown zone, or UTC when
 asked. The page only reads and shows; it changes no setting and runs no command but the
 pass.
 
@@ -1134,11 +1136,12 @@ is shown in (the core's `time.zone`, this machine's own by default), such as
 `America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `own_zone`
 says whether the caller used that default, and `history_days` carries the configured
 limits history. Where the machine names no zone, `zone` is the name the system gives its
-own (such as `CST`). The text is rendered from this structured answer alone: it reads no
-clock, setting or machine zone. It gives each time in the answer's zone at its own
-offset, in 24-hour form. The day is that zone's day. Where `zone` has no IANA name,
-or names one whose offset at `now` is not the value's `utc_offset`, every time uses the
-value's `utc_offset`; no daylight-saving rules are inferred.
+own (such as `CST`). Each time and day the text shows has a field beside it whose name
+ends in `_shown` (`resets_at_shown`, `full_at_shown`, `read_at_shown`, `day_shown`): the
+time in the answer's zone, in the clock of the core's `time.clock`, in the shared forms
+(`9:35 PM` today, `Fri May 15 11:00` another day). They are written when the answer is
+built. The text is rendered from this structured answer alone: it reads no clock,
+setting or machine zone. The day is the answer's zone's day.
 
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex
@@ -1258,9 +1261,15 @@ api.check_rule("claude", {"marks": [{"window": "5h", "percent": 90}]})
 
 # interface 7: modules.load("usage", interface=7)
 api.STATE_HOME_ENV                            # "MOXI_USAGE_STATE_HOME"
+
+# interface 8: modules.load("usage", interface=8)
+roots = {"claude": "/profiles/work/projects"}
+api.context(session_id, session_roots=roots)
+api.mark(session_id, session_roots=roots)
+api.session_restart_point(session_id, session_roots=roots)
 ```
 
-usage offers interfaces 1 to 7. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 8. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1269,7 +1278,10 @@ restart point. Interface 5 is interface 4 plus the page's reads: `readings`,
 Interface 6 is interface 5 plus the room answer: `room`, `rule`, `check_rule`, `windows`,
 and the types `Room`, `WindowRoom`, `Rule`, `LimitMark` and `RuleError`.
 Interface 7 is interface 6 plus `STATE_HOME_ENV`, the name that moves usage's state
-root.
+root. Interface 8 lets `context`, `mark`, and `session_restart_point` take
+`session_roots`, a mapping from harness name to transcript root. This lets a caller read
+a session under the profile recorded by its launch instead of the caller's current
+profile.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module
