@@ -1,0 +1,203 @@
+"""The price form of usage's page in a browser, through a real shell that starts usage's
+real page server: `Add a price for it` on Prices and `Price it` on Overview open it for the
+model with no price; `Fill with …'s prices` and the select of the range's other priced
+models fill its boxes and save nothing; a refusal shows the server's words under the box
+they name, and a config changed since it was read shows its words under the form; and a
+save writes the row, after which Prices shows the model priced by your row and Overview no
+longer says it needs a look.
+
+The tests that save nothing share one shell, which they leave as they found it, so they hold
+under pytest-xdist in any order. The save has a shell of its own.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+
+import pytest
+from playwright.sync_api import expect
+
+from tab_shells import HAIKU, SESSIONS, SONNET, UNPRICED, open_tab, run, seed_shell, view_of
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="usage's page is checked in a browser on Linux; the "
+                                        "Windows and macOS runs are owed")]
+
+BOXES = ("Input", "Cache read", "Cache write, 5 min", "Cache write, 1 h", "Output")
+#: Prints the path of usage's config file in the environment it runs in.
+CONFIG_FILE = "from moxi.paths import Layout; print(Layout('usage').config_file())"
+
+
+@pytest.fixture(scope="module")
+def shell(ui_shells, ui_shell_options):
+    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+
+
+@pytest.fixture
+def page(shell, ui_contexts):
+    return ui_contexts(shell).pages[0]
+
+
+def config_text(shell) -> str | None:
+    """usage's config file in `shell`'s environment, or None while there is none."""
+    path = run(shell, sys.executable, "-c", CONFIG_FILE).strip()
+    done = run(shell, sys.executable, "-c",
+               "import pathlib, sys; p = pathlib.Path(sys.argv[1]); "
+               "print(p.read_text() if p.exists() else '<none>', end='')", path)
+    return None if done == "<none>" else done
+
+
+def prices(page):
+    """Prices, once its unpriced line is drawn with its act."""
+    panel = open_tab(page, "prices")
+    tab = view_of(panel).locator("[data-part=prices]")
+    expect(tab.locator("[data-part=unpriced-line] [data-act=add-price]")).to_be_visible()
+    return panel, tab
+
+
+def open_form(panel, tab):
+    tab.get_by_role("button", name="Add a price for it").click()
+    form = panel.get_by_role("dialog", name=f"A price for {UNPRICED}")
+    expect(form).to_be_visible()
+    return form
+
+
+def boxes(form):
+    return [form.get_by_label(name, exact=True) for name in BOXES]
+
+
+def test_add_a_price_opens_the_form_for_the_model_with_no_price(page, shell):
+    panel, tab = prices(page)
+    before = config_text(shell)
+    form = open_form(panel, tab)
+    expect(form.get_by_role("heading")).to_have_text(f"A price for {UNPRICED}")
+    expect(form).to_contain_text("Dollars per million tokens. Your row is kept apart from the shipped table")
+    for box in boxes(form):
+        expect(box).to_have_value("")
+    expect(boxes(form)[0]).to_be_focused()
+    expect(form.get_by_role("button", name=f"Fill with {SONNET}'s prices")).to_be_visible()
+    other = form.get_by_role("combobox", name="Fill with another model's prices")
+    expect(other.locator("option")).to_have_text(["Another model…", HAIKU])
+    expect(form.get_by_role("button", name="Save the price")).to_be_visible()
+    form.get_by_role("button", name="Cancel").click()
+    expect(form).to_have_count(0)
+    expect(tab.get_by_role("button", name="Add a price for it")).to_be_focused()
+    assert config_text(shell) == before
+
+
+def test_fill_puts_a_priced_models_prices_in_the_boxes_and_saves_nothing(page, shell):
+    panel, tab = prices(page)
+    before = config_text(shell)
+    haiku = tab.locator(f'[data-part=rate-rows] tr[data-rate^="{HAIKU}|"] td.n')
+    expect(haiku).to_have_count(5)
+    # The rates table's order is Input, Cache read, Write 5 min, Write 1 h, Output, as the boxes'.
+    haiku_prices = haiku.all_inner_texts()
+    form = open_form(panel, tab)
+    form.get_by_role("button", name=f"Fill with {SONNET}'s prices").click()
+    for box, value in zip(boxes(form), ["3", "0.3", "3.75", "6", "15"]):
+        expect(box).to_have_value(value)
+    form.get_by_role("combobox", name="Fill with another model's prices").select_option(HAIKU)
+    for box, value in zip(boxes(form), haiku_prices):
+        expect(box).to_have_value(value)
+    page.keyboard.press("Escape")
+    expect(form).to_have_count(0)
+    expect(tab.locator("[data-part=unpriced]")).to_contain_text(f"{UNPRICED} has no price")
+    assert config_text(shell) == before
+
+
+def test_a_refused_price_shows_the_servers_words_under_its_box(page, shell):
+    panel, tab = prices(page)
+    before = config_text(shell)
+    form = open_form(panel, tab)
+    first, *_rest, last = boxes(form)
+    for box, value in zip(boxes(form), ["-1", "0.1", "1", "2", "2"]):
+        box.fill(value)
+    form.get_by_role("button", name="Save the price").click()
+    field = form.locator('moxi-ui-form .field[data-name="Input"]')
+    expect(field.get_by_role("status")).to_have_text("Input must be a number of 0 or more")
+    expect(first).to_have_attribute("aria-invalid", "true")
+    expect(form).to_be_visible()
+    expect(first).to_have_value("-1")
+    assert config_text(shell) == before
+
+
+def test_a_config_changed_since_it_was_read_shows_its_words_under_the_form(page, shell):
+    panel, tab = prices(page)
+    before = config_text(shell)
+    page.route(re.compile(r"/m/usage/api/model-price(\?|$)"),
+               lambda route: route.fulfill(status=409, json={"conflict": "the config changed; try again"}))
+    form = open_form(panel, tab)
+    form.get_by_role("button", name=f"Fill with {SONNET}'s prices").click()
+    expect(boxes(form)[0]).to_have_value("3")
+    form.get_by_role("button", name="Save the price").click()
+    expect(form.locator("[data-part=price-line]")).to_have_text("the config changed; try again")
+    expect(form.get_by_role("alert")).to_have_text("the config changed; try again")
+    expect(boxes(form)[0]).to_have_value("3")
+    assert config_text(shell) == before
+
+
+def test_a_save_with_a_box_left_empty_is_refused_under_the_form(page, shell):
+    panel, tab = prices(page)
+    before = config_text(shell)
+    form = open_form(panel, tab)
+    form_boxes = boxes(form)
+    form_boxes[0].fill("1.5")
+    form_boxes[-1].fill("7")
+    form.get_by_role("button", name="Save the price").click()
+    expect(form.locator("[data-part=price-line]")).to_have_text(
+        "Every box needs a number. Use 0 for a class the model never bills.")
+    expect(form).to_be_visible()
+    assert config_text(shell) == before
+
+
+def test_the_price_form_opens_at_a_phone_width(shell, ui_contexts, ui_width_check):
+    phone = ui_contexts(shell, viewport={"width": 390, "height": 844}).pages[0]
+    panel, tab = prices(phone)
+    form = open_form(panel, tab)
+    expect(form).to_be_visible()
+    for box in boxes(form):
+        expect(box).to_be_visible()
+    expect(form.get_by_role("button", name=f"Fill with {SONNET}'s prices")).to_be_visible()
+    expect(form.get_by_role("combobox", name="Fill with another model's prices")).to_be_visible()
+    expect(form.get_by_role("button", name="Save the price")).to_be_visible()
+    drawn = form.bounding_box()
+    assert drawn is not None and drawn["x"] >= -0.5 and drawn["x"] + drawn["width"] <= 390.5, drawn
+    ui_width_check(phone, width=390, height=844)
+
+
+def test_price_it_on_overview_opens_prices_with_the_form(page):
+    panel = open_tab(page)
+    look = view_of(panel).locator(f'[data-group=looks] [data-look="unpriced:{UNPRICED}"]')
+    look.get_by_role("button", name="Price it").click()
+    expect(panel.get_by_role("tab", name=re.compile(r"^Prices"))).to_have_attribute("aria-selected", "true")
+    form = panel.get_by_role("dialog", name=f"A price for {UNPRICED}")
+    expect(form).to_be_visible()
+    expect(boxes(form)[0]).to_be_focused()
+    # Another tab closes the form.
+    panel.get_by_role("tab", name="Overview").click()
+    expect(form).to_have_count(0)
+
+
+def test_a_saved_price_shows_the_model_priced_and_off_needs_a_look(ui_shells, ui_shell_options, ui_contexts):
+    own = seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+    page = ui_contexts(own).pages[0]
+    panel, tab = prices(page)
+    expect(panel.get_by_role("tab", name="Prices, one model has no price")).to_be_visible()
+    form = open_form(panel, tab)
+    # Every class gets a price: the model's requests read from the cache, and a cache price
+    # left out leaves those tokens without one.
+    for box, value in zip(boxes(form), ["1.5", "0.15", "1.875", "3", "7"]):
+        box.fill(value)
+    form.get_by_role("button", name="Save the price").click()
+    expect(form).to_have_count(0)
+    expect(tab.locator("[data-part=unpriced-line]")).to_have_count(0)
+    row = tab.locator(f'[data-part=rate-rows] tr[data-rate^="{UNPRICED}|"] td')
+    expect(row).to_have_text([UNPRICED, "1.5", "0.15", "1.875", "3", "7", re.compile(r"^your row")])
+    expect(panel.get_by_role("tab", name="Prices", exact=True)).to_be_visible()
+    text = config_text(own) or ""
+    assert re.search(rf'id = "{UNPRICED}"', text) and re.search(r"input = 1\.5\b", text), text
+    panel.get_by_role("tab", name="Overview").click()
+    expect(view_of(panel).locator("[data-group=buys]")).to_be_visible()
+    expect(view_of(panel).locator("[data-group=looks]")).to_have_count(0)

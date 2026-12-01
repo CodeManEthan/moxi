@@ -397,8 +397,11 @@ def _fresh_kind(rec, thread_id) -> bool:
     if rec.raw_kind == "event_msg/item_completed":
         item = rec.extra.get("item")
         return isinstance(item, dict) and item.get("type") == "UserMessage"
-    if rec.kind == "message" and rec.raw_kind == "response_item/message":
-        return rec.role in ("user", "developer")
+    if rec.raw_kind == "response_item/message":
+        if rec.kind == "message":
+            return rec.role in ("user", "developer")
+        if rec.kind == "hook":
+            return rec.outcome == "added"
     return False
 
 
