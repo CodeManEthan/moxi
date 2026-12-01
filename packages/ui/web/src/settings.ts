@@ -56,6 +56,7 @@ import {
   shownKey, staysWarned, transportWords,
 } from "./save-model.ts";
 import type { SaveResult } from "./save-model.ts";
+import { checkedClock, checkedZone } from "./times.ts";
 import {
   blocksOf, CORE, defaultOf, drawnKeys, isPhoneKey, listEntries, LOCKED, moduleOrder, moreWords, NOTHING_HERE, ownKeys,
   paneKeys, paneState, PATH_HINT, PHONE_MODULE, READING, READING_AFTER_MS, readFailed, readKeys, readonlyKey, rowOf,
@@ -70,6 +71,8 @@ const READS_AT_ONCE = 2;
 const COPIED_MS = 2000;
 /** ui's keys the shell document's colours follow, applied at once when a save writes one. */
 const THEME_KEYS = ["theme.mode", "theme.palette"];
+/** The core's keys that decide the zone and clock every page shows times in. */
+const TIME_KEYS = ["time.zone", "time.clock"];
 const MODES: readonly string[] = ["system", "light", "dark"];
 
 /** What the page holds, and what a page placed again in its place takes over. */
@@ -617,6 +620,9 @@ export class UiSettings extends LitElement {
     if (module === "ui" && results?.some((result) => saved(result) && THEME_KEYS.includes(result.key))) {
       this.#applyTheme();
     }
+    if (module === CORE && results?.some((result) => saved(result) && TIME_KEYS.includes(result.key))) {
+      await this.#applyTimes();
+    }
     this.#syncHold();
     this.requestUpdate();
     return results;
@@ -637,6 +643,18 @@ export class UiSettings extends LitElement {
     } catch {
       // A theme name setTheme refuses keeps the colours shown.
     }
+  }
+
+  /** The shell document's zone and clock as the shell resolves them now, so this tab's
+   * times follow a saved `time.*` at its next redraw. Another tab follows when it next
+   * loads. An answer that isn't one leaves the root as it is. */
+  async #applyTimes(): Promise<void> {
+    const answer = await api("ui", "api/times");
+    const zone = checkedZone(answer.data?.zone);
+    const clock = checkedClock(answer.data?.clock);
+    if (answer.status !== 200 || zone === null || clock === null) return;
+    document.documentElement.dataset.timeZone = zone;
+    document.documentElement.dataset.clock = clock;
   }
 
   /** The confirm's button: saves what it confirmed, then leaves when `Save and leave` asked. */

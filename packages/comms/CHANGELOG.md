@@ -2,6 +2,9 @@
 
 ## 0.3.2 (unreleased)
 
+- Mail status names a session's harness from the core harness table. Its Claude adapter
+  now reads `Claude Code`, matching the product's display name.
+
 - The Codex adapter resolves its rollout folder through the core harness table using the
   agent's environment. On Windows it follows `USERPROFILE` when `HOME` is absent. A
   quoted `CODEX_HOME="~/x"` now expands under that environment's home, an edge where

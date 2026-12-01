@@ -1613,6 +1613,42 @@ def test_a_cross_device_move_copies_checks_and_removes(home, skill, monkeypatch,
     assert (kept / "deep" / "b.bin").read_bytes() == b"\0\1\2"
 
 
+def test_targets_lists_built_in_and_own_dir_sources(home, skill):
+    set_core("harnesses", [{"name": "claude", "skills": "", "agents": ""},
+                           {"name": "codex", "skills": "~/.own/skills", "agents": ""}])
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]),
+                say=lambda line: None)
+    place.apply(place.plan("turns", [Item(src, "codex", "comms-send")]),
+                say=lambda line: None)
+    found = {(t.owner, t.harness): t for t in place.targets()}
+    built = found[("comms", "claude")]
+    assert built.path == home / ".claude" / "skills" / "comms-send"
+    assert built.target_dir == home / ".claude" / "skills"
+    assert built.source == "built-in" and built.key is None
+    own = found[("turns", "codex")]
+    assert own.path == home / ".own" / "skills" / "comms-send"
+    assert own.target_dir == home / ".own" / "skills"
+    assert own.source == "setting" and own.key == "harnesses"
+
+
+def test_targets_with_an_empty_ledger_returns_none(home):
+    assert place.targets() == []
+
+
+def test_targets_changes_no_file_and_no_ledger_entry(home, skill):
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]),
+                say=lambda line: None)
+    ledger_path = moxi.paths.core().state_dir() / place.LEDGER
+    before = ledger_path.read_bytes()
+    target = home / ".claude" / "skills" / "comms-send"
+    text_before = link_text(target)
+    assert len(place.targets()) == 1
+    assert ledger_path.read_bytes() == before
+    assert link_text(target) == text_before
+
+
 def test_placed_targets_holds_every_owners_placements(home, skill):
     src = skill()
     place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]), say=lambda line: None)

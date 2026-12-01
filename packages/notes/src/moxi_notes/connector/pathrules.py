@@ -21,10 +21,11 @@ names the refusal:
 5. **Size and kind.** At most the tool's cap (`too-large`). A NUL in the first 8 KiB, or
    first bytes of `%PDF-` (a PDF), mean `not-text`: only text is read, since
    secrets can't read anything else.
-6. **The file read is the file judged.** It is opened with `O_NOFOLLOW` and `O_NONBLOCK`,
-   and `fstat` must show the device and inode judged, still a regular file with one link
-   (`changed` otherwise). This narrows a swap between the check and the read; a process
-   of the same user can read the file directly anyway.
+6. **The file read is the file judged.** It is opened with `O_NOFOLLOW`, `O_NONBLOCK` and
+   close-on-exec where the platform supplies them. On every platform, `fstat` must show
+   the device and inode judged, still a regular file with one link (`changed` otherwise).
+   This narrows a swap between the check and the read; a process of the same user can
+   read the file directly anyway.
 
 A folder (`list_notes`) is judged by rules 1 to 3, and its entries by rules 2 to 4
 (`entry`), so a list never offers a path the read would refuse. The search's walk
@@ -41,6 +42,8 @@ import os
 import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
+
+from moxi import files
 
 #: How many leading bytes are checked for a NUL.
 SNIFF_BYTES = 8192
@@ -248,28 +251,17 @@ def not_text(head: bytes) -> bool:
 
 def read_judged(resolved: str, st: os.stat_result, *, cap_bytes: int) -> bytes:
     """Rules 6 and 5 for a file judged as `st`: its bytes, read through a descriptor
-    opened without following a link and checked against `st`."""
+    opened with the platform's available protections and checked against `st`."""
     try:
-        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        data, _ = files.read_checked(resolved, cap_bytes=cap_bytes, expected=st,
+                                     follow_symlinks=False, link_count=1)
     except OSError:
         raise Refused("changed") from None
-    try:
-        now = os.fstat(fd)
-        if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) \
-                or not stat.S_ISREG(now.st_mode) or now.st_nlink != 1:
-            raise Refused("changed")
-        chunks, size = [], 0
-        while size <= cap_bytes:
-            chunk = os.read(fd, min(1 << 20, cap_bytes + 1 - size))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-    finally:
-        os.close(fd)
-    data = b"".join(chunks)
-    if len(data) > cap_bytes:
-        raise Refused("too-large", TEXTS["too-large"].format(cap_mib=cap_bytes >> 20))
+    except files.ReadError as exc:
+        if exc.reason == "too-large":
+            raise Refused("too-large", TEXTS["too-large"].format(
+                cap_mib=cap_bytes >> 20)) from None
+        raise Refused("changed") from None
     if not_text(data):
         raise Refused("not-text")
     return data
@@ -363,7 +355,10 @@ def walk(root_dir: str, *, cap_bytes: int) -> Iterator[Walked]:
                     if item.name not in WALK_SKIPS:
                         sub_dirs.append((rel, item.path))
                     continue
-                st = item.stat(follow_symlinks=False)
+                # DirEntry.stat reports zero links and inode for ordinary files on
+                # Windows. A direct stat supplies metadata that read_judged can compare
+                # with the opened descriptor.
+                st = os.stat(item.path, follow_symlinks=False)
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > cap_bytes:

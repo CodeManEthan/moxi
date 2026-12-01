@@ -11,6 +11,7 @@
 // Every string here goes into the page as text.
 
 import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
+import { setHarnessNames } from "./harness-names.ts";
 
 import type { LaunchRow, Launches, Refusal, States } from "./feed.ts";
 import { launchLabel, launchWhere, when } from "./views.ts";
@@ -58,6 +59,7 @@ export function refusalOf(value: unknown): Refusal | null {
 /** One harness's form: the launcher's rows, then the harness's own. */
 export interface Harness {
   name: string;
+  personOnly: boolean;
   fields: FieldDescriptor[];
 }
 
@@ -71,6 +73,7 @@ export interface Catalog {
 export function parseCatalog(data: unknown): Catalog | null {
   const read = standing(data);
   if (read === null) return null;
+  setHarnessNames(read.fields.harness_names);
   if (read.state === "error") return { state: "error", detail: read.detail, harnesses: [] };
   const { harnesses } = read.fields;
   if (!Array.isArray(harnesses)) return null;
@@ -79,7 +82,7 @@ export function parseCatalog(data: unknown): Catalog | null {
     if (!isTable(item) || typeof item.name !== "string" || !Array.isArray(item.fields)) continue;
     const fields = item.fields.filter((field): field is FieldDescriptor =>
       isTable(field) && typeof field.name === "string" && typeof field.type === "string");
-    out.push({ name: item.name, fields });
+    out.push({ name: item.name, personOnly: item.person_only === true, fields });
   }
   return { state: "up", detail: null, harnesses: out };
 }
@@ -103,6 +106,11 @@ export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescri
     out.push(field.name === HARNESS ? { ...field, default: harness } : field);
   }
   return out;
+}
+
+/** Whether the harness's catalog lets only the person start it. */
+export function personOnly(catalog: Catalog | null, harness: string): boolean {
+  return catalog?.harnesses.find((item) => item.name === harness)?.personOnly ?? false;
 }
 
 /** One value a preset sets: a list row's in `items`, any other's in `value`. An inline

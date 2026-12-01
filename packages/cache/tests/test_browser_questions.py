@@ -78,9 +78,12 @@ LEFT_OUT = re.compile(r"\$|re-read|keep warm|kept warm|keep-alive|\bslot\b|\bpro
 
 #: The Sessions page's rule for a row's name, in that page's own source.
 RULE = Path(__file__).resolve().parents[2] / "sessions" / "web" / "src" / "list.ts"
+HARNESS_NAMES = RULE.with_name("harness-names.ts")
 _RUN_RULE = """
 const { rowName } = await import(process.argv[1]);
-const [rows, today] = JSON.parse(process.argv[2]);
+const { setHarnessNames } = await import(process.argv[2]);
+const [rows, today, harnessNames] = JSON.parse(process.argv[3]);
+setHarnessNames(harnessNames);
 process.stdout.write(JSON.stringify(rows.map((row) => rowName(row, today))));
 """
 
@@ -265,11 +268,14 @@ def named_as(shell, *sessions: str) -> dict[str, tuple[str, str | None]]:
     names read gives it, or from none for a session it does not hold: `(name, where)`."""
     status, answer = page_kit.session(shell).get("/m/cache/api/names")
     assert status == 200 and answer["state"] == "up", answer
+    clocks_status, clocks = page_kit.session(shell).get(page_kit.CLOCKS)
+    assert clocks_status == 200 and clocks["state"] == "up", clocks
     by = {item["session"]: item for item in answer["sessions"]}
     none = {"harness": "claude", "name": None, "folder": None, "started": None}
     facts = [{key: by.get(one, none)[key] for key in none} for one in sessions]
-    out = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE, str(RULE),
-                          json.dumps([facts, answer["today"]])],
+    out = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE,
+                          str(RULE), str(HARNESS_NAMES),
+                          json.dumps([facts, answer["today"], clocks["harness_names"]])],
                          capture_output=True, text=True, timeout=60, check=True).stdout
     return {one: (said["name"], said["where"]) for one, said in zip(sessions, json.loads(out))}
 

@@ -62,6 +62,19 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     day the page groups it under, and the two agree even when the run crosses midnight.
     `ui_days.wait_out_midnight()` waits out a midnight less than two minutes away, for
     steps of a test that must fall on one date.
+`ui_times`
+    A `moxi_ui.testing.times.TimeArrangement`, given in turn as each of the two
+    arrangements a page's times are tested in, so a test that takes it runs twice: the
+    shell's root at `Asia/Kolkata` and `12-hour` with the browser's own zone
+    `America/St_Johns` and locale `en-GB`, then the root at `24-hour` with the locale
+    `en-US`. `ui_times.context(shell=None, **context_args)` sets the shell's core
+    `time.zone` and `time.clock` and opens a `ui_contexts` context in the browser's zone and
+    locale; `ui_times.check(page_or_locator)` refuses a time in its text, through open
+    shadow roots, that the formatter didn't write under the root's clock. A test checks
+    after each drawing it makes, and checks at least one drawn time by its exact text in
+    `ui_times.zone`, which a time in the browser's zone fails. A test that opens a context
+    through it takes `ui_contexts` as well, so the browser starts as the test is set up,
+    before the test kit moves the test's home.
 `ui_component_check`
     `check(page, module, name, attrs=None, *, tokens=("accent",), allow=(), keep=False,
     token_ms=TOKEN_MS)`: the contract check on one component (see
@@ -552,6 +565,21 @@ def ui_days() -> Any:
     from .days import Days
 
     return Days()
+
+
+@pytest.fixture(params=["12-hour", "24-hour"])
+def ui_times(request: pytest.FixtureRequest) -> Any:
+    """One of the two arrangements a page's times are tested in (`moxi_ui.testing.times`),
+    by the root's clock; a test that takes it runs in each."""
+    from .times import TimeArrangement
+
+    def open_context(shell: Any, arrangement: TimeArrangement, **context_args: Any) -> Any:
+        shell = shell if shell is not None else request.getfixturevalue("ui_shell")
+        arrangement.apply(shell)
+        return request.getfixturevalue("ui_contexts")(
+            shell, **{**arrangement.context_args, **context_args})
+
+    return TimeArrangement(request.param, open_context)
 
 
 @pytest.fixture

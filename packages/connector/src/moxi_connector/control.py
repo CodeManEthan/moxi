@@ -33,7 +33,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from . import checks
+from . import checks, instructions
 
 if TYPE_CHECKING:
     from .daemon import Daemon
@@ -118,6 +118,7 @@ class Control:
                          for module, section in registry.sections()],
             "rows": [list(row) for row in registry.status_rows()],
             "gates": [module for module, _ in registry.gates()],
+            "instructions": instructions.status(),
         }
 
     async def probe_expect(self, peer, params: object) -> dict[str, str]:

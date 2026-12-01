@@ -257,6 +257,28 @@ def test_typed_flags_win_over_the_preset_through_the_parser():
     assert "extra_flags" in got.chosen
 
 
+def test_the_profile_and_usage_roots_follow_the_normal_layers(tmp_path):
+    default_profile = tmp_path / "profiles" / "default"
+    planner_profile = tmp_path / "profiles" / "planner"
+    default_usage = tmp_path / "usage" / "default"
+    typed_usage = tmp_path / "usage" / "typed"
+    text = (f"[defaults]\nprofile_dir = {catalog.toml_literal(default_profile)}\n"
+            f"usage_state_home = {catalog.toml_literal(default_usage)}\n"
+            f"[seat.planner]\nprofile_dir = {catalog.toml_literal(planner_profile)}\n")
+    got = resolve(text, available=only("usage"), seat="planner",
+                  typed={"usage_state_home": str(typed_usage)})
+    assert got.values["profile_dir"] == str(planner_profile)
+    assert got.sources["profile_dir"] == presets.PRESET
+    assert got.values["usage_state_home"] == str(typed_usage)
+    assert got.sources["usage_state_home"] == presets.TYPED
+
+
+def test_a_profile_root_is_refused_for_a_harness_without_a_profile_variable(tmp_path):
+    with pytest.raises(NeedsModule) as caught:
+        resolve(typed={"harness": "muse", "profile_dir": str(tmp_path / "profiles" / "muse")})
+    assert caught.value.row == "profile_dir" and "muse" in caught.value.problem
+
+
 def test_defaults_for_another_harness_are_left_out():
     got = resolve('[defaults]\nsandbox = "read-only"\nmodel = "opus"\n')
     assert "sandbox" not in got.values and got.values["model"] == "opus"
@@ -1194,6 +1216,56 @@ def test_check_an_agent_role_among_the_harnesss_role_files(claude_home, tmp_path
     found = errors(text, env=claude_home)
     assert [(p.where, p.code) for p in found] == [("seat.d", "no-role"),
                                                   ("seat.e", "no-role")]
+
+
+def test_check_and_save_validate_agent_roles_against_the_presets_profile_dir(
+        claude_home, tmp_path):
+    alternate = tmp_path / "alternate-profile"
+    (alternate / "agents").mkdir(parents=True)
+    (alternate / "agents" / "alternate-only.md").write_text("Alternate.\n", encoding="utf-8")
+    text = (f'[seat.ok]\nprofile_dir = {catalog.toml_literal(alternate)}\n'
+            'agent = "alternate-only"\n'
+            f'[seat.caller_only]\nprofile_dir = {catalog.toml_literal(alternate)}\n'
+            'agent = "reviewer"\n')
+    found = errors(text, env=claude_home)
+    assert [(p.where, p.key, p.code) for p in found] == [
+        ("seat.caller_only", "agent", "no-role")]
+
+    saved = presets.save("seat", "saved_alt",
+                         {"profile_dir": str(alternate), "agent": "alternate-only"},
+                         env=claude_home, available=NONE)
+    assert saved.is_new and saved.preset.values["agent"] == "alternate-only"
+    with pytest.raises(presets.Unsaved) as caught:
+        presets.save("seat", "saved_caller_only",
+                     {"profile_dir": str(alternate), "agent": "reviewer"},
+                     env=claude_home, available=NONE)
+    assert caught.value.code == "no-role"
+
+
+def test_check_and_save_validate_agent_roles_against_defaults_profile_dir(
+        claude_home, tmp_path):
+    alternate = tmp_path / "defaults-profile"
+    (alternate / "agents").mkdir(parents=True)
+    (alternate / "agents" / "alternate-only.md").write_text("Alternate.\n", encoding="utf-8")
+    text = (f'[defaults]\nprofile_dir = {catalog.toml_literal(alternate)}\n'
+            '[seat.inherited]\nagent = "alternate-only"\n'
+            '[seat.caller_only]\nagent = "reviewer"\n'
+            '[seat.cleared]\nprofile_dir = ""\nagent = "reviewer"\n')
+    found = errors(text, env=claude_home)
+    assert [(p.where, p.key, p.code) for p in found] == [
+        ("seat.caller_only", "agent", "no-role")]
+
+    file = presets.path(claude_home)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f'[defaults]\nprofile_dir = {catalog.toml_literal(alternate)}\n',
+                    encoding="utf-8")
+    saved = presets.save("seat", "saved_inherited", {"agent": "alternate-only"},
+                         env=claude_home, available=NONE)
+    assert saved.is_new and saved.preset.values["agent"] == "alternate-only"
+    with pytest.raises(presets.Unsaved) as caught:
+        presets.save("seat", "saved_caller_only", {"agent": "reviewer"},
+                     env=claude_home, available=NONE)
+    assert caught.value.code == "no-role"
 
 
 def test_roles_reads_the_core_harness_tables_dir(tmp_path):
