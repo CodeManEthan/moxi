@@ -2,7 +2,7 @@
 
     moxi services list [--project KEY] [--kind daemon|timer] [--health] [--json]
     moxi services show ID [--json]
-    moxi services add NAME [--timer (--every N | --at HH:MM[,HH:MM...] [--days mon,...])]
+    moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                            [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                            [--launches-session] [--doc TEXT] [--enable] -- ARGV...
     moxi services add NAME --unit REF (--enable | --disable) [--timer]
@@ -28,7 +28,13 @@ refused with exit 3 and nothing written. Turning one off, and every act on a dae
 
 `--health "CMD ARGS"` is split as this system splits a command line (POSIX shell words,
 or the Windows rules `CommandLineToArgvW` follows), stored as a list and printed back.
-`--at` and `--days` take comma-separated lists.
+`--at` and `--days` take comma-separated lists. `--at`'s times of day are in either clock
+(`5:30 PM`, `17:30`) and in the machine's zone, which a schedule runs in.
+
+A time shown to a person (a daemon's start, a timer's last run, a stop by hand, `watch`'s
+lines) is in the core's time zone and clock settings (`moxi.times`); `--json` keeps UTC
+ISO 8601. A schedule's times are shown in the clock setting, with `machine time` after
+them when the zone setting is another zone than the machine's.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ import time
 from collections.abc import Sequence
 
 import moxi.exit as codes
+from moxi import times
 
 from . import acts, rows, state, store
 from .errors import Refused, ServicesError, Usage
@@ -202,7 +209,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--timer", action="store_true", help="a timer, not a daemon")
     schedule = p.add_mutually_exclusive_group()
     schedule.add_argument("--every", metavar="N", help="run every N minutes (5m) or hours (2h)")
-    schedule.add_argument("--at", metavar="HH:MM[,HH:MM...]", help="run at these times")
+    schedule.add_argument("--at", metavar="TIME[,TIME...]",
+                          help="run at these times of day, in the machine's zone (5:30 PM "
+                               "or 17:30)")
     p.add_argument("--days", metavar="mon,...", help="only on these days (with --at)")
     p.add_argument("--cwd", metavar="DIR", help="the directory the command runs in")
     p.add_argument("--health", metavar='"CMD ARGS"',
@@ -319,7 +328,7 @@ def _add(args, out) -> int:
         _refuse_in_agent()
     health = split_command(args.health) if args.health is not None else None
     if args.unit is not None:
-        given = [flag for flag, value in (("--every", args.every), ("--at", args.at),
+        given = [flag for flag, value in (("--every", args.every), ("--at", args.at),  # noqa: MX7 -- flags given, by name
                                           ("--days", args.days), ("--cwd", args.cwd))
                  if value is not None]
         if args.command is not None:
@@ -387,7 +396,7 @@ def _all_rows(project: str | None = None, kind: str | None = None, *,
 def _iso(seconds: float | None) -> str | None:
     if seconds is None:
         return None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))  # noqa: MX7 -- --json's UTC stamp
 
 
 def _switch(row) -> str | None:
@@ -413,12 +422,12 @@ def _when_text(view: View) -> str:
     if st is None:
         return ""
     if view.row.kind == "daemon":
-        return f"since {time.strftime('%Y-%m-%d %H:%M', time.localtime(st.since))}" \
-            if st.state == "active" and st.since else ""
+        return f"since {times.moment(st.since)}" if st.state == "active" and st.since \
+            else ""
     last = last_run(st)
     if last is None:
         return "no run yet"
-    return f"last run {last.text}" + (f" at {last.at}" if last.at else "")
+    return f"last run {last.text}" + (f" at {times.moment(last.at)}" if last.at else "")
 
 
 def _view_json(view: View) -> dict:
@@ -562,7 +571,7 @@ def _show(args, out) -> int:
         put("command", shlex.join(row.argv) if row.argv else None)
         put("unit", row.unit)
         put("cwd", row.cwd)
-        put("schedule", _schedule(row))
+        put("schedule", rows.schedule_text(row))
         put("health", shlex.join(row.health) if row.health else None)
         put("project", row.project)
         put("doc", row.doc)
@@ -572,8 +581,8 @@ def _show(args, out) -> int:
                 and st.backend == "schtasks"):
             put("note", AS_TIMER_SHOW)
         if row.stopped:
-            put("stopped", f"by hand at {row.stopped}")
-        put("added", f"{row.created} on {row.platform}")
+            put("stopped", f"by hand at {times.moment(row.stopped)}")
+        put("added", f"{times.moment(row.created)} on {row.platform}")
     else:
         put("switch", row.switch)
         put("doc", row.doc)
@@ -589,25 +598,17 @@ def _show(args, out) -> int:
         if runs:
             lines.append("  runs")
             for run in runs:
-                lines.append(f"    {run.get('at', '?')}  {run.get('result', '?')}  "
+                ran = times.moment(run["at"]) if run.get("at") else "?"
+                lines.append(f"    {ran}  {run.get('result', '?')}  "
                              f"exit {run.get('exit')}  {run.get('seconds', '?')} s")
         else:
             last = last_run(st)
             put("last run", "none recorded" if last is None else
-                f"{last.text}" + (f" at {last.at}" if last.at else ""))
+                f"{last.text}" + (f" at {times.moment(last.at)}" if last.at else ""))
     if st is not None:
         put("log", st.log)
     print("\n".join(lines), file=out)
     return codes.OK
-
-
-def _schedule(row: UserRow) -> str | None:
-    if row.every:
-        return f"every {row.every}"
-    if row.at:
-        days = f" on {','.join(row.days)}" if row.days else ""
-        return f"at {','.join(row.at)}{days}"
-    return None
 
 
 # --- watch ------------------------------------------------------------------------------
@@ -659,7 +660,8 @@ def _watch(args, out) -> int:
                         del seen[ident]
                         _watch_line(out, as_json=args.json, ident=ident, view=None)
             except ServicesError as exc:
-                print(f"{time.strftime('%H:%M:%S')} {exc.reason}", file=sys.stderr)
+                print(f"{times.clock(time.time(), show_seconds=True)} {exc.reason}",
+                      file=sys.stderr)
             out.flush()
             _sleep(args.every_s)
     except KeyboardInterrupt:
@@ -675,7 +677,7 @@ def _watch_line(out, *, as_json: bool, ident: str, view: View | None) -> None:
             found.update(_view_json(view))
         print(json.dumps(found), file=out)
         return
-    stamp = time.strftime("%H:%M:%S")
+    stamp = times.clock(time.time(), show_seconds=True)
     if view is None:
         print(f"{stamp}  {ident}  gone", file=out)
         return

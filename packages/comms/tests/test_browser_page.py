@@ -52,6 +52,25 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="comms runs on Linux only"),
               pytest.mark.parametrize("backend", ["local"], indirect=True)]
 
+_ACTIVE_TIMES: Any = None
+_TIME_TARGETS: list[Any] = []
+
+
+@pytest.fixture(autouse=True)
+def _shown_times(ui_times, ui_contexts):
+    """Run every page drawing in both shown-time arrangements and reject raw times."""
+    global _ACTIVE_TIMES, _TIME_TARGETS
+    _ACTIVE_TIMES = ui_times
+    _TIME_TARGETS = []
+    yield
+    try:
+        for target in _TIME_TARGETS:
+            if target.count() > 0:
+                ui_times.check(target=target)
+    finally:
+        _ACTIVE_TIMES = None
+        _TIME_TARGETS = []
+
 #: The modules the small install leaves out: every one but the core, ui and comms.
 SMALL = ["launcher", "cache", "sessions", "usage", "turns", "projects"]
 #: The variables of this process the shell's page servers need to work on the rig: comms'
@@ -224,14 +243,17 @@ def open_page(shell, ui_contexts, launcher: list[dict] | None = None,
     The shell places the page again on a modules event when the address differs from the
     one it placed, and the page writes its address as things open; the stream's first
     value of the modules would place a page a test had already acted on anew."""
-    page = ui_contexts(shell).pages[0]
+    assert _ACTIVE_TIMES is not None
+    page = _ACTIVE_TIMES.context(shell).pages[0]
     page.add_init_script(_PUSHED)
     stub = LauncherStub(page, launcher) if launcher is not None else None
     if turns is not None:
         turns.attach(page)
     page.goto(PAGE)
     page.wait_for_function("() => window.pushed.includes('ui.modules')")
-    return page, page.locator("#moxi-panel > moxi-comms-page"), stub
+    root = page.locator("#moxi-panel > moxi-comms-page")
+    _TIME_TARGETS.append(root)
+    return page, root, stub
 
 
 def visit(page, route: str) -> Any:
@@ -300,7 +322,7 @@ def test_expiry_notices_are_visible_newest_first(page_shell, rig, ui_contexts):
     expect(rows.first).to_have_attribute("where", f"message 102 · from {P}")
     expect(rows.first).to_have_attribute("fact", "refused · fleet-lead")
     expect(rows.first).to_have_attribute(
-        "lead", "Expired 2027-01-16T08:00:00Z · credential missing")
+        "lead", re.compile(r"^Expired 2027-01-16 (?:1:30 PM|13:30) · credential missing$"))
     expect(rows.nth(1)).to_have_attribute("fact", "queued · fleet-lead · unbound")
 
 
@@ -470,6 +492,8 @@ def test_launch_on_a_name_with_mail_and_no_session_opens_the_box(page_shell, rig
     launches: list[str] = []
     page.on("request", lambda request: launches.append(request.url)
             if request.method == "POST" and request.url.endswith("/m/launcher/api/launch") else None)
+    assert _ACTIVE_TIMES is not None
+    _ACTIVE_TIMES.check(target=root)
     link.click()
     expect(page).to_have_url("/m/ui/box/name/builder-2")
     expect(page.locator("#moxi-pages-button")).to_contain_text("Home")

@@ -565,7 +565,9 @@ def add_written(name: str, argv: Sequence[str], *, is_timer: bool = False,
                 launches_session: bool = False, doc: str = "", enable: bool = False,
                 resolve_argv: bool = True, by: str = BY) -> Outcome:
     """Add a written row, then its unit: `argv` run as a daemon, or with `is_timer` on the
-    schedule `every` or `at` (and `days`). It starts off unless `enable`.
+    schedule `every` or `at` (and `days`). `at`'s times of day are in the machine's zone,
+    each in either clock (`5:30 PM`, `17:30`), and stored as `HH:MM`. It starts off unless
+    `enable`.
 
     `resolve_argv` finds `argv[0]` on PATH (`.exe` on Windows) and stores its absolute
     path, refused (exit 3) when it is not found; without it `argv[0]` must already be
@@ -591,9 +593,9 @@ def _add_written(name, argv, *, is_timer, every, at, days, cwd, health, project,
                           "give the absolute path of a program that runs")
         argv[0] = os.path.abspath(found)
     fields = dict(name=name, form="written", kind="timer" if is_timer else "daemon",
-                  argv=argv, cwd=cwd, every=every, at=_list(at), days=_list(days),
-                  health=_list(health), project=project, platform=sys.platform, doc=doc,
-                  launches_session=launches_session)
+                  argv=argv, cwd=cwd, every=every, at=rows.schedule_at(_list(at)),
+                  days=_list(days), health=_list(health), project=project,
+                  platform=sys.platform, doc=doc, launches_session=launches_session)
     rows.check_fields(fields)
     if project is not None:
         fields["project"] = projects_link.lookup(project)

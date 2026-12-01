@@ -32,13 +32,17 @@ dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9", "pytest", "pytest-xdist", "p
 [project.scripts]
 moxi-dev = "moxi_dev.cli:main"
 
+[project.entry-points.pytest11]
+"moxi_dev.testing" = "moxi_dev.testing"
+
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [dependency-groups]
-dev = ["pytest"]
+# The copied fence fixture imports the launcher and memory packages.
+dev = ["pytest", "moxi-launcher", "moxi-memory"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -61,4 +65,5 @@ only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "renames.
 # `pytest -m <tier>` (a live test also needs MOXI_TEST_LIVE=1).
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = ["tests/fixtures"]
 addopts = "-m 'not browser and not slow and not build and not live'"

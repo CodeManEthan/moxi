@@ -2097,6 +2097,14 @@ def _version_key(text: str) -> tuple:
 def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
     """`argv`'s output, run with this process's environment less the names `remove`
     lists (case-blind on Windows); None when its command is not on PATH."""
+    read = _read_help(argv, remove=remove)
+    return None if read is None else read[1]
+
+
+def _read_help(argv: Sequence[str], *,
+               remove: Sequence[str] = ()) -> tuple[int, str] | None:
+    """`argv`'s exit status and output, run as `_run_help` runs it; None when its
+    command is not on PATH."""
     import shutil
 
     from moxi import proc
@@ -2110,7 +2118,8 @@ def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
         gone = {norm(name) for name in remove}
         env = {name: value for name, value in os.environ.items() if norm(name) not in gone}
     done = proc.run([exe, *argv[1:]], timeout_s=HELP_TIMEOUT, env=env)
-    return (done.stdout or b"").decode("utf-8") + (done.stderr or b"").decode("utf-8")
+    return done.returncode, ((done.stdout or b"").decode("utf-8")
+                             + (done.stderr or b"").decode("utf-8"))
 
 
 # -- describing -----------------------------------------------------------------------
