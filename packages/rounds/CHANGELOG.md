@@ -2,6 +2,16 @@
 
 ## 0.1.6 (unreleased)
 
+- The board fits a desk-width page with a busy operator's rounds: its name, stage and
+  where-it-is columns share the width, and when they don't all fit a round's project
+  wraps under its name, a branch under its stage id and where it is between its codes,
+  each whole, the line growing to hold them. Before, the columns took their longest
+  entry's width, and the board ran past the page's right edge, its where-it-is codes and
+  ages out of sight but for a letter or two.
+- The page's browser tests read a board shaped as a busy operator's with ui's
+  clipped-text check at 1280, 1440, 1920 and 390 px, the shell's band of pages hidden and
+  shown.
+
 - A plain check that waits locally now keeps polling every eligible lane it heads, so a
   lane that becomes free can take it. Per-lane stored ownership preserves queue order;
   `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary
