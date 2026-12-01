@@ -6,11 +6,9 @@ import {
   restartLine, restartPath, sessionChart, sessionLine, subagentsLine, wentLine,
 } from "../src/opened-session.ts";
 import { START } from "../src/filter-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-08";
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 const words = (parts) => parts.map((part) => part.text).join("");
