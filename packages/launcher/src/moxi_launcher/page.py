@@ -15,7 +15,8 @@
     GET  /api/launches  the launch log, newest first, paged by `limit` and `before`; with
                         `request`, the one launch a page launch's 202 points to
     GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
-                        with `session`, asked alone, the one entry that id belongs to
+                        with `session` or `request`, each asked alone, the one entry
+                        that session id or launch belongs to
     GET  /api/state     a session's state, or the state of every live launch
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
     GET  /api/places    where this user last launched: a project or a folder each, newest
@@ -635,7 +636,9 @@ PAGE = lb.Page(
                  query={**_PAGED, "request": Field("string", required=False, max=QUERY_MAX)},
                  returns=LAUNCHES),
         lb.Route("/api/sessions", "read", _target("read_sessions"),
-                 query={**_PAGED, "session": Field("string", required=False, max=QUERY_MAX)},
+                 query={**_PAGED,
+                        "request": Field("string", required=False, max=QUERY_MAX),
+                        "session": Field("string", required=False, max=QUERY_MAX)},
                  returns=SESSIONS),
         lb.Route("/api/state", "read", _target("read_state"),
                  query={"session": Field("string", required=False, max=QUERY_MAX)},

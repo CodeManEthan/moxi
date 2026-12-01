@@ -4,7 +4,7 @@ The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
 form's values (`presets.layered`), the launch
 log (`store.log`), the runs with their events (`store.runs`, `store.run_events`), the
-past-sessions list (`resume.sessions`, or one entry of it by session id), a session's
+past-sessions list (`resume.sessions`, or one entry of it by session or request id), a session's
 state (`state.state`, or `state.of_launch` for every live launch), the places the page
 server's own actor last
 launched in (`store.places`), where a launch may run now (slots' `list_slots`, joined
@@ -860,18 +860,12 @@ def _alone(query: Mapping[str, Any], key: str) -> None:
         raise lb.Refused(f"{key} is asked alone, without {', '.join(sorted(set(query) - {key}))}")
 
 
-def _recorded(row: store.LaunchRow, key: str) -> str | None:
-    """A value the launch `row` records, as the command line spells it and `api.running`
-    gives it; None where the launch set none."""
-    value = row.values.get(key)
-    return None if value is None or value == "" else str(value)
-
-
 def launch_row(row: store.LaunchRow, stale_after: float, now: datetime) -> dict[str, Any]:
     """One launch log row as the page shows it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
     return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),
-            "model": _recorded(row, "model"), "effort": _recorded(row, "effort")}
+            "model": api._spelled(row.values.get("model")),
+            "effort": api._spelled(row.values.get("effort"))}
 
 
 def refusal(detail: Mapping[str, Any]) -> dict[str, Any]:
@@ -1306,10 +1300,9 @@ def read_state(call: Any) -> dict[str, Any]:
             return _failed(exc, "reading the state failed", sessions=[], refused=None)
 
 
-def _one_session(conn: sqlite3.Connection, session: str) -> list[dict[str, Any]]:
-    """The one past-sessions entry `session` belongs to: the newest launch that holds it,
-    as the list would give that launch, or none when no launch holds the id."""
-    row = store.resolve(conn, session)
+def _one_past_session(conn: sqlite3.Connection,
+                      row: store.LaunchRow | None) -> list[dict[str, Any]]:
+    """`row`'s one past-sessions entry, with its liveness read now, or none."""
     if row is None:
         return []
     return [resuming.entry(conn, row, first.turns_api(quiet=True)).as_json()]
@@ -1317,26 +1310,31 @@ def _one_session(conn: sqlite3.Connection, session: str) -> list[dict[str, Any]]
 
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. With `session`, asked alone, the one entry that id belongs to, or
-    none when no launch holds it. A read of one entry that fails marks only that entry."""
+    liveness read now. With `session` or `request`, each asked alone, the one entry that
+    session id or launch belongs to, or none when no launch holds it. A read of one entry
+    that fails marks only that entry."""
     query = call.query
-    if "session" in query:
-        _alone(query, "session")
-        session = query.get("session")
-        session = session.strip() if isinstance(session, str) else ""
-        with call.busy("read"):
-            try:
-                with _store() as conn:
-                    found = [] if conn is None or session == "" else _one_session(conn, session)
-                return _up(sessions=found)
-            except Exception as exc:
-                return _failed(exc, "reading the past sessions failed", sessions=[])
+    _alone(query, "session")
+    _alone(query, "request")
     limit, before = _paging(query)
     with call.busy("read"):
         try:
             with _store() as conn:
-                found = [] if conn is None else past_sessions(
-                    limit=limit, before=before, conn=conn).data["sessions"]
+                if conn is None:
+                    found = []
+                elif "session" in query:
+                    raw = query.get("session")
+                    session_id = raw.strip() if isinstance(raw, str) else ""
+                    found = ([] if session_id == ""
+                             else _one_past_session(conn, store.resolve(conn, session_id)))
+                elif "request" in query:
+                    raw = query.get("request")
+                    request_id = raw.strip() if isinstance(raw, str) else ""
+                    found = ([] if request_id == ""
+                             else _one_past_session(conn, store.get(conn, request_id)))
+                else:
+                    found = past_sessions(limit=limit, before=before,
+                                          conn=conn).data["sessions"]
             return _up(sessions=found)
         except Exception as exc:
             return _failed(exc, "reading the past sessions failed", sessions=[])

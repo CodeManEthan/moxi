@@ -1635,7 +1635,8 @@ The page has four parts.
   state beside it, and keeps showing it when a clear or a compact gives the session a new
   id. When a launch is refused after "Launch" but before its row is written (its
   directory went away since the preview, say), the refusal shows under the launch.
-- **Past sessions.** Each launch's session, newest first. A session that ran in a slot
+- **Past sessions.** `GET /api/sessions` lists each launch's session, newest first, and
+  `?request=ID` reads one launch's entry. A session that ran in a slot
   resumes from here, in a detached job as a launch does; one that ran in a terminal gives
   the `moxi launcher resume` command to copy, with the brief. Each row takes a brief, or a
   brief file (an absolute path), sent as the resumed session's first turn; a session
@@ -1895,18 +1896,23 @@ model and effort, and its state in a word: `spawning` or `failed` before its ses
 started, with `(stale)` beside a launch still starting long after it should have, then
 `running` while its session is live and `ended` once it isn't. A failed launch has its
 reason under it in the error colour. Click a launch to open it: where it ran and its
-comms name, its folder, `launch <request id>`, its reason, and for a live launch its
+comms name, its folder, `launch <request id>`, `Resume` on an ended launch that can be
+resumed (opening Home's box on `/m/ui/box/resume/<session id>` without launching anything
+itself), its reason, and for a live launch its
 session's state, red when it needs a look, as the page's Launches part shows them.
 `All launches` shows every launch read and reads the next older page of the log in
 place, until there is none. Each launch has an address on Home, `#launch-<request id>`
 (`/m/ui/#launch-<request id>`), which opens its row and brings it into view; a launch
 older than the rows read is read by its id and shown under them. When the box stops
 watching a launch, or one is late, the line under the box names `Launches` with a link
-to that launch's row. The row reads `GET /api/launches` and `GET /api/state` and follows
-the stream's topics `launches` and `sessions`, as the page does; each row of
+to that launch's row. The row reads `GET /api/launches`, `GET /api/state` and
+`GET /api/sessions` (matching each `/api/launches` page on `before`, or `?request=ID` for
+an addressed launch, joined on `request_id`, and read again when a launch turns `running`
+to `ended` or a new launch arrives; a failed read draws no `Resume` and no error), and
+follows the stream's topics `launches` and `sessions`, as the page does; each row of
 `/api/launches` carries `name`, what the launch is called wherever it is listed, and
-`model` and `effort` as `/api/running` gives them. The phone's gateway reaches neither
-route, so the phone's Home shows no Launches row.
+`model` and `effort` as `/api/running` gives them. The phone's gateway reaches none of
+those routes, so the phone's Home shows no Launches row.
 
 **On the Projects page.** With projects' page in the shell too, the launcher's
 `project-facts` component gives that page what the launcher knows of each project. A
