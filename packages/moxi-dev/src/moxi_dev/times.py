@@ -39,9 +39,11 @@ _TIME_NAMES = {
 }
 _DIRECTIVE = re.compile(
     r"%(?:[-_0^#]*\d*(?:\.\d+)?[EO]?[aAbBcdDeFHIjklmMprRSTUwWxXyYZfz])")
-# A compact run of directives with no separator, or an ISO 8601 date and time.
+_NUMERIC_DIRECTIVE = re.compile(r"%(?:[-_0^#]*\d*(?:\.\d+)?[EO]?[YymdHMSfj])")
+# A compact run of numeric date or time directives with no separator, or an ISO 8601
+# date and time.
 _MACHINE_RUN = re.compile(
-    rf"(?:{_DIRECTIVE.pattern}){{2,}}|"
+    rf"(?:{_NUMERIC_DIRECTIVE.pattern}){{2,}}|"
     r"%Y-?%m-?%dT%H(?::?%M(?::?%S(?:\.%f)?)?)?(?:%z)?")
 _T1 = re.compile(r"\.get(?:UTC)?(?:FullYear|Month|Date|Day|Hours|Minutes|Seconds)\s*\(")
 _T2 = re.compile(
@@ -166,7 +168,7 @@ def _constant_text(node: ast.AST | None) -> str | None:
 
 
 def _machine_format(text: str) -> bool:
-    """Whether every directive of a format is in a compact run or an ISO date and time."""
+    """Whether every directive of a format is in a compact numeric run or an ISO date and time."""
     return not _DIRECTIVE.search(_MACHINE_RUN.sub("", text))
 
 

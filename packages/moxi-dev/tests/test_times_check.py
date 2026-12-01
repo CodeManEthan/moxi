@@ -284,6 +284,21 @@ f'{value:%Y-%m-%dT%H:%M:%SZ}'
         (1, "format directive"), (2, "format directive"), (3, "format directive")]
 
 
+def test_a_compact_run_exempts_only_numeric_date_and_time_directives():
+    source = """\
+value.strftime('%I%p')
+value.strftime('%l%p')
+value.strftime('%b%d')
+value.strftime('%a%H')
+value.strftime('%Y%m%d')
+value.strftime('%H%M%S')
+"""
+    found = times.source_hits("packages/a/src/moxi_a/x.py", source)[0]
+    assert [(hit.line, hit.shape) for hit in found] == [
+        (1, "format directive"), (2, "format directive"),
+        (3, "format directive"), (4, "format directive")]
+
+
 def test_typescript_shapes_the_first_tests_leave_out():
     source = """\
 const a = { hour12: true }
