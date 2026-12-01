@@ -198,8 +198,9 @@ class Guard:
     calls: Mapping[str, tuple[str, ...]]
     #: `any`, `main` or `agents`.
     who: str = "any"
-    #: `{input field: regex}`: every field must be a string the regex finds. It must
-    #: accept every call the judge could refuse; it only spares the trip.
+    #: `{input field: regex}`: every named field must be a string the regex finds; `*`
+    #: finds a matching string at any depth of the input. It must accept every call the
+    #: judge could refuse; it only spares the trip.
     match: Mapping[str, str] | None = None
     #: "" or "i" (case-blind).
     match_flags: str = ""

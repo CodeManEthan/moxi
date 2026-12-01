@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
-from moxi import files, modules, names, paths
+from moxi import files, harnesses, modules, names, paths
 
 from .. import catalog, store
 from ..catalog import TAKES_POLICY
@@ -176,6 +176,10 @@ ENV_CLASS = MappingProxyType({
 })
 #: Provider names classed recorded by their start: Vertex's region for one model.
 RECORDED_PREFIXES = ("VERTEX_REGION_",)
+#: The profile variables the core's harness rows publish. A selected `profile_dir` sets
+#: one of these, and replay records it like the built-in Claude and Codex names.
+PROFILE_ENVS = frozenset(row.own_dir_env for row in harnesses.built_in().values()
+                         if row.own_dir_env)
 #: The switches that send Claude Code to another provider, whose sign-in then comes from
 #: that provider's names.
 PROVIDER_SWITCHES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
@@ -674,6 +678,51 @@ def scrub(env: Mapping[str, str], session_env: frozenset[str] | set[str] = froze
     return {name: value for name, value in env.items() if not scrubbed(name)}
 
 
+def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
+               is_windows: bool = os.name == "nt") -> dict[str, str]:
+    """`env` with the launch's profile and usage roots applied under their owners'
+    published names. An unset row inherits the caller's value.
+
+    Raises `NotYet` when a set root's owner does not publish its variable here (a harness
+    with no profile variable, or usage lacking interface 7).
+
+    Windows environment names compare without case. Replacing a name there removes the
+    caller's spelling before adding the owner's spelling, so the child receives one
+    value for that name.
+    """
+    out = dict(env)
+
+    def replace(name: str, value: object) -> None:
+        if is_windows:
+            folded = name.upper()
+            for old in tuple(out):
+                if old.upper() == folded:
+                    out.pop(old)
+        out[name] = str(value)
+
+    profile_dir = values.get("profile_dir")
+    if profile_dir:
+        harness = str(values.get("harness") or "claude")
+        facts = harnesses.built_in().get(harness)
+        if facts is None or not facts.own_dir_env:
+            raise NotYet("profile_dir",
+                         f"profile_dir needs {harness} to publish a profile variable",
+                         "leave profile_dir out")
+        replace(facts.own_dir_env, profile_dir)
+
+    usage_state_home = values.get("usage_state_home")
+    if usage_state_home:
+        name = catalog.usage_state_home_env()
+        if name is None:
+            raise NotYet("usage_state_home",
+                         "usage_state_home needs a newer usage that publishes its "
+                         "state-home variable",
+                         f"upgrade {names.distribution('usage')}, or leave "
+                         "usage_state_home out")
+        replace(name, usage_state_home)
+    return out
+
+
 def headless_words(values: Mapping[str, object], brief: str) -> list[str]:
     """The flags of comms' wrapper for a headless launch: `--headless`, one `--exit` per
     `headless_exit` value, in order, and `--brief` with the launch's first turn."""
@@ -811,7 +860,8 @@ def child_env(caller_env: Mapping[str, str], composition: Composition,
     """The whole environment the child gets: `environ` scrubbed, then the launch's
     stamps, less every name the composition takes out (`unset_env`), compared as the
     scrub compares, case-blind on Windows."""
-    env = scrub(caller_env, session_env, is_windows=is_windows)
+    configured = launch_env(composition.values, caller_env, is_windows=is_windows)
+    env = scrub(configured, session_env, is_windows=is_windows)
     env.update(composition.env)
     if composition.unset_env:
         norm = str.upper if is_windows else (lambda name: name)
@@ -866,6 +916,8 @@ def env_class(name: str) -> str | None:
     `RECORDED_PREFIXES`), or None for a name of neither."""
     if (found := ENV_CLASS.get(name)) is not None:
         return found
+    if name in PROFILE_ENVS:
+        return RECORDED
     return RECORDED if name.startswith(RECORDED_PREFIXES) else None
 
 
@@ -973,7 +1025,8 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
 
 __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "COMMANDS",
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
-           "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES", "RECYCLE_ON_EXPIRY_ENV",
+           "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
+           "RECYCLE_ON_EXPIRY_ENV",
            "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV", "SCRUB_NAMES", "SCRUB_PREFIXES",
            "TERMINAL_NAMES",
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
@@ -985,7 +1038,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "LAUNCH_HEADER", "launch_lines",
            "limit_mark", "locator", "no_credentials", "option_stamps",
            "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
-           "replay_env", "scratch_dir", "scratch_name", "scratch_root",
+           "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
            "scratch_root_problem", "scrub", "seat_text", "settings_file", "settings_path",
            "settings_value", "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]

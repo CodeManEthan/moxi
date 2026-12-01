@@ -126,9 +126,10 @@ example `moxi config set turns guards.removal true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. It fails closed: a broken judge refuses, and a stamped session whose guard
-  table lacks it refuses every call. Codex's column is written but not yet live, so a
-  tool list on Codex is refused at launch.
+  <tool>`. A refused shell call also names the plain-pipeline rule and every admitted
+  shell form, or says that there are none. It fails closed: a broken judge refuses, and
+  a stamped session whose guard table lacks it refuses every call. Codex's column is
+  written but not yet live, so a tool list on Codex is refused at launch.
 
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with

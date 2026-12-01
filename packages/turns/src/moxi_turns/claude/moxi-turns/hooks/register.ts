@@ -220,9 +220,11 @@
 // An entry covers a call when a pattern matches the whole tool name (`*` any run of
 // characters, every other character only itself), `who` takes the loop (an absent or empty
 // `agentId` is the main loop), and every `match` regex finds its input field, which must be
-// a string. The regexes compile with no flags but `i`, never `u`. The engines differ on a
-// few points no shared case can hold: JavaScript's `.` also stops at `\r`, U+2028 and
-// U+2029, its `\s` takes Unicode spaces, and its `$` does not match before a final newline.
+// a string. A field named `*` instead finds a matching string at any depth of the input,
+// through object values and array items. The regexes compile with no flags but `i`, never
+// `u`. The engines differ on a few points no shared case can hold: JavaScript's `.` also
+// stops at `\r`, U+2028 and U+2029, its `\s` takes Unicode spaces, and its `$` does not
+// match before a final newline.
 // For each call, in table order:
 //   1. nothing covers it: `next(e)` at once, with no trip;
 //   2. a data-only entry (no judge) covers it: refused with its `deny`, and `next` is
@@ -418,7 +420,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.5'
+const MOD_VERSION = '0.3.6'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -669,6 +671,50 @@ async function ask($: Dollar, path: string, body: Json, boundMs: number): Promis
     return undefined
   })
   return Promise.race([sent, after<Json>($, boundMs)])
+}
+
+/** A context ask split across requests shorter than the mod HTTP call's 30 s limit. */
+const CONTEXT_POLL_MS = 20_000
+async function contextAsk($: Dollar, body: Json, boundMs: number): Promise<Json | undefined> {
+  let open = true
+  let askId: number | undefined
+  const waitMs = Math.min(CONTEXT_POLL_MS, boundMs)
+  const cancel = (): void => {
+    if (askId === undefined || hello === undefined || ended) return
+    const cancelled = askId
+    askId = undefined
+    void post($, hello.sock, '/ask/context', { ask: cancelled, cancel: true }).catch(err => {
+      log($, `/ask/context cancellation failed: ${String(err)}`)
+    })
+  }
+  const polling = async (): Promise<Json | undefined> => {
+    let request = { ...body, abandon_ms: boundMs }
+    while (open) {
+      const answer = await ask($, '/ask/context', { ...request, wait_ms: waitMs }, waitMs + MARGIN_MS)
+      if (!open) return undefined
+      if (answer === undefined) {
+        cancel()
+        return undefined
+      }
+      if (answer.pending !== true) {
+        askId = undefined
+        return answer
+      }
+      if (typeof answer.ask !== 'number' || !Number.isInteger(answer.ask)) {
+        cancel()
+        return undefined
+      }
+      askId = answer.ask
+      request = { ask: answer.ask }
+    }
+    return undefined
+  }
+  const expired = after<Json>($, boundMs).then(answer => {
+    open = false
+    cancel()
+    return answer
+  })
+  return Promise.race([polling(), expired])
 }
 
 // -- hook times ----------------------------------------------------------------------------
@@ -1640,7 +1686,7 @@ async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | n
   await writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
   // A new session's context is not known until its first reading.
   contextTokens = null
-  return ask($, '/ask/context', { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
+  return contextAsk($, { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
 }
 
 /** SessionStart's ready, made at session.start for a SessionStart whose hold ran out. The
@@ -1937,12 +1983,29 @@ export function decide(table: readonly Guard[], tool: string, agentId: unknown, 
       d.broken.push(g)
       continue
     }
-    if (!g.match.every(([field, re]) => typeof input[field] === 'string' && re.test(input[field] as string))) continue
+    if (!g.match.every(([field, re]) => field === '*' ? anyString(input, re) : typeof input[field] === 'string' && re.test(input[field] as string))) continue
     d.covering.push(g)
     if (!g.judge) d.deny ??= g
     else d.ask.push(g)
   }
   return d
+}
+
+/** Whether `re` finds a string in `value`, through object values and array items. */
+function anyString(value: unknown, re: RegExp): boolean {
+  const pending: unknown[] = [value]
+  const seen = new Set<object>()
+  while (pending.length > 0) {
+    const item = pending.pop()
+    if (typeof item === 'string') {
+      if (re.test(item)) return true
+      continue
+    }
+    if (item === null || typeof item !== 'object' || seen.has(item)) continue
+    seen.add(item)
+    pending.push(...(Array.isArray(item) ? item : Object.values(item as Json)))
+  }
+  return false
 }
 
 /** A call's input: its envelope less the keys that are no argument of the tool. */
@@ -2234,7 +2297,7 @@ export const register: Register = on => {
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
       if (w !== null && turnOpen === null) arm($, w, IDLE_FAIL_MS + hello.promptWaitMs + MARGIN_MS)
-      const answer = await ask($, '/ask/context', { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
+      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
       if (w !== null && win === w && turnOpen === null) arm($, w, IDLE_FAIL_MS)
       return withContext(behind(hook, performance.now(), await next(e)), answer?.context)
     } finally {
