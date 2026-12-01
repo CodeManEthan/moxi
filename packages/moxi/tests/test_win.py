@@ -273,9 +273,12 @@ def test_start_gives_a_process_inside_the_job_that_runs_to_its_end():
 
 
 @WINDOWS
-def test_is_below_normal_reads_this_process_priority_class():
-    assert _win.is_below_normal() is False
+@pytest.mark.parametrize(("priority", "said"), [
+    ("NORMAL_PRIORITY_CLASS", "False"),
+    ("BELOW_NORMAL_PRIORITY_CLASS", "True"),
+])
+def test_is_below_normal_reads_this_process_priority_class(priority, said):
     code = "from moxi import _win\nprint(_win.is_below_normal())"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                          check=True, creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS)
-    assert done.stdout.strip() == "True"
+                          check=True, creationflags=getattr(subprocess, priority))
+    assert done.stdout.strip() == said
