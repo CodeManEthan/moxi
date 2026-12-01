@@ -7,7 +7,7 @@
 // 30 s while the document is visible, at the desk and on the phone alike. A read that
 // fails keeps the last line.
 
-import { api } from "/m/ui/client.js";
+import { api, times } from "/m/ui/client.js";
 
 import { parseSummary, usageLine } from "./row-model.ts";
 
@@ -43,7 +43,7 @@ export class UsageRow extends HTMLElement {
       const answer = await api("usage", "api/summary");
       if (answer.status !== 200 || !this.isConnected) return;
       const value = parseSummary(answer.data);
-      if (value !== null) this.#report(usageLine(value));
+      if (value !== null) this.#report(usageLine(value, times));
     } finally {
       this.#reading = false;
     }

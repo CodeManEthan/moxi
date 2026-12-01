@@ -13,6 +13,15 @@
 - Upgrades hand unresolved old-format lander failures to the first configured owner once
   without acknowledging them. Queue output selects unresolved sources from the full
   append-only record, and `queue --drop-undelivered` explicitly resolves that full set.
+- A plain check that waits locally now keeps polling every eligible lane it heads, so a
+  lane that becomes free can take it. Per-lane stored ownership preserves queue order;
+  `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary
+  `--lane` runs and probes remain compatible with older Moxi versions, and no bundle or
+  output file is made before final admission.
+- rounds now uses the core's pytest-run detector and re-exports the core's
+  `moxi.paths.UnfencedTest`. An imported pytest module alone is no longer a run, while a
+  live pytest process named by `MOXI_TEST_RUN_PID` is; the CLI prints either core or
+  rounds refusal and exits 1.
 - `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` marks a waiting item from
   an ended build as agents' work while leaving it open and holding the close. The
   verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts
@@ -54,6 +63,15 @@
   after a carried landing. Split halves run alone and do not count against the cap.
   `moxi rounds queue` names a stacked batch's lower batch and shows the stack count when
   members wait at the cap.
+- A red merge-queue batch now ranks recorded test failures against each member's exact
+  paths and reached units. It pulls out a uniquely implicated build and reruns the rest
+  together; otherwise it tests each build alone. A build that fails alone twice gets
+  one confirmation run before removal. A comparison that cannot prove the failure new
+  holds the build aside without blocking the queue until a lead acts or a later target
+  run resolves it. Departures rebuild the surviving members before any CI verdict.
+- `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
+  deleting the queue log. Queue output ignores refusals before the lander's last
+  successful send and notices held for a cold session.
 - A check-line waiter is refused after six hours with no ticket, holder or run progress,
   naming the place or lane it waited for and how to retry. Progress restarts the clock,
   so a moving line has no total wait limit. This bounds the check line here and on a
