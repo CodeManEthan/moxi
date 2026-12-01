@@ -23,7 +23,7 @@ document sessions writes has.
 
 `list` prints the main sessions of the three harnesses, newest change first, 30 unless
 `--limit` asks for another number: one line a session, with when it started, when it last
-changed, its harness, the name typed for it (else its folder) and its id; `-` stands for
+changed (in the time settings' zone and clock, `moxi.times`), its harness, the name typed for it (else its folder) and its id; `-` stands for
 a fact that was not read. `--harness`, `--since TIME` (changed at or after it, in the
 forms `read --around` takes) and `--folder PATH` (an absolute path the session's record
 names) narrow it. It prints nothing a person or a model said unless `--text` is given;
@@ -39,7 +39,8 @@ not a failure: nothing is printed for it.
 
 `read` prints part of one session the way sessions' page shows it (`moxi_sessions.view`):
 the last `--turns` turns (5 unless asked, at most 50), or with `--around TIME` the turns
-around that time, or with `--all` the whole session. A tool call prints as its one-line
+around that time, or with `--all` the whole session. Each row starts with its time in the
+time settings' zone and clock, a form `--around` and `list --since` take back. A tool call prints as its one-line
 summary and a tool result as its size and whether it failed: no flag prints a tool's input
 past its summary. With the secrets module each message, tool call line and title is
 redacted with secrets' `credentials` and `broad` sets before it is cut; without it the
@@ -72,8 +73,7 @@ import json
 import sys
 import time
 from collections.abc import Sequence
-from datetime import datetime
-
+from moxi import times
 from moxi.config import ConfigError
 
 from . import claude, view
@@ -87,6 +87,10 @@ from .source import root, root_origin
 #: The turns `read` shows unless asked, and the most it shows without `--all`.
 TURNS_DEFAULT = 5
 TURNS_MAX = 50
+#: The forms a TIME is given in, as the help names them.
+TIME_FORMS = ("a time as list and read print it (2026-11-06 2:03:22 PM or 2026-11-06 "
+              "14:03:22), ISO 8601 (2026-11-06T14:03:22Z; no zone is the time settings' "
+              "zone) or epoch seconds")
 
 #: The sessions `list` shows unless asked.
 LIST_DEFAULT = 30
@@ -125,9 +129,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
     lister.add_argument("--harness", choices=HARNESSES,
                         help="only this harness's sessions")
     lister.add_argument("--since", metavar="TIME",
-                        help="only sessions changed at or after TIME: ISO 8601 "
-                             "(2026-11-06T14:03:22Z; no zone is local time) or epoch "
-                             "seconds")
+                        help=f"only sessions changed at or after TIME: {TIME_FORMS}")
     lister.add_argument("--folder", metavar="PATH",
                         help="only sessions whose record names this folder, an absolute "
                              "path")
@@ -150,8 +152,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
                              "it)")
     which = reader.add_mutually_exclusive_group()
     which.add_argument("--around", metavar="TIME",
-                       help="the turns around TIME: ISO 8601 (2026-11-06T14:03:22Z; no "
-                            "zone is local time) or epoch seconds")
+                       help=f"the turns around TIME: {TIME_FORMS}")
     which.add_argument("--all", action="store_true", help="the whole session")
     reader.add_argument("--turns", type=int, metavar="N",
                         help=f"how many turns (default {TURNS_DEFAULT}, at most {TURNS_MAX})")
@@ -238,7 +239,7 @@ def _root(args) -> int:
 # --- list -----------------------------------------------------------------------------
 
 def _when(seconds) -> str:
-    return view.stamp(seconds) if isinstance(seconds, (int, float)) else "-"
+    return times.moment(seconds, show_seconds=True) if isinstance(seconds, (int, float)) else "-"
 
 
 def _one_line(text: str) -> str:
@@ -315,25 +316,17 @@ def _list_row(row: dict, redact, *, text: bool) -> dict:
 # --- read -----------------------------------------------------------------------------
 
 def parse_time(text: str) -> float:
-    """`--around`'s TIME as epoch seconds: ISO 8601, a time with no zone read as local
-    time, or a number of epoch seconds. Raises ValueError for anything else, and for a
-    time past the end of year 9999, which the read could not print back as ISO 8601."""
-    value = text.strip()
+    """`--around`'s and `list --since`'s TIME as epoch seconds, read by
+    `moxi.times.read_local`: a time as sessions prints one, in either clock, ISO 8601 (no
+    zone is the time settings' zone) or epoch seconds. Raises ValueError for anything
+    else, and for a time past the end of year 9999, which the read could not print."""
+    seconds = times.read_local(text)        # its ValueError says what to give
     try:
-        seconds = float(value) if value.replace(".", "", 1).isdigit() else _iso(value)
-        if time.gmtime(seconds).tm_year > 9999:
-            raise ValueError(value)
-        return seconds
+        if time.gmtime(seconds).tm_year <= 9999:
+            return seconds
     except (ValueError, OverflowError, OSError):
-        raise ValueError(f"{text!r} is not a time: give ISO 8601 "
-                         "(2026-11-06T14:03:22Z) or epoch seconds") from None
-
-
-def _iso(value: str) -> float:
-    moment = datetime.fromisoformat(value)
-    if moment.tzinfo is None:
-        moment = moment.astimezone()
-    return moment.timestamp()
+        pass
+    raise ValueError(f"{text!r} is not a time sessions can print: give {TIME_FORMS}")
 
 
 def _unknown(prog: str, session: str, offline: list[str]) -> str:
@@ -371,7 +364,7 @@ def _shown_line(shown: view.Shown, count: int) -> str:
         return f"the whole session: {count} records"
     turns = f"{shown.turns} turn{'s' if shown.turns != 1 else ''}"
     if shown.mode == "around":
-        where = f"up to {turns} around {view.stamp(shown.around)}"
+        where = f"up to {turns} around {times.moment(shown.around, show_seconds=True)}"
     else:
         where = f"the last {turns}"
     more = " and ".join(word for word, flag in (("earlier", shown.earlier),

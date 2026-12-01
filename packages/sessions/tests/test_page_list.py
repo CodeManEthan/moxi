@@ -16,6 +16,7 @@ import time
 from urllib.parse import quote
 
 import pytest
+from moxi_dev.testing import time_settings
 
 from moxi_sessions import catalog as catalog_module, page
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
@@ -38,18 +39,11 @@ def tid(n: int) -> str:
 
 @pytest.fixture(autouse=True)
 def fresh_catalog():
-    """Each test meets a page server that has read nothing, in UTC."""
-    before = os.environ.get("TZ")
-    os.environ["TZ"] = "UTC"
-    time.tzset()
+    """Each test meets a page server that has read nothing, showing times in UTC."""
+    time_settings("UTC", "24-hour")
     catalog_module.reset()
     yield
     catalog_module.reset()
-    if before is None:
-        os.environ.pop("TZ", None)
-    else:
-        os.environ["TZ"] = before
-    time.tzset()
 
 
 @pytest.fixture

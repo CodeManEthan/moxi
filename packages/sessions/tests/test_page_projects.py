@@ -494,7 +494,7 @@ def test_the_project_filter_keeps_the_sessions_the_project_holds(roots, stand_in
     listed = read("/api/folders", "project=moxi")["folders"]
     assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]
 
-    day = lists.local_day(now - 3 * DAY)
+    day = lists.shown_day(now - 3 * DAY)
     more = read("/api/more", f"group={day}&project=notes&now={now}")
     assert [r["session"] for r in more["rows"]] == [sid(3)]
     assert read("/api/list", "project=nobody")["total"] == 0
@@ -539,7 +539,7 @@ def test_each_row_names_the_project_that_holds_its_work_dir_from_one_call(roots,
     assert projects.calls == [["/work/loose", "/work/moxi", "/work/moxi/packages/ui",
                                "/work/notes"]]
 
-    day = lists.local_day(now - 3 * DAY)
+    day = lists.shown_day(now - 3 * DAY)
     more = read("/api/more", f"group={day}&now={now}")
     assert [(r["session"], r["project"]) for r in more["rows"]] == [(sid(3), "notes")]
     assert projects.calls[-1] == ["/work/notes"]

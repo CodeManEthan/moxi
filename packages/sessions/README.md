@@ -128,7 +128,7 @@ way), and it adds four commands:
 - `moxi sessions list [--harness H] [--since TIME] [--folder PATH] [--limit N] [--text]
   [--json]` prints the main sessions of the three harnesses, newest change first, 30
   unless `--limit` asks for another number. Each line is a session: when it started, when
-  it last changed (both in UTC), its harness, the name typed for it in the harness or
+  it last changed (both in the time settings' zone and clock), its harness, the name typed for it in the harness or
   else its folder, and its id. `-` stands for a fact the record did not give. A subagent
   is not a line of its own. `--since` takes the times `read --around` takes, and
   `--folder` an absolute path. Nothing a person or a model said is printed unless
@@ -136,10 +136,11 @@ way), and it adds four commands:
   300 bytes. A root that can't be listed is named on stderr and the others are listed.
 - `moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all] [--results]
   [--json]` prints part of one session, the way the page below shows a transcript: the last five turns, or
-  `--turns` of them (at most 50); with `--around TIME` (ISO 8601 such as
-  `2026-11-06T14:03:22Z`, a time with no zone read as local time, or epoch seconds) the
-  turns around that time; with `--all` the whole session. Each line starts with its time
-  in UTC, in the form `--around` takes. A message shows as its text, cut at 64 KiB with
+  `--turns` of them (at most 50); with `--around TIME` (a time as `list` and `read` print
+  one, such as `2026-11-06 2:03:22 PM` or `2026-11-06 14:03:22`; ISO 8601 such as
+  `2026-11-06T14:03:22Z`, a time with no zone read in the time settings' zone; or epoch
+  seconds) the turns around that time; with `--all` the whole session. Each line starts
+  with its time in the time settings' zone and clock, a form `--around` takes back. A message shows as its text, cut at 64 KiB with
   the cut said; a tool call as one line naming the tool and what it was called on, cut at
   160 characters; a tool result as its size and whether it failed. No flag prints more of
   a tool's input than that line. `--results` also prints each tool result's output below
@@ -907,17 +908,18 @@ or one of its chat sets can't run, every tool refuses `redaction-off` and the
 `sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
-(`claude`, `codex` or `opencode`), `since` (an age such as `7d` or `12h`, or an ISO 8601
-time) and `limit` (1 to 30, default 10). Each row gives `session`, `harness`, `kind`
-(`main`, or `program` for one a program started), `started` and `changed` in UTC, `name`
+(`claude`, `codex` or `opencode`), `since` (an age such as `7d` or `12h`, a time as the tools
+show one, such as `2026-11-06 2:03 PM`, or an ISO 8601 time) and `limit` (1 to 30, default 10). Each row gives `session`, `harness`, `kind`
+(`main`, or `program` for one a program started), `started` and `changed` as ISO 8601 with the time settings' zone's offset,
+`changed_shown` in the time settings' zone and clock, `name`
 and `folder`. `folder` is the last part of the session's folder only, never its full
 path. Roots that couldn't be listed are named in `unlisted`, by their last part too.
 
 **`read_session`** reads part of one session's transcript. Inputs: `session` (required),
 `harness` (needed only when more than one harness holds the id), `agent` (a subagent's
 id at any depth, as `search_memory` gives it, to read that subagent's own transcript; a
-Codex or OpenCode subagent's subagent is found down the session's tree), `around` (an
-ISO 8601 time or epoch seconds; left out, the last turns), `turns` (1 to 10, default 3)
+Codex or OpenCode subagent's subagent is found down the session's tree), `around` (a
+time as the tools show one, an ISO 8601 time or epoch seconds; left out, the last turns), `turns` (1 to 10, default 3)
 and `thoughts` (default false).
 It finds a session as `moxi sessions read` does, archive folders included, and reads the
 records, since only a record says who wrote a message (`writer`, under Interfaces):

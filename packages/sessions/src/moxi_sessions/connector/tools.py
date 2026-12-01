@@ -40,10 +40,11 @@ _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
 
 
 def parse_since(text: str, *, now: float | None = None) -> float:
-    """`since` as seconds since the epoch: an age (`30m`, `12h`, `7d`, `2w`), ISO 8601
-    (no zone is local time), or seconds since the epoch, as `moxi memory search --since`
-    reads it. A bare whole number of four digits or fewer is refused, since it reads
-    like a year. Raises ValueError for anything else."""
+    """`since` as seconds since the epoch: an age (`30m`, `12h`, `7d`, `2w`), else a time
+    `moxi.times.read_local` reads: one as Moxi shows it (`2026-11-06 2:03 PM`, `yesterday
+    21:34`), ISO 8601 (no zone is the time settings' zone), or seconds since the epoch.
+    A bare whole number of four digits or fewer is refused, since it reads like a year.
+    Raises ValueError for anything else."""
     value = text.strip()
     now = time.time() if now is None else now
     if m := _RELATIVE.fullmatch(value):
@@ -51,11 +52,7 @@ def parse_since(text: str, *, now: float | None = None) -> float:
     if value.isdigit() and len(value) <= 4:
         raise ValueError("a bare year is not a time")
     try:
-        if value.replace(".", "", 1).isdigit():
-            return float(value)
-        moment = datetime.fromisoformat(value)
-        return (moment.timestamp() if moment.tzinfo is not None
-                else times.read_local(value, now=now))
+        return times.read_local(value, now=now)
     except (ValueError, OverflowError, OSError):
         raise ValueError("not a time") from None
 
@@ -66,9 +63,9 @@ def iso_time(epoch: Any) -> str | None:
         return None
     try:
         at = datetime.fromtimestamp(epoch, UTC)
-        shown_zone = times.zone()
-        return (at.astimezone() if shown_zone is None else at.astimezone(shown_zone)) \
-            .isoformat(timespec="seconds")
+        zone = times.zone()
+        at = at.astimezone() if zone is None else at.astimezone(zone)  # noqa: MX7 -- an offset ISO value, machine output
+        return at.isoformat(timespec="seconds")
     except (OverflowError, OSError, ValueError):
         return None
 
@@ -111,7 +108,8 @@ LIST_INPUT = {
         "harness": {"type": "string", "enum": list(HARNESSES),
                     "description": "Only this harness's sessions."},
         "since": {"type": "string", "minLength": 1, "maxLength": 64,
-                  "description": "Only sessions changed since: an age (30m, 12h, 7d, 2w) "
+                  "description": "Only sessions changed since: an age (30m, 12h, 7d, 2w), "
+                                 "a time as this tool shows one (2026-11-06 2:03 PM), "
                                  "or an ISO 8601 time."},
         "limit": {"type": "integer", "minimum": 1, "maximum": LIST_MAX,
                   "default": LIST_DEFAULT, "description": "How many sessions."},
@@ -195,7 +193,8 @@ class Lister:
                 since = parse_since(args["since"])
             except ValueError:
                 return self.result.refused(
-                    "bad-since", "since is an age such as 7d or 12h, or an ISO 8601 time.")
+                    "bad-since", "since is an age such as 7d or 12h, a time as this tool "
+                    "shows one (2026-11-06 2:03 PM), or an ISO 8601 time.")
         answer = self.newest(limit=int(args.get("limit", LIST_DEFAULT)),
                              harness=args.get("harness"), since=since)
         rows = [self._row(row, redact) for row in answer["rows"]]

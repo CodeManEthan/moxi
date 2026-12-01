@@ -137,7 +137,8 @@ READ_INPUT = {
         "agent": {**_ID, "description": "A subagent's id, as search_memory gives it: "
                                         "read that subagent's own transcript."},
         "around": {"type": "string", "minLength": 1, "maxLength": 64,
-                   "description": "An ISO 8601 time or epoch seconds: read the turns "
+                   "description": "A time as this tool shows one (2026-11-06 2:03 PM), "
+                                  "an ISO 8601 time or epoch seconds: read the turns "
                                   "around it. Left out, the last turns."},
         "turns": {"type": "integer", "minimum": 1, "maximum": TURNS_MAX,
                   "default": TURNS_DEFAULT, "description": "How many turns."},
@@ -199,24 +200,25 @@ def _json_chars(value: Any) -> int:
 
 
 def _render_row(row: Mapping[str, Any]) -> str:
-    stamp = f"[{row['at_shown'] or '(no time)'}]"
+    """One row's line, led by its time as `shown_time` words it (`at_shown`)."""
+    lead = f"[{row['at_shown'] or '(no time)'}]"
     kind = row["kind"]
     if kind == "message":
         shown = row["text"]
         said = (f" [cut at {MESSAGE_MAX_CHARS:,} of {row['chars']:,} characters]"
                 if row["cut"] else "")
-        return f"{stamp} {SHOWN[row['writer']]}: {shown}{said}"
+        return f"{lead} {SHOWN[row['writer']]}: {shown}{said}"
     if kind == "thoughts":
         shown = row["text"]
         said = (f" [cut at {MESSAGE_MAX_CHARS:,} of {row['chars']:,} characters]"
                 if row["cut"] else "")
-        return f"{stamp} Model's thoughts: {shown}{said}"
+        return f"{lead} Model's thoughts: {shown}{said}"
     if kind == "tool call":
-        return f"{stamp} Call: {row['call']}"
+        return f"{lead} Call: {row['call']}"
     if kind == "tool result":
-        return (f"{stamp} Result: {row['chars']:,} characters"
+        return (f"{lead} Result: {row['chars']:,} characters"
                 + (", failed" if row["failed"] else ""))
-    return f"{stamp} ({kind}, {row['chars']:,} characters)"
+    return f"{lead} ({kind}, {row['chars']:,} characters)"
 
 
 def render_read_session(value: Mapping[str, Any]) -> str:
@@ -504,7 +506,8 @@ class Reader:
             try:
                 at = times.read_local(str(args["around"]))
             except ValueError:
-                return refused("bad-around", "around is an ISO 8601 time "
+                return refused("bad-around", "around is a time as this tool shows one "
+                                             "(2026-11-06 2:03 PM), an ISO 8601 time "
                                              "(2026-11-06T14:03:22Z) or epoch seconds.")
         turns = int(args.get("turns", TURNS_DEFAULT))
         thoughts = args.get("thoughts") is True

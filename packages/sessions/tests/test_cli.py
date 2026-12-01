@@ -10,7 +10,7 @@ import time
 import pytest
 from conftest import THREAD, assistant_line, write_config, write_rollout, write_transcript
 
-from moxi import cli as umbrella, modules
+from moxi import cli as umbrella, modules, times
 from moxi_sessions import catalog, cli, view
 from moxi_sessions.shape import SHAPE
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
@@ -285,8 +285,8 @@ def test_list_prints_one_line_a_session_newest_first(listed, capsys):
         ["claude", "/work/proj-a", sid(2)],
         ["codex", "/work/proj-b", THREAD],
         ["claude", "fix the tests", sid(1)]]
-    assert lines[2][0] == view.stamp(t.clock - 2 * t.step)
-    assert lines[2][1] == view.stamp(now - 3 * HOUR)
+    assert lines[2][0] == times.moment(t.clock - 2 * t.step, show_seconds=True)
+    assert lines[2][1] == times.moment(now - 3 * HOUR, show_seconds=True)
     assert "Done." not in out and "Do the thing." not in out
 
 
@@ -312,7 +312,7 @@ def test_list_narrows_by_harness_since_work_dir_and_limit(listed, capsys):
     assert ids("--harness", "codex") == [THREAD]
     assert ids("--harness", "claude", "--folder", "/work/proj-a") == [sid(2), sid(4)]
     assert ids("--since", str(now - 2.5 * HOUR)) == [THREAD, sid(1), sid(2)]
-    assert ids("--since", view.stamp(now - 1.5 * HOUR)) == [THREAD, sid(1)]
+    assert ids("--since", times.moment(now - 1.5 * HOUR, show_seconds=True)) == [THREAD, sid(1)]
     code, out, err = run(capsys, "list", "--limit", "2")
     assert code == 0 and len(out.splitlines()) == 2
     assert "the newest 2 of 5 sessions" in err
@@ -361,7 +361,7 @@ def test_list_prints_a_dash_for_what_was_not_read(listed, capsys):
 
     code, out, _ = run(capsys, "list", "--text")
 
-    assert (code, out) == (0, f"-  {view.stamp(at)}  claude  -  {sid(1)}\n")
+    assert (code, out) == (0, f"-  {times.moment(at, show_seconds=True)}  claude  -  {sid(1)}\n")
 
 
 def test_list_redacts_names_and_text_with_secrets(listed, capsys):

@@ -46,8 +46,8 @@ started, or whose head was not read, is listed with the ones started in a termin
 missing fact hides no session. A session is in exactly one group of an answer. The two
 kinds of rows are called `main` and `program`.
 
-Days are calendar days in the process's local time zone, so a day the clocks change on,
-of 23 or 25 hours, is one day. A session with no change time (an OpenCode row without
+Days are calendar days in the time settings' zone (`moxi.times`), so a day the clocks
+change on, of 23 or 25 hours, is one day. A session with no change time (an OpenCode row without
 one) has no day: it sorts last, is counted in `earlier`, and is listed under the key
 `undated` when the earlier days are asked for.
 
@@ -98,6 +98,8 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from moxi import times
 
 from . import catalog as catalog_module
 from .catalog import Catalog, Details, Entry, Gathered, Said
@@ -290,16 +292,15 @@ def _after(entries: Iterable[Entry], before: Any) -> list[Entry]:
     return [e for e in entries if e.order > place]
 
 
-def local_day(seconds: float) -> str:
-    """The calendar date of a time in the process's local time zone, as `YYYY-MM-DD`."""
-    at = time.localtime(seconds)
-    return f"{at.tm_year:04d}-{at.tm_mon:02d}-{at.tm_mday:02d}"
+def shown_day(seconds: float) -> str:
+    """The calendar date of a time in the time settings' zone, as `YYYY-MM-DD`."""
+    return times.day(seconds)
 
 
 def _day(entry: Entry) -> str:
     if entry.changed_ns is None:
         return UNDATED
-    return local_day(entry.changed_ns // 1_000_000_000)
+    return shown_day(entry.changed_ns // 1_000_000_000)
 
 
 def _is_day(group: Any) -> bool:
@@ -421,7 +422,7 @@ def _counted(cat: Catalog, f: _Filters, now: float
     entries = _of(pool, f.harness)
     counts = Counter(e.harness for e in pool)
     return {
-        "now": now, "today": local_day(now), "all": len(gathered.entries),
+        "now": now, "today": shown_day(now), "all": len(gathered.entries),
         "total": len(entries), "unreadable": gathered.unreadable,
         "roots": [{"harness": r.harness, "root": r.root, "reason": r.reason,
                    "parts": r.parts} for r in gathered.roots],
@@ -439,7 +440,7 @@ def list_sessions(cat: Catalog | None = None, *, recent_s: float,
     `cat` is the catalog to read through (the process's own when None); `now` is the time
     the answer is cut at, in epoch seconds (the clock's when None). The answer:
 
-    * `now`; `today`, the local date of `now` as `YYYY-MM-DD`.
+    * `now`; `today`, the date of `now` in the time settings' zone, as `YYYY-MM-DD`.
     * `all`, the sessions before the filters, and `total`, the ones after them; both
       count sessions of both kinds.
     * `unreadable`, the compressed Codex rollouts left out, None when Codex's root was
@@ -1099,7 +1100,7 @@ __all__ = ["RECENT_ROWS", "DAY_ROWS", "FOUND_ROWS", "MORE_ROWS", "EARLIER_SESSIO
            "NEWEST_ROWS", "DAYS", "WORK_DIRS_MAX", "WEEK_S", "LOOSE_DIRS_MAX",
            "SUBAGENTS_MAX", "FACTS_MAX", "FIND_MIN", "claim", "fold_projects",
            "RECENT", "FOUND", "EARLIER", "UNDATED", "MAIN", "PROGRAM", "position",
-           "parse_position", "local_day", "list_sessions", "newest_sessions",
+           "parse_position", "shown_day", "list_sessions", "newest_sessions",
            "more_sessions", "list_work_dirs", "list_projects", "projects_of",
            "open_session", "name_sessions",
            "sessions_list", "sessions_more", "sessions_newest", "session_dirs",

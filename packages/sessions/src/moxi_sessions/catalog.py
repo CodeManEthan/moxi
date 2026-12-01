@@ -1409,7 +1409,7 @@ class Catalog:
                         self._names.popitem(last=False)
             return (name,)
 
-        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]
+        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]  # noqa: MX7 -- a key of a file's size and change time
 
     def facts(self, entry: Entry) -> Facts:
         """What names `entry`: its head's folder and start and its name, each read now

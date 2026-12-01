@@ -2,6 +2,11 @@
 
 ## 0.2.11 (unreleased)
 
+- Times follow the core's time settings, `time.zone` and `time.clock`: `moxi sessions
+  list`'s start and change, each `read` line and its `around` line show the zone and
+  clock set (`2026-11-06 2:03:22 PM`), not UTC, and the list's days are cut in that
+  zone. `list --since`, `read --around` and the connector tools' `since` and `around`
+  take that form back in either clock, and read a time with no zone in that zone.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
