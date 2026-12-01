@@ -392,7 +392,9 @@ def test_codex_plain_text_answer_form_and_its_tail(tmp_path):
     r = CodexRollout(tmp_path / "sessions")
     call = r.tool_call("exec_command", {"cmd": "uv run pytest", "workdir": "/work"},
                        kind="function_call")
-    r.tool_output(call, f"Process running with session ID {PROCESS}\nOutput:\nfirst\n",
+    r.tool_output(call, (f"Chunk ID: c1\nWall time: 0.0000 seconds\n"
+                         f"Process running with session ID {PROCESS}\n"
+                         "Original token count: 3\nOutput:\nfirst\n"),
                   kind="function_call_output")
     r.write()
     shell = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
@@ -449,6 +451,90 @@ def test_kept_sources_are_bounded(tmp_path):
         r.write()
         cat.read_session(Source(CODEX, str(r.path), r.thread_id))
     assert len(cat._kept) <= catalog_module.OPENED_MAX
+
+
+def test_codex_script_printed_session_json_is_not_a_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    call = r.tool_call("functions.exec", "text((await tools.exec_command(...)).output)")
+    printed = json.dumps({"session_id": "7b010074-0000-7000-8000-000000000001",
+                          "harness": "claude"})
+    r.tool_output(call, [
+        {"type": "input_text",
+         "text": "Script running with cell ID 3\nWall time 1.0 seconds\nOutput:\n"},
+        {"type": "input_text", "text": printed},
+    ], kind="custom_tool_call_output")
+    other = r.tool_call("functions.exec", "text((await tools.exec_command(...)).output)")
+    r.tool_output(other, [
+        {"type": "input_text",
+         "text": "Script running with cell ID 4\nWall time 1.0 seconds\nOutput:\n"},
+        {"type": "input_text", "text": json.dumps({"session_id": 9999})},
+    ], kind="custom_tool_call_output")
+    r.write()
+    answer = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id))
+    assert answer.entries == ()
+
+
+def test_codex_printed_process_text_is_not_a_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    call = r.tool_call("functions.exec", "text((await tools.exec_command(...)).output)")
+    printed = ("waits: finding: printed text holding 'Process running with session ID "
+               "777' made a shell with id 777\n")
+    r.tool_output(call, [
+        {"type": "input_text",
+         "text": "Script running with cell ID 3\nWall time 1.0 seconds\nOutput:\n"},
+        {"type": "input_text", "text": printed},
+    ], kind="custom_tool_call_output")
+    r.write()
+    answer = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id))
+    assert answer.entries == ()
+
+
+def test_codex_end_written_before_its_answer_closes_the_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    _command_end(r, PROCESS, status="completed", exit_code=0, output="ended first\n")
+    _codex_call(r, PROCESS, script=True, output="answer output\n")
+    r.write()
+    shell = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id)).entries[0]
+    assert shell["id"] == PROCESS and shell["status"] == "completed"
+    assert shell["exit_code"] == 0 and shell["tail"] == "ended first\n"
+
+
+def test_failed_read_does_not_feed_lines_twice(tmp_path, monkeypatch):
+    import moxi_sessions.shells as shells_module
+
+    r = CodexRollout(tmp_path / "sessions")
+    _codex_call(r, "4242", script=True)
+    r.write()
+    catalog = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl"))
+    source = Source(CODEX, str(r.path), r.thread_id)
+    assert [e["id"] for e in catalog.read_session(source).entries] == ["4242"]
+
+    _codex_call(r, "5151", script=True)
+    _command_end(r, "5151", status="completed", exit_code=0, output="done\n")
+    _codex_call(r, "6161", script=True)
+    r.flush()
+
+    original = shells_module.claude.parse_line
+    seen = {"raised": False}
+
+    def flaky(line):
+        if not seen["raised"] and b"6161" in line:
+            seen["raised"] = True
+            raise OSError(5, "EIO")
+        return original(line)
+
+    monkeypatch.setattr(shells_module.claude, "parse_line", flaky)
+    failed = catalog.read_session(source)
+    assert not failed.complete
+    monkeypatch.undo()
+
+    answer = catalog.read_session(source)
+    assert answer.complete
+    assert [(e["id"], e["status"]) for e in answer.entries] == [
+        ("4242", "open"), ("5151", "completed"), ("6161", "open")]
 
 
 def test_compressed_codex_rollout_is_incomplete(tmp_path):

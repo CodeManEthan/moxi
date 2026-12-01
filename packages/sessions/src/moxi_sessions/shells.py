@@ -11,6 +11,7 @@ can see it. Codex writes an ended shell's output into the rollout and needs no c
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -42,8 +43,8 @@ _TAG = re.compile(r"<(task-id|tool-use-id|output-file|status|summary)>(.*?)</\1>
 _EXIT = re.compile(
     r'(?:completed \(exit code|failed with exit code)\s+(-?\d+)(?=[^\d]|\Z)')
 _TEXT_PROCESS = re.compile(
-    r"\b(?:process|command) (?:is )?(?:still )?running (?:with |as )?"
-    r"(?:session|process) ID[: ]+([A-Za-z0-9_-]+)\b", re.I)
+    r"^(?:process|command) (?:is )?(?:still )?running (?:with |as )?"
+    r"(?:session|process) ID[: ]+([A-Za-z0-9_-]+)\b", re.I | re.M)
 
 
 def cut_tail(data: bytes) -> tuple[str, bool]:
@@ -202,6 +203,15 @@ class _ClaudeScan:
         self.by_id: dict[str, _ClaudeShell] = {}
         self.position = 0
 
+    def _clone(self) -> _ClaudeScan:
+        clone = _ClaudeScan()
+        clone.calls = dict(self.calls)
+        clone.shells = [copy.copy(shell) for shell in self.shells]
+        twins = {id(old): new for old, new in zip(self.shells, clone.shells)}
+        clone.by_id = {pid: twins[id(shell)] for pid, shell in self.by_id.items()}
+        clone.position = self.position
+        return clone
+
     def feed(self, entry: dict[str, Any]) -> None:
         self.position += 1
         kind = entry.get("type")
@@ -298,10 +308,34 @@ def _answer_blocks(value: Any) -> list[str]:
     return []
 
 
+def _exec_result(obj: Any, *, script: bool) -> tuple[str | None, bool, str | None] | None:
+    if not isinstance(obj, Mapping):
+        return None
+    output = obj.get("output")
+    wall = obj.get("wall_time_seconds")
+    if not isinstance(output, str):
+        return None
+    if not isinstance(wall, (int, float)) or isinstance(wall, bool):
+        return None
+    if script:
+        tokens = obj.get("original_token_count")
+        if not isinstance(obj.get("chunk_id"), str):
+            return None
+        if not isinstance(tokens, int) or isinstance(tokens, bool):
+            return None
+    process = obj.get("session_id")
+    if isinstance(process, int) and not isinstance(process, bool):
+        return str(process), False, output
+    if "exit_code" in obj and "session_id" not in obj:
+        return None, True, None
+    return None
+
+
 def _background_answer(value: Any, call_name: str | None) -> tuple[str | None, bool, str | None]:
     kind = call_name.rsplit(".", 1)[-1] if call_name else None
     if kind not in ("exec_command", "exec", "write_stdin", "wait"):
         return None, False, None
+    script = kind == "exec"
     for block in _answer_blocks(value):
         text = block.strip()
         if not text.startswith("{"):
@@ -310,22 +344,17 @@ def _background_answer(value: Any, call_name: str | None) -> tuple[str | None, b
             obj = json.loads(text)
         except ValueError:
             continue
-        if not isinstance(obj, Mapping):
-            continue
-        process = obj.get("session_id")
-        if isinstance(process, (str, int)) and not isinstance(process, bool):
-            output = obj.get("output")
-            return (str(process), "exit_code" in obj,
-                    output if isinstance(output, str) else None)
-        if "exit_code" in obj:
-            return None, True, None
+        result = _exec_result(obj, script=script)
+        if result is not None:
+            return result
+    if script:
+        return None, False, None
     text = _content_text(value)
-    match = _TEXT_PROCESS.search(text)
+    header, marker, body = text.partition("\nOutput:")
+    match = _TEXT_PROCESS.search(header if marker else text)
     if match:
-        rest = text[match.end():].strip()
-        if rest.startswith("Output:"):
-            rest = rest[len("Output:"):].strip()
-        return match.group(1), False, rest or None
+        tail = body.strip() if marker else None
+        return match.group(1), False, tail or None
     return None, False, None
 
 
@@ -361,6 +390,16 @@ class _CodexScan:
         self.calls: dict[str, _Call] = {}
         self.shells: list[_CodexShell] = []
         self.open: dict[str, _CodexShell] = {}
+        self.pending: dict[str, list[dict[str, Any]]] = {}
+
+    def _clone(self) -> _CodexScan:
+        clone = _CodexScan()
+        clone.calls = dict(self.calls)
+        clone.shells = [copy.copy(shell) for shell in self.shells]
+        twins = {id(old): new for old, new in zip(self.shells, clone.shells)}
+        clone.open = {pid: twins[id(shell)] for pid, shell in self.open.items()}
+        clone.pending = {pid: list(ends) for pid, ends in self.pending.items()}
+        return clone
 
     def feed(self, entry: dict[str, Any]) -> None:
         payload = entry.get("payload")
@@ -405,7 +444,14 @@ class _CodexScan:
                                  call.cwd if call else None, call.at if call else None,
                                  output, at)
             self.shells.append(active)
-            self.open[process] = active
+            ends = self.pending.get(process)
+            if ends:
+                record = ends.pop(0)
+                if not ends:
+                    del self.pending[process]
+                self._apply_end(active, record)
+            else:
+                self.open[process] = active
         elif active is not None:
             active.answer_tail = output
             active.answer_at = at
@@ -416,26 +462,37 @@ class _CodexScan:
         process = value.get("process_id")
         if not isinstance(process, (str, int)) or isinstance(process, bool):
             return
+        record = {"at": at, "status": value.get("status"),
+                  "exit_code": value.get("exit_code"),
+                  "command": value.get("command"), "cwd": value.get("cwd"),
+                  "aggregated_output": value.get("aggregated_output"),
+                  "duration": value.get("duration")}
         shell = self.open.pop(str(process), None)
         if shell is None:
+            self.pending.setdefault(str(process), []).append(record)
             return
-        status = value.get("status")
+        self._apply_end(shell, record)
+
+    @staticmethod
+    def _apply_end(shell: _CodexShell, record: Mapping[str, Any]) -> None:
+        at = record.get("at")
+        status = record.get("status")
         shell.status = status if status in ("completed", "failed") else "ended"
-        shell.ended_at = at
-        exit_code = value.get("exit_code")
+        shell.ended_at = at if isinstance(at, (int, float)) else None
+        exit_code = record.get("exit_code")
         shell.exit_code = (exit_code if isinstance(exit_code, int)
                            and not isinstance(exit_code, bool) else None)
-        command = value.get("command")
+        command = record.get("command")
         if isinstance(command, list):
             words = [word for word in command if isinstance(word, str)]
             shell.command = " ".join(words) if words else shell.command
-        shell.cwd = _file_uri(value.get("cwd")) or shell.cwd
-        output = value.get("aggregated_output")
+        shell.cwd = _file_uri(record.get("cwd")) or shell.cwd
+        output = record.get("aggregated_output")
         shell.end_tail = output if isinstance(output, str) else None
-        if shell.started_at is None and at is not None:
-            duration_s = _duration_s(value.get("duration"))
+        if shell.started_at is None and shell.ended_at is not None:
+            duration_s = _duration_s(record.get("duration"))
             if duration_s is not None:
-                shell.started_at = at - duration_s
+                shell.started_at = shell.ended_at - duration_s
 
 
 @dataclass
@@ -529,7 +586,7 @@ class ShellCatalog:
                     and kept.offset <= end):
                 held = catalog._still(fh, kept.offset, kept.digest)
                 if held is not None:
-                    scan, offset, before = kept.scan, kept.offset, held
+                    scan, offset, before = kept.scan._clone(), kept.offset, held
             if scan is None:
                 scan = _ClaudeScan() if source.harness == CLAUDE else _CodexScan()
             fh.seek(offset)
