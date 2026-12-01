@@ -13,6 +13,8 @@ import type { TemplateResult } from "lit";
 import { commandLine, refusalLine } from "./panel.ts";
 import type { Preview } from "./panel.ts";
 import { previewIdentity } from "./preview-model.ts";
+import { times } from "/m/ui/client.js";
+
 import { when } from "./views.ts";
 
 export const PREVIEW_STYLES = css`
@@ -89,6 +91,6 @@ export function previewView(preview: Preview, draw: PreviewDraw): TemplateResult
     </div>` : nothing}
     ${draw.stale !== null ? html`<p class="warn" data-line="stale">${draw.stale}</p>`
       : preview.ticket ? html`<button class="launch" data-action="launch" ?disabled=${draw.launching} @click=${draw.onLaunch}>Launch</button>
-        ${preview.expires_at ? html`<p class="dim">This preview can be launched until ${when(preview.expires_at)}.</p>` : nothing}` : nothing}
+        ${preview.expires_at ? html`<p class="dim">This preview can be launched until ${when(preview.expires_at, times)}.</p>` : nothing}` : nothing}
   </div>`;
 }

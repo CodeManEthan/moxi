@@ -28,7 +28,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, place, subscribe } from "/m/ui/client.js";
+import { api, gateway, place, subscribe, times } from "/m/ui/client.js";
 
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
 import type { LaunchRow, Launches, States } from "./feed.ts";
@@ -205,7 +205,7 @@ export class LauncherLaunches extends LitElement {
     const launches = this.#launches;
     if (launches === null) return null;
     const sought = this.sought?.row ?? null;
-    return launchesView(launches, this.#states, new Set(), sought === null ? this.older : [...this.older, sought]);
+    return launchesView(launches, this.#states, times, new Set(), sought === null ? this.older : [...this.older, sought]);
   }
 
   /** Opens the launch an address names and brings it into view. */
@@ -268,7 +268,7 @@ export class LauncherLaunches extends LitElement {
   /** Tells Home the row's line, when it changed. */
   #tell(): void {
     const view = gateway() ? null : this.#view();
-    const report = view === null ? null : rowReport(view, this.more, new Date());
+    const report = view === null ? null : rowReport(view, this.more, times, Date.now() / 1000);
     const said = JSON.stringify(report);
     if (said === this.#told) return;
     this.#told = said;
@@ -297,8 +297,8 @@ export class LauncherLaunches extends LitElement {
   render() {
     const view = this.#view();
     if (!this.open || view === null || view.state === "gone" || view.state === "loading") return nothing;
-    const now = new Date();
-    const count = rowReport(view, this.more, now)?.parts[0]?.text ?? null;
+    const now = Date.now() / 1000;
+    const count = rowReport(view, this.more, times, now)?.parts[0]?.text ?? null;
     const head = html`<div class="head"><h2>Launches${count === null ? nothing
       : html`<span class="count" data-line="count">${count}</span>`}</h2>${hasMore(view, this.all, this.more)
       ? html`<button type="button" data-act="all" ?disabled=${this.reading}
@@ -307,7 +307,7 @@ export class LauncherLaunches extends LitElement {
       return html`${head}<p class="said problem" data-line="error">The launch log could not be read: ${view.detail}</p>`;
     }
     const kept = new Set(this.sought === null ? [] : [this.sought.request]);
-    const rows = shownLaunches(view, this.all, kept).map((item) => homeLaunch(item, now));
+    const rows = shownLaunches(view, this.all, kept).map((item) => homeLaunch(item, times, now));
     const sought = this.sought;
     const missing = sought?.missing && !view.rows.some((row) => row.request === sought.request) ? sought.request : null;
     return html`${head}

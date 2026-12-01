@@ -11,7 +11,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, navigate, subscribe } from "/m/ui/client.js";
+import { api, navigate, subscribe, times } from "/m/ui/client.js";
 
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
 import type { Launches, States } from "./feed.ts";
@@ -100,7 +100,7 @@ export class LauncherSessions extends LitElement {
     const states = this.#states;
     const launches = this.#launches;
     if (states === null || launches === null) return nothing;
-    const view = sessionsView(states, launches);
+    const view = sessionsView(states, launches, times);
     if (view.state === "gone") return nothing;
     return html`<div class="sessions" data-state=${view.state} data-red=${String(view.red)}>
       <h2><a href="/m/launcher/" aria-current=${onPanel() ? "page" : nothing} @click=${this.#open}>Sessions</a></h2>

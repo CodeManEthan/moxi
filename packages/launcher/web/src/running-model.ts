@@ -15,6 +15,8 @@
 // Every string here goes into the page as text.
 
 /** Where a running launch runs. `folder` is its directory's last segment, never a path. */
+import type { Times } from "/m/ui/client.js";
+
 export interface Where {
   target: string;
   slot: string | null;
@@ -161,11 +163,10 @@ export function parseRunning(data: unknown): Running | null {
   return { state: data.state, detail: text(data.detail), count: Math.max(count, sessions.length), sessions };
 }
 
-/** `at` as the time of day ui shows; "" when it is no time. */
-export function clock(at: string | null): string {
-  const when = at === null ? NaN : Date.parse(at);
-  if (Number.isNaN(when)) return "";
-  return new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** `at` as the time of day in the shown zone and clock; "" when it is no time. */
+export function clock(at: string | null, times: Times): string {
+  if (at === null || Number.isNaN(Date.parse(at))) return "";
+  return times.clock(at);
 }
 
 /** Which of the three cases `entry` is. */
@@ -197,18 +198,18 @@ function estimated(cache: Cache): string {
 }
 
 /** `goes cold at HH:MM`, or `goes cold` when the time can't be read. */
-function goesCold(cache: Cache): string {
-  const at = clock(cache.until);
+function goesCold(cache: Cache, times: Times): string {
+  const at = clock(cache.until, times);
   return at ? `goes cold at ${at}` : "goes cold";
 }
 
 /** The right end of a session's first line, and whether it is heavy; null for none. With
  * `short`, the phone's: the covered case says only `kept warm`. */
-export function factOf(entry: RunningEntry, short = false): { text: string; heavy: boolean } | null {
+export function factOf(entry: RunningEntry, times: Times, short = false): { text: string; heavy: boolean } | null {
   const cache = entry.cache;
   switch (caseOf(entry)) {
     case "uncovered":
-      return { text: `${goesCold(cache as Cache)}${estimated(cache as Cache)}`, heavy: true };
+      return { text: `${goesCold(cache as Cache, times)}${estimated(cache as Cache)}`, heavy: true };
     case "covered": {
       if (short) return { text: "kept warm", heavy: false };
       return { text: `kept warm while ${working(entry.waits as Waits)}`, heavy: false };
@@ -216,7 +217,7 @@ export function factOf(entry: RunningEntry, short = false): { text: string; heav
     default: {
       if (cache === null) return null;
       if (cache.state === "cold") return { text: "cold", heavy: false };
-      const at = clock(cache.until);
+      const at = clock(cache.until, times);
       return { text: `${at ? `warm until ${at}` : "warm"}${estimated(cache)}`, heavy: false };
     }
   }
@@ -267,14 +268,14 @@ export function ordered(sessions: RunningEntry[]): RunningEntry[] {
 /** The line Home draws for the row: null when nothing runs (or the read failed, which
  * leaves nothing to count). `desk` is false on the phone, where the row is always open and
  * the count sits beside the label; `open` is whether Home has it opened at the desk. */
-export function rowReport(value: Running | null, { desk, open }: { desk: boolean; open: boolean }): RowReport | null {
+export function rowReport(value: Running | null, times: Times, { desk, open }: { desk: boolean; open: boolean }): RowReport | null {
   if (value === null || value.state !== "up" || value.count === 0) return null;
   const count = `${value.count} running`;
   const loud = ordered(value.sessions).find((entry) => caseOf(entry) === "uncovered");
   const needs = loud ? WAITING : 0;
   if (!desk) return { parts: [], time: count, needs, opens: true, open: true };
   if (loud && !open) {
-    return { parts: [{ text: `${loud.identity ?? loud.name} ${goesCold(loud.cache as Cache)}`, heavy: true }],
+    return { parts: [{ text: `${loud.identity ?? loud.name} ${goesCold(loud.cache as Cache, times)}`, heavy: true }],
              time: count, needs, opens: true };
   }
   return { parts: [{ text: count }], needs, opens: true };
@@ -284,8 +285,8 @@ export function rowReport(value: Running | null, { desk, open }: { desk: boolean
  * its latest message (else of its launch) and that message, or `launched`. On the phone
  * (`desk` false): its name, the fact cut short, the lead, and where it runs on line two,
  * with no time and no message. */
-export function rowAttrs(entry: RunningEntry, desk: boolean): RowAttrs {
-  const fact = factOf(entry, !desk);
+export function rowAttrs(entry: RunningEntry, times: Times, desk: boolean): RowAttrs {
+  const fact = factOf(entry, times, !desk);
   const lead = leadOf(entry);
   const base = { name: entry.name, fact: fact?.text ?? null, factHeavy: fact?.heavy ?? false, lead,
                  leadHeavy: lead !== null };
@@ -294,7 +295,7 @@ export function rowAttrs(entry: RunningEntry, desk: boolean): RowAttrs {
   return {
     ...base,
     where: whereText(entry.where) || null,
-    time: clock(activity?.at ?? entry.started_at) || null,
+    time: clock(activity?.at ?? entry.started_at, times) || null,
     saidBy: activity?.by === "you" ? "you" : null,
     rest: activity ? activity.text || null : "launched",
   };

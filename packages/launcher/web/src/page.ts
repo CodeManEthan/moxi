@@ -27,7 +27,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, place, readLater, subscribe } from "./client.ts";
+import { api, place, readLater, subscribe, times } from "./client.ts";
 import type { FieldDescriptor, FormElement, FormSubmit, FormValue } from "/m/ui/client.js";
 
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
@@ -673,7 +673,7 @@ export class LauncherPage extends LitElement {
     const launches = this.#launches;
     if (launches === null) return nothing;
     const mine = new Set([...this.#follows.values()].filter((follow) => follow.of === null).map((follow) => follow.request));
-    const view = launchesView(launches, this.#states, mine);
+    const view = launchesView(launches, this.#states, times, mine);
     if (view.state === "gone") return nothing;
     let status: unknown = nothing;
     if (view.state === "loading") status = html`<p class="dim">Reading the launch log…</p>`;
@@ -704,7 +704,7 @@ export class LauncherPage extends LitElement {
   #pastPart() {
     const pasts = this.#pasts;
     if (pasts === null) return nothing;
-    const view = pastView(pasts, this.#older);
+    const view = pastView(pasts, times, this.#older);
     if (view.state === "gone") return nothing;
     let status: unknown = nothing;
     if (view.state === "loading") status = html`<p class="dim">Reading the past sessions…</p>`;
