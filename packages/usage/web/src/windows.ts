@@ -4,10 +4,11 @@
 
 import { css, html, nothing, svg } from "lit";
 import type { TemplateResult } from "lit";
+import { times } from "/m/ui/client.js";
 import type { ApiResult } from "/m/ui/client.js";
 
 import { calendarChart, calendarTable } from "./calendar.ts";
-import { CALENDAR_LABEL, calendarModel, pickColumn } from "./calendar-model.ts";
+import { CALENDAR_LABEL, calendarModel, dayClock, pickColumn } from "./calendar-model.ts";
 import { CHART, TABLE } from "./chart-model.ts";
 import type { Table } from "./chart-model.ts";
 import { START, heatPath } from "./filter-model.ts";
@@ -236,16 +237,16 @@ export function windowsView(facts: WindowsFacts, acts: WindowsActs) {
   if (row === null || periods === null || period === null) {
     return html`<div class="wins" data-part="windows">${row === null ? costOnly : nothing}${facts.map}</div>`;
   }
-  const model = windowBars(periods, measure, picked, row);
+  const model = windowBars(periods, measure, picked, row, dayClock(times));
   const heat = good(reads.heat);
-  const whole = calendarModel(periods, heat, today);
+  const whole = calendarModel(periods, heat, today, dayClock(times));
   const cal = whole === null ? null : pickColumn(whole, period.opened);
   const inspected = inspectorModel({
     periods, period, row, today, models: good(reads.models), used: good(reads.used), sessions: good(reads.sessions),
     name: acts.name,
-  });
+  }, dayClock(times));
   return html`<div class=${reads.stale ? "wins stale" : "wins"} data-part="windows">
-    <h2 class="wh" data-part="heading">${windowsHeading(periods)}</h2>
+    <h2 class="wh" data-part="heading">${windowsHeading(periods, dayClock(times))}</h2>
     <div class="wgrid">
       <div class="wmain">
         ${model === null ? html`<p class="none">${periods.reason ?? ""}</p>` : html`

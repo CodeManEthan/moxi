@@ -29,19 +29,32 @@ IN_PAGE = pytest.mark.timeout(120, method="thread")
 
 
 def test_loading_the_plugin_imports_no_moxi_ui_submodule_and_no_playwright(tmp_path):
+    # moxi-dev's fence, a plugin of every run here, loads core modules of its own; a run
+    # without this plugin shows them, so what this plugin adds is told apart from them.
     (tmp_path / "test_plain.py").write_text(textwrap.dedent("""
         import sys
 
         def test_plain(request):
-            assert request.config.pluginmanager.has_plugin("moxi_ui")
             loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("moxi_ui", "moxi",
                             "playwright"))
-            assert loaded == ["moxi_ui", "moxi_ui.testing"]
+            has = request.config.pluginmanager.has_plugin("moxi_ui")
+            print("LOADED", has, *loaded)
     """))
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                           str(tmp_path)], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=60)
-    assert done.returncode == 0, done.stdout + done.stderr
+
+    def loaded(*options: str) -> tuple[str, set[str]]:
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-s", "-p",
+                               "no:cacheprovider", *options, str(tmp_path)], cwd=tmp_path,
+                              capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        line = next(line for line in done.stdout.splitlines() if "LOADED" in line)
+        _, has, *names = line[line.index("LOADED"):].split()
+        return has, set(names)
+
+    has, with_plugin = loaded()
+    has_not, without = loaded("-p", "no:moxi_ui")
+    assert (has, has_not) == ("True", "False")
+    assert with_plugin - without == {"moxi_ui", "moxi_ui.testing"}
+    assert not {name for name in with_plugin if name.split(".")[0] == "playwright"}
 
 
 @pytest.mark.browser
@@ -513,7 +526,10 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     # Playwright gives no timeout. The plugin ends the browser's processes at the bound.
     import psutil
 
-    stopped = tmp_path / "stopped"
+    # The inner run writes the list into its own basetemp, the folder its fence lets it
+    # write.
+    inner = tmp_path / "inner"
+    stopped = inner / "stopped"
     (tmp_path / "test_stops_answering.py").write_text(textwrap.dedent(f"""
         from types import SimpleNamespace
 
@@ -523,14 +539,14 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
 
         moxi_ui.testing.CALL_S = {_INNER_CALL_S}
 
-        def test_a_page_whose_browser_stops_answering(ui_contexts):
+        def test_a_page_whose_browser_stops_answering(ui_contexts, tmp_path_factory):
             context = ui_contexts(SimpleNamespace(url="http://127.0.0.1:9/"), sign_in=False)
             context.new_page().set_content("<p>here</p>")
             # This process's one child is Playwright's driver; every process under it is
             # the browser's.
             browser = [found for driver in psutil.Process().children()
                        for found in driver.children(recursive=True)]
-            with open({str(stopped)!r}, "w") as fh:
+            with open(tmp_path_factory.getbasetemp() / "stopped", "w") as fh:
                 fh.write("\\n".join(f"{{p.pid}} {{p.create_time()}}" for p in browser))
             for found in browser:
                 found.suspend()
@@ -539,6 +555,7 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
     try:
         done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                               "--basetemp", str(inner),
                                "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
                               cwd=tmp_path, capture_output=True, text=True,
                               timeout=_INNER_RUN_S,

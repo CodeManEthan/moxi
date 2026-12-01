@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { readReport } from "../src/facts.ts";
 import {
   byKey, EARLIER_DAYS, HOLD_MS, keepOpenPlace, listView, LONG_PAST, ordered, orderHeld, projectRow,
   projectsWord,
 } from "../src/list-model.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const NOW = at("2026-11-15T19:30:00Z");
 const HOME = "/home/me";
@@ -32,7 +31,7 @@ const reportOf = (projects, order, entries, extra = {}) => {
 };
 const ASK = { find: "", kind: null, held: false, previous: [] };
 const view = (projects, reports = [], ask = {}, over = {}) =>
-  listView(projects, { home: HOME, reports, open: null, now: NOW, clock: UTC, ...over }, { ...ASK, ...ask });
+  listView(projects, { home: HOME, reports, open: null, now: NOW, times: UTC, ...over }, { ...ASK, ...ask });
 const keys = (rows) => rows.map((row) => row.key);
 
 /** Four components' facts: launcher's what-runs-now, sessions' all activity, services' and repo's bad news. */
@@ -136,7 +135,7 @@ test("keeping the open row's place moves only that row", () => {
 });
 
 test("ordered takes its rows as they are", () => {
-  const facts = { home: HOME, reports: [], open: null, now: NOW, clock: UTC };
+  const facts = { home: HOME, reports: [], open: null, now: NOW, times: UTC };
   const rows = SEVEN.map((project) => projectRow(project, facts));
   assert.deepEqual(keys(ordered(rows, { active: false, held: false })), SEVEN.map((project) => project.key));
 });
@@ -177,6 +176,8 @@ test("the fold at thirteen projects, and none at twelve", () => {
   const got = view(thirteen, [report]);
   assert.equal(got.rows.length, 0);
   assert.equal(got.earlierLine, "13 projects not used since Oct 6");
+  const lastYear = view(thirteen, [reportOf(thirteen, 20, { p00: { at: at("2025-10-10T08:52:00Z") } }, { activity: "all" })]);
+  assert.equal(lastYear.earlierLine, "13 projects not used since 2025-10-10", "a day in another year gives its year");
   const twelve = FORTY.slice(0, 12);
   const small = view(twelve, [reportOf(twelve, 20, { p00: { at: NOW - 40 * DAY_S } }, { activity: "all" })]);
   assert.equal(small.long, false);

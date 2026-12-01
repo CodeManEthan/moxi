@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { claimedBelow, inOrder, partText } from "../src/claims.ts";
 import { readReport } from "../src/facts.ts";
 import {
   hasActivity, MISSING, MISSING_FIX, MISSING_RANK, newestAt, NOT_USED, projectRow, rowAttributes, saysUnused,
 } from "../src/list-model.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const NOW = at("2026-11-15T19:30:00Z");
 const HOME = "/home/me";
@@ -30,7 +29,7 @@ const report = (order, projects, extra = {}) => {
   return read.report;
 };
 const row = (project, reports = [], over = {}) =>
-  projectRow(project, { home: HOME, reports, open: null, now: NOW, clock: UTC, ...over });
+  projectRow(project, { home: HOME, reports, open: null, now: NOW, times: UTC, ...over });
 const running = (claims) => ({ text: "", count: { one: "running", many: "running" }, claims });
 const recent = (claims) => ({ text: "", count: { one: "active recently", many: "active recently" }, claims });
 
