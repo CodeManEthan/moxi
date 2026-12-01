@@ -56,8 +56,10 @@ class Mapper:
             return [Other(**common, recognised=True)]
         model = entry.get("model")
         fresh = entry.get("input_tokens")
-        cache_read = entry.get("cache_read_tokens")
-        if not isinstance(model, str) or not _count(fresh) or not _count(cache_read):
+        cache_read = (entry["cache_read_tokens"]
+                      if "cache_read_tokens" in entry else UNKNOWN)
+        if (not isinstance(model, str) or not _count(fresh)
+                or (cache_read is not UNKNOWN and not _count(cache_read))):
             return [Malformed(harness="antigravity", session_id=self.session_id,
                               agent_id=self.agent_id, at=at,
                               raw=entry if self.keep_raw else data,
@@ -65,7 +67,9 @@ class Mapper:
         output = entry.get("output_tokens", UNKNOWN)
         request_id = f"planner:{entry.get('step_index', line)}:{line}"
         return [Request(**common, request_id=request_id, model=model, response_model=model,
-                        provider="google", input_tokens=fresh + cache_read,
+                        provider="google", input_tokens=(fresh + cache_read
+                                                         if cache_read is not UNKNOWN
+                                                         else fresh),
                         cache_read_input_tokens=cache_read,
                         cache_creation_input_tokens=UNKNOWN, output_tokens=output,
                         reasoning_output_tokens=UNKNOWN)]

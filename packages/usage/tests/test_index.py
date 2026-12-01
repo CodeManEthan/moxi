@@ -20,7 +20,9 @@ from conftest import write_config
 
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 CodexRollout = sessions.testing.CodexRollout
+GrokSession = sessions.testing.GrokSession
 OpenCodeDb = sessions.testing.OpenCodeDb
+grok_usage = sessions.testing.grok_usage
 usage = sessions.testing.usage
 token_usage = sessions.testing.token_usage
 write_imports = sessions.testing.write_imports
@@ -214,6 +216,18 @@ def test_a_record_that_comes_twice_leaves_the_index_as_one_copy_would(readings, 
     run(readings, rebuild=True)
     assert requests() == incremental
     assert len({r["key"] for r in incremental}) == len(incremental) == 2
+
+
+def test_grok_replaces_a_repeated_prompt_and_adds_a_distinct_prompt(readings):
+    session = GrokSession(sessions.root("grok"))
+    session.turn_end("p1", usage=grok_usage(output=11))
+    session.turn_end("p1", usage=grok_usage(output=22))
+    session.turn_end("p2", usage=grok_usage(output=33))
+    path = session.write()
+
+    run(readings)
+
+    assert sorted(row["output"] for row in requests(path)) == [22, 33]
 
 
 def test_a_rewritten_file_drops_its_old_rows_first(readings, roots):

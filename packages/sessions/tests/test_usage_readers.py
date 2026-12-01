@@ -39,6 +39,18 @@ def test_antigravity_adds_native_input_and_cache_read_once():
     assert request.output_tokens == 9
 
 
+def test_antigravity_keeps_present_counts_when_cache_read_is_absent():
+    mapper = antigravity.Mapper(session_id="brain-1")
+    entry = {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:03Z",
+             "step_index": 7, "model": "gemini-4-neon-high", "input_tokens": 12,
+             "output_tokens": 9}
+
+    [request] = mapper.feed(json.dumps(entry).encode(), line=4, offset=100)
+    assert isinstance(request, Request) and request.input_tokens == 12
+    assert request.cache_read_input_tokens is UNKNOWN
+    assert request.output_tokens == 9
+
+
 def test_muse_and_antigravity_source_roots_are_listed(tmp_path):
     muse_root = tmp_path / "muse"
     muse_path = muse_root / "2026" / "12" / "01" / "session-1" / "session.jsonl"

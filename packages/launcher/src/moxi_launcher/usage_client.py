@@ -43,12 +43,12 @@ def api() -> Any | None:
 def select(harness: str, usage_account: str | None, *, api: Any = ...,
            env: Mapping[str, str] | None = None) -> Selected | None:
     """Select an entry's account. None preserves an accountless launch without usage."""
+    if usage_account is None:
+        return None
     if api is ...:
         api = globals()["api"]()
     call = getattr(api, "account_home", None) if api is not None else None
     if call is None:
-        if usage_account is None:
-            return None
         raise UsageMissing("usage is not installed or offers no account interface")
     found = call(harness, usage_account, env=env)
     get = (found.get if isinstance(found, Mapping)

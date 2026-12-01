@@ -874,6 +874,49 @@ def test_a_queue_run_is_stamped_home_selected_and_bracketed(brief, tmp_path):
     assert usage.finished[0][2]
 
 
+def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
+        brief, tmp_path, monkeypatch):
+    from moxi_usage import api as real_usage
+
+    backup = tmp_path / "claude-backup"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(backup))
+    implicit = real_usage.account_home("claude")
+    assert implicit.usage_account_id == "claude"
+    assert implicit.source_root == str(backup / "projects")
+    assert implicit.value is None
+
+    class InstalledUsage(Usage):
+        ACCOUNT_ENV = real_usage.ACCOUNT_ENV
+        JobStart = real_usage.JobStart
+
+        def __init__(self):
+            super().__init__()
+            self.accounts = []
+
+        def account_home(self, harness, account, *, env=None):
+            self.accounts.append((harness, account))
+            return real_usage.account_home(harness, account, env=env)
+
+        def state_home(self, *, env=None):
+            return real_usage.state_home(env=env)
+
+        def begin_job(self, *args, **kwargs):
+            raise OSError("usage store unavailable")
+
+    usage = InstalledUsage()
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+
+    job = find("j")
+    assert job.state == "running" and "usage_account" not in job.runs[0]
+    assert usage.accounts == []
+    assert launcher.requests[0].stamps == {}
+    assert launcher.envs == [None]
+    assert os.environ["CLAUDE_CONFIG_DIR"] == str(backup)
+
+
 def test_a_default_account_removes_the_harness_home_override():
     selected = usage_client.Selected(
         "ultra", "claude", "CLAUDE_CONFIG_DIR", None, "/accounts/ultra/projects",

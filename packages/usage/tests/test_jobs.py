@@ -184,6 +184,40 @@ def test_session_join_never_assigns_a_different_root_by_time(tmp_path, monkeypat
         "not-found", "unavailable", 0)
 
 
+def test_colliding_claude_sessions_never_sum_across_accounts(tmp_path, monkeypatch):
+    one_home = tmp_path / "one"
+    two_home = tmp_path / "two"
+    one_root = one_home / "projects"
+    two_root = two_home / "projects"
+    write_config(
+        f'[[usage_account]]\nid = "one"\nname = "One"\nharness = "claude"\n'
+        f'home = {json.dumps(str(one_home))}\ndefault = true\n'
+        f'[[usage_account]]\nid = "two"\nname = "Two"\nharness = "claude"\n'
+        f'home = {json.dumps(str(two_home))}\n')
+    add_file(one_root, "same-session", [request(1, 150, output=11)],
+             harness="claude", account="one")
+    add_file(two_root, "same-session", [request(2, 150, output=99)],
+             harness="claude", account="two")
+    start = jobs.begin_job(
+        "one-run", "claude-one", "claude", "one", "build", None, 100)
+    monkeypatch.setattr(
+        index, "pass_",
+        lambda **_kwargs: SimpleNamespace(
+            lanes={"account:one": {"state": index.ONLINE}}))
+
+    result = jobs.finish_job(start, 200, "done", "same-session")
+
+    assert (result.session_state, result.tokens) == ("matched", 1)
+    conn = readings.open_store()
+    try:
+        rows = conn.execute(
+            "SELECT output FROM usage_job_tokens WHERE run_id = 'one-run'"
+        ).fetchall()
+        assert [row[0] for row in rows] == [11]
+    finally:
+        conn.close()
+
+
 def test_reset_crossing_and_local_gap_reject_window_deltas(tmp_path, monkeypatch):
     root = configured(tmp_path)
     add_reading(root, 100, 10, reset=300)
