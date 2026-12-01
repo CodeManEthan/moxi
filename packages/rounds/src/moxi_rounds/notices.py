@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from moxi import files
 
-from . import builds, decisions, log, paths, questions, queue_file, waits
+from . import builds, decisions, flows, log, paths, questions, queue_file, waits
 
 RECORD = "notices.jsonl"
 SEEN = "seen"
@@ -96,15 +96,43 @@ def _event_numbers(group: dict, state) -> dict[str, list[int]]:
     return {key: value for key, value in found.items() if value}
 
 
-def _seen_inputs(step: str, seen) -> dict:
-    """The git and setting values a step reads, as `steps.Seen` holds them."""
+def _is_report_step(step: str, seen, state) -> bool:
+    """Whether `step` is a user report step, by the round's flow or `seen.reported`."""
+    for entry in getattr(state, "steps", ()) or ():
+        if entry.get("step") == step and flows.is_user_step(entry):
+            return entry.get("does") == flows.REPORT
+    return step in (getattr(seen, "reported", None) or {})
+
+
+def _seen_inputs(step: str, seen, state=None) -> dict:
+    """The git and setting values this step reads from `steps.Seen`."""
     if seen is None:
         return {}
-    fields = ("state", "tip", "clean", "check", "full_check", "values", "commands",
-              "ci", "head", "since", "drift", "reported", "target_before",
-              "holds_target", "tree", "check_on", "land", "has_generated_files",
-              "actions", "shares", "ratify", "design", "private", "first_commit_at",
-              "head_at", "check_from_at", "problem")
+    by_step = {
+        "design": (),
+        "verify-design": (),
+        "questions": (),
+        "commission": ("design",),
+        "build": ("state", "tip", "head", "clean", "problem"),
+        "check": ("state", "head", "clean", "check", "full_check", "ci", "land",
+                  "problem"),
+        "verify-build": ("state", "head", "since", "drift", "problem"),
+        "finish": ("state", "tip", "head", "clean", "check", "full_check", "ci",
+                   "since", "drift", "reported", "values", "commands", "target_before",
+                   "holds_target", "tree", "check_on", "land", "has_generated_files",
+                   "actions", "shares", "private", "problem"),
+        "ratify": ("ratify",),
+        "retro": ("ratify",),
+    }
+    if step in by_step:
+        return {field: _plain(getattr(seen, field, None)) for field in by_step[step]}
+    if _is_report_step(step, seen, state):
+        found = {field: _plain(getattr(seen, field, None))
+                 for field in ("state", "head", "problem")}
+        reported = getattr(seen, "reported", None) or {}
+        found["reported"] = _plain(reported.get(step))
+        return found
+    fields = ("state", "head", "clean", "values", "commands", "problem")
     return {field: _plain(getattr(seen, field, None)) for field in fields}
 
 
@@ -149,7 +177,7 @@ def revision(group: dict, state=None, *, name: str = "", seen=None, env=None) ->
         "events": _event_numbers(group, state),
         "build": None if build is None else build.n,
         "head": None if seen is None else getattr(seen, "head", None),
-        "read": _seen_inputs(step, seen),
+        "read": _seen_inputs(step, seen, state),
         "queue": _queue_inputs(name, group, build, env=env),
     }
     raw = json.dumps(semantic, sort_keys=True, separators=(",", ":"), default=str)

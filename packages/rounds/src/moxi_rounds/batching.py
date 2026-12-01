@@ -323,20 +323,18 @@ class _Pass:
 
     def run(self) -> None:
         retried = self.teller.retry(reread=self.reread_owner)
-        handled = {str(one.get("key")) for one in retried}
+        handled: set[str] = set()
         for ended in retried:
-            if ended.get("delivery") == telling.UNSENT:
-                self.tell_unsent(ended)
-        seen_keys: set[str] = set()
-        for ended in reversed(queue_file.read(self.repo, self.env).told):
-            local = str(ended.get("key"))
-            if local in seen_keys:
+            if ended.get("delivery") != telling.UNSENT:
                 continue
-            seen_keys.add(local)
-            if (ended.get("delivery") == telling.UNSENT and ended.get("member")
-                    and local not in handled):
-                self.tell_unsent(ended)
+            source = _member_source_key(ended)
+            if source is None or source in handled:
+                continue
+            self.tell_unsent(ended)
+            handled.add(source)
         queue = queue_file.read(self.repo, self.env)
+        if self._escalate_unsent(queue, handled=handled):
+            queue = queue_file.read(self.repo, self.env)
         if self.ci is None:
             if queue.queued() and queue.paused is None:
                 self.pause(f"{self.repo} has no ci setting, so a candidate has no CI to "
@@ -346,6 +344,58 @@ class _Pass:
             self.batches(queue)
         finally:
             self.main_afterwards()
+
+    def _escalate_unsent(self, queue: queue_file.Queue, *, handled: set[str]) -> bool:
+        """Tell the director once for any final-unsent member notice not yet escalated.
+
+        Scans `queue` in memory so historic unsent notices that already have a local
+        director row, reached another recipient, or were dropped cause no extra queue
+        reads or comms sends even after comms' keep window expires.
+        """
+        if self.teller.comms is None:
+            return False
+        newest: dict[str, dict] = {}
+        dropped: set[str] = set()
+        director_done: set[str] = set()
+        for one in queue.told:
+            local = str(one.get("key") or "")
+            newest[local] = one
+            if one.get("delivery") == telling.DROPPED:
+                dropped.add(local)
+            source = _director_source_key(one)
+            if source is not None:
+                director_done.add(source)
+        by_source: dict[str, list[dict]] = {}
+        for one in newest.values():
+            if not one.get("member"):
+                continue
+            source = _member_source_key(one)
+            if source is None:
+                raw = one.get("source_key")
+                source = (raw if isinstance(raw, str) and raw
+                          else str(one.get("key") or "").rsplit(":", 1)[0])
+            by_source.setdefault(source, []).append(one)
+        escalated = False
+        for source, rows in by_source.items():
+            if source in handled or source in director_done:
+                continue
+            unsent = next((one for one in rows
+                           if one.get("delivery") == telling.UNSENT
+                           and str(one.get("key") or "") not in dropped
+                           and _member_source_key(one) is not None), None)
+            if unsent is None:
+                continue
+            tried = [one for one in rows
+                     if not one.get("owner") or one.get("delivery") == telling.NOBODY]
+            if not tried or any(
+                    one.get("delivery") not in telling.NOT_DELIVERED
+                    or one.get("delivery") == telling.OFFLINE
+                    or one.get("retryable") is True for one in tried):
+                continue
+            self.tell_unsent(unsent, queue=queue)
+            director_done.add(source)
+            escalated = True
+        return escalated
 
     def batches(self, queue: queue_file.Queue) -> None:
         """Advance each running batch, cascade a batch whose lower batch did not land,
@@ -1915,33 +1965,43 @@ class _Pass:
             member=[member.name, member.stage])
         self.tell_unreached(key, text, passed=passed)
 
-    def tell_unsent(self, ended: dict) -> None:
+    def tell_unsent(self, ended: dict, *,
+                    queue: queue_file.Queue | None = None) -> None:
         """After the send `ended` was recorded `unsent`: when it was a send of a
         member's notice, tell the director if no send of that notice reached a name."""
-        to, member = ended.get("to"), ended.get("member")
-        if not to or not member or len(member) != 2:
+        key = _member_source_key(ended)
+        if key is None:
             return
-        key = str(ended.get("key")).removesuffix(f":{to}")
+        member = ended.get("member")
+        current = queue_file.read(self.repo, self.env) if queue is None else queue
         builder, lead = self.people(str(member[0]), str(member[1]))
-        sent = {one.get("to") for one in self.sends(key)}
+        sent = {one.get("to") for one in telling.sends_of(current, key)
+                if one.get("member")}
         passed = builder if builder and builder != lead and builder not in sent else None
-        self.tell_unreached(key, str(ended.get("text")), passed=passed)
+        self.tell_unreached(key, str(ended.get("text")), passed=passed, queue=current)
 
     def sends(self, key: str) -> list[dict]:
         """The newest record of each send of the member's notice `key`."""
         return [one for one in telling.sends_of(queue_file.read(self.repo, self.env), key)
                 if one.get("member")]
 
-    def tell_unreached(self, key: str, text: str, *, passed: str | None) -> None:
+    def tell_unreached(self, key: str, text: str, *, passed: str | None,
+                       queue: queue_file.Queue | None = None) -> None:
         """When no send of the member's notice `key`, whose text is `text`, reached a
-        name (none was a delivery, and none is still tried), tell the director once,
-        under `<key>:director`, naming who was not reached and why; `passed` is the
-        builder passed over, never sent to."""
-        tried = [one for one in self.sends(key)
-                 if not one.get("owner") or one.get("delivery") == telling.NOBODY]
+        name (none was a delivery, and none is still tried) and no director follow-up
+        is already recorded, tell the director once, under `<key>:director`, naming
+        who was not reached and why; `passed` is the builder passed over, never sent
+        to."""
+        current = queue_file.read(self.repo, self.env) if queue is None else queue
+        if telling.sends_of(current, f"{key}:director"):
+            return
+        tried = [one for one in telling.sends_of(current, key)
+                 if one.get("member")
+                 and (not one.get("owner") or one.get("delivery") == telling.NOBODY)]
         if self.teller.comms is None or not tried or any(
                 one.get("delivery") not in telling.NOT_DELIVERED
-                or one.get("delivery") == telling.OFFLINE for one in tried):
+                or one.get("delivery") == telling.OFFLINE
+                or one.get("retryable") is True for one in tried):
             return
         reasons = [f"{one.get('to') or 'no lead'}: {one.get('delivery')}"
                    + (f" ({one['why']})" if one.get("why") else "") for one in tried]
@@ -2017,6 +2077,30 @@ class _Pass:
             QueueGit(self.root).run_git("branch", "-D", "--quiet", branch, ok=(0, 1))
         except GitError as exc:
             self.say(f"lander of {self.repo}: {branch} is not deleted: {exc}")
+
+
+def _member_source_key(record: dict) -> str | None:
+    """The logical notice key of a member send record, or None for any other row."""
+    to, member = record.get("to"), record.get("member")
+    if not to or not member or len(member) != 2:
+        return None
+    source = record.get("source_key")
+    if isinstance(source, str) and source:
+        return source
+    return str(record.get("key") or "").removesuffix(f":{to}")
+
+
+def _director_source_key(record: dict) -> str | None:
+    """The member notice key a director follow-up row belongs to, or None."""
+    source = record.get("source_key")
+    if isinstance(source, str) and source.endswith(":director"):
+        return source.removesuffix(":director")
+    if record.get("about") != "director":
+        return None
+    local = str(record.get("key") or "")
+    to = record.get("to")
+    base = local.removesuffix(f":{to}") if to else local.rsplit(":", 1)[0]
+    return base.removesuffix(":director") if base.endswith(":director") else None
 
 
 def _package_list(packages) -> str:

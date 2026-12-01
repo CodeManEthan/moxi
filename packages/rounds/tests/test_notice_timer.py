@@ -330,6 +330,75 @@ def test_revision_tracks_ci_settings_and_ci_read_progress():
                             seen=seen("other.yml")) == with_read
 
 
+def test_target_commits_do_not_restart_steps_that_do_not_read_drift():
+    from moxi_rounds import builds, ci as ci_reads, drift
+
+    folded = state.State(steps=(
+        {"step": "build", "by": "builder"},
+        {"step": "smoke", "does": "command", "argv": ["smoke"], "by": "tester"},
+        {"step": "audit", "does": "report", "by": "checker"},
+        {"step": "verify-build", "by": "checker"},
+        {"step": "finish", "by": "builder"},
+    ))
+
+    def drift_at(moved, tip):
+        return drift.Drift(rule=1, owed=False, head="v" * 40, merge_base="b" * 40,
+                           tip=tip, target_before=f"p{moved}" * 20, moved=moved)
+
+    def seen_at(moved, tip, *, report_moved=1, workflow="ci.yml", shares=()):
+        return steps.Seen(
+            state="building", tip="a" * 40, head="a" * 40, clean=True,
+            check=("check",), values={"stage": "B1"}, commands={"smoke": ("smoke",)},
+            ci=ci_reads.Now((ci_reads.Workflow(workflow),), None),
+            drift=drift_at(moved, tip),
+            reported={"audit": (("a" * 40,), drift_at(report_moved, tip))},
+            target_before=f"p{moved}" * 20, holds_target=False, shares=shares)
+
+    first = seen_at(1, "c" * 40)
+    target_moved = seen_at(
+        2, "d" * 40, report_moved=1,
+        shares=(builds.Share("proj-a/other", "B1", "disjoint", merged=False),))
+
+    for step in ("build", "check", "smoke"):
+        obligation = {"step": step, "stage": "B1", "state": "waiting",
+                      "causes": [{"kind": "internal", "slot": 0}], "waits": []}
+        assert notices.revision(
+            obligation, folded, name="proj-a/work", seen=first
+        ) == notices.revision(
+            obligation, folded, name="proj-a/work", seen=target_moved)
+
+    check = {"step": "check", "stage": "B1", "state": "waiting",
+             "causes": [{"kind": "internal", "slot": 0}], "waits": []}
+    assert notices.revision(
+        check, folded, name="proj-a/work", seen=first
+    ) != notices.revision(
+        check, folded, name="proj-a/work", seen=seen_at(1, "c" * 40, workflow="other.yml"))
+
+    for step in ("verify-build", "finish"):
+        obligation = {"step": step, "stage": "B1", "state": "waiting",
+                      "causes": [{"kind": "internal", "slot": 0}], "waits": []}
+        assert notices.revision(
+            obligation, folded, name="proj-a/work", seen=first
+        ) != notices.revision(
+            obligation, folded, name="proj-a/work", seen=target_moved)
+
+    audit = {"step": "audit", "stage": "B1", "state": "waiting",
+             "causes": [{"kind": "internal", "slot": 0}], "waits": []}
+    assert notices.revision(
+        audit, folded, name="proj-a/work", seen=first
+    ) == notices.revision(
+        audit, folded, name="proj-a/work",
+        seen=steps.Seen(
+            state="building", tip="a" * 40, head="a" * 40, clean=True,
+            drift=drift_at(2, "d" * 40),
+            reported={"audit": (("a" * 40,), drift_at(1, "c" * 40))},
+            target_before="p2" * 20, holds_target=False))
+    assert notices.revision(
+        audit, folded, name="proj-a/work", seen=first
+    ) != notices.revision(
+        audit, folded, name="proj-a/work", seen=seen_at(1, "c" * 40, report_moved=2))
+
+
 def test_sender_exception_keeps_each_due_obligation_visible_and_scans_the_rest(
         monkeypatch):
     current = [group("B1"), group("B2")]

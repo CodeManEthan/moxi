@@ -505,6 +505,122 @@ def test_a_timer_retry_that_ends_a_member_notice_goes_to_the_director(
     assert len(comms.to("dir-a")) == 1
 
 
+def test_expired_teller_records_do_not_resend_owner_copies(repo, comms):
+    comms.owner = "owner-a"
+    comms.outcome["lead-a"] = "unsent"
+    teller = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
+    teller.tell_many(["lead-a"], "landed", "landed:one", "B1 landed.")
+    assert len(comms.to("owner-a")) == 1
+    assert [(one["to"], one["delivery"])
+            for one in telling.unresolved(queue_file.read("proj-a"))] == [
+                ("lead-a", telling.UNSENT)]
+
+    comms.told.clear()
+    assert teller.retry() == []
+    assert len(comms.to("owner-a")) == 1
+    assert comms.told == {}
+
+    comms.told.clear()
+    assert teller.retry() == []
+    assert len(comms.to("owner-a")) == 1
+
+    comms.owner = ""
+    teller.tell_many([], "paused", "paused:one", "Queue paused.",
+                     why_nobody="no director set")
+    before = len(queue_file.read("proj-a").told)
+    comms.told.clear()
+    assert teller.retry() == []
+    assert len(queue_file.read("proj-a").told) == before
+    assert comms.told == {}
+
+
+def test_expired_teller_records_do_not_resend_director_copies_and_scan_stays_bounded(
+        repo, ready, lander_pass, comms, write_config, monkeypatch):
+    from moxi_rounds import notice_timer
+
+    write_config(config_text(table='director = "dir-a"'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    comms.outcome["lead-a"] = "offline"
+    lander_pass()
+    lander_pass()
+
+    comms.outcome["lead-a"] = "unsent"
+    notice_timer._lander_retries(comms=comms)
+    assert len(comms.to("dir-a")) == 1
+    assert len(comms.to("lead-a")) == 1
+
+    comms.told.clear()
+    lander_pass(120.0)
+    lander_pass(180.0)
+    comms.told.clear()
+    lander_pass(240.0)
+    assert len(comms.to("dir-a")) == 1
+    assert len(comms.to("lead-a")) == 1
+    assert [(one.get("about"), one.get("to"), one.get("delivery"))
+            for one in queue().told] == [
+                ("landed", "lead-a", telling.OFFLINE),
+                ("landed", "lead-a", telling.UNSENT),
+                ("director", "dir-a", "live"),
+            ]
+
+    read = queue_file.read
+    reads = 0
+
+    def counted(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(queue_file, "read", counted)
+    lander_pass(300.0)
+    baseline = reads
+
+    for index in range(5):
+        source = f"landed:proj-a/old-{index} B1:{index + 10}"
+        queue_file.append("proj-a", {
+            **told_event(f"{source}:lead-a", "lead-a", telling.UNSENT),
+            "source_key": source,
+            "teller_key": list(telling.Teller("proj-a", comms=None).key(source)),
+            "teller_try": 1,
+        })
+        queue_file.append("proj-a", {
+            "event": queue_file.TOLD, "key": f"{source}:director:dir-a",
+            "to": "dir-a", "about": "director", "text": "For the director.",
+            "delivery": "live", "source_key": f"{source}:director",
+            "teller_key": list(telling.Teller("proj-a", comms=None).key(
+                f"{source}:director")),
+            "teller_try": 1,
+        })
+
+    reads = 0
+    lander_pass(360.0)
+    assert reads == baseline
+    assert len(comms.to("dir-a")) == 1
+
+
+def test_a_lander_pass_escalates_a_preexisting_unsent_member_notice_once(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(table='director = "dir-a"'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    comms.outcome["lead-a"] = "offline"
+    lander_pass()
+    lander_pass()
+
+    comms.outcome["lead-a"] = "unsent"
+    telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+    assert comms.to("dir-a") == []
+
+    lander_pass(60.0)
+    assert len(comms.to("dir-a")) == 1
+    comms.told.clear()
+    lander_pass(120.0)
+    assert len(comms.to("dir-a")) == 1
+
+
 def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
         repo, ready, lander_pass, comms):
     ready()

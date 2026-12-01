@@ -215,6 +215,15 @@ def trying(queue: queue_file.Queue) -> list[dict]:
     return [one for one in _newest(queue) if one.get("retryable") is True]
 
 
+def _needs_submission(record: dict) -> bool:
+    """Whether a local source row was written before comms accepted its teller key."""
+    if "unsubmitted" in record:
+        return bool(record["unsubmitted"])
+    return (record.get("to") is None
+            and record.get("teller_try") is None
+            and record.get("delivery") in (NOT_SENT, ERROR))
+
+
 class Teller:
     """Send the lander's messages through comms' one durable retry state machine.
 
@@ -266,7 +275,7 @@ class Teller:
             return [self.record(local, None, about, text, NOT_SENT, owner=True,
                                 why="comms is not installed", teller_key=list(teller_key),
                                 source_key=key, recipients=names,
-                                why_nobody=why_nobody, **fields)]
+                                why_nobody=why_nobody, unsubmitted=True, **fields)]
         try:
             told = self.comms.tell(
                 MODULE, SENDER, teller_key, names, text, to_queue_owner=True, split=True,
@@ -282,7 +291,8 @@ class Teller:
             return [self.record(local, None, about, text, ERROR, owner=True,
                                 retryable=False, why=str(exc) or type(exc).__name__,
                                 teller_key=list(teller_key), source_key=key,
-                                recipients=names, why_nobody=why_nobody, **fields)]
+                                recipients=names, why_nobody=why_nobody,
+                                unsubmitted=True, **fields)]
         return self.reconcile(told, about=about, key=key, text=text, fields=fields,
                               why_nobody=why_nobody)
 
@@ -291,8 +301,9 @@ class Teller:
         """Retry the lander's pending shared-teller keys and reconcile their results.
 
         Retry state belongs only to comms; this method never runs a caller-side retry
-        loop or timeout. A local source written before comms could make its own record
-        is submitted once under the same deterministic key. Existing teller records are
+        loop or timeout. Only a local source row written before comms accepted its key
+        is submitted under that deterministic key; rows already backed by comms are
+        never resubmitted after comms' keep window expires. Existing teller records are
         read as well as retried, closing the gap after comms completed a send but before
         rounds appended its result.
         """
@@ -301,6 +312,8 @@ class Teller:
         told_by_key: dict[tuple[str, ...], Any] = {}
         queue = queue_file.read(self.repo, self.env)
         for source_row in unresolved(queue):
+            if not _needs_submission(source_row):
+                continue
             raw_key = source_row.get("teller_key")
             if not isinstance(raw_key, list) or not all(isinstance(one, str)
                                                         for one in raw_key):
@@ -350,10 +363,9 @@ class Teller:
                                         text=str(getattr(one, "text", "")),
                                         fields=fields)
             written.extend(reconciled)
-            if getattr(one, "state", "trying") != "trying":
+            if getattr(one, "sends", ()):
                 local = self.record_of(f"{source}:owner")
-                if (local is not None and local.get("to") is None
-                        and local.get("delivery") in NOT_DELIVERED):
+                if local is not None and _needs_submission(local):
                     written.append(self.record(
                         f"{source}:owner", None, about, str(getattr(one, "text", "")),
                         "reconciled", owner=True,
@@ -381,7 +393,7 @@ class Teller:
         """The caller fields retained on a local source row."""
         local = {"event", "at", "key", "to", "about", "text", "delivery", "owner",
                  "retryable", "why", "message_id", "teller_key", "teller_try",
-                 "source_key", "recipients", "why_nobody"}
+                 "source_key", "recipients", "why_nobody", "unsubmitted"}
         return {name: value for name, value in record.items() if name not in local}
 
     def key(self, source: str) -> tuple[str, str, str]:
