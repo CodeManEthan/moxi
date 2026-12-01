@@ -12,7 +12,7 @@ import {
   canSaveChild, childLines, childNeedsIdentity, childProblemLines, childRemove, childRows, childSave, childStart,
   childTable, childTitle, clearAttachment, clearChild, detachChild, editAttachment, editChild, editChildName, editField,
   identityLine, identityNote, identitySupplied, LAUNCH_REFUSES, IDENTITY_SET, openChild, openNewChild, openSheet,
-  parseSaved, pickChild, presetSave, toggleAttachment,
+  parseSaved, pickChild, presetSave, sheetHarness, toggleAttachment,
 } from "../src/sheet-model.ts";
 
 // The child block `/api/catalog` sends for a harness, as the page server generates it.
@@ -283,6 +283,15 @@ test("an inherited row overridden here shows both, each marked", () => {
   const rows = attachmentRows(sheet, PRESETS.defaultChildren, SUMMARIES, child);
   assert.deepEqual(rows.map((row) => [row.name, row.layer, row.overridden]), [
     ["subconscious", "defaults", true], ["review", "local", false], ["subconscious", "local", true]]);
+});
+
+test("the sheet's harness is the one set here, else the preset's own, not a refused form's stand-in", () => {
+  // A form for a harness only the person may start is refused and read for another one.
+  const sheet = { ...seatSheet(), held: { ...PRESETS.presets[0], harness: "antigravity" }, form: { harness: "claude", rows: [] } };
+  assert.equal(sheetHarness(sheet), "antigravity");
+  assert.equal(sheetHarness({ ...sheet, edited: { harness: "codex" } }), "codex");
+  assert.equal(sheetHarness({ ...sheet, cleared: ["harness"] }), "claude");
+  assert.equal(sheetHarness({ ...sheet, held: { ...sheet.held, harness: null } }), "claude");
 });
 
 test("Attach child offers each child not attached here, never a conflicted name", () => {

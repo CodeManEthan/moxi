@@ -102,8 +102,9 @@
 // stamps, the first turn, the rows not applied or left out, the warnings, and a terminal
 // launch's command to copy. The children the launch records are listed in the preview, each
 // one the applied preset or `[defaults]` attaches with `Leave out`, which leaves it out of
-// this launch alone (`child.NAME` in `leave_out`) and previews again; a child left out is
-// named under them with `Put back`. Applying another preset puts every child back. While
+// this launch alone (`child.NAME` in `leave_out`) and previews again. An attached child the
+// preview lists no settings for, as a refused preview lists none, is named under them with
+// `Leave out` too, and a child left out with `Put back`. Applying another preset puts every child back. While
 // the answer holds a ticket and the request is still the one previewed it ends in
 // `Launch`, which launches with that ticket and leaves the lines a press leaves; once the
 // request changes, a line says so in its place. A press, another preview or a launch takes
@@ -137,8 +138,9 @@
 // tells Home the same width the Options panel does. On a narrow page the sheet fills
 // the screen.
 //
-// While its harness offers child forms (the catalog sends a child block and the harness is
-// not one only the person may start), a seat or project sheet ends in a Children group:
+// While its harness (the one set in the sheet, else the preset's own) offers child forms
+// (the catalog sends a child block and the harness is not one only the person may start),
+// a seat or project sheet ends in a Children group:
 // the children `[defaults]` attaches, marked as such, then the preset's own, each with where
 // it comes from and `--leave-out child.NAME`, the command line's way to leave it out of one
 // launch. A local row has Overrides, which opens its override rows (the child's keys less
@@ -339,7 +341,7 @@ import {
   childSub, childTitle, clearAttachment, clearChild, COPY, CREATE_CHILD, DETACH, detachChild, editAttachment, editChild,
   editChildName, identityLine, identityNote, INHERITED, NEEDS_IDENTITY, NEW_CHILD, openChild, openNewChild, OVERRIDE,
   OVERRIDES, OVERRIDES_INHERITED, pickAttachment, pickChild, REMOVE_CHILD_ASK, SAVE_CHILD, SHADOWS, toggleAttachment,
-  LAUNCH_REFUSES, SET_HERE,
+  LAUNCH_REFUSES, SET_HERE, sheetHarness,
 } from "./sheet-model.ts";
 import type {
   AttachmentRow, ChildLine, ChildSheet, Saved, Sheet, SheetBlock, SheetLine, SheetNames, SheetSub,
@@ -350,10 +352,12 @@ const TAG = "moxi-launcher-prompt";
 const LEAVE_OUT = "Leave out";
 const LEFT_OUT_HERE = "left out of this launch, as";
 const PUT_BACK = "Put back";
+/** Beside a child the preset attaches that a refused preview lists no settings for. */
+const NOT_LISTED = "attached; to leave it out of this launch, as";
 /** The child palette's line under its title, and Attach child's unpicked choice. */
 const CHILD_PALETTE_SUB = "children a seat or project can start; open one to change it";
 const PICK_CHILD = "choose a child preset";
-const NAME_WORD = "Name";
+const NAME_WORD = "Preset name";
 /** What the child sheet says where the harness offers no child form. */
 const NO_CHILD_FORM = "The harness a launch takes with no preset offers no child presets.";
 /** Beside a value this launcher can't run yet. */
@@ -2761,7 +2765,7 @@ export class LauncherPrompt extends LitElement {
       if (sheet.form !== null && sheet.name.trim() === "") this.#focusSheetName();
       return;
     }
-    const body = presetSave(sheet, childFieldsFor(this.#catalog, sheet.form?.harness ?? ""));
+    const body = presetSave(sheet, this.#sheetChildFields(sheet));
     if (body === null) return;
     const named = sheet.named;
     const kind = sheet.kind;
@@ -2983,7 +2987,7 @@ export class LauncherPrompt extends LitElement {
 
   /** The child fields the open preset sheet's harness offers; null where it offers none. */
   #sheetChildFields(sheet: Sheet): ChildFields | null {
-    return childFieldsFor(this.#catalog, sheet.form?.harness ?? "");
+    return childFieldsFor(this.#catalog, sheetHarness(sheet));
   }
 
   /** The Children group of a seat or project sheet, while its harness offers child forms:
@@ -3186,12 +3190,12 @@ export class LauncherPrompt extends LitElement {
         problems.map((line) => html`<p class="sprob" data-problem="child">${line}</p>`)}${sheet.refusal?.code === CHANGED_CODE
         ? html`<button type="button" @click=${() => void this.#reopenChild()}>${REOPEN}</button>` : nothing}</div>`}
       <div class="sheetbody"><div class="loose">${naming
-        ? html`<div class="prow" data-row="name"><moxi-ui-form mode="each" .fields=${[childNameField(sheet.name)]}
+        ? html`<div class="prow" data-row="preset-name"><moxi-ui-form mode="each" .fields=${[childNameField(sheet.name)]}
             @moxi-change=${(event: CustomEvent<FormChange>) => {
               event.stopPropagation();
               if (this.childSheet !== null) this.childSheet = editChildName(this.childSheet, String(event.detail.value ?? ""));
             }}></moxi-ui-form></div>`
-        : html`<div class="prow" data-row="name"><div class="kept"><span class="k">${NAME_WORD}</span> <b>${sheet.name}</b></div></div>`}${
+        : html`<div class="prow" data-row="preset-name"><div class="kept"><span class="k">${NAME_WORD}</span> <b>${sheet.name}</b></div></div>`}${
         child === null ? html`<p class="none" role="status">${NO_CHILD_FORM}</p>`
         : groupedRows(lines.map((line) => line.field), (_field, at) => this.#childLine(lines[at]))}</div></div>
       <div class="sfoot">${sheet.held === null ? nothing : html`<button type="button" data-act="remove"
@@ -3240,7 +3244,7 @@ export class LauncherPrompt extends LitElement {
   /** The Name field's text, read from its control so a press that leaves the field sees what
    * was typed; null when the control is not drawn. */
   #typedChildName(): string | null {
-    const form = this.renderRoot.querySelector("[data-sheet='child'] [data-row='name'] moxi-ui-form");
+    const form = this.renderRoot.querySelector("[data-sheet='child'] [data-row='preset-name'] moxi-ui-form");
     const input = form?.shadowRoot?.querySelector("input");
     return input === null || input === undefined ? null : input.value;
   }
@@ -4002,15 +4006,20 @@ export class LauncherPrompt extends LitElement {
     const stale = this.targets === null || JSON.stringify(this.#request(runOf(this.targets, this.picked)))
       !== JSON.stringify(shown.body);
     const left = leftChildren(this.leftOut, this.#attached);
+    const listed = new Set((shown.preview.children ?? []).map((child) => child.name));
+    const unlisted = this.#attached.filter((name) => !listed.has(name) && !left.includes(name));
     return html`<div class="shown">${previewView(shown.preview, {
       stale: stale ? PREVIEW_STALE : null, launching: inFlight(this.flight), onLaunch: () => void this.#launchShown(),
       copy: (command) => copyView(command, "preview", this.copiedShown, () => void this.#copyShown(command)),
       childAct: (child: PreviewChild) => this.#attached.includes(child.name) ? html`<button type="button" data-act="leave-out"
         aria-label=${`${LEAVE_OUT} ${child.name}`} @click=${() => this.#leaveOutChild(child.name, shown.run)}>${LEAVE_OUT}</button>`
         : nothing,
-      childFoot: left.length === 0 ? nothing : left.map((name) => html`<p class="dim" data-left-child=${name}>${name}: ${
+      childFoot: left.length + unlisted.length === 0 ? nothing : html`${unlisted.map((name) => html`<p class="dim"
+        data-unlisted-child=${name}>${name}: ${NOT_LISTED} <code>${childLeaveOutFlag(name)}</code> <button type="button"
+        data-act="leave-out" aria-label=${`${LEAVE_OUT} ${name}`} @click=${() => this.#leaveOutChild(name, shown.run)}>${
+        LEAVE_OUT}</button></p>`)}${left.map((name) => html`<p class="dim" data-left-child=${name}>${name}: ${
         LEFT_OUT_HERE} <code>${childLeaveOutFlag(name)}</code> <button type="button" data-act="put-back"
-        aria-label=${`${PUT_BACK} ${name}`} @click=${() => this.#leaveOutChild(name, shown.run)}>${PUT_BACK}</button></p>`),
+        aria-label=${`${PUT_BACK} ${name}`} @click=${() => this.#leaveOutChild(name, shown.run)}>${PUT_BACK}</button></p>`)}`,
     })}</div>`;
   }
 
@@ -4074,7 +4083,7 @@ function isSet(value: FormValue | undefined): boolean {
 
 /** The child sheet's Name field, holding `name`. */
 function childNameField(name: string): FieldDescriptor {
-  return drawnField({ name: "name", type: "string", label: NAME_WORD }, name);
+  return drawnField({ name: "preset-name", type: "string", label: NAME_WORD }, name);
 }
 
 /** A child form's rows drawn by `draw`, each run of one group under its title, the catalog

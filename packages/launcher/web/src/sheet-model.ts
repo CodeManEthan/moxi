@@ -1347,6 +1347,17 @@ export function clearAttachment(sheet: Sheet, name: string, row: string): Sheet 
   return { ...sheet, attach: { ...sheet.attach, [name]: table }, ...dropRefusal(sheet) };
 }
 
+/** The harness the preset runs on as the sheet has it: the one set here, else the preset's
+ * own while it is not cleared, else the form's. A form for a harness only the person may
+ * start is refused and read for another harness, so the form's alone can't say. */
+export function sheetHarness(sheet: Sheet): string {
+  const edited = sheet.edited.harness;
+  if (typeof edited === "string" && edited !== "") return edited;
+  const own = sheet.held.harness;
+  if (!sheet.cleared.includes("harness") && typeof own === "string" && own !== "") return own;
+  return sheet.form?.harness ?? "";
+}
+
 /** The identity row the attachment section draws beside a child that needs it: the very
  * row the Preset group draws, so both edit one value. Null for a project preset, and where
  * the sheet has no identity row. */
