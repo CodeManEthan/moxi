@@ -193,6 +193,12 @@
   waiting line names it. A value below 1 is read as 1, with a doctor warning naming the
   value written and the value used. `WindowSession`'s `ready_wait` now defaults to None,
   meaning that setting.
+- A Codex endpoint now offers `shells`: its running background terminals' newest 4096
+  output bytes, kept in memory while each command runs and never written to disk. The
+  matching `/m/turns/api/shells?harness=codex&session=...` read serves those tails; other
+  harnesses, missing sessions and older endpoints read as an empty complete list. Codex
+  terminal reads now follow every page, so `agents` counts the whole list and a command
+  that stops shells reaches every listed terminal.
 - The removal guard covers Codex's `Bash` and OpenCode's `bash` shell calls too. On
   those two its reason drops Claude Code's approval stop, which they don't have, and
   says why the command is still refused: with nobody watching, a `*` after a change of

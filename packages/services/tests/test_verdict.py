@@ -11,6 +11,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import time_settings
 
 from moxi.units import UnitState, Wrapped
 from moxi_services import rows, store, verdict
@@ -166,10 +167,10 @@ def test_a_failed_daemon_says_the_cores_result():
 
 
 def test_a_stop_by_hand_warns():
+    time_settings("UTC", "24-hour")
     row = user(enabled=True, stopped="2030-01-01T00:00:00Z")
     found = judge(row, st(state="inactive"), is_enabled=True, booted=BOOTED)
-    assert (found.state, found.reason) == ("warn",
-                                           "stopped by hand at 2030-01-01T00:00:00Z")
+    assert (found.state, found.reason) == ("warn", "stopped by hand at 2030-01-01 00:00")
 
 
 def test_a_stop_from_before_the_last_boot_is_ignored():
@@ -185,10 +186,11 @@ def test_a_module_daemon_down_with_no_stop_recorded_fails_with_start_as_the_fix(
 
 
 def test_a_module_daemon_stopped_by_hand_warns_as_a_user_daemon_does():
+    time_settings("UTC", "24-hour")
     found = judge(module_row(), st(state="inactive", module="notes", name="sync"),
                   is_enabled=True, booted=BOOTED, module_stop="2030-01-01T00:00:00Z")
     assert (found.state, found.reason, found.fix, found.cause) == (
-        "warn", "stopped by hand at 2030-01-01T00:00:00Z", "moxi services start notes/sync",
+        "warn", "stopped by hand at 2030-01-01 00:00", "moxi services start notes/sync",
         "stopped")
 
 
@@ -647,12 +649,12 @@ def test_an_adopted_windows_daemon_is_judged_by_whether_its_task_runs(read, flag
 
 
 def test_an_adopted_windows_daemon_stopped_by_hand_warns():
+    time_settings("UTC", "24-hour")
     row = user(form="adopted", name="agent", kind="daemon", unit=AGENT,
                stopped="2026-11-07T09:00:00Z")
     found = judge(row, task("inactive", "Ready, last result 0x00041306", code=0x41306),
                   is_enabled=True)
-    assert (found.state, found.reason) == ("warn", "stopped by hand at "
-                                                   "2026-11-07T09:00:00Z")
+    assert (found.state, found.reason) == ("warn", "stopped by hand at 2026-11-07 09:00")
 
 
 def test_a_timer_whose_last_result_is_task_scheduler_queued_is_ok():

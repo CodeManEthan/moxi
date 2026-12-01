@@ -9,11 +9,12 @@ launched.
                           [--json]
     moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N] [--before TIME]
                       [--json]
-    moxi launcher presets [list | show NAME | show child.NAME | check] [--project KEY]
+    moxi launcher presets [list [child] | show NAME | show child.NAME | check] [--project KEY]
                           [--json]
-    moxi launcher presets set seat|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]
+    moxi launcher presets set seat|project|child NAME [ROW=VALUE ...] [--unset ROW ...]
+                          [--json]
     moxi launcher presets set rotation NAME [KEY=VALUE ...] [--unset KEY ...] [--json]
-    moxi launcher presets remove seat|project|rotation NAME [--json]
+    moxi launcher presets remove seat|project|child|rotation NAME [--json]
     moxi launcher catalog [HARNESS] [--json]
     moxi launcher handoff dir [--json]
     moxi launcher handoff take [FILE] [--key KEY] [--json]
@@ -61,10 +62,11 @@ mark `run --declaration ID` carries; under `declare.new_name = "approval"` a nam
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
 launches, newest first, or with `--table` the runs, the exits, the holds, the
 declarations or the run queue's events. `presets` lists, shows or checks the seats and project presets, and with
-`--project KEY` lists a project's agents beside the seat of each. `presets set` writes the
-rows it is given to one seat or project preset, making it when the file lacks it, and
-removes the rows `--unset` names, keeping every other byte of the file; each value is read
-as its row's type. `presets remove` takes one out whole. `catalog` lists the flag rows this
+`--project KEY` lists a project's agents beside the seat of each. `presets list child`
+lists child origins and shadows. `presets set` writes the rows it is given to one seat,
+project or child preset, making it when the file lacks it, and removes the rows `--unset`
+names, keeping every other byte of the file; each value is read as its row's type and a
+child report key uses `report.KEY`. `presets remove` takes one out whole. `catalog` lists the flag rows this
 install offers. `handoff dir` prints the handoff folder for this session; `handoff take`
 records a handoff as picked, this session's waiting one when no FILE is named, so its seat's
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
@@ -454,10 +456,14 @@ def _presets(args: argparse.Namespace, prog: str) -> int:
     if args.action == "set":
         if args.kind == "rotation":
             return _rotation_set(args)
+        if args.kind == "child":
+            return _child_set(args, presets)
         return _presets_set(args, presets)
     if args.action == "remove":
         if args.kind == "rotation":
             return _rotation_remove(args)
+        if args.kind == "child":
+            return _child_remove(args, presets)
         return _presets_remove(args, presets)
     from . import children
 
@@ -465,14 +471,23 @@ def _presets(args: argparse.Namespace, prog: str) -> int:
     if args.action == "show":
         return _presets_show(args, found)
     cat = children.Catalogue.of(found.children)
-    kids = [_child_row(cat, name) for name in cat.names()]
+    kids = [_child_row(cat, found, name) for name in cat.names()]
+    if args.name == children.TABLE:
+        if args.json:
+            print(_dump({"file": str(found.path), "children": kids}))
+        else:
+            for kid in kids:
+                shadow = (f"; shadows {kid['shadows']}" if kid["shadows"] else "")
+                print(f"{'child.' + kid['name']:<28} {kid['origin']}{shadow}")
+        return codes.OK
     from . import rotation
 
     entries = rotation.entries(found)
     if args.json:
         print(_dump({"file": str(found.path), "defaults": dict(found.defaults),
                      "presets": [_preset_json(p) for p in found.all()],
-                     "children": kids,
+                     "children": [{"name": kid["name"], "origin": kid["origin"]}
+                                  for kid in kids],
                      "rotation": [e.as_json() for e in entries]}))
         return codes.OK
     if not found.all() and not kids and not entries:
@@ -489,14 +504,54 @@ def _presets(args: argparse.Namespace, prog: str) -> int:
     return codes.OK
 
 
-def _child_row(cat, name: str) -> dict:
-    """A child preset's line: its name and where it came from (`user`, the shipping
-    module, or the modules that ship it twice)."""
+def _child_row(cat, found, name: str) -> dict:
+    """A child preset's line: origin, optional base, shadow and attachment count."""
+    attached = int(name in found.default_children) + sum(
+        int(name in preset.children) for preset in found.all())
     if name in cat.user:
-        return {"name": name, "origin": "user"}
+        shadow = cat.modules[name].origin if name in cat.modules else None
+        return {"name": name, "origin": "user", "user": True,
+                "from": cat.user[name].get("from"), "shadows": shadow,
+                "attachments": attached}
     if name in cat.conflicts:
-        return {"name": name, "origin": "conflict: " + ", ".join(cat.conflicts[name])}
-    return {"name": name, "origin": cat.modules[name].origin}
+        return {"name": name, "origin": "conflict: " + ", ".join(cat.conflicts[name]),
+                "user": False, "from": None, "shadows": None,
+                "attachments": attached}
+    saved = cat.modules[name]
+    return {"name": name, "origin": saved.origin, "user": False,
+            "from": saved.values.get("from"), "shadows": None,
+            "attachments": attached}
+
+
+def _child_set(args: argparse.Namespace, presets) -> int:
+    values = dict(row.split("=", 1) for row in args.rows)
+    unset = list(dict.fromkeys(args.unset or ()))
+    _set_rows_ok(values, unset)
+    typed = presets.typed_child_values(values)
+    saved = presets.save_child(presets.ChildTable.definition(args.name), typed, unset)
+    outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"
+    if args.json:
+        print(_dump({"outcome": outcome, "kind": "child", "name": args.name,
+                     "file": str(presets.path()), "set": list(values), "unset": unset,
+                     "values": dict(saved.values),
+                     "warnings": [p.as_json() for p in saved.warnings]}))
+    elif not saved.changed:
+        print(f"{saved.table.where}: unchanged, already as given")
+    else:
+        print(f"{saved.table.where}: {outcome}")
+    for problem in saved.warnings:
+        print(f"{problem} [{problem.code}]", file=sys.stderr)
+    return codes.OK
+
+
+def _child_remove(args: argparse.Namespace, presets) -> int:
+    removed = presets.remove_child(presets.ChildTable.definition(args.name))
+    if args.json:
+        print(_dump({"outcome": "removed", "file": str(presets.path()),
+                     "kind": "child", "name": args.name, "values": dict(removed)}))
+    else:
+        print(f"child.{args.name}: removed")
+    return codes.OK
 
 
 def _rotation_problems(found) -> list:
@@ -1208,9 +1263,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     log.add_argument("--json", action="store_true", help="print one JSON object per line")
 
     presets = verbs.add_parser("presets", help="list, show, check, set or remove the presets",
-                               description="List, show or check the seats and project "
-                                           "presets in presets.toml, or set rows of one "
-                                           "or remove it.",
+                               description="List, show or check seats, project presets "
+                                           "and child presets in presets.toml, or set "
+                                           "rows of one or remove it.",
                                epilog="set writes only the rows given, each value read as "
                                       "its row's type (a list as one TOML list), and "
                                       "makes the preset when the file lacks it; --unset "
@@ -1222,13 +1277,13 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "limit.marks='[...]', limit.wrap_marks='[...]' and "
                                       "limit.when_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
-                         help="list (the default), show NAME, check, set "
-                              "seat|project|rotation NAME ROW=VALUE ..., or remove "
-                              "seat|project|rotation NAME")
+                         help="list (the default), list child, show NAME, check, set "
+                              "seat|project|child|rotation NAME ROW=VALUE ..., or remove "
+                              "seat|project|child|rotation NAME")
     presets.add_argument("name", nargs="?", metavar="NAME",
                          help="the preset to show: a name, or seat.NAME, project.NAME or "
-                              "rotation.NAME; for set and remove, the kind: seat, project "
-                              "or rotation")
+                              "rotation.NAME; for set and remove, the kind: seat, project, "
+                              "child or rotation")
     presets.add_argument("rows", nargs="*", metavar="ROW=VALUE",
                          help="for set and remove, the preset's name; then, for set, each "
                               "row to set")
@@ -1605,7 +1660,8 @@ def _check_presets(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
     `rows`, each `ROW=VALUE` once."""
     action = args.action
     if action not in PRESET_WRITES:
-        if args.name is not None and action != "show":
+        if args.name is not None and action != "show" and not (
+                action == "list" and args.name == "child"):
             parser.error(f"presets {action} takes no NAME")
         if action == "show" and args.name is None:
             parser.error("presets show needs a NAME")
@@ -1614,9 +1670,9 @@ def _check_presets(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         if args.unset:
             parser.error("--unset goes with presets set")
         return
-    kinds = ("seat", "project", "rotation")
+    kinds = ("seat", "project", "child", "rotation")
     if args.name not in kinds or not args.rows:
-        parser.error(f"presets {action} needs seat, project or rotation, then the "
+        parser.error(f"presets {action} needs seat, project, child or rotation, then the "
                      "preset's or entry's NAME")
     if args.project is not None:
         parser.error(f"presets {action} takes no --project")

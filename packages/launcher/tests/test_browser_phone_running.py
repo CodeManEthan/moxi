@@ -264,4 +264,4 @@ def test_the_phone_shows_no_launches_row_and_never_asks_for_the_launch_log(gw, p
     expect(launches).to_be_attached()
     expect(launches).to_be_hidden()
     expect(launches.locator(".row")).to_have_count(0)
-    assert not [url for url in asked if "/api/launches" in url or "/api/state" in url], asked
+    assert not [url for url in asked if "/api/launches" in url or "/api/state" in url or "/api/sessions" in url], asked

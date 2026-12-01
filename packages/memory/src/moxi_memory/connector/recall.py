@@ -36,7 +36,6 @@ import asyncio
 import threading
 import time
 from collections.abc import Callable, Mapping
-from datetime import datetime
 from typing import Any
 
 from .. import recall_chat
@@ -370,19 +369,26 @@ class Recaller:
         return self.result(text=render_recall(value), structured=value), logged
 
 
+def _midnight(now: float) -> float:
+    """The start of `now`'s day in the time setting's zone, as epoch seconds."""
+    from moxi import times
+
+    return times.read_local(f"{times.day(now)} 00:00")
+
+
 def status_row(env: Mapping[str, str] | None, *,
                now: float | None = None) -> tuple[str, str, str]:
     """The `recall` status row: on or off, why no chat recall can start, and how many
-    chat recalls opened today. `warn` before `start` has given `env`, or while one can't
-    start; `fail` when memory's config can't be read."""
+    chat recalls opened today, from midnight in the time setting's zone. `warn` before
+    `start` has given `env`, or while one can't start; `fail` when memory's config can't
+    be read."""
     if env is None:
         return ("recall", "warn", "not checked yet: the provider hasn't started")
     settings = _settings(env)
     if settings is None:
         return ("recall", "fail", "memory's config can't be read; the tool refuses")
     now = time.time() if now is None else now
-    midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0,
-                                                   microsecond=0).timestamp()
+    midnight = _midnight(now)
     today = f"{_plural(recall_chat.started_since(midnight), 'recall')} today"
     if not settings["subconscious.chat.enabled"]:
         return ("recall", "ok", "off: moxi config set memory subconscious.chat.enabled "

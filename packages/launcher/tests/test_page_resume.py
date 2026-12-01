@@ -21,8 +21,8 @@ from test_page_launch import Spawned, requested, row
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, catalog, first, job, pagehandlers, presets, slots, store,
-                           targets)
+from moxi_launcher import (api, catalog, first, job, pagehandlers, presets, resume, slots,
+                           store, targets)
 
 TESTS = Path(__file__).resolve().parent
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
@@ -340,6 +340,54 @@ def test_the_pages_past_sessions_name_each_launchs_project_and_actor():
     assert [(e["request_id"], e["project_key"], e["actor"], e["cwd"])
             for e in said["sessions"]] == [("r2", "proj-a", "alice", "/src/proj-a"),
                                            ("r1", None, "ann", "/work")]
+
+
+def test_the_pages_past_sessions_can_read_one_launch_by_request():
+    seed("r1", session_id=SID, at="2026-01-01T00:00:00.000000Z")
+    seed("r2", session_id=OTHER, at="2026-01-02T00:00:00.000000Z")
+
+    _, paged, _ = get("/api/sessions", "limit=1")
+    _, requested, _ = get("/api/sessions", "request=r2")
+    _, by_session, _ = get("/api/sessions", f"session={OTHER}")
+
+    assert requested["sessions"] == paged["sessions"] == by_session["sessions"]
+    entry = requested["sessions"][0]
+    assert (entry["session_id"], entry["live"], entry["resumable"]) == (OTHER, False, True)
+    # One-entry reads go through resume.entry; resume does not overload "session" for a request id.
+    assert not hasattr(resume, "session")
+
+
+def test_the_pages_past_sessions_unknown_request_is_empty():
+    seed()
+
+    status, said, _ = get("/api/sessions", "request=missing")
+    assert status == 200 and said["sessions"] == []
+    status, blank, _ = get("/api/sessions", "request=%20")
+    assert status == 200 and blank["sessions"] == []
+
+
+@pytest.mark.parametrize("query, prefix", [
+    ("request=r1&limit=1", "request is asked alone"),
+    ("request=r1&before=2026-01-02T00:00:00.000000Z", "request is asked alone"),
+    (f"request=r1&session={SID}", "session is asked alone"),
+])
+def test_the_pages_past_sessions_request_must_be_alone(query, prefix):
+    seed()
+
+    status, said, _ = get("/api/sessions", query)
+
+    assert status == 422 and said["refused"].startswith(prefix)
+
+
+def test_the_pages_past_sessions_request_keeps_ended_and_live_resumable_values():
+    seed("ended", session_id=SID, target_name="terminal")
+    seed("live", session_id=OTHER, target_name="terminal", live=True)
+
+    _, ended, _ = get("/api/sessions", "request=ended")
+    _, live, _ = get("/api/sessions", "request=live")
+
+    assert (ended["sessions"][0]["live"], ended["sessions"][0]["resumable"]) == (False, True)
+    assert (live["sessions"][0]["live"], live["sessions"][0]["resumable"]) == (True, False)
 
 
 # --- a slot launch: the job ------------------------------------------------------------------------

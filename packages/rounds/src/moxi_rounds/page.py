@@ -153,17 +153,6 @@ WAITING = lb.Out("table", items={
     "waits": _list(WAIT), "parked": INT,
 })
 
-#: One build of the strip: its round and stage, the line of its commission, whether the
-#: round has closed, its act in words and when, the step it is on and that step's state,
-#: its builder and branch, and its stage's steps with their cells.
-RECENT = lb.Out("table", items={
-    "round": TEXT, "project": TEXT, "stage": TEXT, "build": INT, "closed": BOOL,
-    "act_at": _s(),
-    "act": lb.Out("string", mark="scrub"), "builder": _s(), "branch": _s(),
-    "on": lb.Out("table", items={"step": TEXT, "state": TEXT}),
-    "steps": WORDS, "cells": _list(CELL),
-})
-
 #: Where a build was started: the harness and session its commission ran in, its agent
 #: (null for the main loop) and whether that is `known`, and when. Null where the
 #: commission found no session.
@@ -179,6 +168,18 @@ WORKER = lb.Out("table", items={
     "role": TEXT, "harness": _s(), "session": _s(), "agent": _s(), "known": BOOL,
     "at": _s(),
     "ended": lb.Out("table", nullable=True, items={"why": TEXT, "at": _s()}),
+})
+
+#: One build of the strip: its round and stage, the line of its commission, whether the
+#: round has closed, its act in words and when, the step it is on and that step's state,
+#: its builder and branch, its workers, and its stage's steps with their cells.
+RECENT = lb.Out("table", items={
+    "round": TEXT, "project": TEXT, "stage": TEXT, "build": INT, "closed": BOOL,
+    "act_at": _s(),
+    "act": lb.Out("string", mark="scrub"), "builder": _s(), "branch": _s(),
+    "on": lb.Out("table", items={"step": TEXT, "state": TEXT}),
+    "workers": _list(WORKER),
+    "steps": WORDS, "cells": _list(CELL),
 })
 
 #: A line: its kind, stage, branch and fold, its phrase and cells, and its stage's

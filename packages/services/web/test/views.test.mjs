@@ -4,26 +4,19 @@ import test from "node:test";
 import {
   commandLine, counts, flagLine, healthLine, HIDDEN,
   MAY_HAVE_ACTED, outcomeSaid, rowFacts, statusLost, statusSaid, summaryView,
-  timeLine, verdictLine, when,
+  verdictLine,
 } from "../src/views.ts";
 import { moduleRow, row, rows, timer } from "./fixtures.mjs";
 
 const fed = (value, more = {}) => ({ value, failure: null, gone: false, loading: false, ...more });
 
-test("a row's lines: verdict, flag or switch, since or last run, health", () => {
-  assert.equal(when("2026-11-03T09:15:00Z"), "2026-11-03 09:15 UTC");
-  assert.equal(when("yesterday"), "yesterday");
+test("a row's lines: verdict, flag or switch, health", () => {
   assert.equal(verdictLine({ state: "fail", reason: "not running", fix: null, unknown: false }), "fail: not running");
   assert.equal(verdictLine({ state: "warn", reason: null, fix: null, unknown: false }), `warn: ${HIDDEN}`);
   assert.equal(flagLine(row()), "flag: on");
   assert.equal(flagLine(row({ flag: null })), "flag: can't be read");
   assert.equal(flagLine(moduleRow({ flag: false })), "switch cache.watch.enabled: off");
   assert.equal(flagLine(moduleRow({ has_switch: false, switch: null })), "no switch: on while its module is installed");
-  assert.equal(timeLine(row()), "running since 2026-11-03 09:15 UTC");
-  assert.equal(timeLine(row({ state: "inactive", stopped: "2026-11-03T11:00:00Z" })), "stopped by hand at 2026-11-03 11:00 UTC");
-  assert.equal(timeLine(row({ state: "inactive", since: null })), null);
-  assert.equal(timeLine(timer()), "every 5m; last run ok at 2026-11-03 10:00 UTC");
-  assert.equal(timeLine(timer({ last_run: null })), "every 5m; no run recorded");
   assert.equal(healthLine(row()), null);
   assert.deepEqual(healthLine(row({ checked: { state: "fail", line: "connection refused" } })),
                    { tone: "error", text: "health fail: connection refused" });

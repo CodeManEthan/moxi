@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   caseOf, factOf, KEEP_ALIVE_DUE, keepAliveOf, KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, keepWarmLine, keepWarmStateOf,
   launchOf, leadOf, NEXT_KEEP_ALIVE, OtherRead, parseKeepWarms, parseLaunched, RUNNING_PATH, RUNNING_TOPIC, STATE_PATH,
@@ -10,7 +12,7 @@ import * as sessions from "../../../sessions/web/src/running.ts";
 
 const iso = (at) => new Date(at * 1000).toISOString();
 const NOW = Date.parse("2026-11-10T19:09:00Z") / 1000;
-const hhmm = (at) => iso(at).slice(11, 16);
+const hhmm = timesFor({ zone: "UTC", clock: "24-hour" }).clock;
 
 /** One entry of launcher's `/api/running`, in its declared shape. */
 const entry = (request, session, extra = {}) => ({

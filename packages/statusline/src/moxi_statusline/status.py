@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
+from moxi import times
 from moxi.config import ConfigError
 
 from . import switch
@@ -40,7 +41,9 @@ def report(project_dir: str | os.PathLike | None = None,
 
 
 def lines(data: dict) -> list[str]:
-    """`report`'s data as the lines the verb prints."""
+    """`report`'s data as the lines the verb prints. The time the saved line was kept is
+    shown in the time settings' zone and clock (`moxi.times.moment`); `--json` keeps the
+    stored stamp."""
     out = []
     if data["error"] is not None:
         out.append(f"Claude Code's status line: unknown, {data['error']}")
@@ -65,7 +68,7 @@ def lines(data: dict) -> list[str]:
     else:
         kept = switch.Saved(had=saved["had"], value=saved.get(switch.KEY),
                             at=saved.get("saved_at"))
-        when = f" (kept {kept.at})" if kept.at else ""
+        when = f" (kept {times.moment(kept.at)})" if kept.at else ""
         out.append(f"Saved line: {kept.describe()}{when}")
     if data["config_error"] is not None:
         out.append(f"Config: {data['config_error']}; the default items are shown")

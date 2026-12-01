@@ -121,7 +121,7 @@ function stateLine(row: Row, one: One | null, when: When): Line {
     more.push(checked.state === "ok" ? `healthy: ${checked.line}${at ? `, checked ${at}` : ""}` : checked.line);
   }
   if (row.kind === "timer") {
-    const timing = timingWords(row.timing);
+    const timing = timingWords(row.timing, when);
     if (timing !== null) more.push(`On schedule: ${timing}`);
     const today = one?.today ?? null;
     if (today !== null) {

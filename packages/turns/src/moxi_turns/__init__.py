@@ -17,6 +17,7 @@ out of the harness. This package is turns' whole public API, the announcement's
     f = s.facts()    # Facts(session_id, turn_number, turn_open, turn, agents, draft, at,
                      #       stale, ready); turn: OpenTurn | None
     a = s.agents()   # Agents(entries, complete, at)
+    sh = s.shells()  # a Codex host's running terminal tails (capability shells)
     turns.STALE_AFTER_S   # seconds a `waiting` Claude subagent must be silent to read
                           # stale (capability stale-agents): it reads `idle`, and an
                           # entry's `last_write_at` plus this is when it would

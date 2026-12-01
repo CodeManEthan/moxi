@@ -121,6 +121,7 @@ export function flags(row: Sums & { unpriced_models?: string[] }): string[] {
 }
 
 export const UNKNOWN_MODEL = "unknown model";
+export const NO_MODEL = "(no model)";
 
 // --- models ---------------------------------------------------------------------------------
 

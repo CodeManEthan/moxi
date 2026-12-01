@@ -28,7 +28,7 @@ from typing import Any, ClassVar
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
 #: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
 CAPABILITIES = ("deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
-                "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
+                "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
                 "mcp-token", "environ", "fork", "keep", "stale-agents")
 
 #: The most names one `environ` call may ask.

@@ -1,19 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   BROKEN, capped, clip, epochOf, factsReport, GATHERS, LABEL, linesOf, ORDER, PARTS_MAX, parseGiven, partOf,
   quietOf, TEXT_MAX_CHARS, VERSION, whenWord,
 } from "../src/facts.ts";
 import { moduleRow, row, rows, timer } from "./fixtures.mjs";
 
-/** The test's clock: UTC, so the words read the same in any zone. */
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+/** The test's formatter: UTC, 24-hour, so the words read the same in any zone. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const NOW = Date.parse("2026-11-16T20:00:00Z") / 1000;
-const WHEN = { now: NOW, clock: UTC };
+const WHEN = { now: NOW, times: UTC };
 const GIVEN = [{ key: "atlas-api", root: "/home/me/code/atlas-api", lead: null, associated: [] },
                { key: "kestrel-web", root: "/home/me/code/kestrel-web", lead: "kim", associated: [] }];
 
@@ -270,4 +269,14 @@ test("the `projects` attribute: its projects, and none from a value that isn't a
   assert.deepEqual(parseGiven('[{"key": "a", "root": "/a"}, {"key": 3}, "b"]'),
                    [{ key: "a", root: "/a", lead: null, associated: [] }]);
   for (const bad of [null, "", "{", '{"key": "a"}']) assert.deepEqual(parseGiven(bad), [], String(bad));
+});
+
+test("the parts follow a shown zone and clock opposite to the process", () => {
+  // Now is Nov 17 01:30 in Kolkata, so Nov 15 09:30Z (15:00 there) is two days back.
+  const kolkata = { now: NOW, times: timesFor({ zone: "Asia/Kolkata", clock: "12-hour" }) };
+  const stopped = daemon("docs-preview", { state: "inactive", stopped: "2026-11-15T09:30:00Z",
+                                           verdict: verdict("warn", { cause: "stopped" }) });
+  const text = partOf(stopped, kolkata).text;
+  assert.equal(text, "docs-preview stopped by hand at Sun 3:00 PM");
+  noRawTimes(text, "12-hour");
 });

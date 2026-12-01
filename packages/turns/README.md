@@ -33,6 +33,12 @@ fork asked with `keep` has its end kept in turns' state folder until the caller 
 turns removes none by age. Each kept delivery needs a `ref` of its own: turns refuses a
 `keep` under a `ref` whose kept end is not acked yet.
 
+For a Codex session, `Session.shells()` reads the live endpoint's running terminal tails.
+Each entry is a process id, its newest output (at most 4096 bytes, beginning at a line),
+whether older output was cut, and the time of its newest output. The host keeps at most
+64 tails in memory and drops each when its command ends; `complete` is false if the cap
+dropped one. Claude Code and OpenCode endpoints do not offer this capability.
+
 Each session turns can reach has an endpoint with a Unix socket and a ledger of the
 session's turns (a small process of its own for a Claude Code session, and part of the
 host turns runs for a Codex or OpenCode session), so whether a session is idle and whether
@@ -538,6 +544,15 @@ session. Besides its harness, ids, folder and state, an entry carries:
   closed during the read`, `the session is ending`, `it speaks another version of turns`,
   `it refused the read`, `its answer could not be read`, or `the read failed`. While only
   the watch is down it says the session is read on a timer.
+
+### The shell tails route
+
+`/m/turns/api/shells` takes `harness` and `session`. For the current id of a live Codex
+endpoint that offers `shells`, it answers `{entries, complete}` with the endpoint's
+in-memory running terminal tails. Each entry is `{id, tail, tail_cut, tail_at}`; `tail` is
+marked `redact`. A different harness, an old or missing session id, an endpoint without
+the capability, or a failed read answers `{entries: [], complete: true}`. This is a
+read-only route and is not exposed through the phone gateway.
 
 ### The hook results route
 
