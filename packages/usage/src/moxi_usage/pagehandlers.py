@@ -64,6 +64,7 @@ import datetime as dt
 import logging
 import math
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -1261,11 +1262,17 @@ def _write_model_price(body: Mapping[str, Any]) -> dict[str, Any]:
         source, source_stamp = moxi.config.draft_text(settings.MODULE, [])
         current = moxi.config.check_text(settings.MODULE, settings.schema(), source)
         rows = [dict(item) for item in current[settings.KEY]]
-        for index, item in enumerate(rows):
-            if (item["id"].strip() == model and item.get("match", "exact") == "exact"
-                    and "from" not in item and "to" not in item):
-                rows[index] = {**item, **row}
-                break
+        # The row lookup reaches first for the model now: its exact rows in effect, a
+        # dated one before an undated one. Replacing that row's prices keeps its other
+        # fields and its period; with no such row, the save adds an undated one.
+        now = time.time()
+        reached = sorted((over for over in settings.overrides(current)
+                          if over.match == "exact" and over.id.strip() == model
+                          and over.covers(now)),
+                         key=lambda over: (not over.dated, over.number))
+        if reached:
+            index = reached[0].number - 1
+            rows[index] = {**rows[index], **row}
         else:
             rows.append(row)
         _, stamp = moxi.config.draft_text(

@@ -2415,6 +2415,57 @@ def test_a_save_replaces_the_undated_row_beside_a_dated_one():
                 1.25, 6.5, 0.125, 1.5625, 2.5)
 
 
+def test_a_save_replaces_the_dated_row_that_covers_today():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        window = 200000
+        from = 2026-11-01
+        note = "current price period"
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 1
+    assert rows[0]["window"] == 200000
+    assert rows[0]["from"] == dt.date(2026, 11, 1)
+    assert rows[0]["note"] == "current price period"
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+
+
+def test_a_save_replaces_the_covering_dated_row_before_an_undated_one():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        input = 9.0
+        output = 19.0
+
+        [[model]]
+        id = "new-model-1"
+        input = 2.0
+        output = 8.0
+        from = 2026-11-01
+        to = 2099-01-01
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 2
+    assert (rows[0]["input"], rows[0]["output"]) == (9.0, 19.0)
+    assert "from" not in rows[0] and "to" not in rows[0]
+    assert (rows[1]["input"], rows[1]["output"], rows[1]["cache_read"],
+            rows[1]["cache_write_5m"], rows[1]["cache_write_1h"]) == (
+                1.25, 6.5, 0.125, 1.5625, 2.5)
+    assert (rows[1]["from"], rows[1]["to"]) == (dt.date(2026, 11, 1), dt.date(2099, 1, 1))
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+
+
 def test_a_save_with_only_input_and_output_is_refused_without_a_write():
     path = write_config("[index]\nworkers = 2\n")
     before = path.read_bytes()
