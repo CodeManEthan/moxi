@@ -263,6 +263,28 @@ def test_plugin_skill_names_with_colons_are_parsed_and_matched(tmp_path):
     ]
 
 
+def test_skill_names_with_spaces_are_parsed_and_matched(tmp_path):
+    rollout = CodexRollout(tmp_path, thread_id=THREAD)
+    rollout.turn()
+    text = """<skills_instructions>
+### Skill roots
+- `r0` = `/work/skills`
+
+### Available skills
+- review: Read a change carefully. (file: r0/review/SKILL.md)
+- pages:write-page: Write a page: draft and check. (file: r0/write-page/SKILL.md)
+- my spaced skill: A skill with a space in its name: still one entry. (file: r0/spaced/SKILL.md)
+</skills_instructions>"""
+    rollout.user(text, role="developer", kinds=["host_skills.instructions"])
+    command(rollout, item_id="exec-plugin", path="/work/skills/write-page/SKILL.md")
+    command(rollout, item_id="exec-spaced", path="/work/skills/spaced/SKILL.md")
+    found = loads_after_write(rollout)
+    assert [(load.via, load.id, load.name, load.dir) for load in found] == [
+        ("listed_read", "exec-plugin", "pages:write-page", "/work/skills/write-page"),
+        ("listed_read", "exec-spaced", "my spaced skill", "/work/skills/spaced"),
+    ]
+
+
 def test_namespaced_skills_read_is_matched_through_the_byte_filter(tmp_path):
     rollout = CodexRollout(tmp_path, thread_id=THREAD)
     rollout.turn()

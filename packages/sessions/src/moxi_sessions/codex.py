@@ -513,7 +513,7 @@ def summary_input(tool_input: Any) -> Any:
 _SKILLS_BLOCK = re.compile(r"<skills_instructions>(.*?)</skills_instructions>", re.S)
 _SKILL_ROOT = re.compile(r"^- `(?P<alias>r\d+)` = `(?P<dir>[^`]+)`\s*$", re.M)
 _SKILL_ENTRY = re.compile(
-    r"^- (?P<name>\S+?): .*\(file: (?P<file>[^)\n]+)\)\s*$", re.M)
+    r"^- (?P<name>.+?): .*\(file: (?P<file>[^)\n]+)\)\s*$", re.M)
 _SKILL_FRAGMENT = re.compile(r"<skill>(.*?)</skill>", re.S)
 
 
