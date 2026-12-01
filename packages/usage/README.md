@@ -315,10 +315,12 @@ is removed. A directory that no longer exists is never looked up.
 Each report runs the token index's pass first, so it counts what the harnesses have
 written up to now; `--no-pass` reads the index as it is. A request that sits in several
 files (an archive copy, a resumed session) is counted once. `daily` and `monthly` group by
-day or month and model, cut in local time, or UTC with `--utc`; `sessions` puts a session
-and its subagents together; `models` shows where each price came from; `projects` groups
-by the project each session was recorded under, or by its directory when none was.
-`--since` and `--until` are dates, both included.
+day or month and model, cut in the shown zone (the time settings' `time.zone`), or UTC
+with `--utc`; `sessions` puts a session and its subagents together; `models` shows where
+each price came from; `projects` groups by the project each session was recorded under,
+or by its directory when none was.
+`--since` and `--until` are days (`2026-11-05`, `20261105`, `Nov 5`, `today`, `yesterday`,
+`tomorrow`), both included, or times (`2026-11-05T10:00`) in the zone days are cut in.
 
     moxi usage terms [--by model|day|month|agent] [--session ID] [common flags]
     moxi usage requests SESSION [--agent ID] [common flags]
@@ -1076,7 +1078,7 @@ The page reads the index as it is: no view runs a pass, so none waits on the ind
 `Read new sessions` (and `Read again` and `Read sessions now`) runs one in the page server,
 which the page also asks for when it opens and the last pass is over 10 minutes old. With
 no index yet, or one an older usage wrote, the page says to run `moxi usage index`, and it
-builds or migrates nothing itself. Days are the page server's local days, or UTC when
+builds or migrates nothing itself. Days are the page server's days in the shown zone, or UTC when
 asked. The page only reads and shows; it changes no setting and runs no command but the
 pass.
 

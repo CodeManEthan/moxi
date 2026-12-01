@@ -37,8 +37,8 @@ path up in projects: the `projects` report and the `project` filter read only th
 pass stored, so a report never depends on a directory that may be gone.
 
 **Days.** Days and months are cut when the report runs, from each request's own time, in
-the zone `tz` names (an IANA name such as `"Europe/Paris"`, or `"UTC"`), local time when
-`tz` is None. The zone's offset is worked out in Python for each stretch between its
+the zone `tz` names (an IANA name such as `"Europe/Paris"`, or `"UTC"`), the shown zone
+(`moxi.times.zone()`) when `tz` is None. The zone's offset is worked out in Python for each stretch between its
 changes in the report's range, so a day across a daylight-saving change is still the
 zone's own day. `since` and `until` are dates in the same zone, both inclusive (a
 `YYYY-MM-DD` text, a `date`, a `datetime`, or epoch seconds, where `until` is then the end,
@@ -123,7 +123,7 @@ class Report:
 
     `kind` is the report; `rows` its rows (dicts, see the module's text); `total` the same
     sums over every row; `since` and `until` the range in epoch seconds (None for an open
-    end); `tz` the zone's name (`"local"` for local time); `filters` the filters given;
+    end); `tz` the zone's name (the shown zone's, by `moxi.times`, when none was named); `filters` the filters given;
     `unpriced_models` every model the report could not price; `rules` every provider rule
     that applied; `index` what the report knows of the index it read: `passed` (a pass ran
     first), `last_pass` (epoch seconds, or None), and `note`, set when the report read the
@@ -186,7 +186,7 @@ class Zone:
             from moxi import times
 
             self.tzinfo = times.zone()
-            self.name = getattr(self.tzinfo, "key", None) or "local"
+            self.name = getattr(self.tzinfo, "key", None) or times.read().zone_name
         elif isinstance(tz, dt.tzinfo):
             self.name, self.tzinfo = str(tz), tz
         elif isinstance(tz, str) and tz.upper() == "UTC":

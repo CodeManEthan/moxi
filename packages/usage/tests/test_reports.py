@@ -1673,6 +1673,24 @@ def test_requests_verb_prints_a_line_per_request_and_the_compaction(conn, monkey
     assert "1 compactions copied from another file aren't shown" in out
 
 
+@pytest.mark.parametrize("clock, stamp", [("24-hour", "2026-10-01 12:00:00"),
+                                          ("12-hour", "2026-10-01 12:00:00 PM")])
+def test_the_requests_header_lines_up_with_its_times_in_either_clock(conn, monkeypatch,
+                                                                     capsys, clock, stamp):
+    requests_index(conn)
+    monkeypatch.setattr(reports, "run_pass", lambda *, env=None: None)
+    from moxi_dev.testing import time_settings
+
+    time_settings("UTC", clock)
+    assert cli.main(["requests", "s1", "--no-pass", "--utc"]) == 0
+    head, row = capsys.readouterr().out.splitlines()[1:3]
+    turn = head.index("turn")
+    assert head[7:turn].rstrip() == "time"
+    assert row[7:turn].rstrip() == stamp
+    assert row[turn:turn + 4].strip() == "1"
+    assert head.index("model") == row.index("m-a")
+
+
 def test_requests_verb_exits_1_with_no_request_and_2_on_a_bad_argument(conn, monkeypatch,
                                                                        capsys):
     requests_index(conn)
@@ -1681,7 +1699,7 @@ def test_requests_verb_exits_1_with_no_request_and_2_on_a_bad_argument(conn, mon
     assert "no request of agent nobody of session s1" in capsys.readouterr().err
     assert cli.main(["requests", "s1", "--since", "2027-01-01", "--no-pass"]) == 1
     assert cli.main(["requests", "s1", "--since", "soon", "--no-pass"]) == 2
-    assert "is not a day" in capsys.readouterr().err
+    assert "is not a day or a time" in capsys.readouterr().err
     with pytest.raises(SystemExit) as caught:
         cli.main(["requests", "--no-pass"])
     assert caught.value.code == 2

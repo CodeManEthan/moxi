@@ -1543,7 +1543,7 @@ def _headroom(item: WindowRoom) -> float:
 
 def _why(harness: str, deciding: WindowRoom, *, reason: str, has_room: bool,
          days: float, now: float) -> str:
-    """The answer in one line. A time in it is the machine's local time; the fields
+    """The answer in one line. A time in it is in the shown zone and clock; the fields
     keep UTC."""
     window = deciding.window
     if reason == "at-mark":

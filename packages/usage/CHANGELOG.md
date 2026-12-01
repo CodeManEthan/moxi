@@ -6,7 +6,11 @@
   reset and fill words, the marks and doctor moments, the requests clock, the day
   reports are cut in, and every time on the page, through the shared formatter. Days
   typed back (`--since`, `--until`) accept the forms the formatter prints, such as
-  `Nov 5` or `today`, in either clock. This needs moxi-ui 0.2.9 or newer for the page.
+  `Nov 5` or `today`, besides a compact day (`20261105`) and a time
+  (`2026-11-05T10:00`); under `--utc`, `today`, `yesterday` and `tomorrow` are UTC's days.
+  A report's footer and the page's answers name the zone days are cut in, and the Windows
+  tab names its weekdays short (`Sat to Fri`). This needs moxi-ui 0.2.9 or newer for the
+  page.
 - The page needs moxi-ui 0.2.9, the first whose meter draws several ticks and the first
   with the kit's tabs, switch, popover and spark it is built from, so the `ui` extra asks
   for moxi-ui 0.2.9 or later. An older meter drew no mark ticks on Sessions.
