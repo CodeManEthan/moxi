@@ -1118,11 +1118,12 @@ is shown in (the core's `time.zone`, this machine's own by default), such as
 `America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `own_zone`
 says whether the caller used that default, and `history_days` carries the configured
 limits history. Where the machine names no zone, `zone` is the name the system gives its
-own (such as `CST`). The text is rendered from this structured answer alone: it reads no
-clock, setting or machine zone. It gives each time in the answer's zone at its own
-offset, in 24-hour form. The day is that zone's day. Where `zone` has no IANA name,
-or names one whose offset at `now` is not the value's `utc_offset`, every time uses the
-value's `utc_offset`; no daylight-saving rules are inferred.
+own (such as `CST`). Each time and day the text shows has a field beside it whose name
+ends in `_shown` (`resets_at_shown`, `full_at_shown`, `read_at_shown`, `day_shown`): the
+time in the answer's zone, in the clock of the core's `time.clock`, in the shared forms
+(`9:35 PM` today, `Fri May 15 11:00` another day). They are written when the answer is
+built. The text is rendered from this structured answer alone: it reads no clock,
+setting or machine zone. The day is the answer's zone's day.
 
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex
