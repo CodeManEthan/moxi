@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from moxi_ui.testing.times import no_raw_times
+from moxi_dev.testing import assert_no_raw_times
 
 from moxi_rounds import asking, freezing, log, opening, paths, pointers, ruling, verdicts
 
@@ -277,8 +277,10 @@ def without_pointers(text: str) -> str:
 
 
 def check_times(arrangement: Any, target: Any) -> None:
-    """ui's time check (`no_raw_times`) on the text of `target`, a page or a locator,
-    under `arrangement`, a `ui_times` arrangement, once the whole record pointers it draws
-    are taken out (`without_pointers`): a pointer keeps its UTC stamp whole, and any other
-    raw time still fails."""
-    no_raw_times(without_pointers(arrangement.text(target)), arrangement.clock)
+    """The time check (`assert_no_raw_times`, which refuses what ui's `ui_times.check`
+    refuses) on the text of `target`, a page or a locator, under `arrangement`, a
+    `ui_times` arrangement, once the whole record pointers it draws are taken out
+    (`without_pointers`): a pointer keeps its UTC stamp whole, and any other raw time
+    still fails. moxi-ui is reached only through its fixtures, so its check isn't
+    imported."""
+    assert_no_raw_times(without_pointers(arrangement.text(target)), arrangement.clock)
