@@ -2,6 +2,10 @@
 
 ## 0.2.9 (unreleased)
 
+- The open band of pages closes on a focus outside the top line and the band only when a
+  person's key or press moved that focus. A page that focuses itself as it arrives, such
+  as Home's launch box taking the caret, no longer closes a band opened in Home's first
+  moments; a Tab or a press out of the band still closes it.
 - For module authors, a page's `Out` may declare a table whose keys are data with one
   value shape, `Out("table", items=<one Out>)`, in place of a map of key names to
   `Out`s: strict projection and the gateway cut every entry by that one shape, so a
