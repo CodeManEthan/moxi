@@ -168,8 +168,9 @@ from moxi import exit as exits
 from moxi import files
 from moxi import modules as moxi_modules
 from moxi import store as core_store
+from moxi import terminal
 
-from . import (catalog, compose, first, handoffs, headless, identity, live, names, parks,
+from . import (catalog, compose, fence, first, handoffs, headless, identity, live, names, parks,
                presets, recycle, slots, store, targets, waiter)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
@@ -285,6 +286,9 @@ class LaunchRequest:
     #: The child presets turned on by name for this launch (`--child`).
     children: Sequence[str] = ()
     wall_clock_s: int | None = None
+    #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
+    #: the launch, and its kind reads `child`. None for a launch no child firing made.
+    child: ChildMark | None = None
 
 
 @dataclass(frozen=True)
@@ -425,7 +429,7 @@ class LaunchResult:
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
-           warn: Callable[[str], None] | None = None) -> LaunchResult:
+           warn: Callable[[str], None] | None = None, page: bool = False) -> LaunchResult:
     """Launch what `request` asks for. Raises a refusal, with nothing written, before the
     row; returns the row's outcome after it. See the module's text for the order.
 
@@ -440,6 +444,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     if known is not None:
         return _stored(known)
     resolved = _resolve(request, env)
+    _person_only(request, resolved, page=page)
     if resolved.target == "slot":
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
@@ -615,6 +620,32 @@ def _resolve(request, env: Mapping[str, str] | None = None):
     return presets.resolve(request, env=env)
 
 
+def _person_only(request, resolved, *, page: bool) -> None:
+    """Apply the last person-only check before a launch writes anything."""
+    if not fence.person_only(resolved.harness):
+        return
+    if (getattr(request, "replay", False) or getattr(request, "filled", ())
+            or getattr(request, "declaration", None) is not None):
+        fence.refuse_person_only(resolved.harness)
+    if resolved.target not in fence.PAGE_TARGETS:
+        fence.refuse_person_only(resolved.harness)
+    if page:
+        fence.refuse_page_request(
+            resolved.harness,
+            seat=getattr(request, "seat", None),
+            project_preset=getattr(request, "project_preset", None),
+            values=getattr(request, "typed", None),
+            extra=getattr(request, "extra", ()),
+            left_out=getattr(request, "left_out", ()),
+            filled=getattr(request, "filled", ()),
+        )
+        if terminal.agent() is not None:
+            fence.refuse_person_only(resolved.harness)
+        return
+    if not terminal.keyboard() or terminal.agent() is not None:
+        fence.refuse_person_only(resolved.harness)
+
+
 def _named(request, resolved, env: Mapping[str, str] | None = None):
     """`resolved` with the launch's name: as it is for a replay, which keeps its row's
     name, and for a launch whose `name` row is set; else with the name its template
@@ -693,6 +724,8 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
         else:
             kept.pop("model", None)
         return kept
+    if resolved.children:
+        values = {**values, "children": [child.as_json() for child in resolved.children]}
     sources = dict(resolved.sources)
     for name in getattr(request, "left_out", None) or ():
         if not str(name).startswith(presets.CHILD_PREFIX):
@@ -761,8 +794,8 @@ def _fork_of(request) -> str | None:
 
 
 def _child_columns(request) -> dict[str, str]:
-    """The launch row's child mark for a child fork's `request`, else nothing."""
-    mark = getattr(request, "child", None) if getattr(request, "replay", False) else None
+    """The launch row's child mark for a child launch's `request`, else nothing."""
+    mark = getattr(request, "child", None)
     if mark is None:
         return {}
     return {"child_of": mark.of, "child": mark.name, "lifetime": mark.lifetime}
@@ -1092,7 +1125,7 @@ def _with_ids(request, harness: str):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor", "stamps", "children")
+             "filled", "cwd", "actor", "stamps", "children", "child")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)

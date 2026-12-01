@@ -2,8 +2,9 @@
 
 Moxi's sessions module reads the records Claude Code, Codex, OpenCode and Grok Build keep
 of their own sessions, and turns each into one set of record kinds with one set of field
-names. It only reads: it writes nothing to a record, keeps no state of its own, and leaves
-what a record or a miss means to the caller.
+names. It never changes a harness record. It keeps one bounded state file: an ended Claude Code
+shell's output tail, copied because Claude Code can clean that temporary output file before
+its transcript. It leaves what a record or a miss means to the caller.
 
 It reads from four roots, one per harness:
 
@@ -47,14 +48,16 @@ Every harness's lines and rows map into the same nine kinds of record:
 - `marker`, a point in a session such as a compaction, the start or end of a turn, or a
   change of settings;
 - `limits`, a rate-limit reading;
-- `hook`, what a hook gave the agent or refused it, as Claude Code records it: text a
-  hook added (one record per text), a Stop hook's block, a denied permission request, and
-  a tool call a hook refused before it ran (its result, an error opening
-  `<Event>:<Tool> hook error`, stays a `tool_result` too). Each carries the hook `event`,
-  Claude Code's `label` for the run (the event, the event with its matcher such as
-  `PostToolUse:Bash`, or a plugin's label; it does not name the hook), its `outcome`
-  (`added` or `refused`) and its `text`. Sessions reads hook records from Claude Code
-  only, so Codex, OpenCode and Grok Build sessions give none;
+- `hook`, what a hook gave the agent or refused it, as the harness records it. From
+  Claude Code that is text a hook added (one record per text), a Stop hook's block, a
+  denied permission request, and a tool call a hook refused before it ran (its result,
+  an error opening `<Event>:<Tool> hook error`, stays a `tool_result` too). From Codex it
+  is a `developer` message marked `hooks.additional_context`, a Stop block wrapped in
+  `<hook_prompt>`, or a call output opening `Command blocked by PreToolUse hook:` or
+  `Tool call blocked by PreToolUse hook:`; a refused call's output stays a `tool_result`
+  too. Each carries the hook `event`, the harness's `label` for the run where it writes
+  one, its `outcome` (`added` or `refused`) and its `text`. OpenCode's record marks no
+  hook result, so its sessions give none. Grok Build sessions give none too;
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
@@ -84,9 +87,11 @@ output and reasoning token counts Grok wrote. It holds a prompt and any lines af
 until the next update names the prompt's turn. `summary.json` supplies the session's
 title, folder, start and whether Grok says it was headless.
 
-Nothing is dropped: a line sessions cannot map still comes back, as `malformed` or
-`other`, so a caller never takes a gap for nothing there. Every record says which harness
-and session it came from, where in the source it sits, its time, its turn, and the
+Nothing is dropped without its fact represented: a line sessions cannot map still comes
+back as `malformed` or `other`. A paginated Codex history's completed `HookPrompt` item
+is left out because the persisted user message gives the same Stop-hook record. Every
+record says which harness and session it came from, where in the source it sits, its
+time, its turn, and the
 harness's own name for the line. A field the harness did not write is `UNKNOWN`, which is
 neither None nor 0 and refuses to be read as true or false or added to a number, so an
 unknown never turns into a zero by accident.
@@ -286,8 +291,10 @@ session or not. It reads the last turn of each session its rows show. Every Code
 rollout's first line is read once, whatever its age, since that line says whether
 another thread spawned it. Asking by `folder` or `find`, or for the folders, reads every
 session's first lines once; `find` also reads the last turn of each Claude Code session
-its id and folder don't match, for the session's name, once until the file changes. What was read is kept in the reading process's memory for as
-long as it runs and read again only when a file changed; nothing is written to disk. So the page server answers from what it
+its id and folder don't match, for the session's name, once until the file changes. What
+was read is kept in the reading process's memory for as long as it runs and read again
+only when a file changed. Apart from ended Claude Code shell tails, nothing is written to
+disk. So the page server answers from what it
 has read, and a module that calls `sessions_list` from another process pays its own first
 reads. The functions take no cache from their caller, and `recent_s` left out is the
 setting `list.recent_s`. A compressed Codex rollout is counted, not
@@ -342,8 +349,9 @@ loses nothing to this cheaper read.
 
 ## How long transcripts last
 
-sessions reads transcripts where each harness keeps them, so nothing outlives a harness's
-own cleanup. `retention()` (interface 3) reads each harness's setting as it is set:
+sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
+shell's kept output tail, nothing outlives a harness's own cleanup. `retention()`
+(interface 3) reads each harness's setting as it is set:
 
 - Claude Code: `cleanupPeriodDays` in `settings.json` under
   `${CLAUDE_CONFIG_DIR:-~/.claude}`. Claude Code deletes transcripts older than that many
@@ -361,6 +369,14 @@ sessions' setup prints these lines at install, and `moxi doctor sessions` shows 
 `retention` row, which warns when Codex compresses rollouts, a settings file can't be
 read, or `cleanupPeriodDays` is not a whole number of days, 1 or more. Neither changes a setting: to keep Claude Code's transcripts longer, raise
 `cleanupPeriodDays` yourself.
+
+When `/api/shells` first reads an ended Claude Code shell, it copies the last 4,096 bytes
+of the shell's output file into sessions' private `shell-tails.jsonl`. The file rolls at
+4 MB and keeps one older generation, so the two use at most about 8 MB. This copy is made
+only on a read. If Claude Code cleans the output file before anyone reads the session's
+shells, no output tail remains to copy. Codex needs no copy because its rollout holds the
+ended command's output. `moxi doctor sessions` reports the kept-tail store's size in its
+`shell tails` row.
 
 Four settings name a root when it is not the usual one: `claude.projects`,
 `codex.sessions`, `opencode.database` and `grok.sessions`. `moxi config sessions` shows
@@ -492,6 +508,16 @@ The guard is a nudge, not a boundary. Its known gaps:
 
 With the `ui` extra (`moxi-ui`, Moxi's browser UI shell), sessions has a page in the shell.
 At its own address it lists the sessions; at a session's address it shows that session.
+
+The page server also has `/api/shells?harness=<harness>&session=<id>`, with optional
+`since` and `until` epoch seconds. It reads background shells from each session's own file
+and from its Claude Code subagent files or spawned Codex threads. Claude Code shells come
+from background Bash results and task notifications. Codex shells are commands whose tool
+answer says the process is still running, with their end and final output from the
+rollout's completed command item. OpenCode has no background-shell record, so its answer
+is empty. An answer has at most 200 entries, newest noted first, and `complete` is false
+when a source could not be read whole or more entries were left out. Commands,
+descriptions and output tails carry the `redact` mark; working directories carry `path`.
 
 **The list.** The sessions started in a terminal that changed in the last hour come first,
 under `Active recently` (the setting `list.recent_s`). Then one group per day, for the
@@ -633,8 +659,9 @@ On a machine with no session the page says so in place of the list.
 **One session.** A session's address is `<harness>/<session id>`, or
 `claude/<session id>/<agent id>` for a Claude Code subagent, which opens its parent
 session's page with the subagent in the reading pane. An OpenCode child session and a Codex
-subagent thread each open at their own id. A session the list holds opens its own page,
-one thread of what happened in it and around it.
+subagent thread each open at their own id; on its page the head names its parent session
+as a link to the parent's page, and the header's `Parent session` is a link there too. A
+session the list holds opens its own page, one thread of what happened in it and around it.
 
 With launcher installed, the page lists the sessions launcher runs now beside it, in the
 running group's order: at 900 px and wider as a `Running` column at the left, narrower as
@@ -851,12 +878,13 @@ sends.
   is neither a message nor a tool call. Hook records come as rows of kind `hook` with
   their `event`, `label`, `outcome` (`added` or `refused`) and `text`.
 - `/api/session` carries `prompts`, how many messages of the session a person wrote,
-  and `start_hooks`, the hook records before the session's first turn, each with its
-  time, event, label, outcome and text (cut at 64 KiB). `prompts` is null where the
-  row's prompt is not read (Codex, OpenCode, a session a program started);
-  `start_hooks` is null for Codex and OpenCode, since sessions reads hook records from
-  Claude Code only. Both are kept with how far the transcript was read, so an unchanged
-  one is not read again and a grown one is read on from there.
+  and `start_hooks`, the opening hook records in Codex's first turn through its
+  first model response,
+  each with its time, event, label, outcome and text (cut at 64 KiB). `prompts` is null
+  where the row's prompt is not read (Codex, OpenCode, a session a program started);
+  `start_hooks` is null for OpenCode, whose record marks no hook result. Both are kept
+  with how far the session record was read, so an unchanged one is not read again and a
+  grown one is read on from there.
 - Each `/api/subagents` entry carries `started`, `last_at` and `ended` (`{at, status}`
   or null). A Claude Code subagent ends where the parent's newest task notification for
   it says so, one naming its call or its agent id as the task id (a later notification
@@ -912,17 +940,17 @@ read is not drawn: no empty place, no zero and no greyed control stands in for i
 
 ## In the Claude apps
 
-With its `connector` and `secrets` extras, sessions serves two read-only tools to the
-Claude apps through the connector, Moxi's public MCP host:
+With its `connector` extra, sessions serves two read-only tools to the Claude apps
+through the connector, Moxi's public MCP host:
 
 ```sh
-moxi install sessions --with connector,secrets
+moxi install sessions --with connector
 ```
 
-That installs `moxi-sessions[connector,secrets]`. The `connector` extra brings the host;
-the `secrets` extra brings secrets, whose redaction every tool needs. Install both: while
-secrets is missing, or one of its chat sets can't run, every tool refuses `redaction-off`
-and the `sessions redaction` row of `moxi doctor connector` says why.
+That installs `moxi-sessions[connector]`, which brings the host and, through sessions'
+own `secrets` extra, secrets, whose redaction every tool needs. While secrets is missing,
+or one of its chat sets can't run, every tool refuses `redaction-off` and the
+`sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
 (`claude`, `codex` or `opencode`), `since` (an age such as `7d` or `12h`, or an ISO 8601
@@ -955,10 +983,11 @@ records, since only a record says who wrote a message (`writer`, under Interface
 - A tool result is its size and whether it failed. No tool output shows.
 
 The header gives `session`, `harness`, `kind`, `title` and `folder` (its last part), and
-`earlier` and `later` say whether turns were left out on either side. An answer holds at
-most 40,000 characters of text: the oldest turns go first, so the turn around `around`
-(or the last turn) always stays, and inside one turn too long by itself, the rows
-farthest from that point go first. Refusals: `bad-session`, `unknown-session` (naming an
+`earlier` and `later` say whether turns were left out on either side. A whole answer,
+its text and its structured rows together, holds at most 40,000 characters: the oldest
+turns go first, on either side of `around`, and the turn around `around` (or the last
+turn) always stays; once it is the only turn left, its rows farthest from that point go
+first. Each row names its turn, so a turn left out after `around`'s shows as a gap. Refusals: `bad-session`, `unknown-session` (naming an
 archive folder that didn't answer, by its last part), `ambiguous`, `unknown-agent`,
 `unreadable`, `bad-around`, `redaction-off`, `busy` and `timeout`.
 

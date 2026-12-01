@@ -1,6 +1,6 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code, Codex, Grok and Muse sessions. A launch is one call: it
+Moxi's launcher starts Claude Code, Codex, Grok, Muse and Antigravity sessions. A launch is one call: it
 takes at most one preset, lays the flags you type over it, checks the result against a
 catalog of each harness's flags, composes the command, writes a row to the launch log, and
 starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
@@ -36,12 +36,13 @@ name that is no row of any harness, are refused. A row the harness doesn't offer
 sets a Codex row can still be launched under Claude.
 
 The flags are the catalog's rows: the launcher's own (`--harness`, `--cwd`, `--project`,
-`--scratch`, `--inbox`, `--brief`, `--brief-file`, `--handoff`, `--handoff-to`, `--target`,
-`--slot`, `--instructions`, `--identity` and the rest) and the harness's (`--model`,
-`--permission-mode`, `--sandbox`, `--add-dir` and so on). `moxi launcher catalog` lists
-every row this install offers, and marks the rows the launcher sets itself and the rows
-whose module is not installed. `moxi launcher catalog grok` (a plain harness, below) also
-marks the launcher rows a Grok launch doesn't take, each with why. `--name` is the
+`--scratch`, `--inbox`, `--profile-dir`, `--usage-state-home`, `--brief`, `--brief-file`,
+`--handoff`, `--handoff-to`, `--target`, `--slot`, `--instructions`, `--identity` and the
+rest) and the harness's (`--model`, `--permission-mode`, `--sandbox`, `--add-dir` and so
+on). `moxi launcher catalog` lists every row this install offers, and marks the rows the
+launcher sets itself and the rows whose module is not installed. `moxi launcher catalog
+grok` (a plain harness, below) also marks the launcher rows a Grok launch doesn't take,
+each with why. `--name` is the
 launcher's own row, the session's name (below); it used to be passed on to the harness
 with a warning, which for Claude Code set its display name. Claude Code still shows the
 name you give, and Codex, which has no name flag, is no longer handed it. A flag the
@@ -56,6 +57,15 @@ aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `-
 item) keyed `sandbox_mode` or `approval_policy`. A settings file, or a Codex profile, is
 not checked: what it sets is up to you. (A bypass slot launch reads your settings file to
 merge it into its own; see below.)
+
+`--profile-dir DIR` sets the selected harness's published profile variable in the
+launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`
+sets usage's published state-root variable and is offered when the installed usage
+publishes that variable; an explicit override is refused otherwise. Both
+rows take an absolute path after `~` expansion, work in defaults and presets as well as
+on the command line, and default to empty. Empty inherits the invoking environment;
+setting either row leaves that environment unchanged. Native children and nested Moxi
+launches inherit the resolved roots, and replay and fork keep them.
 
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
@@ -124,6 +134,23 @@ Codex; `emit_json` (`--json`) and `max_model_steps` (a cap on the run's model st
 headless only. Muse shares the `model` and `effort` rows, so a `[defaults] model` reaches
 every Muse launch; its effort takes none, minimal, low, medium, high, xhigh, max and
 ultra.
+
+**Antigravity.** Antigravity starts as bare `agy`, in a terminal or a slot, with nothing
+sent into it. Only your own typed `moxi launcher run --harness antigravity` command or
+the page's Launch button may start it, on every sign-in; presets, agents, the queue,
+replays and other launcher paths are refused. Moxi adds no first turn, system text, hook,
+MCP server or settings file to the session. The person guard also refuses a hosted
+agent's tool call that would start or drive `agy`, directly or through the command
+starters it reads.
+
+Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
+`terminal_sandbox` (`--sandbox`), `skip_permissions`
+(`--dangerously-skip-permissions`) and repeatable `add_dir` (`--add-dir`). Nothing past
+those rows is passed on. `mode`, `terminal_sandbox` and `skip_permissions` are permission
+posture rows, so setting one off its default needs `--off-posture`. `moxi doctor` warns
+while a Moxi placement remains in `~/.agents`, `~/.gemini` or a project's `.agents`,
+where Antigravity reads it, and says whether `moxi install` can move it or which setting
+you must point elsewhere first.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
@@ -513,17 +540,31 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-The child itself is a fork of its parent's session into a slot, named as above, whose
-first turn is the brief. It takes its child preset's rows over the rows a fork copies,
-and none of the parent's children. A child that reports to its parent is first granted
+A child starts as its `start` says: `fork`, a fork of its parent's session into a slot,
+named as above, whose first turn is the brief; or `fresh`, a launch of its own (its
+row's kind reads `child`) on the harness its preset names or its parent's. Only a fresh
+child takes a `context`: `none`, `prompt` (the prompt that fired it), or `recent-turns`
+(its parent's last `context_turns` turns, each prompt and answer, then the firing
+prompt), which goes ahead of its brief under `Context from the session that started
+you:`. A fork takes no context. With `route = "subagent"` the child runs as a subagent
+in its parent's session through turns' fork request, named for the child, a fresh
+subagent when it starts fresh; where the harness offers no fork request it is refused
+at check. An agent may fire one of its session's children itself with
+`moxi launcher child NAME`.
+
+On the session route, a fork child runs from its parent's session and a fresh child runs
+as a separate child launch. Both run in a slot in this release, and neither takes the
+parent's children. A child that reports to its parent is first granted
 its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
 unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
 grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
 reason, and a grant already made is revoked. A plain fork takes none of the parent's
-children either. On Codex, a hold whose cap plus turns' flight bound plus 1 s reaches
-Codex's own limit on a hook (600 s) is refused at check (`child-key`), since Codex would
-cut the held prompt.
+children either. Child presets are refused on Codex. A subagent child's tool limit
+is enforced on the subagent by turns' tool-list guard, keyed by the fork's agent id;
+a fresh subagent may set `model`, which its spawn runs on, and a subagent child is
+refused when it sets another catalog row, which a subagent has no launch of its own
+to set on.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. Each end runs `moxi

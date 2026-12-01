@@ -46,6 +46,7 @@ def codex_config(home, text: str) -> str:
 def test_one_answer_per_harness_in_order(home):
     assert [item.harness for item in retention()] == [
         "claude", "codex", "opencode", "muse", "grok", "antigravity"]
+    assert "except an ended Claude Code shell's kept output tail" in kept.HEAD
 
 
 # --- Claude Code ---------------------------------------------------------------------------

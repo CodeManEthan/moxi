@@ -175,6 +175,15 @@ export function headerFields(answer: WindowAnswer): Field[] {
   return fields;
 }
 
+/** The session `target` is a subagent or child of, as its header names it: the parent
+ * session itself for a Claude Code subagent, else the header's `parent`; null where the
+ * header names none or names it as hidden. */
+export function parentOf(answer: WindowAnswer, target: Target): Target | null {
+  if (target.agent !== null) return { ...target, agent: null };
+  const parent = answer.header.parent;
+  return typeof parent === "string" && parent !== "" ? { harness: target.harness, session: parent, agent: null } : null;
+}
+
 /** The view's heading: the session's title, else its harness and id. */
 export function headingOf(answer: WindowAnswer | null, target: Target): string {
   const title = answer?.header.title;

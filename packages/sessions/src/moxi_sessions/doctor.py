@@ -1,6 +1,6 @@
 """sessions' doctor checks, `rows()`, which the announcement's `DOCTOR` names: one row per
 harness root, then `archives`, whether each archive folder answers, then `retention`, each
-harness's transcript retention as set, then `guard`.
+harness's transcript retention as set, `shell tails`, the bounded kept output, then `guard`.
 
 * `ok`: the root is readable. For Codex the imports file beside the sessions root is
   readable too, or absent (an absent one means the user never imported). For OpenCode the
@@ -21,6 +21,9 @@ The `retention` row (`retention.retention()`) is `ok` with each harness's settin
 detail, and `warn` when a harness's settings file can't be read, Codex's compression
 switch is on, or a setting holds a value that isn't one. It never changes a setting.
 
+The `shell tails` row is `off` before an ended Claude Code shell tail has been kept, and
+otherwise reports the bytes in the current and older generations of `shell-tails.jsonl`.
+
 The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
 
 * `off`: neither `guard.transcript_read` nor turns' `guards.run` turns it on.
@@ -30,7 +33,7 @@ The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
   reports a problem with it; or the switch or the roots can't be read. The guard lets
   every call through on a fault, so a fault shows here, not as a refusal.
 
-sessions writes nothing, so no check changes anything.
+No check changes anything.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from pathlib import Path
 
 from moxi.config import ConfigError
 from moxi.doctor import Row
+from moxi.paths import Layout
 
 from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE
 
@@ -247,13 +251,36 @@ def _in_turns(guard_id: str, env) -> tuple[object | None, str | None]:
 
 def rows() -> Iterator[Row]:
     """One row per harness root, in the order Claude Code, Codex, OpenCode, then
-    `archives`, `retention` and `guard`."""
+    `archives`, `retention`, `shell tails` and `guard`."""
     for harness in HARNESSES:
         yield check(harness)
     yield archives_row()
     yield retention_row()
+    yield shell_tails_row()
     yield guard_row()
 
 
-__all__ = ["rows", "check", "archives_row", "retention_row", "guard_row", "GUARD_FIX",
-           "ARCHIVES_FIX", "MODULE"]
+def shell_tails_row() -> Row:
+    """The size of the bounded kept-tail log and its older generation."""
+    from .shells import STORE_NAME
+
+    path = Layout(MODULE).state_dir() / STORE_NAME
+    sizes = []
+    for item in (path, path.with_name(path.name + ".1")):
+        try:
+            sizes.append(os.stat(item).st_size)
+        except FileNotFoundError:
+            sizes.append(0)
+        except OSError as exc:
+            return Row(MODULE, "shell tails", "warn",
+                       f"{item} cannot be read: {_why(exc)}")
+    total = sum(sizes)
+    if not total:
+        return Row(MODULE, "shell tails", "off", "no ended shell tail has been kept")
+    generations = " and its older generation" if sizes[1] else ""
+    return Row(MODULE, "shell tails", "ok",
+               f"{total:,} bytes in {STORE_NAME}{generations}")
+
+
+__all__ = ["rows", "check", "archives_row", "retention_row", "shell_tails_row",
+           "guard_row", "GUARD_FIX", "ARCHIVES_FIX", "MODULE"]

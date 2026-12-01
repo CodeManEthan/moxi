@@ -69,6 +69,11 @@
   when in a local clock time (`since 14:05`, `since Nov 17 14:05` on an earlier day),
   not a UTC stamp. A refused pass's record no longer counts the passes: the spec's
   `refused_passes` does.
+
+- The doctor's `projects` row, `off` while projects is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "projects"` on it. The row
+  for a projects that is installed but broken carries none. Its words are unchanged.
+  repo needs moxi 0.1.10 or later.
 - Every setting carries page fields, which `moxi config repo show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, and
   words for each git hook mode. repo needs moxi 0.1.9 or later.

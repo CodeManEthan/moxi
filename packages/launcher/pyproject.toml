@@ -21,9 +21,9 @@ classifiers = [
 ]
 # The launcher requires the core, and psutil, which reads a session's background shells
 # before exit-session ends it. Every other module it works with (turns, comms, slots,
-# projects, notes, cache, usage, ui, sessions, memory, connector, secrets, fleet) is an
-# optional link it reaches through moxi.modules.load where a feature needs it, and never
-# imports.
+# projects, notes, cache, usage, ui, sessions, memory, connector, secrets, fleet,
+# loadout) is an optional link it reaches through moxi.modules.load where a feature
+# needs it, and never imports.
 dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
@@ -60,6 +60,9 @@ connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2", "moxi-launcher[
 secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
 # fleet's lead: the lead_fleet row stamps the variable that makes a session the fleet lead.
 fleet = ["moxi-fleet>=0.1,<0.2"]
+# loadout's project_folders setting, which the doctor reads to name the repair for a
+# stale project placement.
+loadout = ["moxi-loadout>=0.1.5,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
