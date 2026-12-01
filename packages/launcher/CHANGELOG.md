@@ -5,6 +5,10 @@
 - Shown times follow the core time settings: the log, the exit log, the past-sessions
   list, a session's state, holds, the run queue and a launch's name are in the shown
   zone and clock, and `--before` reads back what the formatter prints, in either clock.
+- `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
+  and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
+  box on that session without launching anything itself.
+
 - The page names launch harnesses from the core harness table.
 - Harness homes, home-variable names and user agent folders come from the core harness
   table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no

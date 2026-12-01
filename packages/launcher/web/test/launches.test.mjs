@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressOf, hasMore, homeLaunch, keptOlder, launchTime, onePath, PAGE, requestOf, rowReport, SHOWN, shownLaunches, stateWord,
-  todayWords,
+  addressOf, endedFromRunning, hasMore, homeLaunch, keptOlder, launchTime, olderSessionsPath, onePath, oneSessionPath,
+  PAGE, pastByRequest, requestOf, resumeSession, rowReport, SHOWN, shownLaunches, stateWord, stateWords, todayWords,
+  unseenLaunches, withoutRequests,
 } from "../src/launches-model.ts";
-import { launchesView } from "../src/panel.ts";
+import { launchesView, olderLaunchesPath } from "../src/panel.ts";
 
 import { timesFor } from "../../../ui/web/src/times.ts";
 
@@ -140,4 +141,75 @@ test("a launch's address names its request id, and only an address of that shape
   assert.equal(requestOf("#launch-4f1c-ab"), "4f1c-ab");
   for (const hash of ["", "#", "#launch-", "#launches", "#other-4f1c", "#launch-%E0%A4%A"]) assert.equal(requestOf(hash), null, hash);
   assert.equal(onePath("a b"), "api/launches?request=a%20b");
+  assert.equal(oneSessionPath("a b"), "api/sessions?request=a%20b");
+});
+
+// --- resume join ----------------------------------------------------------------------------
+
+/** One past-session entry as `/api/sessions` sends it. */
+const past = (request, more = {}) => ({
+  request_id: request, created_at: at(26), harness: "claude", target: "slot", slot: "3", cwd: "/work/kestrel",
+  project_key: "kestrel", actor: "operator", identity: "kestrel-lead", state: "first-sent",
+  session_id: `s-${request}`, live: false, resumable: true, why: null, hint: null, unread: null, held_by: null,
+  resume_of: null, relaunch_of: null, ...more,
+});
+
+test("Resume shows only on an ended launch whose joined entry says resumable", () => {
+  const joined = pastByRequest([
+    past("r1", { session_id: "s-newest" }),
+    past("live", { live: true, resumable: false, why: "live" }),
+    past("headless", { target: "headless", slot: null, resumable: false, why: "headless" }),
+    past("held", { held_by: "r2", resumable: false, why: "held" }),
+    past("unread", { live: null, unread: "turns failed", resumable: false, why: "unread" }),
+    past("nosid", { session_id: null, resumable: false, why: "no session id" }),
+    // Even if a stale entry says resumable, a live or failed row never offers Resume.
+    past("stale-live", { resumable: true }),
+    past("failed", { state: "failed", resumable: true }),
+  ]);
+  const ended = homeLaunch(item({ request_id: "r1", session_id: "s-old" }), TIMES, NOW, joined);
+  assert.equal(ended.resume, "s-newest");
+  assert.equal(homeLaunch(item({ request_id: "live" }, live("live")), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "live" }), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "headless", target: "headless", slot: null }), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "held" }), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "unread" }), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "nosid", session_id: null }), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "stale-live" }, live("stale-live")), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "failed", state: "failed", reason: "occupied" }), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "spawning", state: "spawning" }), TIMES, NOW,
+                          pastByRequest([past("spawning")])).resume, null);
+  // No joined entry (not yet read, or `/api/sessions` failed).
+  assert.equal(homeLaunch(item({ request_id: "unjoined" }), TIMES, NOW, joined).resume, null);
+  assert.equal(resumeSession(item({ request_id: "r1" }), undefined), null);
+});
+
+test("older pages pair launches and sessions on the same before and keep earlier joins", () => {
+  const newest = [row("n2", { created_at: at(26, 10, 0) }), row("n1", { created_at: at(26, 9, 0) })];
+  const older = [row("o2", { created_at: at(25, 18, 0) }), row("o1", { created_at: at(25, 17, 0) })];
+  assert.equal(olderLaunchesPath(newest)?.replace("api/launches?", ""),
+               olderSessionsPath(newest)?.replace("api/sessions?", ""));
+  assert.equal(olderSessionsPath([]), null);
+
+  const firstPage = pastByRequest([past("n2"), past("n1")]);
+  const bothPages = pastByRequest([past("o2", { session_id: "s-o2" }), past("o1", { resumable: false })], firstPage);
+  const view = launchesView(up(newest), null, new Set(), older);
+  const shown = view.rows.map((entry) => [entry.request, homeLaunch(entry, TIMES, NOW, bothPages).resume]);
+  assert.deepEqual(shown, [["n2", "s-n2"], ["n1", "s-n1"], ["o2", "s-o2"], ["o1", null]]);
+
+  // A failed newest-page re-read drops only that page's entries and keeps older pages.
+  const afterFailure = withoutRequests(bothPages, newest.map((r) => r.request_id));
+  assert.equal(afterFailure.has("n1"), false);
+  assert.equal(afterFailure.get("o2")?.session_id, "s-o2");
+});
+
+test("state transitions from running to ended and unseen launches trigger re-reads", () => {
+  const beforeView = launchesView(up([row("r1"), row("r2"), row("r3", { state: "spawning" })]), live("r1"));
+  const before = stateWords(beforeView.rows);
+  const afterView = launchesView(up([row("r1"), row("r2"), row("r3", { state: "failed" })]), live("r2"));
+  // r1 went running -> ended; r2 went ended -> running; r3 went spawning -> failed.
+  assert.deepEqual(endedFromRunning(before, afterView.rows), ["r1"]);
+
+  const seen = new Set(["r1", "r2"]);
+  const arrived = unseenLaunches(seen, [row("r4", { resume_of: "r1" }), row("r2"), row("r1")]);
+  assert.deepEqual(arrived.map((r) => r.request_id), ["r4"]);
 });

@@ -335,7 +335,9 @@ test("the presets read by kind, with what each sets", () => {
   assert.deepEqual(presetsOf(presets, "project").map((p) => p.name), ["app", "web"]);
   assert.deepEqual(presetLines(presets.presets[0]), ["model o3", "add_dir /a, /b", "brief (set, not shown here)"]);
   assert.equal(parsePresets({ state: "up", detail: null }), null);
-  assert.deepEqual(parsePresets({ state: "error", detail: "x" }), { state: "error", detail: "x", presets: [], problems: [] });
+  assert.deepEqual(parsePresets({ state: "error", detail: "x" }), {
+    state: "error", detail: "x", presets: [], problems: [], children: [], defaultChildren: [],
+  });
 });
 
 test("only the chosen presets' problems and the file's are shown", () => {

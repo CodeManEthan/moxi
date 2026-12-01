@@ -5,7 +5,8 @@
 // from, so Home shows every fact of a launch that part shows: the launch state (with
 // `(stale)` for one not yet started; one that started says `running` or `ended`), the
 // failure reason, the folder, the request id, where it ran and its comms name, and for a
-// live launch the session's state cell.
+// live launch the session's state cell. An ended launch whose joined `/api/sessions` entry
+// says `resumable` carries `resume`, the session id `Resume` opens Home's box on.
 //
 // The row holds itself open and bare, so Home draws no line and the list shows with no
 // click under its own full-width heading: `Launches`, today's count, and `All launches` at
@@ -18,7 +19,7 @@
 // Every string here goes into the page as text.
 
 import type { LaunchRow } from "./feed.ts";
-import type { LaunchItem, LaunchesView } from "./panel.ts";
+import type { LaunchItem, LaunchesView, Past } from "./panel.ts";
 import type { TimeAt, Times } from "/m/ui/client.js";
 
 /** How many launches the list shows before `All launches`. */
@@ -56,6 +57,8 @@ export interface HomeLaunch {
   where: string;
   /** The session whose state cell an opened live launch shows; null for none. */
   session: string | null;
+  /** The session id `Resume` opens Home's box on; null when this launch cannot be resumed. */
+  resume: string | null;
 }
 
 /** When a launch was made, in the shown zone and clock: its time of day when that is
@@ -79,7 +82,34 @@ function presetWords(preset: string | null): string | null {
   return name.length ? `${kind} preset ${name.join(" ")}` : preset;
 }
 
-export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt): HomeLaunch {
+/** Joins `/api/sessions` entries by `request_id`, replacing any older entry for the same
+ * launch while keeping entries from other pages. */
+export function pastByRequest(pasts: readonly Past[],
+                              existing?: ReadonlyMap<string, Past>): Map<string, Past> {
+  const joined = new Map<string, Past>(existing);
+  for (const entry of pasts) joined.set(entry.request_id, entry);
+  return joined;
+}
+
+/** Drops entries for `requests` after a failed `/api/sessions` read so no stale `Resume`
+ * stands for them. */
+export function withoutRequests(existing: ReadonlyMap<string, Past>,
+                                requests: Iterable<string>): Map<string, Past> {
+  const next = new Map<string, Past>(existing);
+  for (const request of requests) next.delete(request);
+  return next;
+}
+
+/** The session id `Resume` opens Home's box on: only an ended launch whose joined
+ * `/api/sessions` entry says `resumable` and carries a session id. */
+export function resumeSession(item: LaunchItem, past: Past | undefined): string | null {
+  if (stateWord(item) !== "ended") return null;
+  if (past === undefined || !past.resumable || !past.session_id) return null;
+  return past.session_id;
+}
+
+export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
+                           pasts?: ReadonlyMap<string, Past>): HomeLaunch {
   return {
     request: item.request,
     time: launchTime(item.at, times, now),
@@ -91,6 +121,7 @@ export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt): HomeLau
     cwd: item.cwd,
     where: [item.where, item.identity].filter((part) => part).join(" · "),
     session: item.live ? item.session : null,
+    resume: resumeSession(item, pasts?.get(item.request)),
   };
 }
 
@@ -157,4 +188,34 @@ export function requestOf(hash: string): string | null {
 /** The `/api/launches` path for one launch, by its request id. */
 export function onePath(request: string): string {
   return `api/launches?request=${encodeURIComponent(request)}`;
+}
+
+/** The `/api/sessions` path for one launch, by its request id. */
+export function oneSessionPath(request: string): string {
+  return `api/sessions?request=${encodeURIComponent(request)}`;
+}
+
+/** The `/api/sessions` path for the page after the oldest row of `rows`, matching
+ * `olderLaunchesPath` on the same `before`. */
+export function olderSessionsPath(rows: readonly LaunchRow[]): string | null {
+  const last = rows[rows.length - 1];
+  return last ? `api/sessions?before=${encodeURIComponent(last.created_at)}` : null;
+}
+
+/** Each launch's current state word, keyed by request id. */
+export function stateWords(items: readonly LaunchItem[]): Map<string, string> {
+  return new Map(items.map((item) => [item.request, stateWord(item)]));
+}
+
+/** The request ids whose state word turned from `running` to `ended`. */
+export function endedFromRunning(before: ReadonlyMap<string, string>,
+                                 after: readonly LaunchItem[]): string[] {
+  return after.filter((item) => before.get(item.request) === "running" && stateWord(item) === "ended")
+    .map((item) => item.request);
+}
+
+/** Rows of `rows` whose request id is not yet in `seen`. */
+export function unseenLaunches(seen: ReadonlySet<string>,
+                               rows: readonly LaunchRow[]): LaunchRow[] {
+  return rows.filter((row) => !seen.has(row.request_id));
 }

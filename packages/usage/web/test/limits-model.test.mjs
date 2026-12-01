@@ -3,12 +3,10 @@ import test from "node:test";
 
 import { parseLimits } from "../src/feed.ts";
 import { harnessName, limitLabel, limitRoute, limitsModel, percentWords, spanWords } from "../src/limits-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 /** A clock that reads every moment in UTC, on 24 hours. */
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const TODAY = "2026-11-08";    // a Sunday
 const NOW = at("2026-11-08T19:10:00Z");

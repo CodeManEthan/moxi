@@ -206,9 +206,11 @@ def test_preview_is_the_menus_last_entry_and_previews_what_a_press_would_send(pa
     assert newest(shell) == before
     expect(piece.locator("textarea")).to_have_value(BRIEF)
     # The button would send the same request.
+    go = piece.locator(".split .go")
+    expect(go).to_be_enabled()
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as again:
         page.route(f"**{PREVIEW}", lambda route: route.fulfill(status=500, body="{}"))
-        piece.locator(".split .go").click()
+        go.press("Enter")
     page.unroute(f"**{PREVIEW}")
     assert json.loads(again.value.post_data) == sent
     # The press takes the preview away.

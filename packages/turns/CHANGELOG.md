@@ -2,6 +2,11 @@
 
 ## 0.2.11 (unreleased)
 
+- Every time turns shows follows the core time zone and clock settings: the panel's
+  since-times, start times, `Last read` and `can't read since`, through ui's shared
+  formatter, and `moxi turns reports` and the doctor's `codex limits` row through
+  `moxi.times`. A day on the panel is cut in that zone, not the browser's. A time in
+  another year now reads `2025-11-03 09:40`, where the panel said `Nov 3 09:40`.
 - Claude's runner polls long context asks in requests below the mod API's 30-second HTTP
   limit, so a held prompt keeps its full configured bound and receives the context that
   ends the hold. An ask the runner abandons is cancelled when its id is known and expires
@@ -17,6 +22,10 @@
 
 ## 0.2.10 (unreleased)
 
+- `start.order`'s default gains `machines`, after `memory`: `["launcher", "comms",
+  "notes", "memory", "machines", "fleet"]`. With machines installed and a machine
+  recorded, every session's start names your machines and which run checks for their
+  systems. A list you set is yours: machines' first install adds itself to it once.
 - A prompt's hold takes `timed` (up to its seconds) and `none` with a report, beside
   `until-report`. A report's delivery is `with-prompt` or `while-running`; a late
   `with-prompt` report goes `at-once`, to the next prompt, or to the log only, by its
@@ -193,6 +202,12 @@
   waiting line names it. A value below 1 is read as 1, with a doctor warning naming the
   value written and the value used. `WindowSession`'s `ready_wait` now defaults to None,
   meaning that setting.
+- A Codex endpoint now offers `shells`: its running background terminals' newest 4096
+  output bytes, kept in memory while each command runs and never written to disk. The
+  matching `/m/turns/api/shells?harness=codex&session=...` read serves those tails; other
+  harnesses, missing sessions and older endpoints read as an empty complete list. Codex
+  terminal reads now follow every page, so `agents` counts the whole list and a command
+  that stops shells reaches every listed terminal.
 - The removal guard covers Codex's `Bash` and OpenCode's `bash` shell calls too. On
   those two its reason drops Claude Code's approval stop, which they don't have, and
   says why the command is still refused: with nobody watching, a `*` after a change of

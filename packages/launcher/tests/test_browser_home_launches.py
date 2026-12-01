@@ -63,6 +63,10 @@ def seed(shell, name: str, *, state: str = "started", live: bool = False, reason
         with kit.launch_log(shell) as conn:
             conn.execute("UPDATE launches SET preset_kind = 'project', preset_name = 'kestrel' "
                          "WHERE request_id = ?", (request_id,))
+            if at is not None:
+                stamp = _stamp(at)
+                conn.execute("UPDATE launches SET created_at = ?, updated_at = ? "
+                             "WHERE request_id = ?", (stamp, stamp, request_id))
         return request_id
     with kit.launch_log(shell) as conn:
         store.insert(conn, request_id=request_id, by="ann", harness="claude", target="slot",
@@ -354,3 +358,185 @@ def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small
         ui_width_check(page, width=width)
     finally:
         kit.end(small_shell, running)
+
+
+# --- Resume ---------------------------------------------------------------------------------
+
+def _launch_count(shell) -> int:
+    with kit.launch_log(shell) as conn:
+        return conn.execute("SELECT COUNT(*) FROM launches").fetchone()[0]
+
+
+def _resume_posts(page) -> list[str]:
+    sent: list[str] = []
+
+    def see(request) -> None:
+        if request.method == "POST" and request.url.endswith("/m/launcher/api/resume"):
+            sent.append(request.post_data or "")
+
+    page.on("request", see)
+    return sent
+
+
+def _expect_resume_after_request(row, sid: str) -> None:
+    link = row.get_by_role("link", name="Resume")
+    expect(link).to_be_visible()
+    expect(link).to_have_attribute("href", f"/m/ui/box/resume/{sid}")
+    order = row.locator(".open").evaluate("""(box) => {
+      const req = box.querySelector("[data-field='request']");
+      const act = box.querySelector("[data-act='resume']");
+      return Boolean(req && act && (req.compareDocumentPosition(act) & Node.DOCUMENT_POSITION_FOLLOWING));
+    }""")
+    assert order is True
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_resume_on_an_ended_row_opens_the_box_without_launching(ui_shell, ui_page, ui_width_check,
+                                                                ended, width):
+    sid = str(uuid.uuid4())
+    held_sid = str(uuid.uuid4())
+    running = seed(ui_shell, "res-live", live=True)
+    ended.append(running)
+    failed = seed(ui_shell, "res-failed", state="failed", reason="occupied")
+    headless = seed(ui_shell, "res-headless", target="headless")
+    older_held = seed(ui_shell, "res-older", session_id=held_sid)
+    newer_holder = seed(ui_shell, "res-holder", session_id=held_sid, resume_of=older_held)
+    resumable = seed(ui_shell, "res-ended", session_id=sid)
+    kit.published(ui_shell, "sessions", _live(running))
+    sent = _resume_posts(ui_page)
+    ui_page.set_viewport_size({"width": width, "height": 900})
+    ui_page.goto("/m/ui/")
+
+    # Closed row keeps its four cells and shows no Resume.
+    row = _launch(ui_page, resumable)
+    expect(row).to_be_visible()
+    expect(row.get_by_role("link", name="Resume")).to_have_count(0)
+    row.locator("button.line").click()
+    _expect_resume_after_request(row, sid)
+    ui_width_check(ui_page, width=width)
+
+    # Non-resumable rows show no Resume when opened.
+    for req in (running, failed, headless, older_held):
+        ui_page.evaluate("(hash) => { location.hash = hash; }", f"#launch-{req}")
+        other = _launch(ui_page, req)
+        expect(other).to_have_attribute("data-open", "true")
+        expect(other.get_by_role("link", name="Resume")).to_have_count(0)
+    # The newer resume holding that session is resumable.
+    ui_page.evaluate("(hash) => { location.hash = hash; }", f"#launch-{newer_holder}")
+    _expect_resume_after_request(_launch(ui_page, newer_holder), held_sid)
+
+    # Pressing Resume opens Home's box in resume state with no /api/resume post and no new row.
+    row.locator("button.line").click()
+    _expect_resume_after_request(row, sid)
+    before_rows = _launch_count(ui_shell)
+    row.get_by_role("link", name="Resume").click()
+    expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(sid)}$"))
+    box = kit.home_prompt(ui_page)
+    expect(box.locator("[data-box='resume']")).to_be_visible()
+    expect(box.locator(".go")).to_be_enabled()
+    assert sent == []
+    assert _launch_count(ui_shell) == before_rows
+
+
+def test_addressed_and_older_page_launches_join_sessions_for_resume(ui_shell, ui_page):
+    old_sid = str(uuid.uuid4())
+    old = seed(ui_shell, "old-resumable", session_id=old_sid,
+               at=datetime.now(timezone.utc) - timedelta(days=400))
+    for n in range(PAGE):
+        seed(ui_shell, f"page-fill-{n}")
+    sent = _resume_posts(ui_page)
+
+    # Addressed off the first page: read via /api/sessions?request=.
+    ui_page.goto(f"/m/ui/#launch-{old}")
+    row = _launch(ui_page, old)
+    expect(row).to_have_attribute("data-open", "true")
+    _expect_resume_after_request(row, old_sid)
+
+    # Cross-page join via All launches: /api/sessions?before= matches /api/launches?before=.
+    sessions_before: list[str] = []
+    launches_before: list[str] = []
+
+    def track(request) -> None:
+        if "/m/launcher/api/sessions?before=" in request.url:
+            sessions_before.append(request.url.split("?", 1)[1])
+        elif "/m/launcher/api/launches?before=" in request.url:
+            launches_before.append(request.url.split("?", 1)[1])
+
+    ui_page.on("request", track)
+    ui_page.goto("/m/ui/")
+    button = _component(ui_page).get_by_role("button", name="All launches")
+    reading = _component(ui_page).locator("button[data-act='all']:disabled")
+    for _ in range(10):
+        button.click()
+        expect(reading).to_have_count(0)
+        if _launch(ui_page, old).count():
+            break
+    assert sessions_before and set(launches_before) <= set(sessions_before), (launches_before, sessions_before)
+    older_row = _launch(ui_page, old)
+    older_row.locator("button.line").click()
+    _expect_resume_after_request(older_row, old_sid)
+    before_rows = _launch_count(ui_shell)
+    older_row.get_by_role("link", name="Resume").click()
+    expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(old_sid)}$"))
+    expect(kit.home_prompt(ui_page).locator("[data-box='resume']")).to_be_visible()
+    assert sent == [] and _launch_count(ui_shell) == before_rows
+
+
+def test_resume_updates_when_a_launch_ends_or_is_resumed_and_hides_on_failed_read(
+        ui_shell, ui_page, ended):
+    sid = str(uuid.uuid4())
+    running = seed(ui_shell, "will-end", live=True, session_id=sid)
+    ended.append(running)
+    kit.published(ui_shell, "sessions", _live(running))
+    ui_page.goto(f"/m/ui/#launch-{running}")
+    row = _launch(ui_page, running)
+    expect(row.locator("[data-field='state']")).to_have_text("running")
+    expect(row.get_by_role("link", name="Resume")).to_have_count(0)
+
+    # Ending the process turns the row from running to ended and re-reads /api/sessions.
+    kit.end(ui_shell, running)
+    expect(row.locator("[data-field='state']")).to_have_text("ended")
+    _expect_resume_after_request(row, sid)
+
+    # A new launch resuming the same session makes the earlier launch held_by and drops its Resume.
+    resumed = seed(ui_shell, "resumed-it", session_id=sid, resume_of=running)
+    expect(_launch(ui_page, resumed)).to_be_visible()
+    expect(row.get_by_role("link", name="Resume")).to_have_count(0)
+
+    # A failed /api/sessions read draws no Resume and no error line.
+    ui_page.route("**/m/launcher/api/sessions*", lambda route: route.fulfill(status=500, body="{}"))
+    ui_page.goto(f"/m/ui/#launch-{resumed}")
+    newer_row = _launch(ui_page, resumed)
+    expect(newer_row).to_have_attribute("data-open", "true")
+    expect(newer_row.get_by_role("link", name="Resume")).to_have_count(0)
+    expect(_component(ui_page).locator("[data-line='error']")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_small_install_resumes_an_ended_launch_from_home(small_shell, ui_contexts,
+                                                           ui_width_check, width):
+    sid = str(uuid.uuid4())
+    ended_req = seed(small_shell, "small-ended", session_id=sid)
+    headless = seed(small_shell, "small-headless", target="headless")
+    page = ui_contexts(small_shell).pages[0]
+    sent = _resume_posts(page)
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"/m/ui/#launch-{ended_req}")
+    row = _launch(page, ended_req)
+    expect(row).to_have_attribute("data-open", "true")
+    _expect_resume_after_request(row, sid)
+    ui_width_check(page, width=width)
+
+    # Headless cannot be resumed on a small install either.
+    headless_row = _launch(page, headless)
+    headless_row.locator("button.line").click()
+    expect(headless_row).to_have_attribute("data-open", "true")
+    expect(headless_row.get_by_role("link", name="Resume")).to_have_count(0)
+
+    before_rows = _launch_count(small_shell)
+    row.get_by_role("link", name="Resume").click()
+    expect(page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(sid)}$"))
+    box = kit.home_prompt(page)
+    expect(box.locator("[data-box='resume']")).to_be_visible()
+    expect(box.locator(".go")).to_be_enabled()
+    assert sent == [] and _launch_count(small_shell) == before_rows

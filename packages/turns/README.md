@@ -33,6 +33,12 @@ fork asked with `keep` has its end kept in turns' state folder until the caller 
 turns removes none by age. Each kept delivery needs a `ref` of its own: turns refuses a
 `keep` under a `ref` whose kept end is not acked yet.
 
+For a Codex session, `Session.shells()` reads the live endpoint's running terminal tails.
+Each entry is a process id, its newest output (at most 4096 bytes, beginning at a line),
+whether older output was cut, and the time of its newest output. The host keeps at most
+64 tails in memory and drops each when its command ends; `complete` is false if the cap
+dropped one. Claude Code and OpenCode endpoints do not offer this capability.
+
 Each session turns can reach has an endpoint with a Unix socket and a ledger of the
 session's turns (a small process of its own for a Claude Code session, and part of the
 host turns runs for a Codex or OpenCode session), so whether a session is idle and whether
@@ -400,8 +406,8 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes", "memory", "fleet"]`; setting it replaces the
-  whole list. Add `turns` to the list to give each session its own id at every start,
+  Default `["launcher", "comms", "notes", "memory", "machines", "fleet"]`; setting it
+  replaces the whole list. Add `turns` to the list to give each session its own id at every start,
   resume, clear and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0. It is split equally over the entries that answered:
@@ -481,6 +487,10 @@ the panel.
   Code session with text in its prompt box. A problem row says its lead and reason
   instead (`Its link to Moxi has trouble`, `Moxi can't read its live state`, then why,
   such as `the session did not answer in time`). A row with nothing to say is one line.
+- **Times.** Every time on the panel is in the core's time zone and clock (`moxi config
+  set moxi time.zone ...`, `time.clock`), through ui's shared formatter: `09:40` or
+  `9:40 AM` today, `yesterday`, `tomorrow` or a weekday within six days either side, else
+  the date (`Nov 3 09:40`, or `2025-11-03 09:40` in another year).
 - **The opened row.** `Open` opens one row at a time and writes `session/<key>` to the
   address, so a link opens that row and Back leaves the page; the address survives a
   `/clear`. The opened row adds a line each for `Now` (`working on turn 4 since 09:40`),
@@ -538,6 +548,15 @@ session. Besides its harness, ids, folder and state, an entry carries:
   closed during the read`, `the session is ending`, `it speaks another version of turns`,
   `it refused the read`, `its answer could not be read`, or `the read failed`. While only
   the watch is down it says the session is read on a timer.
+
+### The shell tails route
+
+`/m/turns/api/shells` takes `harness` and `session`. For the current id of a live Codex
+endpoint that offers `shells`, it answers `{entries, complete}` with the endpoint's
+in-memory running terminal tails. Each entry is `{id, tail, tail_cut, tail_at}`; `tail` is
+marked `redact`. A different harness, an old or missing session id, an endpoint without
+the capability, or a failed read answers `{entries: [], complete: true}`. This is a
+read-only route and is not exposed through the phone gateway.
 
 ### The hook results route
 

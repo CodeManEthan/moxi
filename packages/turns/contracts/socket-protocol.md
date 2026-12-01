@@ -96,6 +96,7 @@ The session's capabilities:
 | `exit` | yes | no | no | `command` `exit` |
 | `compact` | yes | yes | yes | `command` `compact` |
 | `agents` | yes | yes | yes | `agents` |
+| `shells` | no | yes | no | `shells` |
 | `stop-shells` | yes | yes | no | `command` `clear` or `compact` with `stop_shells: true` |
 | `guards` | yes | yes | no | the guard list runs at the session's tool calls |
 | `after-tool` | yes | yes | no | an `after-tool` listener row's text reaches the model after the tool |
@@ -405,6 +406,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `session` | `{}` | `<session>` |
 | `facts` | `{}` | `<facts>` |
 | `agents` | `{}` | `<agents>` |
+| `shells` | `{}` | `{entries, complete, at}` |
 | `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?}` | `{delivery, ref, result?}` |
 | `steer` | `{text, ref?}` | `{delivery, ref, result?}` |
 | `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
@@ -428,8 +430,8 @@ Params are an object; a missing optional param takes its default. In short:
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
 
-**No answer waits on the harness.** `session`, `deliver`, `steer`, `fork`, `fork.continue`, `environ`,
-`report.accepted`, `report.ended`, `launched`, `invocation`, `report` and a `wait`
+**No answer waits on the harness.** `session`, `shells`, `deliver`, `steer`, `fork`, `fork.continue`,
+`environ`, `report.accepted`, `report.ended`, `launched`, `invocation`, `report` and a `wait`
 with `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its
 record and turns' state folder. `facts` and `agents` answer
 within the harness's live bound (above) whatever the harness is doing. Only `wait` with a
@@ -469,6 +471,17 @@ again; `stale` says whether the ledger moved between.
 ### `agents`
 
 Result: `<agents>`, read from the harness's own record on each call. Needs `agents`.
+
+### `shells`
+
+Result: `{entries, complete, at}`, the running Codex terminals whose output this host has
+seen on its own thread. Each entry is `{id, tail, tail_cut, tail_at}`. `id` is Codex's
+process id. `tail` holds at most the last 4096 bytes, decoded as UTF-8 with bad bytes
+replaced. `tail_cut` says earlier output is absent, and `tail_at` is the wall-clock time of
+the last delta. A command with no output yet has `tail` and `tail_at` null. The host drops
+an entry when Codex completes the command. It keeps at most 64 entries in start order;
+`complete` is false once it drops the oldest at that bound. `at` is the read's wall-clock
+time. Needs `shells`, which only a Codex host offers.
 
 ### `deliver`
 

@@ -2,6 +2,15 @@
 
 ## 0.1.6 (unreleased)
 
+- A plain check that waits locally now keeps polling every eligible lane it heads, so a
+  lane that becomes free can take it. Per-lane stored ownership preserves queue order;
+  `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary
+  `--lane` runs and probes remain compatible with older Moxi versions, and no bundle or
+  output file is made before final admission.
+- rounds now uses the core's pytest-run detector and re-exports the core's
+  `moxi.paths.UnfencedTest`. An imported pytest module alone is no longer a run, while a
+  live pytest process named by `MOXI_TEST_RUN_PID` is; the CLI prints either core or
+  rounds refusal and exits 1.
 - `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` marks a waiting item from
   an ended build as agents' work while leaving it open and holding the close. The
   verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts
@@ -43,6 +52,12 @@
   after a carried landing. Split halves run alone and do not count against the cap.
   `moxi rounds queue` names a stacked batch's lower batch and shows the stack count when
   members wait at the cap.
+- A red merge-queue batch now ranks recorded test failures against each member's exact
+  paths and reached units. It pulls out a uniquely implicated build and reruns the rest
+  together; otherwise it tests each build alone. A build that fails alone twice gets
+  one confirmation run before removal. A comparison that cannot prove the failure new
+  holds the build aside without blocking the queue until a lead acts or a later target
+  run resolves it. Departures rebuild the surviving members before any CI verdict.
 - `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
   deleting the queue log. Queue output ignores refusals before the lander's last
   successful send and notices held for a cold session.
@@ -72,9 +87,15 @@
   again (`superseded`), when the agent that started the build claims a role another
   agent holds (`yielded`, at once), when the same known agent claims another build of
   any open round (`moved`), or when the build ends (`build`). The page's board serves
-  each line's `workers` and `started_in`, each round's `started_in` and a stage step's
-  record's two; `moxi rounds show` lists them for each open build, and `--json` for
-  every build.
+  each line's `workers` and `started_in`, each recent build's exact workers, each
+  round's `started_in` and a stage step's two; `moxi rounds show` lists them for each
+  open build, and `--json` for every build.
+- With turns installed, the page marks an owed build step moving while its current
+  recorded worker is busy and stalled when that worker has ended or gone idle. The
+  board, recent-build strip and phone use the same reading. With sessions installed,
+  stage headings and worker facts link to their recorded session, and a round name
+  links to its live lead or newest build start. The phone puts each round in a box and
+  keeps `Open round details` separate from that session link.
 - Each step's times: every cell of the page's board carries `from_at`, when its step
   last became due, and `done_at`, when it last became settled, each null where rounds
   can't name it. A build's step settles when its first commit past its base was

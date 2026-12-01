@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import { checkWords, dateWord, dayWord, deliveryWords, firstPosture, fullDayWord, newestDay, POSTURES, readWords,
          sendWords, takeBackWords, transportWords, wantsWords, whenWords } from "../src/words.ts";
 
 // A clock in UTC that writes the time as `HH:MM`, so the words are the same in any zone.
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
-const when = UTC.time;
+const when = UTC.clock;
 
 // --- days -------------------------------------------------------------------------------------
 
@@ -27,14 +26,33 @@ test("a moment against today: the time alone, else its day, each side of midnigh
 });
 
 test("day words: today, yesterday, weekday, date; back to with its weekday", () => {
-  assert.equal(dayWord("2026-11-12", "2026-11-12"), "today");
-  assert.equal(dayWord("2026-11-11", "2026-11-12"), "yesterday");
-  assert.equal(dayWord("2026-11-07", "2026-11-12"), "Sat");
-  assert.equal(dayWord("2026-10-12", "2026-11-12"), "Oct 12");
-  assert.equal(dayWord("2026-01-01", "2025-12-31"), "tomorrow");
-  assert.equal(dateWord("nope"), "nope");
-  assert.equal(fullDayWord("2026-10-12"), "Mon Oct 12");
-  assert.equal(fullDayWord("x"), "x");
+  assert.equal(dayWord("2026-11-12", "2026-11-12", UTC), "today");
+  assert.equal(dayWord("2026-11-11", "2026-11-12", UTC), "yesterday");
+  assert.equal(dayWord("2026-11-07", "2026-11-12", UTC), "Sat");
+  assert.equal(dayWord("2026-10-12", "2026-11-12", UTC), "Oct 12");
+  assert.equal(dayWord("2026-01-01", "2025-12-31", UTC), "tomorrow");
+  assert.equal(dateWord("nope", UTC), "nope");
+  assert.equal(fullDayWord("2026-10-12", UTC), "Mon Oct 12");
+  assert.equal(fullDayWord("x", UTC), "x");
+});
+
+test("a moment in the shown zone and clock, opposite to the browser's own", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  const text = whenWords(at("2026-11-12T14:03:00Z"), "2026-11-12", kolkata);
+  assert.equal(text, "7:33 PM");
+  noRawTimes(text, "12-hour");
+});
+
+test("today stays today in zones where noon UTC is tomorrow", () => {
+  for (const zone of ["Pacific/Auckland", "Pacific/Kiritimati"]) {
+    const times = timesFor({ zone, clock: "24-hour" });
+    const today = "2026-12-01";
+    const todayAt14 = at(zone === "Pacific/Kiritimati"
+      ? "2026-12-01T00:00:00Z" : "2026-12-01T01:00:00Z");
+    assert.equal(whenWords(todayAt14, today, times), "14:00", zone);
+    assert.equal(dayWord(today, today, times), "today", zone);
+    assert.equal(dayWord("2026-11-30", today, times), "yesterday", zone);
+  }
 });
 
 test("the newest today the page holds", () => {
