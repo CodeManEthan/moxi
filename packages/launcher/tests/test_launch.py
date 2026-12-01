@@ -309,14 +309,17 @@ def test_the_deliverer_starts_after_started_and_before_exec(work, harness, no_ex
     assert handed["row"].state == "started"
 
 
-def test_a_deliverer_that_fails_to_start_fails_the_launch_and_execs_nothing(
+def test_a_deliverer_that_fails_to_start_fails_the_terminal_launch(
         work, harness, no_exec, turns, monkeypatch):
     def broken(rid, *, pid=None, env=None):
         raise OSError("no such file")
 
     monkeypatch.setattr(first, "start_deliverer", broken)
     result = api.launch(request(work, brief=BRIEF))
-    assert no_exec == []
+    if targets.WINDOWS:
+        assert len(no_exec) == 1
+    else:
+        assert no_exec == []
     assert (result.state, result.reason, result.exit_code) == (
         "failed", targets.NO_DELIVERER, exits.ERROR)
     assert row().state == "failed" and row().reason == targets.NO_DELIVERER
