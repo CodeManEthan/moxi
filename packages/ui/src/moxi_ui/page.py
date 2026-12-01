@@ -140,10 +140,15 @@ _MODULE = Out("table", items={
     "components": Out("list", items=_COMPONENT),
     "refused": Out("list", items=Out("table", items={"name": Out("string"),
                                                       "reason": Out("string")})),
+    "requires": Out("list", items=Out("string")),
+    "optional": Out("list", items=Out("table", items={
+        "extra": Out("string"), "sentence": Out("string"), "installed": Out("bool")})),
+    "has_settings": Out("bool"),
 })
 
 #: The modules view's value: `/m/ui/api/modules` and the topic `ui.modules`.
 MODULES_SHAPE = {"at": _STRING, "error": Out("string", nullable=True, mark="redact"), "contracts": Out("list", items=Out("int")),
+                 "core": Out("table", nullable=True, items={"version": Out("string")}),
                  "modules": Out("list", items=_MODULE)}
 
 #: A doctor row. `needs` names the part an `off` row is about while it is not installed (a

@@ -47,6 +47,7 @@ from moxi.names import is_module_name
 from moxi.paths import python
 
 from .gateway.shapes import gateway_problem
+from .settings import section_modules
 from .starter import Exports, export_tables
 
 __all__ = [
@@ -279,12 +280,47 @@ def confirmed_paths(export: Mapping[str, Any] | None) -> list[str]:
                    and route.get("confirmed") is True and isinstance(route.get("path"), str)})
 
 
+def _requires(item: Mapping[str, Any]) -> list[str]:
+    """The module names a listed module requires outright, as the listing gives them."""
+    found = item.get("requires")
+    if not isinstance(found, (list, tuple)):
+        return []
+    return [name for name in found if isinstance(name, str) and is_module_name(name)]
+
+
+def _optional(item: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A listed module's extras, `{extra, sentence, installed}` each, as the listing gives
+    them; one that isn't of that shape is left out."""
+    found = item.get("optional")
+    if not isinstance(found, (list, tuple)):
+        return []
+    extras = []
+    for entry in found:
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("extra"), str):
+            continue
+        extras.append({"extra": entry["extra"][:_REASON_CAP],
+                       "sentence": _text(entry.get("sentence")),
+                       "installed": entry.get("installed") is True})
+    return extras
+
+
+def _core(version: object) -> dict[str, str] | None:
+    """The core's part of the value: `{"version"}`, or None when the listing gave none."""
+    return {"version": version[:_REASON_CAP]} if isinstance(version, str) and version else None
+
+
 def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Mapping[str, Any]],
                   errors: Mapping[str, str], *, at: str | None = None,
-                  error: str | None = None) -> dict[str, Any]:
+                  error: str | None = None, core: str | None = None) -> dict[str, Any]:
     """The modules view's value, `ui.modules` and `/m/ui/api/modules`: every module of
     `listing` (`moxi modules --json`'s), what its page export gave (`mounts`, `errors`)
-    and its components as checked. Built key by key to the route's declared shape."""
+    and its components as checked. Built key by key to the route's declared shape.
+
+    `core` is the core's version, the listing's top-level `moxi`; the value carries it as
+    `{"version"}`, or None. Each module carries `requires`, the installed modules its
+    distribution requires outright; `optional`, its extras with whether each is
+    installed; and `has_settings`, whether the Settings page has a section for it."""
+    with_settings = set(section_modules(listing))
     modules = []
     for item in listing:
         name = item["name"]
@@ -307,8 +343,12 @@ def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Map
             "confirmed": confirmed_paths(export),
             "components": placed,
             "refused": refused,
+            "requires": _requires(item),
+            "optional": _optional(item),
+            "has_settings": name in with_settings,
         })
-    return {"at": at, "error": error, "contracts": sorted(CONTRACTS), "modules": modules}
+    return {"at": at, "error": error, "contracts": sorted(CONTRACTS), "core": _core(core),
+            "modules": modules}
 
 
 # --- reading the modules ----------------------------------------------------------------
@@ -322,25 +362,28 @@ def modules_argv() -> list[str]:
 def read_modules(*, cwd: str | os.PathLike, env: Mapping[str, str] | None = None,
                  timeout: float = MODULES_TIMEOUT,
                  run: Callable[..., subprocess.CompletedProcess] = proc.run
-                 ) -> tuple[list[dict[str, Any]] | None, str | None]:
+                 ) -> tuple[list[dict[str, Any]] | None, str | None, str | None]:
     """Every module `moxi modules --json` lists, run in a fresh process from `cwd`:
-    `(modules, None)`, each with a valid module name, or `(None, reason)`. Blocking."""
+    `(modules, core, None)`, each module with a valid module name and `core` the core's
+    version (None when the listing gives none), or `(None, None, reason)`. Blocking."""
     try:
         done = run(modules_argv(), timeout_s=timeout, cwd=str(cwd), env=env)
     except subprocess.TimeoutExpired:
-        return None, f"moxi modules ran past {timeout:g} s"
+        return None, None, f"moxi modules ran past {timeout:g} s"
     except OSError as exc:
-        return None, f"moxi modules could not run: {exc}"
+        return None, None, f"moxi modules could not run: {exc}"
     try:
         data = json.loads(done.stdout)
         listed = data["modules"]
         if not isinstance(listed, list):
             raise TypeError("not a list")
     except (ValueError, KeyError, TypeError):
-        return None, f"moxi modules exited {done.returncode} with no answer"
+        return None, None, f"moxi modules exited {done.returncode} with no answer"
     found = [item for item in listed if isinstance(item, dict)
              and isinstance(item.get("name"), str) and is_module_name(item["name"])]
-    return sorted(found, key=lambda item: item["name"]), None
+    core = data.get("moxi")
+    return (sorted(found, key=lambda item: item["name"]),
+            core if isinstance(core, str) and core else None, None)
 
 
 def watched_dirs(env: Mapping[str, str] | None = None) -> list[str]:
@@ -542,7 +585,7 @@ class ModuleSnapshot:
         env = self.env()
         self._marks = _mtimes(self.dirs())
         at = _now_text()
-        listing, error = read_modules(cwd=self.cwd, env=env, run=self.run)
+        listing, core, error = read_modules(cwd=self.cwd, env=env, run=self.run)
         previous = self.current
         if listing is None:
             _log.warning("the module snapshot kept its last view: %s", error)
@@ -566,5 +609,5 @@ class ModuleSnapshot:
         mounts = dict(exports.mounts)
         if self.own is not None:
             mounts[OWN_MODULE] = self.own
-        value = modules_value(listing, mounts, exports.errors, at=at)
+        value = modules_value(listing, mounts, exports.errors, at=at, core=core)
         return View(tuple(listing), pages, exports, versions, value)

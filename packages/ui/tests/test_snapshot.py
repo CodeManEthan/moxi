@@ -503,6 +503,63 @@ def test_the_modules_value_holds_only_declared_keys():
 
     value = modules_value([{"name": "usage", "state": "present", "page": "p.q:R",
                             "components": {"today": _ok()}}],
-                          {"usage": {"assets": ["today.js"]}}, {}, at="now")
+                          {"usage": {"assets": ["today.js"]}}, {}, at="now", core="0.1.12")
     assert set(value) == set(MODULES_SHAPE)
+    assert set(value["core"]) == set(MODULES_SHAPE["core"].items)
     assert set(value["modules"][0]) == set(MODULES_SHAPE["modules"].items.items)
+    (extra,) = modules_value([_listed("ui", optional=[_extra("gateway")])], {}, {})["modules"]
+    assert set(extra["optional"][0]) == set(MODULES_SHAPE["modules"].items.items["optional"].items.items)
+
+
+def _extra(name, *, installed=False):
+    return {"extra": name, "sentence": f"Adds {name}.", "installed": installed,
+            "add": f"moxi install x --with {name}"}
+
+
+def _listed(name, **fields):
+    return {"name": name, "state": "present", "version": "1", **fields}
+
+
+def test_the_value_carries_the_core_and_each_modules_requires_extras_and_settings():
+    listing = [
+        _listed("comms", requires=[], settings="settings.toml",
+                optional=[_extra("cache", installed=True), _extra("launcher")]),
+        _listed("memory", requires=["comms", "turns"], settings=None),
+        _listed("turns", requires=[], settings="settings.toml", optional=[]),
+        _listed("gone", state="broken", settings="settings.toml"),
+    ]
+    value = modules_value(listing, {}, {}, core="0.1.12")
+    assert value["core"] == {"version": "0.1.12"}
+    rows = {item["name"]: item for item in value["modules"]}
+    assert rows["memory"]["requires"] == ["comms", "turns"]
+    assert rows["comms"]["optional"] == [
+        {"extra": "cache", "sentence": "Adds cache.", "installed": True},
+        {"extra": "launcher", "sentence": "Adds launcher.", "installed": False}]
+    assert "add" not in rows["comms"]["optional"][0]
+    assert {name: row["has_settings"] for name, row in rows.items()} == {
+        "comms": True, "memory": False, "turns": True, "gone": False}
+
+
+def test_a_listing_without_the_new_fields_gives_none_of_them():
+    value = modules_value([{"name": "usage", "state": "present"}], {}, {})
+    assert value["core"] is None
+    (usage,) = value["modules"]
+    assert usage["requires"] == [] and usage["optional"] == [] and usage["has_settings"] is False
+    odd = modules_value([_listed("usage", requires="comms", optional=[{"sentence": "x"}, "y"])],
+                        {}, {}, core="")
+    assert odd["core"] is None
+    assert odd["modules"][0]["requires"] == [] and odd["modules"][0]["optional"] == []
+
+
+def test_a_refresh_keeps_the_cores_version_from_the_listing(tmp_path):
+    listing = {"moxi": "0.1.12", "modules": [
+        _listed("memory", requires=["comms"], optional=[_extra("notes")])]}
+    snap = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, []))
+    view = snap.read()
+    assert view.value["core"] == {"version": "0.1.12"}
+    assert view.value["modules"][0]["requires"] == ["comms"]
+    snap.current = view
+    snap.run = lambda argv, **kw: SimpleNamespace(stdout="", returncode=1)
+    assert snap.read().value["core"] == {"version": "0.1.12"}, "a failed listing keeps the last"
+    bare = ModuleSnapshot(cwd=tmp_path, run=_fake_run({"modules": []}, {}, []))
+    assert bare.read().value["core"] is None
