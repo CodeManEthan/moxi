@@ -1453,10 +1453,11 @@ three-in-a-row `hand-off-loop` behavior.
 
 Before a queued Claude launch adds `--exclude-dynamic-system-prompt-sections`, the
 launcher reads that installed `claude` executable's `--help`. It caches the answer per
-tick process for that binary. If the read fails, the next request tries again. The launch
-row records `stable_prefix = true` when the flag is present and `false` when it is
-absent. Without the flag, the run still starts fresh, with no flag, but it cannot serve
-as or reuse a queue base, fork, or chain.
+tick process for that binary, but only from a read that exits 0 with output. If the read
+fails (no command, an error, a timeout, a nonzero exit or no output), the next request
+tries again. The launch row records `stable_prefix = true` when the flag is present and
+`false` when it is absent. Without the flag, the run still starts fresh, with no flag,
+but it cannot serve as or reuse a queue base, fork, or chain.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;

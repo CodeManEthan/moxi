@@ -182,16 +182,21 @@ _CLAUDE_STABLE_PREFIX_SUPPORT: dict[
 
 def _claude_stable_prefix_supported(executable: str,
                                     install_key: tuple[int, int, int, int]) -> bool:
-    """Whether one Claude Code install lists the stable-prefix flag in its help."""
+    """Whether one Claude Code install lists the stable-prefix flag in its help. Only a
+    read that exits 0 with output is cached; any other read answers False and the next
+    call reads again."""
     key = (executable, install_key)
     if key in _CLAUDE_STABLE_PREFIX_SUPPORT:
         return _CLAUDE_STABLE_PREFIX_SUPPORT[key]
     try:
-        text = catalog._run_help(  # noqa: SLF001 -- the catalog owns harness help reads
+        read = catalog._read_help(  # noqa: SLF001 -- the catalog owns harness help reads
             [executable, "--help"], remove=catalog.load("claude").env_remove)
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return False
-    if text is None:
+    if read is None:
+        return False
+    status, text = read
+    if status != 0 or not text.strip():
         return False
     supported = CLAUDE_STABLE_PREFIX_FLAG in catalog.help_flags(text)
     _CLAUDE_STABLE_PREFIX_SUPPORT[key] = supported

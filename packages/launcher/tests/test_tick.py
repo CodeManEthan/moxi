@@ -672,9 +672,9 @@ def test_claude_stable_prefix_support_caches_one_successful_read(
 
     def read(argv, *, remove):
         calls.append((tuple(argv), tuple(remove)))
-        return text
+        return 0, text
 
-    monkeypatch.setattr(catalog, "_run_help", read)
+    monkeypatch.setattr(catalog, "_read_help", read)
     monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
     tick._CLAUDE_STABLE_PREFIX_SUPPORT.clear()
     env = {"PATH": "stand-in"}
@@ -685,15 +685,18 @@ def test_claude_stable_prefix_support_caches_one_successful_read(
 
 @pytest.mark.parametrize(
     "failed",
-    [None, OSError("cannot run"), subprocess.TimeoutExpired(("claude", "--help"), 20.0)],
-    ids=["missing", "os-error", "timeout"],
+    [None, OSError("cannot run"), subprocess.TimeoutExpired(("claude", "--help"), 20.0),
+     (1, "Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n"),
+     (2, "Error: something broke\n"), (0, ""), (0, "\n  \n")],
+    ids=["missing", "os-error", "timeout", "nonzero-with-flag", "nonzero-error-text",
+         "empty", "blank"],
 )
 def test_claude_stable_prefix_support_retries_a_failed_read(
         failed, tmp_path, monkeypatch):
     executable = tmp_path / "claude"
     executable.write_text("stand-in")
     results = [failed,
-               "Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n"]
+               (0, "Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n")]
     calls = []
 
     def read(argv, *, remove):
@@ -703,7 +706,7 @@ def test_claude_stable_prefix_support_retries_a_failed_read(
             raise result
         return result
 
-    monkeypatch.setattr(catalog, "_run_help", read)
+    monkeypatch.setattr(catalog, "_read_help", read)
     monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
     tick._CLAUDE_STABLE_PREFIX_SUPPORT.clear()
     env = {"PATH": "stand-in"}
@@ -712,6 +715,38 @@ def test_claude_stable_prefix_support_retries_a_failed_read(
     assert CLAUDE_SUPPORT(env)
     assert [argv for argv, _ in calls] == [
         (str(executable), "--help"), (str(executable), "--help")]
+
+
+FAILING_HELP = """#!/bin/sh
+echo "Options:"
+echo "  --exclude-dynamic-system-prompt-sections  stable prompt"
+echo "fatal: cannot start" >&2
+exit 1
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in claude is a sh script")
+def test_claude_stable_prefix_support_does_not_cache_a_real_nonzero_exit(
+        tmp_path, monkeypatch):
+    executable = tmp_path / "claude"
+    executable.write_text(FAILING_HELP)
+    executable.chmod(0o755)
+    monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
+    reads = []
+    real = catalog._read_help
+
+    def counted(argv, *, remove):
+        read = real(argv, remove=remove)
+        reads.append(read)
+        return read
+
+    monkeypatch.setattr(catalog, "_read_help", counted)
+    tick._CLAUDE_STABLE_PREFIX_SUPPORT.clear()
+    env = {"PATH": "stand-in"}
+    assert not CLAUDE_SUPPORT(env)
+    assert not CLAUDE_SUPPORT(env)
+    assert [status for status, _ in reads] == [1, 1]
+    assert tick._CLAUDE_STABLE_PREFIX_SUPPORT == {}
 
 
 def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
