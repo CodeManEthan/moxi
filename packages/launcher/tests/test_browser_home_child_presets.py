@@ -8,7 +8,7 @@ children the launch records, with `Leave out`; the launch records the child in i
 values. Without an identity the preview refuses in the guard's words, and leaving the
 child out of the launch is the remedy. The Child presets palette lists every child, with
 Copy and Edit on a shipped one; its sheet is the catalog's generated child form. A
-harness only the person may start offers no child form.
+harness only the person may start, or one that runs no children, offers no child form.
 
 The shell runs the fake slots in slots' place and a fake `claude` first on its `PATH`, so a
 launch starts no real session.
@@ -53,6 +53,9 @@ model = "sonnet"
 
 [seat.drafter]
 harness = "antigravity"
+
+[seat.coder]
+harness = "codex"
 """
 
 
@@ -267,6 +270,18 @@ def test_a_harness_only_the_person_may_start_offers_no_child_form(ui_page, prese
     # A seat on a harness that offers children has the group.
     sheet = open_seat_sheet(piece, "planner")
     expect(sheet.get_by_role("region", name="Children")).to_be_visible()
+
+
+def test_a_harness_that_runs_no_children_offers_no_child_form(ui_page, preset_file):
+    piece = kit.open_home(ui_page)
+    sheet = open_seat_sheet(piece, "coder")
+    expect(sheet.locator('[data-row="name"] input')).to_have_value("coder")
+    expect(sheet.get_by_role("region", name="Children")).to_have_count(0)
+    sheet.get_by_role("button", name="Cancel", exact=True).click()
+    # Home on that harness offers no Child presets palette either.
+    expect(piece.get_by_role("button", name="Child presets")).to_be_visible()
+    apply_seat(piece, "coder")
+    expect(piece.get_by_role("button", name="Child presets")).to_have_count(0)
 
 
 def test_the_child_palette_copies_a_shipped_child_under_a_new_name_and_removes_it(ui_page, preset_file):

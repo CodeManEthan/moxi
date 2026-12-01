@@ -154,7 +154,9 @@ FIELD = _table(
     shown=Out("bool"), typed=Out("bool"), not_yet=_texts(),
 )
 
+#: A harness's generated child form; null for a harness that runs no children.
 CHILD_FIELDS = _table(
+    nullable=True,
     definition_fields=Out("list", items=FIELD),
     attachment_fields=Out("list", items=FIELD),
     report_fields=Out("list", items=FIELD),

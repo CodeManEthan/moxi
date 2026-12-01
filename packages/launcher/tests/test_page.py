@@ -25,7 +25,7 @@ import pytest
 from moxi import modules
 from moxi import proc
 
-from moxi_launcher import catalog, first, names, page, pagehandlers, presets, slots, store, targets
+from moxi_launcher import catalog, children, first, names, page, pagehandlers, presets, slots, store, targets
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -213,6 +213,34 @@ def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
     assert "search" in answer["codex"] and "search" not in answer["claude"]
+
+
+def catalog_children() -> dict[str, dict | None]:
+    status, said, _ = get("/api/catalog")
+    assert status == 200 and said["state"] == "up"
+    return {h["name"]: h["child"] for h in said["harnesses"]}
+
+
+def runs_no_child(harness: str) -> bool:
+    """Whether the child checker refuses a child on `harness` for the harness alone."""
+    problems = children.check_child_problems(
+        "kid", {"route": "subagent"}, harness, available=lambda _: True,
+        conditions=lambda _: True)
+    return any(p.code == "child-needs" and "cannot run on" in p.problem for p in problems)
+
+
+def test_the_catalog_sends_no_child_form_for_a_harness_that_runs_no_children():
+    child = catalog_children()
+    assert child["codex"] is None and runs_no_child("codex")
+    assert child["claude"]["definition_fields"] and not runs_no_child("claude")
+
+
+def test_the_catalog_and_the_child_checker_read_one_list_of_harnesses_without_children(
+        monkeypatch):
+    monkeypatch.setattr(children, "NO_CHILDREN", frozenset({"grok"}))
+    child = catalog_children()
+    assert child["grok"] is None and runs_no_child("grok")
+    assert child["codex"] is not None and not runs_no_child("codex")
 
 
 def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():

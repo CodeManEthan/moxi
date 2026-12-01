@@ -378,7 +378,8 @@ def read_catalog(call: Any) -> dict[str, Any]:
             harnesses = [{"name": harness,
                           "person_only": fence.person_only(harness),
                           "fields": fields(harness, available),
-                          "child": child_fields(harness, available)}
+                          "child": child_fields(harness, available)
+                          if children.runs_children(harness) else None}
                          for harness in catalog.HARNESSES]
             harness_names = {name: display_name(name)
                              for name in catalog.HARNESSES}
