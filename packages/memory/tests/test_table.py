@@ -72,6 +72,14 @@ def test_a_read_writes_the_cwd_and_a_blank_one_keeps_it(conn):
     assert (row.cwd, row.main_cwd) == ("/home/you/beta", None)
 
 
+def test_a_read_of_the_same_cwd_with_no_main_place_keeps_the_stored_one(conn):
+    table.write_read(conn, "claude", "s1", newest=150.0, cwd="/home/you/beta-wt",
+                     main_cwd="/home/you/beta", now=151.0)
+    table.write_read(conn, "claude", "s1", newest=160.0, cwd="/home/you/beta-wt", now=161.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta-wt", "/home/you/beta")
+
+
 def test_a_store_from_before_the_cwd_gains_the_column():
     old_conn = store.connect(state.path())
     store.migrate(old_conn, state.SCHEMA[:4])

@@ -77,7 +77,7 @@ def imported_from(config) -> str | None:
 
 
 def read_manifest(export_dir: str | os.PathLike) -> dict:
-    """An export export_dir's `export.json`, checked. Raises `Refused`."""
+    """An export folder's `export.json`, checked. Raises `Refused`."""
     path = Path(export_dir) / export.MANIFEST
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))

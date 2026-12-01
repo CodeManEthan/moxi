@@ -1,4 +1,5 @@
-"""memory's interface 1, the module other Moxi modules reach (`moxi_memory.api`).
+"""memory's interfaces 1 and 2, the module other Moxi modules reach (`moxi_memory.api`).
+Interface 2 is interface 1 and `export`.
 
 * `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`: search past

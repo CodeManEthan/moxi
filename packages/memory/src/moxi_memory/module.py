@@ -8,7 +8,7 @@ sessions run. comms, the launcher, notes and repo are optional links.
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset({1})
+INTERFACES = frozenset({1, 2})
 API = "moxi_memory.api"
 #: What `moxi memory` runs, in process, as `main(argv, prog="moxi memory")`.
 CLI = "moxi_memory.cli:main"

@@ -9,17 +9,20 @@
   no folder recorded, or launched as scratch or fork, is left out and counted. Every text
   and name it writes is redacted again with `export.sets` (by default `credentials`,
   `broad` and `private-names`): a hit is redacted and counted, and a set that can't run
-  stops the export before it writes anything. With the new `repo` extra it commits and
-  pushes the folder through repo's committer; `--no-push` writes the files only. The API
-  gains `export(root)`.
+  stops the export before it writes anything. It refuses a folder that is the project's
+  own checkout, holds it, or is a linked worktree of its repo. With the new `repo` extra
+  (moxi-repo 0.1.2 or later) it commits and pushes the folder through repo's committer;
+  `--no-push` writes the files only. The API gains `export(root)` as interface 2, which
+  is interface 1 and `export`.
 - `moxi memory import DIR` builds the index from an export instead of from transcripts,
   refusing an export format or a `redact` version it can't read, and sets the new
   `import.from`; while that is set the ingest child does nothing, and `moxi memory ingest`
   and `reindex` say why and exit 1. `moxi memory status` and the new doctor row `export`
   show it.
 - The session table records each session's working folder (`cwd`) when memory reads the
-  session, and, for a session in a linked worktree, the same place in its main work tree.
-  A session read before has none until `moxi memory reindex`.
+  session, and, for a session in a linked worktree, the same place in its main work tree,
+  which a later read keeps once the worktree is gone. A session read before has none
+  until `moxi memory reindex`.
 
 - Setup names harnesses from the core harness table, including names added or changed in
   Moxi's settings.

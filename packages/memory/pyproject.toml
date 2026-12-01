@@ -47,7 +47,7 @@ notes = ["moxi-notes>=0.1,<0.2"]
 connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2"]
 # The commit and push of an export through repo's committer. memory reaches repo only
 # through moxi.modules.load("repo"); without it an export writes its files only.
-repo = ["moxi-repo>=0.1,<0.2"]
+repo = ["moxi-repo>=0.1.2,<0.2"]
 # secrets' personal-data set by name, beside the sets memory stores with. secrets is
 # already a dependency and `connector` brings the set's python-stdnum, so this adds
 # nothing today. search_memory needs secrets' `chat_redact`, which no released secrets

@@ -32,7 +32,9 @@ labels and ids), is redacted again with `export.sets`. A hit is redacted in the 
 file, not refused, and counted. A set that can't run (secrets' `SetUnavailable`, such as
 a `private-names` list that can't be read) stops the export before it writes anything.
 
-**The commit and push.** With repo installed, the export folder must be the top of a git
+**The commit and push.** The export folder is never the project's own checkout, a
+folder that holds it, or a linked worktree of its repo, so the export never goes to the
+project's own repo. With repo installed, the export folder must be the top of a git
 work tree, and the export ends with one pass of repo's committer (`SPEC_NAME`), which
 commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its line,
 retries, lock and doctor record are repo's. `push=False` writes the files only. Without
@@ -182,6 +184,15 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def _own_checkout(out_dir: str, root: str) -> bool:
+    """Whether export folder `out_dir` is project root `root`, holds it, or is in a linked
+    worktree of the root's repo, where a commit would go to the project's own repo."""
+    if _inside(root, out_dir):
+        return True
+    main_place = labels.main_tree_cwd(out_dir)
+    return main_place is not None and _inside(_real(main_place), root)
+
+
 def _place(row: table.Row | None) -> str | None:
     """Where a session's folder is: its main work tree place when it ran in a linked
     worktree (recorded, or found on disk now), else its folder; None when none is
@@ -253,11 +264,14 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
         real_root = project_root(root, cwd=cwd)
         out_dir = _real(to) if to is not None else export_dir(real_root, config)
         if out_dir is None:
-            raise Refused(f"export.dirs names no export out_dir for {real_root}; set one "
+            raise Refused(f"export.dirs names no export folder for {real_root}; set one "
                           "with moxi config memory, or give --to")
         if not os.path.isdir(out_dir):
-            raise Refused(f"{out_dir} is not a out_dir; clone the project's private export "
+            raise Refused(f"{out_dir} is not a folder; clone the project's private export "
                           "repo there first")
+        if _own_checkout(out_dir, real_root):
+            raise Refused(f"{out_dir} is the project's own checkout or holds it; clone the "
+                          "project's private export repo in a folder of its own")
         if _inside(out_dir, real_root) and not os.path.lexists(os.path.join(out_dir, ".git")):
             raise Refused(f"{out_dir} is inside the project and is no git clone of its own")
         repo = links.repo() if push else None

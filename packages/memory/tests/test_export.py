@@ -115,6 +115,9 @@ def test_a_worktree_session_stays_in_once_its_worktree_is_gone(world):
     shutil.rmtree(world["wt"])
     done = export.export(world["a"], to=world["out"], push=False)
     assert files_in(world["out"]) == [f"{t.session_id}.jsonl"] and done.sessions == 1
+    run("rebuild")
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert files_in(world["out"]) == [f"{t.session_id}.jsonl"] and done.sessions == 1
 
 
 def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world):
@@ -256,13 +259,27 @@ def test_refusals_name_what_to_do(world, tmp_path):
     session(world["a"], "work")
     run()
     done = export.export(world["a"])
-    assert not done.ok and "export.dirs" in done.refused
+    assert not done.ok and "export.dirs names no export folder for" in done.refused
     done = export.export(world["a"], to=tmp_path / "missing", push=False)
-    assert not done.ok and "clone" in done.refused
+    assert not done.ok and "is not a folder; clone" in done.refused
     plain = tmp_path / "plain"
     plain.mkdir()
     done = export.export(None, to=world["out"], cwd=plain, push=False)
     assert not done.ok and "--root" in done.refused
+
+
+def test_an_export_into_the_projects_own_checkout_is_refused(world):
+    session(world["a"], "work")
+    run()
+    for to in (world["a"], world["a"].parent, world["wt"]):
+        for push in (True, False):
+            done = export.export(world["a"], to=to, push=push)
+            assert not done.ok and "own checkout" in done.refused, (to, push)
+    configure(f'[export.dirs]\n"{world["a"]}" = "{world["a"]}"\n')
+    done = export.export(world["a"])
+    assert not done.ok and "own checkout" in done.refused
+    assert not (world["a"] / export.MANIFEST).exists()
+    assert not (world["wt"] / export.MANIFEST).exists()
 
 
 def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_main(
@@ -351,6 +368,29 @@ def test_an_export_dir_that_is_no_clones_top_is_refused_when_pushing(world, clon
     done = export.export(world["a"], to=inside)
     assert not done.ok and "top of a git clone" in done.refused
     assert export.export(world["a"], to=inside, push=False).ok
+
+
+def test_the_repo_extra_asks_for_a_repo_whose_commit_takes_wait_s():
+    from importlib.metadata import requires
+
+    from packaging.requirements import Requirement
+
+    [req] = [req for req in map(Requirement, requires("moxi-memory"))
+             if req.name == "moxi-repo" and req.marker
+             and req.marker.evaluate({"extra": "repo"})]
+    assert "0.1.1" not in req.specifier and "0.1.2" in req.specifier
+
+
+def test_memory_offers_export_as_interface_2():
+    import moxi.modules
+
+    from moxi_memory import api, module
+
+    assert module.INTERFACES == frozenset({1, 2})
+    moxi.modules.reset()
+    found = moxi.modules.load("memory", interface=2)
+    assert found.ok, found.reason
+    assert found.api.export is api.export
 
 
 def test_without_repo_the_export_writes_and_says_to_commit(world, monkeypatch):

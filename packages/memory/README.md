@@ -241,6 +241,17 @@ moxi config set memory export.dirs '{ "~/code/api" = "~/code/api-memory" }'
 moxi memory export --root ~/code/api
 ```
 
+`moxi config set` replaces the whole table, so to add a second project, give every
+project's entry again:
+
+```sh
+moxi config set memory export.dirs '{ "~/code/api" = "~/code/api-memory", "~/code/web" = "~/code/web-memory" }'
+```
+
+The export folder is never the project's own checkout, a folder that holds it, or a
+linked worktree of its repo: the export refuses one, so it never goes to the project's
+own repo.
+
 Which sessions:
 
 - Only a session whose recorded working folder is the root or inside it. A project label
@@ -906,8 +917,10 @@ failed ingest child.
 
 ## Library
 
-`moxi_memory.api` offers interface 1; another module loads it with
-`moxi.modules.load("memory", interface=1)`.
+`moxi_memory.api` offers interfaces 1 and 2; another module loads it with
+`moxi.modules.load("memory", interface=1)`. Interface 2 is interface 1 and `export`; a
+module that calls `export` loads memory with `interface=2`, so a memory without it reads
+as absent.
 
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch

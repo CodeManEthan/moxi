@@ -178,7 +178,8 @@ def write_read(conn: sqlite3.Connection, harness: str, session_id: str, *,
     settled stays settled, so `settled=False` never unsettles it. `cwd`, the working
     folder the transcript gives, replaces the stored one, and `main_cwd` (its place in
     the main work tree, or None) is written with it; a blank or missing `cwd` keeps
-    both.
+    both. A None `main_cwd` with the stored `cwd` keeps the stored `main_cwd`, so a
+    session whose worktree is gone keeps its place when read again.
     """
     now = _now(now)
     conn.execute(
@@ -191,7 +192,8 @@ def write_read(conn: sqlite3.Connection, harness: str, session_id: str, *,
         "newest = MAX(sessions.newest, excluded.newest), "
         "written = excluded.written, "
         "main_cwd = CASE WHEN excluded.cwd IS NULL THEN sessions.main_cwd "
-        "ELSE excluded.main_cwd END, "
+        "WHEN excluded.main_cwd IS NULL AND excluded.cwd = sessions.cwd "
+        "THEN sessions.main_cwd ELSE excluded.main_cwd END, "
         "cwd = COALESCE(excluded.cwd, sessions.cwd)",
         (harness, session_id, _text(label), _text(kind), 1 if settled else 0,
          float(newest), now, _text(cwd), _text(main_cwd) if _text(cwd) else None))
