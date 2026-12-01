@@ -326,7 +326,8 @@ def test_a_session_that_is_not_there_says_why(seeded, ui_page):
         re.compile(r"^Moxi couldn't read the session: no claude session nosuch was found"))
     top = head(panel)
     expect(top.get_by_role("link", name="Sessions")).to_be_visible()
-    expect(top.locator('[data-line="heading"]')).to_have_text("Claude Code session nosuch")
+    # A refused read supplies no page data, so the heading keeps the raw harness name.
+    expect(top.locator('[data-line="heading"]')).to_have_text("claude session nosuch")
     expect(top.locator('[data-line="unread"]')).to_have_count(0)
     expect(panel.locator('[data-part="records"]')).to_have_count(0)
 
@@ -361,7 +362,7 @@ def test_a_transcript_says_only_its_own_reason_when_its_harness_was_not_all_read
     expect(window(panel)).to_have_attribute("data-state", "refused")
     expect(window(panel).get_by_role("status")).to_contain_text(
         f"Moxi couldn't read the session: no codex session {tid(1)} was found")
-    expect(head(panel).locator('[data-line="heading"]')).to_have_text(f"Codex session {tid(1)}")
+    expect(head(panel).locator('[data-line="heading"]')).to_have_text(f"codex session {tid(1)}")
     expect(panel).not_to_contain_text("Moxi couldn't read Codex's sessions")
     ui_width_check(page)
     # A session that was read, in a harness with a part that was not: named, with no

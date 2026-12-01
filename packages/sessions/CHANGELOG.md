@@ -5,6 +5,8 @@
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
+- Lines and the page name harnesses from the core harness table, including names added
+  or changed in Moxi's settings.
 - Harness folders and their home-variable names come from the core harness table. Session
   roots and retention files now follow `USERPROFILE` when a Windows environment has no
   `HOME`; Codex paths also expand a quoted `CODEX_HOME="~/x"`, an edge where Codex itself

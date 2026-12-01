@@ -15,16 +15,15 @@ import type { Report, SessionRef, SessionRow, Sums } from "./feed.ts";
 import type { Launch } from "./launched-model.ts";
 import { stateKeys } from "./filter-model.ts";
 import type { PageState } from "./filter-model.ts";
-import { harnessName, percentWords } from "./limits-model.ts";
+import { percentWords } from "./limits-model.ts";
+import { displayName } from "./harness-names.ts";
 
 // --- names ----------------------------------------------------------------------------------
 
 /** Each harness as the Sessions page names one in a session's name. */
-const HARNESS_WORDS: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
-
 /** A harness as a session's name carries it: `Claude Code`, `Codex`, `OpenCode`. */
 export function sessionHarness(harness: string): string {
-  return HARNESS_WORDS[harness] ?? harnessName(harness);
+  return displayName(harness);
 }
 
 /** A folder's last segment: `proj-a` for `/work/proj-a/`. */
