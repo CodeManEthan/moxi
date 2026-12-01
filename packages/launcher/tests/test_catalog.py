@@ -99,6 +99,9 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("muse", "disable_approval", False),
     ("muse", "disable_sandbox", False),
     ("muse", "sandbox_network", "proxy-only"),
+    ("antigravity", "mode", ""),
+    ("antigravity", "terminal_sandbox", False),
+    ("antigravity", "skip_permissions", False),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -113,7 +116,9 @@ def test_only_the_posture_rows_are_posture():
                        ("codex", "approval"), ("grok", "permission_mode"),
                        ("grok", "sandbox_profile"), ("muse", "approval_mode"),
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
-                       ("muse", "disable_sandbox"), ("muse", "sandbox_network")}
+                       ("muse", "disable_sandbox"), ("muse", "sandbox_network"),
+                       ("antigravity", "mode"), ("antigravity", "terminal_sandbox"),
+                       ("antigravity", "skip_permissions")}
 
 
 def test_the_owned_rows():

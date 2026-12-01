@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex", "grok", "muse"]
+values = ["claude", "codex", "grok", "muse", "antigravity"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"

@@ -34,7 +34,8 @@ ASSIGNED = {
     ("model", None): {"harness", "model", "effort", "max_budget_usd"},
     ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
                            "approval_mode", "approval_judge", "permission_profile",
-                           "disable_approval", "disable_sandbox", "sandbox_network"},
+                           "disable_approval", "disable_sandbox", "sandbox_network",
+                           "mode", "terminal_sandbox", "skip_permissions"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
@@ -92,6 +93,8 @@ LABELS = {
     "disable_sandbox": "No sandbox", "sandbox_network": "Sandbox network",
     "disable_request_user_input": "No questions to a person", "emit_json": "JSON events",
     "max_model_steps": "Max model steps",
+    "mode": "Mode", "terminal_sandbox": "Terminal sandbox",
+    "skip_permissions": "Skip permissions",
 }
 
 

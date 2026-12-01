@@ -1,6 +1,6 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code, Codex, Grok and Muse sessions. A launch is one call: it
+Moxi's launcher starts Claude Code, Codex, Grok, Muse and Antigravity sessions. A launch is one call: it
 takes at most one preset, lays the flags you type over it, checks the result against a
 catalog of each harness's flags, composes the command, writes a row to the launch log, and
 starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
@@ -124,6 +124,23 @@ Codex; `emit_json` (`--json`) and `max_model_steps` (a cap on the run's model st
 headless only. Muse shares the `model` and `effort` rows, so a `[defaults] model` reaches
 every Muse launch; its effort takes none, minimal, low, medium, high, xhigh, max and
 ultra.
+
+**Antigravity.** Antigravity starts as bare `agy`, in a terminal or a slot, with nothing
+sent into it. Only your own typed `moxi launcher run --harness antigravity` command or
+the page's Launch button may start it, on every sign-in; presets, agents, the queue,
+replays and other launcher paths are refused. Moxi adds no first turn, system text, hook,
+MCP server or settings file to the session. The person guard also refuses a hosted
+agent's tool call that would start or drive `agy`, directly or through the command
+starters it reads.
+
+Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
+`terminal_sandbox` (`--sandbox`), `skip_permissions`
+(`--dangerously-skip-permissions`) and repeatable `add_dir` (`--add-dir`). Nothing past
+those rows is passed on. `mode`, `terminal_sandbox` and `skip_permissions` are permission
+posture rows, so setting one off its default needs `--off-posture`. `moxi doctor` warns
+while a Moxi placement remains in `~/.agents`, `~/.gemini` or a project's `.agents`,
+where Antigravity reads it, and says whether `moxi install` can move it or which setting
+you must point elsewhere first.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.

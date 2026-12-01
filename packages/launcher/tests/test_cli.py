@@ -880,7 +880,7 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex", "grok", "muse"]
+    assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
