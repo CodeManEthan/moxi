@@ -1,7 +1,8 @@
-"""The one place statusline turns a moment into clock text.
+"""The one place statusline turns a moment into a stored stamp.
 
-Every date or time of day the module writes or shows goes through `stamp`, so a later
-time-zone setting changes them all here.
+Every time the module writes to a file (when the saved line was kept, when setup's answer
+was recorded) goes through `stamp`, as UTC ISO 8601. A time shown to a person goes
+through `moxi.times` instead, in the time settings' zone and clock.
 """
 
 import time
