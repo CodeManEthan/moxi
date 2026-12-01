@@ -114,9 +114,32 @@ def test_project_keys_are_off_while_projects_is_absent(fake, monkeypatch):
     add(**written("web", project="studio"))
     add(**written("api", project="studio"))
     monkeypatch.setattr(projects_link, "known_keys", lambda: None)
+    monkeypatch.setattr(projects_link, "absent", lambda: True)
     row = by_name(doctor.rows())["project:studio"]
     assert (row.state, row.detail) == ("off", "projects is not installed; api, web keep "
                                               "the key")
+    assert row.needs == "projects"
+
+
+def test_project_keys_of_a_projects_that_wont_load_need_nothing(fake, monkeypatch):
+    add(**written("web", project="studio"))
+    monkeypatch.setattr(projects_link, "known_keys", lambda: None)
+    monkeypatch.setattr(projects_link, "absent", lambda: False)
+    row = by_name(doctor.rows())["project:studio"]
+    assert row.state == "off" and row.needs is None
+
+
+def test_projects_is_absent_when_its_package_cant_be_imported(monkeypatch):
+    import moxi.modules
+
+    assert not projects_link.absent()  # the workspace installs projects
+    monkeypatch.setitem(sys.modules, "moxi_projects", None)
+    moxi.modules.reset()
+    try:
+        assert projects_link.absent()
+    finally:
+        monkeypatch.undo()
+        moxi.modules.reset()
 
 
 def test_a_key_projects_does_not_have_warns(fake, monkeypatch):

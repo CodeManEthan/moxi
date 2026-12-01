@@ -4,7 +4,7 @@ The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
 form's values (`presets.layered`), the launch
 log (`store.log`), the runs with their events (`store.runs`, `store.run_events`), the
-past-sessions list (`resume.sessions`, or one entry of it by session id), a session's
+past-sessions list (`resume.sessions`, or one entry of it by session or request id), a session's
 state (`state.state`, or `state.of_launch` for every live launch), the places the page
 server's own actor last
 launched in (`store.places`), where a launch may run now (slots' `list_slots`, joined
@@ -88,15 +88,18 @@ its project's agents that sets no identity, the seat's own name; else a project 
 that name. With no launch at all the answer has no `at` and no values, only the
 identities.
 
-**A preset from the page** is written by `/api/preset` and taken out by
-`/api/preset-remove`, through `presets.save` and `presets.remove`, each one locked edit of
-the presets file that keeps every other byte. A save sends the rows set and the rows
+**Presets from the page** are read with child origins, sparse customization seeds and
+attachments. `/api/child-preset` writes a user definition, `/api/child-preset-remove`
+removes it, and `/api/child-attachment` saves or detaches one nested table. The generated
+catalog data includes child and report specs, disabled not-yet choices and the catalog
+rows each start mode accepts. `/api/preset` writes a seat or project and may carry its
+attachment changes in the same locked edit; `/api/preset-remove` takes one out. A save sends the rows set and the rows
 cleared; a row it names in neither keeps what the file holds, an inline brief or
 instructions byte for byte, since the page is never sent that text. It sends the table
 as the page read it (`was`), and a table that differs on disk now is refused
 `preset-changed` with the rows that differ; with no `was` the preset is new, and a name
 its kind holds is refused `preset-exists`. A save the check refuses answers every
-problem the table meets and writes nothing; one it takes answers the warnings and the
+problem the complete candidate file meets and writes nothing; one it takes answers the warnings and the
 preset as the file now holds it, spelled as `/api/presets` spells it.
 
 **A launch from the page** goes in two steps. The request carries the whole form: each
@@ -185,7 +188,7 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (agent_names, api, catalog, first, identity, job, joiner, names, parks,
+from . import (agent_names, api, catalog, children, fence, first, identity, job, joiner, names, parks,
                presets, queue, queue_store, relaunch, settings, slots, state, store,
                target, targets)
 from . import resume as resuming
@@ -322,13 +325,46 @@ def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> d
         "danger": list(row.danger), "carry": row.carry, "modes": list(row.modes),
         "shown": why is None and all(available(module) for module in row.shown_with),
         "typed": row.typed_with is None or available(row.typed_with),
+        "not_yet": [],
     }
+
+
+def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
+    """One child `KeySpec` in the catalog field shape used by the page form."""
+    default, items = presets.spelling(None, spec.default)
+    return {
+        "name": name, "type": spec.kind, "doc": spec.doc,
+        "default": default, "value_items": items,
+        "values": list(spec.values) or None, "items": spec.items,
+        "flag": None, "since": None, "repeatable": False,
+        "optional_value": False, "hidden": False, "posture": False,
+        "requires": None, "needs_absent": False, "note": None,
+        "group": spec.group, "sub": None,
+        "label": spec.label or name.replace("_", " ").capitalize(),
+        "danger": [], "carry": True, "modes": [], "shown": True, "typed": True,
+        "not_yet": sorted(children.NOT_YET.get(name, ())),
+    }
+
+
+def child_fields(harness: str, available: Callable[[str], bool]) -> dict[str, Any]:
+    """The generated definition, attachment, report and catalog fields for children."""
+    definition = [child_field(name, spec) for name, spec in children.KEYS.items()]
+    attachment = [entry for entry in definition if entry["name"] != "from"]
+    report = [child_field(name, spec) for name, spec in children.REPORT_KEYS.items()]
+    rows = [row for row in (*catalog.launcher(), *catalog.load(harness)) if row.settable]
+    fresh = [field(row, available, harness) for row in rows]
+    fork = [field(row, available, harness) for row in rows
+            if row.fork == "own" or row.name in children.FORK_ROWS]
+    return {"definition_fields": definition, "attachment_fields": attachment,
+            "report_fields": report, "rows_by_start": {"fork": fork, "fresh": fresh}}
 
 
 def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any]]:
     """Every row a user may set for a `harness` launch, the launcher's then the harness's,
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
+    if fence.person_only(harness):
+        rows = [row for row in rows if fence.page_row(harness, row.name)]
     return [field(row, available, harness) for row in rows if row.settable]
 
 
@@ -339,7 +375,10 @@ def read_catalog(call: Any) -> dict[str, Any]:
             from moxi.harnesses import display_name
 
             available = _available()
-            harnesses = [{"name": harness, "fields": fields(harness, available)}
+            harnesses = [{"name": harness,
+                          "person_only": fence.person_only(harness),
+                          "fields": fields(harness, available),
+                          "child": child_fields(harness, available)}
                          for harness in catalog.HARNESSES]
             harness_names = {name: display_name(name)
                              for name in catalog.HARNESSES}
@@ -349,6 +388,24 @@ def read_catalog(call: Any) -> dict[str, Any]:
 
 
 # -- /api/presets ---------------------------------------------------------------------------
+
+
+def _child_values(values: Mapping[str, object]) -> list[dict[str, Any]]:
+    out = []
+    for name, value in values.items():
+        if name == "report" and isinstance(value, Mapping):
+            for report_name, report_value in value.items():
+                shown, items = presets.spelling(None, report_value)
+                out.append({"name": f"report.{report_name}", "value": shown,
+                            "items": items})
+        else:
+            shown, items = presets.spelling(None, value)
+            out.append({"name": name, "value": shown, "items": items})
+    return out
+
+
+def _attachment(name: str, values: Mapping[str, object]) -> dict[str, Any]:
+    return {"name": name, "values": _child_values(values)}
 
 
 def _preset(preset: presets.Preset) -> dict[str, Any]:
@@ -362,7 +419,27 @@ def _preset(preset: presets.Preset) -> dict[str, Any]:
         else:
             shown, items = _value_of(found, value)
         rows.append({"name": name, "value": shown, "items": items})
-    return {"kind": preset.kind, "name": preset.name, "harness": harness, "values": rows}
+    return {"kind": preset.kind, "name": preset.name, "harness": harness, "values": rows,
+            "children": [_attachment(name, values)
+                         for name, values in preset.children.items()]}
+
+
+def _child_summary(cat: children.Catalogue, found: presets.Presets,
+                   name: str) -> dict[str, Any]:
+    attached = int(name in found.default_children) + sum(
+        int(name in preset.children) for preset in found.all())
+    if name in cat.conflicts:
+        return {"name": name, "origin": "conflict: " + ", ".join(cat.conflicts[name]),
+                "user": False, "shadows": None, "from": None, "attachments": attached,
+                "values": [], "copy": [], "edit": []}
+    saved = cat.saved(name)
+    user = name in cat.user
+    shadows = cat.modules[name].origin if user and name in cat.modules else None
+    seeds = children.customization(cat, name) if not user else {"copy": {}, "edit": {}}
+    return {"name": name, "origin": saved.origin, "user": user, "shadows": shadows,
+            "from": saved.values.get("from"), "attachments": attached,
+            "values": _child_values(saved.values),
+            "copy": _child_values(seeds["copy"]), "edit": _child_values(seeds["edit"])}
 
 
 def _file_problem(err: ConfigError) -> dict[str, Any]:
@@ -379,12 +456,18 @@ def read_presets(call: Any) -> dict[str, Any]:
             try:
                 found = presets.read()
             except ConfigError as exc:
-                return _up(presets=[], problems=[_file_problem(exc)])
+                return _up(presets=[], children=[], default_children=[],
+                           problems=[_file_problem(exc)])
             problems = presets.check(available=_available(), presets=found)
+            cat = children.Catalogue.of(found.children)
             return _up(presets=[_preset(p) for p in found.all()],
+                       children=[_child_summary(cat, found, name) for name in cat.names()],
+                       default_children=[_attachment(name, values)
+                                         for name, values in found.default_children.items()],
                        problems=[p.as_json() for p in problems])
         except Exception as exc:
-            return _failed(exc, "reading the presets failed", presets=[], problems=[])
+            return _failed(exc, "reading the presets failed", presets=[], children=[],
+                           default_children=[], problems=[])
 
 
 def read_agent_names(call: Any) -> dict[str, Any]:
@@ -446,6 +529,33 @@ def _was(body: Mapping[str, Any]) -> dict[str, Any] | None:
     return was
 
 
+def _child_map(rows: object) -> dict[str, Mapping[str, object]]:
+    if isinstance(rows, str):
+        parsed = json.loads(rows)
+        if not isinstance(parsed, dict):
+            raise ValueError("children is not a JSON object")
+        return {str(name): _structured_child_values(values)
+                for name, values in parsed.items()
+                if isinstance(values, Mapping)}
+    if not isinstance(rows, list):
+        return {}
+    return {str(row["name"]): _structured_child_values(row.get("values") or {})
+            for row in rows if isinstance(row, Mapping) and row.get("name")}
+
+
+def _structured_child_values(values: Mapping[str, object]) -> dict[str, object]:
+    """A page child table with catalog spellings parsed to the library's typed form."""
+    own = {key: value for key, value in values.items()
+           if key in children.KEYS or key == "report"}
+    raw = {key: value for key, value in values.items()
+           if key not in children.KEYS and key != "report" and isinstance(value, str)}
+    typed = presets.typed_child_values(raw) if raw else {}
+    for key, value in values.items():
+        if key not in children.KEYS and key != "report" and not isinstance(value, str):
+            typed[key] = value
+    return {**own, **typed}
+
+
 def _saved(**answer: Any) -> dict[str, Any]:
     return {"refused": None, "rows": [], "changed": False, "preset": None, "problems": [],
             **answer}
@@ -461,6 +571,10 @@ def saved_preset(body: Mapping[str, Any]) -> dict[str, Any]:
                              body.get("values") or {}, body.get("cleared") or [], was,
                              create=was is None, old_name=body.get("old_name") or None,
                              start_from=body.get("start_from") or None,
+                             child_values=_child_map(body.get("children")),
+                             detached_children=body.get("detached_children") or (),
+                             was_children=(_child_map(body.get("was_children"))
+                                           if "was_children" in body else None),
                              available=_available())
     except presets.Unsaved as exc:
         return _saved(refused=_refusal(exc), problems=[p.as_json() for p in exc.problems])
@@ -505,6 +619,117 @@ def remove_preset(call: Any) -> dict[str, Any]:
                     "rows": []}
 
 
+def _child_saved(**answer: Any) -> dict[str, Any]:
+    saved = _saved(**answer)
+    saved.pop("preset")
+    saved.setdefault("child", None)
+    return saved
+
+
+def saved_child_preset(body: Mapping[str, Any]) -> dict[str, Any]:
+    """`/api/child-preset`'s answer for one structured child-definition save.
+
+    As for a seat or project save, a body without `was` creates a new table and refuses
+    a name already present instead of merging into it without an optimistic token.
+    """
+    name = str(body["name"])
+    was = (_structured_child_values(body.get("was") or {})
+           if "was" in body else None)
+    try:
+        saved = presets.save_child(
+            presets.ChildTable.definition(name),
+            _structured_child_values(body.get("values") or {}),
+            body.get("cleared") or (), was,
+            create=was is None, available=_available())
+    except presets.Unsaved as exc:
+        return _child_saved(refused=_refusal(exc),
+                            problems=[problem.as_json() for problem in exc.problems])
+    except presets.PresetChanged as exc:
+        return _child_saved(refused=_refusal(exc), rows=list(exc.rows))
+    except REFUSALS as exc:
+        return _child_saved(refused=_refusal(exc))
+    found = presets.read()
+    cat = children.Catalogue.of(found.children)
+    return _child_saved(changed=saved.changed, child=_child_summary(cat, found, name),
+                        problems=[problem.as_json() for problem in saved.warnings])
+
+
+def save_child_preset(call: Any) -> dict[str, Any]:
+    """`POST /api/child-preset`: one top-level child definition written."""
+    with call.busy("preset"):
+        try:
+            return saved_child_preset(call.body)
+        except Exception as exc:
+            return _child_saved(refused=_unexpected(exc, "a child preset save failed"))
+
+
+def removed_child_preset(body: Mapping[str, Any]) -> dict[str, Any]:
+    """`/api/child-preset-remove`'s answer for one user child definition removal."""
+    try:
+        presets.remove_child(presets.ChildTable.definition(str(body["name"])),
+                             was=(_structured_child_values(body.get("was") or {})
+                                  if "was" in body else None),
+                             available=_available())
+    except presets.Unsaved as exc:
+        return {"refused": _refusal(exc), "rows": [],
+                "problems": [problem.as_json() for problem in exc.problems]}
+    except presets.PresetChanged as exc:
+        return {"refused": _refusal(exc), "rows": list(exc.rows), "problems": []}
+    except REFUSALS as exc:
+        return {"refused": _refusal(exc), "rows": [], "problems": []}
+    return {"refused": None, "rows": [], "problems": []}
+
+
+def remove_child_preset(call: Any) -> dict[str, Any]:
+    """`POST /api/child-preset-remove`: one user child definition removed."""
+    with call.busy("preset"):
+        try:
+            return removed_child_preset(call.body)
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "a child preset removal failed"),
+                    "rows": [], "problems": []}
+
+
+def saved_child_attachment(body: Mapping[str, Any]) -> dict[str, Any]:
+    """Save or detach one defaults, seat or project child attachment.
+
+    A save without `was` creates the attachment and refuses one already present. A
+    detach keeps the removal contract, where `was` is optional.
+    """
+    parent = str(body["parent"])
+    table = presets.ChildTable.attachment(parent, str(body["name"]),
+                                          body.get("preset") or None)
+    was = (_structured_child_values(body.get("was") or {})
+           if "was" in body else None)
+    try:
+        if body.get("detach", False):
+            presets.remove_child(table, was=was, available=_available())
+            return _child_saved(changed=True)
+        saved = presets.save_child(table,
+                                   _structured_child_values(body.get("values") or {}),
+                                   body.get("cleared") or (), was,
+                                   create=was is None,
+                                   available=_available())
+    except presets.Unsaved as exc:
+        return _child_saved(refused=_refusal(exc),
+                            problems=[problem.as_json() for problem in exc.problems])
+    except presets.PresetChanged as exc:
+        return _child_saved(refused=_refusal(exc), rows=list(exc.rows))
+    except REFUSALS as exc:
+        return _child_saved(refused=_refusal(exc))
+    return _child_saved(changed=saved.changed,
+                        problems=[problem.as_json() for problem in saved.warnings])
+
+
+def save_child_attachment(call: Any) -> dict[str, Any]:
+    """`POST /api/child-attachment`: one nested attachment saved or detached."""
+    with call.busy("preset"):
+        try:
+            return saved_child_attachment(call.body)
+        except Exception as exc:
+            return _child_saved(refused=_unexpected(exc, "a child attachment save failed"))
+
+
 # -- /api/form ------------------------------------------------------------------------------
 
 
@@ -516,6 +741,8 @@ def form_rows(laid: presets.Layered) -> list[dict[str, Any]]:
     out = []
     for row in (*catalog.launcher(), *catalog.load(laid.harness)):
         if not row.settable or row.name not in laid.values:
+            continue
+        if fence.person_only(laid.harness) and not fence.page_row(laid.harness, row.name):
             continue
         value, source = laid.values[row.name], laid.sources[row.name]
         withheld = (row.name in WITHHELD and source in (presets.DEFAULTS, presets.PRESET)
@@ -567,6 +794,8 @@ def form(seat: str | None = None, project_preset: str | None = None,
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
+        if fence.person_only(harness) and (request.seat or request.project_preset):
+            fence.refuse_person_only(harness)
         laid = presets.layered(request, harness=harness, available=available)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
@@ -631,18 +860,12 @@ def _alone(query: Mapping[str, Any], key: str) -> None:
         raise lb.Refused(f"{key} is asked alone, without {', '.join(sorted(set(query) - {key}))}")
 
 
-def _recorded(row: store.LaunchRow, key: str) -> str | None:
-    """A value the launch `row` records, as the command line spells it and `api.running`
-    gives it; None where the launch set none."""
-    value = row.values.get(key)
-    return None if value is None or value == "" else str(value)
-
-
 def launch_row(row: store.LaunchRow, stale_after: float, now: datetime) -> dict[str, Any]:
     """One launch log row as the page shows it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
     return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),
-            "model": _recorded(row, "model"), "effort": _recorded(row, "effort")}
+            "model": api._spelled(row.values.get("model")),
+            "effort": api._spelled(row.values.get("effort"))}
 
 
 def refusal(detail: Mapping[str, Any]) -> dict[str, Any]:
@@ -1077,10 +1300,9 @@ def read_state(call: Any) -> dict[str, Any]:
             return _failed(exc, "reading the state failed", sessions=[], refused=None)
 
 
-def _one_session(conn: sqlite3.Connection, session: str) -> list[dict[str, Any]]:
-    """The one past-sessions entry `session` belongs to: the newest launch that holds it,
-    as the list would give that launch, or none when no launch holds the id."""
-    row = store.resolve(conn, session)
+def _one_past_session(conn: sqlite3.Connection,
+                      row: store.LaunchRow | None) -> list[dict[str, Any]]:
+    """`row`'s one past-sessions entry, with its liveness read now, or none."""
     if row is None:
         return []
     return [resuming.entry(conn, row, first.turns_api(quiet=True)).as_json()]
@@ -1088,26 +1310,31 @@ def _one_session(conn: sqlite3.Connection, session: str) -> list[dict[str, Any]]
 
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. With `session`, asked alone, the one entry that id belongs to, or
-    none when no launch holds it. A read of one entry that fails marks only that entry."""
+    liveness read now. With `session` or `request`, each asked alone, the one entry that
+    session id or launch belongs to, or none when no launch holds it. A read of one entry
+    that fails marks only that entry."""
     query = call.query
-    if "session" in query:
-        _alone(query, "session")
-        session = query.get("session")
-        session = session.strip() if isinstance(session, str) else ""
-        with call.busy("read"):
-            try:
-                with _store() as conn:
-                    found = [] if conn is None or session == "" else _one_session(conn, session)
-                return _up(sessions=found)
-            except Exception as exc:
-                return _failed(exc, "reading the past sessions failed", sessions=[])
+    _alone(query, "session")
+    _alone(query, "request")
     limit, before = _paging(query)
     with call.busy("read"):
         try:
             with _store() as conn:
-                found = [] if conn is None else past_sessions(
-                    limit=limit, before=before, conn=conn).data["sessions"]
+                if conn is None:
+                    found = []
+                elif "session" in query:
+                    raw = query.get("session")
+                    session_id = raw.strip() if isinstance(raw, str) else ""
+                    found = ([] if session_id == ""
+                             else _one_past_session(conn, store.resolve(conn, session_id)))
+                elif "request" in query:
+                    raw = query.get("request")
+                    request_id = raw.strip() if isinstance(raw, str) else ""
+                    found = ([] if request_id == ""
+                             else _one_past_session(conn, store.get(conn, request_id)))
+                else:
+                    found = past_sessions(limit=limit, before=before,
+                                          conn=conn).data["sessions"]
             return _up(sessions=found)
         except Exception as exc:
             return _failed(exc, "reading the past sessions failed", sessions=[])
@@ -1551,6 +1778,9 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if harness not in catalog.HARNESSES:
         raise catalog.BadValue("harness", f"harness cannot be {harness!r}",
                                f"set it to one of {', '.join(catalog.HARNESSES)}")
+    fence.refuse_page_request(harness, seat=seat, project_preset=project_preset,
+                              values=values, left_out=asked_out,
+                              filled=body.get("filled") or ())
     # A row's empty state is a leave-out, however the form spells it.
     for name, value in list(values.items()):
         row = catalog.row(harness, name)
@@ -1580,7 +1810,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     named = {*found.defaults, *(preset.values if preset is not None else ())}
     left_out = tuple(
         name for name in asked_out
-        if (name in named if name not in offered
+        if name.startswith(children.LEAVE_OUT_PREFIX)
+        or (name in named if name not in offered
             else laid.sources[name] in (presets.DEFAULTS, presets.PRESET)
             and catalog.is_set(layered[name])))
 
@@ -1983,7 +2214,8 @@ def _previewed(**answer: Any) -> dict[str, Any]:
     empty = {"refused": [], "harness": None, "mode": None, "target": None,
              "identity": None, "scope": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
-             "left_out": [], "removes": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
+             "left_out": [], "removes": [], "children": [], "command": None,
+             "request_id": None, "ticket": None, "expires_at": None}
     return {**empty, **answer}
 
 
@@ -2044,6 +2276,20 @@ def _previewing(body: Mapping[str, Any], request_id: str):
     return request, words, resolved, composition, checked, identity_filled
 
 
+def _preview_child(child: children.Child) -> dict[str, Any]:
+    """One resolved child in the fixed response shape the page renders."""
+    settings = child.settings
+    report = settings.get("report") if isinstance(settings.get("report"), Mapping) else {}
+    rows = settings.get("rows") if isinstance(settings.get("rows"), Mapping) else {}
+    overrides = [{"name": name, "value": catalog.toml_literal(value)}
+                 for name, value in rows.items()]
+    return {"preset": child.preset, "origin": child.origin, "name": child.name,
+            "start": str(settings["start"]), "route": str(settings["route"]),
+            "target": [str(value) for value in settings["target"]],
+            "lifetime": str(settings["lifetime"]),
+            "report_to": str(report.get("to") or "none"), "overrides": overrides}
+
+
 def _refusals(checked: list[dict[str, Any]], composition: Any) -> list[dict[str, Any]]:
     """`checked`, then the PATH's refusal of a launch that is not in a terminal, each
     once."""
@@ -2079,6 +2325,7 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
         target=composition.target, identity=bound, scope=scope,
         identity_filled=identity_filled, argv=list(composition.argv),
         stamps=[{"name": str(k), "value": str(v)} for k, v in composition.env.items()],
+        children=[_preview_child(child) for child in resolved.children],
         first_turn=composition.first, not_applied=list(composition.not_applied),
         warnings=list(composition.warnings), left_out=list(request.left_out),
         removes=list(composition.unset_env),
@@ -2144,6 +2391,8 @@ def recents(query: Mapping[str, Any]) -> dict[str, Any]:
     listed: list[dict[str, Any]] = []
     asked: list[dict[str, Any]] = []
     for row in found:
+        if fence.person_only(row.harness):
+            continue
         handed = request_of(row, available)
         if handed in asked:
             continue
@@ -2192,6 +2441,8 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if row is None or not made_again(row, first.actor()):
         return _not_again({"code": "no-recent", "row": None,
                            "problem": NO_RECENT.format(request_id), "hint": NO_RECENT_HINT})
+    if fence.person_only(row.harness):
+        return _not_again(_refusal(fence.PersonOnly(row.harness)))
     available = _available()
     handed = request_of(row, available)
     values = {**handed["values"], "target": query["target"]}
@@ -2291,7 +2542,8 @@ def launched(body: Mapping[str, Any]) -> Any:
         "act": "launch", "request_id": request_id, "seat": request.seat,
         "project_preset": request.project_preset, "typed": dict(request.typed),
         "extra": list(request.extra), "left_out": list(request.left_out),
-        "filled": list(request.filled), "off_posture": request.off_posture})
+        "filled": list(request.filled), "off_posture": request.off_posture,
+        "via": "page"})
 
 
 def _run_job(request_id: str, data: Mapping[str, Any], used: str = USED) -> Any:
@@ -2412,6 +2664,8 @@ __all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "
            "gather_launches", "gather_queue", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
            "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
            "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
+           "remove_child_preset", "removed_child_preset", "save_child_attachment",
+           "saved_child_attachment", "save_child_preset", "saved_child_preset",
            "save_preset", "saved_preset", "read_form", "read_last", "read_launches", "read_queue",
            "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
            "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",

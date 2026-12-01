@@ -293,7 +293,7 @@ def test_a_listener_written_for_the_first_events_reads_the_longer_event():
     assert names[8:] == ["cwd", "agent_id", "tool", "tool_use_id", "is_error", "point",
                          "record_path", "text", "origin", "usage", "received_at",
                          "payload", "kind", "own", "delivery_by", "delivery_senders",
-                         "opens", "deadline", "invocation", "child", "end"]
+                         "opens", "deadline", "invocation", "child", "end", "recent_turns"]
     full = turns.SessionEvent("after-tool", "claude", "s-1", {}, None, None, None, None,
                               "/w", "a-1", "Bash", "tu-1", is_error=False, point="after", record_path="/r.jsonl")
     assert (full.cwd, full.agent_id, full.point, full.record_path) == (

@@ -5,6 +5,10 @@
 - A project's key is checked by the core's portable-name rule (`moxi.names.portable_fault`),
   with the same refusals as before; `rules.DEVICE_NAMES` is the core's. projects needs
   moxi 0.1.12, the first release that carries the rule.
+- The doctor's `notes root` row, given while notes is not installed and some project
+  keeps a notes root, is now `off` where it was `ok`, and says so in a field of its own:
+  `moxi doctor --json` writes `"needs": "notes"` on it. Its words are unchanged, and it
+  still has no fix. projects needs moxi 0.1.10 or later.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - With launcher installed, an opened project's foot links `Start a session`, which opens
   Home's box on that project and applies no preset. `Edit` and `Remove` stay. Without

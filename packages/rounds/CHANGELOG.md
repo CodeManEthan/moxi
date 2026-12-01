@@ -17,6 +17,12 @@
 - rounds joins `moxi.comms.asks`: questions named by a comms send are checked before the
   post, rendered with it, recorded after it, and matched against every question in the
   project so an open or already-answered question is not asked again.
+- The `connector` extra now also serves the `answer` tool by default: it records picks,
+  accepts, rejects, parks, unparks and dones through the page's act engine with a
+  `page:connector/` pointer, marks a question answered by the user's words, and sends
+  an `answered-by`, a correction, an explain request or words on another item, quoted
+  with the user's words, to the item's lead to record, recording nothing itself for
+  those kinds. `open_questions`' description gains its sentence on `answer`.
 - The `connector` extra now serves the read-only `open_questions` tool, with optional
   project, round and comms-message filters, structured counts and items, a 6,000-character
   answer bound, and chat redaction with local-path cutting. The `startup` questions
@@ -66,9 +72,15 @@
   again (`superseded`), when the agent that started the build claims a role another
   agent holds (`yielded`, at once), when the same known agent claims another build of
   any open round (`moved`), or when the build ends (`build`). The page's board serves
-  each line's `workers` and `started_in`, each round's `started_in` and a stage step's
-  record's two; `moxi rounds show` lists them for each open build, and `--json` for
-  every build.
+  each line's `workers` and `started_in`, each recent build's exact workers, each
+  round's `started_in` and a stage step's two; `moxi rounds show` lists them for each
+  open build, and `--json` for every build.
+- With turns installed, the page marks an owed build step moving while its current
+  recorded worker is busy and stalled when that worker has ended or gone idle. The
+  board, recent-build strip and phone use the same reading. With sessions installed,
+  stage headings and worker facts link to their recorded session, and a round name
+  links to its live lead or newest build start. The phone puts each round in a box and
+  keeps `Open round details` separate from that session link.
 - Each step's times: every cell of the page's board carries `from_at`, when its step
   last became due, and `done_at`, when it last became settled, each null where rounds
   can't name it. A build's step settles when its first commit past its base was
