@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import files
+from moxi import files, harnesses as harness_table, paths
 
 #: The `events` kind of a seed's outcome.
 EVENT = "trust-seed"
@@ -82,19 +82,16 @@ class _Refused(Exception):
 
 
 def home_of(env: Mapping[str, str]) -> Path:
-    """The launch's home folder: its `HOME`, else this account's."""
-    home = env.get("HOME")
-    return Path(home) if home else Path(os.path.expanduser("~"))
+    """The launch's home folder, as the core resolves it from `env`."""
+    return paths.home(env)
 
 
 def _config_dir(env: Mapping[str, str]) -> Path | None:
-    """`CLAUDE_CONFIG_DIR` in `env`, with a leading `~` read as the launch's home folder."""
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    if not config_dir:
+    """Claude Code's own folder when its home variable is set in `env`."""
+    variable = harness_table.built_in()["claude"].own_dir_env
+    if not env.get(variable):
         return None
-    if config_dir == "~" or config_dir.startswith("~/"):
-        return home_of(env) / config_dir[2:]
-    return Path(config_dir)
+    return harness_table.own_dir("claude", env)
 
 
 def config_file(env: Mapping[str, str]) -> Path:
@@ -106,8 +103,8 @@ def config_file(env: Mapping[str, str]) -> Path:
 def settings_file(env: Mapping[str, str]) -> Path:
     """Claude Code's user settings file, for a session with environment `env`: where it
     writes its consent after the bypass warning is answered."""
-    config_dir = _config_dir(env)
-    base = config_dir if config_dir is not None else home_of(env) / ".claude"
+    base = harness_table.own_dir("claude", env)
+    assert base is not None
     return base / "settings.json"
 
 

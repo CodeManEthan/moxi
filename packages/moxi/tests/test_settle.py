@@ -2203,7 +2203,7 @@ def test_a_broken_harness_row_keeps_its_placements_and_says_why(sk, capsys, monk
     assert "removed skill" not in out
     assert is_link(claude) and owned(sk)["placed"] == before
     assert [(r.name, r.state) for r in _run._harness_rows()] == [
-        ("harnesses", "warn"), ("skills.harnesses claude", "warn")]
+        ("harnesses", "warn"), ("skills.harnesses claude", "warn"), ("harness table", "ok")]
 
     config.unset("moxi", "harnesses", by="test")
     config.set_value("moxi", "skills.harnesses", ["claude", "codex", "cluade"], by="test")
@@ -2212,7 +2212,8 @@ def test_a_broken_harness_row_keeps_its_placements_and_says_why(sk, capsys, monk
     assert ("demo: moxi-demo-send for cluade not placed: harness cluade has no row in "
             "harnesses") in out
     assert "removed skill" not in out and owned(sk)["placed"] == before
-    assert [r.name for r in _run._harness_rows()] == ["skills.harnesses cluade"]
+    assert [r.name for r in _run._harness_rows()] == ["skills.harnesses cluade",
+                                                       "harness table"]
 
 
 def test_the_skills_question_names_only_harnesses_with_a_working_row(sk, capsys,

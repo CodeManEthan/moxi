@@ -203,6 +203,64 @@ def test_the_terminals_are_stopped_only_after_the_compaction_took_effect(codex):
     assert order[-1] == "thread/backgroundTerminals/list"     # the list again
 
 
+def test_stop_shells_lists_and_stops_every_terminal_page(codex):
+    s, ep, harness, app = codex()
+    app.terminals = ["p1", "p2"]
+    original = app.call
+
+    def call(method, params=None, timeout=None):
+        if method != "thread/backgroundTerminals/list":
+            return original(method, params, timeout)
+        app.calls.append((method, params))
+        cursor = params.get("cursor")
+        if cursor is None and len(app.terminals) > 1:
+            return {"data": [{"processId": app.terminals[0]}],
+                    "nextCursor": "page-2"}
+        if cursor == "page-2":
+            return {"data": [{"processId": p} for p in app.terminals[1:]],
+                    "nextCursor": None}
+        return {"data": [{"processId": p} for p in app.terminals],
+                "nextCursor": None}
+
+    app.call = call
+    result = s.command("compact", stop_shells=True, timeout_s=10)
+    assert result == Ran(None, Shells(("p1", "p2"), (), complete=True))
+    assert app.terminals == []
+    pages = [params.get("cursor") for method, params in app.calls
+             if method == "thread/backgroundTerminals/list"]
+    assert "page-2" in pages
+
+
+@pytest.mark.parametrize("broken", ["repeated", "bad", "failed"])
+def test_an_unreadable_terminal_page_is_unknown_when_stopping(codex, broken):
+    s, ep, harness, app = codex()
+    app.terminals = ["p1", "p2"]
+    original = app.call
+    first_list = True
+
+    def call(method, params=None, timeout=None):
+        nonlocal first_list
+        if method != "thread/backgroundTerminals/list":
+            return original(method, params, timeout)
+        if first_list:
+            first_list = False
+            return {"data": [{"processId": "p1"}, {"processId": "p2"}],
+                    "nextCursor": None}
+        cursor = params.get("cursor")
+        if cursor is None:
+            next_cursor = 7 if broken == "bad" else "page-2"
+            return {"data": [{"processId": "p1"}], "nextCursor": next_cursor}
+        if broken == "failed":
+            raise proto.CodexError(-32603, "the second page failed")
+        return {"data": [{"processId": "p2"}], "nextCursor": "page-2"}
+
+    app.call = call
+    result = s.command("compact", stop_shells=True, timeout_s=10)
+    assert result == Ran(None, Shells((), (UNLISTED,), complete=False))
+    assert methods(app, "thread/backgroundTerminals/terminate") == []
+    assert app.terminals == ["p1", "p2"]
+
+
 def test_the_stop_lists_the_terminals_again_as_it_begins(codex):
     s, ep, harness, app = codex()
     app.terminals = ["p1"]

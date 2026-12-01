@@ -167,8 +167,9 @@ from moxi import exit as exits
 from moxi import files
 from moxi import modules as moxi_modules
 from moxi import store as core_store
+from moxi import terminal
 
-from . import (catalog, compose, first, handoffs, headless, identity, live, names, parks,
+from . import (catalog, compose, fence, first, handoffs, headless, identity, live, names, parks,
                presets, recycle, slots, store, targets, waiter)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
@@ -273,7 +274,29 @@ class LaunchRequest:
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
     declaration: str | None = None
+    #: The child presets turned on by name for this launch (`--child`).
+    children: Sequence[str] = ()
     wall_clock_s: int | None = None
+    #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
+    #: the launch, and its kind reads `child`. None for a launch no child firing made.
+    child: ChildMark | None = None
+
+
+@dataclass(frozen=True)
+class ChildMark:
+    """What makes a fork a child session another session's prompt fired: `of`, the
+    parent's session id; `name`, the child's name; `lifetime`, when it ends; the session
+    name it runs under (`session_name`); `rows`, the catalog rows its child preset sets,
+    over the rows the fork copies; and `stamps`, variables the launcher sets on it itself
+    (turns' report duty among them), which a caller's `stamps` may not set. The new row
+    records `of`, `name` and `lifetime` as `child_of`, `child` and `lifetime`."""
+
+    of: str
+    name: str
+    lifetime: str
+    session_name: str = ""
+    rows: Mapping[str, object] = field(default_factory=dict)
+    stamps: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -314,6 +337,9 @@ class ReplayRequest:
     row's `values_json` (so a resume of the new launch runs the row's own model), and the
     new launch records it as a `model-pin` event.
 
+    `child` makes a fork a child session (`ChildMark`): its rows, session name and
+    stamps go on the fork, `brief` is its first turn, and its row records the mark.
+
     `replacing` is the session id of the session the replay takes over, for `check`
     before a relaunch exits it: comms' name held by that session, and the slot whose run
     pane is the row's own, are not refused. A holder that has reported no session id
@@ -340,6 +366,7 @@ class ReplayRequest:
     fork_of: str | None = None
     target: str | None = None
     stamps: Mapping[str, str] = field(default_factory=dict)
+    child: ChildMark | None = None
 
     #: Marks a request whose values are a stored row's, not resolved from presets.
     replay = True
@@ -393,7 +420,7 @@ class LaunchResult:
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
-           warn: Callable[[str], None] | None = None) -> LaunchResult:
+           warn: Callable[[str], None] | None = None, page: bool = False) -> LaunchResult:
     """Launch what `request` asks for. Raises a refusal, with nothing written, before the
     row; returns the row's outcome after it. See the module's text for the order.
 
@@ -408,6 +435,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     if known is not None:
         return _stored(known)
     resolved = _resolve(request, env)
+    _person_only(request, resolved, page=page)
     if resolved.target == "slot":
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
@@ -452,7 +480,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             handoff_key=handoff_key, base_env=common.base_env(launch_env),
             relaunch_of=getattr(request, "relaunch_of", None),
             resume_of=getattr(request, "resume_of", None), fork_of=_fork_of(request),
-            declaration=declaration, declaration_check=declared_check)
+            declaration=declaration, declaration_check=declared_check,
+            **_child_columns(request))
         if not inserted.new:
             return _stored(inserted.row)
 
@@ -582,6 +611,32 @@ def _resolve(request, env: Mapping[str, str] | None = None):
     return presets.resolve(request, env=env)
 
 
+def _person_only(request, resolved, *, page: bool) -> None:
+    """Apply the last person-only check before a launch writes anything."""
+    if not fence.person_only(resolved.harness):
+        return
+    if (getattr(request, "replay", False) or getattr(request, "filled", ())
+            or getattr(request, "declaration", None) is not None):
+        fence.refuse_person_only(resolved.harness)
+    if resolved.target not in fence.PAGE_TARGETS:
+        fence.refuse_person_only(resolved.harness)
+    if page:
+        fence.refuse_page_request(
+            resolved.harness,
+            seat=getattr(request, "seat", None),
+            project_preset=getattr(request, "project_preset", None),
+            values=getattr(request, "typed", None),
+            extra=getattr(request, "extra", ()),
+            left_out=getattr(request, "left_out", ()),
+            filled=getattr(request, "filled", ()),
+        )
+        if terminal.agent() is not None:
+            fence.refuse_person_only(resolved.harness)
+        return
+    if not terminal.keyboard() or terminal.agent() is not None:
+        fence.refuse_person_only(resolved.harness)
+
+
 def _named(request, resolved, env: Mapping[str, str] | None = None):
     """`resolved` with the launch's name: as it is for a replay, which keeps its row's
     name, and for a launch whose `name` row is set; else with the name its template
@@ -631,8 +686,13 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, and a fresh launch's record of what its request gave.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps")
+#: its own field, a fresh launch's record of what its request gave, and a new inbox
+#: one-off's slug, whose folder the row's directory already is.
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
+                 presets.INBOX)
+#: What a fork does not take from the stored values besides: the children the session's
+#: launch turned on, which fire at that session's prompts and never at a fork's.
+FORK_DROPS = ("children",)
 
 
 def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, object]:
@@ -655,9 +715,12 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
         else:
             kept.pop("model", None)
         return kept
+    if resolved.children:
+        values = {**values, "children": [child.as_json() for child in resolved.children]}
     sources = dict(resolved.sources)
     for name in getattr(request, "left_out", None) or ():
-        sources.setdefault(str(name), presets.LEFT_OUT)
+        if not str(name).startswith(presets.CHILD_PREFIX):
+            sources.setdefault(str(name), presets.LEFT_OUT)
     filled = [str(name) for name in dict.fromkeys(getattr(request, "filled", None) or ())
               if sources.get(str(name)) == presets.TYPED]
     for name in filled:
@@ -721,10 +784,20 @@ def _fork_of(request) -> str | None:
     return request.row.fork_of if request.resume_of else None
 
 
+def _child_columns(request) -> dict[str, str]:
+    """The launch row's child mark for a child launch's `request`, else nothing."""
+    mark = getattr(request, "child", None)
+    if mark is None:
+        return {}
+    return {"child_of": mark.of, "child": mark.name, "lifetime": mark.lifetime}
+
+
 def _forked(request: ReplayRequest) -> Replayed:
     """A fork's resolved values: the row's by each row's `fork` class, in the request's
     target and slot, its model the request's `model_pin` when the row names none, with no
-    preset, comms name, start posture, brief or handoff."""
+    preset, comms name, start posture, brief, handoff or children. A child fork
+    (`request.child`) takes its child preset's rows over those, its session name, and
+    the request's `brief` as its first turn."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
@@ -739,8 +812,11 @@ def _forked(request: ReplayRequest) -> Replayed:
                                          f"{target}", "fork it with --target terminal or "
                                                       "--target slot")
     values = {**catalog.forked(row.harness, {k: v for k, v in row.values.items()
-                                             if k not in _NOT_REPLAYED}),
+                                             if k not in (*_NOT_REPLAYED, *FORK_DROPS)}),
               "target": target}
+    if request.child is not None:
+        values.update({str(k): v for k, v in dict(request.child.rows).items()})
+        values.update(name=request.child.session_name, brief=request.brief or "")
     if request.slot is not None:
         values["slot"] = str(request.slot)
     model_pin = request.model_pin if request.model_pin and not values.get("model") else None
@@ -934,7 +1010,10 @@ def _is_filled_identity(request, resolved) -> bool:
 def _check(resolved, caller: Mapping[str, str], *,
            filled_identity: bool = False) -> list[Refusal]:
     found: list[Refusal] = []
-    if not resolved.scratch and resolved.cwd and not os.path.isdir(resolved.cwd):
+    values = getattr(resolved, "values", {}) or {}
+    # A new inbox one-off's folder is made at launch, so it need not exist yet.
+    if (not resolved.scratch and not values.get(presets.INBOX) and resolved.cwd
+            and not os.path.isdir(resolved.cwd)):
         found.append(NoDirectory("cwd", f"the directory {resolved.cwd} does not exist",
                                  "make it, or launch from another directory"))
     if resolved.scratch:
@@ -1037,7 +1116,7 @@ def _with_ids(request, harness: str):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor", "stamps")
+             "filled", "cwd", "actor", "stamps", "children", "child")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
@@ -1066,16 +1145,19 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
     file, a plain launch's first-turn run file, a scratch
-    launch's directory (0700, never removed by the launcher), and the handoff folder its
+    launch's directory (0700, never removed by the launcher), a new inbox one-off's
+    folder (made by notes, `make_inbox`), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
     private first, which refuses one that is a link or another user's, in case one turned
-    up since the check. The launcher's own handoff folder is made only here, after the row,
-    so a refusal leaves it unmade."""
+    up since the check. The launcher's own handoff folder and an inbox folder are made
+    only here, after the row, so a refusal leaves them unmade."""
     values = composition.values
     if values.get("scratch"):
         where = Path(str(values["cwd"]))
         files.private_dir(common.scratch_root())
         files.private_dir(where)
+    if values.get(presets.INBOX):
+        presets.make_inbox(str(values[presets.INBOX]))
     if handoff_key and values.get("cwd"):
         with contextlib.suppress(handoffs.NoNotesDir):
             handoffs.handoff_dir(str(values["cwd"]), notes_dir=values.get("notes_dir") or None,
@@ -1155,9 +1237,10 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
 
 def exit_session(session_id: str, *, dry_run: bool = False,
                  env: Mapping[str, str] | None = None):
-    """Interface 3: exit the launched session `session_id` once it is quiet (`moxi
-    launcher exit-session`): Claude Code through turns' `exit`, Codex under turns' Codex
-    host by stopping its host. Returns the verdict (`relaunch.Result`, its
+    """Interface 3: exit the launch named by session id or request id (`moxi launcher
+    exit-session`). A plain harness's launch is ended at once by its process tree;
+    Claude Code exits through turns once quiet, and Codex under turns' Codex host exits
+    by stopping its host. Returns the verdict (`relaunch.Result`, its
     `data["outcome"]` `exited`, `held`, `at-dialog` or `not-exited`, its `exit_code` the
     verb's); raises a refusal (`catalog.Refused`, `target.NotLaunched` for a session no
     launch holds). A dry run takes the checks and the quiet read and writes nothing."""
@@ -1267,12 +1350,12 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
 
 __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_EXPIRY_ENV",
            "RELAUNCH_ENV", "REQUEST_ENV", "SLOTS_ENV", "TURNS_ENV", "Busy", "CommsOffline",
-           "CommsUnanswered", "DeclarationOtherName", "DeclarationUnknown",
+           "CommsUnanswered", "ChildMark", "DeclarationOtherName", "DeclarationUnknown",
            "DeclarationUsed", "IdentityRefused", "IdentityTaken", "LaunchRequest",
            "LaunchResult", "NoDirectory", "Refusal", "ReplayRequest", "Replayed", "Running",
            "ScratchRecycle", "ScratchRoot", "check", "child_env", "exit_code", "exit_session", "fork",
            "launch", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
-           "release_hold", "running", "settable_rows", "slots_here"]
+           "release_hold", "running", "settable_rows", "slots_here", "turn_result_path"]
 
 
 #: What `end_headless` did (`headless.Ended`), and its outcomes.
@@ -1296,6 +1379,17 @@ def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
     """Interface 4: the run log of the launch `request_id`, where a headless launch's
     output goes. Its path, whether or not it exists yet."""
     return targets.run_log(request_id, env)
+
+
+def turn_result_path(request_id: str | None = None,
+                     env: Mapping[str, str] | None = None) -> Path | None:
+    """Interface 4: the latest harness-turn result for `request_id`, or for the launch
+    in the current environment when omitted. None when that environment names none."""
+    from . import brief
+
+    source = os.environ if env is None else env
+    found = request_id or source.get(REQUEST_ENV)
+    return brief.result_path(found, env) if found else None
 
 
 def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> Ended:

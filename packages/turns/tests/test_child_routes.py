@@ -1,0 +1,310 @@
+"""Fresh and subagent children: timed and no holds with a report, delivery timing and
+a late report, the recent turns on a prompt's event, and a subagent round's report
+check before its answer is returned."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+
+import pytest
+
+from fake_harness import FakeHarness
+from moxi_turns.client import Session
+from moxi_turns.invocations import ENDED
+from moxi_turns.listeners import Listener, Registry
+from moxi_turns.results import Fired
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="these endpoint tests require the Unix-domain fake harness transport",
+)
+
+FIRED = []
+RECENT = []
+
+
+def fire(event):
+    RECENT.append(event.recent_turns)
+    return ["row text", *FIRED]
+
+
+def want_recent(env):
+    return 2
+
+
+@pytest.fixture
+def parent(make_endpoint):
+    FIRED.clear()
+    RECENT.clear()
+    listener = Listener("t", frozenset({"prompt"}), "test_child_routes:fire",
+                        recent_turns="test_child_routes:want_recent")
+    registry = Registry(listeners=(listener,))
+    harness = FakeHarness(can=("deliver", "only-if-idle", "steer", "stop-handler",
+                               "clear", "exit", "compact", "agents", "stop-shells",
+                               "keep", "fork"))
+    harness.recent = (("old q", "old a"), ("new q", "new a"), ("x", "y"))
+    harness.recent_turns = lambda count: harness.recent[-count:]
+    ep, _ = make_endpoint(harness, registry=registry)
+    ep.prompt_wait_s = 30.0
+    return ep
+
+
+def _report(ep, invocation, text):
+    ep.invocations.accepted(invocation)
+    s = Session(ep.address, ep.session(), endpoint_dir=ep.dir)
+    s.steer(text, report=invocation)
+    s.close()
+
+
+def test_recent_turns_are_on_the_prompt_event(parent):
+    assert parent.prompt("hi", "composer") == "row text"
+    assert RECENT == [(("new q", "new a"), ("x", "y"))]
+
+
+def test_a_timed_hold_that_runs_out_places_a_late_at_once_report(parent):
+    FIRED.append(Fired("t1", "sub", "timed", wait_s=0.3, launch_s=30,
+                       delivery="with-prompt", late_report="at-once"))
+    started = time.monotonic()
+    assert parent.prompt("hi", "composer") == "row text"
+    assert time.monotonic() - started >= 0.3
+    _report(parent, "t1", "found it")
+    assert parent.invocations.state("t1") == {"state": ENDED, "end": "passed"}
+
+
+def test_a_late_next_prompt_report_rides_the_next_prompt(parent):
+    FIRED.append(Fired("t2", "sub", "timed", wait_s=0.2, launch_s=30,
+                       delivery="with-prompt", late_report="next-prompt"))
+    parent.prompt("hi", "composer")
+    _report(parent, "t2", "kept findings")
+    assert parent.prompt("again", "composer") == "row text\n\nReport from sub:\nkept findings"
+
+
+def test_a_late_log_report_goes_nowhere(parent):
+    FIRED.append(Fired("t3", "sub", "timed", wait_s=0.2, launch_s=30,
+                       delivery="with-prompt", late_report="log"))
+    parent.prompt("hi", "composer")
+    _report(parent, "t3", "logged findings")
+    assert parent.invocations.state("t3")["end"] == "passed"
+    assert parent.prompt("again", "composer") == "row text"
+
+
+def test_hold_none_with_a_while_running_report_is_handed_in(parent):
+    FIRED.append(Fired("t4", "sub", "none", wait_s=0, launch_s=30,
+                       delivery="while-running"))
+    assert parent.prompt("hi", "composer") == "row text"
+    _report(parent, "t4", "while running findings")
+    assert parent.invocations.state("t4")["end"] == "passed"
+
+
+def test_register_invocation_registers_without_a_prompt(parent):
+    answer = parent.register_child("t5", "sub", delivery="while-running")
+    assert answer["state"] == "open"
+    assert parent.invocations.state("t5")["state"] == "open"
+
+
+SPEC = {"invocation": "s1", "child": "sub", "fields": ["found"], "references": [],
+        "tries": 2, "nothing_found": "NOTHING", "deliver_nothing_found": False,
+        "cwd": "/tmp"}
+
+
+def _wait_forked(harness, count=1):
+    deadline = time.monotonic() + 5
+    while len(harness.forked) < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(harness.forked) >= count
+
+
+def _fork(ep, harness, spec=SPEC):
+    ep.register_child(str(spec["invocation"]), "sub", delivery="while-running",
+                      launch_s=30)
+    d = ep.fork("do it", by="launcher", name="sub", report=dict(spec))
+    ep.invocations.launched(str(spec["invocation"]), d.id)
+    _wait_forked(harness)
+    return d
+
+
+def test_a_subagent_answer_is_checked_and_placed(parent):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    assert harness.forked[0].name == "sub"
+    ep.fork_started(d.id, "a1")
+    assert ep.fork_ended(d.id, "found: the thing") == "accepted"
+    assert ep.wait(d.id, "ended", 5).answer == "found: the thing"
+    assert ep.invocations.state("s1")["end"] == "passed"
+
+
+def test_a_refused_subagent_answer_goes_back_as_the_next_round(parent):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.fork_started(d.id, "a1")
+    assert ep.fork_ended(d.id, "no field here") == "retry"
+    assert ep.wait(d.id, "ended", 0) is None
+    _wait_forked(harness, 2)
+    assert "missing field" in harness.forked[1].text
+    ep.fork_started(harness.forked[1].id, "a1")
+    assert ep.fork_ended(harness.forked[1].id, "found: fixed") == "accepted"
+    assert ep.wait(d.id, "ended", 5).answer == "found: fixed"
+    assert ep.invocations.state("s1")["end"] == "passed"
+
+
+def test_a_superseded_subagent_answer_goes_nowhere(parent):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.register_child("newer", "sub", delivery="while-running", launch_s=30)
+    assert ep.invocations.state("s1")["end"] == "superseded"
+    ep.fork_started(d.id, "a1")
+    deadline = time.monotonic() + 5
+    while not harness.cancelled_forks and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert harness.cancelled_forks[0].agent_id == "a1"
+    assert ep.fork_ended(d.id, "found: stale") == "retired"
+    assert ep.wait(d.id, "ended", 5).answer is None
+    assert not harness.submitted and not harness.appended
+
+
+def test_a_capped_subagent_is_cancelled(parent):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.fork_started(d.id, "a1")
+    ep.invocations.ended("s1", "capped", "the hold ended", by="hold")
+    deadline = time.monotonic() + 5
+    while not harness.cancelled_forks and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert harness.cancelled_forks[0].id == d.id
+
+
+def test_an_unknown_subagent_answer_goes_nowhere(parent):
+    ep, harness = parent, parent.harness
+    spec = {**SPEC, "invocation": "never-registered"}
+    d = ep.fork("do it", by="launcher", name="sub", report=spec)
+    _wait_forked(harness)
+    ep.fork_started(d.id, "a1")
+    assert ep.fork_ended(d.id, "found: unasked") == "retired"
+    assert ep.wait(d.id, "ended", 5).answer is None
+    assert not harness.submitted and not harness.appended
+
+
+@pytest.mark.parametrize("terminal", ["lost", "refused"])
+def test_a_terminal_report_retry_settles_the_original_and_invocation(parent, terminal):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.fork_started(d.id, "a1")
+    ep.fork_ended(d.id, "no field here")
+    _wait_forked(harness, 2)
+    retry = harness.forked[1]
+    if terminal == "lost":
+        ep.lost(retry.id, "gone: retry disappeared")
+    else:
+        ep.on_refused(retry.id, "unsupported")
+    ended = ep.wait(d.id, "ended", 5)
+    assert type(ended).__name__ in {"Lost", "Refused"}
+    assert ep.invocations.state("s1")["end"] == "failed"
+
+
+def test_a_subagent_nothing_found_with_delivery_off_is_only_logged(parent):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.fork_started(d.id, "a1")
+    assert ep.fork_ended(d.id, "NOTHING") == "nothing-found"
+    assert ep.invocations.state("s1")["end"] == "nothing-found"
+
+
+def test_a_subagent_nothing_found_with_delivery_on_travels(parent):
+    ep, harness = parent, parent.harness
+    spec = {**SPEC, "invocation": "s2", "deliver_nothing_found": True}
+    d = _fork(ep, harness, spec)
+    ep.fork_started(d.id, "a1")
+    assert ep.fork_ended(d.id, "NOTHING") == "nothing-found"
+    assert ep.invocations.state("s2")["end"] == "passed"
+
+
+def test_a_capped_subagent_before_it_starts_is_cancelled_when_it_starts(parent):
+    ep, harness = parent, parent.harness
+    ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
+    d = ep.fork("do it", by="launcher", name="sub", report=dict(SPEC))
+    _wait_forked(harness)
+    ep.invocations.ended("s1", "capped", "the hold ended", by="hold")
+    assert ep.invocations.launched("s1", d.id)["taken"] is False
+    ep.fork_started(d.id, "a1")
+    deadline = time.monotonic() + 5
+    while not harness.cancelled_forks and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert harness.cancelled_forks[0].agent_id == "a1"
+
+
+def test_a_fork_tool_list_is_enforced_by_agent_id(parent):
+    from moxi_turns.guards import ToolCall
+    from moxi_turns.guards.run import GuardRunner
+
+    ep, harness = parent, parent.harness
+    harness.guards = GuardRunner("claude", env={})
+    try:
+        ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
+        d = ep.fork("do it", by="launcher", name="sub", report=dict(SPEC),
+                    tools=("read", "search"))
+        ep.invocations.launched("s1", d.id)
+        _wait_forked(harness)
+        assert harness.forked[0].tools == ("read", "search")
+        ep.fork_started(d.id, "a1")
+        read = ToolCall("claude", "s-1", "a1", "Read", input={"file_path": "/tmp/x"},
+                        cwd="/tmp", env={})
+        assert harness.guards.ask(read, [], step="call").deny is None
+        write = ToolCall("claude", "s-1", "a1", "Write", input={"file_path": "/tmp/x"},
+                         cwd="/tmp", env={})
+        denied = harness.guards.ask(write, [], step="call")
+        assert denied.deny is not None and "Write" in denied.deny
+        main_write = ToolCall("claude", "s-1", None, "Write",
+                              input={"file_path": "/tmp/x"}, cwd="/tmp", env={})
+        assert harness.guards.ask(main_write, [], step="call").deny is None
+    finally:
+        harness.guards.close()
+
+
+def test_a_lapsed_fork_keeps_its_tool_list_until_its_agent_ends(parent):
+    from moxi_turns.guards import ToolCall
+    from moxi_turns.guards.run import GuardRunner
+
+    ep, harness = parent, parent.harness
+    harness.guards = GuardRunner("claude", env={})
+    try:
+        ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
+        d = ep.fork("do it", by="launcher", name="sub", report=dict(SPEC),
+                    tools=("read", "search"))
+        ep.invocations.launched("s1", d.id)
+        _wait_forked(harness)
+        ep.fork_started(d.id, "a1")
+
+        def ask(tool, agent="a1"):
+            call = ToolCall("claude", "s-1", agent, tool,
+                            input={"file_path": "/tmp/x"}, cwd="/tmp", env={})
+            return harness.guards.ask(call, [], step="call").deny
+
+        assert ask("Write") is not None
+        ep.lost(d.id, "gone: the fork did not answer within 120 s")
+        assert ask("Read") is None
+        assert ask("Write") is not None
+        ep.fork_agent_ended("a1")
+        assert ask("Write") is None
+    finally:
+        harness.guards.close()
+
+
+def test_a_fresh_fork_carries_its_model_and_a_fork_does_not(parent):
+    ep, harness = parent, parent.harness
+    fresh = ep.fork("task", by="launcher", name="freshy", fresh=True, model="haiku")
+    _wait_forked(harness)
+    assert harness.forked[-1].model == "haiku"
+    plain = ep.fork("task", by="launcher", name="plain", model="haiku")
+    _wait_forked(harness, 2)
+    assert harness.forked[-1].model is None
+    assert fresh.id != plain.id
+
+
+def test_a_fresh_subagent_is_named_and_fresh(parent):
+    ep, harness = parent, parent.harness
+    d = ep.fork("task", by="launcher", name="freshy", fresh=True)
+    _wait_forked(harness)
+    assert harness.forked[0].name == "freshy"
+    assert harness.forked[0].fresh is True

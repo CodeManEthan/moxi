@@ -19,7 +19,7 @@ const session = (key, id, extra) => ({ key, harness: "claude", pid: 4321, sessio
   facts: { session_id: id, turn_number: 1, turn_open: false, turn_started_at: null, agents: 0, draft: false,
            stale: false, ready: null, at: at("19:00") }, ...extra });
 const entry = (id, name, where) => ({ request_id: `r-${name}`, harness: "claude", session_id: id, name,
-  identity: null, started_at: "2026-11-18T08:20:00Z", cache: null, waits: null, covered: false, coverable: null,
+  identity: null, started_at: "2026-11-18T08:20:00Z", cache: null, waits: null, covered: false,
   activity: null, where: { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api", ...where } });
 const running = (sessions, state = "up") => ({ state, detail: null, count: sessions.length, sessions });
 const joined = (value, sessions) => Object.fromEntries(launchesOf(parseRunning(value), sessions));

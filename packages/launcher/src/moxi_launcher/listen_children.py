@@ -1,0 +1,317 @@
+"""The launcher's child rows: firing a launch's children at its prompts, and ending them.
+
+Each runs in the session's turns endpoint, for a launch this endpoint holds
+(`listeners.claim`):
+
+- `prompt`, in a parent: each child on for the launch (its row's `children`) with
+  `trigger = "prompt-submit"` whose `trigger_prompts` admits the prompt fires. The row
+  mints the firing's invocation id, starts the detached firing process
+  (`firing.start`), and answers turns a `Fired` for it, which registers the invocation
+  with this endpoint and holds the prompt as the child's `hold` says. `own` admits the
+  person's own prompts; `own-and-deliveries` those and turns deliveries, less one whose
+  every sender is a granted sender of one of this launch's children, so a child's report
+  never fires a child. What only the running session can tell (the session has no comms
+  name for a child that reports to it through comms, slots don't run here) prevents the
+  firing. One line, `[child NAME not started: REASON]`, goes into the prompt's context
+  the first time and again when the reason changes.
+- `wait_ms`, the `prompt` row's own bound, read once at the session's start: the longest
+  hold among its children that fire at prompts, in milliseconds (a `timed` child's
+  `hold_s`; an `until-report` child's `hold_cap_s` plus turns' flight bound).
+- `turn`, in a child with `lifetime = "until-report"`: its turn ended, so the child ends
+  (`firing.start_end`).
+- `invocation`, in a parent: an invocation ended; under `until-report` its child ends.
+- `gone`, in a parent: each of its children still running ends.
+
+Each child ends by `firing.end_child`, in a detached process, so the row answers at
+once; ending a child already ended does nothing.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import uuid
+from collections.abc import Mapping
+from typing import Any
+
+from moxi import modules
+
+from . import listeners
+
+log = logging.getLogger("moxi.launcher.listen_children")
+
+#: The child's trigger that fires it at a prompt.
+PROMPT_SUBMIT = "prompt-submit"
+#: The lifetime that ends a child with its first turn or its invocation.
+UNTIL_REPORT = "until-report"
+
+#: The reason last told for each (launch, child) whose firing failed at the trigger.
+_told: dict[tuple[str, str], str] = {}
+_told_lock = threading.Lock()
+
+
+def _children(row) -> list[dict]:
+    try:
+        found = row.values.get("children") or []
+    except (ValueError, AttributeError):
+        return []
+    return [c for c in found if isinstance(c, dict)]
+
+
+def _name(child: Mapping[str, Any]) -> str:
+    return str(child.get("name") or child.get("preset"))
+
+
+def _fires(child: Mapping[str, Any]) -> bool:
+    return child.get("trigger") == PROMPT_SUBMIT
+
+
+def _wait_s(child: Mapping[str, Any], flight_s: float) -> float:
+    """The most a child's hold keeps the prompt, in seconds: 0 when it holds nothing."""
+    hold = child.get("hold")
+    if hold == "timed":
+        return float(child.get("hold_s") or 0)
+    if hold == UNTIL_REPORT:
+        return float(child.get("hold_cap_s") or 0) + flight_s
+    return 0.0
+
+
+def _flight_s(env: Mapping[str, str] | None) -> float:
+    try:
+        found = modules.load("turns")
+        return float(found.api.report_flight_s(env))
+    except Exception:  # noqa: BLE001 -- turns' own default stands in
+        return 10.0
+
+
+def wait_ms(env: Mapping[str, str]) -> int | None:
+    """The `prompt` row's bound for a session: the longest hold among the children its
+    launch fires at prompts, in milliseconds; None when none holds or the session is no
+    launch's."""
+    from . import store
+
+    request_id = (env or {}).get(listeners.REQUEST_ENV)
+    if not request_id:
+        return None
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = store.get(conn, request_id)
+    finally:
+        conn.close()
+    fired = [c for c in _children(row) if _fires(c)] if row is not None else []
+    if not fired:
+        return None
+    flight_s = _flight_s(env)
+    longest = max(_wait_s(c, flight_s) for c in fired)
+    return int(longest * 1000) if longest > 0 else None
+
+
+def recent_turns_wanted(env: Mapping[str, str]) -> int | None:
+    """How many recent turns this session's prompt rows want: the most `context_turns`
+    among its children on with `context = "recent-turns"`, or None when none asks."""
+    from . import store
+
+    request_id = (env or {}).get(listeners.REQUEST_ENV)
+    if not request_id:
+        return None
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = store.get(conn, request_id)
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    asked = [int(c.get("context_turns") or 3) for c in _children(row)
+             if c.get("context") == "recent-turns"]
+    return max(asked) if asked else None
+
+
+def granted_names(row, names) -> frozenset[str]:
+    """The granted senders' names of a launch's children (comms forms them from the
+    parent's comms name and the child's word: `builder@acme` and `subconscious` make
+    `builder-subconscious@acme`); empty when the launch has no comms name."""
+    identity = getattr(row, "identity", None)
+    if not identity:
+        return frozenset()
+    local, at, domain = str(identity).partition("@")
+    return frozenset(f"{local}-{name}{at}{domain}" for name in names)
+
+
+def admits(child: Mapping[str, Any], event, own_children: frozenset[str]) -> bool:
+    """Whether the child's `trigger_prompts` admits the prompt `event`."""
+    if getattr(event, "own", None):
+        return True
+    if child.get("trigger_prompts") != "own-and-deliveries":
+        return False
+    if getattr(event, "delivery_by", None) is None:
+        return False
+    senders = tuple(getattr(event, "delivery_senders", None) or ())
+    return not (senders and all(s in own_children for s in senders))
+
+
+def trigger_problem(child: Mapping[str, Any], row) -> str | None:
+    """What the running session can tell keeps the child from starting now, or None."""
+    report = child.get("report") or {}
+    if report.get("to") == "parent" and child.get("route") == "session" \
+            and not getattr(row, "identity", None):
+        return "the session has no comms name for its report to reach"
+    if child.get("route") == "subagent":
+        return None
+    target = child.get("target") or []
+    if target and target[0] == "slot":
+        from . import catalog
+
+        why = catalog.CONDITIONS["slots-here"](row.harness)
+        if why is not None:
+            return f"no slot can be made here: {why}"
+    return None
+
+
+def _launch_s(child: Mapping[str, Any], flight_s: float) -> float:
+    """The most the firing may take to give word of its launch: the brief builder's bound,
+    the launcher's wait for a started session, and the flight bound for an earlier child's
+    report it may wait out first."""
+    from . import children, settings
+
+    try:
+        ready_s = float(settings.current()["ready.wait_s"])
+    except Exception:  # noqa: BLE001 -- the shipped default stands in
+        ready_s = 60.0
+    return children.brief_bound_s(child) + ready_s + flight_s
+
+
+def prompt(event):
+    """The `prompt` row: fire the launch's children this prompt admits. Answers a list of
+    `Fired` and lines, or None when nothing fired."""
+    from . import firing
+
+    fired_type = modules.load("turns").api.Fired
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = listeners.claim(event, conn)
+    finally:
+        conn.close()
+    if row is None or not event.session_id:
+        return None
+    fired = [c for c in _children(row) if _fires(c)]
+    if not fired:
+        return None
+    own_children = granted_names(row, [_name(c) for c in _children(row)])
+    flight_s = _flight_s(listeners.event_env(event))
+    out: list = []
+    for child in fired:
+        if not admits(child, event, own_children):
+            continue
+        name = _name(child)
+        problem = trigger_problem(child, row)
+        key = (row.request_id, name)
+        with _told_lock:
+            if problem is None:
+                _told.pop(key, None)
+            elif _told.get(key) != problem:
+                _told[key] = problem
+                out.append(f"[child {name} not started: {problem}]")
+        if problem is not None:
+            continue
+        invocation = uuid.uuid4().hex
+        launch_s = _launch_s(child, flight_s)
+        job = firing.Job(invocation=invocation, parent=event.session_id,
+                         parent_request=row.request_id, harness=row.harness,
+                         cwd=str(event.cwd or row.cwd), prompt=str(event.text or ""),
+                         child=child, launch_s=launch_s, flight_s=flight_s,
+                         failed=problem,
+                         recent_turns=tuple(getattr(event, "recent_turns", None) or ()))
+        try:
+            firing.start(job, env=listeners.event_env(event))
+        except OSError as exc:
+            log.warning("child.not-fired session=%s child=%s: %s", event.session_id, name,
+                        exc)
+            continue
+        log.info("child.fired session=%s child=%s invocation=%s problem=%s",
+                 event.session_id, name, invocation, problem)
+        hold = str(child.get("hold") or "none")
+        wait_s = (float(child.get("hold_cap_s") or 0) if hold == UNTIL_REPORT
+                  else float(child.get("hold_s") or 0) if hold == "timed" else 0.0)
+        out.append(fired_type(invocation, name, hold=hold, wait_s=wait_s, launch_s=launch_s,
+                              lifetime=str(child.get("lifetime") or UNTIL_REPORT),
+                              delivery=str(child.get("delivery") or "while-running"),
+                              late_report=str(child.get("late_report") or "at-once")))
+    return out or None
+
+
+def _end(row, event) -> None:
+    from . import firing
+
+    try:
+        firing.start_end(row, env=listeners.event_env(event))
+    except OSError as exc:
+        log.warning("child.not-ended launch=%s: %s", row.request_id, exc)
+        return
+    log.info("child.ending launch=%s child=%s on=%s", row.request_id, row.child,
+             event.event)
+
+
+def turn(event) -> None:
+    """The `turn` row: a child that lives until its report ends with its turn."""
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = listeners.claim(event, conn)
+    finally:
+        conn.close()
+    if row is not None and row.child_of and row.lifetime == UNTIL_REPORT:
+        _end(row, event)
+    return None
+
+
+def _children_of(row, conn, child: str | None = None) -> list:
+    from . import live, store
+
+    ids = [sid for sid, _ in store.session_ids(conn, row.request_id)]
+    rows = store.children_of(conn, [row.session_id or "", *ids], child=child)
+    return [r for r in rows if live.alive(r)]
+
+
+def invocation(event) -> None:
+    """The `invocation` row: an until-report child ends with its invocation."""
+    from . import firing
+
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = listeners.claim(event, conn)
+        found = [] if row is None else _children_of(row, conn, getattr(event, "child", None))
+    finally:
+        conn.close()
+    for child_row in found:
+        if child_row.lifetime == UNTIL_REPORT \
+                and firing.duty_of(child_row).get("invocation") == event.invocation:
+            _end(child_row, event)
+    return None
+
+
+def gone(event) -> None:
+    """The `gone` row: a parent's end ends each of its children still running."""
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = listeners.claim(event, conn)
+        found = [] if row is None else _children_of(row, conn)
+    finally:
+        conn.close()
+    for child_row in found:
+        _end(child_row, event)
+    return None
+
+
+__all__ = ["PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "gone", "granted_names", "invocation",
+           "prompt", "recent_turns_wanted", "trigger_problem", "turn", "wait_ms"]

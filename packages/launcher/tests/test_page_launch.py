@@ -567,7 +567,14 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
     if row.type in ("int", "float"):
         return 3, {}
     if row.values:
-        return next(v for v in row.values if v != row.default), {}
+        # One that every harness's row of the name takes, where there is one, so a
+        # [defaults] value is no error for another harness: Muse's effort takes none,
+        # Claude's doesn't.
+        others = [catalog.row(harness, row.name) for harness in catalog.HARNESSES]
+        values = [v for v in row.values if v != row.default]
+        shared = [v for v in values
+                  if all(o is None or not o.values or v in o.values for o in others)]
+        return (shared or values)[0], {}
     if row.name == catalog.EXTRA:
         return ["--verbose"], {}
     if row.type == "list" or row.repeatable:
@@ -583,10 +590,20 @@ def _every_module_but_projects(name: str) -> bool:
     return name != "projects"
 
 
+def _has_other_value(harness: str, name: str) -> bool:
+    """Whether a value other than the row's default exists: not for an enum whose one
+    value is its default."""
+    found = catalog.row(harness, name)
+    return not (found.values and set(found.values) <= {found.default})
+
+
 EVERY_ROW = [(harness, name, layer)
              for harness in catalog.HARNESSES
+             if catalog.load(harness).launched_by != "person"
              for name in catalog.offered(harness, _every_module_but_projects)
              if name not in ("harness", "project")
+             if name != catalog.EXTRA or catalog.passes_on(harness)
+             if _has_other_value(harness, name)
              for layer in ("defaults", "seat")
              if not (layer == "defaults" and name in presets.PER_SEAT)]
 
@@ -607,7 +624,7 @@ def test_every_row_a_layer_sets_is_kept_as_filled_and_left_out_when_emptied(
     (work / "b").mkdir()
     value, beside = _sample(catalog.row(harness, name), work)
     rows = {name: value, **beside}
-    defaults = {} if {"cwd", "scratch"} & set(rows) else {"cwd": str(work)}
+    defaults = {} if set(presets.PLACE_ROWS) & set(rows) else {"cwd": str(work)}
     seat = {"harness": harness}
     (defaults if layer == "defaults" else seat).update(rows)
     write_presets("[defaults]\n" + "".join(f"{k} = {catalog.toml_literal(v)}\n" for k, v in defaults.items())
@@ -721,13 +738,13 @@ def _presets_names(module) -> set[str]:
             and isinstance(node.value, ast.Name) and node.value.id == "presets"}
 
 
-def test_the_presets_file_is_written_only_through_save_and_remove():
+def test_the_presets_file_is_written_only_through_the_preset_api():
     readers = {"read", "check", "layered", "harness_of", "Request", "Presets", "Preset",
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
                "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
-               "PresetChanged"}
-    writers = {"save", "remove"}
+               "PresetChanged", "PLACE_ROWS", "ChildTable", "typed_child_values"}
+    writers = {"save", "remove", "save_child", "remove_child"}
     for module in (page, pagehandlers):
         text = Path(module.__file__).read_text(encoding="utf-8")
         assert "presets.toml" not in text and "presets.path" not in text, module.__name__
@@ -767,6 +784,19 @@ def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):
     assert said["expires_at"].endswith("Z")
     # The preview starts and writes nothing of the launch.
     assert harness.runs() == [] and row(rid) is None
+
+
+def test_a_preview_names_what_the_launch_takes_out_of_the_harness_env(work):
+    grok = previewed({"values": {"harness": "grok", "target": "terminal", "cwd": str(work)}})
+    assert grok["harness"] == "grok" and grok["argv"][:1] == ["grok"]
+    assert grok["removes"] == ["GROK_SANDBOX"]
+    claude = previewed({"values": {"harness": "claude", "target": "terminal", "cwd": str(work)}})
+    assert claude["harness"] == "claude" and claude["removes"] == []
+
+
+def test_every_preview_answer_holds_each_key_the_page_declares():
+    assert list(pagehandlers._previewed()) == list(page.PREVIEW)
+    assert page.PREVIEW["removes"].type == "list"
 
 
 def test_a_value_the_page_sends_overrides_the_preset_even_the_shipped_default(work, harness):
@@ -1086,7 +1116,7 @@ def test_a_request_leaving_out_the_only_place_is_refused_no_cwd(work, harness):
 def test_a_launch_past_its_wait_is_recorded_timed_out(work):
     release = threading.Event()
 
-    def slow(request):
+    def slow(request, **kw):
         release.wait(30)
 
     path = request_file(typed={"target": "headless", "cwd": str(work), "brief": BRIEF})
@@ -1109,7 +1139,7 @@ def test_a_request_file_that_cant_be_read_is_recorded(monkeypatch):
 
 
 def test_an_unexpected_failure_names_only_its_class(work):
-    def broken(request):
+    def broken(request, **kw):
         raise RuntimeError("/home/someone/private")
 
     request_file(typed={"target": "headless", "cwd": str(work), "brief": BRIEF})

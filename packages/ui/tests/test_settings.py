@@ -523,6 +523,32 @@ def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
         shell.close()
 
 
+def test_the_times_route_answers_the_zone_and_clock_the_document_carries(site):
+    from moxi_dev.testing import time_settings
+    from moxi_ui.snapshot import ModuleSnapshot
+    from test_snapshot import _serve
+
+    assert {route.path: route for route in PAGE.routes}["/api/times"].kind == "read"
+    shell, thread = _serve(snapshot=ModuleSnapshot(cwd=Layout("ui").runtime_dir(),
+                                                   dirs=[str(site)]))
+    try:
+        session_id, key = shell.sessions.store.mint()
+        browser = [f"Cookie: moxi-ui={session_id}", f"X-Moxi-Key: {key}",
+                   "Sec-Fetch-Site: same-origin", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty"]
+        port = shell.listeners.port
+        time_settings("Asia/Kolkata", "12-hour")
+        assert _request(port, "GET", "/m/ui/api/times", browser) == (
+            200, {"zone": "Asia/Kolkata", "clock": "12-hour"})
+        time_settings("America/Chicago", "24-hour")
+        assert _request(port, "GET", "/m/ui/api/times", browser) == (
+            200, {"zone": "America/Chicago", "clock": "24-hour"})
+        assert _request(port, "GET", "/m/ui/api/times", browser[:1] + browser[2:])[0] == 403
+    finally:
+        shell.stop()
+        thread.join(15)
+        shell.close()
+
+
 # --- locked settings ---------------------------------------------------------------------
 
 LOCKED_TEXT = "{} {} is locked for this run of the shell, so it can't be changed from a page"

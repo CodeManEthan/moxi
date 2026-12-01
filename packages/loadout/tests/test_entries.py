@@ -13,6 +13,7 @@ from pathlib import Path
 import loadout_kit as kit
 import pytest
 
+from moxi import paths as core_paths
 from moxi_loadout import entries, harness, install, ledger, stores
 from moxi_loadout.planner import Scope
 
@@ -442,6 +443,7 @@ def test_no_lock_file_lands_in_a_harness_home(lo):
 
 def test_a_tilde_in_claude_config_dir_puts_settings_and_mcp_file_under_the_home(
         lo, monkeypatch, tmp_path):
+    monkeypatch.setattr(core_paths, "_WINDOWS", False)
     home = Path(os.environ["HOME"])
     work = tmp_path / "work"
     work.mkdir()

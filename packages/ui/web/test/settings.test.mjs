@@ -259,11 +259,11 @@ test("More names the groups in order, then the keys with no group, in lower case
     key("index.workers", "int", 0, 0, { label: "Processes", group: "Reading" }),
     key("prices.url", "string", "u", "u", { label: "Where the price file comes from", group: "Prices" }),
     key("skills.form", "enum", "link", "auto", { label: "How skills are placed" }),
-    key("harnesses", "list", [], [], { label: "Harness folders" }),
+    key("harnesses", "list", [], [], { label: "Harnesses" }),
     key("bare.key", "int", 2, 1),
   ];
   assert.deepEqual(moreWords(more), {
-    text: "6 settings: prices, reading, how skills are placed, harness folders, bare.key", changed: "2 changed" });
+    text: "6 settings: prices, reading, how skills are placed, harnesses, bare.key", changed: "2 changed" });
 });
 
 test("a group is drawn once, gathering its keys in file order wherever they sit in the file", () => {
