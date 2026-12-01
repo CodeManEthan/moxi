@@ -17,6 +17,27 @@
 
 ## 0.2.10 (unreleased)
 
+- A prompt's hold takes `timed` (up to its seconds) and `none` with a report, beside
+  `until-report`. A report's delivery is `with-prompt` or `while-running`; a late
+  `with-prompt` report goes `at-once`, to the next prompt, or to the log only, by its
+  `late_report`. `Fired` carries both, and wire method `invocation.register`
+  (`Session.register_invocation`) registers a firing made outside a prompt.
+- A fork request may carry a tool list (`Session.fork(tools=)`), enforced on the
+  fork's agent id by turns' tool-list guard; the Claude runner is 0.3.9. A lapsed
+  round (or a cancel whose stop fails) keeps that list while the fork's agent still
+  runs: it drops only when the agent's own round ends. The runner's tool-call catch
+  counts a fork's tool-list guard too, so a fork agent's call fails closed there as
+  the session's own list does. A fresh fork request may carry a model
+  (`Session.fork(model=)`), which the runner passes to the fresh subagent's spawn.
+- The fork request takes a `name` and a fresh start (`Session.fork(name=, fresh=,
+  report=)`): the runner labels the agent with the name and spawns a general
+  subagent for a fresh child, drops the engine's notice of a checked child fork's
+  round, and holds that round's completion until the endpoint explicitly accepts,
+  retries, or retires its answer. A refusal goes back only after the held completion
+  hook returns. Duplicate reports replay the same decision without placing the answer
+  twice. A nothing-found answer with delivery on travels on every route.
+- A prompt listener row may ask for the session's recent turns (`recent_turns`
+  option); on Claude Code the runner reads them from the session's messages.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A listed `moxi turns report` command now accepts its report as one single-quoted
   argument, including multi-line text and backticked references. Other shell commands
@@ -212,7 +233,7 @@
 - The endpoint's first line and each `guards` line carry `guards_ok`, whether turns'
   config read, and `stand_in`, the facts whose stand-ins the runner applies. An
   `/ask/guard` call may carry `transcript_path` at either step.
-- The Claude Code runner (0.3.4) guards headless runs (`claude -p`, scheduled jobs, SDK
+- The Claude Code runner (0.3.7) guards headless runs (`claude -p`, scheduled jobs, SDK
   runs): it spawns the endpoint with `--guards-only`, reads the record, and judges tool
   calls and permission asks by the table as in an interactive session; turn reports,
   Stop, ready, after-tool and usage still pass with no trip. A call the pre-table rule
