@@ -654,7 +654,7 @@ function heard(next: Reach): void {
   reach = next;
   const band = document.getElementById("moxi-band");
   if (band === null) return;
-  const text = bandText(reach, location.hostname, lastAnswered);
+  const text = bandText(reach, location.hostname, lastAnswered, times);
   band.textContent = text;
   band.hidden = text === "";
 }

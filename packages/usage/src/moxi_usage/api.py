@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 7, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 8, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -16,6 +16,9 @@ usage with `interface=5`. Interface 6 is interface 5 plus the room answer, marke
 with `interface=6`. Interface 7 is interface 6 plus `STATE_HOME_ENV`, the name of the
 variable that moves usage's state root. A caller that gives usage a separate state root
 loads usage with `interface=7`.
+Interface 8 adds `session_roots` to the three session transcript reads: a mapping from
+harness name to the root that launch recorded. A caller that reads a session under a
+recorded root loads usage with `interface=8`.
 
 Model facts (`moxi_usage.models`):
 
@@ -143,7 +146,7 @@ Reports (`moxi_usage.reports`):
   tz=None, fresh=True, session=None, by=None, agent=None, folder=None)`: tokens and
   cost from the token index, `kind` one of `KINDS` (`daily`, `monthly`, `sessions`,
   `models`, `projects`, `session`, `terms`, `requests`), as a `Report`. With `fresh` the
-  index's pass runs first. `tz` is the zone days are cut in, local time when None.
+  index's pass runs first. `tz` is the zone days are cut in, the shown zone when None.
   Under interface 2, `work_dir` is a folder's whole path and keeps the files whose `cwd`
   it is, whatever project key they carry, and the `projects` kind with `by="folder"`
   groups by `cwd` alone. `project` and `work_dir` each take one key or a sequence of

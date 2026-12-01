@@ -201,7 +201,9 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
         "/api/status kept[].copy", "/api/job outcome.kept[].target",
         "/api/job outcome.kept[].copy", "/api/replace-preview target",
         "/api/replace-preview kept_in", "/api/replace-preview skipped[].path",
-        "/api/status strays[].path", "/api/job outcome.strays[].path"}
+        "/api/status strays[].path", "/api/job outcome.strays[].path",
+        "/api/status codex_skills[].path", "/api/job outcome.codex_skills[].path",
+        "/api/view codex_skills[].path"}
     for said in ("/api/status problem", "/api/status rows[].reason", "/api/status rows[].name",
                  "/api/status rows[].scope", "/api/status lines[]", "/api/status notes[]",
                  "/api/list items[].source", "/api/list items[].scope",
@@ -220,7 +222,10 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
                  "/api/folder uncommitted[]", "/api/folder unlisted[].name",
                  "/api/status kept[].id", "/api/status kept[].back",
                  "/api/job outcome.kept[].id", "/api/job outcome.kept[].back",
-                 "/api/replace-preview problem", "/api/replace-preview diff"):
+                 "/api/replace-preview problem", "/api/replace-preview diff",
+                 "/api/status codex_skills[].description",
+                 "/api/job outcome.codex_skills[].description",
+                 "/api/view codex_skills[].description"):
         assert marks[said] == "redact", said
     plain = {"/api/view harnesses[]", "/api/view harness_names.*",
              "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
@@ -243,7 +248,9 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
              "/api/status kept[].how", "/api/job outcome.kept[].how",
              "/api/replace-preview case",
              "/api/replace-preview others", "/api/replace-preview label",
-             "/api/replace-preview lines", "/api/replace-preview skipped[].why"}
+             "/api/replace-preview lines", "/api/replace-preview skipped[].why",
+             "/api/status codex_skills[].name", "/api/job outcome.codex_skills[].name",
+             "/api/view codex_skills[].name"}
     assert not plain & set(marks)
 
 
@@ -436,6 +443,18 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     assert "claude" in body["harnesses"]
     assert body["home"] == str(paths.home())
     assert body["folder"] == str(lo)
+    assert body["codex_skills"] == status["codex_skills"] == []
+
+
+def test_view_and_status_give_the_skills_codex_brings_itself(lo):
+    from moxi_loadout import harness
+
+    skill_dir = harness.codex_home() / "skills" / ".system" / "atlas"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: atlas\ndescription: Maps.\n---\n")
+    given = [{"name": "atlas", "path": str(skill_dir), "description": "Maps."}]
+    assert read("/api/view")["codex_skills"] == given
+    assert read("/api/status")["codex_skills"] == given
 
 
 def test_view_notes_a_difference_from_the_terminal_in_the_pages_words(

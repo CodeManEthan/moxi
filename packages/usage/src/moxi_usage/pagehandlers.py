@@ -22,7 +22,7 @@ is logged once per class, every session of that answer has a null name, start an
 `known`, and the answer still goes out.
 Every report is read with `fresh=False`, so a read never runs a pass and never waits on
 the index's lock; its `index.note` says it read the index as it is. Each report's answer, the
-status, the limits and an opened window carry `today`, the page server's local date. Where the API's
+status, the limits and an opened window carry `today`, the page server's date in the shown zone. Where the API's
 answer holds a map with open keys, the cut turns it into a list of `{name, value}` rows
 (a report's `filters`, a lane's `held_reasons`, the dollar figures `limits.dollars`
 finds in a window's `extra`) or leaves it out (a price's `source`, any lane fact not
@@ -168,7 +168,11 @@ def _index(found: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _today() -> dt.date:
-    return dt.date.today()
+    import time
+
+    from moxi import times
+
+    return dt.date.fromisoformat(times.day(time.time()))
 
 
 def _home() -> str | None:
@@ -608,8 +612,8 @@ def models(call: Any) -> dict[str, Any]:
 
 
 def cost(call: Any) -> dict[str, Any]:
-    """`GET /api/cost`: today and the six days before it, by day and model, in the page
-    server's local zone; `today` names the last of them."""
+    """`GET /api/cost`: today and the six days before it, by day and model, in the zone
+    the page server shows times in; `today` names the last of them."""
     today = _today()
     since = today - dt.timedelta(days=COST_DAYS - 1)
     answer = _read("daily", {}, since=since.isoformat())

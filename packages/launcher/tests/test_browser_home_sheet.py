@@ -293,6 +293,37 @@ def test_edit_opens_the_sheet_and_save_writes_the_preset(page, shell, preset_fil
     expect(piece.locator("[data-panel]")).to_be_visible()
 
 
+def test_a_completed_save_keeps_focus_in_a_palette_opened_during_its_presets_read(page, preset_file):
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "project", "proj-a")
+    open_group(sheet, "model")
+    sheet.locator('[data-row="model"] input').fill("opus")
+    kit.hold_next_presets_read(page)
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+
+    menu = open_palette(piece, "seat")
+    find = menu.locator(".find")
+    kit.release_presets_read(page)
+    expect(find).to_be_focused()
+
+
+def test_a_completed_remove_keeps_focus_in_a_palette_opened_during_its_presets_read(page, preset_file):
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "seat", "planner")
+    remove = sheet.locator('[data-act="remove"]')
+    remove.click()
+    expect(sheet.locator(".askrm")).to_be_visible()
+    kit.hold_next_presets_read(page)
+    remove.click()
+    expect(sheet).to_have_count(0)
+
+    menu = open_palette(piece, "project")
+    find = menu.locator(".find")
+    kit.release_presets_read(page)
+    expect(find).to_be_focused()
+
+
 def test_a_refusal_sits_under_its_row_and_a_changed_table_offers_reopen(page, preset_file):
     piece = kit.open_home(page)
     sheet = open_sheet(piece, "project", "proj-a")

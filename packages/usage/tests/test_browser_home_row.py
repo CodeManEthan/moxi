@@ -121,9 +121,10 @@ def steady(ui_shells):
     return shell
 
 
-def home_of(ui_contexts, shell):
-    """A signed-in page on `shell`'s Home that keeps what each row reports."""
-    context = ui_contexts(shell)
+def home_of(ui_contexts, shell, times=None):
+    """A signed-in page on `shell`'s Home that keeps what each row reports; with `times`,
+    one of ui's time arrangements (`ui_times`), in it."""
+    context = ui_contexts(shell) if times is None else times.context(shell)
     context.add_init_script(NEEDS)
     page = context.pages[0]
     page.goto("/m/ui/")
@@ -155,8 +156,9 @@ def _expect_shown(page, keys: list[str]) -> None:
 
 # --- at the desk ---------------------------------------------------------------------------
 
-def test_a_limit_filling_before_its_reset_leads_the_row_and_needs_the_user(filling, ui_contexts):
-    page = home_of(ui_contexts, filling)
+def test_a_limit_filling_before_its_reset_leads_the_row_and_needs_the_user(filling, ui_contexts,
+                                                                          ui_times):
+    page = home_of(ui_contexts, filling, ui_times)
     line = _line(page, USAGE)
     expect(line.locator(".label")).to_have_text("Usage")
     expect(line.locator(".fact")).to_have_text(
@@ -168,10 +170,12 @@ def test_a_limit_filling_before_its_reset_leads_the_row_and_needs_the_user(filli
     expect(_home(page).get_by_text(SENTENCE)).to_have_count(0)
     _expect_shown(page, [USAGE, HEALTH])
     assert page.evaluate("window.homeNeeds")["moxi-usage-row"] == 40
+    ui_times.check(line)
 
 
-def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady, ui_contexts):
-    page = home_of(ui_contexts, steady)
+def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady, ui_contexts,
+                                                                        ui_times):
+    page = home_of(ui_contexts, steady, ui_times)
     line = _line(page, USAGE)
     expect(line.locator(".fact")).to_have_text(re.compile(rf"^Claude 5-hour 30%, resets {WHEN} · weekly 60%$"))
     expect(line.locator(".fact .heavy")).to_have_count(0)
@@ -179,6 +183,7 @@ def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady,
     expect(_home(page).get_by_text(SENTENCE)).to_be_visible()
     _expect_shown(page, [USAGE, HEALTH])
     assert page.evaluate("window.homeNeeds")["moxi-usage-row"] == 0
+    ui_times.check(line)
 
 
 def test_a_click_on_the_usage_row_opens_usages_page(filling, ui_contexts):
@@ -257,12 +262,14 @@ def test_the_gateway_reaches_the_summary_and_no_other_usage_route(gw):
     assert phone.post("/m/usage/api/pass", {})[0] == 404
 
 
-def test_the_phone_shows_the_usage_row(gw, ui_browser):
+def test_the_phone_shows_the_usage_row(gw, ui_browser, ui_times):
     kit = phone_kit()
     shell, bridge = gw
+    ui_times.apply(shell)
     browser = bridge.launch(ui_browser.browser_type)
     try:
-        context = browser.new_context(**kit.PhoneBridge.context_args(ui_browser.browser_type.name))
+        context = browser.new_context(**kit.PhoneBridge.context_args(ui_browser.browser_type.name,
+                                                                     **ui_times.context_args))
         context.set_default_timeout(pytest.importorskip("moxi_ui.testing").WAIT_MS)
         page = kit.pair_page(context, shell)
         line = _line(page, USAGE)
@@ -273,5 +280,6 @@ def test_the_phone_shows_the_usage_row(gw, ui_browser):
         # Home draws it as the desk does, a link to usage's page.
         expect(line).to_have_attribute("href", "/m/usage/")
         _expect_shown(page, [USAGE, HEALTH])
+        ui_times.check(line)
     finally:
         browser.close()

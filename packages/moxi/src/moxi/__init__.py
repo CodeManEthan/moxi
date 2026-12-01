@@ -8,3 +8,7 @@ and sets the mark when it didn't, so every process a Moxi program starts carries
 from . import _mark
 
 _mark.note()
+
+from . import _guard  # noqa: E402 -- the start snapshot exists before the hook is armed
+
+_guard.install()

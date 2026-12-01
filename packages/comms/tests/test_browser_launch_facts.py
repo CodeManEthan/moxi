@@ -18,7 +18,9 @@ import importlib.util
 import json
 import re
 import sys
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -26,7 +28,7 @@ from playwright.sync_api import expect
 import roster_kit
 from roster_kit import holding
 from test_browser_page import (  # noqa: F401 -- `page_shell` is a fixture the tests take
-    _PUSHED, PAGE, T, LauncherStub, agent, bound, iso_in, needs_launcher, open_page, page_shell, running_entry,
+    _PUSHED, PAGE, T, LauncherStub, agent, bound, iso_in, needs_launcher, page_shell, running_entry,
 )
 from test_reply_enforcement import PLANNER, REVIEWER, P, R
 
@@ -78,13 +80,13 @@ def open_agent(root: Any, name: str) -> None:
 
 @needs_launcher
 def test_the_session_line_names_the_model_and_effort_the_launch_was_started_with(
-        page_shell, rig, ui_contexts):
+        page_shell, rig, ui_contexts, ui_times):
     planner = rig.shim(**PLANNER)
     reviewer = rig.shim(**REVIEWER)
     bound(rig, P, R)
     shell = page_shell()
     roster_kit.current(shell, holding([P, R]))
-    _, root, _ = open_page(shell, ui_contexts, [
+    _, root, _, _ = open_watched(shell, ui_times.context, [
         running_entry("r-planner", planner.session_id, "planner's session", slot_number="3",
                       project="atlas-api", waits=1, covered=True, model="opus", effort="high"),
         running_entry("r-reviewer", reviewer.session_id, "review pass", slot_number="4",
@@ -98,12 +100,14 @@ def test_the_session_line_names_the_model_and_effort_the_launch_was_started_with
     # carries its day word.
     expect(opened_line(root, P, "cache")).to_have_text(
         re.compile(rf"^warm until (?:tomorrow )?{T} · kept warm while 1 agent works$"))
+    ui_times.check(target=opened_line(root, P, "cache"))
 
     # A launch that gives no model and no effort: neither shows.
     open_agent(root, R)
     expect(opened_line(root, R, "session")).to_have_text("review pass · claude")
     expect(opened_line(root, R, "cache")).to_have_text(
         re.compile(rf"^warm until (?:tomorrow )?{T}$"))
+    ui_times.check(target=opened_line(root, R, "cache"))
 
 
 def test_without_launcher_nothing_of_the_launch_shows_and_nothing_asks_it(
@@ -149,10 +153,14 @@ def test_a_read_of_launcher_failing_after_a_good_one_leaves_no_launch_fact(
     expect(agent(root, P)).not_to_have_attribute("where", "slot 3 · atlas-api")
 
 
-def clock_of(page: Any, at: str) -> str:
-    """The launcher time `at` as the page words a time of day, in the browser's zone."""
-    return page.evaluate("""(at) => new Date(Date.parse(at))
-      .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })""", at)
+def clock_of(at: str, ui_times: Any) -> str:
+    """The launcher time `at` in the shell's shown zone and clock."""
+    shown = datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone(
+        ZoneInfo(ui_times.zone))
+    if ui_times.clock == "24-hour":
+        return f"{shown.hour:02d}:{shown.minute:02d}"
+    hour = shown.hour % 12 or 12
+    return f"{hour}:{shown.minute:02d} {'AM' if shown.hour < 12 else 'PM'}"
 
 
 def read_again(page: Any, stub: "FailingLauncher", sessions: list[dict] | None = None, *,
@@ -168,7 +176,7 @@ def read_again(page: Any, stub: "FailingLauncher", sessions: list[dict] | None =
 
 @needs_launcher
 def test_the_cache_line_ends_in_the_next_keep_alive_and_nothing_stale_stays(
-        page_shell, rig, ui_contexts):
+        page_shell, rig, ui_contexts, ui_times):
     planner = rig.shim(**PLANNER)
     reviewer = rig.shim(**REVIEWER)
     bound(rig, P, R)
@@ -185,7 +193,7 @@ def test_the_cache_line_ends_in_the_next_keep_alive_and_nothing_stale_stays(
     first = covered(next_keep_alive_at=iso_in(5 * 60))
     plain = running_entry("r-reviewer", reviewer.session_id, "review pass", slot_number="4",
                           project="kestrel-web")
-    page, root, stub, _ = open_watched(shell, ui_contexts, [first, plain])
+    page, root, stub, _ = open_watched(shell, ui_times.context, [first, plain])
     # not covered: launcher sends null, and the line keeps its words alone
     open_agent(root, R)
     expect(opened_line(root, R, "cache")).to_have_text(re.compile(rf"^warm until (?:tomorrow )?{T}$"))
@@ -194,7 +202,8 @@ def test_the_cache_line_ends_in_the_next_keep_alive_and_nothing_stale_stays(
     # a time past midnight carries its day word
     expect(cache).to_have_text(re.compile(
         rf"^warm until (?:tomorrow )?{T} · kept warm while 1 agent works, next keep-alive "
-        rf"(?:tomorrow )?{re.escape(clock_of(page, first['next_keep_alive_at']))}$"))
+        rf"(?:tomorrow )?{re.escape(clock_of(first['next_keep_alive_at'], ui_times))}$"))
+    ui_times.check(target=cache)
 
     # a time already come: the nudge goes at keep-warm's next ask
     read_again(page, stub, [covered(next_keep_alive_at=iso_in(-60)), plain])

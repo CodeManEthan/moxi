@@ -3,13 +3,11 @@
 // it is connected and the document shows, pauses it while the document is hidden, and
 // closes it when it is removed.
 
-import type { ApiResult } from "/m/ui/client.js";
+import type { ApiResult, Times } from "/m/ui/client.js";
 
 import { factsReport, parseGiven } from "./facts-model.ts";
 import type { Given, Report } from "./facts-model.ts";
 import { Feed } from "./feed.ts";
-import { LOCAL } from "./words.ts";
-import type { Clock } from "./words.ts";
 
 /** How often `/api/repos` is read again while the document shows, in milliseconds. */
 export const READ_EVERY_MS = 60_000;
@@ -33,7 +31,7 @@ export class FactsReads {
   #feed: Feed;
   #onReport: (detail: Report | null) => void;
   #repeat: Repeat;
-  #clock: Clock;
+  #times: Times;
   #stop: (() => void) | null = null;
   #given: Given[] = [];
   #open: string | null = null;
@@ -42,11 +40,11 @@ export class FactsReads {
   #closed = false;
 
   constructor(read: () => Promise<ApiResult>, onReport: (detail: Report | null) => void,
-              { repeat = repeatTimer, wait, clock = LOCAL }:
-              { repeat?: Repeat; wait?: (ms: number) => Promise<void>; clock?: Clock } = {}) {
+              { repeat = repeatTimer, wait, times }:
+              { repeat?: Repeat; wait?: (ms: number) => Promise<void>; times: Times }) {
     this.#onReport = onReport;
     this.#repeat = repeat;
-    this.#clock = clock;
+    this.#times = times;
     this.#feed = new Feed(read, () => this.#report(), wait === undefined ? {} : { wait });
   }
 
@@ -87,7 +85,7 @@ export class FactsReads {
     const feed = this.#feed;
     if (this.#closed || feed.loading) return;
     const good = feed.failure === null && !feed.gone ? feed.value : null;
-    const detail = factsReport(good, this.#given, this.#open, { clock: this.#clock });
+    const detail = factsReport(good, this.#given, this.#open, { times: this.#times });
     const text = JSON.stringify(detail);
     if (text === this.#last) return;
     this.#last = text;

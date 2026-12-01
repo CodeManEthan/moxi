@@ -131,7 +131,7 @@ line = "Globs of ignored files rounds may remove with a build's worktree. Any ot
 [defaults.batches_at_once]
 type = "int"
 default = 1
-doc = "How many batches a project's merge queue may run at once by stacking each new batch on the newest candidate. A whole number, at least 1. At 1, batches run one at a time. Split halves run by their own rule and do not count against this limit."
+doc = "How many batches a project's merge queue may run at once by stacking each new batch on the newest candidate. A whole number, at least 1. At 1, batches run one at a time. Source groups rebuilt from an ended batch run by their own rule and do not count against this limit."
 read = "use"
 label = "Merge-queue batches that may run at once"
 line = "At least 1. At 1, batches run one at a time."

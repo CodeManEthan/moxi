@@ -2,12 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { openedLimit, openedRow, readingKey, windowPath } from "../src/window-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 /** UTC, 24-hour: the same words in any zone. */
-const CLOCK = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const CLOCK = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const NOW = at("2026-11-08T19:10:00Z");
 

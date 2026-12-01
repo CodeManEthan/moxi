@@ -56,6 +56,13 @@ def own_shell(ui_shells, ui_shell_options, ui_contexts):
     return shell, ui_contexts(shell).pages[0]
 
 
+@pytest.fixture
+def own_times_shell(ui_shells, ui_shell_options, ui_contexts, ui_times):
+    """`own_shell` in one of ui's time arrangements (`ui_times`)."""
+    shell = ui_shells(**ui_shell_options)
+    return shell, ui_times.context(shell).pages[0]
+
+
 def expect_overview_alone(panel) -> None:
     """While nothing is counted the strip holds Overview alone, with no `+ Open…`, no
     meter and no status line."""
@@ -89,8 +96,9 @@ def test_with_no_index_this_usage_reads_overview_gives_the_command(own_shell, ol
     expect(band_of(panel)).to_have_attribute("data-kind", "fill")
 
 
-def test_an_index_with_no_request_says_what_usage_reads_and_reads_sessions_now(own_shell):
-    shell, page = own_shell
+def test_an_index_with_no_request_says_what_usage_reads_and_reads_sessions_now(
+        own_times_shell, ui_times):
+    shell, page = own_times_shell
     build_index(shell)
     panel = open_page(page)
     block = panel.locator("[data-part=nothing]")
@@ -107,10 +115,12 @@ def test_an_index_with_no_request_says_what_usage_reads_and_reads_sessions_now(o
     expect(panel.get_by_role("tab")).to_have_count(5)
     expect(status_of(panel).locator(".last")).to_have_text(
         re.compile(rf"^Sessions read today {TIME}, 1 file$"))
+    ui_times.check(page.locator("#moxi-panel"))
 
 
-def test_a_harness_the_pass_could_not_read_is_said_in_the_band_with_read_again(own_shell):
-    shell, page = own_shell
+def test_a_harness_the_pass_could_not_read_is_said_in_the_band_with_read_again(
+        own_times_shell, ui_times):
+    shell, page = own_times_shell
     seed_plain(shell, *SESSIONS)
     run(shell, sys.executable, "-c", NOT_A_DIR)
     build_index(shell)
@@ -133,10 +143,11 @@ def test_a_harness_the_pass_could_not_read_is_said_in_the_band_with_read_again(o
         re.compile(rf"^Sessions read today {TIME}, 2 files$"))
     tab(panel, "Sessions").click()
     expect(band.locator("b")).to_have_text(re.compile(r"^Codex not read: "))
+    ui_times.check(page.locator("#moxi-panel"))
 
 
-def test_while_a_pass_runs_the_status_line_says_so_in_the_acts_place(own_shell):
-    shell, page = own_shell
+def test_while_a_pass_runs_the_status_line_says_so_in_the_acts_place(own_times_shell, ui_times):
+    shell, page = own_times_shell
     seed_plain(shell, SESSIONS[0])
     build_index(shell)
     seed_plain(shell, {"session": LATER, "project": "proj-b", "hours_ago": 1})
@@ -158,6 +169,7 @@ def test_while_a_pass_runs_the_status_line_says_so_in_the_acts_place(own_shell):
     expect(status).to_have_attribute("data-state", "up", timeout=30_000)
     expect(status.locator(".last")).to_have_text(re.compile(rf"^Sessions read today {TIME}, 2 files$"))
     expect(status.get_by_role("button", name="Read new sessions")).to_be_visible()
+    ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_a_stale_index_is_read_as_it_stands_while_a_pass_holds_its_lock(own_shell):

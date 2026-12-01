@@ -13,7 +13,7 @@ import json
 import sqlite3
 
 import pytest
-from conftest import wait_until, write_config
+from conftest import same_history_lines, wait_until, write_config
 
 from moxi_comms import archive, directory
 from moxi_comms.client import DaemonClient, DaemonError
@@ -170,7 +170,7 @@ def test_the_history_tool_reads_the_same_record_as_the_verb(older, rig):
     assert newest["text"] == "a new one" and newest["state"] != "archived"
     code, out = rig.cli(["history", "planner@proj-a", "--limit", "20"])
     assert code == 0, out
-    assert got.content[0].text.splitlines() == out.splitlines()
+    assert same_history_lines(got.content[0].text, out)
 
 
 def test_the_history_tool_pages_back_to_the_older_record_with_skip(older, rig):

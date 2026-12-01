@@ -7,6 +7,7 @@ import { OPTIONS as BUILD_OPTIONS } from "../../../../tools/web/build.mjs";
 import { manifest, OPTIONS } from "../gen.mjs";
 import { bandText } from "../src/gateway-model.ts";
 import { PUSH_URL } from "../src/push.ts";
+import { noRawTimes, timesFor } from "../src/times.ts";
 import {
   ANSWERED, AHEAD_MS, answeredAt, answerReach, CACHE, CLOCK, EARLIEST_MS, GATEWAY_HEADERS, handling, KEPT,
   navigationReach, offlineDocument, offlineInfo, ownHeaders, RETRY_MS, rootTimes, ZONE,
@@ -15,6 +16,7 @@ import {
 const ORIGIN = "https://gw.example.test";
 const url = (path) => new URL(path, ORIGIN);
 const tokens = JSON.parse(fs.readFileSync(new URL("../tokens.json", import.meta.url), "utf8"));
+const SHOWN = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
 
 test("the worker answers same-origin GETs and leaves the rest to the browser", () => {
   assert.equal(handling("GET", url("/m/ui/"), ORIGIN, "navigate"), "navigation");
@@ -89,8 +91,10 @@ test("the offline page says the case the worker saw and when the gateway last an
   assert.deepEqual(offlineInfo({ reach: "down", lastAnswered: "99999999999999" }), { reach: "down", last: null });
 
   const { reach, last } = offlineInfo({ reach: "down", lastAnswered: "1700000000123" });
-  assert.match(bandText(reach, "box.example.test", last), /answered, but Moxi isn't running or the gateway is off\. Moxi last answered at/);
-  assert.match(bandText("away", "box.example.test", null), /^Can't reach the computer \(box\.example\.test\)/);
+  const shown = bandText(reach, "box.example.test", last, SHOWN);
+  assert.match(shown, /answered, but Moxi isn't running or the gateway is off\. Moxi last answered at/);
+  noRawTimes(shown, "12-hour");
+  assert.match(bandText("away", "box.example.test", null, SHOWN), /^Can't reach the computer \(box\.example\.test\)/);
   assert.equal(RETRY_MS, 30_000);
 });
 

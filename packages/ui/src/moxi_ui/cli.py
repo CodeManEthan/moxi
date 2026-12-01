@@ -43,7 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from moxi import files
+from moxi import files, times
 from moxi.log import LOG_FILE_ENV
 from moxi.config import ConfigError
 from moxi.paths import Layout, python
@@ -651,7 +651,7 @@ def cmd_status(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
         say(json.dumps(report, sort_keys=True))
         return 0
     if info is not None:
-        say(f"shell: running, pid {info.pid}, {report['url']}, since {info.started_at}")
+        say(f"shell: running, pid {info.pid}, {report['url']}, since {times.moment(info.started_at)}")
     elif held:
         say("shell: starting or stopping")
     else:

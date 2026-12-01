@@ -13,6 +13,9 @@ atlas-api, and quill-mobile, which has no hooks.
   text's and the surface's tokens, and the warning colour only in a `Turn off` block: on
   its title, its rule, its commands and their `Copy` buttons, drawn in the drawing's colour;
   an opened repo's foot draws its two acts in the text's colour and its links dim.
+
+Each test that draws the list runs in both of `ui_times`' arrangements and checks the
+times it draws with `ui_times.check`; the first checks a break's time by its exact text.
 """
 
 from __future__ import annotations
@@ -43,7 +46,15 @@ def cast(ui_shell, hook_env, tmp_path_factory) -> dict:
 
 
 @pytest.fixture
-def page(cast, ui_contexts):
+def page(cast, ui_contexts, ui_times):
+    """The module's shell in one of the two time arrangements: every drawing of the list
+    says when it was read."""
+    return ui_times.context().pages[0]
+
+
+@pytest.fixture
+def bare_page(cast, ui_contexts):
+    """The module's shell, for a test whose page draws no time."""
     return ui_contexts().pages[0]
 
 
@@ -55,10 +66,13 @@ def press_each(buttons) -> None:
 
 # --- addresses --------------------------------------------------------------------------------
 
-def test_each_address_opens_what_it_names(cast, page):
+def test_each_address_opens_what_it_names(cast, page, ui_shell, ui_times):
     atlas, harbor = cast["atlas-api"], cast["harbor-infra"]
     panel = kit.open_page(page)
     expect(panel.locator("[data-group=repos] moxi-ui-row")).to_have_count(5)
+    when = kit.shown_when(kit.record_at(ui_shell, "demo/lint broke"), ui_times)
+    expect(kit.row(panel, cast["lumen-docs"])).to_have_attribute("lead", f"lint broke at {when}")
+    ui_times.check(panel)
     expect(panel.locator("[data-group=repos] moxi-ui-row[open]")).to_have_count(0)
     expect(panel.locator("[data-part=add-repo]")).to_have_count(0)
     # A project's repo is named by its key, and its project's repo with no hooks is on the
@@ -91,6 +105,7 @@ def test_each_address_opens_what_it_names(cast, page):
     panel = kit.open_page(page, "pieces")
     expect(panel.locator("[data-group=pieces] [data-action=show-pieces]")).to_have_attribute(
         "aria-expanded", "true")
+    ui_times.check(panel)
 
     for route, name in (("repo/nope", "nope"), ("project/no-such", "no-such")):
         panel = kit.open_page(page, route)
@@ -101,11 +116,12 @@ def test_each_address_opens_what_it_names(cast, page):
     kit.row(panel, atlas).locator("button[data-action=open]").click()
     expect(panel.locator("[data-line=unknown]")).to_have_count(0)
     page.wait_for_url("**/m/repo/repo/atlas-api")
+    ui_times.check(panel)
 
 
 # --- states -----------------------------------------------------------------------------------
 
-def test_reading_shows_after_a_moment_and_goes_once_the_read_is_in(cast, page):
+def test_reading_shows_after_a_moment_and_goes_once_the_read_is_in(cast, page, ui_times):
     held = []
     page.route(REPOS, lambda route: held.append(route))
     page.goto("/m/repo/")
@@ -120,9 +136,10 @@ def test_reading_shows_after_a_moment_and_goes_once_the_read_is_in(cast, page):
     expect(section).to_have_attribute("data-state", "up")
     expect(section.locator("[data-line=reading]")).to_have_count(0)
     expect(panel.locator("[data-group=repos] moxi-ui-row")).to_have_count(5)
+    ui_times.check(panel)
 
 
-def test_a_read_that_fails_keeps_the_last_value_dim_with_no_acts(cast, page):
+def test_a_read_that_fails_keeps_the_last_value_dim_with_no_acts(cast, page, ui_times):
     panel = kit.open_page(page)
     section = panel.locator("section[data-part=page]")
     expect(panel.locator("[data-group=repos] [data-action=add-repo]")).to_have_count(1)
@@ -134,23 +151,25 @@ def test_a_read_that_fails_keeps_the_last_value_dim_with_no_acts(cast, page):
     expect(panel.locator("[data-group=repos] moxi-ui-row")).to_have_count(5)
     for act in ("add-repo", "add"):
         expect(panel.locator(f"[data-group] [data-action={act}]")).to_have_count(0)
+    ui_times.check(panel)
     # The next read that works brings the acts back.
     page.unroute(REPOS)
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(section).to_have_attribute("data-state", "up")
     expect(panel.locator("[data-group=repos] [data-action=add-repo]")).to_have_count(1)
+    ui_times.check(panel)
 
 
-def test_the_listings_error_stands_in_the_verdicts_place(cast, page):
+def test_the_listings_error_stands_in_the_verdicts_place(cast, bare_page):
     detail = "repo's list can't be read: it isn't JSON"
 
     def failing(route):
         value = route.fetch().json()
         route.fulfill(json={**value, "state": "error", "detail": detail, "repos": []})
 
-    page.route(REPOS, failing)
-    page.goto("/m/repo/")
-    panel = page.locator(kit.PANEL)
+    bare_page.route(REPOS, failing)
+    bare_page.goto("/m/repo/")
+    panel = bare_page.locator(kit.PANEL)
     section = panel.locator("section[data-part=page]")
     expect(section).to_have_attribute("data-state", "error")
     expect(section.locator("[data-group=hooks] [data-line=error]")).to_have_text(detail)
@@ -158,19 +177,19 @@ def test_the_listings_error_stands_in_the_verdicts_place(cast, page):
     expect(panel.locator("[data-group=repos]")).to_have_count(0)
 
 
-def test_a_404_draws_nothing(cast, page):
-    page.route(REPOS, lambda route: route.fulfill(status=404, body="not found"))
-    page.goto("/m/repo/")
-    panel = page.locator(kit.PANEL)
+def test_a_404_draws_nothing(cast, bare_page):
+    bare_page.route(REPOS, lambda route: route.fulfill(status=404, body="not found"))
+    bare_page.goto("/m/repo/")
+    panel = bare_page.locator(kit.PANEL)
     panel.wait_for(state="attached")
-    page.wait_for_timeout(1000)
+    bare_page.wait_for_timeout(1000)
     expect(panel.locator("section[data-part=page]")).to_have_count(0)
 
 
 # --- widths -----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("width", [1280, 400])
-def test_every_part_fits_the_width(cast, page, ui_width_check, width):
+def test_every_part_fits_the_width(cast, page, ui_width_check, ui_times, width):
     page.set_viewport_size({"width": width, "height": 900})
     panel = kit.open_page(page)
     press_each(panel.locator("[data-group=hooks] [data-action=show-warnings]"))
@@ -180,6 +199,7 @@ def test_every_part_fits_the_width(cast, page, ui_width_check, width):
     expect(lumen).to_be_visible()
     press_each(panel.locator("[data-group=hooks] button[data-action=show-record]"))
     ui_width_check(page, width=width)
+    ui_times.check(panel)
     # atlas-api's Rules, its commands, a Turn off block, then its Add a piece list.
     panel = kit.open_page(page, "repo/atlas-api")
     opened = kit.row(panel, cast["atlas-api"]).locator("[data-part=opened]")
@@ -195,6 +215,7 @@ def test_every_part_fits_the_width(cast, page, ui_width_check, width):
     panel.locator("[data-part=add-repo] [data-line=folder]").fill(str(cast["quill-mobile"]))
     expect(panel.locator("[data-part=add-repo] [data-line=folder-said]")).to_contain_text("a git repo")
     ui_width_check(page, width=width)
+    ui_times.check(panel)
     panel = kit.open_page(page, "pieces")
     ui_width_check(page, width=width)
 
@@ -236,7 +257,7 @@ def walk(page, scheme: str) -> dict:
     return seen
 
 
-def test_in_both_themes_no_heading_and_no_colour_but_text_and_turn_offs_warning(cast, page):
+def test_in_both_themes_no_heading_and_no_colour_but_text_and_turn_offs_warning(cast, page, ui_times):
     # Pieces shown and a repo opened each close the other, so each is walked on its own.
     panel = kit.open_page(page, "pieces")
     expect(panel.locator("[data-group=pieces] [data-action=show-pieces]")).to_have_attribute(
@@ -248,6 +269,7 @@ def test_in_both_themes_no_heading_and_no_colour_but_text_and_turn_offs_warning(
         texts.add(seen["text"])
         assert "danger" not in seen["reached"], (scheme, seen["reached"]["danger"])
     assert len(texts) == 2, f"the text colour is the same in both themes: {texts}"
+    ui_times.check(panel)
 
     page.emulate_media(color_scheme="light")
     panel = kit.open_page(page, "repo/atlas-api")
@@ -276,3 +298,4 @@ def test_in_both_themes_no_heading_and_no_colour_but_text_and_turn_offs_warning(
         foot = opened.locator("[data-part=foot]").evaluate(FOOT)
         assert foot["add-piece"] == foot["refresh"] == text, (scheme, foot)
         assert foot["project"] == foot["settings"] != text, (scheme, foot)
+    ui_times.check(panel)

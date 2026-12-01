@@ -3323,8 +3323,9 @@ class Daemon:
     @staticmethod
     def _lowering_text(binding: Binding, lowered: dict) -> str:
         at = lowered.get("at")
-        when = time.strftime("%H:%M", time.localtime(at)) if isinstance(at, (int, float)) \
-            else "?"
+        from moxi import times
+
+        when = times.clock(at) if isinstance(at, (int, float)) else "?"
         cached, inp = lowered.get("cached"), lowered.get("input")
         tokens = (f"cached {cached:,} of {inp:,} tokens" if isinstance(cached, int)
                   and isinstance(inp, int) else "cached tokens not known")

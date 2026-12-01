@@ -273,7 +273,7 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
         when = "no pass has finished"
     else:
         age = max(now - last, 0)
-        when = f"last pass {_utc(last)} ({_ago(age)})"
+        when = f"last pass {_moment(last)} ({_ago(age)})"
         if age > INDEX_STALE_DAYS * _DAY:
             problems.append(f"the last pass is {_ago(age)}, past {INDEX_STALE_DAYS} days")
     counts = (f"{_n(total['requests'], 'request')} in {_n(total['files'], 'file')} over "
@@ -683,8 +683,10 @@ def _ago(seconds: float) -> str:
     return f"{_days(int(seconds // _DAY))} ago"
 
 
-def _utc(epoch: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(epoch))
+def _moment(epoch: float) -> str:
+    from moxi import times
+
+    return times.moment(epoch)
 
 
 __all__ = ["rows", "model_rows", "snapshot_row", "unpriced_row", "index_row",

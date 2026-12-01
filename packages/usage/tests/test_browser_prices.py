@@ -114,7 +114,7 @@ def test_the_range_menu_moves_the_tab_to_the_range_picked(page):
     form = tab.locator("[data-part=custom]")
     form.locator("input[name=since]").fill("2020-01-01")
     form.get_by_role("button", name="Set").click()
-    expect(models.locator(".ph .b")).to_have_text(re.compile(r"^Models, Jan 1 2020 to "))
+    expect(models.locator(".ph .b")).to_have_text(re.compile(r"^Models, 2020-01-01 to "))
     expect(rows.nth(0).locator("td").nth(2)).to_have_text("15")
 
 

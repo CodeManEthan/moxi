@@ -25,6 +25,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from moxi import exit as codes
+from moxi import times
 
 from . import report as turns_report
 
@@ -105,8 +106,7 @@ def _reports(args, out) -> int:
         return codes.OK
     for r in rows:
         at = r.get("at")
-        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) \
-            if isinstance(at, (int, float)) else "?"
+        when = times.moment(at, show_seconds=True) if isinstance(at, (int, float)) else "?"
         reason = f"  {r['reason']}" if r.get("reason") else ""
         print(f"{when}  {r.get('child')}  {r.get('outcome')}  tries {r.get('tries')}  "
               f"{r.get('invocation')}{reason}", file=out)

@@ -11,7 +11,7 @@ import json
 import re
 
 import pytest
-from conftest import LIVE_S, projects_root, wait_until, warm_session
+from conftest import LIVE_S, projects_root, same_history_lines, wait_until, warm_session
 
 from moxi_comms import claimfile, config, sending
 from moxi_comms.client import DaemonClient
@@ -484,7 +484,7 @@ def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):
     got = call(tools, "history", identity="reviewer", limit=20)
     code, out = rig.cli(["history", "reviewer", "--limit", "20"])
     assert code == 0
-    assert text_of(got).splitlines() == out.splitlines()
+    assert same_history_lines(text_of(got), out)
 
 
 def test_history_refuses_a_limit_outside_its_bounds(rig, planner, tools):

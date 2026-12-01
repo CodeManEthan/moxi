@@ -120,3 +120,124 @@ def test_preview_returns_the_resolved_child_after_leave_out_processing():
         "seat": "planner", "leave_out": ["child.reviewer"]})
     assert status == 200 and left["children"] == []
     assert "child.reviewer" in left["left_out"]
+
+
+PLANNER = ("[child.reviewer]\ntarget = [\"slot\"]\ndelivery = \"with-prompt\"\n"
+           "lifetime = \"until-report\"\n\n[seat.planner]\nharness = \"claude\"\n\n"
+           "[seat.planner.child.reviewer]\nname = \"first\"\n")
+SEAT_SAVE = {"kind": "seat", "name": "planner", "values": {},
+             "was": {"harness": "claude"}, "was_rows": ["harness"]}
+
+
+@pytest.mark.parametrize(("path", "body", "error"), [
+    ("/api/child-preset", {"name": "x", "values": {"hold_s": "ten"}},
+     "not an integer: values.hold_s"),
+    ("/api/child-preset", {"name": "x", "values": {**VALID, "report": {"nope": 1}}},
+     "unknown key: values.report.nope"),
+    ("/api/child-preset", {"name": "x", "values": {**VALID, "bogus": "1"}},
+     "unknown key: values.bogus"),
+    ("/api/child-preset", {"name": "x", "values": {**VALID, "delivery": "bogus"}},
+     "not one of its values: values.delivery"),
+    ("/api/child-preset", {"name": "x", "values": "a table"}, "not a table: values"),
+    ("/api/child-preset", {"values": VALID}, "missing key: name"),
+    ("/api/child-attachment", {"parent": "bogus", "preset": "planner",
+                               "name": "reviewer", "values": {}},
+     "not one of its values: parent"),
+    ("/api/preset", {**SEAT_SAVE, "children": "[1, 2]"}, "not a JSON object: children"),
+    ("/api/preset", {**SEAT_SAVE, "children": "{not json"}, "not JSON: children"),
+    ("/api/preset", {**SEAT_SAVE, "children": '{"reviewer": 5}'},
+     "not a table: children.reviewer"),
+    ("/api/preset", {**SEAT_SAVE, "children": "{}", "was_children": "[]"},
+     "not a JSON object: was_children"),
+])
+def test_a_malformed_child_body_is_a_400_naming_the_key_and_writes_nothing(path, body, error):
+    write(PLANNER)
+    status, answer = post(path, body)
+    assert (status, answer) == (400, {"error": error})
+    assert presets.path().read_text(encoding="utf-8") == PLANNER
+
+
+@pytest.mark.parametrize(("children_map", "code", "problem"), [
+    ({"reviewer": {"hold_s": "ten"}}, "child-key", "hold_s must be a whole number"),
+    ({"reviewer": {"report": {"nope": 1}}}, "child-key",
+     "report.nope is no key a child's report takes"),
+    ({"reviewer": {"delivery": "bogus"}}, "child-key",
+     "delivery must be one of with-prompt, while-running"),
+])
+def test_a_bad_value_inside_the_seat_payloads_children_is_the_checkers_refusal(
+        children_map, code, problem):
+    write(PLANNER)
+    status, answer = post("/api/preset", {
+        **SEAT_SAVE, "children": json.dumps(children_map),
+        "was_children": json.dumps({"reviewer": {"name": "first"}})})
+    assert status == 200 and answer["refused"]["code"] == code
+    assert [(p["where"], p["problem"], p["child"]) for p in answer["problems"]] == [
+        ("seat.planner", problem, "reviewer")]
+    assert presets.path().read_text(encoding="utf-8") == PLANNER
+
+
+def test_an_attachment_from_is_refused_in_the_seat_payload_and_on_its_own_route():
+    write(PLANNER)
+    status, saved = post("/api/preset", {
+        **SEAT_SAVE, "children": json.dumps({"reviewer": {"from": "reviewer"}}),
+        "was_children": json.dumps({"reviewer": {"name": "first"}})})
+    status_two, attached = post("/api/child-attachment", {
+        "parent": "seat", "preset": "planner", "name": "reviewer",
+        "values": {"from": "reviewer"}, "was": {"name": "first"}})
+    for answer in (saved, attached):
+        assert answer["refused"]["code"] == "child-key"
+        assert answer["refused"]["problem"] == (
+            "an attachment for child.reviewer cannot set from")
+    assert (status, status_two) == (200, 200)
+    assert presets.path().read_text(encoding="utf-8") == PLANNER
+
+
+@pytest.mark.parametrize(("path", "body", "rows"), [
+    ("/api/child-preset", {"name": "reviewer", "values": {"name": "n"},
+                           "was": {**VALID, "name": "stale"}}, ["name"]),
+    ("/api/child-preset-remove", {"name": "reviewer", "was": {**VALID, "hold_s": 5}},
+     ["hold_s"]),
+    ("/api/child-attachment", {"parent": "seat", "preset": "planner", "name": "reviewer",
+                               "values": {"name": "n"}, "was": {"name": "stale"}},
+     ["name"]),
+    ("/api/child-attachment", {"parent": "seat", "preset": "planner", "name": "reviewer",
+                               "detach": True, "was": {"name": "stale"}}, ["name"]),
+    ("/api/preset", {**SEAT_SAVE, "children": json.dumps({"reviewer": {"name": "n"}}),
+                     "was_children": json.dumps({"reviewer": {"name": "stale"}})},
+     ["child.reviewer.name"]),
+])
+def test_a_stale_token_is_refused_preset_changed_with_the_rows_that_differ(path, body, rows):
+    write(PLANNER)
+    status, answer = post(path, body)
+    assert status == 200 and answer["refused"]["code"] == "preset-changed"
+    assert answer["rows"] == rows
+    assert presets.path().read_text(encoding="utf-8") == PLANNER
+
+
+def test_a_save_refused_by_the_checker_answers_its_problems_word_for_word(monkeypatch, tmp_path):
+    monkeypatch.setattr(catalog, "slots_here", lambda: False)
+    write('[seat.planner]\nharness = "claude"\n')
+    before = presets.path().read_text(encoding="utf-8")
+    candidate = tmp_path / "candidate.toml"
+    candidate.write_text(before + '\n[child.lone]\ntarget = ["slot"]\n'
+                         'delivery = "with-prompt"\nlifetime = "until-report"\n',
+                         encoding="utf-8")
+    expected = [problem.as_json() for problem in presets.check(
+        candidate, available=pagehandlers._available()) if problem.level == "error"]
+    assert [p["code"] for p in expected] == ["child-needs"]
+
+    status, answer = post("/api/child-preset", {"name": "lone", "values": VALID})
+    assert status == 200 and answer["problems"] == expected
+    assert answer["problems"][0]["problem"] == "child.lone runs in a slot, and slots don't run here"
+    assert answer["refused"]["code"] == "child-needs" and answer["child"] is None
+    assert presets.path().read_text(encoding="utf-8") == before
+
+
+def test_the_presets_read_answers_a_hand_edited_childs_problems_as_the_checker_words_them():
+    write('[child.later]\ntarget = ["slot"]\ndelivery = "with-prompt"\n'
+          'lifetime = "with-parent"\n')
+    status, read, _ = get("/api/presets")
+    expected = [problem.as_json() for problem in presets.check(
+        available=pagehandlers._available())]
+    assert status == 200 and read["problems"] == expected
+    assert [(p["code"], p["child"]) for p in expected] == [("not-yet", "later")]

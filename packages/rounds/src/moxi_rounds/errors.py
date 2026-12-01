@@ -23,7 +23,7 @@ Each is a `RoundsError`, carrying `reason`, `fix` and `exit_code`:
 - `BadBlock` (exit 3): a file's data block can't be used. `file` is the file and
   `problems` every thing wrong with it, each a `Problem` with its line and its fix.
 
-And one that is not a `RoundsError`:
+And one that is not a `RoundsError`, re-exported from the core:
 
 - `UnfencedTest` (exit 1): a test is running and rounds was about to use a directory of
   its own, or a project's folders from the projects registry, that no Moxi variable
@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import exit as exits
+from moxi.paths import UnfencedTest
 
 
 class RoundsError(Exception):
@@ -263,14 +264,6 @@ class BadBlock(RoundsError):
             where = "the file" if one.line is None else f"line {one.line}"
             lines += [f"  - {where}: {one.what}", f"    fix: {one.fix}"]
         super().__init__("\n".join(lines))
-
-
-class UnfencedTest(Exception):
-    """A test is running and rounds refused a directory or a place no Moxi variable
-    places, before anything used it. The text names the place, the path, what shows a
-    test is running and the fix."""
-
-    exit_code = exits.ERROR
 
 
 __all__ = ["UnfencedTest", "RoundsError", "NoLog", "Unreadable", "TooNew", "Unmet",

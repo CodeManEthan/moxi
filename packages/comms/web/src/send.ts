@@ -19,7 +19,7 @@
 // the gateway's.
 
 import { css, html, LitElement, nothing } from "lit";
-import { api, gateway, installed } from "/m/ui/client.js";
+import { api, gateway, installed, times } from "/m/ui/client.js";
 
 import { CHECK_AGAIN, DELIVER, FROM, OPERATOR, REPLY_WANTED, SEND, SendBox, TEXT_MAX_CHARS } from "./box-model.ts";
 import type { BoxView, Choice } from "./box-model.ts";
@@ -187,7 +187,7 @@ export class CommsSend extends LitElement {
     }
     const session = this.session ?? "";
     const view = this.box !== null && this.view !== null ? this.view
-      : box.view({ when: (at) => whenWords(at, null), queue: this.#queue,
+      : box.view({ when: (at) => whenWords(at, null, times), queue: this.#queue,
                    working: (qualified) => qualified === box.to && session !== "" && (this.#open?.has(session) ?? false) });
     const quote = view.quote;
     const quoteId = box.reply?.message_id ?? "";

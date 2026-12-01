@@ -9,6 +9,9 @@
   time in another year now shows its year: `last active 2025-10-10 08:52` and `not used
   since 2025-10-10`, where it read `Oct 10 08:52` and `Oct 10`. projects needs moxi
   0.1.12 or later, and its page moxi-ui 0.2.9 or later.
+- A project's key is checked by the core's portable-name rule (`moxi.names.portable_fault`),
+  with the same refusals as before; `rules.DEVICE_NAMES` is the core's. projects needs
+  moxi 0.1.12, the first release that carries the rule.
 - The doctor's `notes root` row, given while notes is not installed and some project
   keeps a notes root, is now `off` where it was `ok`, and says so in a field of its own:
   `moxi doctor --json` writes `"needs": "notes"` on it. Its words are unchanged, and it

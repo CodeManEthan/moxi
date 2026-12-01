@@ -133,7 +133,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
-                             handoff_to=values.get("handoff_to") or None)
+                             handoff_to=values.get("handoff_to") or None,
+                             context_handoff=ctx.context_handoff)
+    launch = common.launch_lines(cwd=cwd if ctx.stable_prefix else None,
+                                 session_id=ctx.session_id,
+                                 posture=ctx.posture_of(values))
+    if ctx.stable_prefix:
+        text = common.with_launch_lines(text, launch)
     on_argv = mode_ == "print" or not turns
     prompt, first = (text, None) if on_argv else (None, text)
     if mode_ == "print" and prompt is None:
@@ -141,13 +147,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                       "give it --brief, --brief-file or --handoff")
 
     block = common.identity_block(
-        cwd=cwd, project_key=ctx.project_key, identity=identity, scope=scope,
+        cwd="" if ctx.stable_prefix else cwd, project_key=ctx.project_key,
+        identity=identity, scope=scope,
         handoff_dir=ctx.handoff_dir,
         agent_role=common.agent_role(str(values.get("agent") or ""), found=ctx.role_found),
         keep_warm=values.get("keep_warm") == "on")
-    launch = common.launch_lines(session_id=ctx.session_id, posture=ctx.posture_of(values))
     prompt_file = PromptFile(common.prompt_path(ctx.runs_dir, ctx.request_id),
-                             common.seat_text(block, ctx.instructions, launch))
+                             common.seat_text(block, ctx.instructions,
+                                              "" if ctx.stable_prefix else launch))
 
     owned = {"resume" if ctx.resume else "session_id": ctx.session_id,
              "append_system_prompt_file": prompt_file.path}

@@ -76,8 +76,10 @@ def fresh(monkeypatch):
 class Session:
     """A Claude session whose context the test sets call by call."""
 
-    def __init__(self, session_id=SESSION):
-        self.t = ClaudeTranscript(Path(sessions.root("claude")), session_id=session_id)
+    def __init__(self, session_id=SESSION, *, root=None):
+        self.t = ClaudeTranscript(
+            Path(sessions.root("claude")) if root is None else Path(root),
+            session_id=session_id)
         self.agents = {}
 
     def context(self, tokens, *, model=MODEL, read=1000):
@@ -751,6 +753,24 @@ def test_api_mark_reads_the_fired_purposes_and_the_marks_recorded():
     assert set(found.agents) == {AGENT} and set(found.agents[AGENT]) == {"notice"}
     doc = found.as_dict()
     assert doc["purposes"][0]["state"] == "fired" and "unknown" not in doc
+
+
+def test_mark_and_restart_point_read_the_given_session_root(tmp_path):
+    root = tmp_path / "other-projects"
+    s = Session(root=root)
+    env = {"MOXI_USAGE_WARN_AT": "1x"}
+    s.settle(env)
+    s.context(120_000)
+    mark.on_tool(s.event(env=env))
+    missing = api.session_restart_point(SESSION, harness="claude")
+    point = api.session_restart_point(
+        SESSION, harness="claude", session_roots={"claude": root})
+    found = api.mark(
+        SESSION, harness="claude", live=False,
+        session_roots={"claude": root})
+    assert not missing.found
+    assert point.found and point.point is not None
+    assert found.tokens == 120_000 and found.purpose("notice").state == "fired"
 
 
 def test_api_mark_with_nothing_on_disk_is_off():

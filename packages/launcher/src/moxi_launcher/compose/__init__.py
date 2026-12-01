@@ -275,19 +275,29 @@ def _replay(request) -> dict[str, object] | None:
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
             "fork_of": getattr(request, "fork_of", None) or None,
-            "relaunched": relaunched, "extra_stamps": stamped}
+            "relaunched": relaunched, "extra_stamps": stamped,
+            "stable_prefix": request.row.values.get("stable_prefix") is True}
 
 
 def _stamped(request) -> dict[str, object] | None:
-    """The `Context` fields a fresh request sets: its `stamps`, and a fresh child
-    launch's mark's stamps (`api.ChildMark`), or None when it gives neither."""
+    """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
+    mark's stamps (`api.ChildMark`), and its reuse and prompt-layout fields, or None
+    when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
     if child is not None:
         stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
-    if not stamped:
+    reuse = getattr(request, "reuse", None)
+    if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
+            and not getattr(request, "context_handoff", None)):
         return None
-    return {"extra_stamps": stamped}
+    out: dict[str, object] = {"extra_stamps": stamped}
+    if reuse is not None:
+        out["resume"] = reuse.kind == "resume"
+        out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
+    out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
+    out["context_handoff"] = getattr(request, "context_handoff", None)
+    return out
 
 
 def _read(row: str, name: object) -> str | None:
