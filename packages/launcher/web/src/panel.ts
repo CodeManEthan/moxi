@@ -61,6 +61,41 @@ export interface Harness {
   name: string;
   personOnly: boolean;
   fields: FieldDescriptor[];
+  /** The generated child form for this harness: null when the catalog sends none. */
+  child?: ChildFields | null;
+}
+
+/** The fields `/api/catalog` generates for a child of one harness: a definition's keys, an
+ * attachment's (a definition's without `from`), the report's, and the catalog rows each
+ * start mode accepts. */
+export interface ChildFields {
+  definition: FieldDescriptor[];
+  attachment: FieldDescriptor[];
+  report: FieldDescriptor[];
+  rowsByStart: { fork: FieldDescriptor[]; fresh: FieldDescriptor[] };
+}
+
+function descriptors(value: unknown): FieldDescriptor[] {
+  return Array.isArray(value) ? value.filter((field): field is FieldDescriptor =>
+    isTable(field) && typeof field.name === "string" && typeof field.type === "string") : [];
+}
+
+/** The keys a child preset and its report take, the same for every harness. */
+export type ChildKeys = Pick<ChildFields, "definition" | "report">;
+
+function childKeysOf(value: unknown): ChildKeys | null {
+  if (!isTable(value)) return null;
+  return { definition: descriptors(value.definition_fields), report: descriptors(value.report_fields) };
+}
+
+function childFieldsOf(value: unknown): ChildFields | null {
+  if (!isTable(value)) return null;
+  const rows = isTable(value.rows_by_start) ? value.rows_by_start : {};
+  return {
+    definition: descriptors(value.definition_fields), attachment: descriptors(value.attachment_fields),
+    report: descriptors(value.report_fields),
+    rowsByStart: { fork: descriptors(rows.fork), fresh: descriptors(rows.fresh) },
+  };
 }
 
 /** The value of `/api/catalog`. */
@@ -68,6 +103,8 @@ export interface Catalog {
   state: "up" | "error";
   detail: string | null;
   harnesses: Harness[];
+  /** The keys a child preset takes, whatever harness it runs on; null when not sent. */
+  childKeys?: ChildKeys | null;
 }
 
 export function parseCatalog(data: unknown): Catalog | null {
@@ -80,11 +117,10 @@ export function parseCatalog(data: unknown): Catalog | null {
   const out: Harness[] = [];
   for (const item of harnesses) {
     if (!isTable(item) || typeof item.name !== "string" || !Array.isArray(item.fields)) continue;
-    const fields = item.fields.filter((field): field is FieldDescriptor =>
-      isTable(field) && typeof field.name === "string" && typeof field.type === "string");
-    out.push({ name: item.name, personOnly: item.person_only === true, fields });
+    out.push({ name: item.name, personOnly: item.person_only === true, fields: descriptors(item.fields),
+               child: childFieldsOf(item.child) });
   }
-  return { state: "up", detail: null, harnesses: out };
+  return { state: "up", detail: null, harnesses: out, childKeys: childKeysOf(read.fields.child_keys) };
 }
 
 /** The row that picks the harness. */
@@ -126,6 +162,31 @@ export interface Preset {
   name: string;
   harness: string | null;
   values: PresetValue[];
+  /** The preset's own child attachments, each with its override values. */
+  children?: ChildAttachment[];
+}
+
+/** One child attached under `[defaults]`, a seat or a project preset: its name and the
+ * values the attachment overrides, spelled as a preset's values are. */
+export interface ChildAttachment {
+  name: string;
+  values: PresetValue[];
+}
+
+/** One child preset `/api/presets` lists: where it comes from (`user` or the module that
+ * ships it, or `conflict: a, b`), whether it is the user's own table, the shipped origin a
+ * user table of the same name hides, its `from`, how many tables attach it, its saved
+ * values, and the seeds Copy and Edit start a user table from. */
+export interface ChildSummary {
+  name: string;
+  origin: string;
+  user: boolean;
+  shadows: string | null;
+  from: string | null;
+  attachments: number;
+  values: PresetValue[];
+  copy: PresetValue[];
+  edit: PresetValue[];
 }
 
 export interface PresetProblem {
@@ -135,6 +196,8 @@ export interface PresetProblem {
   hint: string;
   code: string;
   level: string;
+  /** The child preset at fault, on a child's problem only. */
+  child?: string | null;
 }
 
 /** The value of `/api/presets`. */
@@ -143,31 +206,57 @@ export interface Presets {
   detail: string | null;
   presets: Preset[];
   problems: PresetProblem[];
+  /** Every child preset a launch can name, shipped and the user's. */
+  children?: ChildSummary[];
+  /** The children `[defaults]` attaches to every launch. */
+  defaultChildren?: ChildAttachment[];
 }
 
-function presetValues(data: unknown): PresetValue[] {
-  return (Array.isArray(data) ? data : [])
+function presetValues(value: unknown): PresetValue[] {
+  return (Array.isArray(value) ? value : [])
     .filter((row): row is Fields => isTable(row) && typeof row.name === "string")
     .map((row) => ({ name: row.name as string, value: text(row.value),
                      items: Array.isArray(row.items) ? texts(row.items) : null }));
 }
 
+function attachmentsOf(value: unknown): ChildAttachment[] {
+  return (Array.isArray(value) ? value : [])
+    .filter((row): row is Fields => isTable(row) && typeof row.name === "string")
+    .map((row) => ({ name: row.name as string, values: presetValues(row.values) }));
+}
+
+function summariesOf(value: unknown): ChildSummary[] {
+  return (Array.isArray(value) ? value : [])
+    .filter((row): row is Fields => isTable(row) && typeof row.name === "string" && typeof row.origin === "string")
+    .map((row) => ({
+      name: row.name as string, origin: row.origin as string, user: row.user === true,
+      shadows: text(row.shadows), from: text(row.from),
+      attachments: typeof row.attachments === "number" ? row.attachments : 0,
+      values: presetValues(row.values), copy: presetValues(row.copy), edit: presetValues(row.edit),
+    }));
+}
+
 export function parsePresets(data: unknown): Presets | null {
   const read = standing(data);
   if (read === null) return null;
-  if (read.state === "error") return { state: "error", detail: read.detail, presets: [], problems: [] };
+  if (read.state === "error") {
+    return { state: "error", detail: read.detail, presets: [], problems: [], children: [], defaultChildren: [] };
+  }
   const { presets, problems } = read.fields;
   if (!Array.isArray(presets)) return null;
   const kept: Preset[] = [];
   for (const item of presets) {
     if (!isTable(item) || typeof item.kind !== "string" || typeof item.name !== "string") continue;
-    kept.push({ kind: item.kind, name: item.name, harness: text(item.harness), values: presetValues(item.values) });
+    kept.push({ kind: item.kind, name: item.name, harness: text(item.harness), values: presetValues(item.values),
+                children: attachmentsOf(item.children) });
   }
   const found = (Array.isArray(problems) ? problems : [])
     .filter((row): row is Fields => isTable(row) && typeof row.problem === "string")
     .map((row) => ({ where: text(row.where) ?? "", key: text(row.key), problem: row.problem as string,
-                     hint: text(row.hint) ?? "", code: text(row.code) ?? "", level: text(row.level) ?? "error" }));
-  return { state: "up", detail: null, presets: kept, problems: found };
+                     hint: text(row.hint) ?? "", code: text(row.code) ?? "", level: text(row.level) ?? "error",
+                     ...(text(row.child) !== null ? { child: text(row.child) } : {}) }));
+  return { state: "up", detail: null, presets: kept, problems: found,
+           children: summariesOf(read.fields.children), defaultChildren: attachmentsOf(read.fields.default_children) };
 }
 
 /** The presets of one kind (`seat` or `project`), by name. */
@@ -633,11 +722,41 @@ export interface Preview {
   left_out: string[];
   /** The environment variables the launch takes out of the harness's environment. */
   removes: string[];
+  /** The children the launch records, after saved and typed activation and leave-outs. */
+  children?: PreviewChild[];
   /** The `moxi launcher run` command to copy, for a launch in a terminal. */
   command: string | null;
   request_id: string | null;
   ticket: string | null;
   expires_at: string | null;
+}
+
+/** One child a previewed launch records: its name, the preset that saved it and where that
+ * came from, its start, route, targets, lifetime and report destination, and the catalog
+ * rows it sets, each in its TOML spelling. */
+export interface PreviewChild {
+  name: string;
+  preset: string;
+  origin: string;
+  start: string;
+  route: string;
+  target: string[];
+  lifetime: string;
+  report_to: string;
+  overrides: { name: string; value: string }[];
+}
+
+function previewChildren(value: unknown): PreviewChild[] {
+  return (Array.isArray(value) ? value : [])
+    .filter((row): row is Fields => isTable(row) && typeof row.name === "string")
+    .map((row) => ({
+      name: row.name as string, preset: text(row.preset) ?? "", origin: text(row.origin) ?? "",
+      start: text(row.start) ?? "", route: text(row.route) ?? "", target: texts(row.target),
+      lifetime: text(row.lifetime) ?? "", report_to: text(row.report_to) ?? "",
+      overrides: (Array.isArray(row.overrides) ? row.overrides : [])
+        .filter((item): item is Fields => isTable(item) && typeof item.name === "string" && typeof item.value === "string")
+        .map((item) => ({ name: item.name as string, value: item.value as string })),
+    }));
 }
 
 export function parsePreview(data: unknown): Preview | null {
@@ -651,7 +770,7 @@ export function parsePreview(data: unknown): Preview | null {
     identity: text(data.identity), scope: text(data.scope), identity_filled: data.identity_filled === true,
     argv: texts(data.argv), stamps, first_turn: text(data.first_turn),
     not_applied: texts(data.not_applied), warnings: texts(data.warnings), left_out: texts(data.left_out),
-    removes: texts(data.removes),
+    removes: texts(data.removes), children: previewChildren(data.children),
     command: text(data.command), request_id: text(data.request_id), ticket: text(data.ticket),
     expires_at: text(data.expires_at),
   };
