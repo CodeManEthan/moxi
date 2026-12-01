@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   AGENT_ONLY_CLAUDE, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, fmtTime, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
-  NO_SUBAGENTS, pages, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
+  NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
   textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView,
 } from "../src/views.ts";
 
@@ -97,6 +97,22 @@ test("the header shows what the harness said, and leaves out what it did not", (
   assert.equal(sub.find((f) => f.name === "title").value, HIDDEN);
   assert.equal(sub.find((f) => f.name === "last_activity").value, "none in these turns");
   assert.equal(sub.find((f) => f.name === "path").value, HIDDEN);
+});
+
+test("the parent is the session itself for a subagent, else the header's parent", () => {
+  const child = { ...WINDOW, harness: "codex", session: "t2", header: { ...WINDOW.header, parent: "t1" } };
+  assert.deepEqual(parentOf(child, { harness: "codex", session: "t2", agent: null }),
+                   { harness: "codex", session: "t1", agent: null });
+  const kid = { ...WINDOW, harness: "opencode", session: "ses_2", header: { ...WINDOW.header, parent: "ses_1" } };
+  assert.deepEqual(parentOf(kid, { harness: "opencode", session: "ses_2", agent: null }),
+                   { harness: "opencode", session: "ses_1", agent: null });
+  assert.deepEqual(parentOf(WINDOW, { harness: "claude", session: "s1", agent: "a1" }),
+                   { harness: "claude", session: "s1", agent: null });
+  assert.equal(parentOf(WINDOW, { harness: "claude", session: "s1", agent: null }), null);
+  assert.equal(parentOf({ ...child, header: { ...child.header, parent: null } },
+                        { harness: "codex", session: "t2", agent: null }), null);
+  assert.equal(parentOf({ ...child, header: { ...child.header, parent: "" } },
+                        { harness: "codex", session: "t2", agent: null }), null);
 });
 
 test("the heading is the title, else the harness and id", () => {
