@@ -369,13 +369,9 @@ export function valueOf(fields: readonly FieldDescriptor[], set: Readonly<Record
 // --- the chip ------------------------------------------------------------------------------
 
 /** The harnesses' names, by the row's value. */
-export const HARNESS_NAMES: Readonly<Record<string, string>> = {
-  claude: "Claude Code", codex: "Codex", grok: "Grok",
-};
-
 /** A harness as the menu names it; one with no name here is drawn as its value. */
 export function harnessName(value: string): string {
-  return Object.hasOwn(HARNESS_NAMES, value) ? HARNESS_NAMES[value] : value;
+  return displayName(value);
 }
 
 /** What the chip says for a model left empty. */
@@ -1139,3 +1135,4 @@ export function resumeSent(result: ApiResult): { flight: Flight; copy: string | 
       return { copy: null, flight: resumeFailed(outcome.text) };
   }
 }
+import { displayName } from "./harness-names.ts";

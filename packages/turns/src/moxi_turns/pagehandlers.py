@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import logging
+import math
 import threading
 import time
 from typing import Any
@@ -66,7 +67,34 @@ def sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the list now, with the server's `now`."""
     reader = _reader()
     reader.wait_first(FIRST_S)
-    return {"now": time.time(), **reader.value()}
+    return {"now": time.time(), **_named(reader.value())}
+
+
+def _named(value: dict[str, Any]) -> dict[str, Any]:
+    from moxi.harnesses import display_name
+
+    names = dict.fromkeys(row["harness"] for row in value["sessions"])
+    return {**value, "harness_names": {name: display_name(name) for name in names}}
+
+
+def hooks(call: Any) -> dict[str, Any]:
+    """`GET /api/hooks?harness=&session_id=&since=`: kept results for one session."""
+    from . import hookresults
+
+    harness = call.query.get("harness")
+    session_id = call.query.get("session_id")
+    if not isinstance(harness, str) or not isinstance(session_id, str) or not session_id:
+        return {"records": []}
+    raw_since = call.query.get("since")
+    since = None
+    if raw_since is not None:
+        try:
+            since = float(raw_since)
+        except (TypeError, ValueError):
+            return {"records": []}
+        if not math.isfinite(since):
+            return {"records": []}
+    return {"records": hookresults.read(harness, session_id, since=since)}
 
 
 async def events(call: Any) -> Any:
@@ -89,7 +117,7 @@ class _Feed:
 
     async def _gather(self) -> dict[str, Any]:
         # The reader's lock is held only while rows are copied, so this runs on the loop.
-        return self.reader.value()
+        return _named(self.reader.value())
 
     def _on_changed(self) -> None:
         # From a reader thread.
@@ -126,4 +154,4 @@ def _feed() -> _Feed:
     return _feed_now
 
 
-__all__ = ["FIRST_S", "events", "sessions"]
+__all__ = ["FIRST_S", "events", "hooks", "sessions"]

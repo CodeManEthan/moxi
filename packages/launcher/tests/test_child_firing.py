@@ -7,13 +7,17 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import dataclass, field
 
 import pytest
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S
 
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, children, firing, first, fork, listen_children, listeners,
-                           live, presets, slots, store, targets)
+from moxi_launcher import (api, children, cli, firing, first, fork, listen_children,
+                           listeners, live, presets, slots, store, targets)
 from moxi_launcher.api import LaunchRequest
 
 turns = first.turns_api(quiet=True)
@@ -476,8 +480,8 @@ class FakeComms:
 class Started:
     """`fork.start`, recorded: answers a launch `outcome`, or raises `error`."""
 
-    def __init__(self, exit_code=0, error=None, reason=None):
-        self.exit_code, self.error, self.reason = exit_code, error, reason
+    def __init__(self, exit_code=0, error=None, reason=None, pid=None):
+        self.exit_code, self.error, self.reason, self.pid = exit_code, error, reason, pid
         self.calls: list = []
 
     def __call__(self, session_id, **kw):
@@ -487,6 +491,7 @@ class Started:
         result = type("Result", (), {"exit_code": self.exit_code,
                                      "request_id": kw["request_id"],
                                      "session_id": CHILD_SID, "reason": self.reason,
+                                     "pid": self.pid,
                                      "line": "launch failed"})()
         return result, session_id
 
@@ -539,6 +544,36 @@ def test_a_launch_that_fails_revokes_the_grant_it_was_given(conn, start):
         firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
     assert str(caught.value) in ("slot 3 is held", "the harness did not start")
     assert comms.calls[-1] == ("revoke", "g-new")
+
+
+def test_a_failed_launch_with_a_process_is_ended(conn):
+    named_parent(conn)
+    comms = FakeComms()
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def start(session_id, **kw):
+        child_launch(conn, kw["request_id"], grant="g-new")
+        ident = proc.identity(process.pid)
+        store.set_state(conn, kw["request_id"], "started", pid=process.pid,
+                        pid_started=ident.started)
+        store.set_state(conn, kw["request_id"], "failed", reason="screen-not-answered")
+        result = type("Result", (), {"exit_code": 1, "request_id": kw["request_id"],
+                                     "session_id": CHILD_SID,
+                                     "reason": "screen-not-answered",
+                                     "pid": process.pid, "line": "launch failed"})()
+        return result, session_id
+
+    try:
+        with pytest.raises(firing.LaunchFailed, match="screen-not-answered"):
+            firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
+        assert process.wait(timeout=PROC_WAIT_S) is not None
+        assert comms.calls[0][:3] == ("grant", "builder@acme", "sub")
+        assert comms.calls[-1] == ("revoke", "g-new")
+        [ended] = store.exits_log(conn)
+        assert ended.verdict == "exited" and ended.request_id == comms.calls[0][3]
+    finally:
+        if process.poll() is None:
+            process.kill()
 
 
 def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn):
@@ -625,17 +660,197 @@ def _check(harness, **over):
                                 hook_bounds=lambda: (10.0, 600.0))
 
 
-def test_a_codex_hold_reaching_the_hook_limit_is_refused(monkeypatch):
+def test_a_codex_child_is_refused_before_its_hold_limit_matters(monkeypatch):
     monkeypatch.setattr(children, "_check_tools", lambda *a: None)
-    assert _check("codex", hold_cap_s=588).settings["hold_cap_s"] == 588
     with pytest.raises(children.ChildRefused) as caught:
-        _check("codex", hold_cap_s=589)
-    assert caught.value.code == "child-key"
-    assert "Codex's limit on a hook of 600 s" in caught.value.problem
-    assert "588 or less" in caught.value.hint
+        _check("codex", hold_cap_s=588)
+    assert caught.value.code == "child-needs"
+    assert "Codex" in caught.value.problem
     assert _check("claude", hold_cap_s=3000).settings["hold_cap_s"] == 3000
 
 
 def test_the_hook_bounds_come_from_turns():
     bounds = children.codex_hook_bounds()
     assert bounds is not None and bounds[1] == float(turns.CODEX_HOOK_LIMIT_S)
+
+
+# -- fresh children and the subagent route ------------------------------------------------
+
+
+def test_a_fresh_childs_context_goes_ahead_of_its_brief():
+    fresh = child("sub", start="fresh", context="prompt")
+    the_job = job(child=fresh)
+    assert firing.first_turn(the_job, "look") == (
+        "Context from the session that started you:\nfix the bug\n\nlook")
+    fresh_none = child("sub", start="fresh", context="none")
+    assert firing.first_turn(job(child=fresh_none), "look") == "look"
+    fresh_recent = child("sub", start="fresh", context="recent-turns", context_turns=2)
+    the_job = job(child=fresh_recent, recent_turns=(("q1", "a1"), ("q2", "a2")))
+    assert firing.context_text(the_job) == (
+        "Person: q1\n\nAgent: a1\n\nPerson: q2\n\nAgent: a2\n\nPerson: fix the bug")
+
+
+def test_a_fresh_child_gets_only_its_own_recent_turn_count():
+    fresh = child("sub", start="fresh", context="recent-turns", context_turns=1)
+    the_job = job(child=fresh, recent_turns=(("q1", "a1"), ("q2", "a2")))
+    assert firing.context_text(the_job) == (
+        "Person: q2\n\nAgent: a2\n\nPerson: fix the bug")
+
+
+def test_a_fresh_child_launches_as_a_launch_of_its_own(conn):
+    parent(conn)
+    seen = []
+
+    class Result:
+        request_id = "c9"
+        session_id = CHILD_SID
+        exit_code = 0
+
+    def fresh_launch(request):
+        seen.append(request)
+        return Result()
+
+    fresh = child("sub", start="fresh", context="prompt", report={"to": "none"})
+    launched = firing.launch_child(job(child=fresh), "look", turns=FakeTurns(),
+                                   fresh_launch=fresh_launch)
+    assert launched.request_id == "c9"
+    [request] = seen
+    assert request.child is not None and request.child.of == PARENT_SID
+    assert request.typed["brief"].startswith("Context from the session that started you:")
+    assert request.typed["target"] == "slot"
+
+
+def test_a_subagent_child_runs_through_turns_fork(conn):
+    seen = {}
+
+    class Ended:
+        outcome = "answer"
+
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            seen["wait"] = timeout
+            return Ended()
+
+    class Session:
+        session_id = PARENT_SID
+
+        def fork(self, text, **kw):
+            seen.update(text=text, **kw)
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            seen["launched"] = (invocation, launch)
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", report={"to": "parent", "fields": ["found"]})
+    launched = firing.launch_child(job(child=sub), "look", turns=Turns())
+    assert launched.request_id == "d1"
+    assert seen["name"] == "sub" and seen["fresh"] is False
+    assert seen["report"]["invocation"] == "inv-9"
+    assert seen["launched"] == ("inv-9", "d1")
+
+
+def test_a_subagent_child_carries_its_tool_list_to_the_fork(conn):
+    seen = {}
+
+    class Ended:
+        pass
+
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            return Ended()
+
+    class Session:
+        def fork(self, text, **kw):
+            seen.update(kw)
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", report={"to": "parent"},
+                rows={"tool_limit": "listed", "tool_limit_list": ["read", "search"]})
+    firing.launch_child(job(child=sub), "look", turns=Turns())
+    assert seen["tools"] == ("read", "search", "command:moxi turns report")
+
+
+def test_a_fresh_subagent_child_carries_its_model_to_the_fork(conn):
+    seen = {}
+
+    class Ended:
+        pass
+
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            return Ended()
+
+    class Session:
+        def fork(self, text, **kw):
+            seen.update(kw)
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", start="fresh",
+                report={"to": "parent"}, rows={"model": "sonnet"})
+    firing.launch_child(job(child=sub), "look", turns=Turns())
+    assert seen["fresh"] is True and seen["model"] == "sonnet"
+
+
+def test_a_subagent_wait_that_expires_fails_the_launch(conn):
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            return None
+
+    class Session:
+        def fork(self, text, **kw):
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", report={"to": "parent"})
+    with pytest.raises(firing.LaunchFailed, match="did not end"):
+        firing.launch_child(job(child=sub), "look", turns=Turns())
+
+
+def test_the_child_verb_names_its_child():
+    args = cli.parse(["child", "subconscious"])
+    assert args.verb == "child" and args.name == "subconscious"

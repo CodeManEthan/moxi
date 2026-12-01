@@ -17,8 +17,9 @@ providers, so it is filtered without touching the provider interface.
 
 The connector's own tool, `startup` (`moxi_connector.startup`), is one more name in that
 table, first, with `connector` as its provider. It is served while at least one started
-provider declares a section the connector takes (`sections()`) and `withheld` doesn't
-name it. Its name wins: while it is served, a provider's tool named `startup` is left out,
+provider declares a section the connector takes (`sections()`) or layered instructions
+are enabled, and `withheld` doesn't name it. Its name wins: while it is served, a
+provider's tool named `startup` is left out,
 and a `warn` row says so. A section whose kind or title is out of bounds
 (`moxi_connector.provider.section_problem`) is refused: a `warn` row says why, and the
 provider's tools still serve. The `startup` row says which kinds are served, or why the
@@ -197,8 +198,10 @@ class Registry:
                       key=lambda pair: pair[0])
 
     def serves_startup(self) -> bool:
-        """Whether the door serves `startup`: a section to show, and not withheld."""
-        return startup_mod.TOOL_NAME not in self.withheld and bool(self.sections())
+        """Whether the door serves `startup`: context or layered instructions are
+        available, and the tool is not withheld."""
+        return (startup_mod.TOOL_NAME not in self.withheld
+                and (bool(self.sections()) or startup_mod.settings.instructions_enabled()))
 
     def tools(self) -> dict[str, tuple[str, Tool]]:
         """The tools served: name to (provider module, tool), `startup` first while it is
@@ -276,12 +279,18 @@ class Registry:
             rows.append(StatusRow(name, "warn", "startup is withheld"))
             return rows
         sections = self.sections()
-        if not sections:
+        instructions_enabled = startup_mod.settings.instructions_enabled()
+        if not sections and not instructions_enabled:
             rows.append(StatusRow(name, "warn",
                                   "startup isn't served: no module gives a section"))
             return rows
-        text = "serves the sections " + ", ".join(
-            f"{section.kind} ({module})" for module, section in sections)
+        parts = []
+        if instructions_enabled:
+            parts.append("serves layered instructions")
+        if sections:
+            parts.append("serves the sections " + ", ".join(
+                f"{section.kind} ({module})" for module, section in sections))
+        text = "; ".join(parts)
         hung = self.startup.reads.running_longer(startup_mod.HUNG_READ_S)
         if hung:
             rows.append(StatusRow(name, "warn", text + "; " + "; ".join(

@@ -5,7 +5,8 @@ the span under it; `Details`, which shows and hides the header's other facts, th
 worded against the home folder, as the list words the resume line's and the Folder
 menu's; "Earlier" and `Refresh` under the header; a subagent's route, which opens its
 parent's page with the subagent in the reading pane under the view's own heading and
-facts, and a spawned thread's, which keeps them in the page; the line shown
+facts, and a spawned thread's, which keeps them in the page, its head naming its parent
+as a link and its parent fact a link, as an OpenCode child session's does; the line shown
 while the turns are read, for a session that is not there and for a read that fails; the
 name drawn with the turns on a page server's first open, asking for no list; no line for
 a harness whose sessions were not all read; and the 360 px width check.
@@ -26,7 +27,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
 from test_browser_list import changed_at, count_line, env_of, sid, tid
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -273,6 +274,48 @@ def test_a_thread_another_one_started_keeps_the_views_own_heading(seeded, ui_pag
     expect(top.locator('[data-line="heading"]')).to_have_text(f"Codex session {tid(2)}")
     expect(top.get_by_role("button", name="Details")).to_have_count(0)
     expect(window(panel).locator('[data-field="parent"]')).to_have_text(tid(1))
+    # The head names the parent as a link, and the parent fact is a link too.
+    head_link = top.locator('[data-line="parent"]').get_by_role("link", name=tid(1))
+    expect(head_link).to_have_attribute("href", f"/m/sessions/codex/{tid(1)}")
+    field_link = window(panel).locator('[data-field="parent"]').get_by_role("link", name=tid(1))
+    expect(field_link).to_have_attribute("href", f"/m/sessions/codex/{tid(1)}")
+    head_link.click()
+    expect(ui_page).to_have_url(re.compile(rf"/m/sessions/codex/{tid(1)}$"))
+    expect(texts(panel)).to_have_text(["Do the thing."])
+
+
+@pytest.fixture(scope="module")
+def opencode_child_shell(ui_shells, tmp_path_factory):
+    """A shell over an OpenCode session and the child session it started."""
+    shell = ui_shells(**env_of(tmp_path_factory.mktemp("opencode-child")))
+    db = OpenCodeDb(Path(shell.env["XDG_DATA_HOME"]) / "opencode")
+    parent = db.session(title="parent work")
+    parent.user("Do the parent thing.")
+    done = parent.assistant()
+    done.step(text="parent done", input_tokens=5, output=3)
+    done.complete()
+    kid = parent.child(title="child work")
+    kid.user("Look into it.")
+    looked = kid.assistant()
+    looked.step(text="looked", input_tokens=5, output=3)
+    looked.complete()
+    db.write()
+    return shell, parent.id, kid.id
+
+
+def test_an_opencode_child_names_its_parent_as_a_link_in_the_head(opencode_child_shell, ui_contexts):
+    shell, parent_id, child_id = opencode_child_shell
+    page = ui_contexts(shell).pages[0]
+    panel = open_route(page, f"opencode/{child_id}")
+    expect(texts(panel)).to_have_text(["Look into it."])
+    top = head(panel)
+    head_link = top.locator('[data-line="parent"]').get_by_role("link", name=parent_id)
+    expect(head_link).to_have_attribute("href", f"/m/sessions/opencode/{parent_id}")
+    field_link = window(panel).locator('[data-field="parent"]').get_by_role("link", name=parent_id)
+    expect(field_link).to_have_attribute("href", f"/m/sessions/opencode/{parent_id}")
+    field_link.click()
+    expect(page).to_have_url(re.compile(rf"/m/sessions/opencode/{parent_id}$"))
+    expect(texts(panel)).to_have_text(["Do the parent thing."])
 
 
 def test_a_session_that_is_not_there_says_why(seeded, ui_page):
@@ -283,7 +326,8 @@ def test_a_session_that_is_not_there_says_why(seeded, ui_page):
         re.compile(r"^Moxi couldn't read the session: no claude session nosuch was found"))
     top = head(panel)
     expect(top.get_by_role("link", name="Sessions")).to_be_visible()
-    expect(top.locator('[data-line="heading"]')).to_have_text("Claude Code session nosuch")
+    # A refused read supplies no page data, so the heading keeps the raw harness name.
+    expect(top.locator('[data-line="heading"]')).to_have_text("claude session nosuch")
     expect(top.locator('[data-line="unread"]')).to_have_count(0)
     expect(panel.locator('[data-part="records"]')).to_have_count(0)
 
@@ -318,7 +362,7 @@ def test_a_transcript_says_only_its_own_reason_when_its_harness_was_not_all_read
     expect(window(panel)).to_have_attribute("data-state", "refused")
     expect(window(panel).get_by_role("status")).to_contain_text(
         f"Moxi couldn't read the session: no codex session {tid(1)} was found")
-    expect(head(panel).locator('[data-line="heading"]')).to_have_text(f"Codex session {tid(1)}")
+    expect(head(panel).locator('[data-line="heading"]')).to_have_text(f"codex session {tid(1)}")
     expect(panel).not_to_contain_text("Moxi couldn't read Codex's sessions")
     ui_width_check(page)
     # A session that was read, in a harness with a part that was not: named, with no

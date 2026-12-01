@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- `moxi doctor memory`'s `links` row splits. Each link to a module that isn't installed
+  (comms, the launcher or notes) is an `off` row of its own, `<m> link`, with the same
+  words as before and `needs` naming the module, so a page that leaves out rows about
+  missing modules leaves it out too. The `links` row keeps the links that load, fail to
+  load, or reach an installed module without memory's interface, and is not given when
+  none of the three is installed. memory's floor on `moxi` rises to 0.1.10, the first
+  core whose rows take `needs`.
+- Setup names harnesses from the core harness table, including names added or changed in
+  Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The recall brief tells a child to send its multi-line report as one single-quoted
   argument and to leave apostrophes out of the report text.
@@ -224,6 +233,9 @@
   reindex kept without reading gets its rows' writers. A rebuild with a folder that
   didn't answer lists and reads that harness once more before it decides. The doctor's
   `index` row and the connector's `search` row count the sessions waiting.
+- After the upgrade that adds the `waiting` table, an older moxi-memory on the same
+  machine refuses the state store as newer than it knows. Installing the newer memory
+  again is the way back.
 - The rows with no writer are told apart in the doctor's `index` row and the `search`
   row: those a `moxi memory reindex` writes again, which alone get that advice, and those
   of compressed Codex rollouts, which sessions can't read, so no reindex gives them a
