@@ -52,6 +52,12 @@
   after a carried landing. Split halves run alone and do not count against the cap.
   `moxi rounds queue` names a stacked batch's lower batch and shows the stack count when
   members wait at the cap.
+- A red merge-queue batch now ranks recorded test failures against each member's exact
+  paths and reached units. It pulls out a uniquely implicated build and reruns the rest
+  together; otherwise it tests each build alone. A build that fails alone twice gets
+  one confirmation run before removal. A comparison that cannot prove the failure new
+  holds the build aside without blocking the queue until a lead acts or a later target
+  run resolves it. Departures rebuild the surviving members before any CI verdict.
 - `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
   deleting the queue log. Queue output ignores refusals before the lander's last
   successful send and notices held for a cold session.

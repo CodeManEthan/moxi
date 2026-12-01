@@ -1,5 +1,5 @@
 """A red run's failures: the tests a failed job's log names, the target's own among a
-candidate's, the halves of a split, and `QueueCi.failures` reading them with gh."""
+candidate's, and `QueueCi.failures` reading them with gh."""
 
 from __future__ import annotations
 
@@ -93,11 +93,67 @@ def test_with_no_stands_for_a_job_is_compared_by_its_own_name():
     assert failures.new([scoped], [{"job": "scoped", "test": None}]) == []
 
 
-def test_halves_split_in_order_the_first_the_larger():
-    assert failures.halves([1, 2, 3]) == ([1, 2], [3])
-    assert failures.halves([1, 2]) == ([1], [2])
+def test_said_names_each_failure_by_job_and_test():
     assert failures.said([SCOPED_ONE, {"job": "local", "test": None}]) == (
         "scoped: tests/test_a.py::test_one, local")
+
+
+def test_test_paths_resolve_directly_by_suffix_and_by_a_recorded_matrix_unit():
+    tracked = ["one/tests/test_same.py", "two/tests/test_same.py",
+               "src/tests/test_unique.py"]
+    unique = {"job": "tests", "test": "tests/test_unique.py::test_it"}
+    matrix = {"job": "tests (two)", "test": "tests/test_same.py::test_it"}
+    workflows = [{"picked": ["two"], "jobs": [
+        {"name": "tests (two)", "matrix": "tests (*)", "reading": ci.RED}]}]
+    assert failures.resolved_path(unique, tracked, [])[0] == "src/tests/test_unique.py"
+    assert failures.resolved_path(matrix, tracked, workflows)[0] == (
+        "two/tests/test_same.py")
+
+
+def test_ambiguous_missing_and_testless_failures_resolve_to_no_path():
+    tracked = ["one/tests/test_same.py", "two/tests/test_same.py"]
+    for failure in ({"job": "words say two", "test": "tests/test_same.py::test_it"},
+                    {"job": "tests", "test": "tests/missing.py::test_it"},
+                    {"job": "tests", "test": None}):
+        assert failures.resolved_path(failure, tracked, [])[0] is None
+
+
+def test_exact_path_evidence_wins_over_reach_and_no_layout_is_assumed():
+    failed = {"job": "odd", "test": "checks/spec.py::test_it"}
+    members = [
+        {"key": ["p/one", "B1"], "paths": ["unit-z/checks/spec.py"],
+         "reach": ["unit-y"]},
+        {"key": ["p/two", "B1"], "paths": [], "reach": ["unit-z"]},
+    ]
+    found = failures.evidence([failed], ["unit-z/checks/spec.py"],
+                              [{"picked": ["unit-z"]}], members)
+    assert (found["rank"], found["suspect"]) == ("unique", ["p/one", "B1"])
+
+
+def test_reach_can_name_several_and_a_project_without_a_pick_job_names_none():
+    failed = {"job": "scoped", "test": "unit-z/checks/spec.py::test_it"}
+    members = [
+        {"key": ["p/one", "B1"], "paths": [], "reach": ["unit-z"]},
+        {"key": ["p/two", "B1"], "paths": [], "reach": ["unit-z"]},
+    ]
+    tracked = ["unit-z/checks/spec.py"]
+    several = failures.evidence([failed], tracked, [{"picked": ["unit-z"]}], members)
+    none = failures.evidence([failed], tracked, [], members)
+    assert several["rank"] == "several"
+    assert none["rank"] == "none"
+
+
+def test_comparison_distinguishes_new_target_own_and_a_job_not_reached():
+    own = {"job": "scoped", "test": "tests/own.py::test_it", "stands_for": "linux"}
+    new = {"job": "scoped", "test": "tests/new.py::test_it", "stands_for": "linux"}
+    missed = {"job": "web", "test": "tests/web.py::test_it"}
+    target = {"event": "red", "workflows": [{"jobs": [
+        {"name": "linux", "reading": "red"},
+        {"name": "web", "reading": "cancelled"}]}]}
+    compared = failures.comparison([own, new, missed], target,
+                                   [{"job": "linux", "test": own["test"]}])
+    assert [one["result"] for one in compared] == [
+        "target-own", "new", "not compared"]
 
 
 def test_queue_ci_reads_failures_from_the_jobs_and_the_failed_log(tmp_path, monkeypatch):
