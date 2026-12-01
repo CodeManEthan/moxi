@@ -59,7 +59,7 @@ A caller always names the sets it wants. There is no default set.
 - **private-names** matches plain text, never a regex. A `words` entry hits unless a letter
   or digit stands right next to one of its letter-or-digit ends, so `alexa` hits
   `alexa-quill` and `Alexa's`, not `alexa2000`. Case is ignored: each letter matches the
-  letters Python's `re` treats as its case variants on Unicode 16.0, from a table shipped
+  letters Python's `re` treats as its case variants on Unicode 17.0, from a table shipped
   with the package, so RE2 and the fallback match an entry at the same places on every
   Python. On a Python with a newer Unicode, a letter that version first gives a case pair
   matches only itself until a moxi-secrets release regenerates the table. A space in an entry

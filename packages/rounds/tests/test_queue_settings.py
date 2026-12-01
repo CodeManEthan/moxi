@@ -1,6 +1,5 @@
-"""A queue project's settings: `land`, the check's `scoped` command, and the project's
-`director`, read from its own table else `[defaults]`, with a director's name held to a
-name's shape by `moxi config rounds check`."""
+"""A queue project's settings: `land`, the check's `scoped` command,
+`batches_at_once`, and the project's `director`."""
 
 from __future__ import annotations
 
@@ -39,6 +38,28 @@ def test_land_takes_finish_or_queue_and_nothing_else():
 def test_land_is_not_a_defaults_key():
     error = refusal('[defaults]\nland = "queue"\n')
     assert "defaults.land" in str(error)
+
+
+def test_batches_at_once_defaults_to_one_and_a_project_overrides_it(write_config):
+    write_config('[defaults]\nbatches_at_once = 2\n' +
+                 project('batches_at_once = 3') + project("", "proj-b"))
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "batches_at_once") == 3
+    assert settings.build_setting(read, "proj-b", "batches_at_once") == 2
+
+
+@pytest.mark.parametrize("text, key, words", [
+    ('[defaults]\nbatches_at_once = true\n', "defaults.batches_at_once", "not an int"),
+    ('[defaults]\nbatches_at_once = 0\n', "defaults.batches_at_once",
+     "whole number of at least 1"),
+    (project('batches_at_once = false'), "projects.proj-a.batches_at_once", "not an int"),
+    (project('batches_at_once = -1'), "projects.proj-a.batches_at_once",
+     "whole number of at least 1"),
+])
+def test_batches_at_once_is_a_whole_number_of_at_least_one(text, key, words):
+    error = refusal(text)
+    assert error.key == key
+    assert words in error.problem
 
 
 def test_a_queue_project_whose_check_names_no_scoped_command_is_refused():

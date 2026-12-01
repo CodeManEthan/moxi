@@ -50,7 +50,7 @@ export function meterList(list: Meter[]): TemplateResult {
       <div class="track" role="meter" aria-label=${m.title} aria-valuemin="0" aria-valuemax="100"
            aria-valuenow=${Math.round(m.fill * 100)}><svg viewBox="0 0 100 8" preserveAspectRatio="none"
            aria-hidden="true">${svg`<rect class="fill" x="0" y="0" height="8" width=${(m.fill * 100).toFixed(1)}></rect>`}</svg></div>
-      ${m.state !== "fresh" ? html`<div class="line state">${m.state}</div>` : nothing}
+      ${m.state !== "fresh" ? html`<div class="line state">${m.status}</div>` : nothing}
       ${m.reset ? html`<div class="line">${m.reset}</div>` : nothing}
       ${m.full ? html`<div class="line">${m.full}</div>` : nothing}
       ${m.age ? html`<div class="line">${m.age}</div>` : nothing}

@@ -1,7 +1,56 @@
 # Changelog
 
+## 0.1.13 (unreleased)
+
+- One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
+  variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
+  Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in
+  `moxi._harness_rows`, and the `harnesses` setting's rows join them: a new name adds a
+  harness; a shipped name's row may rename it and add programs and tool marks, and its
+  home variable and folder are not read. A program or mark another shipped harness has is
+  not read from any row. `built_in()`, `table()`, `known()`, `display_name()` and
+  `own_dir()` read it; `known()` falls back to the shipped rows when the settings can't be
+  read.
+- The agent test and the walk read the table's programs and tool marks, the setting's
+  rows' too. Grok, Muse and Antigravity are named: `grok`, `muse` and, for an `agy`
+  process, `antigravity`. `walk()` and `agent()` read the core config once per call.
+  `moxi._mark` keeps the names of the start environment (`start_names`) in place of
+  `TOOL_MARKS` and `tool_marks`, and `Run.here()` takes the table's rows. `_walk.HARNESSES`
+  is gone.
+- The terminal record's set takes its harness names from the shipped rows' home
+  variables, so `GROK_HOME` joins it; a record written before lacks it, and on a machine
+  where it is set the next typed command records again. The doctor's terminal words name
+  an agent by its display name from the table.
+- `paths.claude_home` is the folder rule (`paths._own_dir`) over the `claude` row; the
+  placer's built-in claude and codex folders come from `moxi.harnesses.own_dir`.
+- The `harnesses` setting is labelled Harnesses, and its doc and comment say what a row
+  may hold. The doctor warns of each row or key the harness table skips, a row of yours
+  with no program and no tool mark, and a program or mark of yours this process's tree or
+  start environment holds; one `ok` row lists the harnesses it knows.
+
 ## 0.1.12 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- On Windows, a named pipe's name now includes its home's runtime directory, so two
+  homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
+  and daemons that were already running; they still serve under the old name.
+- A unit's PATH. On macOS each plist Moxi writes carries `PATH` in `EnvironmentVariables`,
+  and on Linux each `.service` an `Environment="PATH=..."` line, taken from the terminal
+  record: each folder on its PATH that is a full path, exists, isn't a virtual
+  environment's scripts folder and holds no control character, in order, once each, at
+  most 65,536 bytes in all. On Linux no line is written while your own environment.d sets
+  PATH, so your units keep the user manager's PATH, and while that folder can't be read a
+  written unit keeps the line it has. Task Scheduler tasks don't change: they read your
+  registry PATH at each start. Each module's next `moxi install` rewrites its units with
+  PATH on macOS, and on Linux unless your environment.d sets PATH. A changed unit follows
+  its existing upgrade policy: a kept daemon takes the PATH at its next start, and a
+  disabled unit is not started. `moxi doctor` gains the `units PATH` row, and a unit row
+  names a change only in PATH. `moxi.units` exports `path_source`, `recorded_path` and
+  `search_path`.
+- `moxi doctor`'s clear hint for a record quotes the key for this system's shell: double
+  quotes on Windows, which cmd.exe and PowerShell both read, and POSIX quotes elsewhere.
+  A key with a space, such as a repo record under a folder with a space, used to split
+  when pasted into cmd.exe.
 - The config writer keeps a list of tables as an array of tables. A list whose items are
   all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
   file holds no value for the key yet or holds it empty (`key = []`, what removing the

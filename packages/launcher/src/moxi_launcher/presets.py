@@ -57,7 +57,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from moxi import exit as codes
-from moxi import files, modules
+from moxi import files, modules, place
 from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
@@ -100,6 +100,8 @@ POSTURES = ("operator", "go")
 WITH = "with:"
 
 SHIPPED, DEFAULTS, PRESET, TYPED = "shipped", "defaults", "preset", "typed"
+#: How `--leave-out` names a child preset to take out (`moxi_launcher.children`).
+CHILD_PREFIX = "child."
 #: The source of a row filled by the launcher itself (a project preset's name sequence).
 FILLED = "filled"
 #: The source of a row the launch leaves out: it holds its shipped default.
@@ -122,6 +124,12 @@ read = "use"
 type = "table"
 default = {}
 doc = "The project presets, one table each: where a session works."
+read = "use"
+
+[child]
+type = "table"
+default = {}
+doc = "The child presets, one table each: a session another session launches."
 read = "use"
 
 [rotation]
@@ -241,6 +249,10 @@ class Preset:
     kind: str
     name: str
     values: Mapping[str, object]
+    #: Its nested child tables (`[<kind>.<name>.child.NAME]`), name to keys: the children
+    #: it turns on (`moxi_launcher.children`). They are no rows, so `values` leaves them
+    #: out.
+    children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
 
     @property
     def where(self) -> str:
@@ -260,6 +272,10 @@ class Presets:
     defaults: Mapping[str, object]
     seats: Mapping[str, Preset]
     projects: Mapping[str, Preset]
+    #: The user's child presets (`[child.NAME]`), name to keys.
+    children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    #: `[defaults.child.NAME]`, name to keys: children on for every launch.
+    default_children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     #: The run queue's rotation entries, `name: values`, in the file's order; checked by
     #: `rotation`, not here.
     rotation: Mapping[str, Mapping[str, object]] = MappingProxyType({})
@@ -330,8 +346,9 @@ def read(file: str | os.PathLike | None = None, *,
          env: Mapping[str, str] | None = None) -> Presets:
     """Read the presets file (`file`, else `path(env)`) in place. Raises
     `moxi.config.ConfigError` naming the file when it is not TOML, holds a table other
-    than `[defaults]`, `[seat.*]`, `[project.*]` and `[rotation.*]`, or a preset or
-    rotation entry that is not a table."""
+    than `[defaults]`, `[seat.*]`, `[project.*]`, `[child.*]` and `[rotation.*]`, or a
+    preset, child preset or rotation entry that is not a table."""
+    from . import children
     where = Path(file) if file is not None else path(env)
     settings = load_config(MODULE, schema(), env=env, path=where)
     tables = {}
@@ -342,8 +359,20 @@ def read(file: str | os.PathLike | None = None, *,
                 raise ConfigError(where, f"{kind}.{name}", "is a value, not a preset's "
                                   "table", f"write it as [{kind}.{name}] with its keys "
                                   "under it")
-            out[name] = Preset(kind, name, MappingProxyType(dict(values)))
+            own = {k: v for k, v in values.items() if k != children.TABLE}
+            out[name] = Preset(kind, name, MappingProxyType(own),
+                               MappingProxyType(_child_tables(where, f"{kind}.{name}",
+                                                              values)))
         tables[kind] = MappingProxyType(out)
+    defaults = dict(settings["defaults"])
+    nested = _child_tables(where, "defaults", defaults)
+    defaults.pop(children.TABLE, None)
+    saved = {}
+    for name, values in settings[children.TABLE].items():
+        if not isinstance(values, dict):
+            raise ConfigError(where, f"child.{name}", "is a value, not a child preset's "
+                              "table", f"write it as [child.{name}] with its keys under it")
+        saved[name] = MappingProxyType(dict(values))
     rotation = {}
     for name, values in settings["rotation"].items():
         if not isinstance(values, dict):
@@ -351,8 +380,25 @@ def read(file: str | os.PathLike | None = None, *,
                               "entry's table", f"write it as [rotation.{name}] with its "
                               "keys under it")
         rotation[name] = MappingProxyType(dict(values))
-    return Presets(where, MappingProxyType(dict(settings["defaults"])), tables["seat"],
-                   tables["project"], MappingProxyType(rotation))
+    return Presets(
+        where, MappingProxyType(defaults), tables["seat"], tables["project"],
+        children=MappingProxyType(saved), default_children=MappingProxyType(nested),
+        rotation=MappingProxyType(rotation))
+
+
+def _child_tables(where: Path, at: str, values: Mapping[str, object]
+                  ) -> dict[str, Mapping[str, object]]:
+    """A table's nested `child` tables, name to keys. Raises `ConfigError` for a `child`
+    key that is not a table of tables."""
+    from . import children
+
+    held = values.get(children.TABLE)
+    if held is None:
+        return {}
+    if not isinstance(held, dict) or not all(isinstance(v, dict) for v in held.values()):
+        raise ConfigError(where, f"{at}.child", "is not a table of child tables",
+                          f"write each as [{at}.child.NAME]")
+    return {name: MappingProxyType(dict(v)) for name, v in held.items()}
 
 
 # -- checking -------------------------------------------------------------------------
@@ -410,7 +456,48 @@ def check(file: str | os.PathLike | None = None, *, env: Mapping[str, str] | Non
     for preset in found.all():
         problems += _preset_problems(preset, defaults, base_harness, avail, env,
                                      left_out=left_out)
-    return problems
+    return problems + _child_problems(found, base_harness, avail)
+
+
+def _child_problems(found: Presets, base_harness: str, avail) -> list[Problem]:
+    """The child presets of the file checked: each saved one alone, then the children
+    `[defaults]` and each preset turn on, as a launch of that preset resolves them."""
+    from . import children
+
+    if not (found.children or found.default_children
+            or any(p.children for p in found.all())):
+        return []
+    cat = children.Catalogue.of(found.children)
+    out: list[Problem] = []
+    seen: set[str] = set()
+
+    def add(where: str, exc: children.ChildRefused) -> None:
+        # One problem once: a `[defaults]` child's is not told again for each preset.
+        if str(exc) not in seen:
+            seen.add(str(exc))
+            out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code))
+
+    def conditions(name: str) -> bool:
+        return catalog.CONDITIONS[name](base_harness) is None
+
+    for name in found.children:
+        try:
+            saved = cat.resolved(name)
+            children.check_child(name, saved.values, base_harness, available=avail,
+                                 conditions=conditions, origin=saved.origin)
+        except children.ChildRefused as exc:
+            add(f"child.{name}", exc)
+    for where, nested_preset, harness in (
+            [("defaults", {}, base_harness)]
+            + [(p.where, dict(p.children), str(p.values.get("harness") or base_harness))
+               for p in found.all()]):
+        try:
+            children.resolve_on(cat, harness=harness, defaults=found.default_children,
+                                preset=nested_preset, available=avail,
+                                conditions=conditions)
+        except children.ChildRefused as exc:
+            add(where, exc)
+    return out
 
 
 def check_preset(preset: Preset, *, defaults: Mapping[str, object] | None = None,
@@ -1442,24 +1529,11 @@ def roles(harness: str, *, cwd: str | os.PathLike | None = None,
 
 
 def _agents_dir(harness: str, env: Mapping[str, str]) -> Path | None:
-    configured = ""
     try:
-        core = load_config("moxi", Schema.from_resource("moxi", "settings.toml"),
-                           env=env)
-        for entry in core["harnesses"]:
-            if isinstance(entry, dict) and entry.get("name") == harness:
-                configured = str(entry.get("agents") or "")
-                break
-    except (ConfigError, OSError, KeyError):
-        configured = ""
-    if configured:
-        return Path(configured).expanduser()
-    if harness == "claude":
-        base = env.get("CLAUDE_CONFIG_DIR")
-        return (Path(base).expanduser() if base else Path.home() / ".claude") / "agents"
-    if harness == "codex":
-        return Path.home() / ".codex" / "agents"
-    return None
+        row = place.harnesses(env=env)[0].get(harness)
+    except (ConfigError, OSError, KeyError, LookupError):
+        return None
+    return None if row is None else row.agents
 
 
 def _front_matter_name(file: Path) -> str | None:
@@ -1598,6 +1672,8 @@ class Request:
     off_posture: bool = False
     cwd: str | None = None
     left_out: Sequence[str] = ()
+    #: The child presets `--child` turns on, by name.
+    children: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -1640,11 +1716,17 @@ class Resolved:
     off_posture: bool
     links: frozenset[str]
     warnings: tuple[str, ...] = ()
+    #: The children on for the launch (`moxi_launcher.children.Child`), in name order.
+    children: tuple = ()
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
-        `off_posture`. The composer adds what `catalog.fit` leaves out."""
-        return {**self.values, "mode": self.mode, "off_posture": self.off_posture}
+        `off_posture`, and `children` when a child is on. The composer adds what
+        `catalog.fit` leaves out."""
+        out = {**self.values, "mode": self.mode, "off_posture": self.off_posture}
+        if self.children:
+            out["children"] = [c.as_json() for c in self.children]
+        return out
 
 
 def harness_of(request, *, presets: Presets | None = None,
@@ -1713,7 +1795,8 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     extra = list(getattr(request, "extra", None) or ())
     if extra:
         typed[catalog.EXTRA] = extra
-    left_out = _left_out(getattr(request, "left_out", None) or (), typed)
+    left_out = _left_out([n for n in getattr(request, "left_out", None) or ()
+                          if not n.startswith(CHILD_PREFIX)], typed)
 
     defaults, problems = _check_defaults(found.defaults, avail)
     errors = [p for p in problems if p.level == ERROR and p.code != "needs-module"]
@@ -1723,7 +1806,8 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     from_defaults = {k: v for k, v in defaults.items() if k not in left_out}
     if preset is not None and left_out:
         preset = Preset(preset.kind, preset.name, MappingProxyType(
-            {k: v for k, v in preset.values.items() if k not in left_out}))
+            {k: v for k, v in preset.values.items() if k not in left_out}),
+            preset.children)
 
     shipped_harness = catalog.launcher()["harness"].default
     if harness is None:
@@ -1908,6 +1992,12 @@ def resolve(request, *, presets: Presets | None = None,
     _headless_rows(harness, target, identity, values, chosen, warnings)
     catalog.refuse_wrapper_flags(harness, identity, values.get(catalog.EXTRA) or ())
 
+    from . import tool_limit
+
+    tool_limit.refuse(harness, values,
+                      typed=frozenset(n for n, s in sources.items() if s == TYPED), env=env)
+    kids = _children_on(request, found=presets, preset=preset, harness=harness,
+                        identity=identity, available=avail, env=env)
     links = {name for name, on in (
         ("turns", turns), ("comms", identity is not None or posture.startswith(WITH)),
         ("projects", project is not None), ("slots", target == "slot"),
@@ -1921,7 +2011,28 @@ def resolve(request, *, presets: Presets | None = None,
         cwd=cwd, scratch=scratch, project_key=project.key if project is not None else None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
-        off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings))
+        off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
+        children=tuple(kids))
+
+
+def _children_on(request, *, found: Presets | None, preset: Preset | None, harness: str,
+                 identity: str | None, available, env) -> list:
+    """The children a launch turns on, resolved and checked
+    (`moxi_launcher.children.resolve_on`): `[defaults.child.*]`, the preset's nested
+    tables, and `--child`, less `--leave-out child.NAME`."""
+    from . import children
+
+    found = found if found is not None else read(env=env)
+    typed = tuple(getattr(request, "children", None) or ())
+    nested_preset = dict(preset.children) if preset is not None else {}
+    if not (found.default_children or nested_preset or typed):
+        return []
+    cat = children.Catalogue.of(found.children)
+    return children.resolve_on(
+        cat, harness=harness, defaults=found.default_children, preset=nested_preset,
+        typed=typed, left_out=tuple(getattr(request, "left_out", None) or ()),
+        available=available, conditions=lambda name: catalog.CONDITIONS[name](harness) is None,
+        has_parent_name=bool(identity))
 
 
 def _settle_identity_and_mode(
@@ -1930,12 +2041,15 @@ def _settle_identity_and_mode(
         env: Mapping[str, str] | None, available: Callable[[str], bool],
 ) -> tuple[str, bool, list[str]]:
     """Fill the next free comms name for a fresh project preset launch that sets none,
-    checked in the scope the launch binds it in, then compute `mode_of`. When `mode_of` refuses a launch under that sequence name
+    checked in the scope the launch binds it in, then compute `mode_of`.
+    A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
+    When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
     headless wrapper doesn't take), no name is filled and a warning says why."""
     from . import agent_names
 
-    if (identity is None and preset is not None and agent_names.has_sequence(preset)
+    if (identity is None and not catalog.plain(harness) and preset is not None
+            and agent_names.has_sequence(preset)
             and sources.get("identity") != LEFT_OUT and available("comms")):
         scope = str(values.get("scope") or "") or None
         # The names follow the preset, not the launch's place: the project its `project`

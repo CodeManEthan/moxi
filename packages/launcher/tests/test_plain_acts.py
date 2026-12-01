@@ -1,18 +1,23 @@
 """A plain harness's launch met by the launcher's acts and readers: every act on a
 launched session refuses it (`plain-harness`), park leaves it alone, the readers that
-assume Claude say they know nothing of it, and the lists that assumed two harnesses
-leave it out."""
+assume Claude say they know nothing of it, the lists that assumed two harnesses leave it
+out, and both launch forms leave out the rows it can't carry."""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import launcher_plain_kit as kit
 import pytest
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_launcher import (catalog, defaults, doctor, exits, first, fork, headless,
                            joiner, keepwarm, park, pagehandlers, recycle, relaunch, resume,
-                           store, target, targets, waits)
+                           state, store, target, targets, waits)
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 
@@ -77,11 +82,130 @@ def test_continue_headless_refuses_a_plain_launch(monkeypatch, conn):
     assert plain_refused(caught.value, "continue") and not launched
 
 
-def test_exit_session_refuses_a_plain_launch(monkeypatch, conn):
-    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
-    with pytest.raises(catalog.PlainHarness) as caught:
-        exits.exit_session(SID, conn=conn, turns=None, slots_api=None, settings={})
-    assert plain_refused(caught.value, "exit")
+def test_exit_session_ends_a_plain_launch_by_its_request_id(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        store.set_state(conn, "r1", "started", pid=child.pid, pid_started=ident.started)
+        result = exits.exit_session(
+            "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
+            settings={})
+        assert result.exit_code == 0 and result.data["outcome"] == "exited"
+        assert child.wait(timeout=PROC_WAIT_S) is not None
+        [row] = store.exits_log(conn)
+        assert (row.verdict, row.word, row.session_id, row.run_id) == (
+            "exited", "ended", "", None)
+        assert store.runs(conn) == []
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_a_plain_exit_reports_not_exited_when_its_tree_outlives_the_bound(monkeypatch, conn):
+    row = toy_row(pid=123, pid_started=1.0)
+    now, waits = [0.0], []
+
+    def clock():
+        return now[0]
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(exits.proc, "alive", lambda _root: True)
+    monkeypatch.setattr(exits.headless, "end_tree", lambda _root: None)
+    result = exits.end_plain(conn, row, clock=clock, sleep=sleep)
+
+    assert result.data["outcome"] == "not-exited"
+    assert result.data["detail"].endswith("it still runs")
+    assert sum(waits) == pytest.approx(exits.PLAIN_STOP_S)
+
+
+def test_a_plain_exit_reports_ended_when_its_tree_dies_within_the_bound(monkeypatch, conn):
+    row = toy_row(pid=123, pid_started=1.0)
+    now, waits = [0.0], []
+
+    def clock():
+        return now[0]
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(exits.proc, "alive", lambda _root: now[0] < 0.2)
+    monkeypatch.setattr(exits.headless, "end_tree", lambda _root: None)
+    result = exits.end_plain(conn, row, clock=clock, sleep=sleep)
+
+    assert result.data["outcome"] == "exited"
+    assert waits == [exits._PLAIN_POLL_S, exits._PLAIN_POLL_S]
+
+
+def test_a_dry_run_of_a_plain_exit_ends_nothing(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        store.set_state(conn, "r1", "started", pid=child.pid, pid_started=ident.started)
+        result = exits.exit_session(
+            "r1", dry_run=True, conn=conn,
+            turns=SimpleNamespace(find=lambda **kw: None), slots_api=None, settings={})
+        assert result.exit_code == 0 and "would end launch r1" in result.lines[0]
+        assert child.poll() is None and store.exits_log(conn) == []
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_a_plain_launch_without_a_process_is_refused_no_process(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    with pytest.raises(exits.Refused) as caught:
+        exits.exit_session(
+            "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
+            settings={})
+    assert caught.value.code == "no-process"
+    [row] = store.exits_log(conn)
+    assert (row.verdict, row.word) == ("refused", "no-process")
+
+
+def test_a_plain_exit_reports_not_exited_when_its_ender_raises(monkeypatch, conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        store.set_state(conn, "r1", "started", pid=child.pid, pid_started=ident.started)
+
+        def fail(_root):
+            raise RuntimeError("ender failed")
+
+        monkeypatch.setattr(headless, "end_tree", fail)
+        result = exits.exit_session(
+            "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
+            settings={})
+        assert result.exit_code == exits.EXIT_CODES["not-exited"]
+        assert result.data["outcome"] == "not-exited"
+        [row] = store.exits_log(conn)
+        assert (row.verdict, row.word) == ("not-exited", "failed")
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_a_plain_launch_whose_process_is_gone_is_refused_not_live(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    store.set_state(conn, "r1", "started", pid=os.getpid(), pid_started=1.0)
+    with pytest.raises(exits.Refused) as caught:
+        exits.exit_session(
+            "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
+            settings={})
+    assert caught.value.code == "not-live"
+    [row] = store.exits_log(conn)
+    assert (row.verdict, row.word) == ("refused", "not-live")
 
 
 def test_keep_warm_refuses_a_plain_launch(monkeypatch, conn):
@@ -113,6 +237,15 @@ def test_park_leaves_a_plain_slot_launch_alone_with_no_entry(conn):
 
 
 # -- the readers ----------------------------------------------------------------------------
+
+
+def test_show_reaches_a_plain_launch_by_its_request_id(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    got = state.show("r1", conn=conn, slots_api=None, cache=None,
+                     turns=SimpleNamespace(find=lambda **kw: None))
+    assert got.exit_code == 0
+    assert got.lines[0].startswith("launch r1 (no session id): ")
 
 
 def test_waits_never_counts_a_plain_session_at_work():
@@ -159,6 +292,41 @@ def test_a_page_form_fills_no_default_identity_for_a_plain_harness():
     assert "toy" not in pagehandlers.default_harnesses()
     assert "claude" in pagehandlers.default_harnesses()
     assert "codex" not in pagehandlers.default_harnesses()
+
+
+NOT_CARRIED = ("identity", "scope", "posture", "instructions", "instructions_file")
+
+
+def everything(module: str) -> bool:
+    return True
+
+
+@pytest.mark.parametrize("harness", ["toy", "grok"])
+def test_both_launch_forms_leave_out_the_rows_a_plain_launch_cant_carry(harness):
+    # Each form reads `/api/catalog`'s fields: Home's options panel drops a row marked
+    # needs_absent, and the Launcher page draws it off with the note.
+    got = {f["name"]: f for f in pagehandlers.fields(harness, everything)}
+    for name in NOT_CARRIED:
+        assert got[name]["needs_absent"] is True, name
+        assert got[name]["shown"] is False, name
+        assert got[name]["note"].startswith(f"{harness} launches take no "), name
+    # director needs comms, outside the harness's links: that reason comes first.
+    assert got["director"]["needs_absent"] is True
+    assert got["director"]["note"] == f"director is not taken by {harness} launches"
+    assert got["model"]["needs_absent"] is False and got["model"]["note"] is None
+    assert catalog.describe(catalog.launcher()["posture"], everything,
+                            harness)["unoffered"] == got["posture"]["note"]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_claude_and_codex_forms_offer_every_row_their_modules_allow(harness):
+    got = pagehandlers.fields(harness, everything)
+    for name in (*NOT_CARRIED, "director"):
+        row = next(f for f in got if f["name"] == name)
+        assert row["needs_absent"] is False and row["note"] is None, name
+    for sent in got:
+        row = catalog.row(harness, sent["name"])
+        assert sent["needs_absent"] is (row.unoffered(everything, harness) is not None)
 
 
 def test_a_shared_row_line_names_the_harnesses_that_have_it():

@@ -432,7 +432,7 @@ def test_an_open_question_is_in_the_index(rounds):
     [found] = index.read("proj-a", rounds, "a-round").of("question")
     assert (found.kind, found.id, found.body) == (
         "question", "Q1", {"text": SAID, "from": "comms:12", "blocks": "all",
-                           "state": "open", "by": "scout", "at": AT})
+                           "state": "open", "by": "scout", "at": AT, "order": 3})
     [listed] = index.read("proj-a", rounds).items
     assert (listed.kind, listed.id, listed.body["blocks"]) == ("question", "P1", "none")
 

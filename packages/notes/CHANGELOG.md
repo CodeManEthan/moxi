@@ -7,20 +7,33 @@
   the UTC stamp), and `handoff`'s refusal after a full hour names when the next can be
   filed, with its weekday and date when that is the next day, in place of a UTC time.
   notes requires `moxi>=0.1.12`.
+- `handoff` now requires the shared Moxi identifier and files under
+  `chat-handoffs/by-identifier/id-<identifier>/` with a matching header. Newest
+  selection, duplicate detection and the hourly cap are independent for each identifier.
+- notes provides `last-handoff` as an interface-4 keyed section. Startup reads only the
+  exact identifier's checked handoff and never falls back to another identifier, project,
+  agent, seat handoff, global newest file or legacy flat file.
+- `moxi notes handoffs migrate --identifier IDENTIFIER PATH...` previews explicit,
+  non-destructive legacy assignment; `--all` selects every checked legacy flat handoff
+  and `--apply` copies them. Sources remain, collisions are preserved and retries are
+  idempotent.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Connector tool values now add `skip`, `next_skip`, `entries_total`, `modified_shown`,
   `source` and `unscanned`. Raw `modified` times use ISO 8601 with the shown zone's
   offset, while `modified_shown` follows the configured zone and clock. Every tool's
   text is rendered from its structured value.
-- `handoff` in the Claude apps files a handoff of a chat into a new `chat-handoffs` folder
-  under the base folder when the user asks for one. Its description tells the app to call
+- `handoff` in assistant apps files a handoff of a chat into the selected identifier's
+  folder under `chat-handoffs/by-identifier/` when the user asks for one. Its description
+  tells the app to call
   it only when the user asks, in the chat or in the user's own instructions to the app,
   and never on its own. Each handoff restates the whole conversation so far (what was
   decided, done and left open, and the follow-ups, as short items: lists of 30, the input
   at most 12,000 characters), redacted before it is written. `request`, the user's words
   or their first 300 characters, is optional and goes in the header, outside the digest.
-  A call whose state matches the newest handoff of the last hour files nothing and isn't
-  counted, so a retry files once. One cap holds every call as a backstop against a chat
-  calling it in a loop: 90 handoffs in an hour, whatever their title, and the refusal says
+  A call whose state matches that identifier's newest handoff of the last hour files
+  nothing and isn't counted, so a retry files once. One cap per identifier is a backstop
+  against a chat calling it in a loop: 90 handoffs in an hour, whatever their title, and
+  the refusal says
   when the next can be filed. Every handoff's path is at most 180 characters and one the
   redaction leaves as it is, the slug cut or left out to fit; a prefix that leaves no room
   refuses `long-path`. A taken name is never overwritten, and nothing is put in place past
@@ -30,13 +43,14 @@
   notes folder lands there.
 - The README's "In the Claude apps" says how these chat handoffs relate to the seat
   handoffs agent sessions keep in each notes directory's `handoffs/` folder.
-- notes gives the connector's `startup` tool its `last-handoff` section, `Last
-  handoff`: the newest handoff of the last 7 days, with when it was filed and its
+- notes gives the connector's `startup` tool its keyed `last-handoff` section, `Last
+  handoff`: the exact identifier's newest handoff of the last 7 days, with when it was
+  filed and its
   title, a count of the items not shown, its path alone on a line, and up to four open
   items and follow-ups. It shows only a file whose digest proves it is `handoff`'s own and
-  whose path line shows whole and unchanged, else the next older one. The provider loads
-  the connector's interface 2, and without it serves its tools and no section; the
-  `connector` extra now needs connector 0.1.1.
+  whose path line shows whole and unchanged, else the next older one. The provider
+  requires the connector's interface 4; an older connector cannot load its tools or
+  section. The `connector` extra now needs connector 0.1.2.
 - With the secrets release whose credentials set finds `sk-` keys and real URL
   passwords, every judge (the snapshot, the pre-commit and push gates, the clean filter)
   refuses a note holding one. A note already committed with one is refused when it is
@@ -62,7 +76,8 @@
   give tools to the Claude apps. The `connector` extra brings the host and python-stdnum,
   which secrets' personal-data set runs with, so the tools redact with every chat set
   from `connector` alone; a `secrets` extra names that set and adds nothing more. The
-  install line is `moxi-notes[connector,secrets]`. The provider reads only the notes root, judges every path by one
+  install line is `moxi-notes[connector,secrets]`. The provider reads only the notes root,
+  judges every path by one
   set of rules (relative, no dot part, no secret path, no name the chat redaction would
   change, links followed and judged again, plain files of one link, text only, a size
   cap, and the file read checked against the file judged), and shows a `root` and a

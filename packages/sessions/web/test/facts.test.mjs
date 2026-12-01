@@ -73,7 +73,7 @@ test("the opened project has a Sessions row counting this week's claims, linked 
   assert.deepEqual(atlas.sections, [{
     label: "Sessions",
     lines: [{ parts: [{ text: "", count: WEEK_COUNT, claims: [CLAUDE_A, CODEX_A, CLAUDE_B] }] }],
-    link: { text: "Sessions", module: "sessions", route: "" },
+    link: { text: "Sessions", module: "sessions", route: "?project=atlas-api" },
   }]);
   assert.deepEqual(WEEK_COUNT, { one: "session this week", many: "sessions this week",
                                  after_one: "more this week", after_many: "more this week" });

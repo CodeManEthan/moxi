@@ -839,9 +839,20 @@ def senders(call: Any) -> dict[str, Any]:
     return answer(empty, read)
 
 
+# --- /api/notices -------------------------------------------------------------------------
+
+
+def notices(call: Any) -> dict[str, Any]:
+    """`GET /api/notices`: unresolved expiry obligations newest first, from the same
+    durable list as `moxi comms notices`. A failure is a 200 with `state` `error`."""
+    from . import expiry_notices
+
+    return answer({"notices": []}, lambda: {"notices": expiry_notices.rows()})
+
+
 __all__ = ["BAD_QUERY", "DAY_PAGE", "LIMIT", "MESSAGE_ID_MAX", "NO_CURSOR", "QUEUE_CAP", "READ_ERROR",
            "THREAD_LIMIT", "THREAD_PAGE", "Authored", "Read", "Store", "answer", "authored",
            "book_rows", "books", "day_bounds", "earlier", "is_message_id", "local_day", "mail_state",
-           "messages", "name_of", "senders",
+           "messages", "name_of", "notices", "senders",
            "opened", "query_id", "queue", "readable", "sent_entry", "shaped", "stamp",
            "thread"]

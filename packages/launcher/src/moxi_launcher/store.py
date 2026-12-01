@@ -48,6 +48,11 @@ round step an event was made for (a JSON list: round, stage, step and the brief'
 sha256), empty for every other event; an event of a step whose add was refused has no
 job.
 
+Schema version 8 adds a child launch's mark: `launches.child_of`, the session id of the
+parent session that launched it as a child (`moxi_launcher.children`), `launches.child`,
+the name it runs under, and `launches.lifetime`, when it ends; all three null on every
+other row and on every row made before version 8.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -86,7 +91,12 @@ FILE = "launcher.db"
 #: The largest brief, `values_json` or `argv_json` the store keeps, in bytes.
 CAP = 64 * 1024
 
-HARNESSES = ("claude", "codex", "grok")
+#: Harnesses the launch command offers.
+HARNESSES = ("claude", "codex", "grok", "muse")
+#: Harness-shaped run kinds the launch log can keep in addition to current agent
+#: harnesses. `command` is the run queue's headless command process, not a harness the
+#: launch command offers.
+ROW_ONLY_HARNESSES = ("command",)
 TARGETS = ("terminal", "headless", "slot")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
@@ -391,9 +401,16 @@ CREATE INDEX queue_events_step ON queue_events(step_key);
 CREATE INDEX queue_events_at ON queue_events(at);
 """
 
+SCHEMA_8 = """
+ALTER TABLE launches ADD COLUMN child_of TEXT;
+ALTER TABLE launches ADD COLUMN child TEXT;
+ALTER TABLE launches ADD COLUMN lifetime TEXT;
+CREATE INDEX launches_child_of ON launches(child_of);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7)
+                          SCHEMA_7, SCHEMA_8)
 
 
 class TooLarge(store.StoreError):
@@ -474,6 +491,8 @@ class LaunchRow:
     `base_env_json` is null on a row made before schema version 2. `fork_of` is the
     session id a fork launch copied, null on any other launch. `declaration` is the id of
     the declaration the launch used (`run --declaration`), null on any other launch.
+    `child_of`, `child` and `lifetime` mark a child launch: its parent's session id, the
+    name it runs under and when it ends; null on any other launch.
     """
 
     request_id: str
@@ -507,6 +526,9 @@ class LaunchRow:
     base_env_json: str | None = None
     fork_of: str | None = None
     declaration: str | None = None
+    child_of: str | None = None
+    child: str | None = None
+    lifetime: str | None = None
     newest_session_id: str | None = None
 
     @property
@@ -682,7 +704,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
            handoff_key: str | None = None, relaunch_of: str | None = None,
            resume_of: str | None = None, base_env: Mapping[str, str | None] | None = None,
            fork_of: str | None = None, starting_s: float | None = None,
-           declaration: str | None = None,
+           declaration: str | None = None, child_of: str | None = None,
+           child: str | None = None, lifetime: str | None = None,
            declaration_check: Callable[[Declaration | None], BaseException | None]
            | None = None,
            at: str | None = None) -> Inserted:
@@ -706,6 +729,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     `fork_of` is the session id a fork launch copies (`moxi launcher fork`); the fork's
     own session id is minted for it, like any new launch's.
 
+    `child_of`, `child` and `lifetime` mark a child launch (`LaunchRow`).
+
     `declaration` is the id of the declaration the launch uses (`run --declaration`). The
     same transaction reads it and hands it, or None when there is none, to
     `declaration_check`, which returns the refusal to raise, or None; then it writes the
@@ -720,7 +745,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     write lock is held past the timeout, and `ValueError` for a harness, target or preset
     kind the store doesn't know, or a Claude launch with no session id.
     """
-    if harness not in HARNESSES:
+    if harness not in (*HARNESSES, *ROW_ONLY_HARNESSES):
         raise ValueError(f"unknown harness {harness!r}")
     if target not in TARGETS:
         raise ValueError(f"unknown target {target!r}")
@@ -749,6 +774,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         "updated_at": at,
         "base_env_json": None if base_env is None else _encode(dict(base_env)),
         "fork_of": fork_of, "declaration": declaration,
+        "child_of": child_of, "child": child, "lifetime": lifetime,
     }
     conn.execute("PRAGMA synchronous = FULL")
     try:
@@ -835,12 +861,21 @@ def set_state(conn: sqlite3.Connection, request_id: str, state: str, *,
         allowed = leaving
     at = at or now()
     with _writing(conn):
-        _write_facts(conn, request_id, facts, at)
-        cursor = conn.execute(
-            f"UPDATE launches SET state = ?, reason = ?, updated_at = ? "
-            f"WHERE request_id = ? AND state IN ({', '.join('?' * len(allowed))})",
-            (state, reason, at, request_id, *allowed))
-        return cursor.rowcount == 1
+        return _move_state(conn, request_id, state, reason=reason, leaving=allowed,
+                           at=at, **facts)
+
+
+def _move_state(conn: sqlite3.Connection, request_id: str, state: str, *,
+                reason: str | None, leaving: Iterable[str], at: str,
+                **facts: Any) -> bool:
+    """Move a launch row while the caller holds its store's write transaction."""
+    allowed = tuple(leaving)
+    _write_facts(conn, request_id, facts, at)
+    cursor = conn.execute(
+        f"UPDATE launches SET state = ?, reason = ?, updated_at = ? "
+        f"WHERE request_id = ? AND state IN ({', '.join('?' * len(allowed))})",
+        (state, reason, at, request_id, *allowed))
+    return cursor.rowcount == 1
 
 
 def set_facts(conn: sqlite3.Connection, request_id: str, *, at: str | None = None,
@@ -1099,6 +1134,22 @@ def get(conn: sqlite3.Connection, request_id: str) -> LaunchRow | None:
     return _row(cursor, cursor.fetchone())
 
 
+def children_of(conn: sqlite3.Connection, session_ids: Iterable[str], *,
+                child: str | None = None) -> list[LaunchRow]:
+    """The child launches whose parent is any of `session_ids` (`child_of`), oldest first;
+    only those running as `child` when it is given."""
+    ids = sorted({i for i in session_ids if i})
+    if not ids:
+        return []
+    where = f"child_of IN ({', '.join('?' * len(ids))})"
+    params: list[Any] = list(ids)
+    if child is not None:
+        where += " AND child = ?"
+        params.append(child)
+    cursor = conn.execute(f"{_SELECT} WHERE {where} ORDER BY created_at, rowid", params)
+    return [_row(cursor, values) for values in cursor.fetchall()]
+
+
 def resolve(conn: sqlite3.Connection, session_id: str) -> LaunchRow | None:
     """The launch a session id belongs to, with `newest_session_id` the id it was last
     known by; None when no launch holds the id.
@@ -1265,10 +1316,12 @@ def places(conn: sqlite3.Connection, by: str, limit: int = 5) -> list[Place]:
 
 
 def running(conn: sqlite3.Connection) -> list[LaunchRow]:
-    """Launches that may still run, newest first: every row not `failed` that records a
-    process or an endpoint to look at. Whether that process runs is the caller's look."""
-    cursor = conn.execute(f"{_SELECT} WHERE state != 'failed' AND (pid IS NOT NULL OR "
-                          "endpoint IS NOT NULL) ORDER BY created_at DESC, rowid DESC")
+    """Agent launches that may still run, newest first: every non-command row not
+    `failed` that records a process or endpoint to look at. Whether that process runs is
+    the caller's look. Queue command rows are read through the queue store instead."""
+    cursor = conn.execute(f"{_SELECT} WHERE harness != 'command' AND state != 'failed' "
+                          "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
+                          "ORDER BY created_at DESC, rowid DESC")
     return [_row(cursor, values) for values in cursor.fetchall()]
 
 
@@ -2214,8 +2267,11 @@ def log_lines(*, limit: int | None = None, before: str | datetime | None = None,
               stale_after: float | None = None,
               when: datetime | None = None) -> list[str]:
     """What `moxi launcher log --json` prints: one JSON line per launch, newest first,
-    `values_json`, `argv_json` and `env_json` expanded and `stale` set. A store not made
-    yet has no launches; nothing is created to say so."""
+    `values_json`, `argv_json` and `env_json` expanded and `stale` set. `end` is how the
+    launch's process ended (`live.end_words`), or null. A store not made yet has no
+    launches; nothing is created to say so."""
+    from . import live
+
     try:
         conn = connect(db, env=env, create=False)
     except store.StoreError as exc:
@@ -2223,12 +2279,14 @@ def log_lines(*, limit: int | None = None, before: str | datetime | None = None,
             raise
         return []
     try:
-        rows = log(conn, limit=limit, before=before)
+        rows = [(row, live.end_words(conn, row))
+                for row in log(conn, limit=limit, before=before)]
     finally:
         conn.close()
     after = stale_after_s() if stale_after is None else stale_after
     moment = when or datetime.now(timezone.utc)
-    return [_encode(row.as_json(stale_after=after, now=moment)) for row in rows]
+    return [_encode({**row.as_json(stale_after=after, now=moment), "end": end})
+            for row, end in rows]
 
 
 #: The tables `log --table` reads besides the launches.
@@ -2301,6 +2359,6 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "made_by", "reading",
            "new_run_id",
            "now", "open_hold", "open_holds", "open_run", "parse_endpoint", "parse_time", "path",
-           "picked", "places", "prune", "release_hold", "resolve",
+           "picked", "places", "prune", "release_hold", "resolve", "children_of",
            "running", "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
            "set_run_job", "set_state", "stale_after_s", "stamp", "table", "table_lines"]

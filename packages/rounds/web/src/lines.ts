@@ -3,7 +3,9 @@
 // each line its name, its stage cell, its rail of marks (`<moxi-ui-rail>`, from ui's
 // client script) and its phrase. What is open and what each press does is the host's:
 // the page opens a popover, the block opens the step under its lines. The styles that
-// lay the lines out in columns go with them.
+// lay the lines out go with them: one grid for every line on the board, each line a
+// `subgrid` row of it, so each column is as wide as its longest entry. Nothing is cut:
+// a long name or branch takes a second line inside its line.
 
 import { css, html, noChange, nothing } from "lit";
 import type { TemplateResult } from "lit";
@@ -12,8 +14,10 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 
 import type { Cell, Column, Line, Round } from "./feed.ts";
 import {
-  ageWord, foldKey, foldsOf, linesShown, markAttributes, markKey, moreLabel, phraseShown, stageOf, stateWords,
+  ageWord, foldKey, foldsOf, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode, phraseParts,
+  stageOf, stateWords,
 } from "./model.ts";
+import type { PhrasePart } from "./feed.ts";
 
 /** Sets each attribute of a map on the element it is bound to, and removes each one whose
  * value is null. */
@@ -66,12 +70,25 @@ export function smallRail(cells: readonly (Cell | null)[], label: string): Templ
                       : { state: null, settled: null, quiet: "", label: null })}></moxi-ui-mark>`)}</moxi-ui-rail>`;
 }
 
+/** A name or a branch, whole: on two lines when `lineBreak` breaks it. */
+export function broken(text: string): TemplateResult | string {
+  const lines = lineBreak(text);
+  return lines.length === 1 ? text : html`<span class="two">${lines.map((one) => html`<span>${one}</span>`)}</span>`;
+}
+
+/** A phrase's parts, every one: each its code, space apart, in its weight, with its
+ * words as its hover title and its accessible name. */
+export function phraseView(phrase: readonly PhrasePart[], { roundLine = true } = {}): TemplateResult {
+  return html`${phraseParts(phrase, { roundLine }).map((part, i) => html`${i ? " " : ""}<span
+    class="code w-${part.weight}" role="img" title=${part.text} aria-label=${part.text}>${partCode(part)}</span>`)}`;
+}
+
 /** A line's stage cell, beside its rail and never on it: the stage's id and branch, and
  * on the round line the `+N` that unfolds the round's other stages. */
 function stageCell(round: Round, line: Line, first: boolean, host: LineHost): TemplateResult {
   const more = first ? moreLabel(round, host.unfolded) : null;
   return html`<span class="stagecell">${line.stage ? html`<span class="stage">${line.stage}</span>
-      <span class="branch">${line.branch ?? ""}</span>` : nothing}${more ? html`<button type="button" class="more"
+      <span class="branch">${broken(line.branch ?? "")}</span>` : nothing}${more ? html`<button type="button" class="more"
       aria-label=${more.label} aria-expanded=${host.unfolded.has(foldKey(round.name, "more")) ? "true" : "false"}
       @click=${() => host.flip(foldKey(round.name, "more"))}>${more.text}</button>` : nothing}</span>`;
 }
@@ -92,12 +109,13 @@ function rail(round: Round, line: Line, at: number, columns: readonly Column[], 
 /** The column labels over the lines. */
 export function labelsRow(columns: readonly Column[]): TemplateResult {
   return html`<div class="labels" aria-hidden="true"><span class="name">round</span><span class="stagecell">stage</span>
-    ${columns.map((column) => html`<span class="col">${column.label}</span>`)}
+    <span class="cols">${columns.map((column) => html`<span class="col">${column.label}</span>`)}</span>
     <span class="phrase">where it is</span><span class="age"></span></div>`;
 }
 
 /** A round's lines: the round line, each other line shown, and the folds, each fold's
- * lines drawn under its own line, so the fold still shows, opened. */
+ * lines drawn under its own line, so the fold still shows, opened; all in one box, so
+ * the round's extent reads at a glance. */
 export function roundLines(round: Round, columns: readonly Column[], host: LineHost): TemplateResult {
   const shown = linesShown(round, host.unfolded);
   const folds = foldsOf(round, columns);
@@ -106,42 +124,58 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
     const first = at === 0;
     return html`<div class="line ${host.isOpenLine(round, line) ? "open" : ""}">
       <span class="name">${first ? html`<button type="button" class="link" data-name=${round.name}
-          aria-expanded=${host.isCardOpen(round) ? "true" : "false"}
-          @click=${() => host.onName(round)}>${round.slug}</button>${host.many
+          aria-label=${round.slug} aria-expanded=${host.isCardOpen(round) ? "true" : "false"}
+          @click=${() => host.onName(round)}>${broken(round.slug)}</button>${host.many
           ? html`<span class="project">${round.project}</span>` : nothing}` : nothing}</span>
       ${stageCell(round, line, first, host)}${rail(round, line, at, columns, host)}
-      <span class="phrase">${phraseShown(first ? round.phrase : line.phrase, { roundLine: first }).map((part, i) => html`${i ? ", " : ""}<span
-        class="w-${part.weight}">${part.text}</span>`)}</span>
+      <span class="phrase">${phraseView(first ? round.phrase : line.phrase, { roundLine: first })}</span>
       <span class="age">${first ? ageWord(round.last_at, host.now) : ""}</span>
     </div>`;
   };
   const folded = new Set(folds.map((fold) => fold.fold));
-  return html`${shown.filter((line) => line.fold === null || !folded.has(line.fold)).map(drawn)}${folds.map((fold) => {
+  return html`<div class="box" data-box=${round.name}>${shown.filter((line) => line.fold === null || !folded.has(line.fold))
+    .map(drawn)}${folds.map((fold) => {
     const key = foldKey(round.name, fold.fold);
     const open = host.unfolded.has(key);
-    return html`<div class="fold"><button type="button" aria-expanded=${open ? "true" : "false"}
+    return html`<div class="fold"><span class="foldin"><button type="button" aria-expanded=${open ? "true" : "false"}
         @click=${() => host.flip(key)}>${open ? "▾" : "▸"} ${fold.text}</button>
-      ${smallRail(fold.cells, fold.text)}${fold.more ? html`<span class="dim">+${fold.more}</span>` : nothing}</div>
+      ${smallRail(fold.cells, fold.text)}${fold.more ? html`<span class="dim">+${fold.more}</span>` : nothing}</span></div>
       ${open ? shown.filter((line) => line.fold === fold.fold).map(drawn) : nothing}`;
-  })}`;
+  })}</div>`;
 }
 
-/** The styles of the lines, the labels over them and the board that scrolls them. */
+/** The styles of the lines, the labels over them and the board that scrolls them. The
+ * board's grid has five columns: name, stage, rail, where it is and age. Every child of
+ * the grid spans it as a `subgrid` row, so a line's cells sit in the board's columns. */
 export const LINE_STYLES = css`
-  .board { overflow-x: auto; --board-line: 38px; }
-  .inner { min-width: max-content; }
-  .labels, .line { display: flex; align-items: center; }
+  /* The board's rail cells are 2 px narrower than a rail's own, so the full flow's board fits a
+     desk-width page; its widest column label, commission, still clears its neighbours. */
+  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 54px; }
+  .inner { min-width: max-content; display: grid;
+           grid-template-columns: max-content max-content max-content minmax(max-content, 1fr) max-content; }
+  .inner > * { grid-column: 1 / -1; }
+  .labels, .line, .fold { display: grid; grid-template-columns: subgrid; align-items: center; }
+  /* A round's box: its lines and folds, each a row of the board's grid inside it. */
+  .box { box-sizing: border-box; display: grid; grid-template-columns: subgrid;
+         border: 1px solid var(--moxi-border); border-radius: 6px; margin-bottom: 6px; }
+  .box > * { grid-column: 1 / -1; }
+  .box > :first-child { border-top-left-radius: 5px; border-top-right-radius: 5px; }
+  .box > :last-child { border-bottom-left-radius: 5px; border-bottom-right-radius: 5px; }
   .labels { position: sticky; top: 0; z-index: 2; background: var(--moxi-bg); font-size: 11px;
             color: var(--moxi-text-dim); border-bottom: 1px solid var(--moxi-border); height: 26px; }
+  .labels .cols { display: flex; }
   .labels .col { width: var(--moxi-rail-cell); text-align: center; flex: none; white-space: nowrap; }
-  .stagecell { width: var(--moxi-rail-label); flex: none; box-sizing: border-box; padding: 0 4px; display: flex;
-               gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; }
-  .name { width: 180px; flex: none; position: sticky; left: 0; z-index: 1; background: inherit;
-          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 4px; }
+  .stagecell { box-sizing: border-box; padding: 0 4px; display: flex; gap: 6px; align-items: center;
+               white-space: nowrap; }
+  .name { position: sticky; left: 0; z-index: 1; background: inherit; white-space: nowrap; padding: 0 8px 0 4px;
+          align-self: stretch; display: flex; align-items: center; }
   .labels .name { background: var(--moxi-bg); }
-  .phrase { flex: 1; min-width: 120px; contain: inline-size; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-            padding-left: 12px; }
-  .age { width: 44px; flex: none; text-align: right; color: var(--moxi-text-dim); padding-right: 4px; }
+  /* Where it is and the age take the width of their text and no more, so the full flow's
+     board fits a desk-width page; the rail's last half cell already sets where it is apart. */
+  .phrase { white-space: nowrap; padding-left: 6px; }
+  .age { text-align: right; color: var(--moxi-text-dim); padding: 0 4px; }
+  /* A long name or branch on two lines: two 13 px lines inside the line's height. */
+  .two { display: inline-flex; flex-direction: column; font-size: 13px; line-height: 16px; text-align: left; }
   /* A board line is 4 px taller than its 34 px rail, which it centres, so a line's ▼ (1 px over its rail)
      stays 5 px clear of the step words under the rail of the line above. */
   .line { height: var(--board-line); background: var(--moxi-bg); --moxi-rail-bg: var(--moxi-bg); }
@@ -152,10 +186,11 @@ export const LINE_STYLES = css`
   moxi-ui-rail { flex: none; }
   .line .stagecell { font-size: 13px; }
   .stagecell .stage { color: var(--moxi-text-dim); }
-  .stagecell .branch { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .more { background: none; border: 0; padding: 0 2px; cursor: pointer; color: var(--moxi-text-dim); }
   .w-yours { font-weight: 600; }
   .w-bad { font-weight: 600; color: var(--moxi-state-failed); }
-  .fold { display: flex; align-items: center; gap: 8px; height: 26px; padding-left: 184px; }
-  .fold button { background: none; border: 0; cursor: pointer; padding: 0; }
+  .fold { height: 26px; }
+  /* A fold's button and rail start in the stage column; it sizes no column. */
+  .foldin { grid-column: 2 / -1; contain: inline-size; display: flex; align-items: center; gap: 8px; }
+  .fold button { background: none; border: 0; cursor: pointer; padding: 0; white-space: nowrap; }
 `;

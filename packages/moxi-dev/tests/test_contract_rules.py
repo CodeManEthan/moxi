@@ -142,7 +142,7 @@ def test_a_private_name_from_an_api_is_refused(repo):
 def test_the_core_modules_another_module_may_import(repo):
     shared = ("names", "paths", "config", "modules", "cli", "files", "store", "proc", "log",
               "exit", "aio", "ipc", "units", "doctor", "place", "terminal", "render",
-              "harnessfile", "catalogue", "times")
+              "harnessfile", "harnesses", "catalogue", "times")
     assert contract.CORE_MODULES == frozenset(shared)
     repo.src("core.py", f"from moxi import {', '.join(shared)}\nfrom moxi.doctor import Row\n")
     assert repo.findings("1") == []
@@ -183,6 +183,7 @@ def test_core_names_outside_the_table_are_refused(repo, line):
 @pytest.mark.parametrize("line", ["import moxi", "from moxi import names, paths, config",
                                   "import moxi.modules", "from moxi.config import Schema",
                                   "import moxi.cli", "from moxi.cli import main",
+                                  "from moxi import harnesses",
                                   "from moxi import *"])
 def test_core_names_in_the_table_pass(repo, line):
     repo.src("core.py", line + "\n")
@@ -379,6 +380,16 @@ def test_a_computed_key_is_refused_and_a_constant_is_read(repo):
     assert [f.split(":")[1] for f in found] == ["5", "6", "8"]
     assert "neither a literal nor a module-level string constant" in found[0]
     assert "reads MOXI_ALPHA_MODE" in found[1]
+
+
+def test_a_harness_table_home_constant_is_an_env_name(repo):
+    repo.src("core.py", """\
+        import os
+        from moxi import harnesses as harness_table
+        CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
+        os.environ.get(CODEX_HOME_ENV)
+        """)
+    assert repo.findings("5") == []
 
 
 def test_a_plugin_must_name_each_moxi_variable_it_reads_in_its_run_inputs(repo):

@@ -487,8 +487,9 @@ def test_the_project_filter_keeps_the_sessions_the_project_holds(roots, stand_in
     assert [r["session"] for r in moxi["groups"][0]["rows"]] == [sid(1)]
     days = [r["session"] for g in moxi["groups"][1:] for r in g.get("rows", [])]
     assert days == [sid(2)]
-    assert projects.calls[-1] == ["/work/loose", "/work/moxi", "/work/moxi/packages/ui",
-                                  "/work/notes"]
+    # One call for the filter, over every folder; one for the rows' projects.
+    assert projects.calls == [["/work/loose", "/work/moxi", "/work/moxi/packages/ui",
+                               "/work/notes"], ["/work/moxi", "/work/moxi/packages/ui"]]
 
     listed = read("/api/folders", "project=moxi")["folders"]
     assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]
@@ -507,7 +508,7 @@ def test_the_project_filter_is_refused_without_projects(roots, stand_in):
         assert refused(route, query) == pagehandlers.PROJECTS_OFF
     stand_in(Projects(offers=(1,)))
     assert refused("/api/list", "project=moxi") == pagehandlers.PROJECTS_OFF
-    assert read("/api/list", "")["total"] == 4          # no filter asks for no projects
+    assert read("/api/list", "")["total"] == 4          # without the filter, no refusal
 
 
 def test_the_project_filter_is_refused_with_a_fixed_sentence_when_projects_fails(
@@ -517,3 +518,122 @@ def test_the_project_filter_is_refused_with_a_fixed_sentence_when_projects_fails
     stand_in(Projects(raises=RuntimeError(secret)))
     pagehandlers._logged.clear()
     assert refused("/api/list", "project=moxi") == pagehandlers.PROJECTS_UNREADABLE
+
+
+# -- a row's project, and the projects the folders answer names --------------------------
+
+def _rows(answer: dict) -> dict[str, str | None]:
+    return {row["session"]: row["project"]
+            for group in answer["groups"] for row in group.get("rows", [])}
+
+
+def test_each_row_names_the_project_that_holds_its_work_dir_from_one_call(roots, stand_in):
+    now = _seed_projects(roots)
+    claude(roots, 5, now - 5 * DAY, cwd="/work/moxi/")      # a slash at its end
+    projects = stand_in(Projects({"/work/moxi": "moxi", "/work/moxi/packages/ui": "moxi",
+                                  "/work/notes": "notes"}))
+
+    answer = read("/api/list")
+    assert _rows(answer) == {sid(1): "moxi", sid(2): "moxi", sid(3): "notes",
+                             sid(4): None, sid(5): "moxi"}
+    assert projects.calls == [["/work/loose", "/work/moxi", "/work/moxi/packages/ui",
+                               "/work/notes"]]
+
+    day = lists.local_day(now - 3 * DAY)
+    more = read("/api/more", f"group={day}&now={now}")
+    assert [(r["session"], r["project"]) for r in more["rows"]] == [(sid(3), "notes")]
+    assert projects.calls[-1] == ["/work/notes"]
+    earlier = read("/api/more", f"group=earlier&now={now}")
+    assert all("project" in row for g in earlier["groups"] for row in g["rows"])
+
+    opened = read("/api/session", f"harness=claude&session={sid(2)}")
+    assert opened["project"] == "moxi"
+    assert projects.calls[-1] == ["/work/moxi/packages/ui"]
+
+
+def test_without_projects_every_row_has_no_project_and_nothing_is_refused(roots, stand_in):
+    _seed_projects(roots)
+    stand_in(None)
+    answer = read("/api/list")
+    assert answer["total"] == 4 and set(_rows(answer).values()) == {None}
+    assert read("/api/session", f"harness=claude&session={sid(1)}")["project"] is None
+    projects = stand_in(Projects({"/work/moxi": "moxi"}, offers=(1,)))
+    assert set(_rows(read("/api/list")).values()) == {None}
+    assert projects.calls == []
+
+
+def test_a_row_has_no_project_when_projects_fails_and_the_list_still_answers(
+        roots, stand_in, caplog):
+    _seed_projects(roots)
+    secret = "/home/someone/.local/share/moxi/projects/projects.db is not a database"
+    stand_in(Projects(raises=RuntimeError(secret)))
+    pagehandlers._logged.clear()
+    with caplog.at_level(logging.ERROR):
+        answer = read("/api/list")
+        read("/api/list")
+    assert answer["total"] == 4 and set(_rows(answer).values()) == {None}
+    assert secret not in str(answer)
+    assert sum("couldn't fold the sessions into projects" in r.getMessage()
+               for r in caplog.records) == 1
+
+
+def test_the_work_dirs_answer_names_the_projects_under_the_filters(roots, stand_in):
+    now = _seed_projects(roots)
+    rollout = CodexRollout(roots["codex"], thread_id=tid(1), cwd="/work/notes")
+    rollout.turn()
+    rollout.user("Do the thing.")
+    rollout.assistant("Done.")
+    changed_at(rollout.write(), now - 5 * DAY)
+    projects = stand_in(Projects({"/work/moxi": "moxi", "/work/moxi/packages/ui": "moxi",
+                                  "/work/notes": "notes"}))
+
+    answer = read("/api/folders")
+    assert [f["folder"] for f in answer["folders"]][:2] == ["/work/moxi",
+                                                           "/work/moxi/packages/ui"]
+    moxi, notes = answer["projects"]
+    assert (moxi["key"], moxi["count"]) == ("moxi", 2)
+    assert moxi["changed"] == pytest.approx(now - 600, abs=1)
+    assert (notes["key"], notes["count"]) == ("notes", 2)
+    assert notes["changed"] == pytest.approx(now - 3 * DAY, abs=1)
+    assert answer["projects_detail"] is None
+    assert projects.calls[-1] == ["/work/loose", "/work/moxi", "/work/moxi/packages/ui",
+                                  "/work/notes"]
+
+    claude_only = read("/api/folders", "harness=codex")["projects"]
+    assert [(p["key"], p["count"]) for p in claude_only] == [("notes", 1)]
+    found = read("/api/folders", "find=ui")["projects"]
+    assert [(p["key"], p["count"]) for p in found] == [("moxi", 1)]
+    week = read("/api/folders", f"since={now - 2 * DAY}")["projects"]
+    assert [p["key"] for p in week] == ["moxi"]
+
+
+def test_the_work_dirs_answer_says_why_it_names_no_projects(roots, stand_in):
+    _seed_projects(roots)
+    stand_in(None)
+    answer = read("/api/folders")
+    assert len(answer["folders"]) == 4
+    assert (answer["projects"], answer["projects_detail"]) == (None,
+                                                              pagehandlers.PROJECTS_OFF)
+    stand_in(Projects(raises=RuntimeError("the store is busy")))
+    pagehandlers._logged.clear()
+    answer = read("/api/folders")
+    assert len(answer["folders"]) == 4
+    assert (answer["projects"], answer["projects_detail"]) == (
+        None, pagehandlers.PROJECTS_UNREADABLE)
+
+
+def test_the_new_fields_carry_no_mark_and_none_is_the_gateways():
+    routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]}
+    route = routes["/api/folders"]
+    assert not route["gateway"]
+    leaves = {}
+    for key, shape in route["returns"].items():
+        leaves.update(dict(_leaves(shape, key)))
+    assert leaves["projects[].key"] is None and leaves["projects_detail"] is None
+    for path in ("/api/list", "/api/more", "/api/session"):
+        assert not routes[path]["gateway"]
+        leaves = {}
+        for key, shape in routes[path]["returns"].items():
+            leaves.update(dict(_leaves(shape, key)))
+        project = [mark for at, mark in leaves.items() if at.endswith("project")]
+        assert project and set(project) == {None}, path
