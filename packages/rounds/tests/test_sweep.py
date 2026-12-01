@@ -275,6 +275,59 @@ def test_a_process_using_the_dir_keeps_it(ended, use):
     assert any(line.startswith(f"pid {own_pid} ") for line in scratch.kept.work)
 
 
+@pytest.fixture
+def file_holder(tmp_path):
+    """A process whose one tie to `<tmp>/place` is a file it holds open there: it reads
+    the path from stdin, so no argument word, environment value or working folder
+    names the place. Yields the place and the holder's own pid."""
+    place = tmp_path / "place"
+    place.mkdir()
+    code = ("import os, sys, time; held = open(sys.stdin.readline().strip(), 'w'); "
+            "print('up', os.getpid(), flush=True); time.sleep(60)")
+    process = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, text=True)
+    try:
+        process.stdin.write(f"{place / 'held.txt'}\n")
+        process.stdin.flush()
+        said, own_pid = process.stdout.readline().split()
+        assert said == "up"
+        yield place, own_pid
+    finally:
+        process.kill()
+        process.communicate(timeout=30)
+
+
+def test_where_open_files_are_read_apart_a_child_reads_them_and_this_process_never(
+        file_holder, monkeypatch):
+    import psutil
+
+    place, own_pid = file_holder
+    read_here = []
+    monkeypatch.setattr(psutil.Process, "open_files",
+                        lambda self: read_here.append(self.pid) or [])
+    monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
+
+    users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+
+    assert read_here == []
+    assert [one.split(" (")[0] for one in users] == [f"pid {own_pid}"]
+    assert users[0].endswith(str(place / "held.txt"))
+
+
+def test_an_open_files_read_apart_that_outlasts_its_time_counts_as_nothing(
+        file_holder, monkeypatch):
+    place, _own_pid = file_holder
+    monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
+    monkeypatch.setattr(sweeping, "_OPEN_FILES_READ", "import time; time.sleep(120)")
+    monkeypatch.setattr(sweeping, "OPEN_FILES_TIMEOUT_S", 2.0)
+    began = time.monotonic()
+
+    users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+
+    assert users == []
+    assert time.monotonic() - began < 30
+
+
 def test_a_file_changed_within_the_grace_keeps_the_dir(ended):
     _path, _tree, event = ended
     written = placed(event, "scratch") / "out.log"

@@ -111,8 +111,9 @@ jobs:
     # rounds' Windows check, out of other's Windows leg so each finishes inside its
     # limit; on other's terms: pushes to main and to a ci-full/ branch, gating nothing.
     # rounds alone runs past one job's limit, so its test files are split over two
-    # legs: `first` runs the files named here, sized from a whole run's per-file times
-    # to about half of it, and `rest` runs every other file, one added later included.
+    # legs: `first` runs the files named here, sized from per-file times on a Windows
+    # machine to about half of the whole, and `rest` runs every other file, one added
+    # later included.
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
     continue-on-error: true
     strategy:
@@ -137,12 +138,12 @@ jobs:
         if: matrix.half == 'first'
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
-        run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_batch.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_sweep.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_stacked_finish.py --test-file test_page_answers.py --test-file test_queue_carry.py --test-file test_check.py
+        run: uv run --locked moxi-dev check --full --package rounds --test-file test_finish.py --test-file test_queue_batch.py --test-file test_queue_main.py --test-file test_ci_refs.py --test-file test_sweep.py --test-file test_queue_stack.py --test-file test_private_files.py --test-file test_stacked_finish.py --test-file test_page_answers.py --test-file test_queue_carry.py --test-file test_check.py --test-file test_finish_actions.py --test-file test_queue_telling.py --test-file test_waits.py
       - name: check the rest of rounds' test files, its run bounded by what the job's limit leaves
         if: matrix.half == 'rest'
         env:
           MOXI_TEST_SUITE_BOUND_S: "3240"
-        run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py
+        run: uv run --locked moxi-dev check --full --package rounds --leave-out-test-file test_finish.py --leave-out-test-file test_queue_batch.py --leave-out-test-file test_queue_main.py --leave-out-test-file test_ci_refs.py --leave-out-test-file test_sweep.py --leave-out-test-file test_queue_stack.py --leave-out-test-file test_private_files.py --leave-out-test-file test_stacked_finish.py --leave-out-test-file test_page_answers.py --leave-out-test-file test_queue_carry.py --leave-out-test-file test_check.py --leave-out-test-file test_finish_actions.py --leave-out-test-file test_queue_telling.py --leave-out-test-file test_waits.py
       - name: a cut rounds run's evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
