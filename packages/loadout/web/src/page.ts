@@ -46,10 +46,17 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, navigate, WaitClock } from "/m/ui/client.js";
+import {
+  api, confirmRun, gateway, inWindow, listKeys, navigate, popOut, times, toast, WaitClock,
+} from "/m/ui/client.js";
+import type { FrameElement, ListKeys, SheetLine, TabEvent } from "/m/ui/client.js";
 
-import { CHANGED, Feed, parseJob, parseProjects, parseReplacePreview, parseSourceDir } from "./feed.ts";
-import type { Job, Projects, ReplacePreview, SourceDir, View, ViewRow } from "./feed.ts";
+import {
+  CHANGED, Feed, parseItem, parseItems, parseJob, parseKeptLines, parseProjects, parseReplacePreview, parseSourceDir,
+} from "./feed.ts";
+import type {
+  ItemDetail, ItemsRead, Job, KeptLines, Projects, ReplacePreview, SourceDir, View, ViewRow,
+} from "./feed.ts";
 import { addAct, commandOf, globalOffAct, installAct, jobId, replaceAct } from "./acts-model.ts";
 import { ADD_KINDS, ADD_NOTE, BY_NAME, harnessPicker, notListed, pickerOf } from "./add-model.ts";
 import type { HarnessOption, NotListedRow, Picker } from "./add-model.ts";
@@ -57,7 +64,8 @@ import { confirmView, replaceRows } from "./confirm-model.ts";
 import type { PageAct } from "./acts-model.ts";
 import {
   ALL_OF_LOADOUT, closed, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, openKind, opensItem, parseRoute,
-  pathToWrite, PROJECT_LABEL, PROJECT_LINK, projectChoices, sameAddress, unfilteredLine,
+  narrowed, pathToWrite, PROJECT_LABEL, PROJECT_LINK, projectChoices, routeOf, sameAddress, sectionsFor,
+  unfilteredLine,
 } from "./address-model.ts";
 import type { Address, FilteredView } from "./address-model.ts";
 import {
@@ -76,6 +84,8 @@ import type { PlacedView, Problem, ProblemAct } from "./placed-model.ts";
 import { harnessWord, kindFolded, kindWord } from "./words.ts";
 import { jobRefusal, parseKept, startedOf } from "./views.ts";
 import type { Kept } from "./views.ts";
+import { shelf } from "./shelf-model.ts";
+import type { ShelfRow, ShelfSort } from "./shelf-model.ts";
 
 const TAG = "moxi-loadout-page";
 
@@ -109,6 +119,7 @@ function kept(): Kept | null {
 /** One act the page sent: the command it runs, where on the page it was pressed, and its
  * job as last read; or why it didn't start. */
 interface Sent {
+  act?: PageAct;
   command: string;
   place: string | null;
   job: Job | null;
@@ -275,6 +286,63 @@ const STYLES = css`
     .cf.in { margin-left: 0; }
     .quietline { padding-top: 60px; }
   }
+
+  /* Shelf. The frame owns the list/pane split; these rules only lay out the list and the
+     document it reads. */
+  :host { max-width: none; margin: 0; }
+  .shelf-list { min-width: 0; padding: 2px 0 24px; }
+  .tools { display: flex; align-items: center; gap: 9px; margin: 8px 0 14px; min-width: 0; }
+  .find { flex: 1 1 220px; min-width: 90px; max-width: 360px; font: inherit; color: var(--moxi-text);
+          background: var(--moxi-bg); border: 1px solid var(--moxi-border); border-radius: 7px; padding: 5px 9px; }
+  .tool { flex: none; font-size: 13px; color: var(--moxi-text-dim); border: 1px solid var(--moxi-border);
+          border-radius: 7px; padding: 5px 9px; background: var(--moxi-bg); }
+  button.tool { color: var(--moxi-text); }
+  .tools .add { margin-left: auto; }
+  .legend { margin: -7px 0 15px; font-size: 13px; color: var(--moxi-text-dim); }
+  .needs { margin: 0 0 18px; padding-bottom: 13px; border-bottom: 1px solid var(--moxi-border); }
+  .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+                  margin: 18px 0 7px; }
+  .section-head h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+  .section-head .sub { margin-left: 8px; font-weight: 400; color: var(--moxi-text-dim); }
+  .section-head a { font-size: 13px; color: var(--moxi-text-dim); }
+  .shelf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px 16px; }
+  moxi-ui-frame[open] .shelf-grid { grid-template-columns: minmax(0, 1fr); }
+  .shelf-row { display: block; width: 100%; min-width: 0; padding: 9px 8px; border-radius: 7px;
+               text-align: left; color: var(--moxi-text); }
+  .shelf-row:hover { background: var(--moxi-bg-hover); }
+  .shelf-row[aria-current="true"] { background: var(--moxi-selected-bg); color: var(--moxi-selected-text); }
+  .shelf-row.dimmed { opacity: .48; }
+  .row-top { display: flex; justify-content: space-between; gap: 10px; min-width: 0; }
+  .row-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+  .row-kind { margin-left: 7px; font-size: 12px; font-weight: 400; color: var(--moxi-text-dim); }
+  .row-desc { display: block; margin-top: 1px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim);
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-meta { display: block; margin-top: 2px; font-size: 12px; line-height: 17px; color: var(--moxi-text-dim); }
+  .row-meta span + span::before { content: " · "; }
+  .kept-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; margin-top: 8px;
+               font-size: 13px; }
+  .kept-line code { display: block; color: var(--moxi-text-dim); }
+  .keys { margin-top: 18px; font-size: 12px; color: var(--moxi-text-dim); }
+  .pane-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+  .pane-head h2 { margin: 0; font-size: 20px; line-height: 26px; }
+  .pane-acts { display: flex; flex: none; gap: 12px; font-size: 13px; }
+  .facts { margin: -7px 0 16px; font-size: 13px; color: var(--moxi-text-dim); }
+  .pane h3 { margin: 20px 0 7px; font-size: 14px; line-height: 20px; }
+  .lane { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 4px 12px; padding: 8px 0;
+          border-top: 1px solid var(--moxi-border); font-size: 13px; }
+  .lane .harness { font-weight: 600; }
+  .lane .lane-main { min-width: 0; }
+  .loss { display: block; color: var(--moxi-text-dim); }
+  .reader { margin-top: 14px; }
+  .files, .changes { font-size: 13px; color: var(--moxi-text-dim); }
+  .files li, .changes li { margin: 3px 0; }
+  .empty-shelf { padding: 18px 8px; color: var(--moxi-text-dim); }
+  @media (max-width: 720px) {
+    .shelf-grid { grid-template-columns: minmax(0, 1fr); }
+    .tools { flex-wrap: wrap; }
+    .tools .sort { display: none; }
+    .pane-head { margin-top: 4px; }
+  }
 `;
 
 export class LoadoutPage extends LitElement {
@@ -288,6 +356,12 @@ export class LoadoutPage extends LitElement {
 
   #view: Feed<View> | null = null;
   #dir: Feed<SourceDir> | null = null;
+  #facts: Feed<ItemsRead> | null = null;
+  #keptLines: Feed<KeptLines> | null = null;
+  #detail: { key: string; feed: Feed<ItemDetail> } | null = null;
+  #keys: ListKeys | null = null;
+  #find = "";
+  #sort: ShelfSort = "az";
   /** The first read's wait, for its `Reading…`. */
   #waited = new WaitClock(READING_AFTER_MS);
 
@@ -301,8 +375,6 @@ export class LoadoutPage extends LitElement {
   #goneSaid: string | null = null;
   /** The address came from the route and the view hasn't been read against it yet. */
   #fromRoute = false;
-  /** The opened global file's Turn off confirm is open. */
-  #confirmOff = false;
   /** The opened global file's files whose diff `Show` opened, by harness. */
   #diffs = new Set<string>();
   /** The item Replace's confirm was opened from, drawn open around it; null when it was
@@ -359,6 +431,14 @@ export class LoadoutPage extends LitElement {
     const changed = (): void => this.requestUpdate();
     this.#view = new Feed<View>(() => api("loadout", "api/view"), parseShownOnly, changed);
     this.#dir = new Feed<SourceDir>(() => api("loadout", "api/folder"), parseSourceDir, changed);
+    this.#facts = new Feed<ItemsRead>(() => api("loadout", "api/items"), parseItems, changed);
+    this.#keptLines = new Feed<KeptLines>(() => api("loadout", "api/kept"), parseKeptLines, changed);
+    this.#keys = listKeys({
+      next: () => this.#moveRow(1), previous: () => this.#moveRow(-1),
+      read: () => this.#pressRow(), popOut: () => this.#popCurrent(),
+      find: () => this.renderRoot.querySelector<HTMLInputElement>(".find")?.focus(),
+      close: () => this.#frame()?.requestClose(),
+    });
     this.#readAll();
     document.addEventListener("visibilitychange", this.#shown);
     document.addEventListener("click", this.#outside);
@@ -375,10 +455,15 @@ export class LoadoutPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    for (const feed of [this.#view, this.#dir, this.#job, this.#projects, this.#preview?.feed]) feed?.close();
+    for (const feed of [this.#view, this.#dir, this.#facts, this.#keptLines, this.#detail?.feed,
+      this.#job, this.#projects, this.#preview?.feed]) feed?.close();
     this.#preview = null;
     this.#projects = null;
     this.#view = this.#dir = null;
+    this.#facts = this.#keptLines = null;
+    this.#detail = null;
+    this.#keys?.stop();
+    this.#keys = null;
     this.#job = null;
     clearTimeout(this.#jobTimer);
     clearTimeout(this.#copyTimer);
@@ -415,6 +500,31 @@ export class LoadoutPage extends LitElement {
     // item that goes while it is open (a Remove) just closes.
     const view = this.#view?.value ?? null;
     const dir = this.#dir?.value ?? null;
+    if (view !== null && this.#at.piece === "replace") {
+      const at = this.#at;
+      const named = /^([a-z]+):([^@]+)@/.exec(at.id);
+      if (named !== null && named[1] === "global") {
+        this.#setAt({ piece: "global", ...(at.show === undefined ? {} : { show: at.show }),
+          ...(at.only === undefined ? {} : { only: at.only }) });
+      } else if (named !== null && view.items.some((item) => item.scope === at.section
+          && item.kind === named[1] && item.name === named[2])) {
+        this.#setAt({ piece: "item", section: at.section, kind: named[1], name: named[2],
+          ...(at.show === undefined ? {} : { show: at.show }),
+          ...(at.only === undefined ? {} : { only: at.only }) });
+      }
+    }
+    if (view !== null) {
+      const invalidShow = this.#at.show !== undefined && !view.harnesses.includes(this.#at.show);
+      const invalidAs = this.#at.as !== undefined && (!view.harnesses.includes(this.#at.as)
+        || (this.#at.piece !== "item" && this.#at.piece !== "global"));
+      if (invalidShow || invalidAs || this.#at.only === "unused") {
+        const clean = { ...this.#at };
+        if (invalidShow) delete clean.show;
+        if (invalidAs) delete clean.as;
+        if (clean.only === "unused") delete clean.only;
+        this.#setAt(clean);
+      }
+    }
     // Add on a file is judged once the folder is read.
     const waits = this.#at.piece === "add" && this.#at.kind !== null && dir === null;
     if (view !== null && view.problem === null && !waits) {
@@ -428,6 +538,10 @@ export class LoadoutPage extends LitElement {
     }
   }
 
+  protected updated(): void {
+    if (this.#paneOpen()) this.#frame()?.show();
+  }
+
   /** Shows `line` at the foot for the address just left, gone, and holds it for the
    * address written in its place. */
   #sayGone(line: string): void {
@@ -438,6 +552,9 @@ export class LoadoutPage extends LitElement {
   #readAll(): void {
     void this.#view?.refresh();
     void this.#dir?.refresh();
+    void this.#facts?.refresh();
+    void this.#keptLines?.refresh();
+    void this.#detail?.feed.refresh();
     if (this.#filter !== null) void this.#projects?.refresh();
   }
 
@@ -466,7 +583,13 @@ export class LoadoutPage extends LitElement {
 
   /** With the page filtered, nothing open is the filtered view's address. */
   #rest(address: Address): Address {
-    return address.piece === "page" && this.#filter !== null ? { piece: "project", key: this.#filter } : address;
+    const options = {
+      ...(address.show === undefined && this.#at.show !== undefined ? { show: this.#at.show } : {}),
+      ...(address.only === undefined && this.#at.only !== undefined ? { only: this.#at.only } : {}),
+    };
+    const opened = address.piece === "page" && this.#filter !== null
+      ? { piece: "project" as const, key: this.#filter } : address;
+    return { ...opened, ...options };
   }
 
   /** Opens `address`, closing what was open, and writes it as the browser's address. */
@@ -483,7 +606,6 @@ export class LoadoutPage extends LitElement {
   #setAt(address: Address): void {
     address = this.#rest(address);
     if (!sameAddress(address, this.#at)) {
-      this.#confirmOff = false;
       this.#diffs = new Set();
       this.#wholeDiff = false;
       this.#preview?.feed.close();
@@ -500,12 +622,69 @@ export class LoadoutPage extends LitElement {
     if (path !== null) history.replaceState(history.state, "", path);
   }
 
-  /** Opens Replace's confirm for `id` in `section`, from the opened item `item` or (null)
-   * from Placed. */
-  #openReplace(section: string, id: string, item: Address | null): void {
-    this.#open({ piece: "replace", section, id });
-    this.#replaceItem = item;
-    this.requestUpdate();
+  #frame(): FrameElement | null {
+    return this.renderRoot.querySelector<FrameElement>("moxi-ui-frame");
+  }
+
+  #paneOpen(): boolean {
+    return ["item", "global", "stray", "add", "replace"].includes(this.#at.piece);
+  }
+
+  #rows(): HTMLButtonElement[] {
+    return [...this.renderRoot.querySelectorAll<HTMLButtonElement>("button[data-shelf-row]")];
+  }
+
+  #active(): Element | null {
+    return this.renderRoot instanceof ShadowRoot ? this.renderRoot.activeElement : document.activeElement;
+  }
+
+  #moveRow(by: number): void {
+    const rows = this.#rows();
+    if (rows.length === 0) return;
+    const active = rows.indexOf(this.#active() as HTMLButtonElement);
+    rows[(active < 0 ? (by > 0 ? 0 : rows.length - 1) : (active + by + rows.length) % rows.length)].focus();
+  }
+
+  #pressRow(): void {
+    const row = this.#active();
+    if (row instanceof HTMLButtonElement && row.hasAttribute("data-shelf-row")) row.click();
+  }
+
+  #popCurrent(): void {
+    if (!this.#paneOpen() || this.#at.piece === "add" || this.#at.piece === "replace") return;
+    popOut("loadout", routeOf(this.#at));
+  }
+
+  #openPane(address: Address, from?: Element | null): void {
+    this.#open(address);
+    void this.updateComplete.then(() => this.#frame()?.show(from ?? null));
+  }
+
+  #readAs(harness: string): void {
+    this.#open({ ...this.#at, as: harness });
+  }
+
+  #detailOf(address: Address): Feed<ItemDetail> | null {
+    let section: string;
+    let kind: string;
+    let name: string;
+    if (address.piece === "item") ({ section, kind, name } = address);
+    else if (address.piece === "global") [section, kind, name] = ["user", "global", "global"];
+    else if (address.piece === "stray") {
+      const stray = this.#facts?.value?.strays.find((one) => one.harness === address.harness && one.name === address.name);
+      if (stray === undefined) return null;
+      [section, kind, name] = [`stray:${address.harness}`, stray.kind, stray.name];
+    } else return null;
+    const key = JSON.stringify([section, kind, name]);
+    if (this.#detail?.key !== key) {
+      this.#detail?.feed.close();
+      const query = new URLSearchParams({ section, kind, name });
+      const feed = new Feed<ItemDetail>(() => api("loadout", `api/item?${query}`), parseItem,
+        () => this.requestUpdate());
+      this.#detail = { key, feed };
+      void feed.refresh();
+    }
+    return this.#detail.feed;
   }
 
   /** The preview the confirm at `address` reads, read once as it opens. */
@@ -539,11 +718,11 @@ export class LoadoutPage extends LitElement {
       const answer = await api("loadout", act.path, act.body);
       const started = startedOf(answer.status, answer.data);
       if (started.kind === "job") {
-        this.#running = { command, place, job: null, stopped: null, said: null, from: this.#at, after };
+        this.#running = { act, command, place, job: null, stopped: null, said: null, from: this.#at, after };
         keep({ path: started.path, label: command, anchor: place });
         this.#follow(started.path);
       } else {
-        this.#last = { command, place, job: null, stopped: null, said: started.text, from: this.#at, after: null };
+        this.#last = { act, command, place, job: null, stopped: null, said: started.text, from: this.#at, after: null };
         this.#showing = false;
       }
     } finally {
@@ -589,11 +768,23 @@ export class LoadoutPage extends LitElement {
         this.#running = null;
         this.#showing = false;
         if (running.after !== null && sameAddress(this.#at, running.from)) this.#open(running.after);
+        const ended = followLine(running.job, running.command, this.#view?.value ?? null, running.stopped);
+        const inverse = this.#inverse(running.act);
+        toast(ended.line, inverse !== null ? { label: "Undo", run: () => void this.#act(inverse, running.place) }
+          : ended.hasMore ? { label: "Show", run: () => { this.#showing = true; this.requestUpdate(); } }
+          : undefined);
       }
       this.#readAll();
       document.dispatchEvent(new CustomEvent(CHANGED));
     }
     this.requestUpdate();
+  }
+
+  #inverse(act: PageAct | undefined): PageAct | null {
+    if (act === undefined || (act.path !== "api/enable" && act.path !== "api/disable")) return null;
+    const on = act.path === "api/disable";
+    const verb = on ? "enable" : "disable";
+    return { path: `api/${verb}`, body: { ...act.body }, argv: [verb, ...act.argv.slice(1)] };
   }
 
   /** Puts `text` on the clipboard; the act named `what` then reads `Copied` for a while. */
@@ -648,6 +839,9 @@ export class LoadoutPage extends LitElement {
     const note = noteGroup(view);
     const notes = footLines(view, dir);
     if (feed.failure !== null) notes.push(failedLine(feed.failure.why));
+    if (this.#facts?.failure !== null && this.#facts?.failure !== undefined) {
+      notes.push(failedLine(this.#facts.failure.why));
+    }
     if (this.#goneSaid !== null) notes.push(this.#goneSaid);
     const unfiltered = this.#unfilteredWhy();
     if (unfiltered !== null) notes.push(unfiltered);
@@ -672,29 +866,213 @@ export class LoadoutPage extends LitElement {
       if (sent !== null) places.set(jobPlace(sent.place, drawn, { placed: placed !== null }), sent);
     }
     const ctx: Ctx = { view, typed, opened, openAt, confirm, places };
-    // The filtered view hides Folder and Not listed.
-    const whole = filtered === null;
-    const groups = html`
-      ${note !== null ? html`<section class="grp" data-group="note"><div class="gk">${note.label}</div><div class="gl">
-        <div class="line"><span class="h" data-line="note-heading">${note.heading}</span><span class="r d sm">${note.aside}</span></div>
-        <p class="d" data-line="note">${note.note}</p>
-        <p class="d" data-line="note-last">${note.last}</p></div></section>` : nothing}
-      ${state === "problem" ? html`<section class="grp" data-group="placed"><div class="gk">Placed</div>
-        <div class="gl"><p data-line="problem">${view.problem}</p></div></section>` : nothing}
-      ${placed !== null ? this.#placed(placed, ctx) : nothing}
-      ${whole ? this.#folder(view, dir, state === "empty") : nothing}
-      ${state === "up" ? (filtered !== null ? this.#filteredItems(filtered, ctx) : this.#items(ctx)) : nothing}
-      ${state === "empty" ? this.#emptyGlobal(view) : nothing}
-      ${whole && (state === "up" || state === "empty") ? this.#notListed(ctx, dir) : nothing}`;
+    const shelfView = filtered === null ? view : narrowed(view, sectionsFor(filtered.project, view));
+    const shown = shelf(shelfView, this.#facts?.value ?? null, {
+      find: this.#find, show: this.#at.show ?? null,
+      only: this.#at.only === "claude" ? "claude" : null, sort: this.#sort,
+    });
+    const label = this.#paneLabel();
+    return html`<moxi-ui-frame back="Loadout" label=${label} @moxi-pane-close=${() => this.#open(NOTHING_OPEN)}>
+      <div class="shelf-list">
+        ${filtered !== null ? this.#filterLine(filtered, listed ?? [], view) : nothing}
+        ${this.#shelfList(state, shown, placed, note, dir, ctx)}
+        ${this.#jobsAt(null, ctx)}
+        ${notes.map((line) => html`<p class="foot" data-line="foot" role="status">${line}</p>`)}
+        ${this.#keys?.line ? html`<p class="keys">${this.#keys.line}</p>` : nothing}
+      </div>
+      <div slot="pane" class="pane">${this.#pane(ctx, dir)}</div>
+    </moxi-ui-frame>`;
+  }
+
+  #shelfList(state: string, shown: ReturnType<typeof shelf>, placed: PlacedView | null,
+             note: ReturnType<typeof noteGroup>, dir: SourceDir | null, ctx: Ctx) {
+    const view = ctx.view;
+    const canAct = !gateway() && !inWindow();
+    const shownHarness = this.#at.show;
+    const skills = view.items.filter((item) => item.scope === "user" && item.kind === "skill");
+    const lensCount = shownHarness === undefined ? 0 : skills.filter((item) => {
+      const harnesses = item.harnesses ?? view.harnesses;
+      return harnesses.includes(shownHarness) && !item.disabled.includes("*") && !item.disabled.includes(shownHarness);
+    }).length;
+    const globalOpen = this.#at.piece === "global";
+    const kept = this.#keptLines?.value?.kept ?? [];
     const empty = state === "empty" ? emptyLines(view) : null;
     return html`
-      ${filtered !== null ? this.#filterLine(filtered, listed ?? [], view) : nothing}
-      ${empty !== null ? html`<div class="quietline" data-line="empty">${empty.line}</div>
-        <div class="first"><p data-line="empty-how">${empty.parts.map((part) => (part.code
-          ? html`<code>${part.text}</code>` : part.text))}</p></div>` : nothing}
-      <div class="grps" data-part="groups">${groups}</div>
-      ${this.#jobsAt(null, ctx)}
-      ${notes.map((line) => html`<p class="foot" data-line="foot" role="status">${line}</p>`)}`;
+      ${note !== null ? html`<section class="grp" data-group="note"><div class="gk">${note.label}</div><div class="gl">
+        <div class="line"><span class="h" data-line="note-heading">${note.heading}</span><span class="r d sm">${note.aside}</span></div>
+        <p class="d" data-line="note">${note.note}</p><p class="d" data-line="note-last">${note.last}</p>
+      </div></section>` : nothing}
+      ${state === "problem" ? html`<section class="needs"><div class="section-head"><h2>What needs you</h2></div>
+        <p data-line="problem">${view.problem}</p></section>` : nothing}
+      ${placed !== null ? html`<div class="needs">${this.#placed(placed, ctx)}</div>` : nothing}
+      ${kept.map((copy) => html`<div class="kept-line" data-kept=${copy.copy}><span>Kept a copy of ${copy.target}
+        <code>${copy.back}</code></span>${canAct ? html`<button class="act d" type="button"
+          @click=${() => void this.#dismissKept(copy.copy)}>Dismiss</button>` : nothing}</div>`)}
+      ${dir !== null && this.#filter === null ? this.#folder(view, dir, state === "empty") : nothing}
+      <div class="tools" data-part="tools">
+        <input class="find" type="search" placeholder="Find" aria-label="Find" .value=${this.#find}
+          @input=${(event: Event) => { this.#find = (event.target as HTMLInputElement).value; this.requestUpdate(); }}>
+        <select class="tool" aria-label="Show" .value=${this.#at.show ?? ""} @change=${(event: Event) => {
+          const show = (event.target as HTMLSelectElement).value;
+          const next = { ...this.#at };
+          if (show === "") delete next.show;
+          else next.show = show;
+          this.#open(next);
+        }}><option value="">Show: all</option>${view.shown.map((harness) => html`<option value=${harness}>Show: what ${
+          harnessWord(harness)} gets</option>`)}</select>
+        <button class="tool" type="button" aria-pressed=${this.#at.only === "claude" ? "true" : "false"}
+          @click=${() => { const next = { ...this.#at }; if (next.only === "claude") delete next.only;
+            else next.only = "claude"; this.#open(next); }}>Claude only ${shown.claude_only}</button>
+        <select class="tool sort" aria-label="Sort" .value=${this.#sort} @change=${(event: Event) => {
+          this.#sort = (event.target as HTMLSelectElement).value as ShelfSort; this.requestUpdate();
+        }}><option value="az">A to Z</option><option value="changed">Recently changed</option></select>
+        ${canAct ? html`<button class="tool add" type="button" @click=${(event: Event) => this.#openPane(
+          { piece: "add", kind: null, name: null }, event.currentTarget as Element)}>Add…</button>` : nothing}
+      </div>
+      ${shownHarness !== undefined ? html`<p class="legend">${harnessWord(shownHarness)} gets ${lensCount} of your ${
+        skills.length} skills. Dimmed items are not given to it.</p>` : nothing}
+      ${state === "empty" && empty !== null ? html`<div class="empty-shelf"><p>${empty.line}</p><p>${empty.parts.map(
+        (part) => part.code ? html`<code>${part.text}</code>` : part.text)}</p></div>` : nothing}
+      ${state === "up" ? html`
+        <section data-shelf-section="yours"><div class="section-head"><h2>Yours</h2><a href=${SETTINGS_ROUTE}>${
+          SETTINGS_LINK}</a></div><div class="shelf-grid">
+          <button type="button" class="shelf-row" data-shelf-row="global" aria-current=${globalOpen ? "true" : "false"}
+            @click=${(event: Event) => this.#openPane({ piece: "global" }, event.currentTarget as Element)}>
+            <span class="row-top"><span class="row-name">Global instructions</span></span>
+            <span class="row-desc">${view.global.mode === "off" ? "Off" : `${view.global.files.length} harness forms`}</span>
+          </button>
+          ${shown.sections.find((section) => section.key === "yours")?.rows.map((row) => this.#shelfRow(row)) ?? nothing}
+        </div></section>
+        ${shown.sections.filter((section) => section.key !== "yours").map((section) => html`<section
+          data-shelf-section=${section.key}><div class="section-head"><h2>${section.label}${section.sublabel !== null
+            ? html`<span class="sub">${section.sublabel}</span>` : nothing}</h2></div>
+          <div class="shelf-grid">${section.rows.map((row) => this.#shelfRow(row))}</div></section>`)}
+        ${shown.rows.length === 0 ? html`<p class="empty-shelf">No items match.</p>` : nothing}
+      ` : nothing}`;
+  }
+
+  #shelfRow(row: ShelfRow) {
+    const address: Address = row.stray === null
+      ? { piece: "item", section: row.scope, kind: row.kind, name: row.name }
+      : { piece: "stray", harness: row.stray.harness, name: row.name };
+    const open = this.#at.piece === address.piece && (address.piece === "item"
+      ? this.#at.piece === "item" && this.#at.section === address.section && this.#at.kind === address.kind
+        && this.#at.name === address.name
+      : this.#at.piece === "stray" && this.#at.harness === address.harness && this.#at.name === address.name);
+    return html`<button type="button" class="shelf-row ${row.dimmed ? "dimmed" : ""}" data-shelf-row=${row.key}
+      aria-current=${open ? "true" : "false"} @click=${(event: Event) => this.#openPane(address,
+        event.currentTarget as Element)}><span class="row-top"><span class="row-name">${row.name}${
+        row.kind_word !== null ? html`<span class="row-kind">${row.kind_word}</span>` : nothing}</span></span>
+      ${row.description !== null ? html`<span class="row-desc">${row.description}</span>` : nothing}
+      <span class="row-meta">${row.note !== null ? html`<span>${row.note}</span>` : nothing}${
+        row.uncommitted ? html`<span>Not committed yet</span>` : nothing}${row.changed_at !== null
+          ? html`<span>${this.#changed(row.changed_at)}</span>` : nothing}</span></button>`;
+  }
+
+  #changed(at: string): string {
+    try {
+      return `changed ${times.date(at, { words: true })}`;
+    } catch {
+      return "changed";
+    }
+  }
+
+  #paneLabel(): string {
+    const at = this.#at;
+    if (at.piece === "item" || at.piece === "stray") return at.name;
+    if (at.piece === "global") return "Global instructions";
+    if (at.piece === "add") return "Add to loadout";
+    if (at.piece === "replace") return "Replace";
+    return "Loadout";
+  }
+
+  #pane(ctx: Ctx, dir: SourceDir | null) {
+    const at = this.#at;
+    if (at.piece === "replace" && ctx.confirm !== null) {
+      return this.#confirm(ctx.confirm, ctx, this.#openedPlace() ?? PLACED_PLACE,
+        ctx.confirm.item ?? NOTHING_OPEN, { inItem: false });
+    }
+    if (at.piece === "add") {
+      const picker = pickerOf(ctx.view, this.#projects?.value ?? null);
+      if (at.kind === null) return html`${this.#paneHeader("Add to loadout")}${this.#addByName(picker, ctx)}`;
+      const row = notListed(dir, ctx.view).find((one) => one.kind === at.kind && one.name === at.name);
+      return row === undefined ? html`<p class="d">That file is no longer available.</p>`
+        : html`${this.#paneHeader(`List ${row.name}`)}${this.#addOpen(row, picker, ctx)}`;
+    }
+    if (at.piece !== "item" && at.piece !== "global" && at.piece !== "stray") return nothing;
+    const detailFeed = this.#detailOf(at);
+    const detail = detailFeed?.value ?? null;
+    if (detail === null) return html`${this.#paneHeader(this.#paneLabel())}<p class="d">${
+      detailFeed?.failure?.why ?? READING}</p>`;
+    return this.#detailPane(detail, ctx, at);
+  }
+
+  #paneHeader(title: string) {
+    const canPop = this.#at.piece === "item" || this.#at.piece === "global" || this.#at.piece === "stray";
+    return html`<div class="pane-head"><h2>${title}</h2><span class="pane-acts">${!inWindow() && canPop
+      ? html`<button type="button" class="act" @click=${() => popOut("loadout", routeOf(this.#at))}>Pop out</button>
+        ` : nothing}${!inWindow() ? html`<button type="button" class="act d"
+          @click=${() => this.#frame()?.requestClose()}>Close</button>` : nothing}</span></div>`;
+  }
+
+  #detailPane(detail: ItemDetail, ctx: Ctx, at: Extract<Address, { piece: "item" | "global" | "stray" }>) {
+    const canAct = !gateway() && !inWindow();
+    const owner = at.piece === "item" ? (at.section === "user" ? "Yours" : `Held by ${at.section}`)
+      : at.piece === "stray" ? `${harnessWord(at.harness)} folder` : "Yours";
+    const selected = at.as ?? "source";
+    const documents = [{ key: "source", label: at.piece === "global" ? "Combined" : "Source", text: detail.text },
+      ...detail.forms.map((form) => ({ key: form.harness, label: harnessWord(form.harness), text: form.text })),
+      ...detail.parts.map((part) => ({ key: part.harness, label: harnessWord(part.harness), text: part.text }))];
+    const document = documents.find((one) => one.key === selected) ?? documents[0];
+    const summary = [owner, detail.description_chars > 0 ? `${detail.description_chars.toLocaleString()} description characters` : null]
+      .filter((part): part is string => part !== null).join(". ");
+    return html`${this.#paneHeader(detail.name)}<p class="facts">${summary}.</p>
+      ${detail.description !== null ? html`<h3>When agents load it</h3><p>${detail.description}</p>` : nothing}
+      ${detail.forms.length > 0 ? html`<h3>Harnesses</h3>${detail.forms.map((form) => html`<div class="lane">
+        <span class="harness">${harnessWord(form.harness)}</span><span class="lane-main"><b>${form.form ?? "not given"}</b>${
+          form.state !== "ok" ? html` · ${form.state.replaceAll("-", " ")}` : nothing}${form.target !== null
+            ? html`<span class="loss">${form.target}</span>` : nothing}${form.reason !== ""
+              ? html`<span class="loss">${form.reason}</span>` : nothing}${form.losses.map((loss) => html`<span class="loss">Lost in conversion: ${loss}</span>`)}</span>
+      </div>`)}` : nothing}
+      ${canAct && at.piece === "item" && ctx.opened !== null ? this.#opened(ctx.opened,
+        JSON.stringify([at.section, at.kind, at.name]), ctx) : nothing}
+      ${canAct && at.piece === "global" ? this.#openedGlobal(openedGlobal(ctx.view), ctx) : nothing}
+      ${canAct && at.piece === "stray" ? html`<p><button class="btn" type="button" @click=${() => void this.#moveIn(at)}>
+        Move into your loadout…</button></p>` : nothing}
+      ${documents.length > 1 ? html`<moxi-ui-tabs label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
+        if (event.detail.key !== null) this.#readAs(event.detail.key);
+      }}>${documents.map((one) => html`<moxi-ui-tab key=${one.key} ?selected=${one.key === document.key}>${
+        one.label}</moxi-ui-tab>`)}</moxi-ui-tabs>` : nothing}
+      ${detail.files.length > 0 ? html`<h3>Files</h3><ul class="files">${detail.files.map((file) => html`<li>${
+        file.path} · ${this.#bytes(file.size_bytes)}</li>`)}${detail.more_files > 0 ? html`<li>and ${detail.more_files} more</li>` : nothing}</ul>` : nothing}
+      ${detail.commits.length > 0 ? html`<h3>Changes</h3><ul class="changes">${detail.commits.map((commit) => html`<li>${
+        times.date(commit.at, { words: true })} · ${commit.subject}</li>`)}${detail.older_commits > 0
+          ? html`<li>and ${detail.older_commits} older</li>` : nothing}</ul>` : nothing}
+      <div class="reader"><moxi-ui-markdown show-contents .text=${document.text ?? ""}></moxi-ui-markdown></div>`;
+  }
+
+  #bytes(value: number): string {
+    if (value < 1024) return `${value} B`;
+    if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
+    return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  async #dismissKept(copy: string): Promise<void> {
+    await api("loadout", "api/kept-dismiss", { copy });
+    void this.#keptLines?.refresh();
+  }
+
+  async #moveIn(at: Extract<Address, { piece: "stray" }>): Promise<void> {
+    const stray = this.#facts?.value?.strays.find((one) => one.harness === at.harness && one.name === at.name);
+    if (stray === undefined) return;
+    await confirmRun({
+      title: `Move ${at.name} into your loadout?`,
+      lines: [`From ${stray.path}`, "It will be listed for every harness."], label: "Move in",
+    }, async () => {
+      await this.#act({ path: "api/take", body: { path: stray.path, job: freshJob() }, argv: ["take", stray.path] },
+        itemPlace(JSON.stringify(["stray", at.harness, at.name])), NOTHING_OPEN);
+      return true;
+    });
   }
 
   // -- the filtered view -----------------------------------------------------------------
@@ -790,13 +1168,12 @@ export class LoadoutPage extends LitElement {
 
   /** A problem's act: its button, or with the note set nothing here (the command shows
    * under the fix). Replace opens its confirm under the problem. */
-  #actButton(act: ProblemAct | null, typed: boolean, place: string, { quiet = false } = {}) {
+  #actButton(act: ProblemAct | null, typed: boolean, place: string, ctx: Ctx,
+             { quiet = false } = {}) {
     if (act === null || typed) return nothing;
     if (act.verb === "replace") {
-      const open = this.#at.piece === "replace" && this.#at.id === act.id && this.#at.section === act.section
-        && this.#replaceItem === null;
-      return html`<button type="button" class="act" data-action="replace" aria-expanded=${open ? "true" : "false"}
-        @click=${() => (open ? this.#open(NOTHING_OPEN) : this.#openReplace(act.section ?? "user", act.id ?? "", null))}>Replace</button>`;
+      return html`<button type="button" class="act" data-action="replace"
+        @click=${() => void this.#replaceDialog(act.section ?? "user", act.id ?? "", ctx, place)}>Replace</button>`;
     }
     return html`<button type="button" class="act ${quiet ? "d" : ""}" data-action="install" ?disabled=${this.#busy}
       @click=${() => void this.#act(installAct(act.scope), place)}>${act === INSTALL_ALL ? "Install all" : "Install"}</button>`;
@@ -812,15 +1189,15 @@ export class LoadoutPage extends LitElement {
     const typed = ctx.typed;
     const fine = placed.problems.length === 0;
     const allAtVerdict = !fine && placed.installAll === "verdict";
-    return html`<section class="grp" data-group="placed"><div class="gk">Placed</div><div class="gl">
+    return html`<section class="grp" data-group="placed"><div class="gk">What needs you</div><div class="gl">
       <div class="line"><span class=${placed.heavy ? "h" : ""} data-line="verdict">${placed.verdict}</span>${fine
         ? html`<span class="r d" data-line="counts">${placed.counts}</span>`
-        : allAtVerdict ? this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE) : nothing}</div>
+        : allAtVerdict ? this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE, ctx) : nothing}</div>
       ${allAtVerdict && typed ? this.#command(INSTALL_ALL, "install-all") : nothing}
       ${allAtVerdict ? this.#jobsAt(INSTALL_ALL_PLACE, ctx) : nothing}
       ${repeat(placed.problems, (problem) => problem.key, (problem) => this.#problem(problem, ctx))}
       ${fine ? nothing : html`<div class="line counts sm"><span class="d" data-line="counts">${placed.counts}</span>${
-        allAtVerdict ? nothing : this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE, { quiet: true })}</div>
+        allAtVerdict ? nothing : this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE, ctx, { quiet: true })}</div>
         ${!allAtVerdict && typed ? this.#command(INSTALL_ALL, "install-all") : nothing}
         ${allAtVerdict ? nothing : this.#jobsAt(INSTALL_ALL_PLACE, ctx)}`}
       ${this.#jobsAt(PLACED_PLACE, ctx)}
@@ -835,7 +1212,8 @@ export class LoadoutPage extends LitElement {
       <p class="d sm" data-line="where">${problem.where}</p>
       <div class="line sm"><span class="d" data-line="fix">${fixLine(problem, { typed })}${problem.fixNote !== null
         ? html` <span class="d" data-line="fix-note">${problem.fixNote}</span>` : nothing}</span>${
-        problem.copy !== null ? this.#copyButton(`copy:${problem.key}`, problem.copy) : this.#actButton(problem.act, typed, place)}</div>
+        problem.copy !== null ? this.#copyButton(`copy:${problem.key}`, problem.copy)
+          : this.#actButton(problem.act, typed, place, ctx)}</div>
       ${typed ? this.#command(problem.act, problem.key) : nothing}
       ${ctx.confirm !== null && ctx.confirm.problem === problem.key ? this.#confirm(ctx.confirm, ctx, place, NOTHING_OPEN) : nothing}
       ${this.#jobsAt(place, ctx)}
@@ -933,7 +1311,7 @@ export class LoadoutPage extends LitElement {
     return html`<div class="det" data-part="opened" data-item=${key}>
       <div class="r"><span class="k">From</span><span class="f" data-line="from">${from.lead}${from.rest !== null
         ? html` <span class="d">· ${from.rest}</span>` : nothing}</span><span></span></div>
-      ${opened.lines.map((line) => html`${this.#harnessLine(line, typed, opened)}${ctx.confirm !== null
+      ${opened.lines.map((line) => html`${this.#harnessLine(line, typed, opened, ctx)}${ctx.confirm !== null
         && ctx.confirm.item !== null && line.replace?.id === ctx.confirm.id ? this.#confirm(ctx.confirm, ctx, place,
                                                                                           ctx.confirm.item, { inItem: true })
         : nothing}`)}
@@ -946,14 +1324,14 @@ export class LoadoutPage extends LitElement {
         ${typed ? this.#typed(opened.enableAll.act.argv, `${key}:enable-all`) : nothing}</div>` : nothing}
       <div class="foot">${typed ? html`<span class="d">${opened.remove.label}</span>`
         : html`<button type="button" class="act d" data-action="remove" ?disabled=${this.#busy}
-            @click=${() => void this.#act(opened.remove.act, place)}>${opened.remove.label}</button>`}
+            @click=${() => void this.#removeDialog(opened, place)}>${opened.remove.label}</button>`}
         <span class="d" data-line="remove">${opened.remove.note}</span>
         ${typed ? this.#typed(opened.remove.act.argv, `${key}:remove`) : nothing}</div>
       ${this.#jobsAt(place, ctx)}
     </div>`;
   }
 
-  #harnessLine(line: HarnessLine, typed: boolean, opened: OpenedItem) {
+  #harnessLine(line: HarnessLine, typed: boolean, opened: OpenedItem, ctx: Ctx) {
     const heavy = line.word !== null && line.word !== "placed" && line.word !== "off";
     const sub = [line.why, ...line.notes].filter((text): text is string => text !== null && text !== "");
     // A line that can be replaced offers Replace, which opens its confirm under the line;
@@ -966,12 +1344,8 @@ export class LoadoutPage extends LitElement {
       line.where !== null ? html` <span class="d" data-line="where">· ${line.where}</span>` : nothing}${
       sub.length > 0 ? html`<span class="sub" data-line="why">${sub.join(" ")}</span>` : nothing}${
       typed && argv !== null ? this.#typed(argv, `${line.harness}:act`) : nothing}</span>${
-      replace !== null && !typed ? html`<button type="button" class="x act" data-action="replace" @click=${() => {
-        const item = itemAddress(opened.item.scope, opened.item.kind, opened.item.name);
-        const open = this.#at.piece === "replace" && this.#at.id === replace.id;
-        if (open) this.#open(item);
-        else this.#openReplace(replace.section, replace.id, item);
-      }}>Replace</button>`
+      replace !== null && !typed ? html`<button type="button" class="x act" data-action="replace"
+        @click=${() => void this.#replaceDialog(replace.section, replace.id, ctx, this.#openedPlace())}>Replace</button>`
       : toggle !== null && !typed ? html`<button type="button" class="x" data-action=${toggle.label === "Turn on" ? "turn-on" : "turn-off"}
         ?disabled=${this.#busy} @click=${() => void this.#act(toggle.act, this.#openedPlace())}>${toggle.label}</button>`
         : html`<span></span>`}</div>`;
@@ -981,6 +1355,41 @@ export class LoadoutPage extends LitElement {
   #openedPlace(): string | null {
     const at = this.#at;
     return at.piece === "item" ? itemPlace(JSON.stringify([at.section, at.kind, at.name])) : null;
+  }
+
+  async #replaceDialog(section: string, id: string, ctx: Ctx, place: string | null): Promise<void> {
+    const rows = replaceRows(ctx.view, problemsOf(ctx.view), section, id);
+    if (rows.length === 0) return;
+    const path = `api/replace-preview?id=${encodeURIComponent(id)}&section=${encodeURIComponent(section)}`;
+    const answer = await api("loadout", path);
+    const preview = answer.status === 200 ? parseReplacePreview(answer.data) : null;
+    const shown = confirmView(rows, preview, ctx.view);
+    if (!shown.canReplace || shown.scope === null) {
+      toast(preview?.problem ?? "That item can't be replaced now.");
+      return;
+    }
+    const lines: SheetLine[] = [];
+    if (shown.what !== null) lines.push(shown.what);
+    lines.push(...shown.notes);
+    if (shown.target !== null) lines.push([shown.target, shown.legend].filter(Boolean).join(" · "));
+    for (const line of shown.diff) {
+      const mark = line.startsWith("+") && !line.startsWith("+++") ? "added"
+        : line.startsWith("-") && !line.startsWith("---") ? "removed" : "same";
+      lines.push({ text: line, mark });
+    }
+    if (shown.showAll !== null) lines.push(shown.showAll);
+    if (shown.stays !== null) lines.push(shown.stays);
+    await confirmRun({ title: shown.question, lines, label: "Replace" }, async () => {
+      await this.#act(replaceAct(id, shown.scope!, freshJob()), place);
+      return true;
+    });
+  }
+
+  async #removeDialog(opened: OpenedItem, place: string): Promise<void> {
+    await confirmRun({ title: `${opened.remove.label}?`, lines: [opened.remove.note], label: "Remove" }, async () => {
+      await this.#act(opened.remove.act, place, NOTHING_OPEN);
+      return true;
+    });
   }
 
   // -- Replace's confirm ------------------------------------------------------------------------
@@ -1138,7 +1547,7 @@ export class LoadoutPage extends LitElement {
 
   #openedGlobal(global: OpenedGlobal, ctx: Ctx) {
     const typed = ctx.typed;
-    const off = (): void => { this.#confirmOff = true; this.requestUpdate(); };
+    const off = (): void => { void this.#globalOffDialog(global); };
     return html`<div class="det" data-part="opened" data-item="global">
       ${global.from !== null ? html`<div class="r"><span class="k">From</span><span class="f" data-line="from">${
         global.from.replace(/^From /, "")}</span><span></span></div>` : nothing}
@@ -1166,21 +1575,20 @@ export class LoadoutPage extends LitElement {
             }}>${shown ? "Hide" : "Show"}</button>` : html`<span></span>`}</div>`;
       })}
       ${global.turnOff !== null ? html`<div class="foot">${typed ? html`<span class="d">${global.turnOff.label}</span>`
-        : html`<button type="button" class="act d" data-action="global-off" ?disabled=${this.#busy || this.#confirmOff}
+        : html`<button type="button" class="act d" data-action="global-off" ?disabled=${this.#busy}
             @click=${off}>${global.turnOff.label}</button>`}
         <span class="d" data-line="turn-off">${global.turnOff.note}</span>
         ${typed ? this.#typed(globalOffAct("").argv, "global-off") : nothing}</div>` : nothing}
-      ${this.#confirmOff && !typed ? html`<div class="cf" data-part="confirm" role="group" aria-label="Turn off">
-        <p class="q" data-line="question">${global.turnOff?.confirm ?? ""}</p>
-        <div class="btns"><button type="button" class="btn" data-action="confirm-off" ?disabled=${this.#busy} @click=${() => {
-          this.#confirmOff = false;
-          void this.#act(globalOffAct(jobId(crypto.getRandomValues(new Uint8Array(16)))), GLOBAL_PLACE);
-        }}>Turn off</button><button type="button" class="lnk" data-action="cancel" @click=${() => {
-          this.#confirmOff = false;
-          this.requestUpdate();
-        }}>Cancel</button></div></div>` : nothing}
       ${this.#jobsAt(GLOBAL_PLACE, ctx)}
     </div>`;
+  }
+
+  async #globalOffDialog(global: OpenedGlobal): Promise<void> {
+    if (global.turnOff === null) return;
+    await confirmRun({ title: global.turnOff.confirm, lines: [global.turnOff.note], label: "Turn off" }, async () => {
+      await this.#act(globalOffAct(freshJob()), GLOBAL_PLACE);
+      return true;
+    });
   }
 
   #emptyGlobal(view: View) {

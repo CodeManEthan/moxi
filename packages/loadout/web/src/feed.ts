@@ -235,6 +235,73 @@ export interface View {
   global: ViewGlobal;
 }
 
+/** One listed item's facts for the shelf. */
+export interface ItemSummary {
+  scope: string;
+  kind: string;
+  name: string;
+  description: string | null;
+  description_chars: number;
+  changed_at: string | null;
+  uncommitted: boolean;
+}
+
+/** One entry in a harness folder that loadout does not hold. */
+export interface StraySummary {
+  harness: string;
+  kind: string;
+  name: string;
+  path: string;
+  description: string | null;
+  description_chars: number;
+}
+
+/** `/api/items`: the shelf facts read beside `/api/view`. */
+export interface ItemsRead {
+  problem: string | null;
+  items: ItemSummary[];
+  strays: StraySummary[];
+}
+
+export interface ItemFile { path: string; size_bytes: number }
+export interface ItemCommit { at: string; subject: string }
+export interface ItemForm {
+  harness: string;
+  form: string | null;
+  state: string;
+  reason: string;
+  target: string | null;
+  text: string | null;
+  text_truncated: boolean;
+  losses: string[];
+}
+export interface ItemPart {
+  harness: string;
+  paths: string[];
+  text: string;
+  text_truncated: boolean;
+}
+
+/** `/api/item`: one item, stray or the global instructions to read. */
+export interface ItemDetail {
+  section: string;
+  kind: string;
+  name: string;
+  description: string | null;
+  description_chars: number;
+  text: string | null;
+  text_truncated: boolean;
+  files: ItemFile[];
+  more_files: number;
+  forms: ItemForm[];
+  parts: ItemPart[];
+  commits: ItemCommit[];
+  older_commits: number;
+}
+
+/** `/api/kept`: copies from page jobs that still exist. */
+export interface KeptLines { kept: KeptCopy[] }
+
 /** Every state an item's row can be in. */
 export const STATES = ["ok", "missing", "stale", "modified", "blocked", "would-commit",
                        "bad-source", "off"] as const;
@@ -361,6 +428,60 @@ function isViewGlobal(value: unknown): value is ViewGlobal {
   return isObj(value) && isStrOrNull(value.source) && isStr(value.mode) && isBool(value.chosen)
     && isListOf(value.files, (file: unknown): file is ViewGlobalFile =>
       isGlobalFile(file) && isObj(file) && isStrOrNull(file.form));
+}
+
+function isItemSummary(value: unknown): value is ItemSummary {
+  return isObj(value) && isStr(value.scope) && isStr(value.kind) && isStr(value.name)
+    && isStrOrNull(value.description) && isInt(value.description_chars)
+    && isStrOrNull(value.changed_at) && isBool(value.uncommitted);
+}
+
+function isStraySummary(value: unknown): value is StraySummary {
+  return isObj(value) && isStr(value.harness) && isStr(value.kind) && isStr(value.name)
+    && isStr(value.path) && isStrOrNull(value.description) && isInt(value.description_chars);
+}
+
+/** `/api/items`'s value, or null when it is not one. */
+export function parseItems(data: unknown): ItemsRead | null {
+  if (!isObj(data) || !isStrOrNull(data.problem) || !isListOf(data.items, isItemSummary)
+      || !isListOf(data.strays, isStraySummary)) return null;
+  return { problem: data.problem, items: data.items, strays: data.strays };
+}
+
+function isItemFile(value: unknown): value is ItemFile {
+  return isObj(value) && isStr(value.path) && isInt(value.size_bytes);
+}
+
+function isItemForm(value: unknown): value is ItemForm {
+  return isObj(value) && isStr(value.harness) && isStrOrNull(value.form) && isStr(value.state)
+    && isStr(value.reason) && isStrOrNull(value.target) && isStrOrNull(value.text)
+    && isBool(value.text_truncated) && isStrings(value.losses);
+}
+
+function isItemPart(value: unknown): value is ItemPart {
+  return isObj(value) && isStr(value.harness) && isStrings(value.paths) && isStr(value.text)
+    && isBool(value.text_truncated);
+}
+
+function isItemCommit(value: unknown): value is ItemCommit {
+  return isObj(value) && isStr(value.at) && isStr(value.subject);
+}
+
+/** `/api/item`'s value, or null when it is not one. */
+export function parseItem(data: unknown): ItemDetail | null {
+  if (!isObj(data) || !isStr(data.section) || !isStr(data.kind) || !isStr(data.name)
+      || !isStrOrNull(data.description) || !isInt(data.description_chars)
+      || !isStrOrNull(data.text) || !isBool(data.text_truncated)
+      || !isListOf(data.files, isItemFile) || !isInt(data.more_files)
+      || !isListOf(data.forms, isItemForm) || !isListOf(data.parts, isItemPart)
+      || !isListOf(data.commits, isItemCommit) || !isInt(data.older_commits)) return null;
+  return data as unknown as ItemDetail;
+}
+
+/** `/api/kept`'s value, or null when it is not one. */
+export function parseKeptLines(data: unknown): KeptLines | null {
+  if (!isObj(data) || !isListOf(data.kept, isKeptCopy)) return null;
+  return { kept: data.kept };
 }
 
 /** `/api/view`'s value, or null when it isn't one. */

@@ -16,6 +16,10 @@ const ADDRESSES = [
   ["item/~!2Fcode!2Fkestrel/agent/api-lead", { piece: "item", section: "~/code/kestrel", kind: "agent", name: "api-lead" }],
   ["kind/C:!5Cw!5Capp/mcp", { piece: "kind", section: "C:\\w\\app", kind: "mcp" }],
   ["global", { piece: "global" }],
+  ["stray/codex/tidy-notes", { piece: "stray", harness: "codex", name: "tidy-notes" }],
+  ["show/codex/only/claude/item/user/skill/tidy-notes/as/claude",
+    { piece: "item", section: "user", kind: "skill", name: "tidy-notes",
+      show: "codex", only: "claude", as: "claude" }],
   ["kind/user/agent", { piece: "kind", section: "user", kind: "agent" }],
   ["add/skill/bump-version", { piece: "add", kind: "skill", name: "bump-version" }],
   ["add", { piece: "add", kind: null, name: null }],
@@ -55,6 +59,12 @@ test("a route naming nothing the page opens is the page", () => {
                        "project/a!2", "project/!ZZ", "project/!C3"]) {
     assert.deepEqual(parseRoute(route), { piece: "page" }, route);
   }
+});
+
+test("the lens and filter survive close, while Read it as belongs to the open pane", () => {
+  const item = parseRoute("show/codex/only/claude/item/user/skill/tidy-notes/as/claude");
+  assert.deepEqual(closed(item, false), { piece: "page", show: "codex", only: "claude" });
+  assert.equal(routeOf(closed(item, false)), "show/codex/only/claude");
 });
 
 test("the address is written only when it changes, and only at the page", () => {

@@ -157,10 +157,12 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
     routes = {r["path"]: r for r in exported["routes"]}
     assert {p for p, r in routes.items() if r["kind"] == "read"} == {
         "/api/status", "/api/view", "/api/list", "/api/global", "/api/folder", "/api/projects",
-        "/api/drift", "/api/job", "/api/replace-preview"}
+        "/api/drift", "/api/job", "/api/replace-preview", "/api/items", "/api/item",
+        "/api/kept"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/add", "/api/remove", "/api/enable", "/api/disable", "/api/global-mode",
-        "/api/install", "/api/replace", "/api/global-remove"}
+        "/api/install", "/api/replace", "/api/global-remove", "/api/take",
+        "/api/kept-dismiss"}
     assert not any(r.get("confirmed") for r in routes.values())
     assert not any(r["gateway"] or r["stream"] for r in routes.values())
 
@@ -201,7 +203,10 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
         "/api/status kept[].copy", "/api/job outcome.kept[].target",
         "/api/job outcome.kept[].copy", "/api/replace-preview target",
         "/api/replace-preview kept_in", "/api/replace-preview skipped[].path",
-        "/api/status strays[].path", "/api/job outcome.strays[].path"}
+        "/api/status strays[].path", "/api/job outcome.strays[].path",
+        "/api/items strays[].path", "/api/item files[].path",
+        "/api/item forms[].target", "/api/item parts[].paths[]",
+        "/api/kept kept[].target", "/api/kept kept[].copy"}
     for said in ("/api/status problem", "/api/status rows[].reason", "/api/status rows[].name",
                  "/api/status rows[].scope", "/api/status lines[]", "/api/status notes[]",
                  "/api/list items[].source", "/api/list items[].scope",
@@ -222,6 +227,14 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
                  "/api/job outcome.kept[].id", "/api/job outcome.kept[].back",
                  "/api/replace-preview problem", "/api/replace-preview diff"):
         assert marks[said] == "redact", said
+    for said in ("/api/items problem", "/api/items items[].scope",
+                 "/api/items items[].description", "/api/items strays[].description",
+                 "/api/item section", "/api/item description", "/api/item text",
+                 "/api/item forms[].reason", "/api/item forms[].text",
+                 "/api/item forms[].losses[]", "/api/item parts[].text",
+                 "/api/item commits[].subject", "/api/kept kept[].id"):
+        assert marks[said] == "redact", said
+    assert marks["/api/kept kept[].back"] == "scrub"
     plain = {"/api/view harnesses[]", "/api/view harness_names.*",
              "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
              "/api/view items[].kind", "/api/view items[].name", "/api/view items[].harnesses[]",
@@ -244,6 +257,18 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
              "/api/replace-preview case",
              "/api/replace-preview others", "/api/replace-preview label",
              "/api/replace-preview lines", "/api/replace-preview skipped[].why"}
+    plain |= {"/api/items items[].kind", "/api/items items[].name",
+              "/api/items items[].description_chars", "/api/items items[].changed_at",
+              "/api/items items[].uncommitted", "/api/items strays[].harness",
+              "/api/items strays[].kind", "/api/items strays[].name",
+              "/api/items strays[].description_chars", "/api/item kind", "/api/item name",
+              "/api/item description_chars", "/api/item text_truncated",
+              "/api/item files[].size_bytes", "/api/item more_files",
+              "/api/item forms[].harness", "/api/item forms[].form",
+              "/api/item forms[].state", "/api/item forms[].text_truncated",
+              "/api/item parts[].harness", "/api/item parts[].text_truncated",
+              "/api/item commits[].at", "/api/item older_commits",
+              "/api/kept kept[].how"}
     assert not plain & set(marks)
 
 
@@ -448,6 +473,18 @@ def test_view_notes_a_difference_from_the_terminal_in_the_pages_words(
     assert body["note"] in body["notes"]
 
 
+def test_view_notes_each_agent_while_codex_agents_are_off(lo):
+    from moxi_loadout import harness
+
+    kit.agent(lo / "agents" / "helper.md", "helper")
+    kit.manifest(lo, '[user]\nagents = ["helper"]\n')
+    path = harness.codex_home() / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[agents]\nenabled = false\n")
+    assert {tuple(note.values()) for note in read("/api/view")["item_notes"]} >= {
+        ("agent", "helper", "codex", "agents-off")}
+
+
 def test_a_manifest_that_does_not_read_is_each_reads_problem(lo):
     kit.manifest(lo, "[user]\nnonsense = 1\n")
     for path in ("/api/status", "/api/view", "/api/list", "/api/global", "/api/drift"):
@@ -561,6 +598,51 @@ def test_source_dir_names_each_uncommitted_file_relative_to_it(site, tree):
     assert body["state"] == "ok" and body["more"] == 0
     assert sorted(body["uncommitted"]) == ["skills/fresh/SKILL.md", "skills/fresh/notes/a.md",
                                            "skills/review/SKILL.md"]
+
+
+def test_items_give_descriptions_changes_and_an_uncommitted_mark(site, tree):
+    document = tree / "skills" / "review" / "SKILL.md"
+    document.write_text("---\nname: review\ndescription: First sentence. More detail.\n---\nRead it.\n")
+    body = read("/api/items")
+    assert body["problem"] is None and body["strays"] == []
+    [item] = body["items"]
+    assert item["scope"] == "user" and item["name"] == "review"
+    assert item["description"] == "First sentence."
+    assert item["description_chars"] == len("First sentence. More detail.")
+    assert item["uncommitted"] is True
+    assert "T" in item["changed_at"] and item["changed_at"][-6] in "+-"
+
+
+def test_item_gives_the_document_files_forms_and_commits(site, tree):
+    body = read("/api/item", "section=user&kind=skill&name=review")
+    assert (body["section"], body["kind"], body["name"]) == ("user", "skill", "review")
+    assert "name: review" in body["text"] and body["text_truncated"] is False
+    assert body["files"] == [{"path": str(tree / "skills" / "review" / "SKILL.md"),
+                               "size_bytes": (tree / "skills" / "review" / "SKILL.md").stat().st_size}]
+    assert body["more_files"] == 0
+    assert {form["harness"] for form in body["forms"]} >= {"claude", "codex"}
+    assert all(form["text"] == body["text"] for form in body["forms"])
+    assert body["commits"] and body["commits"][0]["subject"] == "start"
+    assert body["older_commits"] == 0
+
+
+def test_items_and_item_read_a_strays_description(site, lo):
+    from moxi_loadout import harness
+
+    source = harness.codex_home() / "skills" / "outside"
+    kit.skill(source.parent, "outside")
+    [stray] = read("/api/items")["strays"]
+    assert stray == {"harness": "codex", "kind": "skill", "name": "outside",
+                     "path": str(source), "description": "A skill.",
+                     "description_chars": len("A skill.")}
+    body = read("/api/item", "section=stray%3Acodex&kind=skill&name=outside")
+    assert (body["section"], body["kind"], body["name"]) == ("stray", "skill", "outside")
+    assert "name: outside" in body["text"] and body["forms"] == []
+
+
+def test_an_item_that_is_no_longer_listed_is_refused(site, lo):
+    status, body = get("/api/item", "section=user&kind=skill&name=gone")
+    assert status == 422 and "no longer listed" in body["refused"]
 
 
 def test_source_dir_names_a_renamed_file_by_its_new_path(site, tree):
@@ -1030,6 +1112,8 @@ def test_a_job_whose_pid_cant_be_recorded_is_still_accepted(lo, spawned, monkeyp
     ("/api/replace", {"replace": "global:global@claude", "job": JOB},
      ["install", "--replace=global:global@claude", "--accept-diff"]),
     ("/api/global-remove", {"job": JOB}, ["global", "remove"]),
+    ("/api/take", {"path": "/srv/stray", "user": True, "job": JOB},
+     ["take", "/srv/stray", "--user"]),
 ])
 def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
         lo, spawned, path, body, verb):
@@ -1041,6 +1125,7 @@ def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
 @pytest.mark.parametrize("path, body", [
     ("/api/replace", {"replace": "skill:review@claude", "user": True}),
     ("/api/global-remove", {}),
+    ("/api/take", {"path": "/srv/stray"}),
 ])
 def test_a_named_act_needs_its_job(lo, spawned, path, body):
     status, _ = post(path, body)
@@ -1139,6 +1224,10 @@ def test_a_job_names_what_its_run_kept_and_how_to_put_it_back(lo, spawned, termi
                                                          "skill:review@claude")
     assert kept["back"].endswith(f"mv {kept['copy']} {target}")
     assert read("/api/status")["kept"] == []
+    assert read("/api/kept") == {"kept": [kept]}
+    assert post("/api/kept-dismiss", {"copy": kept["copy"]}) == (200, {})
+    assert read("/api/kept") == {"kept": []}
+    assert Path(kept["copy"]).exists()
 
 
 def test_a_job_recorded_before_outcomes_named_what_they_kept_reads_none_kept(lo, spawned):
