@@ -2,6 +2,11 @@
 
 ## 0.1.6 (unreleased)
 
+- A plain check that waits locally now keeps polling every eligible lane it heads, so a
+  lane that becomes free can take it. Per-lane stored ownership preserves queue order;
+  `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary
+  `--lane` runs and probes remain compatible with older Moxi versions, and no bundle or
+  output file is made before final admission.
 - `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` marks a waiting item from
   an ended build as agents' work while leaving it open and holding the close. The
   verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts

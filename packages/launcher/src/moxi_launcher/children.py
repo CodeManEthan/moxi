@@ -145,6 +145,9 @@ FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
                        "run_limit_calls"})
 #: The catalog rows a subagent route can enforce on its fork request.
 _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
+#: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
+#: the page's catalog sends such a harness no child form.
+NO_CHILDREN = frozenset({"codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value.
 NOT_YET: Mapping[str, frozenset] = MappingProxyType({
@@ -445,6 +448,11 @@ def check_child_keys(name: str, values: Mapping[str, object], harness: str
     return _check_keys_all(name, values, harness)[1]
 
 
+def runs_children(harness: object) -> bool:
+    """Whether a launch on `harness` may run children: false for one in `NO_CHILDREN`."""
+    return harness not in NO_CHILDREN
+
+
 def _copy(value):
     return list(value) if isinstance(value, list) else value
 
@@ -508,12 +516,16 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         problems.append(ChildRefused(code, name, problem, hint))
 
     child_harness = str(rows.get("harness") or harness)
-    if harness == "codex" or not reads_refused("harness") \
-            and child_harness == "codex":
+    no_children = harness if not runs_children(harness) else (
+        child_harness if not reads_refused("harness") and not runs_children(child_harness)
+        else None)
+    if no_children is not None:
+        from moxi.harnesses import display_name
+
         refuse(
             "child-needs",
-            f"child.{name} cannot run on Codex because child presets are available "
-            "only on Claude Code",
+            f"child.{name} cannot run on {display_name(no_children)} because child "
+            "presets are available only on Claude Code",
             _hint_leave_out(name),
         )
     ways = [k for k in ("brief", "brief_file", "brief_from")
@@ -955,9 +967,9 @@ def customization(cat: Catalogue, name: str) -> dict[str, object]:
 
 
 __all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
-           "REPORT_KEYS", "FORK_ROWS", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
+           "REPORT_KEYS", "FORK_ROWS", "NO_CHILDREN", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
            "Child", "shipped", "Catalogue", "merge", "check_child", "check_child_keys",
-           "check_child_problems", "needs", "nested",
+           "check_child_problems", "needs", "nested", "runs_children",
            "resolve_on", "show", "customization", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
            "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
            "build_brief", "session_name", "codex_hook_bounds"]
