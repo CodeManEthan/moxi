@@ -13,7 +13,8 @@
 // shows every launch read so far and reads the next older page of the log in place, as
 // long as the last page read was a full one.
 //
-// Each launch has an address on Home, `#launch-<request id>`, which opens its row.
+// Each launch has an address on Home, `#launch-<request id>`, which opens its row
+// (`launch-address.ts`).
 //
 // Every string here goes into the page as text.
 
@@ -176,24 +177,6 @@ export function keptOlder(before: readonly LaunchRow[], after: readonly LaunchRo
 export function hasMore(view: LaunchesView, all: boolean, more: boolean): boolean {
   if (view.state !== "up" && view.state !== "failed") return false;
   return (!all && view.rows.length > SHOWN) || more;
-}
-
-/** The prefix of a launch's address on Home. */
-const ADDRESS = "#launch-";
-
-/** A launch's address on Home, `#launch-<request id>`. */
-export function addressOf(request: string): string {
-  return `${ADDRESS}${encodeURIComponent(request)}`;
-}
-
-/** The request id an address names; null for a hash that names no launch. */
-export function requestOf(hash: string): string | null {
-  if (!hash.startsWith(ADDRESS) || hash.length === ADDRESS.length) return null;
-  try {
-    return decodeURIComponent(hash.slice(ADDRESS.length));
-  } catch {
-    return null;
-  }
 }
 
 /** The `/api/launches` path for one launch, by its request id. */

@@ -14,7 +14,8 @@
 //
 // Each launch has an address on Home, `#launch-<request id>`: the address the document
 // opens with, or a later change of its hash, opens that launch's row and brings it into
-// view. A launch not among the rows read is read by its id and shown under them.
+// view. A launch not among the rows read is read by its id and shown under them. The
+// address `#launches` brings the list's heading into view.
 //
 // It reads `/api/launches`, `/api/state` and `/api/sessions` each time it is connected and
 // each time the document is shown again, then follows the topics `launches` and `sessions`.
@@ -39,9 +40,10 @@ import { boxPath, boxRoute } from "./address-model.ts";
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
 import type { LaunchRow, Launches, States } from "./feed.ts";
 import {
-  addressOf, endedFromRunning, hasMore, homeLaunch, keptOlder, olderSessionsPath, onePath, oneSessionPath, PAGE,
-  pastByRequest, requestOf, rowReport, shownLaunches, stateWords, unseenLaunches, withoutRequests,
+  endedFromRunning, hasMore, homeLaunch, keptOlder, olderSessionsPath, onePath, oneSessionPath, PAGE,
+  pastByRequest, rowReport, shownLaunches, stateWords, unseenLaunches, withoutRequests,
 } from "./launches-model.ts";
+import { addressOf, LIST_ADDRESS, requestOf } from "./launch-address.ts";
 import type { HomeLaunch } from "./launches-model.ts";
 import { dropsShown, launchesView, olderLaunchesPath, parsePasts } from "./panel.ts";
 import type { LaunchesView, Past } from "./panel.ts";
@@ -152,13 +154,22 @@ export class LauncherLaunches extends LitElement {
   #finding = false;
   /** The launch whose row is to be brought into view once it is drawn. */
   #scrollTo: string | null = null;
+  /** Whether the next draw brings the list's heading into view, for `#launches`. */
+  #scrollToList = false;
   #shown = (): void => {
     if (document.visibilityState !== "visible") return;
     void this.#launches?.refresh();
     void this.#states?.refresh();
     void this.#readNewestSessions();
   };
-  #addressed = (): void => this.#seek(requestOf(location.hash));
+  #addressed = (): void => {
+    if (location.hash !== LIST_ADDRESS) {
+      this.#seek(requestOf(location.hash));
+      return;
+    }
+    this.#scrollToList = true;
+    this.requestUpdate();
+  };
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -404,6 +415,11 @@ export class LauncherLaunches extends LitElement {
       if (!session || cell.dataset.placed === session) continue;
       cell.dataset.placed = session;
       place(cell, "launcher", "state", { session }).catch(() => null);
+    }
+    const head = this.#scrollToList && this.open ? this.renderRoot.querySelector<HTMLElement>(".head") : null;
+    if (head !== null) {
+      this.#scrollToList = false;
+      head.scrollIntoView({ block: "start" });
     }
     const request = this.#scrollTo;
     if (request === null || !this.open) return;

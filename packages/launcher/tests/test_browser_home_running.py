@@ -12,8 +12,11 @@ fake turns lists as waiting on a subagent waits; one it does not list is ordinar
 shell also holds `peer`, a module of the tests' own whose one Home row needs nothing and is
 ordered above the Sessions row. Each test ends its launches and waits until none runs.
 
-The last test starts a small install: the shell lists neither sessions, cache, turns nor
-comms, and its page servers can't import them.
+The last two tests start a small install, whose shell lists neither sessions, cache, turns
+nor comms, and whose page servers can't import them, and an install without sessions that
+keeps turns: without sessions `Open` opens the launch's row in Home's Launches list, read
+by its id when it is older than the list's first page, and `All sessions` goes to turns'
+Live sessions, or without turns to Home's Launches list.
 """
 
 from __future__ import annotations
@@ -41,6 +44,8 @@ ROW, PEER, HEALTH = "launcher.running", "peer.row", "ui.health"
 #: Home's Launches row, last of its rows, which a seeded launch puts there.
 LAUNCHES = "launcher.launches"
 RUNNING = "/m/launcher/api/running"
+#: The rows one page of the launch log holds.
+LIST_PAGE = 50
 #: What the seeded transcript's agent said last.
 ANSWER = "The login form is fixed."
 #: A time of day as a browser's locale writes it.
@@ -128,6 +133,11 @@ def _component(page):
 
 def _session(page, request_id: str):
     return _component(page).locator(f"moxi-ui-row[data-request='{request_id}']")
+
+
+def _launch(page, request_id: str):
+    """A launch's row in Home's Launches list."""
+    return _home(page).locator(f"moxi-launcher-launches li[data-request='{request_id}']")
 
 
 def _shown(page) -> list[str]:
@@ -340,9 +350,57 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         expect(row.locator(".rest")).to_have_text("launched")
         expect(row.locator(".fact")).to_have_count(0)
         expect(row.locator(".lead")).to_have_count(0)
+        # Without sessions `Open` opens the launch's row in Home's Launches list, and
+        # without turns either `All sessions` goes to that list.
         component.get_by_role("link", name="Open").click()
-        expect(page).to_have_url(re.compile(r"/m/launcher/$"))
-        _opened(page).get_by_role("link", name="All sessions (1)").click()
-        expect(page).to_have_url(re.compile(r"/m/launcher/$"))
+        expect(page).to_have_url(re.compile(f"/m/ui/#launch-{request_id}$"))
+        launch = _launch(page, request_id)
+        expect(launch).to_have_attribute("data-open", "true")
+        expect(launch.locator("moxi-launcher-state span.state")).to_have_attribute("data-state", "up")
+        expect(launch).to_be_in_viewport()
+        all_sessions = _opened(page).get_by_role("link", name="All sessions (1)")
+        expect(all_sessions).to_have_attribute("href", "/m/ui/#launches")
+        all_sessions.click()
+        expect(page).to_have_url(re.compile(r"/m/ui/#launches$"))
+        expect(page.locator("moxi-launcher-launches .head")).to_be_in_viewport()
+        expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
     finally:
         small.close()
+
+
+# --- an install without sessions, with turns -------------------------------------------------
+
+@pytest.fixture(scope="module")
+def no_sessions_shell(ui_shells, turns, tmp_path_factory):
+    """A shell that lists no sessions, whose page servers can't import it, with turns."""
+    hidden = kit.left_out(tmp_path_factory.mktemp("no-sessions"), "sessions")
+    options = turns.options()
+    return ui_shells(**{**options, "site": [*options["site"], str(hidden)]},
+                     leave_out=["sessions"])
+
+
+def test_without_sessions_open_reads_a_launch_off_the_lists_first_page_and_all_goes_to_turns(
+        no_sessions_shell, ui_contexts, turns, tmp_path):
+    seeded = Launches(no_sessions_shell, turns, tmp_path)
+    try:
+        request_id, _ = seeded.seed("planner")
+        # A full page of newer launches, so the running one is not on the list's first.
+        for n in range(LIST_PAGE):
+            kit.seed(no_sessions_shell, f"newer-{n}-{uuid.uuid4().hex[:8]}")
+        page = ui_contexts(no_sessions_shell).pages[0]
+        component = _opened(page)
+        expect(_home(page).locator("moxi-launcher-launches li")).to_have_count(5)
+        expect(_launch(page, request_id)).to_have_count(0)
+        component.get_by_role("link", name="Open").click()
+        expect(page).to_have_url(re.compile(f"/m/ui/#launch-{request_id}$"))
+        # The list reads it by its id and shows it opened, under the newest.
+        launch = _launch(page, request_id)
+        expect(launch).to_have_attribute("data-open", "true")
+        expect(launch.locator("[data-field='request']")).to_have_text(f"launch {request_id}")
+        expect(launch).to_be_in_viewport()
+        all_sessions = _opened(page).get_by_role("link", name="All sessions (1)")
+        expect(all_sessions).to_have_attribute("href", "/m/turns/")
+        all_sessions.click()
+        expect(page).to_have_url(re.compile(r"/m/turns/$"))
+    finally:
+        seeded.close()

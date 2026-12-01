@@ -222,7 +222,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, installed, navigate, setAddress, subscribe } from "/m/ui/client.js";
+import { api, installed, subscribe } from "/m/ui/client.js";
 import {
   boxAddress, NOTHING_TO_RESUME, PAST_LABEL, pastLine, resumePlace, resumeWords, sessionRead,
 } from "./address-model.ts";
@@ -267,7 +267,8 @@ import {
   placeTime, RESUMING, resumeSent, runOf, SLOTS_UNREAD, STARTING, stopped, takesInbox, takesScratch,
   TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
 } from "./prompt-model.ts";
-import { addressOf as launchAddress } from "./launches-model.ts";
+import { go } from "./go.ts";
+import { addressOf as launchAddress } from "./launch-address.ts";
 import {
   countWords, emptyLine, FIND_WORDS, inboxSlug, MENU_TITLE, menuRows, missLine, nextTab, placeLine, slugDate, TAB_WORDS,
   tabCounts, tabOfPick, tabRows, tabsShown,
@@ -1979,7 +1980,7 @@ export class LauncherPrompt extends LitElement {
     if (event !== null && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event?.preventDefault();
     this.menu = "";
-    navigate(where.module, where.route);
+    go(where);
   }
 
   #closePalette = (): void => {
@@ -3585,9 +3586,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** A line's text, with Home's Launches list a link to the launch's row where the line
-   * names it. A click writes the row's address in place of Home's own, which the shell
-   * takes as the same page, and tells the list with a `hashchange`, which a written
-   * address does not send. */
+   * names it, followed in place (`go`). */
   #words(line: Line) {
     const around = aroundLaunches(line);
     if (around === null || !line.request) return line.text;
@@ -3595,8 +3594,7 @@ export class LauncherPrompt extends LitElement {
     return html`${around[0]}<a href=${address} @click=${(event: MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      setAddress("ui", address);
-      dispatchEvent(new HashChangeEvent("hashchange"));
+      go({ module: "ui", route: address });
     }}>${LAUNCHES_LIST}</a>${around[1]}`;
   }
 
