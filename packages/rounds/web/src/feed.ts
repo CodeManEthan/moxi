@@ -86,6 +86,29 @@ export interface Entry {
   until?: string | null;
   /** A question's newest prepared answer; null when it has none. */
   prepared?: Prepared | null;
+  /** An open question's rulings made since it was asked: how many, and the newest few. */
+  since?: Since | null;
+  /** A reply of the operator's that may answer it, not yet paired. */
+  replied?: Mark | null;
+  /** The operator's answer to it, for an agent to word. */
+  answered?: Mark | null;
+}
+
+/** The rulings made since a question was asked that might answer it: how many, and the
+ * newest few, newest first. */
+export interface Since {
+  count: number;
+  newest: { holder: string; id: string; text: string | null }[];
+}
+
+/** A mark on an open question: the pointer to the operator's words, the words when no
+ * message carries them, and who was told. */
+export interface Mark {
+  record: string | null;
+  words?: string | null;
+  told?: string | null;
+  by?: string | null;
+  at?: string | null;
 }
 
 /** A job for the operator. */

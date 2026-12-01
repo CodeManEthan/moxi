@@ -389,15 +389,18 @@ def _copy(value):
 def check_child(name: str, values: Mapping[str, object], harness: str, *,
                 available: Callable[[str], bool], conditions: Callable[[str], bool],
                 parent: bool = True, caller: bool = False,
+                has_parent_name: bool | None = None,
                 origin: str = USER, briefs: Callable[[str], bool] | None = None,
                 has_reference_kind: Callable[[str], bool] | None = None,
                 hook_bounds: Callable[[], tuple[float, float] | None] | None = None) -> Child:
     """One child's resolved values checked for a launch on `harness`. `available(module)`
     says whether a module is installed, `conditions(name)` whether a catalog condition
     holds here; `parent` whether the launch has a parent session, `caller` whether a
-    caller launched it; `briefs(name)` whether a brief builder is registered under `name`
-    (`registered`, when None); `has_reference_kind(name)` whether turns or an installed
-    module provides a report reference kind (`registered_reference_kinds`, when None);
+    caller launched it; `has_parent_name` whether its parent launch has a comms name,
+    or None when no launch is being resolved; `briefs(name)` whether a brief builder is
+    registered under `name` (`registered`, when None); `has_reference_kind(name)` whether
+    turns or an installed module provides a report reference kind
+    (`registered_reference_kinds`, when None);
     `hook_bounds()` turns' flight bound and Codex's hook limit, in seconds
     (`codex_hook_bounds`, when None). Raises `ChildRefused`."""
     from . import catalog
@@ -437,6 +440,13 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
         raise ChildRefused("child-no-parent", name, f"child.{name} reports to its parent, "
                            "and this launch has no parent session",
                            "launch it from a session, or set report.to to caller or none")
+    if to == "parent" and settings["route"] == "session" and has_parent_name is False:
+        raise ChildRefused(
+            "child-no-parent-name", name,
+            f"child.{name} reports to its parent through comms, but this launch has no "
+            "comms name for the report to reach",
+            f"give the launch a comms name with --identity NAME, or leave the child out "
+            f"with --leave-out {LEAVE_OUT_PREFIX}{name}")
     for key, values_not_yet in NOT_YET.items():
         if key == "context" and key not in values or key == "delivery" and to == "none":
             continue
@@ -741,12 +751,14 @@ def resolve_on(cat: Catalogue, *, harness: str,
                typed: Sequence[str] = (), left_out: Sequence[str] = (),
                available: Callable[[str], bool], conditions: Callable[[str], bool],
                parent: bool = True,
+               has_parent_name: bool | None = None,
                briefs: Callable[[str], bool] | None = None) -> list[Child]:
     """The children on for one launch, in name order, each resolved over its layers (the
     saved preset, `[defaults.child.NAME]`, the preset's `child.NAME`) and checked.
     `defaults` and `preset` are the nested tables (`nested`); `typed` the names `--child`
     turns on; `left_out` the launch's `--leave-out` names, of which `child.NAME` takes one
-    out. Raises `ChildRefused`."""
+    out. `has_parent_name` is None when checking presets without resolving a launch.
+    Raises `ChildRefused`."""
     defaults = dict(defaults or {})
     preset = dict(preset or {})
     dropped = {n[len(LEAVE_OUT_PREFIX):] for n in left_out if n.startswith(LEAVE_OUT_PREFIX)}
@@ -761,6 +773,7 @@ def resolve_on(cat: Catalogue, *, harness: str,
         values = merge(merge(saved.values, defaults.get(name, {})), preset.get(name, {}))
         out.append(check_child(name, values, harness, available=available,
                                conditions=conditions, parent=parent,
+                               has_parent_name=has_parent_name,
                                origin=saved.origin, briefs=briefs))
     seen: dict[str, str] = {}
     for child in out:

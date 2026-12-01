@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.6 (unreleased)
+
+- Claude Code, Codex and OpenCode home-variable handling comes from the core harness
+  table. Their files now follow `USERPROFILE` when a Windows environment has no `HOME`,
+  and configured `~` paths expand under the supplied environment's home. For Codex this
+  includes a quoted `CODEX_HOME="~/x"`, an edge where Codex itself does not expand the
+  tilde. OpenCode's XDG fallback remains loadout's adapter rule.
+
 ## 0.1.5 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.

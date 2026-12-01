@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.11 (unreleased)
+
+- Codex's folder and home-variable name come from the core harness table. The default now
+  follows `USERPROFILE` when a Windows environment has no `HOME`; a set value still gets
+  Codex's `realpath` treatment after resolving. A quoted `CODEX_HOME="~/x"` therefore
+  expands under the supplied environment's home, an edge where Codex itself does not
+  expand the tilde.
+
 ## 0.2.10 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
