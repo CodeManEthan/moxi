@@ -284,6 +284,7 @@ def test_on_checks_in_order_and_names_each_fix(env, tmp_path, monkeypatch):
     with pytest.raises(cli.Refused, match="moxi install ui --with tunnel"):
         verbs.cmd_enable(_ns(), print, env=env)
     world = World(monkeypatch, env, kind="unix")
+    world.runtime.chmod(0o777)
     with pytest.raises(cli.Refused, match="the gateway's socket"):
         verbs.cmd_enable(_ns(), print, env=env)
     assert world.ran == []  # nothing set, nothing started

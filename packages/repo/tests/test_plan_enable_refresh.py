@@ -133,6 +133,26 @@ def test_a_refresh_plans_an_implied_piece_with_its_seed_and_a_mode_change(demo):
     assert report.lines[-1] == f"refreshed {repo}"
 
 
+def test_a_refresh_adds_commit_proof_with_both_companions_and_starts_its_record(demo):
+    from moxi_repo import proof_record
+
+    repo = demo.repo()
+    api.add(repo, ["demo/gate"])
+    write_config("[commit_proof]\neverywhere = true\n")
+
+    plan = api.plan_refresh(repo)
+    assert [(piece["id"], piece["implied_by"]) for piece in plan["pieces"]] == [
+        (api.COMMIT_PROOF, "commit_proof.everywhere"),
+        (api.COMMIT_PROOF_REPLAY, None),
+        (api.COMMIT_PROOF_RECORD, None),
+    ]
+    report = api.refresh(repo, expect=plan["digest"])
+
+    assert len(proof_record.read(repo).starts) == 1
+    assert f"started the commit proof record in {repo}" in report.lines
+    assert not api.proof(repo, "HEAD").problem
+
+
 def test_a_settings_change_between_plan_and_refresh_is_changed_and_writes_nothing(demo):
     repo = demo.repo()
     api.add(repo, ["demo/gate"], mode="config")
