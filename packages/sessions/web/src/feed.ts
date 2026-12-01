@@ -4,6 +4,7 @@
 // drive it with a stubbed `read`.
 
 import type { ApiResult } from "/m/ui/client.js";
+import { setHarnessNames } from "./harness-names.ts";
 
 /** Where a record was read: a line and byte offset in a file (the line may be unknown),
  * or a table and row id in OpenCode's database. */
@@ -28,6 +29,9 @@ export interface Row {
   time?: number | null;
   turn_id?: string | null;
   agent_id?: string | null;
+  /** Who the harness says wrote a message or a tool call (`person`, `model`, `hook`,
+   * `task` and others); null for any other record. */
+  writer?: string | null;
   // a message
   role?: string | null;
   text?: string | null;
@@ -74,6 +78,10 @@ export interface Row {
   // malformed
   why?: string;
   unterminated?: boolean;
+  // a hook: its event, the harness's label for the run, and `added` or `refused`
+  event?: string | null;
+  label?: string | null;
+  outcome?: string;
   // other
   recognised?: boolean;
 }
@@ -134,6 +142,12 @@ export interface Entry {
   spawn_depth?: number | null;
   parent_agent_id?: string | null;
   workflow_id?: string | null;
+  /** When its first record was written, epoch seconds; null where it was not read. */
+  started?: number | null;
+  /** When the newest record of its last turn was written. */
+  last_at?: number | null;
+  /** Where the harness says it stopped, and with what status; null while it hasn't. */
+  ended?: { at: number | null; status: string | null } | null;
   unknown: string[];
 }
 
@@ -176,6 +190,7 @@ export function parseWindow(data: unknown): WindowAnswer | null {
   if (!isTextOrNull(data.before ?? null) || !isTextOrNull(data.agent ?? null)) return null;
   const rows = data.records;
   if (!rows.every((row) => isRow(row) && isText(row.kind) && isRow(row.at) && isList(row.unknown))) return null;
+  setHarnessNames(data.harness_names);
   return data as unknown as WindowAnswer;
 }
 

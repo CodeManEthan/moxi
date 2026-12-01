@@ -17,8 +17,10 @@ passed over, not removed, until it is touched again. Only the first tries the ch
 lock, which stays what keeps two runs apart and still dies with its process. A run
 removes its own ticket under the line's lock too (`leave`), so no waiter reads it then.
 
-A lander's ticket holds `first`: it is ahead of every ticket without it, and landers
-among themselves keep the order they came in (`order`).
+A lander's ticket holds `first`: it is ahead of every ticket without it. Within either
+group, a higher `priority` goes first and equal priorities keep the order they came in
+(`order`). A waiter already running code that does not read `priority` keeps its old
+order until it ends; the lock still prevents two runs at once.
 
 **The check lock is a counting lock** (`slot`): up to `check_lock.at_once` runs hold it
 at once, each holding one of its places, a lock file of its own, `check.lock` for the
@@ -75,7 +77,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import log
+from . import log, write
 
 _WINDOWS = sys.platform == "win32"
 
@@ -93,16 +95,23 @@ TICKET_STALE_S = 60.0
 #: How long the holder's output may go unwritten before the doctor warns it may be hung,
 #: in seconds.
 QUIET_S = 1800.0
+#: How long a line may show no ticket, holder or run progress before its waiter refuses,
+#: in seconds. Six hours is eight times a 45-minute check, leaving room for several
+#: healthy checks ahead while still ending a wait on a silent holder.
+STALL_S = 6 * 3600.0
 #: How long a removal another process's open handle refuses is tried again, in seconds.
 REMOVE_RETRY_S = 1.0
 #: How many digits a ticket's number is padded to.
 _DIGITS = 12
 
 
-def order(ticket: Ticket) -> tuple[int, int]:
-    """Where `ticket` stands in the line: a lander's (`first`) ahead of every other, then
-    by number."""
-    return (0 if ticket.fields.get("first") else 1, ticket.n)
+def order(ticket: Ticket) -> tuple[int, int, int]:
+    """Where `ticket` stands: landers first, then higher priority, then ticket number."""
+    try:
+        priority = int(ticket.fields.get("priority", 0))
+    except (TypeError, ValueError):
+        priority = 0
+    return (0 if ticket.fields.get("first") else 1, -priority, ticket.n)
 
 
 @dataclass(frozen=True)
@@ -142,8 +151,6 @@ def slot_path(lock_path: Path, k: int) -> Path:
 
 
 _SLOT_NAME = re.compile(r"check-([0-9]+)\.lock")
-
-
 def places(lock_path: Path, at_once: int) -> list[int]:
     """Every place of the check lock to read: 1 to the higher of `at_once` and the
     highest `check-<k>.lock` beside `lock_path`."""
@@ -207,6 +214,34 @@ def take(lock_path: Path, fields: Mapping) -> Path:
         path = line_dir(lock_path) / f"{n:0{_DIGITS}d}.json"
         files.atomic_write(path, json.dumps({**fields, "since": log.stamp()}))
     return path
+
+
+def prioritize(lock_path: Path, round_name: str, stage: str, *, by: str) -> Ticket:
+    """Raise one live ticket's priority above its peers and record who set it.
+
+    The ticket remains in the line and the log is not rewritten. A waiter already
+    running code that does not read `priority` keeps its old order until it ends.
+    Raises `ValueError` when no live ticket names `round_name` and `stage`.
+    """
+    with changing(lock_path):
+        _remove_dead(lock_path)
+        found = next((one for one in tickets(lock_path)
+                      if one.fields.get(write.ROUND) == round_name
+                      and one.fields.get("stage") == stage), None)
+        if found is None:
+            raise ValueError(f"no live ticket for {round_name} {stage}")
+        highest = max((_priority(one) for one in tickets(lock_path)), default=0)
+        fields = {**dict(found.fields), "priority": highest + 1, "priority_by": by}
+        files.atomic_write(found.path, json.dumps(fields))
+        return Ticket(found.n, found.path, fields, found.touched_s)
+
+
+def _priority(ticket: Ticket) -> int:
+    """The integer priority in `ticket`, defaulting malformed old records to zero."""
+    try:
+        return int(ticket.fields.get("priority", 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def remove(path: Path) -> bool:
@@ -459,11 +494,13 @@ class Taken:
 
 class NotFree(Exception):
     """No place of the check lock can be taken now, and the run does not wait: `words`
-    says who holds it, how many wait, and the memory reading when it is short."""
+    says who holds it, how many wait, and the memory reading when it is short.
+    `timed_out` says a wait reached its time limit rather than refusing immediately."""
 
-    def __init__(self, words: str):
+    def __init__(self, words: str, *, timed_out: bool = False):
         super().__init__(words)
         self.words = words
+        self.timed_out = timed_out
 
 
 def _look(lock_path: Path, stack: ExitStack, *, at_once: int) -> tuple[list[Held],
@@ -603,9 +640,33 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int, at_once: 
     return words
 
 
+def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
+                   at_once: int, stall_s: float) -> str:
+    """Why a wait ended at its time limit, naming the lock or memory it waited for."""
+    if decision is None or decision.reason == "held":
+        words = _held_words(lock_path, at_once, waiting)
+        return f"check line stalled for {stall_s:g} s while {words}"
+    words = _why_words(decision, at_once=at_once)
+    return f"check line stalled for {stall_s:g} s: {words}"
+
+
+def _shared_state(lock_path: Path, live_tickets: frozenset[int], at_once: int) -> tuple:
+    """The shared line state a waiter's stall clock reads at one poll: every live
+    ticket, and each place's holder and run record."""
+    held = []
+    for k in places(lock_path, at_once):
+        path = slot_path(lock_path, k)
+        record = read_holder(path) or {}
+        held.append((k, lock_pid(path), record.get("pid"), record.get("since"),
+                     record.get("run_pid"), record.get("run_started"),
+                     record.get("run_tag")))
+    return live_tickets, tuple(held)
+
+
 @contextmanager
 def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          at_once: int = 1, need_mib: int = 0, wait: bool = True, first: bool = False,
+         stall_s: float = STALL_S,
          say: Callable[[str], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
@@ -616,6 +677,9 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     none. With `wait` false it takes a place only when no live ticket waits and one can
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
     and again only when its reason changes. `available` reads the free memory, in MiB.
+    A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
+    live ticket added or removed, no holder changed, and no run started or ended.
+    Progress restarts that clock, so a moving line has no total wait limit.
     The holder record is written before the block, with the run's tag, and removed after
     it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -635,7 +699,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
                 taken = _hold(lock_path, decision, record, at_once, tag)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
-                          options=options)
+                          stall_s=stall_s, options=options)
         try:
             yield taken
         finally:
@@ -651,13 +715,23 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, at_once: int,
 
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
-          options: dict) -> Taken:
-    """Take a ticket and wait until it is first and a place can be taken, then take it
-    into `stack`. The ticket is removed however the wait ends; one a killed waiter
-    leaves is removed by the next poll of another."""
+          stall_s: float, options: dict) -> Taken:
+    """The line has made progress whenever anything a waiter can read from the line's
+    shared state has changed since its last poll: the set of live tickets (one removed
+    or added), any lock place's holder (its pid or its since), or any run's start or end
+    record. Every waiter, first in line or not, reads all of these on every poll, and
+    any change resets its stall clock. A waiter is refused only when none of them has
+    changed for the stall limit. Waiting behind a moving line is never refused.
+
+    Take a ticket and wait until it is first and a place can be taken, then take it into
+    `stack`. The ticket is removed however the wait ends; one a killed waiter leaves is
+    removed by the next poll of another.
+    """
     at_once = options["at_once"]
     ticket = take(lock_path, {**record, **({"first": True} if first else {})})
     started = time.monotonic()
+    last_progress = started
+    previous_state: tuple | None = None
     said: str | None = None
     orphans: set = set()
     taken = None
@@ -666,12 +740,19 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             decision = None
             with changing(lock_path):
                 ahead = _remove_dead(lock_path, own=ticket)
+                live_tickets = frozenset(one.n for one in tickets(lock_path)
+                                         if not one.dead)
                 if not ahead:
                     decision = _try(lock_path, stack, **options)
                     if decision.k is not None:
                         taken = _hold(lock_path, decision, record, at_once, tag)
                         remove(ticket)
                         break
+            now = time.monotonic()
+            state = _shared_state(lock_path, live_tickets, at_once)
+            if previous_state is not None and state != previous_state:
+                last_progress = now
+            previous_state = state
             for one in () if decision is None else decision.held:
                 if one.orphan and (one.k, (one.record or {}).get("run_pid")) not in orphans:
                     orphans.add((one.k, (one.record or {}).get("run_pid")))
@@ -681,6 +762,9 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                 say(_held_words(lock_path, at_once, len(ahead)) if reason == "held"
                     else _why_words(decision, at_once=at_once, own_mib=options["own_mib"]))
                 said = reason
+            if now - last_progress >= stall_s:
+                raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
+                                             stall_s), timed_out=True)
             time.sleep(LINE_POLL_S)
     finally:
         if taken is None:
@@ -718,10 +802,10 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
 
 
 __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "SLOT_FILE", "LINE_POLL_S",
-           "TICKET_STALE_S", "QUIET_S", "REMOVE_RETRY_S", "Ticket", "line_dir",
+           "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "Ticket", "line_dir",
            "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
            "orphan", "new_tag", "available_mib", "Held", "Decision", "decide", "Taken",
            "NotFree", "slot", "gib",
-           "changing", "tickets", "take", "remove", "leave", "remove_dead",
+           "changing", "tickets", "take", "prioritize", "remove", "leave", "remove_dead",
            "write_holder", "update_holder", "name_first", "remove_holder", "holder", "lock_pid",
            "seconds", "age", "held_by"]

@@ -7,8 +7,9 @@ out of the harness. This package is turns' whole public API, the announcement's
 
     import moxi_turns as turns
 
-    s = turns.find(session_id="…")   # or find(pid=…); turns.sessions() lists live ones
-    s = turns.wait_ready(session_id="…", timeout_s=30)   # or pid=: found, and its Ready seen
+    s = turns.find(session_id="…")   # or pid=… (walk up), harness_pid=… (exact),
+                                      # descendant_of_pid=… (walk down)
+    s = turns.wait_ready(session_id="…", timeout_s=30)   # same lookups, and its Ready seen
     s.harness                        # "claude" | "codex" | "opencode"
     s.pid, s.endpoint_pid            # the harness process; the process serving the endpoint
     s.capabilities                   # frozenset of CAPABILITIES' names the session offers
@@ -67,7 +68,7 @@ out of the harness. This package is turns' whole public API, the announcement's
                            verify=None, additions=None, resume=None)   # a Codex host
     kw = turns.codex.launch_args(argv)   # moxi-turns-codex-host's flags as launch()'s
                                          # keywords; that entry runs the host as a
-                                         # process of its own: wait_ready(pid=its pid)
+                                         # process of its own: wait_ready(harness_pid=its pid)
     turns.codex_host_available()         # True when the Codex host can start (the
                                          # `codex` extra is installed); imports nothing
     lim = turns.codex_rate_limits(timeout=3.0)   # CodexLimits(payload, received_at, via)
@@ -98,6 +99,19 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # ShellRedirect(operator, fd, target, body, subs);
                               # ShellMark(kind, position), what a strict guard may refuse,
                               # its kind one of MARK_KINDS
+    col = turns.tool_map(harness, *, env=None)   # Column(harness, tools, shell, live) |
+                              # None: the map from a tool list's entries (read, search,
+                              # edit, command:<words>) to the harness's calls; a launch
+                              # stamps the list in TOOLS_ENV and turns' tool-list guard
+                              # refuses every call it does not admit
+    col.problems(entries)     # [(code, text)]: tool-list-entry, tool-list-unmapped or
+                              # not-yet; empty when the list runs on that harness
+    col.allowed_tools(entries)   # the tool names the list admits a call of there
+    col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
+                              # list
+    turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
+    turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
+    s.invocation(invocation)  # {state, end} of a child firing this session holds
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
                               # reserved words and wrappers; None when it runs nothing
@@ -136,7 +150,8 @@ _WHERE = {
     **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
                      "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
                      "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
-                     "StopFacts", "SessionEvent", "CAPABILITIES", "OUTCOMES",
+                     "StopFacts", "SessionEvent", "Fired", "HOLDS", "CAPABILITIES",
+                     "OUTCOMES",
                      "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES", "COMMANDS"),
                     "results"),
     **dict.fromkeys(("Guard", "ToolCall", "Prompt", "Allow", "Deny", "TouchedFile",
@@ -145,7 +160,11 @@ _WHERE = {
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
+    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
+    **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
     "COMMANDS_ENV": "config",
+    "report_flight_s": "config",
+    "CODEX_HOOK_LIMIT_S": "codex_hooks",
     "STALE_AFTER_S": "claude_stale",
 }
 
@@ -156,12 +175,13 @@ __all__ = [
     "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
-    "DeliveryRef", "Gone", "StopFacts", "SessionEvent",
-    "CAPABILITIES", "OUTCOMES", "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES",
+    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS", "REPORT_ENV",
+    "Duty", "CAPABILITIES", "OUTCOMES", "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES",
     "COMMANDS", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
-    "ShellWord", "ShellRedirect", "ShellScript", "ShellMark",
+    "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
+    "TOOLS_ENV", "report_flight_s", "CODEX_HOOK_LIMIT_S",
 ]
 
 

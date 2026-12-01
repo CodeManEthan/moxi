@@ -21,6 +21,14 @@ file, the error logged once per kind. Either way the lists are empty. The `proje
 filter of `listing`, `more` and `work_dirs` loads it the same way, and is refused with
 the `off` sentence without it, or with the `error` one when projects raises.
 
+Each row `listing`, `more` and `session` answer carries `project`, the key of the project
+that holds its folder (`lists.projects_of`, one `for_paths` call per answer); it is null
+for every row when projects is not installed, offers no interface 2 or raises (logged
+once), and the answer is not refused for it. `work_dirs` answers `projects`, the
+projects the sessions under its filters ran in (`lists.list_projects`), beside the
+folders; null without projects or when it raises, with `projects_detail` the `off` or
+the `error` sentence.
+
 **The home folder.** The list's answer and an opened session's carry `home`, the home
 folder of the account this server runs as (`Path.home()`), so the page can word a folder
 under it with `~`. It is null when the account has no home folder to name. An opened
@@ -70,7 +78,7 @@ from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
 from .read import window as read_window
-from .shape import CLAUDE, OPENCODE, SHAPE
+from .shape import CLAUDE, CODEX, OPENCODE, SHAPE
 from .source import Source
 from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
                    put as _put, view_row)
@@ -167,8 +175,12 @@ def window(call: Any) -> dict[str, Any]:
     rows = [_window_row(record) for record in read.records]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
     path = target.source.path if agent is not None else source.path
+    from moxi.harnesses import display_name
+
     return {
         "shape": SHAPE,
+        "harness_names": {name: display_name(name)
+                          for name in (CLAUDE, CODEX, OPENCODE)},
         "harness": harness,
         "session": session,
         "agent": agent,
@@ -291,8 +303,33 @@ def _for_paths() -> Any:
     return for_paths
 
 
+def _projects_api() -> Any:
+    """projects' read API at interface 2; None when it is not installed or offers no
+    interface 2."""
+    found = modules.load("projects", interface=PROJECTS_INTERFACE)
+    return found.api if found.ok else None
+
+
+def _place(rows: list[dict[str, Any]]) -> None:
+    """Sets each of `rows`' `project` (`lists.projects_of`): null for every row when
+    projects is not installed, offers no interface 2 or raises, which is logged once."""
+    keys: list[Any] = [None] * len(rows)
+    found = _projects_api()
+    if found is not None and rows:
+        try:
+            keys = lists.projects_of(rows, found.for_paths)
+        except Exception as exc:  # noqa: BLE001 - an optional module's failure
+            _log_once(exc, "sessions' page couldn't fold the sessions into projects")
+    for row, key in zip(rows, keys):
+        row["project"] = key
+
+
 def _row(row: dict[str, Any]) -> dict[str, Any]:
     return {**row, "prompt": cut_message(row["prompt"])}
+
+
+def _rows_of(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for group in groups for row in group.get("rows", ())]
 
 
 def _group(group: dict[str, Any]) -> dict[str, Any]:
@@ -309,8 +346,14 @@ def listing(call: Any) -> dict[str, Any]:
         answer = lists.list_sessions(recent_s=recent_s, **filters)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
-    return {"shape": SHAPE, **answer, "home": _home(),
-            "groups": [_group(group) for group in answer["groups"]]}
+    from moxi.harnesses import display_name
+
+    groups = [_group(group) for group in answer["groups"]]
+    _place(_rows_of(groups))
+    return {"shape": SHAPE,
+            "harness_names": {name: display_name(name)
+                              for name in (CLAUDE, CODEX, OPENCODE)},
+            **answer, "home": _home(), "groups": groups}
 
 
 def more(call: Any) -> dict[str, Any]:
@@ -327,9 +370,12 @@ def more(call: Any) -> dict[str, Any]:
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
     if "groups" in answer:
-        return {"shape": SHAPE, **answer,
-                "groups": [_group(group) for group in answer["groups"]]}
-    return {"shape": SHAPE, **_group(answer)}
+        groups = [_group(group) for group in answer["groups"]]
+        _place(_rows_of(groups))
+        return {"shape": SHAPE, **answer, "groups": groups}
+    group = _group(answer)
+    _place(group["rows"])
+    return {"shape": SHAPE, **group}
 
 
 def session(call: Any) -> dict[str, Any]:
@@ -347,6 +393,7 @@ def session(call: Any) -> dict[str, Any]:
                          "thread another thread started, is not in the list")
     out = {"shape": SHAPE, **_row(opened), "reply": cut_message(opened["reply"]),
            "today": lists.local_day(now), "home": _home()}
+    _place([out])
     if opened["subagents"] is not None:
         out["subagents"] = [
             {**sub, "last": None if sub["last"] is None else cut(sub["last"],
@@ -357,12 +404,25 @@ def session(call: Any) -> dict[str, Any]:
 
 def work_dirs(call: Any) -> dict[str, Any]:
     """`GET /api/folders[?harness=][&since=][&until=][&find=][&project=]`: the folders the
-    sessions under the filters ran in, newest change first."""
+    sessions under the filters ran in, newest change first, and the projects they ran in
+    (`projects`, null without projects or when it raises, `projects_detail` then saying
+    which)."""
+    filters = _filters(call.query, work_dir=False)
     try:
-        answer = lists.list_work_dirs(**_filters(call.query, work_dir=False))
+        answer = lists.list_work_dirs(**filters)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
-    return {"shape": SHAPE, **answer}
+    held: Any = None
+    detail: str | None = PROJECTS_OFF
+    found = _projects_api()
+    if found is not None:
+        asked = {key: value for key, value in filters.items() if key != "for_paths"}
+        try:
+            held, detail = lists.list_projects(for_paths=found.for_paths, **asked), None
+        except Exception as exc:  # noqa: BLE001 - an optional module's failure
+            _log_once(exc, "sessions' page couldn't fold the sessions into projects")
+            detail = PROJECTS_UNREADABLE
+    return {"shape": SHAPE, **answer, "projects": held, "projects_detail": detail}
 
 
 def projects(call: Any) -> dict[str, Any]:

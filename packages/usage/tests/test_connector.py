@@ -27,7 +27,8 @@ import pytest
 import moxi.store
 from moxi import modules
 from moxi.config import ConfigError
-from moxi_dev.testing import pin_machine_time
+from moxi_dev.testing import (change_time_settings, move_wall_clock, pin_machine_time,
+                              time_settings)
 from moxi_sessions import api as sessions
 from moxi_usage import index, limits, models, readings, reports, store
 from moxi_usage import connector
@@ -37,6 +38,7 @@ from moxi_usage.readings import Reading
 from conftest import doc, write_config
 
 UTC = dt.UTC
+check_answer = pytest.importorskip("moxi_connector.testing").check_answer
 
 
 def at(text: str) -> float:
@@ -213,6 +215,18 @@ def test_the_example_readings_give_four_whole_rows_with_their_codes_and_ages(env
         "fresh", 22.0, 333600, True)
     assert list(rows) == [("claude", "plan", "5h"), ("claude", "plan", "7d"),
                           ("codex", "codex", "5h"), ("codex", "codex", "7d")]
+
+
+def test_a_window_no_longer_reported_has_its_code_and_words(env):
+    put(codex(4.0, 300, NOW - 6 * 3600, NOW - 13 * 3600),
+        codex(9.0, 10080, NOW + 3 * 86400, NOW - 60))
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    rows = {(row["harness"], row["window"]): row for row in found.structured["limits"]}
+    five = rows[("codex", "5h")]
+    assert (five["state"], five["why"], five["read_age_s"], five["stale"]) == (
+        "reset", "not-reported", None, False)
+    assert "5-hour not reported since 03:20." in found.text
+    assert "Codex, read 1 min ago:" in found.text
 
 
 #: One reading for each row of the row rule: (limit id, percent, reset from now or None)
@@ -461,7 +475,7 @@ Codex, read 11 h 10 min ago, so it may be behind: 5-hour has reset since, at 09:
 hasn't been read since. Weekly 22% used, resets Sat 16 May 13:00, in 3 d 20 h 40 min.
 Today, 12 May: about $23.41 at API prices, an estimate. The index was brought up to date \
 just now.
-Dearest sessions today: Claude "Fix the login flow", $9.12; Codex "api", $4.80; Claude \
+Dearest sessions today: Claude Code "Fix the login flow", $9.12; Codex "api", $4.80; Claude Code \
 "Notes in draft.md", $3.05."""
 
 
@@ -472,6 +486,8 @@ def test_the_example_answer_validates_and_reads_with_its_sessions_and_text(env):
     jsonschema.validate(found.structured, answer.OUTPUT)
     value = found.structured
     assert value["now"] == "2026-05-12T14:20:00Z" and value["limits_off"] is None
+    assert (value["history_days"], value["own_zone"]) == (8, False)
+    assert value["harness_names"]["grok"] == "Grok Build"
     assert len(value["limits"]) == 4 and found.rows == 4
     assert (value["today"]["cost_usd"], value["today"]["requests"]) == (23.41, 1812)
     assert value["sessions_off"] is None and found.sessions == 3
@@ -502,6 +518,13 @@ def test_an_empty_home_gets_a_plain_answer(env):
         "days.",
         "Today, 12 May: usage has no token index yet, so there's no cost figure. moxi "
         "usage index builds it."]
+
+
+def test_the_history_days_in_the_value_gives_the_text_its_history(env):
+    write_config("[limits]\nhistory_days = 3\n")
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    assert found.structured["history_days"] == 3
+    assert "no 5-hour reading in the last 3 days" in found.text
 
 
 def test_without_turns_the_text_says_where_claudes_limits_come_from(env, turns):
@@ -582,6 +605,7 @@ def test_a_config_error_is_raised_before_anything_is_read(env, monkeypatch):
 
 
 def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
+    time_settings("America/Chicago", "24-hour")
     example_readings()
     example_index()
     plus = answer.build(env, now=NOW, tz=PLUS_2)
@@ -591,6 +615,8 @@ def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
     assert "resets 18:05" in plus.text and "resets 16:05" in utc.text
     assert "at 09:40" in plus.text and "at 07:40" in utc.text
     assert plus.structured["limits"] == utc.structured["limits"]
+    assert answer.text(json.loads(json.dumps(plus.structured))) == plus.text
+    assert answer.text(json.loads(json.dumps(utc.structured))) == utc.text
     for value in _strings(plus.structured):
         if re.fullmatch(r"\d{4}-.*T.*", value):
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
@@ -622,6 +648,7 @@ def test_the_machines_zone_is_named_by_its_iana_name_by_default(env, machine, zo
     first = found.text.splitlines()[0]
     assert first.endswith(f"Times are this machine's, UTC{offset}.")
     assert f"resets {reset}" in found.text
+    assert answer.text(json.loads(json.dumps(value))) == found.text
 
 
 def test_a_time_past_a_daylight_saving_change_prints_at_its_own_offset(env, machine):
@@ -660,6 +687,7 @@ def test_the_value_names_the_zone_the_text_gives_its_times_in(env, tz, zone, off
     assert (value["zone"], value["utc_offset"]) == (zone, offset)
     assert value["today"]["utc_offset"] == offset
     assert found.text.splitlines()[0].endswith(f"Times are UTC{value['utc_offset']}.")
+    assert answer.text(json.loads(json.dumps(value))) == found.text
 
 
 def test_a_zone_with_no_key_or_name_is_named_by_its_offset():
@@ -677,6 +705,25 @@ def test_a_zone_with_no_key_or_name_is_named_by_its_offset():
     assert answer.zone_name(moment) == "UTC-03:00"
 
 
+def test_text_uses_a_value_offset_when_a_zone_name_has_different_rules(env):
+    example_readings()
+    example_index()
+    source = answer.build(env, now=NOW, tz=PLUS_2).structured
+
+    def rendered(zone, offset, now, reset):
+        value = json.loads(json.dumps(source))
+        value.update(now=now, zone=zone, utc_offset=offset, own_zone=False)
+        value["limits"][0]["resets_at"] = reset
+        return answer.text(value)
+
+    assert "resets 17:05" in rendered(
+        "CET", "+01:00", "2026-07-12T00:00:00Z", "2026-07-12T16:05:00Z")
+    assert "resets Mon 13 Jul 02:05" in rendered(
+        "EST", "+10:00", "2026-07-12T00:00:00Z", "2026-07-12T16:05:00Z")
+    assert "resets 11:05" in rendered(
+        "America/Chicago", "-06:00", "2026-11-02T16:00:00Z", "2026-11-02T17:05:00Z")
+
+
 # --- the strings rule -----------------------------------------------------------------
 
 #: What may never reach the answer: a home path, a project path, a session title, a
@@ -685,6 +732,7 @@ TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 PLANTED = ("/home/someone/private", "/srv/projects/acme-secret", "Fix the payroll leak",
            "model-xyz-secret", TOKEN)
 FIXED = {"claude", "codex", "fresh", "reset", "unavailable", "5h", "7d", "other",
+         "Claude Code", "Codex", "OpenCode", "Grok Build", "Muse Code", "Antigravity",
          *answer.WHYS, *answer.INDEX_STATES, *answer.PASSES}
 PATTERNS = [re.compile(p) for p in (
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", r"\d{4}-\d{2}-\d{2}", r"[+-]\d{2}:\d{2}",
@@ -758,6 +806,9 @@ def call(provider):
     (tool,) = provider.tools
     ctx = HOST.Ctx(None, None, "request-1")
     result = asyncio.run(tool.call({}, ctx))
+    check_answer(result, output_schema=answer.OUTPUT, render=connector.RENDERS[tool.name],
+                 settings=change_time_settings,
+                 clock=lambda: move_wall_clock((answer, connector)))
     return result, ctx._fields
 
 
@@ -834,6 +885,12 @@ def test_the_tool_is_one_read_only_tool_with_no_input():
     assert tool.output_schema is answer.OUTPUT
 
 
+def test_every_schema_bearing_tool_has_one_render():
+    expected = {tool.name for tool in connector.PROVIDER.tools
+                if tool.output_schema is not None}
+    assert set(connector.RENDERS) == expected
+
+
 def test_a_call_before_start_refuses_not_started(env):
     _usage, provider = connector.build(clock=lambda: NOW)
     result, fields = call(provider)
@@ -854,6 +911,16 @@ def test_a_call_answers_the_whole_answer_and_logs_its_fields(env):
                       "sessions": 3}
     assert HOST.refused_field(fields) is None
     assert not set(fields) & HOST.HOST_FIELDS
+
+
+def test_a_default_zone_render_stays_with_the_value_under_changed_settings(env):
+    time_settings("Asia/Kolkata", "24-hour")
+    example_readings()
+    example_index()
+    _usage, provider = started(env, tz=None)
+    result, _fields = call(provider)
+    assert result.text.splitlines()[0].endswith("Times are this machine's, UTC+05:30.")
+    assert "resets 21:35" in result.text
 
 
 def test_a_config_usage_cant_read_refuses_usage_config(env):
@@ -1513,4 +1580,19 @@ def test_an_incomplete_session_says_at_least(env):
     found = answer.build(env, now=NOW, tz=PLUS_2)
     (row,) = found.structured["sessions"]
     assert (row["complete"], row["cost_usd"], row["requests"]) == (False, 1.0, 3)
-    assert found.text.splitlines()[-1] == "Dearest sessions today: Claude, at least $1.00."
+    assert found.text.splitlines()[-1] == "Dearest sessions today: Claude Code, at least $1.00."
+
+
+def test_dearest_sessions_use_table_names_and_raw_fallback(env):
+    from moxi import config
+
+    config.add_item("moxi", "harnesses", {"name": "copilot",
+                                            "display_name": "Copilot CLI"}, by="test")
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    names = found.structured["harness_names"]
+    assert [names[name] for name in ("claude", "codex", "opencode", "grok", "copilot")] == [
+        "Claude Code", "Codex", "OpenCode", "Grok Build", "Copilot CLI"]
+    rows = [dict(harness=name, name=None, folder=None, complete=True, cost_usd=1.0)
+            for name in ("grok", "copilot", "unlisted")]
+    assert answer.sessions_text(rows, None, names) == (
+        "Dearest sessions today: Grok Build, $1.00; Copilot CLI, $1.00; unlisted, $1.00.")

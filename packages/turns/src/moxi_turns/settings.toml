@@ -61,6 +61,15 @@ label = "The most a guard may take"
 group = "Waits"
 unit = "ms"
 
+[report.flight_s]
+type = "int"
+default = 10
+doc = "The most a child's accepted report may take to reach the session that fired it once announced, in seconds; past it the report is undeliverable."
+read = "start"
+label = "For a child's report in flight"
+group = "Waits"
+unit = "seconds"
+
 [stop_handler.wait_ms]
 type = "int"
 default = 2000

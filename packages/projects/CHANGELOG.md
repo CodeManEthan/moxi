@@ -5,6 +5,10 @@
 - A project's key is checked by the core's portable-name rule (`moxi.names.portable_fault`),
   with the same refusals as before; `rules.DEVICE_NAMES` is the core's. projects needs
   moxi 0.1.12, the first release that carries the rule.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- With launcher installed, an opened project's foot links `Start a session`, which opens
+  Home's box on that project and applies no preset. `Edit` and `Remove` stay. Without
+  launcher, and on the phone, where Home seats no box, the link is absent.
 - `moxi projects add` asks the questions other modules offer about the new project.
   With a terminal on stdin and stdout and without `--json`, it asks each one, its
   suggestion the default. Without a terminal, or with `--json`, it asks nothing, turns

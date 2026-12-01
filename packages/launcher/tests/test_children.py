@@ -1,0 +1,541 @@
+"""Child presets: where one comes from (the user's file, a module's shipped file, two
+modules shipping one name), `from`, the key checks and every refusal, the layers a launch
+resolves them over, what the launch row records, and `presets` listing and showing them."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from moxi import exit as codes
+
+from moxi_launcher import catalog, children, cli, presets
+from moxi_launcher.presets import Request
+
+
+def write(text: str) -> Path:
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    return file
+
+
+def every(_name: str) -> bool:
+    return True
+
+
+#: A reporting child runs as a fork in a slot, held until its report.
+RUNS = {"target": ["slot"], "trigger": "prompt-submit", "hold": "until-report",
+        "delivery": "with-prompt", "lifetime": "until-report",
+        "report": {"to": "parent"}}
+
+
+def check(values, *, harness="claude", available=every, conditions=every, briefs=every,
+          **kw):
+    return children.check_child("probe", values, harness, available=available,
+                                conditions=conditions, briefs=briefs, **kw)
+
+
+def refused(values, **kw) -> children.ChildRefused:
+    with pytest.raises(children.ChildRefused) as caught:
+        check(values, **kw)
+    return caught.value
+
+
+@pytest.fixture
+def shipping(tmp_path, monkeypatch):
+    """Make modules that ship child presets: `ship(module, text)` writes a package holding
+    `presets.toml` and returns its entry; `group(*entries)` stands them in for the
+    installed modules' group."""
+    root = tmp_path / "shipped"
+    root.mkdir()
+    monkeypatch.syspath_prepend(str(root))
+
+    def ship(module: str, text: str):
+        package = f"fake_ship_{module}"
+        (root / package).mkdir()
+        (root / package / "__init__.py").write_text("", encoding="utf-8")
+        (root / package / "presets.toml").write_text(text, encoding="utf-8")
+        sys.modules.pop(package, None)
+        return SimpleNamespace(module=module, name=module, target=f"{package}:presets.toml")
+
+    def group(*entries):
+        monkeypatch.setattr(children, "_module_entries",
+                            lambda given: list(given) if given is not None else list(entries))
+
+    return SimpleNamespace(ship=ship, group=group)
+
+
+# -- where one comes from ------------------------------------------------------------------
+
+def test_a_module_ships_a_child_preset_and_it_is_named_by_its_module(shipping):
+    shipping.group(shipping.ship("memory", '[child.recall]\nstart = "fork"\n'))
+    cat = children.Catalogue.of({})
+    assert cat.names() == ["recall"]
+    assert cat.saved("recall").origin == "memory"
+    assert dict(cat.saved("recall").values) == {"start": "fork"}
+
+
+def test_a_name_two_modules_ship_is_refused_for_both(shipping):
+    shipping.group(shipping.ship("memory", "[child.recall]\n"),
+                   shipping.ship("notes", "[child.recall]\n"))
+    cat = children.Catalogue.of({})
+    with pytest.raises(children.ChildRefused) as caught:
+        cat.saved("recall")
+    assert caught.value.code == "child-conflict"
+    assert "memory and notes" in caught.value.problem
+
+
+def test_the_users_table_of_a_shipped_name_replaces_it_whole(shipping):
+    shipping.group(shipping.ship("memory", '[child.recall]\nstart = "fork"\nbrief = "x"\n'))
+    cat = children.Catalogue.of({"recall": {"trigger": "none"}})
+    saved = cat.saved("recall")
+    assert saved.origin == children.USER and dict(saved.values) == {"trigger": "none"}
+
+
+def test_the_users_table_settles_a_name_two_modules_ship(shipping):
+    shipping.group(shipping.ship("memory", "[child.recall]\n"),
+                   shipping.ship("notes", "[child.recall]\n"))
+    assert children.Catalogue.of({"recall": {}}).saved("recall").origin == children.USER
+
+
+def test_a_shipped_file_that_does_not_read_is_skipped(shipping, caplog):
+    shipping.group(shipping.ship("memory", "not toml ["),
+                   SimpleNamespace(module="gone", name="gone", target="no_such_pkg:x.toml"),
+                   shipping.ship("notes", '[child.keep]\n'))
+    assert children.Catalogue.of({}).names() == ["keep"]
+    assert "memory" in caplog.text and "gone" in caplog.text
+
+
+def test_an_unknown_name_is_refused():
+    with pytest.raises(children.ChildRefused) as caught:
+        children.Catalogue.of({}, entries=()).saved("nobody")
+    assert caught.value.code == "unknown-child"
+
+
+# -- from ----------------------------------------------------------------------------------
+
+def test_from_takes_the_named_presets_keys_under_its_own_report_key_by_key():
+    cat = children.Catalogue.of({
+        "base": {"start": "fork", "brief": "b", "report": {"to": "parent", "tries": 5}},
+        "kid": {"from": "base", "brief": "k", "report": {"to": "none"}}}, entries=())
+    got = dict(cat.resolved("kid").values)
+    assert got == {"start": "fork", "brief": "k", "report": {"to": "none", "tries": 5}}
+
+
+@pytest.mark.parametrize("tables, problem", [
+    ({"a": {"from": "a"}}, "starts from itself"),
+    ({"a": {"from": "b"}, "b": {"from": "c"}, "c": {}}, "one preset only"),
+    ({"a": {"from": 3}}, "is not a name"),
+])
+def test_a_bad_from_is_refused(tables, problem):
+    with pytest.raises(children.ChildRefused) as caught:
+        children.Catalogue.of(tables, entries=()).resolved("a")
+    assert caught.value.code == "child-key" and problem in caught.value.problem
+
+
+def test_from_a_name_nobody_ships_is_refused_unknown():
+    with pytest.raises(children.ChildRefused) as caught:
+        children.Catalogue.of({"a": {"from": "nobody"}}, entries=()).resolved("a")
+    assert caught.value.code == "unknown-child"
+
+
+# -- the key checks ------------------------------------------------------------------------
+
+def test_a_child_that_runs_resolves_every_key():
+    got = check(RUNS)
+    assert got.settings["start"] == "fork" and got.settings["hold_cap_s"] == 120
+    assert got.settings["report"]["tries"] == 3 and got.settings["report"]["to"] == "parent"
+    assert got.settings["rows"] == {} and got.name == "probe"
+
+
+def test_a_child_with_no_report_need_not_set_its_delivery():
+    got = check({"target": ["slot"], "lifetime": "until-report"})
+    assert got.settings["delivery"] == "while-running"
+
+
+@pytest.mark.parametrize("values, problem", [
+    ({"colour": "red"}, "no key a child takes"),
+    ({"report": {"colour": 1}}, "report.colour is no key"),
+    ({"report": "parent"}, "report must be a table"),
+    ({"hold_s": 0}, "hold_s must be 1 to 600"),
+    ({"hold_cap_s": "60"}, "must be a whole number"),
+    ({"hold_s": True}, "must be a whole number"),
+    ({"start": "spawn"}, "start must be one of fork, fresh"),
+    ({"target": []}, "must be a list of slot, headless"),
+    ({"target": ["slot", "moon"]}, "must be a list of slot, headless"),
+    ({"requires": "comms"}, "must be a list of text"),
+    ({"report": {"deliver_nothing_found": "no"}}, "must be true or false"),
+    ({"report": {"tries": 11}}, "must be 1 to 10"),
+    ({"brief": "a", "brief_from": "memory.recall"}, "set two ways"),
+    ({"brief_from": "recall"}, "must be <module>.<name>"),
+    ({"context": "none"}, "a fork takes no context"),
+    ({**RUNS, "report": {"to": "none"}}, "a hold until the report needs a report"),
+    ({**RUNS, "name": "Sub-1"}, "can't be a comms sender's word"),
+])
+def test_a_bad_key_is_refused(values, problem):
+    got = refused({**RUNS, **values})
+    assert got.code == "child-key" and problem in got.problem, got.problem
+    assert got.row == "child.probe"
+
+
+def test_a_catalog_row_a_fork_owns_is_taken():
+    assert catalog.row("claude", "slot").fork == "own"
+    assert check({**RUNS, "slot": "side"}).settings["rows"] == {"slot": "side"}
+
+
+def test_a_fork_setting_a_copied_row_is_refused():
+    copied = catalog.row("claude", "model")
+    assert copied is not None and copied.fork != "own"
+    got = refused({**RUNS, "model": "opus"})
+    assert got.code == "child-fork-row" and "model" in got.problem
+
+
+def test_a_fresh_child_takes_a_copied_row_but_is_not_built_yet():
+    got = refused({**RUNS, "start": "fresh", "model": "opus"})
+    assert got.code == "not-yet" and "start" in got.problem
+
+
+def test_a_bad_catalog_row_value_is_refused_naming_the_row():
+    got = refused({**RUNS, "start": "fresh", "model": 3})
+    assert got.code == "child-key" and got.problem.startswith("model")
+
+
+@pytest.mark.parametrize("values, words", [
+    ({"start": "fresh"}, "start"),
+    ({"route": "subagent"}, "route"),
+    ({"hold": "timed"}, "hold"),
+    ({"delivery": "while-running"}, "delivery"),
+    ({"late_report": "log"}, "late_report"),
+    ({"lifetime": "with-parent"}, "lifetime"),
+    ({"target": ["headless", "slot"]}, "headless"),
+    ({"hold": "none"}, "hold = \"none\""),
+    ({"report": {"to": "parent", "deliver_nothing_found": True}}, "deliver_nothing_found"),
+    ({"run_limit_s": 60}, "run limits"),
+])
+def test_a_value_not_built_yet_is_refused_not_yet(values, words):
+    got = refused({**RUNS, **values})
+    assert got.code == "not-yet" and words in got.problem, got.problem
+    assert "--leave-out child.probe" in got.hint
+
+
+def test_a_parent_report_with_no_parent_is_refused():
+    got = refused(RUNS, parent=False)
+    assert got.code == "child-no-parent"
+
+
+def test_a_caller_report_outside_a_callers_launch_is_refused():
+    got = refused({**RUNS, "report": {"to": "caller"}})
+    assert got.code == "child-no-caller"
+
+
+def test_an_uninstalled_report_reference_kind_is_refused_at_check():
+    got = refused({**RUNS, "report": {"to": "parent", "references": ["missing"]}},
+                  has_reference_kind=lambda name: name == "path")
+    assert got.code == "child-key"
+    assert "no installed module provides that reference kind" in got.problem
+    assert "remove it from report.references" in got.hint
+
+
+def test_an_installed_report_reference_kind_passes_the_check():
+    got = check({**RUNS, "report": {"to": "parent", "references": ["session"]}},
+                has_reference_kind=lambda name: name in {"path", "session"})
+    assert got.settings["report"]["references"] == ["session"]
+
+
+def test_needs_derived_from_the_keys_and_declared():
+    settings = check({**RUNS, "tool_limit": "read-only", "brief_from": "memory.recall",
+                      "requires": ["notes"]}).settings
+    assert list(dict.fromkeys(m for m, _ in children.needs(settings))) == [
+        "comms", "turns", "slots", "memory", "notes"]
+
+
+@pytest.mark.parametrize("missing", ["comms", "turns", "slots", "memory", "notes"])
+def test_an_unmet_need_is_refused_naming_the_module(missing):
+    values = {**RUNS, "brief_from": "memory.recall", "requires": ["notes"]}
+    got = refused(values, available=lambda m: m != missing)
+    assert got.code == "child-needs" and f"needs {missing}" in got.problem
+    assert "--leave-out child.probe" in got.hint
+
+
+def test_a_slot_target_where_slots_dont_run_is_refused():
+    got = refused(RUNS, conditions=lambda name: name != "slots-here")
+    assert got.code == "child-needs" and "slots don't run here" in got.problem
+
+
+def test_a_child_the_launch_has_off_is_never_checked(shipping):
+    shipping.group()
+    write('[child.broken]\ncolour = "red"\n\n[seat.planner]\nharness = "claude"\n')
+    got = presets.resolve(Request(seat="planner", cwd="/work"),
+                          presets=presets.read(), available=every)
+    assert got.children == () and "children" not in got.values_json()
+
+
+# -- a launch's children -------------------------------------------------------------------
+
+LAYERS = """
+[child.probe]
+target = ["slot"]
+trigger = "prompt-submit"
+hold = "until-report"
+delivery = "with-prompt"
+lifetime = "until-report"
+hold_cap_s = 30
+hold_s = 7
+
+[child.probe.report]
+to = "parent"
+
+[child.other]
+target = ["slot"]
+lifetime = "until-report"
+
+[defaults.child.probe]
+hold_cap_s = 60
+context_turns = 4
+
+[seat.planner]
+harness = "claude"
+identity = "planner"
+
+[seat.planner.child.probe]
+hold_cap_s = 90
+
+[seat.plain]
+harness = "claude"
+identity = "plain"
+
+[seat.nameless]
+harness = "claude"
+"""
+
+
+def launch(text=LAYERS, monkeypatch=None, **request):
+    write(text)
+    request.setdefault("cwd", "/work")
+    return presets.resolve(Request(**request), presets=presets.read(), available=every)
+
+
+@pytest.fixture
+def slots_run(monkeypatch, shipping):
+    shipping.group()
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+
+
+def test_layers_resolve_saved_then_defaults_then_the_preset(slots_run):
+    got = launch(seat="planner")
+    (probe,) = got.children
+    assert probe.settings["hold_cap_s"] == 90
+    assert probe.settings["context_turns"] == 4 and probe.settings["hold_s"] == 7
+    assert probe.origin == children.USER
+
+
+def test_defaults_turn_a_child_on_for_every_launch(slots_run):
+    got = launch(seat="plain")
+    assert [c.preset for c in got.children] == ["probe"]
+    assert got.children[0].settings["hold_cap_s"] == 60
+
+
+def test_the_command_line_turns_one_on_by_name_with_its_saved_settings(slots_run):
+    got = launch(seat="plain", children=("other",))
+    assert [c.preset for c in got.children] == ["other", "probe"]
+
+
+def test_leave_out_takes_a_child_out_and_leaves_rows_alone(slots_run):
+    got = launch(seat="planner", left_out=("child.probe",))
+    assert got.children == ()
+    assert "children" not in got.values_json()
+
+
+def test_a_reporting_child_needs_its_parent_launch_to_have_a_comms_name(slots_run):
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(seat="nameless", children=("probe",))
+    assert caught.value.code == "child-no-parent-name"
+    assert "child.probe" in caught.value.problem
+    assert "--identity NAME" in caught.value.hint
+    assert "--leave-out child.probe" in caught.value.hint
+
+
+def test_a_typed_comms_name_lets_a_reporting_child_pass(slots_run):
+    got = launch(seat="nameless", children=("probe",), typed={"identity": "parent"})
+    assert got.identity == "parent" and [child.preset for child in got.children] == ["probe"]
+
+
+def test_a_preset_comms_name_lets_a_reporting_child_pass(slots_run):
+    got = launch(seat="plain", children=("probe",))
+    assert got.identity == "plain" and [child.preset for child in got.children] == ["probe"]
+
+
+def test_an_unknown_typed_child_is_refused(slots_run):
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(seat="plain", children=("nobody",))
+    assert caught.value.code == "unknown-child"
+
+
+def test_two_children_running_under_one_name_are_refused(slots_run):
+    text = LAYERS + '\n[child.again]\ntarget = ["slot"]\nlifetime = "until-report"\n' \
+        'name = "other"\n'
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(text, seat="plain", children=("again", "other"))
+    assert "both run as 'other'" in caught.value.problem
+
+
+def test_the_launch_row_records_its_children(slots_run):
+    got = launch(seat="planner").values_json()
+    (recorded,) = got["children"]
+    assert recorded["preset"] == "probe" and recorded["origin"] == "user"
+    assert recorded["hold_cap_s"] == 90 and recorded["report"]["to"] == "parent"
+    json.dumps(got)
+
+
+def test_a_preset_s_nested_tables_are_no_rows():
+    write(LAYERS)
+    found = presets.read()
+    assert "child" not in found.get("seat", "planner").values
+    assert "child" not in found.defaults
+    assert set(found.get("seat", "planner").children) == {"probe"}
+    assert set(found.default_children) == {"probe"}
+    assert set(found.children) == {"probe", "other"}
+
+
+@pytest.mark.parametrize("text", ['[seat.a]\nchild = 3\n', '[seat.a.child]\nprobe = 3\n',
+                                  '[child]\nprobe = 3\n'])
+def test_a_child_that_is_not_a_table_is_refused_at_read(text):
+    from moxi.config import ConfigError
+
+    write(text)
+    with pytest.raises(ConfigError):
+        presets.read()
+
+
+def test_presets_check_tells_a_bad_child_once(slots_run):
+    write(LAYERS + '\n[defaults.child.other]\ncolour = "red"\n')
+    found = [p for p in presets.check(available=every) if p.code == "child-key"]
+    assert len(found) == 1 and found[0].where == "defaults"
+
+
+def test_presets_check_tells_a_saved_child_turned_on_nowhere(slots_run):
+    write('[child.lone]\nstart = "spawn"\n')
+    (found,) = presets.check(available=every)
+    assert found.where == "child.lone" and found.code == "child-key"
+
+
+# -- the command line ----------------------------------------------------------------------
+
+def run(argv, capsys):
+    code = cli.main(argv)
+    seen = capsys.readouterr()
+    return code, seen.out, seen.err
+
+
+def test_presets_lists_child_presets_with_where_they_came_from(shipping, capsys):
+    shipping.group(shipping.ship("memory", "[child.recall]\n"))
+    write('[child.mine]\n\n[seat.planner]\nharness = "claude"\n')
+    code, out, _ = run(["presets"], capsys)
+    assert code == codes.OK
+    lines = out.splitlines()
+    assert any(line.startswith("child.mine") and line.endswith("user") for line in lines)
+    assert any(line.startswith("child.recall") and line.endswith("memory")
+               for line in lines)
+    shown = json.loads(run(["presets", "--json"], capsys)[1])
+    assert shown["children"] == [{"name": "mine", "origin": "user"},
+                                 {"name": "recall", "origin": "memory"}]
+
+
+def test_presets_show_child_shows_one_resolved(shipping, capsys):
+    shipping.group(shipping.ship("memory", '[child.recall]\nbrief = "look"\n'
+                                           '[child.recall.report]\ntries = 4\n'))
+    write('[child.mine]\nfrom = "recall"\nhold_s = 5\n')
+    code, out, _ = run(["presets", "show", "child.mine", "--json"], capsys)
+    assert code == codes.OK
+    shown = json.loads(out)
+    assert shown["origin"] == "user" and shown["values"]["brief"] == "look"
+    assert shown["values"]["hold_s"] == 5 and shown["values"]["report"]["tries"] == 4
+    assert "from" not in shown["values"]
+    code, out, _ = run(["presets", "show", "child.recall"], capsys)
+    assert out.startswith("[child.recall]   # from memory")
+    assert "[child.recall.report]" in out and "tries = 4" in out
+
+
+def test_presets_show_an_unknown_child_is_refused(shipping, capsys):
+    shipping.group()
+    write("")
+    code, _, err = run(["presets", "show", "child.nobody"], capsys)
+    assert code == codes.REFUSED and "[unknown-child]" in err
+
+
+def test_the_child_flag_reaches_the_request():
+    args = cli.parse(["run", "--child", "a", "--child", "b"])
+    assert cli._request(args).children == ("a", "b")
+
+
+# -- the brief -----------------------------------------------------------------------------
+
+FACTS = children.BriefFacts(prompt="fix the build", session="s-1", harness="claude",
+                            cwd="/work", child="probe")
+
+
+def builder(name, fn):
+    return SimpleNamespace(name=name, module=name.split(".")[0], target="x:y",
+                           load=lambda: fn)
+
+
+def built(values, *entries, bound_s=None):
+    return children.build_brief(check({**RUNS, **values}), FACTS, entries=entries,
+                                bound_s=bound_s)
+
+
+def test_a_brief_from_no_registered_builder_is_refused():
+    got = refused({**RUNS, "brief_from": "memory.recall"}, briefs=lambda name: False)
+    assert got.code == "child-key" and "no brief builder" in got.problem
+
+
+def test_builders_are_the_groups_entries_by_full_name():
+    found = children.builders([builder("memory.recall", str), builder("odd", str)])
+    assert list(found) == ["memory.recall"]
+
+
+def test_a_builder_is_called_with_the_facts_and_its_text_is_the_brief():
+    seen = []
+    got = built({"brief_from": "memory.recall"},
+                builder("memory.recall", lambda facts: seen.append(facts) or "go look"))
+    assert got == children.Brief(children.BUILT, "go look") and seen == [FACTS]
+
+
+def test_a_builder_returning_none_declines():
+    got = built({"brief_from": "memory.recall"}, builder("memory.recall", lambda f: None))
+    assert got.outcome == children.DECLINED
+
+
+@pytest.mark.parametrize("fn, words", [
+    (lambda f: 1 / 0, "failed"),
+    (lambda f: "  ", "gave no text"),
+    (lambda f: __import__("time").sleep(2), "ran past"),
+])
+def test_a_builder_that_fails_fails_the_launch(fn, words, caplog):
+    got = built({"brief_from": "memory.recall"}, builder("memory.recall", fn), bound_s=0.2)
+    assert got.outcome == children.LAUNCH_FAILED and words in got.reason
+    assert "memory.recall" in caplog.text
+
+
+def test_an_inline_brief_and_a_brief_file(tmp_path):
+    assert built({"brief": "read it"}).text == "read it"
+    file = tmp_path / "b.md"
+    file.write_text("from a file", encoding="utf-8")
+    assert built({"brief_file": str(file)}).text == "from a file"
+    assert built({"brief_file": str(tmp_path / "gone.md")}).outcome == children.LAUNCH_FAILED
+
+
+def test_the_brief_is_bounded_by_the_hold_cap_or_thirty_seconds():
+    assert children.brief_bound_s({"hold": "until-report", "hold_cap_s": 45}) == 45
+    assert children.brief_bound_s({"hold": "none"}) == children.BRIEF_BOUND_S
+
+
+def test_a_session_child_is_named_after_itself_and_its_parent():
+    assert children.session_name("probe", "20261129-0900-moxi-planner") == \
+        "probe-20261129-0900-moxi-planner"
+    assert len(children.session_name("probe", "x" * 200)) <= 63
+    assert children.session_name("probe", "") == "probe"

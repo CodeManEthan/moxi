@@ -5,6 +5,7 @@
 // a `Feed` reads a route with one of these checks as its `parse`.
 
 import { SHAPE } from "./feed.ts";
+import { setHarnessNames } from "./harness-names.ts";
 
 /** `{at, who, text}`: the newest thing said in a session's last turn, whoever said it.
  * The list draws no line from it. */
@@ -45,6 +46,9 @@ export interface ListRow {
   prompt: Message | null;
   /** A session not started by a program that changed within the recent setting of `now`. */
   recent: boolean;
+  /** The key of the project that holds the session's folder; null where none does, the
+   * folder was not read, or projects did not answer. Absent from an older server. */
+  project?: string | null;
 }
 
 /** One group of a list. Every group has `key`, `count` and `before`; `recent`, a day and
@@ -131,14 +135,29 @@ export interface SessionAnswer extends Omit<ListRow, "subagents"> {
   today: string;
   /** The home folder of the account the page server runs as; null when it has none. */
   home: string | null;
+  /** How many messages of the whole session a person wrote; null where the harness marks
+   * none, and from an older server. */
+  prompts: number | null;
 }
 
-/** `/api/folders`: the folders the listed sessions ran in, newest change first. */
+/** One project the listed sessions ran in, as `/api/folders` gives it. */
+export interface ProjectCount {
+  key: string;
+  count: number;
+  changed: number | null;
+}
+
+/** `/api/folders`: the folders the listed sessions ran in, newest change first, and the
+ * projects that hold them. */
 export interface FoldersAnswer {
   shape: number;
   folders: { folder: string; count: number; changed: number | null }[];
   /** How many folders were left off. */
   more: number;
+  /** Every project that holds one of those folders, newest change first; null when
+   * projects did not answer, `projects_detail` then saying why. */
+  projects: ProjectCount[] | null;
+  projects_detail: string | null;
 }
 
 const isList = (value: unknown): value is unknown[] => Array.isArray(value);
@@ -158,7 +177,8 @@ function isMessage(value: unknown): boolean {
 function isRow(value: unknown): boolean {
   if (!isTable(value) || !isText(value.harness) || !isText(value.session)) return false;
   return orNull(value.changed, isNumber) && orNull(value.started, isNumber) && orNull(value.subagents, isNumber)
-    && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage);
+    && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage)
+    && orNull(value.project, isText);
 }
 
 function isGroup(value: unknown): boolean {
@@ -185,6 +205,7 @@ export function parseList(data: unknown): ListAnswer | null {
   if (!isList(data.harnesses)
       || !data.harnesses.every((row) => isTable(row) && isText(row.harness) && isNumber(row.count))) return null;
   if (!isList(data.groups) || !data.groups.every(isGroup) || !orNull(data.home, isText)) return null;
+  setHarnessNames(data.harness_names);
   return { ...(data as unknown as ListAnswer), home: (data.home ?? null) as string | null };
 }
 
@@ -205,7 +226,7 @@ export function parseSession(data: unknown): SessionAnswer | null {
   if (!orNull(data.subagents, (value) => isList(value) && value.every(isTable))) return null;
   if (!orNull(data.more, isNumber)) return null;
   if (!orNull(data.resume, (value) => isTable(value) && isText(value.command) && orNull(value.folder, isText))) return null;
-  if (!orNull(data.home, isText) || !isDay(data.today)) return null;
+  if (!orNull(data.home, isText) || !isDay(data.today) || !orNull(data.prompts, isNumber)) return null;
   return {
     ...(data as unknown as SessionAnswer),
     reply: (data.reply ?? null) as Message | null,
@@ -213,6 +234,7 @@ export function parseSession(data: unknown): SessionAnswer | null {
     more: (data.more ?? null) as number | null,
     resume: (data.resume ?? null) as SessionAnswer["resume"],
     home: (data.home ?? null) as string | null,
+    prompts: (data.prompts ?? null) as number | null,
   };
 }
 
@@ -221,5 +243,14 @@ export function parseFolders(data: unknown): FoldersAnswer | null {
   if (!isShape(data) || !isList(data.folders) || !isNumber(data.more)) return null;
   if (!data.folders.every((row) => isTable(row) && isText(row.folder) && isNumber(row.count)
                           && orNull(row.changed, isNumber))) return null;
-  return data as unknown as FoldersAnswer;
+  if (!orNull(data.projects, (value) => isList(value) && value.every((row) => isTable(row) && isText(row.key)
+                                                                       && isNumber(row.count) && orNull(row.changed, isNumber)))) {
+    return null;
+  }
+  if (!orNull(data.projects_detail, isText)) return null;
+  return {
+    ...(data as unknown as FoldersAnswer),
+    projects: (data.projects ?? null) as ProjectCount[] | null,
+    projects_detail: (data.projects_detail ?? null) as string | null,
+  };
 }
