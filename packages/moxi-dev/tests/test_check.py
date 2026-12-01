@@ -1671,10 +1671,12 @@ def test_a_leave_out_that_leaves_nothing_checks_as_an_empty_pick(repo):
 @pytest.mark.parametrize("given", [{"named": ["cache"]}, {"left_out": ["cache"]}])
 def test_the_static_steps_run_whatever_the_selection(repo, monkeypatch, given):
     scanned = []
-    for module in (check.tags, check.refs, check.naming, check.ruff_check,
-                   check.release, check.pronouns, check.machine_text):
-        real = module.scan
-        monkeypatch.setattr(module, "scan", lambda root, real=real, name=module.__name__:
+    for module, step in ((check.tags, "scan"), (check.refs, "scan"),
+                         (check.naming, "scan"), (check.ruff_check, "scan"),
+                         (check.release, "audit"), (check.pronouns, "scan"),
+                         (check.machine_text, "scan")):
+        real = getattr(module, step)
+        monkeypatch.setattr(module, step, lambda root, real=real, name=module.__name__:
                             scanned.append(name) or real(root))
     runs = Runs()
     result = run_check(repo, runs, full=True, **given)
