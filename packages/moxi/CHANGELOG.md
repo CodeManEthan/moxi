@@ -7,6 +7,11 @@
   or other permission bit may be set; on Windows the owner must be this user's SID
   or this token's default owner and every granting entry of the effective access
   list must name this user, inherited entries counted.
+- New `moxi.proc.tie(proc)`: tie a child the caller started itself, with any options,
+  to the caller's life. It returns a lifeline with `close()`, as `spawn` returns:
+  closing it or the caller ending ends the child and, on POSIX, the descendants the
+  watchdog has seen (SIGTERM, then SIGKILL two seconds later), without changing the
+  child's group or session; on Windows the child is in a kill-on-close Job Object.
 
 - One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
   variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for

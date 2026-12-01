@@ -5,6 +5,8 @@
   or written to a file, and on timeout the whole tree it started is killed, not only the
   first process. A caller may tag the run, hear its first process once it starts, and
   have everything the run started ended on every end, not only a timeout.
+- `tie` ties a child the caller started itself to the caller's life, with the same
+  watchdog (POSIX) or kill-on-close job (Windows) `spawn(lifeline="watch")` uses.
 - `spawn` starts a long-lived child that cannot outlive its parent: it holds a lifeline,
   a pipe the parent keeps open, and the child ends when the parent goes. With
   `detached=True` it starts a child that is meant to outlive it, logging to a file.
@@ -425,6 +427,39 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
         return _spawn_watched(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
                               windows_command=windows_command)
     raise ValueError(f"lifeline must be one of {', '.join(LIFELINES)}, not {kind!r}")
+
+
+def tie(proc: subprocess.Popen):
+    """Tie a child the caller started itself to this process's life, and return its lifeline.
+
+    `proc` is a `Popen` the caller started with any options; its process group and
+    session are never changed. The returned object has `close()`, as a `spawn`
+    lifeline does: closing it, or this process ending by any death, ends the child.
+
+    POSIX: the watchdog `spawn(lifeline="watch")` starts watches the child and its
+    descendants by pid and start time; on the lifeline's end it sends SIGTERM to
+    them all and SIGKILL two seconds later to what is left. Windows: the child is
+    put in a kill-on-close Job Object, and `close()` or this process's death ends
+    the job's processes. Keep the returned lifeline (it is also `proc.lifeline`)
+    for as long as the child may run.
+    """
+    if _WINDOWS:
+        from . import _win
+
+        job = _win.Job(kill_on_close=True)
+        try:
+            job.assign(proc.pid)
+        except BaseException:
+            job.close()
+            raise
+        proc.lifeline = job
+        return job
+    watchdog = _start_watchdog(proc)
+    threading.Thread(target=watchdog.wait, name=f"moxi-watchdog-{watchdog.pid}",
+                     daemon=True).start()
+    proc.lifeline = watchdog.stdin
+    proc.watchdog = watchdog
+    return watchdog.stdin
 
 
 def _command(argv: Argv, windows_command: str | None):
@@ -1329,5 +1364,6 @@ def _pairs(entries) -> dict[str, str]:
     return env
 
 
-__all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "exec_env", "lifeline",
-           "lifeline_kind", "identity", "alive", "process_env", "cmdline", "status", "parent"]
+__all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "tie", "exec_env",
+           "lifeline", "lifeline_kind", "identity", "alive", "process_env", "cmdline", "status",
+           "parent"]

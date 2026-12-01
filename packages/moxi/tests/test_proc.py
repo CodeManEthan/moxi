@@ -532,6 +532,74 @@ def test_the_watchdog_leaves_when_the_child_ends_by_itself(tmp_path):
     child.lifeline.close()
 
 
+# -- tie -----------------------------------------------------------------------------------
+
+TIE_MIDDLE = """
+    import subprocess, sys, time
+    from moxi import proc
+    child = subprocess.Popen([sys.executable, sys.argv[1]], stdout=subprocess.PIPE)
+    lifeline = proc.tie(child)
+    word, grandchild = child.stdout.readline().split()
+    print(child.pid, int(grandchild), flush=True)
+    time.sleep(60)
+"""
+
+
+@POSIX
+def test_tie_close_ends_a_child_and_its_grandchild(tmp_path):
+    child = subprocess.Popen([PY, script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE)
+    lifeline = proc.tie(child)
+    word, pid = child.stdout.readline().split()
+    grandchild = proc.identity(int(pid))
+    lifeline.close()
+    assert child.wait(timeout=30) == -15
+    assert gone(grandchild)
+    child.stdout.close()
+
+
+@POSIX
+def test_tie_leaves_a_child_in_its_own_session_and_group(tmp_path):
+    child = subprocess.Popen([PY, script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE,
+                             start_new_session=True)
+    lifeline = proc.tie(child)
+    assert os.getsid(child.pid) == child.pid
+    assert os.getpgid(child.pid) == child.pid
+    word, pid = child.stdout.readline().split()
+    grandchild = proc.identity(int(pid))
+    lifeline.close()
+    child.wait(timeout=30)
+    assert gone(grandchild)
+    child.stdout.close()
+
+
+def test_tie_ends_its_child_when_the_caller_is_killed(tmp_path):
+    middle = subprocess.Popen(
+        [PY, script(tmp_path, "tie_middle.py", TIE_MIDDLE),
+         script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE)
+    try:
+        pid, grandchild_pid = map(int, middle.stdout.readline().split())
+        child = wait_for(lambda: proc.identity(pid))
+        grandchild = wait_for(lambda: proc.identity(grandchild_pid))
+        assert child is not None and grandchild is not None
+        middle.kill()
+        middle.wait(timeout=30)
+        assert gone(child)
+        assert gone(grandchild)
+    finally:
+        middle.stdout.close()
+        if middle.poll() is None:
+            middle.kill()
+            middle.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
+def test_tie_on_windows_ends_its_child_on_close():
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    lifeline = proc.tie(child)
+    lifeline.close()
+    child.wait(timeout=30)
+
+
 @POSIX
 def test_the_watchdog_refuses_bad_arguments(capsys):
     assert _watch.main([]) == 2
