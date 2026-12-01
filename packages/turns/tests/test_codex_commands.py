@@ -231,6 +231,36 @@ def test_stop_shells_lists_and_stops_every_terminal_page(codex):
     assert "page-2" in pages
 
 
+@pytest.mark.parametrize("broken", ["repeated", "bad", "failed"])
+def test_an_unreadable_terminal_page_is_unknown_when_stopping(codex, broken):
+    s, ep, harness, app = codex()
+    app.terminals = ["p1", "p2"]
+    original = app.call
+    first_list = True
+
+    def call(method, params=None, timeout=None):
+        nonlocal first_list
+        if method != "thread/backgroundTerminals/list":
+            return original(method, params, timeout)
+        if first_list:
+            first_list = False
+            return {"data": [{"processId": "p1"}, {"processId": "p2"}],
+                    "nextCursor": None}
+        cursor = params.get("cursor")
+        if cursor is None:
+            next_cursor = 7 if broken == "bad" else "page-2"
+            return {"data": [{"processId": "p1"}], "nextCursor": next_cursor}
+        if broken == "failed":
+            raise proto.CodexError(-32603, "the second page failed")
+        return {"data": [{"processId": "p2"}], "nextCursor": "page-2"}
+
+    app.call = call
+    result = s.command("compact", stop_shells=True, timeout_s=10)
+    assert result == Ran(None, Shells((), (UNLISTED,), complete=False))
+    assert methods(app, "thread/backgroundTerminals/terminate") == []
+    assert app.terminals == ["p1", "p2"]
+
+
 def test_the_stop_lists_the_terminals_again_as_it_begins(codex):
     s, ep, harness, app = codex()
     app.terminals = ["p1"]

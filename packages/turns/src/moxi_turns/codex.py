@@ -796,7 +796,8 @@ class CodexHarness(Harness):
                     else self._read_collab(ws, thread_id)
                 if not starting:
                     try:
-                        self._terminal_entries(ws, thread_id)
+                        terminals = self._terminal_entries(ws, thread_id)
+                        self._reconcile_terminal_entries(terminals)
                     except Exception as exc:  # noqa: BLE001 - a later read can retry
                         log.warning("the running terminals could not seed live tails: %s",
                                     exc)
@@ -1298,6 +1299,34 @@ class CodexHarness(Harness):
             for process_id, item_id in entries:
                 if item_id:
                     self._shell_items[item_id] = process_id
+
+    def _reconcile_terminal_entries(
+            self, entries: list[tuple[str, str | None]]) -> None:
+        """Re-seed live terminal joins and buffers after a connection gap."""
+        with self._lock:
+            listed = {process_id: item_id for process_id, item_id in entries}
+            old_items = dict(self._shell_items)
+            for process_id in list(self._live_shells):
+                buffer = self._live_shells[process_id]
+                if process_id not in listed:
+                    self._live_shells.pop(process_id)
+                    continue
+                item_id = listed[process_id]
+                if item_id:
+                    buffer.item_id = item_id
+                buffer.tail = b""
+                buffer.tail_cut = True
+                buffer.tail_at = None
+                buffer.aligned = False
+            self._shell_items = {
+                item_id: process_id for process_id, item_id in entries if item_id
+            }
+            for process_id, buffer in self._live_shells.items():
+                self._shell_items.setdefault(buffer.item_id, process_id)
+            self._dropped_shell_items = {
+                item_id for item_id in self._dropped_shell_items
+                if old_items.get(item_id) in listed or item_id in self._shell_items
+            }
 
     def _new_shell_buffer(self, process_id: str, item_id: str, *, cut: bool) -> None:
         old = self._live_shells.pop(process_id, None)

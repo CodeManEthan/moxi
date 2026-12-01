@@ -8,8 +8,10 @@ import pytest
 
 from moxi_turns import codex as codex_module
 from moxi_turns.client import Session
+from moxi_turns.codex import CodexHarness
+from moxi_turns.endpoint import Endpoint
 from conftest import end_endpoint
-from test_codex_host import _host
+from test_codex_host import FakeAppServer, FakeClient, _host
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no pipe server yet")
 
@@ -36,6 +38,33 @@ def delta(app, item_id: str, text: str, thread: str = "thread-1") -> None:
     app.on_notification("item/commandExecution/outputDelta", {
         "threadId": thread, "turnId": "turn-1", "itemId": item_id, "delta": text,
     }, None)
+
+
+def terminal_host(turns_env, entries, *, resume=None):
+    harness = None
+    made = []
+
+    class TerminalClient(FakeClient):
+        def call(self, method, params=None, timeout=None):
+            if method == "thread/backgroundTerminals/list":
+                self.calls.append((method, params))
+                return {"data": list(harness.terminal_entries), "nextCursor": None}
+            return super().call(method, params, timeout)
+
+    def clients(**kwargs):
+        client = TerminalClient(harness, **kwargs)
+        made.append(client)
+        return client
+
+    harness = CodexHarness(
+        turns_env, window=False, ping=["/env/bin/moxi-turns-ping"], resume=resume,
+        client_factory=clients, app_server_factory=FakeAppServer,
+    )
+    harness.terminal_entries = entries
+    endpoint = Endpoint(harness, session_id=None).open()
+    harness.start()
+    return (Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir),
+            endpoint, harness, made)
 
 
 def test_a_commands_deltas_are_served_until_the_command_completes(host):
@@ -87,6 +116,40 @@ def test_a_terminal_list_maps_an_unseen_items_first_delta(host):
         {"id": "p9", "tail": "whole\n", "tail_cut": True,
          "tail_at": session.shells()["entries"][0]["tail_at"]},
     ]
+
+
+def test_a_resumed_terminal_is_seeded_before_its_first_delta(turns_env):
+    session, endpoint, harness, made = terminal_host(
+        turns_env, [{"processId": "p9", "itemId": "i9"}], resume="thread-1")
+    try:
+        delta(made[0], "i9", "partial line\nwhole\n")
+        entry = session.shells()["entries"][0]
+        assert entry == {"id": "p9", "tail": "whole\n", "tail_cut": True,
+                         "tail_at": entry["tail_at"]}
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_reconnect_reconciles_running_terminal_buffers(turns_env):
+    session, endpoint, harness, made = terminal_host(turns_env, [])
+    try:
+        command(made[0], "started", "p1", "i1")
+        delta(made[0], "i1", "before one\n")
+        command(made[0], "started", "p2", "i2")
+        delta(made[0], "i2", "before two\n")
+        harness.terminal_entries = [{"processId": "p1", "itemId": "i1"}]
+        made[0].close()
+        harness._connect()
+
+        assert session.shells()["entries"] == [
+            {"id": "p1", "tail": None, "tail_cut": True, "tail_at": None},
+        ]
+        delta(made[1], "i1", "missed fragment\nafter\n")
+        entry = session.shells()["entries"][0]
+        assert entry == {"id": "p1", "tail": "after\n", "tail_cut": True,
+                         "tail_at": entry["tail_at"]}
+    finally:
+        end_endpoint(endpoint)
 
 
 def test_the_oldest_live_buffer_is_dropped_at_the_bound(host, monkeypatch):
