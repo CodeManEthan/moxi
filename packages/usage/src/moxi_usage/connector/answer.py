@@ -168,6 +168,8 @@ OUTPUT: dict[str, Any] = {
         "utc_offset": {"type": "string", "pattern": r"^[+-]\d{2}:\d{2}$"},
         "own_zone": {"type": "boolean"},
         "history_days": {"type": "integer", "minimum": 1},
+        "harness_names": {"type": "object", "additionalProperties": {
+            "type": "string", "minLength": 1}},
         "limits": {"type": ["array", "null"], "items": {
             "type": "object",
             "properties": {
@@ -235,7 +237,8 @@ OUTPUT: dict[str, Any] = {
             "additionalProperties": False,
         },
     },
-    "required": ["now", "zone", "utc_offset", "own_zone", "history_days", "limits",
+    "required": ["now", "zone", "utc_offset", "own_zone", "history_days",
+                 "harness_names", "limits",
                  "limits_off", "today", "sessions", "sessions_off"],
 }
 
@@ -863,7 +866,8 @@ def today_text(today: Mapping[str, Any]) -> str:
     return head + said
 
 
-def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str | None:
+def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None,
+                  harness_names: Mapping[str, str]) -> str | None:
     """The dearest sessions' line, None with none to name or an index that isn't
     readable (today's line says why)."""
     if off == REDACTION_OFF:
@@ -877,7 +881,7 @@ def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str 
     for row in rows:
         label = row["name"] or row["folder"]
         amount = "" if row["complete"] else "at least "
-        named = _HARNESS_NAMES.get(row["harness"], "another harness")
+        named = harness_names.get(row["harness"], row["harness"])
         if label:
             named += f' "{label}"'
         said.append(f"{named}, {amount}${row['cost_usd']:.2f}")
@@ -908,7 +912,7 @@ def _text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None, own: bo
             if line is not None:
                 lines.append(line)
     lines.append(today_text(value["today"]))
-    said = sessions_text(value["sessions"], value["sessions_off"])
+    said = sessions_text(value["sessions"], value["sessions_off"], value["harness_names"])
     if said is not None:
         lines.append(said)
     return "\n".join(lines)
@@ -954,10 +958,15 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
     else:
         sessions, sessions_off = None, INDEX_OFF
     moment = local_moment(now, shown)
+    from moxi.harnesses import known
+
     value: dict[str, Any] = {
         "now": utc(now), "zone": zone_name(moment),
         "utc_offset": offset_text(moment.utcoffset()), "own_zone": tz is None,
-        "history_days": history_days, "limits": rows, "limits_off": off, "today": today,
+        "history_days": history_days,
+        "harness_names": {name: facts.display_name
+                          for name, facts in known(env).items()},
+        "limits": rows, "limits_off": off, "today": today,
         "sessions": sessions, "sessions_off": sessions_off,
     }
     return Answer(value, text(value))

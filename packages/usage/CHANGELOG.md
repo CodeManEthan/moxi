@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (unreleased)
+
+- The dearest-sessions line and the page name session harnesses from the core harness
+  table. The plan-limit lines keep their plan names.
 
 - Limit notices run every five minutes when `notices.enabled` is true. Each `[[notice]]`
   row announces a current window mark once per period or a used window's reset, through

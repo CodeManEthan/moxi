@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { openedStatus, OPENED_WAITING } from "../src/opened.ts";
+import { setHarnessNames } from "../src/harness-names.ts";
 import { notLaunched, statePath } from "../src/running.ts";
 import { boxRoute } from "../../../launcher/web/src/address-model.ts";
 import { boxResumeRoute } from "../src/opened.ts";
 import { BACK, DETAILS, detailFields, headPath, headView, REFRESH, startedLine } from "../src/transcript.ts";
+
+setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
 
 // -- fixtures -----------------------------------------------------------------------------------
 

@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- Setup names harnesses from the core harness table, including names added or changed in
+  Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The recall brief tells a child to send its multi-line report as one single-quoted
   argument and to leave apostrophes out of the report text.
