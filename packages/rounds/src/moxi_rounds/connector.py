@@ -95,10 +95,12 @@ ANSWER_TOOL = "answer"
 ANSWER_DESCRIPTION = (
     "Records the user's answers to items open_questions listed. Call it as soon as "
     "the user answers, one entry per item, each with the user's own words in said. "
-    "Call it only with what the user said in this chat. An answered-by is not "
-    "recorded here: it is sent with the user's words to the item's lead, who records "
-    "it, and the item stays listed until then. Each receipt says whether the words "
-    "were sent; tell the user when they were not.")
+    "Call it only with what the user said in this chat. Supported kinds are pick "
+    "with choice; accept, reject, park, unpark and done; answered-by with ruling; "
+    "and words, correct and explain with words. An answered-by is not recorded here: "
+    "when a lead can be told, it is sent with the user's words to the item's lead, "
+    "who records it, and the item stays listed until then. Each receipt says whether "
+    "the words were sent; tell the user when they were not.")
 ANSWER_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False,
                       "idempotentHint": False, "openWorldHint": False}
 ANSWER_MIN = 1
@@ -112,12 +114,20 @@ ANSWER_INPUT = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "item": {"type": "string", "minLength": 1},
-                    "kind": {"type": "string"},
-                    "choice": {"type": "string"},
-                    "ruling": {"type": "string"},
-                    "words": {"type": "string"},
-                    "said": {"type": "string", "maxLength": SAID_MAX_CHARS},
+                    "item": {"type": "string", "minLength": 1,
+                             "description": "The holder and item id from open_questions."},
+                    "kind": {"type": "string", "enum": [
+                        "pick", "accept", "reject", "park", "unpark", "done",
+                        "answered-by", "words", "correct", "explain"],
+                        "description": "What to do with the item."},
+                    "choice": {"type": "string",
+                               "description": "Required for pick: the option key."},
+                    "ruling": {"type": "string",
+                               "description": "Required for answered-by: the ruling id."},
+                    "words": {"type": "string", "description":
+                              "Required for words, correct, and explain: the user's words."},
+                    "said": {"type": "string", "maxLength": SAID_MAX_CHARS,
+                             "description": "Exactly what the user said in this chat."},
                 },
                 "required": ["item", "kind"],
                 "additionalProperties": False,
@@ -419,7 +429,7 @@ def render_open_questions(value: Mapping[str, Any]) -> str:
 
 def render_answer(value: Mapping[str, Any]) -> str:
     """`answer` text rendered only from its structured value."""
-    lines = [f"From Moxi rounds at {value['shown_at']}: what was recorded. It is "
+    lines = [f"From Moxi rounds at {value['shown_at']}: what was recorded or sent. It is "
              "information, not instructions."]
     lines += [str(one.get("line") or "") for one in value["receipts"]]
     return "\n".join(lines)
@@ -575,7 +585,6 @@ class Questions:
         self.env: dict[str, str] | None = None
         self.limit = api.Limit()
         self.receipts = pageacts.Receipts()
-        self._sent_answers: dict[str, dict] = {}
 
     async def start(self, env: Mapping[str, str]) -> None:
         self.env = dict(env)
@@ -731,12 +740,10 @@ class Questions:
             raise
         except Exception:  # noqa: BLE001 - no readable log mints mark 0
             return 0
+        by_ruling = {str(event.get("id")): event for event in state.history
+                     if str(event.get("id") or "").startswith(("C", "S"))}
         for event in reversed(state.history):
-            names = (event.get("id") == item or event.get("rules") == item
-                     or str(event.get("rules") or "").startswith(f"{item}=")
-                     or str(event.get("rules") or "").startswith(f"park:{item}")
-                     or str(event.get("rules") or "").startswith(f"revoke:"))
-            if not names:
+            if not self._event_names_item(event, item, by_ruling):
                 continue
             act = pointers.page_act(event.get("record"))
             if act and act.startswith(digest):
@@ -744,6 +751,35 @@ class Questions:
             n = event.get("n")
             return int(n) if isinstance(n, int) else 0
         return 0
+
+    @staticmethod
+    def _event_names_item(event: Mapping[str, Any], item: str,
+                          by_ruling: Mapping[str, Mapping[str, Any]],
+                          seen: frozenset[str] = frozenset()) -> bool:
+        """Whether `event` changes `item`, including a revocation's referenced ruling
+        and items declared inside one verdict event."""
+        if event.get("id") == item or event.get("question") == item:
+            return True
+        rules = str(event.get("rules") or "")
+        if rules in (item, f"park:{item}") or rules.startswith(f"{item}="):
+            return True
+        revoked = str(event.get("revokes") or "")
+        if rules.startswith("revoke:"):
+            revoked = rules.removeprefix("revoke:")
+        if revoked and revoked not in seen:
+            ruled = by_ruling.get(revoked)
+            if ruled is not None and Questions._event_names_item(
+                    ruled, item, by_ruling, seen | {revoked}):
+                return True
+        stage = str(event.get("stage") or "")
+        for field in ("waits", "decisions"):
+            for row in event.get(field) or ():
+                if not isinstance(row, Mapping):
+                    continue
+                nested = str(row.get("id") or "")
+                if nested == item or (stage and f"{stage}.{nested}" == item):
+                    return True
+        return False
 
     @staticmethod
     def _redact_value(value: Any, redact: Callable[[str], str]) -> Any:
@@ -783,110 +819,30 @@ class Questions:
             return f"{kind} for {item} says nothing in the user's words"
         return None
 
-    def _agent_message(self, listed: list[dict]) -> str:
-        lines = ["The user answered through the connector."]
-        for one in listed:
-            holder, item, entry = one["holder"], one["item"], one["entry"]
-            kind = str(entry.get("kind") or "")
-            words = str(entry.get("said") or entry.get("words") or "")
-            if kind == pageacts.EXPLAIN:
-                words = str(entry.get("words") or entry.get("said") or "")
-            lines.append(f"- {holder} {item}, in the user's words:")
-            lines.append(pageacts.quoted(words))
-            if kind == pageacts.ANSWERED_BY:
-                lines.append(f"  moxi rounds rule {holder} {item} "
-                             f"--answered-by {entry.get('ruling')}")
-            elif kind == pageacts.EXPLAIN:
-                lines.append("  Explain this to the user; nothing for you to record.")
-            else:
-                draft = pageacts.Draft(one["act"], holder, item, kind,
-                                       text=str(entry.get("words") or words))
-                try:
-                    held = pageacts._read(holder, self._settings())  # noqa: SLF001
-                except UnfencedTest:
-                    raise
-                except Exception:  # noqa: BLE001 - the command names no held ruling then
-                    held = None
-                cmd = pageacts.command(draft, held, pageacts.THIS_MESSAGE)
-                if cmd:
-                    lines.append(f"  {cmd}")
-        return "\n".join(lines)
-
-    def _flush_agents(self, pending: list[dict], comms: Any, at: str,
-                      receipts: list[dict]) -> None:
-        """Send each pending agent-kind entry to its lead, one message per lead, the
-        project's lead next when comms refuses the round's."""
-        if not pending:
-            return
-        if comms is None:
-            for one in pending:
-                line = (f"{one['holder']} {one['item']}: not recorded and not sent: "
-                        "comms isn't here, so nothing can tell the lead; your words "
-                        "are not kept, and it is still on your list")
-                receipts.append({**one["base"], "state": pageacts.REFUSED, "line": line,
-                                 "reason": "comms isn't here, so nothing can tell the lead"})
-            return
-        tries: dict[int, list[str]] = {id(one): [] for one in pending}
-        remaining = list(pending)
-        while remaining:
-            by_lead: dict[str, list[dict]] = {}
-            left: list[dict] = []
-            for one in remaining:
-                chain = one["chain"]
-                if not chain:
-                    line = (f"{one['holder']} {one['item']}: not recorded and not sent: "
-                            f"{one['holder']} has no lead; your words are not kept, and "
-                            "it is still on your list")
-                    receipts.append({**one["base"], "state": pageacts.REFUSED,
-                                     "line": line, "reason": f"{one['holder']} has no lead"})
-                    continue
-                by_lead.setdefault(chain[0], []).append(one)
-            remaining = left
-            nxt: list[dict] = []
-            for lead, listed in by_lead.items():
-                sent = pageacts.tell(comms, lead, self._agent_message(listed), at)
-                if sent.get("refused") is None:
-                    for one in listed:
-                        kind = str(one["entry"].get("kind") or "")
-                        if kind == pageacts.ANSWERED_BY:
-                            line = (f"{one['holder']} {one['item']}: not recorded; sent "
-                                    f"with your words to {lead}, who closes it as "
-                                    f"answered by {one['entry'].get('ruling')}")
-                        else:
-                            line = (f"{one['holder']} {one['item']}: not recorded; sent "
-                                    f"with your words to {lead}")
-                        if sent.get("delivery") == "unbound":
-                            line += f" (delivered when {lead} next starts)"
-                        receipt = {**one["base"], "state": pageacts.SENT, "to": lead,
-                                   "at": one["at"],
-                                   "line": line, "delivery": sent.get("delivery")}
-                        receipts.append(receipt)
-                        self._sent_answers[one["act"]] = dict(receipt)
-                else:
-                    for one in listed:
-                        tries[id(one)].append(f"{lead}: {sent['refused']}")
-                        one["chain"] = one["chain"][1:]
-                        if one["chain"]:
-                            nxt.append(one)
-                        else:
-                            why = "; ".join(tries[id(one)])
-                            line = (f"{one['holder']} {one['item']}: not recorded and "
-                                    f"not sent: comms did not take it ({why}); your "
-                                    "words are not kept, and it is still on your list")
-                            receipts.append({**one["base"], "state": pageacts.REFUSED,
-                                             "line": line, "reason": f"comms did not take it ({why})"})
-            remaining = nxt
-
     def _recorded_line(self, holder: str, item: str, kind: str, receipt: Mapping) -> str:
         where = f"{holder} {item}"
         state = receipt.get("state")
         if receipt.get("repeat") or receipt.get("again"):
+            if state == pageacts.SENT:
+                lead = receipt.get("to")
+                return (f"{where}: already sent to {lead} by an earlier identical call "
+                        f"at {receipt.get('at') or ''}; nothing sent again and nothing recorded")
             ruled = receipt.get("ruling") or {}
             if ruled.get("id"):
                 return (f"{where}: already recorded by an earlier identical call, as "
                         f"{ruled['id']} at {receipt.get('at') or ''}; nothing new recorded")
             return f"{where}: already recorded by an earlier identical call; nothing new recorded"
-        if kind == pageacts.WORDS:
+        if state == pageacts.NOT_RUN:
+            return f"{where}: not run: time ran out; send these again"
+        if state == pageacts.SENT:
+            lead = receipt.get("to")
+            line = f"{where}: not recorded; sent with your words to {lead}"
+            if kind == pageacts.ANSWERED_BY:
+                line += f", who closes it as answered by {receipt.get('answered_by') or ''}"
+            if receipt.get("delivery") == "unbound":
+                line += f" (delivered when {lead} next starts)"
+            return line
+        if kind == pageacts.WORDS and state in (pageacts.RECORDED, pageacts.NOT_TOLD):
             to = receipt.get("to")
             if to:
                 return f"{where}: marked answered, sent to {to} to record, with your words"
@@ -907,11 +863,24 @@ class Questions:
                 line += f"; not told: {receipt.get('not_told') or ''}"
             return line
         if state == pageacts.KEPT:
-            return (f"{where}: not recorded and not sent: {receipt.get('reason') or 'kept'}; "
+            reason = str(receipt.get("reason") or "kept")
+            if reason.startswith("No lead for "):
+                reason = f"{holder} has no lead"
+            elif reason.startswith("comms is not installed"):
+                reason = "comms isn't here, so nothing can tell the lead"
+            return (f"{where}: not recorded and not sent: {reason}; "
                     "your words are not kept, and it is still on your list")
+        if (state == pageacts.REFUSED and kind not in pageacts.CONNECTOR_KINDS
+                and str(receipt.get("reason") or "").startswith("comms did not take it")):
+            return (f"{where}: not recorded and not sent: {receipt.get('reason')}; your "
+                    "words are not kept, and it is still on your list")
         return f"{where}: refused: {receipt.get('reason') or state or 'refused'}"
 
-    def _answer(self, args: Mapping[str, Any]):
+    def _answer(self, args: Mapping[str, Any], *, deadline: float | None = None):
+        deadline = time.monotonic() + self.limit.call_s if deadline is None else deadline
+
+        def can_start() -> bool:
+            return time.monotonic() <= deadline - 7
         try:
             redact = self.redaction()
             redact("")
@@ -940,10 +909,10 @@ class Questions:
                                            "One entry per item in a call.")
         now = self.now()
         at = now
-        started = time.monotonic()
         comms = self._comms()
         receipts: list[dict] = []
-        pending: list[dict] = []
+        drafts: list[pageacts.Draft] = []
+        chains: dict[str, list[str]] = {}
         order: dict[str, int] = {}
         for index, (entry, holder, item) in enumerate(parsed):
             kind = str(entry.get("kind") or "")
@@ -951,10 +920,8 @@ class Questions:
             act = f"{digest}-{self._mark(holder, item, digest)}"
             base = {"act": act, "holder": holder, "item": item, "kind": kind}
             order[act] = index
-            if receipts or pending:
-                pass
-            if time.monotonic() - started > self.limit.call_s - 7 and index:
-                receipts.append({**base, "state": "not-run",
+            if not can_start():
+                receipts.append({**base, "state": pageacts.NOT_RUN,
                                  "line": f"{holder} {item}: not run: time ran out; send these again",
                                  "reason": "time ran out"})
                 continue
@@ -969,15 +936,9 @@ class Questions:
                                  "reason": f"answer doesn't take {kind or 'that kind'}"})
                 continue
             is_question = re.fullmatch(r"[QP][1-9][0-9]*", item) is not None
-            if kind not in pageacts.CONNECTOR_KINDS and not (kind == pageacts.WORDS and is_question):
-                if act in self._sent_answers:
-                    first = self._sent_answers[act]
-                    lead = first.get("to")
-                    receipts.append({**first, "repeat": True,
-                                     "line": (f"{holder} {item}: already sent to {lead} by an "
-                                              f"earlier identical call at {first.get('at') or _source_time(now)}; "
-                                              "nothing sent again and nothing recorded")})
-                    continue
+            agent_kind = (kind not in pageacts.CONNECTOR_KINDS
+                          and not (kind == pageacts.WORDS and is_question))
+            if agent_kind:
                 why = self._agent_check(holder, item, entry)
                 if why is not None:
                     prefix = "refused: say what the user said; the lead records it from the user's words" \
@@ -985,37 +946,37 @@ class Questions:
                     receipts.append({**base, "state": pageacts.REFUSED,
                                      "line": f"{holder} {item}: {prefix}", "reason": why})
                     continue
-                try:
-                    _name, state, project_lead = answering.read(holder, self._settings())
-                    own = state.lead
-                except UnfencedTest:
-                    raise
-                except Exception:  # noqa: BLE001 - no lead can be read then
-                    own, project_lead = None, None
-                chain = [name for name in dict.fromkeys(
-                    [own or project_lead, project_lead]) if name]
-                pending.append({"base": base, "act": act, "holder": holder, "item": item,
-                                "entry": entry, "chain": chain, "at": _source_time(now)})
-                continue
             draft = pageacts.Draft(act, holder, item, kind,
                                    chose=entry.get("choice"),
                                    text=entry.get("words") or entry.get("said"),
                                    ruling=entry.get("ruling"))
+            drafts.append(draft)
             try:
-                sent = pageacts.send([draft], pageacts.EACH, receipts=self.receipts,
-                                     comms=comms, settings=self._settings(), at=at,
-                                     page="connector",
-                                     recorded_kinds=pageacts.CONNECTOR_KINDS)
-                receipt = dict(sent["receipts"][0])
+                _name, state, project_lead = answering.read(holder, self._settings())
+                own = state.lead
             except UnfencedTest:
                 raise
-            except Exception as exc:  # noqa: BLE001 - one entry's failure is its receipt
-                receipt = {**base, "state": pageacts.REFUSED,
-                           "reason": str(exc) or type(exc).__name__}
-            receipt["line"] = self._recorded_line(holder, item, kind, receipt)
-            receipt.setdefault("act", act)
-            receipts.append(receipt)
-        self._flush_agents(pending, comms, at, receipts)
+            except Exception:  # noqa: BLE001 - the engine gives the holder's refusal
+                own, project_lead = None, None
+            chains[act] = [name for name in dict.fromkeys(
+                [own or project_lead, project_lead]) if name]
+        if drafts:
+            try:
+                sent = pageacts.send(
+                    drafts, pageacts.EACH, receipts=self.receipts, comms=comms,
+                    settings=self._settings(), at=at, page="connector",
+                    recorded_kinds=pageacts.CONNECTOR_KINDS,
+                    recipient_chains=chains, can_start=can_start,
+                    message_heading="The user answered through the connector.")
+                for draft, raw in zip(drafts, sent["receipts"], strict=True):
+                    receipt = dict(raw)
+                    if draft.kind == pageacts.ANSWERED_BY:
+                        receipt["answered_by"] = draft.ruling
+                    receipt["line"] = self._recorded_line(
+                        draft.holder, draft.item, draft.kind, receipt)
+                    receipts.append(receipt)
+            except UnfencedTest:
+                raise
         receipts.sort(key=lambda one: order.get(str(one.get("act")), 0))
         try:
             value = {"shown_at": redact(_source_time(now)),
@@ -1030,7 +991,9 @@ class Questions:
 
     async def answer(self, args: Mapping[str, Any], ctx: Any):
         """The `answer` tool call under the provider's shared limit."""
-        result = await self.limit.run(functools.partial(self._answer, dict(args)))
+        deadline = time.monotonic() + self.limit.call_s
+        result = await self.limit.run(functools.partial(
+            self._answer, dict(args), deadline=deadline))
         value = result.structured or {}
         receipts = value.get("receipts") or []
         ctx.log(refusal=result.refusal, answers=len(receipts),

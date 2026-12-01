@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -68,6 +70,15 @@ def test_answer_is_served_by_default_and_is_a_write_tool(kit):  # noqa: F811
     assert tool.annotations == {"readOnlyHint": False, "destructiveHint": False,
                                 "idempotentHint": False, "openWorldHint": False}
     assert "read-back" not in tool.description
+    assert "when a lead can be told" in tool.description
+    answer = tool.input_schema["properties"]["answers"]["items"]["properties"]
+    assert answer["kind"]["enum"] == [
+        "pick", "accept", "reject", "park", "unpark", "done", "answered-by",
+        "words", "correct", "explain"]
+    assert "Required for pick" in answer["choice"]["description"]
+    assert "Required for answered-by" in answer["ruling"]["description"]
+    assert "Required for words, correct, and explain" in answer["words"]["description"]
+    assert "what the user said" in answer["said"]["description"]
     names = [one.name for one in provider.tools]
     assert names == ["open_questions", "answer"]
 
@@ -78,8 +89,31 @@ def test_a_pick_is_recorded_through_the_connector_door(kit):  # noqa: F811
                              "said": "the first one"}])
     [receipt] = result.structured["receipts"]
     assert receipt["state"] == "recorded"
+    assert "what was recorded or sent" in result.text
     assert f"{ROUND} Q1: recorded as" in result.text
     assert "page:connector/" in events()[-1]["record"]
+    assert "the first one" in comms.to("atlas-lead")[0]
+
+
+@pytest.mark.parametrize(("item", "kind", "said"), [
+    ("B1.M1", "accept", "yes, keep it"),
+    ("B1.M1", "reject", "no, drop it"),
+    ("Q3", "park", "later"),
+])
+def test_each_recorded_answer_quotes_said_to_the_lead(kit, item, kind, said):  # noqa: F811
+    comms = Comms()
+    result = answer(comms, [{"item": f"{ROUND} {item}", "kind": kind, "said": said}])
+    assert result.structured["receipts"][0]["state"] == "recorded"
+    assert said in comms.to("atlas-lead")[0]
+
+
+def test_an_unpark_quotes_said_to_the_lead(kit):  # noqa: F811
+    ruling.rule(ROUND, item="park:Q3", record="comms:123", by="atlas-lead")
+    comms = Comms()
+    result = answer(comms, [{"item": f"{ROUND} Q3", "kind": "unpark",
+                             "said": "bring it back"}])
+    assert result.structured["receipts"][0]["state"] == "recorded"
+    assert "bring it back" in comms.to("atlas-lead")[0]
 
 
 def test_accept_reject_done_park_and_unpark_are_recorded(kit):  # noqa: F811
@@ -174,6 +208,23 @@ def test_words_on_a_question_marks_it_answered(kit):  # noqa: F811
     assert events()[-1]["type"] == "question.answered"
 
 
+def test_refused_words_are_not_rendered_as_marked_answered(kit):  # noqa: F811
+    result = answer(Comms(), [{"item": f"{ROUND} Q999", "kind": "words",
+                               "words": "yes", "said": "yes"}])
+    [receipt] = result.structured["receipts"]
+    assert receipt["state"] == "refused"
+    assert "refused:" in result.text
+    assert "marked answered" not in result.text
+
+    answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "pick", "choice": "a",
+                      "said": "first"}])
+    closed = answer(Comms(), [{"item": f"{ROUND} Q1", "kind": "words",
+                               "words": "changed", "said": "changed"}])
+    assert closed.structured["receipts"][0]["state"] == "refused"
+    assert "refused:" in closed.text
+    assert f"{ROUND} Q1: marked answered" not in closed.text
+
+
 def test_a_correct_entry_is_sent_to_the_lead_and_records_nothing(kit):  # noqa: F811
     ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv", record="comms:123", by="atlas-lead")
     comms = Comms()
@@ -202,6 +253,51 @@ def test_a_retry_of_a_pick_repeats_and_park_unpark_park_records_twice(kit):  # n
     assert state is not None
 
 
+def test_an_unrelated_revocation_does_not_move_an_entry_mark(kit):  # noqa: F811
+    comms = Comms()
+    _state, provider = built(comms)
+    entry = {"item": f"{ROUND} Q1", "kind": "pick", "choice": "a",
+             "said": "first"}
+    first, _ = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
+    assert first.structured["receipts"][0]["state"] == "recorded"
+    parked = ruling.rule(ROUND, item="park:Q2", record="comms:123", by="atlas-lead")
+    ruling.rule(ROUND, item=f"revoke:{parked.id}", record="comms:124", by="atlas-lead")
+    again, _ = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
+    assert again.structured["receipts"][0]["repeat"] is True
+    assert "already recorded" in again.text
+
+
+def test_the_mark_matches_exact_items_and_nested_report_items(kit, monkeypatch):  # noqa: F811
+    history = [
+        {"n": 1, "type": "question.asked", "id": "Q1"},
+        {"n": 2, "type": "question.asked", "id": "Q10"},
+        {"n": 3, "type": "ruling.recorded", "id": "C1", "rules": "park:Q10"},
+        {"n": 4, "type": "ruling.recorded", "id": "C2", "rules": "revoke:C1"},
+        {"n": 5, "type": "verdict.recorded", "stage": "B2",
+         "waits": [{"id": "W1"}], "decisions": [{"id": "M1"}]},
+    ]
+    monkeypatch.setattr(connector.answering, "read", lambda *a, **kw: (
+        ROUND, SimpleNamespace(history=history), None))
+    state, _provider = built(Comms())
+    assert state._mark(ROUND, "Q1", "none") == 1
+    assert state._mark(ROUND, "Q10", "none") == 4
+    assert state._mark(ROUND, "B2.W1", "none") == 5
+    assert state._mark(ROUND, "B2.M1", "none") == 5
+
+
+def test_recorded_and_agent_entries_share_one_message_to_a_lead(kit):  # noqa: F811
+    comms = Comms()
+    result = answer(comms, [
+        {"item": f"{ROUND} Q1", "kind": "pick", "choice": "a", "said": "first"},
+        {"item": f"{ROUND} B1.M1", "kind": "accept", "said": "also first"},
+        {"item": f"{ROUND} Q3", "kind": "explain", "words": "why?", "said": "why?"},
+    ])
+    assert [one["state"] for one in result.structured["receipts"]] == [
+        "recorded", "recorded", "sent"]
+    [message] = comms.to("atlas-lead")
+    assert "first" in message and "also first" in message and "why?" in message
+
+
 def test_answered_by_falls_back_to_the_project_lead_and_groups_by_lead(kit):  # noqa: F811
     assert cli.main(["projects", "set", PROJECT, "--lead", "proj-lead"]) == 0
     ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
@@ -219,6 +315,23 @@ def test_answered_by_falls_back_to_the_project_lead_and_groups_by_lead(kit):  # 
     assert "sent with your words to proj-lead" in result.text
     assert "sent with your words to tax-lead" in result.text
     assert len(comms.to("proj-lead")) == 1 and len(comms.to("tax-lead")) == 1
+
+
+def test_fallback_entries_join_the_project_leads_own_message(kit):  # noqa: F811
+    assert cli.main(["projects", "set", PROJECT, "--lead", "proj-lead"]) == 0
+    opening.open_round("atlas/direct", description="direct to the project lead",
+                       by="builder-1", flow="fix", lead="proj-lead")
+    asking.ask("atlas/direct", "Why direct?", by="builder-1", origin="comms:123")
+    comms = Comms(refuse={"atlas-lead"})
+    result = answer(comms, [
+        {"item": f"{ROUND} Q1", "kind": "pick", "choice": "a",
+         "said": "first"},
+        {"item": "atlas/direct Q1", "kind": "explain", "words": "why two?",
+         "said": "why two?"},
+    ])
+    assert [one["state"] for one in result.structured["receipts"]] == ["recorded", "sent"]
+    [message] = comms.to("proj-lead")
+    assert "first" in message and "why two?" in message
 
 
 def test_answered_by_with_no_lead_is_not_sent(kit):  # noqa: F811
@@ -249,6 +362,64 @@ def test_an_explain_entry_is_sent_and_a_redaction_failure_records_nothing(kit): 
     refused, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [
         {"item": f"{ROUND} Q1", "kind": "pick", "choice": "a", "said": "first"}]})
     assert refused.refusal == "redaction-off"
+
+
+def test_pending_sends_stop_at_the_shared_deadline(kit, monkeypatch):  # noqa: F811
+    clock = [0.0]
+
+    class SlowComms(Comms):
+        def send_as(self, module_name, name, to, text):
+            clock[0] += 8.0
+            return super().send_as(module_name, name, to, text)
+
+    entries = []
+    for index in range(4):
+        holder = f"atlas/budget-{index}"
+        opening.open_round(holder, description="budget check", by="builder-1",
+                           flow="fix", lead=f"lead-{index}")
+        asking.ask(holder, "Why this schedule?", by="builder-1", origin="comms:123")
+        entries.append({"item": f"{holder} Q1", "kind": "explain",
+                        "words": "why?", "said": "why?"})
+    monkeypatch.setattr(connector.time, "monotonic", lambda: clock[0])
+    comms = SlowComms()
+    state, _provider = built(comms)
+    result = state._answer({"answers": entries}, deadline=20.0)
+    assert [one["state"] for one in result.structured["receipts"]] == [
+        "sent", "sent", "not-run", "not-run"]
+    assert len(comms.sent) == 2
+    assert clock[0] == 16.0
+
+
+def test_concurrent_identical_agent_entries_send_once(kit):  # noqa: F811
+    entered = Event()
+    release = Event()
+    second_started = Event()
+
+    class BlockingComms(Comms):
+        def send_as(self, module_name, name, to, text):
+            entered.set()
+            assert release.wait(timeout=5)
+            return super().send_as(module_name, name, to, text)
+
+    comms = BlockingComms()
+    _state, provider = built(comms)
+    args = {"answers": [{"item": f"{ROUND} Q1", "kind": "explain",
+                         "words": "why?", "said": "why?"}]}
+
+    def second_call():
+        second_started.set()
+        return call(provider, connector.ANSWER_TOOL, args)[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(lambda: call(provider, connector.ANSWER_TOOL, args)[0])
+        assert entered.wait(timeout=5)
+        second = pool.submit(second_call)
+        assert second_started.wait(timeout=5)
+        release.set()
+        results = [first.result(timeout=5), second.result(timeout=5)]
+    assert len(comms.sent) == 1
+    assert sorted(bool(one.structured["receipts"][0].get("repeat"))
+                  for one in results) == [False, True]
 
 
 def test_the_engine_records_answered_by_only_for_the_page(kit):  # noqa: F811
