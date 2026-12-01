@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { filledFields, formPath, NO_PRESET, parseForm } from "../src/panel.ts";
+import { filledFields, fixedOf, formPath, NO_PRESET, parseForm } from "../src/panel.ts";
+import { fillIn } from "../src/fill-model.ts";
 import {
   changedValue, changes, DEFAULTS, differs, drawnField, findRows, inPanel, keptOptions, modeOf, PANEL_GROUPS, PANEL_WIDTH_PX,
   panelFields, panelGroups, picksOnly, PLACE_ROWS, rowLabel, runsIn, shippedValue, summaryOf, valueNow, valueWords,
@@ -342,10 +343,17 @@ const drawnIn = (mode) => names(panelFields(MODED, mode));
 test("the form's answer names the mode of each place a launch runs in, null where none can", () => {
   const form = parseForm({ state: "up", detail: null, harness: "claude", rows: [], refused: null,
                            modes: [{ target: "terminal", mode: "interactive" }, { target: "headless", mode: null },
-                                   { target: "slot", mode: "interactive" }, { mode: "print" }, "x"] });
-  assert.deepEqual(form.modes, [{ target: "terminal", mode: "interactive" }, { target: "headless", mode: null },
-                                { target: "slot", mode: "interactive" }]);
+                                   { target: "slot", mode: "interactive",
+                                     fixed: [{ name: "trust_cwd", value: "true", items: null }] },
+                                   { mode: "print" }, "x"] });
+  assert.deepEqual(form.modes, [
+    { target: "terminal", mode: "interactive", fixed: [] },
+    { target: "headless", mode: null, fixed: [] },
+    { target: "slot", mode: "interactive", fixed: [{ name: "trust_cwd", value: "true", items: null }] },
+  ]);
   assert.equal(modeOf(form.modes, "slot"), "interactive");
+  assert.deepEqual(fixedOf(form.modes, "slot"), [{ name: "trust_cwd", value: "true", items: null }]);
+  assert.deepEqual(fixedOf(form.modes, "terminal"), []);
   assert.equal(modeOf(form.modes, "headless"), null);
   // A place the answer does not name is not known, and every row is drawn for it.
   assert.equal(modeOf(form.modes, "elsewhere"), undefined);
@@ -402,4 +410,19 @@ test("where no launch is possible in the place, no row of the harness's is drawn
   let options = withOption({}, fields.find((item) => item.name === "permission_mode"), "plan");
   options = withOption(options, fields.find((item) => item.name === "identity"), "planner");
   assert.deepEqual(keptOptions(options, fields, null), { identity: "planner" });
+});
+
+test("rows fixed by the launch target are dropped from edited options and filled values", () => {
+  const trust = field("trust_cwd", "access", "Reach", {
+    type: "bool", default: "false", label: "Trust the launch folder", modes: ["interactive", "exec"],
+  });
+  const fields = [...MODED, trust];
+  assert.deepEqual(keptOptions({ trust_cwd: "true", warn_at: "80" }, fields, "interactive", new Set(["trust_cwd"])),
+                   { warn_at: "80" });
+  assert.deepEqual(fillIn({ trust_cwd: "true", warn_at: "80" }, fields, "interactive", new Set(["trust_cwd"])),
+                   { warn_at: "80" });
+  const offString = field("profile", "access", "Mode", {
+    type: "string", values: ["a", "b"], needs_absent: true, note: "fixed for slot launches",
+  });
+  assert.equal(drawnField(offString, "a").note, "fixed for slot launches");
 });

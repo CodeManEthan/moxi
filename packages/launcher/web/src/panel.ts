@@ -137,6 +137,13 @@ export interface Presets {
   problems: PresetProblem[];
 }
 
+function presetValues(data: unknown): PresetValue[] {
+  return (Array.isArray(data) ? data : [])
+    .filter((row): row is Fields => isTable(row) && typeof row.name === "string")
+    .map((row) => ({ name: row.name as string, value: text(row.value),
+                     items: Array.isArray(row.items) ? texts(row.items) : null }));
+}
+
 export function parsePresets(data: unknown): Presets | null {
   const read = standing(data);
   if (read === null) return null;
@@ -146,11 +153,7 @@ export function parsePresets(data: unknown): Presets | null {
   const kept: Preset[] = [];
   for (const item of presets) {
     if (!isTable(item) || typeof item.kind !== "string" || typeof item.name !== "string") continue;
-    const values = (Array.isArray(item.values) ? item.values : [])
-      .filter((row): row is Fields => isTable(row) && typeof row.name === "string")
-      .map((row) => ({ name: row.name as string, value: text(row.value),
-                       items: Array.isArray(row.items) ? texts(row.items) : null }));
-    kept.push({ kind: item.kind, name: item.name, harness: text(item.harness), values });
+    kept.push({ kind: item.kind, name: item.name, harness: text(item.harness), values: presetValues(item.values) });
   }
   const found = (Array.isArray(problems) ? problems : [])
     .filter((row): row is Fields => isTable(row) && typeof row.problem === "string")
@@ -225,11 +228,12 @@ export interface FormRow {
   withheld: boolean;
 }
 
-/** The command a launch composes in one place the `target` row names; null where the
- * resolver refuses a launch there. */
+/** The command a launch composes in one place the `target` row names (null where the
+ * resolver refuses a launch there), and any row values that mode fixes for that target. */
 export interface FormMode {
   target: string;
   mode: string | null;
+  fixed?: PresetValue[];
 }
 
 /** The value of `/api/form`: the harness the form is drawn for and its rows, or the
@@ -246,7 +250,8 @@ export interface Form {
 function formModes(data: unknown): FormMode[] {
   if (!Array.isArray(data)) return [];
   return data.filter((item): item is Fields => isTable(item) && typeof item.target === "string")
-    .map((item) => ({ target: item.target as string, mode: typeof item.mode === "string" ? item.mode : null }));
+    .map((item) => ({ target: item.target as string, mode: typeof item.mode === "string" ? item.mode : null,
+                      fixed: presetValues(item.fixed) }));
 }
 
 export function parseForm(data: unknown): Form | null {
@@ -363,6 +368,99 @@ export function filledFields(fields: readonly FieldDescriptor[], form: Form | nu
     out.note = noted(field, sourceNote(row.source, choice));
     return out;
   });
+}
+
+// --- values fixed by the launch target ------------------------------------------------------
+
+/** The row values `/api/form` fixes for a launch in `target`; empty where it fixes none. */
+export function fixedOf(modes: readonly FormMode[], target: string | undefined): PresetValue[] {
+  if (target === undefined || target === "") return [];
+  return modes.find((item) => item.target === target)?.fixed ?? [];
+}
+
+/** A fixed value spelled as the field's control holds it. */
+export function fixedFormValue(field: FieldDescriptor, fixed: PresetValue): FormValue {
+  if (isListField(field)) return [...(fixed.items ?? [])];
+  if (field.optional_value === true) return fixed.value === null ? null : fixed.value === "true" ? "" : fixed.value;
+  if (field.type === "bool") return fixed.value === "true" ? "true" : "false";
+  return fixed.value === null || fixed.value === "" ? null : fixed.value;
+}
+
+/** What a fixed value reads as in a note: `true`, a word, or a list's items. */
+function fixedWords(fixed: PresetValue): string {
+  if (fixed.items !== null) return fixed.items.join(", ");
+  return fixed.value ?? "";
+}
+
+/** The line under a field whose value `target` fixes. */
+export function fixedNote(target: string): string {
+  return `fixed for ${target} launches`;
+}
+
+/** Whether a preset sets `field` to a value other than `fixed`: the launch will refuse it
+ * unless the user changes it or picks another target, so the form keeps the preset's value
+ * open to edit instead of hiding the conflict under the fixed one. */
+export function fixedConflict(field: FieldDescriptor, form: Form | null, fixed: PresetValue): boolean {
+  const row = form?.rows.find((item) => item.name === field.name);
+  if (row === undefined || row.source !== "preset") return false;
+  return !same(shownValue(field), fixedFormValue(field, fixed));
+}
+
+/**
+ * One field as it is drawn for a launch in `target` when `fixed` fixes its value: at the
+ * fixed value and off (`needs_absent`) with `fixedNote(target)` when no preset conflicts
+ * with it, or at the preset's value still open to edit with a note naming the fixed value
+ * when a preset sets another.
+ */
+export function fixedField(field: FieldDescriptor, form: Form | null, fixed: PresetValue,
+                           target: string): FieldDescriptor {
+  if (isOff(field)) return field;
+  if (fixedConflict(field, form, fixed)) {
+    return { ...field, note: noted(field, `fixed at ${fixedWords(fixed)} for ${target} launches`) };
+  }
+  const out: FieldDescriptor = { ...field, needs_absent: true, note: fixedNote(target) };
+  if (isListField(field)) out.value_items = [...(fixed.items ?? [])];
+  else if (field.optional_value === true) out.value = fixed.value === null ? null : fixed.value === "true" ? true : fixed.value;
+  else out.value = fixed.value ?? "";
+  return out;
+}
+
+/** The target a form's current values launch in: the selected target, else the `target`
+ * row's shipped default (`terminal`). */
+export function targetOf(fields: readonly FieldDescriptor[], now: Readonly<Record<string, FormValue>>): string {
+  const field = fields.find((item) => item.name === "target");
+  const value = field !== undefined && "target" in now ? now.target
+    : field !== undefined ? shownValue(field) : null;
+  if (typeof value === "string" && value !== "" && value !== leaveOutChoice(field)) return value;
+  return typeof field?.default === "string" && field.default !== "" ? field.default : "terminal";
+}
+
+/**
+ * `fields` updated for the values `form` fixes in `target`: any row `form.modes` fixes
+ * in some target is drawn from `base` (with `fixedField` when `target` fixes it, else
+ * back to `base` as `/api/form` filled it). Every other row stays as `fields` holds it
+ * (so a group's emptied rows stay). Returns `fields` unchanged when no row differs.
+ */
+export function applyFixed(fields: FieldDescriptor[], base: readonly FieldDescriptor[],
+                           form: Form | null, target: string): FieldDescriptor[] {
+  const modes = form?.modes ?? [];
+  const anyFixed = new Set(modes.flatMap((item) => (item.fixed ?? []).map((row) => row.name)));
+  if (anyFixed.size === 0) return fields;
+  const byName = new Map(fixedOf(modes, target).map((row) => [row.name, row]));
+  let changed = false;
+  const out = fields.map((field, index) => {
+    if (!anyFixed.has(field.name)) return field;
+    const raw = base[index] ?? field;
+    const fixed = byName.get(field.name);
+    const next = fixed !== undefined ? fixedField(raw, form, fixed, target) : raw;
+    if (next.needs_absent === field.needs_absent && next.note === field.note
+        && same(shownValue(next), shownValue(field))) {
+      return field;
+    }
+    changed = true;
+    return next;
+  });
+  return changed ? out : fields;
 }
 
 // --- the request, from the whole form -----------------------------------------------------
