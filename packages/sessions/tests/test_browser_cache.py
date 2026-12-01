@@ -15,8 +15,8 @@ Every other route is the page servers' own.
 
 Each time a test expects is worded by the page's own rule (`words_at`), in the zone the
 shell's time setting names: a time of another day than today carries its day, so the tests
-hold at any hour, near midnight too. The tests that read a time run in both of ui's time
-arrangements (`ui_times`) and expect it in the arrangement's clock.
+hold at any hour, near midnight too. Every test runs in both of ui's time arrangements
+(`ui_times`) and expects a time in the arrangement's clock.
 """
 
 from __future__ import annotations
@@ -34,8 +34,8 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from test_browser_list import (DAYS, ZONE, claude, clock_words, day_key, day_words, env_of, group, in_zone, noon,
-                               open_list, row, sid, tid)
+from test_browser_list import (DAYS, ZONE, claude, clock_pattern, clock_words, day_key, day_words, env_of, group,
+                               in_zone, noon, open_list, row, sid, tid)
 from test_browser_running import SMALL, LauncherStub, labels, launch, launched_row, seed, small_shell  # noqa: F401
 from test_browser_running import full_shell  # noqa: F401
 
@@ -292,13 +292,14 @@ def test_a_failed_read_draws_nothing(full_shell, ui_contexts, ui_times):
     ui_times.check(page)
 
 
-def test_a_small_install_reads_nothing_of_cache_and_draws_none_of_it(small_shell, ui_contexts):  # noqa: F811
-    page = ui_contexts(small_shell).pages[0]
+def test_a_small_install_reads_nothing_of_cache_and_draws_none_of_it(small_shell, ui_contexts, ui_times):  # noqa: F811
+    page = ui_times.context(small_shell).pages[0]
     assert page.evaluate("async () => (await import('/m/ui/client.js')).installed('cache')") is False
     reads = cache_reads(page)
     view = open_list(page)
     first = row(view, "claude", sid(1))
     expect(first).to_be_visible()
+    expect(first).to_have_attribute("time", re.compile(rf"^(?:yesterday )?{clock_pattern(ui_times)}$"))
     first.get_by_role("button", name="Open").click()
     expect(first.locator('[data-line="session"]')).to_be_visible()
     for one in view.locator("moxi-ui-row").all():
@@ -309,3 +310,4 @@ def test_a_small_install_reads_nothing_of_cache_and_draws_none_of_it(small_shell
     following = first.locator('[data-line="session"] + *')
     assert following.evaluate("(element) => element.dataset.line ?? element.className") in ("resume", "foot")
     assert reads == []
+    ui_times.check(view)

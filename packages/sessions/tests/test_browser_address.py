@@ -8,10 +8,11 @@ meets a newer list, a query change over a read, and a target carried to a transc
 launcher installed, a reload's scroll that lands only once launcher's running launches
 have answered.
 
-Each test runs twice: on a small install, the core with ui and sessions alone, and on
-the full one but projects, so both filter lines show `Folder` (with projects, `Project`
-stands in its place, and `test_browser_project_filter.py` checks its address). Both are
-over the same roots: a hundred sessions active recently in one
+Each test runs on a small install, the core with ui and sessions alone, and on the full
+one but projects, so both filter lines show `Folder` (with projects, `Project` stands in
+its place, and `test_browser_project_filter.py` checks its address), and on each in both
+of ui's time arrangements (`ui_times`), checking the times the list draws. Both are over
+the same roots, timed in the zone the shells' time setting names: a hundred sessions active recently in one
 folder, and in `atlas` a day two days back with 45 sessions started in a terminal (more
 than a day's first eight and one `Show` of thirty) and three started by a program, two
 older sessions, and a Codex session four days back.
@@ -31,7 +32,8 @@ from moxi import modules
 from playwright.sync_api import Error, expect
 
 from moxi_sessions.testing import CodexRollout
-from test_browser_list import changed_at, claude, count_line, env_of, filter_button, group, row, sid, tid
+from test_browser_list import (ZONE, changed_at, claude, count_line, env_of, filter_button, group, in_zone,
+                               noon_words, row, sid, tid)
 from test_browser_running import running_topic
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
@@ -47,9 +49,10 @@ SMALL = ("sessions", "ui")
 RECENT = 100
 DAY = 45
 ALL = RECENT + DAY + 3 + 2 + 1
-#: The module's one today, read when the first shell is seeded: the seed's days and the
-#: day keys the tests look for both come from it, so they agree across midnight.
-DAYS = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days()
+#: The module's one today in the zone the shells' time setting names, read when the first
+#: shell is seeded: the seed's days and the day keys the tests look for both come from it,
+#: so they agree across midnight.
+DAYS = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days(zone=ZONE)
 #: Where a signed-in page lands before a test opens anything.
 LANDING_PATH = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").LANDING_PATH
 #: The atlas day is `DAYS.key(2)`; its newest session, and one 35 rows down, which has a
@@ -103,16 +106,19 @@ def shell(request, ui_shells, tmp_path_factory):
     leave_out = ([found.name for found in modules.scan() if found.name not in SMALL] if request.param == "small"
                  else ["projects"])
     made = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp(request.param)))
+    # The days are cut in the zone the shell's time setting names, the one `DAYS` is in.
+    in_zone(made)
     seed(made.env)
     return made
 
 
 @pytest.fixture
-def fresh(ui_contexts, shell):
-    """`fresh()` is the first page of a new context on the shell, every address the
-    document is rewritten to kept in `window.writtenAddresses`."""
+def fresh(ui_contexts, ui_times, shell):
+    """`fresh()` is the first page of a new context on the shell in the time arrangement
+    `ui_times`, every address the document is rewritten to kept in
+    `window.writtenAddresses`."""
     def page():
-        context = ui_contexts(shell)
+        context = ui_times.context(shell)
         context.add_init_script(WATCH)
         return context.pages[0]
     return page
@@ -266,10 +272,12 @@ def the_full_list(page):
     return view, search, page.evaluate(f"({MEMORY})().y")
 
 
-def restored(page, view, search: str, y: float | None) -> None:
+def restored(page, view, search: str, y: float | None, times) -> None:
     at(page, search)
     narrowed(view)
     expect(rows(view, DAYS.key(2))).to_have_count(DAY + 3)
+    # The deeper row was typed in at the atlas day's noon, in the shell's zone.
+    expect(row(view, "claude", DEEP)).to_have_attribute("time", noon_words(times))
     expect(group(view, DAYS.key(2)).locator('[data-line="program"] button')).to_have_text("Hide")
     if y is None:
         expect(row(view, "claude", TOP)).not_to_have_attribute("open", "")
@@ -283,27 +291,29 @@ def restored(page, view, search: str, y: float | None) -> None:
 
 # -- 1, 2, 3: Back, a reload and a shared link ---------------------------------------------
 
-def test_back_from_a_transcript_and_a_reload_bring_the_list_back_as_it_was(fresh):
+def test_back_from_a_transcript_and_a_reload_bring_the_list_back_as_it_was(fresh, ui_times):
     page = fresh()
     view, search, y = the_full_list(page)
     row(view, "claude", DEEP).locator('[data-action="transcript"]').click()
     at(page, f"claude/{DEEP}{search}")
     expect(page.locator(PAGE).locator('[data-part="window"]')).to_be_visible()
     page.go_back()
-    restored(page, view, search, y)
+    restored(page, view, search, y, ui_times)
     page.reload()
-    restored(page, view, search, y)
+    restored(page, view, search, y, ui_times)
+    ui_times.check(page)
 
 
-def test_a_shared_link_gives_the_filters_find_and_depth_with_no_row_open_at_the_top(fresh):
+def test_a_shared_link_gives_the_filters_find_and_depth_with_no_row_open_at_the_top(fresh, ui_times):
     page = fresh()
     _, search, _ = the_full_list(page)
     other = fresh()
     view = open_list(other, search)
-    restored(other, view, search, None)
+    restored(other, view, search, None, ui_times)
+    ui_times.check(other)
 
 
-def test_back_brings_back_the_find_text_and_the_found_groups_depth(fresh):
+def test_back_brings_back_the_find_text_and_the_found_groups_depth(fresh, ui_times):
     page = fresh()
     view = open_list(page)
     field = view.get_by_label("Find a session")
@@ -319,11 +329,12 @@ def test_back_brings_back_the_find_text_and_the_found_groups_depth(fresh):
     expect(field).to_have_value("atlas")
     expect(rows(view, "found")).to_have_count(DAY + 3 + 2 + 1)
     expect(row(view, "claude", TOP)).to_have_attribute("open", "")
+    ui_times.check(page)
 
 
 # -- 4, 5: history and the plain address --------------------------------------------------
 
-def test_typing_and_picking_add_no_history_entry_and_one_back_leaves_the_list(fresh):
+def test_typing_and_picking_add_no_history_entry_and_one_back_leaves_the_list(fresh, ui_times):
     page = fresh()
     view = open_list(page)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
@@ -335,11 +346,12 @@ def test_typing_and_picking_add_no_history_entry_and_one_back_leaves_the_list(fr
     pick(view, "when", "Last 7 days")
     at(page, "?harness=claude&when=7d&find=0190b000")
     assert page.evaluate("history.length") == length
+    ui_times.check(page)
     page.go_back()
     expect(page).to_have_url(re.compile(re.escape(LANDING_PATH) + "$"))
 
 
-def test_the_plain_address_has_no_query_and_clear_and_an_empty_find_give_it_back(fresh):
+def test_the_plain_address_has_no_query_and_clear_and_an_empty_find_give_it_back(fresh, ui_times):
     page = fresh()
     view = open_list(page)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
@@ -352,11 +364,12 @@ def test_the_plain_address_has_no_query_and_clear_and_an_empty_find_give_it_back
     view.locator('[data-action="clear-find"]').click()
     at(page, "")
     assert "?" not in page.url
+    ui_times.check(page)
 
 
 # -- 6, 7: an invalid and a stale address -------------------------------------------------
 
-def test_an_invalid_address_is_named_asked_without_it_and_rewritten(fresh):
+def test_an_invalid_address_is_named_asked_without_it_and_rewritten(fresh, ui_times):
     page = fresh()
     asked = []
     page.on("request", lambda request: asked.append(request.url) if LIST_API.search(request.url) else None)
@@ -369,9 +382,10 @@ def test_an_invalid_address_is_named_asked_without_it_and_rewritten(fresh):
     assert asked
     for url in asked:
         assert not re.search(r"harness|since|until|utm|soon", url.split("?", 1)[-1]), url
+    ui_times.check(page)
 
 
-def test_a_stale_address_narrows_to_nothing_or_reads_as_far_as_the_list_goes(fresh):
+def test_a_stale_address_narrows_to_nothing_or_reads_as_far_as_the_list_goes(fresh, ui_times):
     page = fresh()
     view = open_list(page, "?folder=/no/such")
     expect(count_line(view)).to_have_text(f"0 of {ALL} sessions")
@@ -387,11 +401,12 @@ def test_a_stale_address_narrows_to_nothing_or_reads_as_far_as_the_list_goes(fre
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     at(page, "")
     expect(view.locator('[data-line="address"]')).to_have_count(0)
+    ui_times.check(page)
 
 
 # -- 8: the transcript's links -------------------------------------------------------------
 
-def test_a_transcripts_links_carry_the_lists_query_through_its_moves(fresh):
+def test_a_transcripts_links_carry_the_lists_query_through_its_moves(fresh, ui_times):
     page = fresh()
     view = open_list(page)
     narrow(view)
@@ -423,11 +438,13 @@ def test_a_transcripts_links_carry_the_lists_query_through_its_moves(fresh):
     view = other.locator(LIST)
     narrowed(view)
     expect(rows(view, DAYS.key(2))).to_have_count(38)
+    ui_times.check(page)
+    ui_times.check(other)
 
 
 # -- 9: the write guard --------------------------------------------------------------------
 
-def test_a_read_landing_after_a_transcript_opened_keeps_the_transcripts_address(fresh):
+def test_a_read_landing_after_a_transcript_opened_keeps_the_transcripts_address(fresh, ui_times):
     page = fresh()
     view = open_list(page)
     expect(rows(view, "recent")).to_have_count(30)
@@ -442,9 +459,10 @@ def test_a_read_landing_after_a_transcript_opened_keeps_the_transcripts_address(
     page.evaluate("new Promise(requestAnimationFrame)")
     at(page, f"claude/{sid(100)}")
     assert page.evaluate("window.writtenAddresses.length") == written
+    ui_times.check(page)
 
 
-def test_a_read_landing_after_the_bands_sessions_writes_neither_address_nor_memory(fresh):
+def test_a_read_landing_after_the_bands_sessions_writes_neither_address_nor_memory(fresh, ui_times):
     page = fresh()
     view = open_list(page)
     expect(rows(view, "recent")).to_have_count(30)
@@ -460,6 +478,7 @@ def test_a_read_landing_after_the_bands_sessions_writes_neither_address_nor_memo
     page.evaluate("new Promise(requestAnimationFrame)")
     assert page.evaluate("[location.href, JSON.stringify(history.state), window.writtenAddresses.length]") == before
     expect(rows(view, "recent")).to_have_count(30)
+    ui_times.check(page)
 
 
 # -- 10: the shell and the other pages -----------------------------------------------------
@@ -472,17 +491,18 @@ def band(page, module: str) -> None:
     page.locator(f'#moxi-pages a[data-module={module}][data-route=""]').dispatch_event("click")
 
 
-def test_another_page_and_back_and_the_bands_sessions_give_the_list_back(fresh):
+def test_another_page_and_back_and_the_bands_sessions_give_the_list_back(fresh, ui_times):
     page = fresh()
     view, search, y = the_full_list(page)
     other = "usage" if page.locator("#moxi-pages a[data-module=usage]").count() else "ui"
     band(page, other)
     expect(page).to_have_url(re.compile(rf"/m/{other}/$"))
     page.go_back()
-    restored(page, view, search, y)
+    restored(page, view, search, y, ui_times)
 
     band(page, "sessions")
-    restored(page, view, search, y)
+    restored(page, view, search, y, ui_times)
+    ui_times.check(page)
 
     page.goto(f"/m/sessions/claude/{TOP}")
     expect(page.locator(PAGE).locator('[data-action="back"]')).to_have_attribute("href", "/m/sessions/")
@@ -490,7 +510,7 @@ def test_another_page_and_back_and_the_bands_sessions_give_the_list_back(fresh):
 
 # -- 11, 12, 13: a restore over a newer list, a query change, a carried target --------------
 
-def test_a_restore_reads_on_over_a_newer_list_and_holds_its_address(fresh):
+def test_a_restore_reads_on_over_a_newer_list_and_holds_its_address(fresh, ui_times):
     page = fresh()
     held = Held(page, nth=2)
     view = open_list(page, "?more=recent:3")
@@ -503,9 +523,10 @@ def test_a_restore_reads_on_over_a_newer_list_and_holds_its_address(fresh):
     expect(rows(view, "recent")).to_have_count(RECENT)
     at(page, "?more=recent:3")
     assert set(page.evaluate("window.writtenAddresses")) <= {"/m/sessions/?more=recent:3"}
+    ui_times.check(page)
 
 
-def test_a_query_change_over_a_read_writes_the_new_query_with_no_depth(fresh):
+def test_a_query_change_over_a_read_writes_the_new_query_with_no_depth(fresh, ui_times):
     page = fresh()
     view = open_list(page, "?more=recent:1")
     expect(rows(view, "recent")).to_have_count(60)
@@ -528,9 +549,10 @@ def test_a_query_change_over_a_read_writes_the_new_query_with_no_depth(fresh):
     view = page.locator(LIST)
     expect(rows(view, "recent")).to_have_count(30)
     at(page, "?harness=claude")
+    ui_times.check(page)
 
 
-def test_a_transcript_opened_mid_restore_carries_the_target_and_back_reaches_it(fresh):
+def test_a_transcript_opened_mid_restore_carries_the_target_and_back_reaches_it(fresh, ui_times):
     page = fresh()
     held = Held(page, nth=2)
     view = open_list(page, "?more=recent:3")
@@ -544,6 +566,7 @@ def test_a_transcript_opened_mid_restore_carries_the_target_and_back_reaches_it(
     view = page.locator(LIST)
     expect(rows(view, "recent")).to_have_count(RECENT)
     at(page, "?more=recent:3")
+    ui_times.check(page)
 
 
 # -- 14: the landing waits for launcher's running launches --------------------------------
@@ -554,7 +577,7 @@ def frames(page, count: int) -> None:
                   "? requestAnimationFrame(next) : done(); requestAnimationFrame(next); })", count)
 
 
-def test_with_launcher_a_reloads_scroll_lands_only_once_launchers_running_launches_answer(fresh, shell):
+def test_with_launcher_a_reloads_scroll_lands_only_once_launchers_running_launches_answer(fresh, shell, ui_times):
     if "launcher" in shell.leave_out or "launcher" not in {found.name for found in modules.scan()}:
         pytest.skip("the scroll waits for launcher's running launches only with launcher installed")
     page = fresh()
@@ -578,3 +601,5 @@ def test_with_launcher_a_reloads_scroll_lands_only_once_launchers_running_launch
     assert abs(page.evaluate("scrollY") - y) > height, "the scroll landed before launcher's first answer"
     running.release()
     scrolled_to(page, y, height)
+    expect(row(view, "claude", DEEP)).to_have_attribute("time", noon_words(ui_times))
+    ui_times.check(page)
