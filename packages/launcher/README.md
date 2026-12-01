@@ -67,6 +67,12 @@ on the command line, and default to empty. Empty inherits the invoking environme
 setting either row leaves that environment unchanged. Native children and nested Moxi
 launches inherit the resolved roots, and replay and fork keep them.
 
+Every harness catalog also needs a row in the core harness table with at least one
+program or tool mark, so Moxi's agent test can distinguish that harness's shells from
+yours. Add a built-in row when Moxi ships the catalog, or a `moxi config set moxi
+harnesses --add ...` row for a catalog of your own; `moxi doctor` warns when one is
+missing.
+
 **Permission rows.** A row that sets how much the session may do without asking (Claude's
 permission mode and tool lists, Codex's sandbox and approval) is a posture row. A launch
 that sets one to something other than your default (your `[defaults]` value, else the
@@ -2160,4 +2166,4 @@ upgrade moxi-cache first: a restart alone doesn't help.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.4/packages/launcher/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-launcher-v0.1.5/packages/launcher/LICENSE).

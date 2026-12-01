@@ -38,6 +38,9 @@ connector = ["moxi-connector>=0.1,<0.2", "moxi-usage[secrets]"]
 # brings this one. usage reaches it only through moxi.modules.load("secrets",
 # interface=1).
 secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
+# The limit-notice timer sends through comms' teller. usage loads interface 4 only at a
+# firing, so without this extra the firing is still recorded and usage imports normally.
+comms = ["moxi-comms>=0.3.1,<0.4"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -47,6 +50,9 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
 usage = "moxi_usage.module"
+
+[project.scripts]
+moxi-usage-notice = "moxi_usage.notices:main"
 
 # usage's tool on the connector, which only the host loads.
 [project.entry-points."moxi.connector.providers"]

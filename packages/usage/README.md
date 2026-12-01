@@ -23,7 +23,8 @@ moxi install usage
 `turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
 worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
 `connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
-`refresh_usage` names today's dearest sessions through, which `connector` brings). Add
+`refresh_usage` names today's dearest sessions through, which `connector` brings), and
+`comms` (delivery of configured limit notices). Add
 one later with `moxi install usage --with <extra>`. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
@@ -218,6 +219,53 @@ with no reader or a main window that reader does not give. It reads no reading.
 checks a rule the same way whether it gets a mapping or a `Rule`.
 
 `moxi usage room` prints the answer. See Commands.
+
+## Notices
+
+The `notice` timer checks configured window marks and resets every five minutes, outside
+agent sessions. Turn it on and add one or more rows in `CONFIG/usage/config.toml`:
+
+```toml
+[notices]
+enabled = true
+
+[[notice]]
+harness = "claude"
+window = "7d"
+kind = "mark"
+percent = 95
+max_age_s = 21600
+to = ["operator"]
+interrupt = true
+expires = "12h"
+copy_to = ["observer"]
+copy_text = "{harness} {window} usage reached {percent}%. Told {told}."
+```
+
+A `mark` fires once per window period when a current reading is at or past `percent` and
+its reset is still ahead. It can fire on its first check. `max_age_s` overrides
+`limits.max_age_s` for that row; a missing or older reading fires nothing. A `reset`
+row has no `percent`: its first check records the time and fires nothing, then it fires
+for the newest period whose reset passed since the previous check, provided the period
+was used and its readings establish when it opened. That leaves out unused windows and
+Codex's moving zero-percent reset.
+
+`to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
+and `tell_directors` adds comms' policy directors; at least one of the three is required.
+Each recipient is sent separately, so one refusal does not stop the rest. `text` may use
+`{harness}`, `{window}`, `{percent}` and `{reset}`. `copy_to`, when set, receives
+`copy_text` after every first send has an outcome; it may also use `{told}`, the names
+comms reached, and never interrupts. The shipped mark and reset texts are used when the
+row leaves either text out.
+
+Firings are kept for eight days in `STATE/usage/notices.json`, keyed by the harness,
+window, kind, percent and period reset. A firing is written before delivery, then its
+comms outcomes are added. A process that stops between those writes leaves a firing with
+no outcome and does not send it again. Before each check the timer asks comms' teller to
+retry sends it recorded as offline or cache-unread, for up to an hour. Without the
+`comms` extra, a firing is still recorded with its text and sent to no one.
+
+`moxi-usage-notice --dry-run` prints comms' delivery check and writes and sends nothing.
 
 ## The token index
 
@@ -499,6 +547,14 @@ therefore run git's status, diff, add and commit forms in a repository outside i
 working directory and `ceiling.work_roots`. It can't push or run any other command that
 way. If a later Codex passes the directory, the guard holds it to the same rule.
 
+## Settings
+
+| Key | Default | What reads it |
+|---|---:|---|
+| `limits.max_age_s` | `900` | How long a reading stays current for room, and for a notice row without `max_age_s` |
+| `notices.enabled` | `false` | Whether the core installs and runs the five-minute `notice` timer |
+| `notice` | `[]` | The `[[notice]]` rows described above, and the notices doctor row |
+
 ## Commands
 
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
@@ -510,6 +566,7 @@ way. If a later Codex passes the directory, the guard holds it to the same rule.
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage index [--rebuild] [--force] [--no-wait] [--check] [--json]
+    moxi-usage-notice [--dry-run]
 
 `limits` prints one line per harness: each window's percent used (used, not left), when
 it resets, when it fills at the recent rate, and the age of the oldest reading on the line.
@@ -547,6 +604,10 @@ one per core, up to 8). A schema change that would drop the rows of an archive l
 drive is offline is refused (exit 3) until the drive is back, or until `--rebuild --force`
 drops them. `--check` compares the stored claims with the claimed view and exits 1 naming
 the keys that differ.
+
+`moxi-usage-notice` runs one pass of the configured limit notices. The core's timer runs
+it every five minutes when `notices.enabled` is true. `--dry-run` prints what comms would
+send and records and sends nothing.
 
 ## The page
 
@@ -1045,7 +1106,8 @@ write and readable only by you: the token index `STATE/usage/index.db` and the l
 `STATE/usage/index.lock`, the limits readings `STATE/usage/readings.db`
 (kept 8 days, a row's age counted from its last report), the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
-`STATE/usage/marks/`, and the worker ceiling's markers `STATE/usage/ceiling/`.
+`STATE/usage/marks/`, the worker ceiling's markers `STATE/usage/ceiling/`, and notice
+firings `STATE/usage/notices.json` (kept 8 days).
 `moxi paths usage` lists them all. An older usage kept a measure of past sessions in
 `STATE/usage/restart-point.json`; nothing reads or writes it now, you may delete it, and
 `moxi uninstall --purge` still removes it.
@@ -1065,6 +1127,9 @@ snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
 - `turns`: off when turns is not installed, since Claude limits, Codex limits from the
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.
+- `notices`: off with the timer; otherwise warns when comms is absent, the cache module
+  is absent and a cold session may be woken, a send was refused, a firing has no outcome,
+  or a configured row names a window outside its harness reader.
 - `windows`: each main window a reader gives, and whether the readings store has read it
   within `limits.history_days`. It is ok whichever have been read, and with no store
   yet, since a harness you don't run or a window your account never reports is no

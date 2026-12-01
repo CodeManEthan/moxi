@@ -21,10 +21,10 @@ import { api, navigate, subscribe } from "/m/ui/client.js";
 
 import { Feed, parseBoard, readRecord } from "./feed.ts";
 import type { Board, RecordRead, Round } from "./feed.ts";
-import { attributes, labelsRow, LINE_STYLES, roundLines } from "./lines.ts";
+import { attributes, labelsRow, LINE_STYLES, phraseView, roundLines } from "./lines.ts";
 import type { LineHost } from "./lines.ts";
 import {
-  addressRoute, CANT_READ, LOCAL, markKey, parseMarkKey, PHONE_PX, phraseShown, READING, recordQuery, sheetMarks,
+  addressRoute, CANT_READ, LOCAL, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
   stepHead, stepSections,
 } from "./model.ts";
 import type { Context, Section } from "./model.ts";
@@ -239,8 +239,7 @@ export class RoundsRound extends LitElement {
 
   /** At phone width: the round's phrase and one vertical rail, as the page's sheet. */
   #vertical(round: Round, value: Board): TemplateResult {
-    return html`<div>${phraseShown(round.phrase).map((part, i) => html`${i ? ", " : ""}<span
-        class="w-${part.weight}">${part.text}</span>`)}</div>
+    return html`<div>${phraseView(round.phrase)}</div>
       <moxi-ui-rail vertical class="vertical" @moxi-rail-mark=${(event: Event) => this.#host(value).onMark(event, round)}>
         ${sheetMarks(round, value.columns).map((mark) => html`<moxi-ui-mark ${attributes(mark.attributes)}></moxi-ui-mark>`)}
       </moxi-ui-rail>`;

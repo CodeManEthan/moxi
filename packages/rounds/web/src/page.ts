@@ -44,15 +44,16 @@ import { api, installed, navigate, setAddress, subscribe } from "/m/ui/client.js
 import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
-import { attributes, labelsRow, LINE_STYLES, roundLines, smallRail } from "./lines.ts";
+import { attributes, labelsRow, LINE_STYLES, phraseView, roundLines, smallRail } from "./lines.ts";
 import type { LineHost } from "./lines.ts";
 import type { Board, Cell, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
 import {
   addressRoute, ageWord, ALL_PROJECTS, arrange, AT_DESK, CANT_READ, cardView, cellAt, chips, CLOSED_FOLD,
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
-  isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_COLUMNS, KEY_HERE, KEY_STATES, KEY_TITLE,
+  isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_CODES, KEY_CODES_FOOT, KEY_CODES_HEAD, KEY_COLUMNS,
+  KEY_HERE, KEY_STATES, KEY_TITLE,
   LOCAL, markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
-  parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, phraseShown, POP_WIDE, POP_WIDTH,
+  parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
   READ_PASSAGE, READING, READING_AFTER_MS, recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, SHOW_LINE,
   slugOf, stateWords, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
@@ -62,9 +63,9 @@ import {
 } from "./model.ts";
 import type { Address, Context, DropFacts, Filter, GroupView, Held, Item, ItemView, Piece, Section, ViewKind } from "./model.ts";
 import {
-  chipOf, correctionFound, draftOf, EACH, eachLeadWords, isAnswerable, isPageKind, kindWords, messageWords,
+  chipOf, correctionFound, draftOf, EACH, eachLeadWords, goesOnSend, isAnswerable, kindWords, messageWords,
   correctableRuling, leadsKnown, mintId, overCap, recipientWords, RULE_LINE, RULE_LINE_ALONE,
-  sameRuling, sendable, sendWords, sharedTray, Tray, trayKey,
+  sameRuling, sendable, sendNowWords, sendWords, sharedTray, Tray, trayKey,
 } from "./tray.ts";
 import type { Draft, Kind, Reach, Receipt, RulingOf, Store } from "./tray.ts";
 import { receiptView, sentRow, trayRow } from "./tray-view.ts";
@@ -87,15 +88,18 @@ type Anchor = { kind: "board" } | { kind: "strip"; card: string } | { kind: "par
 type ItemRef = { kind: ViewKind; holder: string; id: string };
 
 /** What the open popover's answer form holds: the choice made (an option, accept or
- * reject, a done job), the words typed, and which box is open. */
+ * reject, a done job), the words typed, the earlier ruling named as a
+ * question's answer, and which box is open. */
 interface Form {
   choice: { kind: Kind; chose: string | null } | null;
   text: string;
+  /** The earlier ruling that answers a question, as typed: an `answered-by` draft. */
+  ruling: string;
   /** `correct` while `Not what I said…`'s box is open, with the ruling it corrects. */
   correcting: string | null;
 }
 
-const EMPTY_FORM: Form = { choice: null, text: "", correcting: null };
+const EMPTY_FORM: Form = { choice: null, text: "", ruling: "", correcting: null };
 
 /** The drop's confirm while it is open: its act id, minted when it opens, its facts and
  * the drop's receipt. */
@@ -152,13 +156,16 @@ export class RoundsPage extends LitElement {
     h2 { font-size: 15px; font-weight: 600; margin: 0; display: inline; }
     .strip-head { margin-bottom: 8px; }
     .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 24px; }
-    .card { display: block; text-align: left; border: 1px solid var(--moxi-border); border-radius: 8px;
-            background: var(--moxi-bg-raised); padding: 7px 10px; cursor: pointer; min-width: 0; }
+    .card { display: flex; flex-direction: column; justify-content: flex-start; text-align: left;
+            border: 1px solid var(--moxi-border); border-radius: 8px; background: var(--moxi-bg-raised);
+            padding: 7px 10px; cursor: pointer; min-width: 0; }
     .card[aria-expanded="true"] { border-color: var(--moxi-accent); box-shadow: 0 0 0 1px var(--moxi-accent); }
-    .card .top, .card .bottom { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
-    .card .top .slug { overflow: hidden; text-overflow: ellipsis; flex: 1; }
-    .card .bottom { margin-top: 3px; }
-    .card .act { overflow: hidden; text-overflow: ellipsis; color: var(--moxi-text-dim); }
+    .card .top, .card .bottom { display: flex; gap: 8px; align-items: center; }
+    .card .top { align-items: flex-start; }
+    .card .top .slug { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .card .top .age { white-space: nowrap; }
+    .card .bottom { margin-top: 3px; flex-wrap: wrap; }
+    .card .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
 
     .head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
     .head .count { color: var(--moxi-text-dim); margin-right: 14px; }
@@ -172,9 +179,13 @@ export class RoundsPage extends LitElement {
     .group { font-weight: 600; margin: 18px 0 4px; }
     .group .dim { font-weight: 400; margin-left: 6px; }
     .line.unreadable { height: auto; min-height: var(--board-line); padding: 6px 0; box-sizing: border-box; }
-    .unreadable .phrase { white-space: normal; }
+    /* An unreadable round's reason runs from the stage column, sizes no column, and wraps
+       inside the board's shown width, however far the board scrolls. */
+    .unreadable .phrase { grid-column: 2 / -1; white-space: normal; contain: inline-size; box-sizing: border-box;
+                          max-width: var(--board-room, none); padding-right: 4px; }
     .closed .name { color: var(--moxi-text-dim); }
-    .closedfold { margin-top: 18px; padding-left: 0; }
+    .closedfold { margin-top: 18px; }
+    .closedfold .foldin { grid-column: 1 / -1; }
     .emptyhead { font-size: 18px; margin: 24px 0 6px; }
 
     .foot { margin-top: 24px; color: var(--moxi-text-dim); display: flex; flex-direction: column; gap: 2px; }
@@ -209,15 +220,18 @@ export class RoundsPage extends LitElement {
                padding: 0 6px; }
     .key-row { display: flex; gap: 10px; align-items: center; }
     .key-row moxi-ui-rail { --moxi-rail-cell: 32px; }
+    .key-code { display: grid; grid-template-columns: 120px 1fr; gap: 10px; margin: 2px 0; }
+    .key-code .code { font-weight: 600; white-space: nowrap; }
 
     .phone .round { display: block; width: 100%; text-align: left; background: none; border: 0;
                     border-bottom: 1px solid var(--moxi-border); padding: 10px 2px; cursor: pointer; }
     .phone .round .top { display: flex; align-items: center; gap: 8px; }
-    .phone .round .slug { font-weight: 600; font-size: 15px; display: block; margin-bottom: 4px; }
+    .phone .round .slug { font-weight: 600; font-size: 15px; display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
     .phone .round .grow { flex: 1; }
     .phone .round .phrase { display: block; padding: 4px 0 0; white-space: normal; min-width: 0; contain: none; }
-    .phone .recent { display: flex; gap: 8px; align-items: center; padding: 6px 2px; white-space: nowrap; }
-    .phone .recent .act { overflow: hidden; text-overflow: ellipsis; color: var(--moxi-text-dim); }
+    .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
+    .phone .recent .strong { overflow-wrap: anywhere; }
+    .phone .recent .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
     .sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 78vh; overflow: auto; z-index: 10;
              background: var(--moxi-bg-raised); border-top: 1px solid var(--moxi-border-strong);
              border-radius: 12px 12px 0 0; padding: 14px 16px 24px;
@@ -235,6 +249,9 @@ export class RoundsPage extends LitElement {
     .option .rec { margin-left: auto; color: var(--moxi-text-dim); font-size: 11px; white-space: nowrap; }
     textarea { font: inherit; color: inherit; background: var(--moxi-bg); border: 1px solid var(--moxi-border);
                border-radius: 6px; padding: 6px 8px; width: 100%; box-sizing: border-box; min-height: 54px; resize: vertical; }
+    .answer .ruling { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+    .answer .ruling input { font: inherit; color: inherit; background: var(--moxi-bg); border: 1px solid var(--moxi-border);
+                            border-radius: 6px; padding: 4px 8px; min-width: 0; flex: 1 1 12em; }
     .receipt { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
     .tray { border: 1px solid var(--moxi-border-strong); border-radius: 8px; padding: 10px 14px; margin-bottom: 20px;
             display: flex; flex-direction: column; gap: 8px; }
@@ -293,6 +310,9 @@ export class RoundsPage extends LitElement {
   /** Each sent own-words answer's and correction's feed value (`Feed.taken`) when its
    * record was last read. */
   #readAt = new Map<string, number>();
+  /** Watches the board and its name column, to keep `--board-room` up to date. */
+  #room: ResizeObserver | null = null;
+  #roomOf: Element | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -326,6 +346,9 @@ export class RoundsPage extends LitElement {
     window.removeEventListener("keydown", this.#onKey);
     this.#untray?.();
     this.#untray = null;
+    this.#room?.disconnect();
+    this.#room = null;
+    this.#roomOf = null;
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -338,6 +361,26 @@ export class RoundsPage extends LitElement {
 
   protected updated(): void {
     this.#place();
+    this.#watchRoom();
+  }
+
+  /** Keeps `--board-room` on the board: the width the board shows right of its name
+   * column, so a text that spans the columns after the name wraps inside the board
+   * however far its grid runs past it. */
+  #watchRoom(): void {
+    const board = (this.renderRoot as ShadowRoot).querySelector<HTMLElement>(".board");
+    if (board === this.#roomOf) return;
+    this.#room?.disconnect();
+    this.#roomOf = board;
+    if (board === null) return;
+    const name = board.querySelector(".labels .name");
+    const measure = () => {
+      const width = name?.getBoundingClientRect().width ?? 0;
+      board.style.setProperty("--board-room", `${Math.max(board.clientWidth - width, 0)}px`);
+    };
+    this.#room = new ResizeObserver(measure);
+    this.#room.observe(board);
+    if (name) this.#room.observe(name);
   }
 
   #onMedia = (): void => {
@@ -726,8 +769,8 @@ export class RoundsPage extends LitElement {
           return html`<button type="button" class="card" data-card=${key} aria-expanded=${open === key ? "true" : "false"}
               aria-label=${card.label} @click=${() => this.#openStrip(entry)}>
             <span class="top"><span class="slug"><span class="strong">${card.slug}</span>
-              <span class="dim">${card.stage}</span></span><span class="dim">${card.age}</span></span>
-            <span class="bottom">${smallRail(entry.cells, card.label)}<span class="act">${card.act}</span></span>
+              <span class="dim">${card.stage}</span></span><span class="dim age">${card.age}</span></span>
+            <span class="bottom">${smallRail(entry.cells, card.label)}<span class="on">${card.on}</span></span>
           </button>`;
         })}</div>`}`;
   }
@@ -837,8 +880,8 @@ export class RoundsPage extends LitElement {
   #closedFold(value: Board): TemplateResult | typeof nothing {
     if (value.closed.length === 0) return nothing;
     const open = this.#unfolded.has(CLOSED_FOLD);
-    return html`<div class="fold closedfold"><button type="button" aria-expanded=${open ? "true" : "false"}
-        @click=${() => this.#flip(CLOSED_FOLD)}>${open ? "▾" : "▸"} ${closedFoldText(value.closed)}</button></div>
+    return html`<div class="fold closedfold"><span class="foldin"><button type="button" aria-expanded=${open ? "true" : "false"}
+        @click=${() => this.#flip(CLOSED_FOLD)}>${open ? "▾" : "▸"} ${closedFoldText(value.closed)}</button></span></div>
       ${open ? value.closed.map((one) => html`<div class="line closed">
         <span class="name"><button type="button" class="link" data-name=${one.name}
           @click=${() => this.#toggle({ kind: "round", round: one.name })}>${slugOf(one.name)}</button></span>
@@ -890,7 +933,10 @@ export class RoundsPage extends LitElement {
       head = { title: KEY_TITLE, sub: "", cell: null };
       body = html`${KEY_STATES.map((one) => html`<div class="key-row"><moxi-ui-rail><moxi-ui-mark
         ${attributes({ state: one.state, quiet: "", label: stateWords({ ...DONE, state: one.state }) })}></moxi-ui-mark></moxi-ui-rail>
-        <span>${one.words}</span></div>`)}<p>${KEY_HERE}</p><p class="dim">${KEY_COLUMNS}</p>`;
+        <span>${one.words}</span></div>`)}<p>${KEY_HERE}</p><p class="dim">${KEY_COLUMNS}</p>
+        <div class="sec keycodes"><h3>${KEY_CODES_HEAD}</h3>${KEY_CODES.map((one) => html`<div class="key-code">
+          <span class="code">${one.code}</span><span>${one.words}</span></div>`)}
+          <p class="dim">${KEY_CODES_FOOT}</p></div>`;
     } else if (read?.kind === "record" && (address.kind === "step")) {
       const cell = this.#cellFor(address, value);
       const top = stepHead(read.record, cell);
@@ -1079,7 +1125,7 @@ export class RoundsPage extends LitElement {
     const option = options.find((one) => one.key === event.key) ?? options[at];
     if (!option) return false;
     event.preventDefault();
-    this.#form = { ...this.#form, choice: { kind: "pick", chose: option.key } };
+    this.#form = { ...this.#form, choice: { kind: "pick", chose: option.key }, ruling: "" };
     this.requestUpdate();
     return true;
   }
@@ -1091,6 +1137,8 @@ export class RoundsPage extends LitElement {
     const text = form.text.trim();
     if (form.correcting) return text ? draftOf(item.holder, form.correcting, "correct", { text, about }) : null;
     if (item.kind === "question" && record.item?.state === "parked") return draftOf(item.holder, item.id, "unpark", { about });
+    const ruling = form.ruling.trim();
+    if (item.kind === "question" && ruling) return draftOf(item.holder, item.id, "answered-by", { ruling, about });
     if (form.choice) {
       return draftOf(item.holder, item.id, form.choice.kind, {
         chose: form.choice.chose, about, text: form.choice.kind === "done" && this.#hasComms() ? text : null });
@@ -1240,7 +1288,8 @@ export class RoundsPage extends LitElement {
       ${prepared ? html`<div class="dim">${prepared.line}</div>` : nothing}
       ${view.options.map((one) => open && item.kind === "question"
         ? html`<button type="button" class="option pick" aria-pressed=${chosen === one.key ? "true" : "false"}
-            @click=${() => { this.#form = { ...this.#form, choice: { kind: "pick", chose: one.key } }; this.requestUpdate(); }}>
+            @click=${() => { this.#form = { ...this.#form, choice: { kind: "pick", chose: one.key }, ruling: "" };
+                             this.requestUpdate(); }}>
             <span class="k">${one.key}</span><span>${one.text}</span>
             ${prepared?.recommend === one.key ? html`<span class="rec">${RECOMMENDED}</span>` : nothing}</button>`
         : html`<div class="option"><span class="k">${one.key}</span><span>${one.text}</span>
@@ -1265,7 +1314,11 @@ export class RoundsPage extends LitElement {
     if (answerable && item.kind === "question" && state === "parked") {
       form = html`<div class="acts"><span>Unpark takes the parking back: the question is open again.</span></div>`;
     } else if (answerable && item.kind === "question") {
-      form = box("Or answer in your own words");
+      form = html`${box("Or answer in your own words")}<label class="ruling"><span>Or answered by an earlier ruling</span>
+        <input type="text" aria-label="Answered by an earlier ruling" placeholder="C3, S2 or project/round:C4"
+          .value=${this.#form.ruling} @input=${(event: Event) => {
+            this.#form = { ...this.#form, ruling: (event.target as HTMLInputElement).value, choice: null };
+            this.requestUpdate(); }}></label>`;
     } else if (answerable && item.kind === "decision") {
       form = html`<div class="acts">${choose("accept", "Accept")}${choose("reject", "Reject")}</div>`;
     } else if (answerable && item.kind === "ruling") {
@@ -1279,14 +1332,12 @@ export class RoundsPage extends LitElement {
         ? box("A note for the lead (optional)") : nothing}`;
     }
     const draft = answerable ? this.#formDraft(item, record) : null;
-    const to = draft ? recipientWords(draft, reach) : null;
-    const canNow = draft !== null && (comms ? to !== null : isPageKind(draft.kind));
     const parkedNow = item.kind === "question" && state === "parked";
     const acts = answerable ? html`<div class="acts">
         <button type="button" class="btn accent" ?disabled=${draft === null} @click=${() => this.#add(item, record)}>
           ${parkedNow ? "Unpark" : "Add to answers"}</button>
-        ${canNow ? html`<button type="button" class="btn" ?disabled=${this.#sending}
-          @click=${() => void this.#sendNow(item, record)}>${comms ? `Send now to ${to}` : "Record now"}</button>`
+        ${draft !== null && goesOnSend(draft, reach) ? html`<button type="button" class="btn" ?disabled=${this.#sending}
+          @click=${() => void this.#sendNow(item, record)}>${sendNowWords(draft, reach)}</button>`
           : nothing}
         ${item.kind === "question" && state === "open" ? html`${comms ? html`<button type="button" class="btn"
             @click=${() => this.#add(item, record, draftOf(item.holder, item.id, "explain",
@@ -1376,7 +1427,7 @@ export class RoundsPage extends LitElement {
     const recent = html`<div class="group">${STRIP_HEAD}</div>${value.recent.slice(0, 5).map((entry) => {
       const card = stripCard(entry, now);
       return html`<div class="recent"><span class="strong">${card.slug}</span><span class="dim">${card.stage}</span>
-        ${smallRail(entry.cells, card.label)}<span class="act">${card.act}</span>
+        ${smallRail(entry.cells, card.label)}<span class="on">${card.on}</span>
         <span class="dim">${card.age}</span></div>`;
     })}`;
     return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">
@@ -1390,8 +1441,7 @@ export class RoundsPage extends LitElement {
           <span class="slug">${round.slug}</span>
           <span class="top">${smallRail(round.lines[0].cells, round.slug)}<span class="grow"></span>
             <span class="dim">${ageWord(round.last_at, now)}</span></span>
-          <span class="phrase">${phraseShown(round.phrase).map((part, i) => html`${i ? ", " : ""}<span
-            class="w-${part.weight}">${part.text}</span>`)}</span></button>`)}
+          <span class="phrase">${phraseView(round.phrase)}</span></button>`)}
         ${view.unreadable.map((one) => html`<div class="round"><span class="slug">${slugOf(one.name)}</span>
           <span class="w-bad">${UNREADABLE_LEAD}</span> <span class="dim">${unreadableWords(one)}</span></div>`)}
         ${n === 0 && view.group === "yours" ? recent : nothing}`)}

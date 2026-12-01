@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (unreleased)
+
+- The test kit derives built-in harness home variables, relative default folders and tool
+  marks from the core harness table. `GROK_HOME` now points under each test's fenced home,
+  and the run-level clear removes every built-in row's home variable and mark in addition
+  to the kit's broader harness prefixes.
+- The contract check counts the core's public `harnesses` module among the modules another
+  package may import.
 
 - The contract check counts the core's `harnesses` module among the public core modules,
   so modules can read the core's published harness facts, including `own_dir_env`.

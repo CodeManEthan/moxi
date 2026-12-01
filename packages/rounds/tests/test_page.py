@@ -152,6 +152,11 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     assert [one["id"] for one in waiting["decisions"]] == ["B1.M1"]
     assert [one["id"] for one in waiting["waits"]] == ["B1.W1"]
     assert [(one["stage"], one["act"]) for one in value["recent"]][0][0] == "B1"
+    assert all(set(one["on"]) == {"step", "state"} for one in value["recent"])
+    dropped = next(one for one in value["recent"] if one["stage"] == "B2")
+    assert dropped["on"] == {"step": "dropped", "state": "done"}
+    assert all({"text", "code", "weight"} <= set(part)
+               for one in value["rounds"] for part in one["phrase"])
 
 
 def test_a_huge_question_is_cut_on_the_board(kit):
@@ -538,8 +543,9 @@ def test_an_answers_post_fits_its_shape_and_a_repeat_is_answered_from_the_store(
 
     assert (status, again) == (200, 200), first
     assert conforms(first, shape) and conforms(second, shape)
-    assert [one["state"] for one in first["receipts"]] == ["recorded", "kept"]
-    assert first["receipts"][1]["fix"].startswith("moxi rounds rule kestrel/billing-export Q2")
+    # Words on a question are marked answered with nobody told when nothing can tell.
+    assert [one["state"] for one in first["receipts"]] == ["recorded", "recorded"]
+    assert first["receipts"][1]["answered"] == "Q2" and first["receipts"][1]["to"] is None
     assert second["receipts"][0]["repeat"]
 
 
@@ -569,8 +575,8 @@ def test_an_answers_post_with_comms_fits_its_shape_told_sent_and_not_told(
 
     assert (status, again) == (200, 200), (told, not_told)
     assert conforms(told, shape) and conforms(not_told, shape)
-    assert [one["state"] for one in told["receipts"]] == ["recorded", "sent"]
-    assert told["receipts"][0]["message"]["id"] and told["receipts"][1]["command"]
+    assert [one["state"] for one in told["receipts"]] == ["recorded", "recorded"]
+    assert told["receipts"][0]["message"]["id"] and told["receipts"][1]["to"] == "builder-1"
     assert [one.get("refused") for one in told["messages"]] == [None]
     assert [one["state"] for one in not_told["receipts"]] == ["recorded-not-told", "refused"]
     assert "the daemon is down" in not_told["messages"][0]["refused"]
