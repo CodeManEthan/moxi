@@ -311,7 +311,10 @@ class Catalogue:
         if base_name == name:
             raise ChildRefused("child-key", name, f"child.{name} starts from itself",
                                "name another child preset")
-        base = self.saved(base_name)
+        try:
+            base = self.saved(base_name)
+        except ChildRefused as exc:
+            raise ChildRefused(exc.code, name, exc.problem, exc.hint) from exc
         if base.values.get("from") not in (None, ""):
             raise ChildRefused("child-key", name, f"child.{name} starts from "
                                f"{base_name}, which starts from another; a child starts "
@@ -491,8 +494,8 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
     """Every refusal `check_child` meets for one child's resolved values, in the order
     `check_child` meets them: each key's refusal, then each rule between keys. The
     arguments say what they say for `check_child`. Every rule between keys runs on
-    the keys that checked; a rule that reads a key that refused is skipped, since
-    that key's setting holds its default."""
+    every key it reads that checked on its own; it is skipped only where it would
+    read a key that refused, whose setting holds its default."""
     from . import catalog
 
     settings, problems, refused_keys = _check_keys_all(name, values, harness)
@@ -509,16 +512,16 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
     def refuse(code: str, problem: str, hint: str) -> None:
         problems.append(ChildRefused(code, name, problem, hint))
 
-    if not reads_refused("brief", "brief_file", "brief_from"):
-        ways = [k for k in ("brief", "brief_file", "brief_from") if settings[k]]
-        if len(ways) > 1:
-            refuse("child-key", f"the brief is set two ways ({', '.join(ways)})",
-                   "keep one of them")
+    ways = [k for k in ("brief", "brief_file", "brief_from")
+            if k not in refused_keys and settings[k]]
+    if len(ways) > 1:
+        refuse("child-key", f"the brief is set two ways ({', '.join(ways)})",
+               "keep one of them")
     if not reads_refused("brief_from") and settings["brief_from"] \
             and not _BRIEF_FROM.fullmatch(str(settings["brief_from"])):
         refuse("child-key", f"brief_from {settings['brief_from']!r} must be "
                "<module>.<name>", "name a module's brief builder")
-    if not reads_refused("start", "context") \
+    if not reads_refused("start") \
             and settings["start"] == "fork" and "context" in values:
         refuse("child-key", "a fork takes no context: it carries the session's own",
                "drop context, or set start = \"fresh\"")
@@ -607,11 +610,14 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
             _check_tools(name, harness, settings)
         except ChildRefused as exc:
             problems.append(exc)
-    if harness == "codex" and not reads_refused("hold", "hold_s", "hold_cap_s"):
-        try:
-            _check_hook_limit(name, settings, hook_bounds or codex_hook_bounds)
-        except ChildRefused as exc:
-            problems.append(exc)
+    if harness == "codex" and not reads_refused("hold"):
+        cap_key = {"until-report": "hold_cap_s", "timed": "hold_s"}.get(
+            str(settings["hold"]))
+        if cap_key is None or not reads_refused(cap_key):
+            try:
+                _check_hook_limit(name, settings, hook_bounds or codex_hook_bounds)
+            except ChildRefused as exc:
+                problems.append(exc)
     return problems
 
 

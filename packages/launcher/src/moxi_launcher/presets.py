@@ -493,8 +493,11 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     seen: set[tuple[str, ...]] = set()
 
     def add(where: str, exc: children.ChildRefused) -> None:
-        mark = (where, exc.child, exc.code, exc.problem) if per_where else \
-            (exc.child, exc.code, exc.problem)
+        if per_where:
+            out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code,
+                               child=exc.child))
+            return
+        mark = (exc.child, exc.code, exc.problem)
         if mark not in seen:
             seen.add(mark)
             out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code,
@@ -511,9 +514,14 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                                         conditions=conditions, origin=origin)
         except children.ChildRefused as exc:
             add(where, exc)
+            skipped_first = False
             for extra in children.check_child_problems(
                     name, values, harness, available=avail, conditions=conditions,
                     origin=origin):
+                if not skipped_first and (extra.child, extra.code, extra.problem) == \
+                        (exc.child, exc.code, exc.problem):
+                    skipped_first = True
+                    continue
                 add(where, extra)
             return None
 
@@ -572,10 +580,24 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                 saved = cat.resolved(name)
             except children.ChildRefused as exc:
                 add(where, exc)
-                for layer in (found.default_children.get(name, {}),
-                              nested_preset.get(name, {})):
-                    for key_exc in children.check_child_keys(name, layer, harness):
-                        add(where, key_exc)
+                try:
+                    own = cat.saved(name)
+                except children.ChildRefused:
+                    own_values: Mapping[str, object] = {}
+                    origin = children.USER
+                else:
+                    own_values = own.values
+                    origin = own.origin
+                merged = children.merge(
+                    children.merge(own_values,
+                                   found.default_children.get(name, {})),
+                    nested_preset.get(name, {}))
+                conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
+                    catalog.CONDITIONS[condition](h) is None)
+                for extra in children.check_child_problems(
+                        name, merged, harness, available=avail,
+                        conditions=conditions, origin=origin):
+                    add(where, extra)
                 continue
             values = children.merge(
                 children.merge(saved.values, found.default_children.get(name, {})),
@@ -1523,13 +1545,25 @@ def _new_errors(before: Sequence[Problem], after: Sequence[Problem]) -> list[Pro
 
     A check can rediscover a pre-existing error while an unrelated table is edited. Its
     stable identity is its location, the child it belongs to, its refusal code and
-    problem text; hints and exit codes only describe that same refusal.
+    problem text, which carries any base a `from` refusal names; hints and exit codes
+    only describe that same refusal. The lists compare as multisets: a second copy
+    of an error already present once is a new error.
     """
-    held = {(problem.where, problem.child, problem.code, problem.problem)
-            for problem in before if problem.level == ERROR}
-    return [problem for problem in after
-            if problem.level == ERROR
-            and (problem.where, problem.child, problem.code, problem.problem) not in held]
+    from collections import Counter
+
+    held: Counter = Counter(
+        (problem.where, problem.child, problem.code, problem.problem)
+        for problem in before if problem.level == ERROR)
+    out: list[Problem] = []
+    for problem in after:
+        if problem.level != ERROR:
+            continue
+        identity = (problem.where, problem.child, problem.code, problem.problem)
+        if held[identity]:
+            held[identity] -= 1
+        else:
+            out.append(problem)
+    return out
 
 
 def _candidate(doc, *, env: Mapping[str, str] | None,

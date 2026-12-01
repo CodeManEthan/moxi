@@ -203,6 +203,64 @@ def test_a_rule_runs_beside_a_refused_key_it_does_not_read():
     assert not any("a fork takes no context" in p.problem for p in skipped)
 
 
+def test_attaching_a_second_child_with_the_same_missing_from_is_refused():
+    write('[child.a]\nfrom = "missing"\n\n[child.b]\nfrom = "missing"\n\n'
+          '[seat.planner]\nharness = "claude"\n\n[seat.planner.child.a]\n\n'
+          '[project.work]\nharness = "claude"\n\n[project.work.child.a]\n')
+    original = text()
+    for table in (presets.ChildTable.attachment("seat", "b", "planner"),
+                  presets.ChildTable.attachment("project", "b", "work")):
+        with pytest.raises(presets.Unsaved):
+            presets.save_child(table, {}, available=every)
+        assert text() == original
+    with pytest.raises(presets.Unsaved):
+        presets.save("seat", "planner", {}, child_values={"a": {}, "b": {}},
+                     available=every)
+    assert text() == original
+    write('[child.a]\nfrom = "missing"\n\n[child.b]\nfrom = "missing"\n\n'
+          "[defaults.child.a]\n")
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.attachment("defaults", "b"), {},
+                           available=every)
+    assert text() == original
+
+
+def test_new_errors_counts_a_duplicate_error_as_new():
+    problem = presets.Problem("seat.planner", None, "no child preset is named "
+                              "'missing'", "moxi launcher presets list shows them",
+                              code="unknown-child", child="a")
+    assert presets._new_errors([problem], [problem]) == []
+    assert presets._new_errors([problem], [problem, problem]) == [problem]
+    assert presets._new_errors([problem, problem], [problem]) == []
+
+
+def test_adding_a_brief_set_two_ways_beside_a_refused_brief_from_is_refused():
+    problems = children.check_child_problems(
+        "probe", {**VALID, "brief_from": 5, "brief": "x", "brief_file": "/x.md"},
+        "claude", available=every, conditions=every)
+    assert any("brief is set two ways" in p.problem for p in problems)
+    assert any("brief_from" in p.problem for p in problems)
+    write('[child.a]\nbrief_from = 5\ntarget = ["slot"]\n'
+          'delivery = "with-prompt"\nlifetime = "until-report"\n')
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.definition("a"),
+                           {"brief": "x", "brief_file": "/x.md"}, available=every)
+    assert text() == original
+
+
+def test_adding_a_rule_error_in_an_attachment_whose_from_does_not_resolve_is_refused():
+    write('[child.a]\nfrom = "missing"\ntarget = ["slot"]\n'
+          'delivery = "with-prompt"\nlifetime = "until-report"\n\n'
+          '[seat.planner]\nharness = "claude"\n\n[seat.planner.child.a]\n')
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.attachment("seat", "a", "planner"),
+                           {"brief": "x", "brief_file": "/x.md"}, available=every)
+    assert text() == original
+
+
 def test_removing_a_broken_table_passes():
     write('[child.broken]\nfrom = "missing"\n\n[seat.planner]\nharness = "claude"\n'
           '\n[seat.planner.child.broken]\n')

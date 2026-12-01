@@ -141,6 +141,7 @@ def test_from_a_name_nobody_ships_is_refused_unknown():
     with pytest.raises(children.ChildRefused) as caught:
         children.Catalogue.of({"a": {"from": "nobody"}}, entries=()).resolved("a")
     assert caught.value.code == "unknown-child"
+    assert caught.value.child == "a" and "nobody" in caught.value.problem
 
 
 # -- the key checks ------------------------------------------------------------------------
