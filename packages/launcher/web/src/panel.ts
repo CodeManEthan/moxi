@@ -80,6 +80,14 @@ function descriptors(value: unknown): FieldDescriptor[] {
     isTable(field) && typeof field.name === "string" && typeof field.type === "string") : [];
 }
 
+/** The keys a child preset and its report take, the same for every harness. */
+export type ChildKeys = Pick<ChildFields, "definition" | "report">;
+
+function childKeysOf(value: unknown): ChildKeys | null {
+  if (!isTable(value)) return null;
+  return { definition: descriptors(value.definition_fields), report: descriptors(value.report_fields) };
+}
+
 function childFieldsOf(value: unknown): ChildFields | null {
   if (!isTable(value)) return null;
   const rows = isTable(value.rows_by_start) ? value.rows_by_start : {};
@@ -95,6 +103,8 @@ export interface Catalog {
   state: "up" | "error";
   detail: string | null;
   harnesses: Harness[];
+  /** The keys a child preset takes, whatever harness it runs on; null when not sent. */
+  childKeys?: ChildKeys | null;
 }
 
 export function parseCatalog(data: unknown): Catalog | null {
@@ -110,7 +120,7 @@ export function parseCatalog(data: unknown): Catalog | null {
     out.push({ name: item.name, personOnly: item.person_only === true, fields: descriptors(item.fields),
                child: childFieldsOf(item.child) });
   }
-  return { state: "up", detail: null, harnesses: out };
+  return { state: "up", detail: null, harnesses: out, childKeys: childKeysOf(read.fields.child_keys) };
 }
 
 /** The row that picks the harness. */

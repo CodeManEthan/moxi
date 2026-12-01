@@ -201,6 +201,19 @@ test("the user's own table sends its edits, its clears and its rows as read", ()
   assert.deepEqual(childRemove(sheet, child), { name: "review", was: { start: "fresh", hold_s: 30, requires: ["memory"] } });
 });
 
+test("removing a child types its table by the catalog's child keys, with no harness's child form", () => {
+  const catalog = parseCatalog({
+    state: "up", detail: null, harness_names: {},
+    harnesses: [{ name: "codex", person_only: false, fields: [], child: null }],
+    child_keys: { definition_fields: DEFINITION, report_fields: REPORT },
+  });
+  assert.equal(childFieldsFor(catalog, "codex"), null);
+  const held = { ...SUMMARIES[2], values: [...SUMMARIES[2].values, value("report.deliver_nothing_found", "true")] };
+  assert.deepEqual(childRemove(openChild(held), catalog.childKeys), {
+    name: "review", was: { start: "fresh", hold_s: 30, requires: ["memory"], report: { deliver_nothing_found: true } },
+  });
+});
+
 test("a value put back to the table's own is untouched", () => {
   const hold = child.definition.find((field) => field.name === "hold_s");
   let sheet = editChild(openChild(SUMMARIES[2]), hold, { name: "hold_s", value: "45" });

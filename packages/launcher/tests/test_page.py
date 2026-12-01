@@ -243,6 +243,17 @@ def test_the_catalog_and_the_child_checker_read_one_list_of_harnesses_without_ch
     assert child["codex"] is not None and not runs_no_child("codex")
 
 
+def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_children():
+    status, said, _ = get("/api/catalog")
+    assert status == 200
+    keys = said["child_keys"]
+    assert [f["name"] for f in keys["definition_fields"]] == list(children.KEYS)
+    assert [f["name"] for f in keys["report_fields"]] == list(children.REPORT_KEYS)
+    claude = catalog_children()["claude"]
+    assert keys["definition_fields"] == claude["definition_fields"]
+    assert keys["report_fields"] == claude["report_fields"]
+
+
 def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
@@ -288,7 +299,7 @@ def test_a_failed_catalog_read_says_only_the_class(monkeypatch):
     status, said, raw = get("/api/catalog")
     assert status == 200 and said == {
         "state": "error", "detail": pagehandlers.UNEXPECTED.format("RuntimeError"),
-        "harnesses": [], "harness_names": {}}
+        "harnesses": [], "harness_names": {}, "child_keys": None}
     assert b"someone" not in raw
 
 

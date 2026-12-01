@@ -319,6 +319,24 @@ def test_the_child_palette_copies_a_shipped_child_under_a_new_name_and_removes_i
     assert "child" not in read(preset_file)
 
 
+def test_a_child_is_removed_while_a_launch_with_no_preset_takes_a_harness_that_runs_no_children(
+        ui_page, preset_file):
+    preset_file.write_text('[defaults]\nharness = "codex"\n\n'
+                           f'[child.mine]\nfrom = "{CHILD}"\nhold_s = 30\n\n' + PRESETS)
+    piece = kit.open_home(ui_page)
+    # Home on a seat whose harness runs children offers the palette.
+    apply_seat(piece, "planner")
+    piece.get_by_role("button", name="Child presets").click()
+    piece.locator('[data-menu="children"] [data-child="mine"]').get_by_role("button", name="Edit mine").click()
+    sheet = piece.locator('[data-sheet="child"]')
+    expect(sheet.locator(".ph b")).to_have_text("Child preset mine")
+    sheet.get_by_role("button", name="Remove", exact=True).click()
+    expect(sheet.locator(".askrm")).to_have_text("Remove this child preset?")
+    sheet.get_by_role("button", name="Remove", exact=True).click()
+    expect(sheet).to_have_count(0)
+    assert "child" not in read(preset_file)
+
+
 def test_a_save_the_checker_refuses_shows_its_problem_at_the_top_of_the_child_sheet(ui_page, preset_file):
     piece = kit.open_home(ui_page)
     piece.get_by_role("button", name="Child presets").click()

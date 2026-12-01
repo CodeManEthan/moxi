@@ -346,11 +346,19 @@ def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
     }
 
 
+def child_keys() -> dict[str, Any]:
+    """The fields of every key a child preset takes and of its report, the same for every
+    harness."""
+    return {"definition_fields": [child_field(name, spec) for name, spec in children.KEYS.items()],
+            "report_fields": [child_field(name, spec)
+                              for name, spec in children.REPORT_KEYS.items()]}
+
+
 def child_fields(harness: str, available: Callable[[str], bool]) -> dict[str, Any]:
     """The generated definition, attachment, report and catalog fields for children."""
-    definition = [child_field(name, spec) for name, spec in children.KEYS.items()]
+    keys = child_keys()
+    definition, report = keys["definition_fields"], keys["report_fields"]
     attachment = [entry for entry in definition if entry["name"] != "from"]
-    report = [child_field(name, spec) for name, spec in children.REPORT_KEYS.items()]
     rows = [row for row in (*catalog.launcher(), *catalog.load(harness)) if row.settable]
     fresh = [field(row, available, harness) for row in rows]
     fork = [field(row, available, harness) for row in rows
@@ -369,7 +377,8 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
 
 
 def read_catalog(call: Any) -> dict[str, Any]:
-    """`GET /api/catalog`: per harness, the rows a launch may set."""
+    """`GET /api/catalog`: per harness, the rows a launch may set; and the keys a child
+    preset takes, which the page types a child's table by whatever harness it runs on."""
     with call.busy("read"):
         try:
             from moxi.harnesses import display_name
@@ -384,8 +393,9 @@ def read_catalog(call: Any) -> dict[str, Any]:
             harness_names = {name: display_name(name)
                              for name in catalog.HARNESSES}
         except Exception as exc:
-            return _failed(exc, "reading the catalog failed", harnesses=[], harness_names={})
-        return _up(harnesses=harnesses, harness_names=harness_names)
+            return _failed(exc, "reading the catalog failed", harnesses=[], harness_names={},
+                           child_keys=None)
+        return _up(harnesses=harnesses, harness_names=harness_names, child_keys=child_keys())
 
 
 # -- /api/presets ---------------------------------------------------------------------------

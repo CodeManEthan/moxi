@@ -47,7 +47,7 @@ import {
   filledFields, GROUPS, isListField, leaveOutChoice, parsePresets, refusalOf, same, shownValue, sourceNote,
 } from "./panel.ts";
 import type {
-  ChildAttachment, ChildFields, ChildSummary, Choice, Form, FormRow, Preset, PresetValue,
+  ChildAttachment, ChildFields, ChildKeys, ChildSummary, Choice, Form, FormRow, Preset, PresetValue,
 } from "./panel.ts";
 import type { Kind } from "./preset-model.ts";
 import type { AgentNameEntry } from "./prompt-model.ts";
@@ -1095,7 +1095,7 @@ function dropChildRefusal(): Pick<ChildSheet, "refusal" | "differ" | "problems" 
   return { refusal: null, differ: [], problems: [], asking: false };
 }
 
-function childKeyField(child: ChildFields, name: string): PanelField | undefined {
+function childKeyField(child: ChildKeys, name: string): PanelField | undefined {
   if (name.startsWith(REPORT_PREFIX)) {
     return child.report.find((field) => field.name === name.slice(REPORT_PREFIX.length));
   }
@@ -1116,7 +1116,7 @@ function typedRow(spec: PanelField | undefined, value: FormValue): ChildSent | n
 
 /** `rows` as the structured table `/api/child-preset` and an attachment save take: child and
  * report keys typed by their specs, report keys in a nested `report` table. */
-export function childTable(child: ChildFields, rows: Readonly<Record<string, FormValue>>): ChildTable {
+export function childTable(child: ChildKeys, rows: Readonly<Record<string, FormValue>>): ChildTable {
   const out: ChildTable = {};
   const report: Record<string, ChildSent> = {};
   for (const [name, value] of Object.entries(rows)) {
@@ -1152,10 +1152,12 @@ export function childSave(sheet: ChildSheet, summaries: readonly ChildSummary[],
   return { name, values: childTable(child, edited), cleared, was: childTable(child, rowsOf(sheet.held)) };
 }
 
-/** The body of `POST /api/child-preset-remove` for the user's own table; null otherwise. */
-export function childRemove(sheet: ChildSheet, child: ChildFields): Record<string, unknown> | null {
+/** The body of `POST /api/child-preset-remove` for the user's own table; null otherwise.
+ * `keys` are the catalog's child keys, which type the table as read whatever harness a
+ * launch takes. */
+export function childRemove(sheet: ChildSheet, keys: ChildKeys): Record<string, unknown> | null {
   if (sheet.held === null) return null;
-  return { name: sheet.named, was: childTable(child, rowsOf(sheet.held)) };
+  return { name: sheet.named, was: childTable(keys, rowsOf(sheet.held)) };
 }
 
 /** The child sheet after a save's or a removal's answer; null when it was taken and the

@@ -3280,13 +3280,13 @@ export class LauncherPrompt extends LitElement {
    * `/api/child-preset-remove`, which shows the shipped child of the same name again. */
   async #removeChild(): Promise<void> {
     const sheet = this.childSheet;
-    const child = this.#childFields;
-    if (sheet === null || child === null || sheet.saving) return;
+    const keys = this.#catalog?.childKeys ?? null;
+    if (sheet === null || keys === null || sheet.saving) return;
     if (!sheet.asking) {
       this.childSheet = { ...sheet, asking: true };
       return;
     }
-    const body = childRemove(sheet, child);
+    const body = childRemove(sheet, keys);
     if (body === null) return;
     const asked = this.#childAsked;
     this.childSheet = { ...sheet, saving: true, asking: false };
