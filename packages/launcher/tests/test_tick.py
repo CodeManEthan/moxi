@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import exit as codes
+from moxi import exit as codes, modules
 
 from moxi_launcher import (brief as brief_result, catalog, cli, module, presets, queue,
                            queue_store, rotation, store, targets, tick, usage_client,
@@ -876,7 +876,7 @@ def test_a_queue_run_is_stamped_home_selected_and_bracketed(brief, tmp_path):
 
 def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
         brief, tmp_path, monkeypatch):
-    from moxi_usage import api as real_usage
+    real_usage = modules.load("usage", interface=7).api
 
     backup = tmp_path / "claude-backup"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(backup))
