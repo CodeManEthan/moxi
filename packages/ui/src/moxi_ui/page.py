@@ -146,18 +146,23 @@ _MODULE = Out("table", items={
 MODULES_SHAPE = {"at": _STRING, "error": Out("string", nullable=True, mark="redact"), "contracts": Out("list", items=Out("int")),
                  "modules": Out("list", items=_MODULE)}
 
+#: A doctor row. `needs` names the part an `off` row is about while it is not installed (a
+#: module, or `<module>[<extra>]`), else null.
 _ROW = Out("table", items={"module": Out("string"), "name": Out("string"),
-                           "state": Out("string"), "detail": Out("string"), "fix": _STRING})
+                           "state": Out("string"), "detail": Out("string"), "fix": _STRING,
+                           "needs": _STRING})
 DOCTOR_SHAPE = {"rows": Out("list", items=_ROW), "error": _STRING}
 
 _REDACTED = Out("string", nullable=True, mark="redact")
 _KEPT_ROW = Out("table", items={"module": Out("string"), "name": Out("string", mark="scrub"),
                                 "state": Out("string"), "detail": _REDACTED,
-                                "fix": _REDACTED})
+                                "fix": _REDACTED, "needs": _STRING})
 #: The kept doctor run: `/m/ui/api/checks`, its run act and the topic `ui.checks`. `at` is
 #: when the kept run ended, None while none is kept. A row's `detail` and `fix` and the
 #: run's `error` may hold a path, so the gateway sends each as null; a row's `name` may
-#: name one too, so the gateway sends it with each path cut to its last folder name.
+#: name one too, so the gateway sends it with each path cut to its last folder name. A
+#: row's `needs` is kept only in the core's form (a module name, or `<module>[<extra>]`),
+#: so it holds no path and goes as sent.
 CHECKS_SHAPE = {"at": _STRING, "running": Out("bool"), "rows": Out("list", items=_KEPT_ROW),
                 "error": _REDACTED}
 
@@ -302,7 +307,8 @@ async def doctor(call: Any) -> dict[str, Any]:
 
 async def doctor_answer(shell: Any, module: str | None = None) -> dict[str, Any]:
     """`shell`'s `moxi doctor [module] --json` run to its end, as the doctor route
-    answers: `{"rows": [...], "error": <why there are none, or None>}`. It waits its turn
+    answers: `{"rows": [...], "error": <why there are none, or None>}`. A row's `needs` is
+    kept only in the core's form (`moxi.doctor.is_needs_value`), else None. It waits its turn
     among `DOCTOR_AT_ONCE` and is killed past `DOCTOR_TIMEOUT`."""
     async with _turn():
         try:
@@ -319,14 +325,17 @@ async def doctor_answer(shell: Any, module: str | None = None) -> dict[str, Any]
             raise TypeError("not a list")
     except (ValueError, TypeError):
         return {"rows": [], "error": f"moxi doctor exited {code} with no answer"}
+    from moxi.doctor import is_needs_value
+
     rows = []
     for item in listed:
         if isinstance(item, dict) and all(isinstance(item.get(key), str)
                                           for key in ("module", "name", "state", "detail")):
-            fix = item.get("fix")
+            fix, needs = item.get("fix"), item.get("needs")
             rows.append({"module": item["module"], "name": item["name"],
                          "state": item["state"], "detail": item["detail"],
-                         "fix": fix if isinstance(fix, str) else None})
+                         "fix": fix if isinstance(fix, str) else None,
+                         "needs": needs if is_needs_value(needs) else None})
     return {"rows": rows, "error": None}
 
 

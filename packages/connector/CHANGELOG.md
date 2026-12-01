@@ -59,6 +59,12 @@
 
 ## 0.1.1 (unreleased)
 
+- The times the connector shows follow the core's time settings (`time.zone`,
+  `time.clock`) through `moxi.times`: `status`'s last call and `log`'s rows to the
+  second, a code's "until" as a time of day to the second, `grants`' made and used, the
+  doctor's last check, and the `startup` tool's source line, which drops "UTC". The call
+  log, `--json` and `startup`'s `as_of` keep their UTC stamps. The connector requires
+  `moxi>=0.1.12`.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Every refused tool answer carries its code as `refusal` and its sentence as `message`
   in the structured value. The connector widens each listed output schema so the

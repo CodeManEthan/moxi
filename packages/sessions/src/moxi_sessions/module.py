@@ -34,8 +34,9 @@ OPTIONAL = {
              "guard.transcript_read is on.",
     "connector": "The session list and transcript reads in the Claude apps, text chat and "
                  "voice mode, through the public MCP host: list_sessions and "
-                 "read_session, every text through secrets' chat redaction, which the "
-                 "secrets extra installs; without it each tool refuses.",
+                 "read_session, every text through secrets' chat redaction; it brings "
+                 "the secrets extra with it, and while secrets can't redact each tool "
+                 "refuses.",
     "projects": "Sessions by project on the Projects page: each project's sessions active "
                 "recently and this week, its last activity, and the folders worked in "
                 "this week that are no project. Needs projects' read API at interface 2.",

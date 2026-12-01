@@ -1051,6 +1051,9 @@ connector = [
 fleet = [
     { name = "moxi-fleet" },
 ]
+loadout = [
+    { name = "moxi-loadout" },
+]
 memory = [
     { name = "moxi-memory" },
 ]
@@ -1095,6 +1098,7 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-fleet", marker = "extra == 'fleet'", editable = "packages/fleet" },
     { name = "moxi-launcher", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/launcher" },
+    { name = "moxi-loadout", marker = "extra == 'loadout'", editable = "packages/loadout" },
     { name = "moxi-memory", marker = "extra == 'memory'", editable = "packages/memory" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
@@ -1107,7 +1111,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory", "connector", "secrets", "fleet"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory", "connector", "secrets", "fleet", "loadout"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1557,6 +1561,7 @@ dependencies = [
 [package.optional-dependencies]
 connector = [
     { name = "moxi-connector" },
+    { name = "moxi-secrets", extra = ["personal-data"] },
     { name = "python-stdnum" },
 ]
 projects = [
@@ -1586,6 +1591,7 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
+    { name = "moxi-sessions", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/sessions" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },

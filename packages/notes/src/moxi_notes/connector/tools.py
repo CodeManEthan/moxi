@@ -80,11 +80,12 @@ DESCRIPTIONS = {
         "and line numbers count the text as shown. " + UNTRUSTED),
     "search_notes": (
         "Find the user's notes by words in their path or text. Each word must match a "
-        "whole word, case ignored, and a note matches only when every word does. Notes "
-        "whose path holds a word come first, then the newest. Each hit gives its path "
-        "for read_note and the first line holding a word, with secrets replaced by "
-        "[REDACTED:...]. line null means the hit matched by its path. cut true means "
-        "the search stopped at its time limit and there may be more. " + UNTRUSTED),
+        "whole word, case and Latin accents ignored, and a note matches only when every "
+        "word does. Notes whose path holds a word come first, then the newest. Each hit "
+        "gives its path for read_note and the first line holding a word, with secrets "
+        "replaced by [REDACTED:...]. line null means the hit matched by its path. cut "
+        "true means the search stopped at its time limit and there may be more. "
+        + UNTRUSTED),
 }
 
 _STR = {"type": "string"}
