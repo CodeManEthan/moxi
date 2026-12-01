@@ -881,7 +881,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 7. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 8. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -893,8 +893,10 @@ is interface 5 plus the archive folders: `corpus`, `find`'s `include_archives`,
 module that calls them loads sessions with `interface=6`. Interface 7 is interface 6
 plus who wrote a message and what it opens with: `writer`, `WRITERS`, `OPENING`,
 `opening`, `OUTPUT_WRAPPERS`, `opens_with_output` and `opens_with_tag`, and the local-path
-cut `cut_local`; a module that calls them loads sessions with `interface=7`. Every call of interface 6 behaves as it
-did.
+cut `cut_local`; a module that calls them loads sessions with `interface=7`. Interface 8
+is interface 7 plus `SkillLoad` and `SKILL_LOAD_VERSION`; a module that stores loads uses
+the version to decide when it must read every source again. Every call of interface 7
+behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
