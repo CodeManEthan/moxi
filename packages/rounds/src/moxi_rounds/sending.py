@@ -296,6 +296,12 @@ class _Session:
             thread.join(timeout=5)
         return code
 
+    def close_now(self) -> None:
+        """Close the lifeline without waiting for ssh or its readers."""
+        self.close_stdin()
+        threading.Thread(target=self.end, args=(END_WAIT_S,), daemon=True,
+                         name="rounds-lane-end").start()
+
     def left_output(self) -> bytes:
         """The output frames read but not taken yet, as one piece."""
         found = bytearray()
@@ -401,12 +407,13 @@ def _no_client(lane_name: str, lane: Mapping, exc: OSError) -> Unreachable:
                        f"install OpenSSH's client, or set ssh in [lanes.{lane_name}]")
 
 
-def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str) -> Unreachable:
+def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
+                 wait_s: float = 5.0) -> Unreachable:
     """Why the far side gave no answer, told from how the session ended: ssh could not
     reach the host, `serve` is missing there, or it failed to start, with the last lines
     ssh wrote to stderr."""
     try:
-        code = session.popen.wait(timeout=5)
+        code = session.popen.wait(timeout=wait_s)
     except subprocess.TimeoutExpired:
         code = None
     err = session.stderr_words()
@@ -582,7 +589,7 @@ class _Exchange:
             elif kind == frames.NOT_READY:
                 raise self.not_ready(value)
             elif kind == frames.REFUSED:
-                if deadline is None or preparation_by is not None:
+                if not started:
                     raise self.not_ready(value)
                 raise RoundsError(f"lane {self.name} ({self.host}): "
                                   f"{value.get('reason')}", value.get("fix"))
@@ -614,13 +621,15 @@ class PollSession:
         self.say = say or (lambda _line: None)
         self.answer_by: float | None = None
         self.placed: dict | None = None
+        self._closed = False
         try:
             self.session = _Session(session_argv(lane))
         except OSError as exc:
             raise _no_client(lane_name, lane, exc) from None
         if not self.session.send(frames.REQUEST, _json(self.request)):
             raise _unreachable(self.session, lane_name, lane,
-                               "the session ended before the polling request was sent")
+                               "the session ended before the polling request was sent",
+                               wait_s=0.0)
 
     def ask(self, now: float | None = None) -> None:
         """Send one `TRY` when none is unanswered."""
@@ -629,7 +638,7 @@ class PollSession:
         now = time.monotonic() if now is None else now
         if not self.session.send(frames.TRY):
             raise _unreachable(self.session, self.name, self.lane,
-                               "the session ended before its try was sent")
+                               "the session ended before its try was sent", wait_s=0.0)
         self.answer_by = now + float(self.lane["connect_timeout_s"]) + ANSWER_WAIT_S
 
     def read(self, until: float) -> tuple[str, object] | None:
@@ -651,10 +660,12 @@ class PollSession:
                 "again") from None
         except frames.FrameError as exc:
             raise _unreachable(self.session, self.name, self.lane,
-                               f"its polling answer can't be read: {exc}") from None
+                               f"its polling answer can't be read: {exc}",
+                               wait_s=0.0) from None
         if found is None:
             raise _unreachable(self.session, self.name, self.lane,
-                               "the session ended before its polling answer")
+                               "the session ended before its polling answer",
+                               wait_s=0.0)
         kind, payload = found
         value = _message(payload)
         if kind == frames.WAIT:
@@ -673,7 +684,8 @@ class PollSession:
             self.placed = value
             return "placed", value
         raise _unreachable(self.session, self.name, self.lane,
-                           f"a {kind} frame came where a polling answer was due")
+                           f"a {kind} frame came where a polling answer was due",
+                           wait_s=0.0)
 
     def finish(self, *, worktree: Path, output: Path, brought: object = ()) -> LaneRan:
         """Send and run after `PLACED`; the lane result."""
@@ -703,8 +715,10 @@ class PollSession:
             log.write()
 
     def close(self) -> None:
-        """Close the lifeline and end the session."""
-        self.session.end(END_WAIT_S)
+        """Close the lifeline and stop the session without delaying the local tick."""
+        if not getattr(self, "_closed", False):
+            self._closed = True
+            self.session.close_now()
 
 
 # -- the doctor's probe ------------------------------------------------------------------
