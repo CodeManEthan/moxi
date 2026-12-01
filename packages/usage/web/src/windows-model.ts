@@ -9,7 +9,7 @@ import type { DayClock } from "./calendar-model.ts";
 import type { Table } from "./chart-model.ts";
 import { niceTop } from "./chart-model.ts";
 import { costWords, countWords } from "./cost-model.ts";
-import { dateWord, seconds, whenWord } from "./days.ts";
+import { dateWord, seconds, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { ModelRow, OpenedWindow, Period, Periods, PeriodSums, Report, SessionRef, SessionRow, Window }
   from "./feed.ts";
@@ -70,20 +70,13 @@ export function pickedPeriod(periods: Periods | null, picked: string | null): Pe
 
 // --- days -----------------------------------------------------------------------------------
 
-const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-function weekdayName(day: string): string {
-  const at = Date.parse(`${day}T00:00:00Z`);
-  return Number.isNaN(at) ? day : WEEKDAY_NAMES[new Date(at).getUTCDay()];
-}
-
-/** The tab's heading: `Weekly windows, Saturday to Friday, cut at the 11:00 PM reset`. */
+/** The tab's heading: `Weekly windows, Sat to Fri, cut at the 11:00 PM reset`. */
 export function windowsHeading(periods: Periods | null, clock: DayClock ): string {
   const open = periods === null ? null : pickedPeriod(periods, null);
   const days = open === null ? [] : periodDays(open, clock);
   const opened = open === null ? null : seconds(open.opened);
   if (days.length === 0 || opened === null) return "Weekly windows";
-  return `Weekly windows, ${weekdayName(days[0])} to ${weekdayName(days[days.length - 1])}, `
+  return `Weekly windows, ${weekday(days[0], clock)} to ${weekday(days[days.length - 1], clock)}, `
     + `cut at the ${clock.clock(opened)} reset`;
 }
 
@@ -331,7 +324,7 @@ export function inspectorModel(facts: InspectorFacts, clock: DayClock ): Inspect
     const resets = seconds(period.resets_at);
     const day = resets === null ? null : clock.day(resets);
     const when = resets === null || day === null ? period.resets_at
-      : `${weekdayName(day).slice(0, 3)} ${dateWord(day, clock)} at ${clock.clock(resets)}`;
+      : `${weekday(day, clock)} ${dateWord(day, clock)} at ${clock.clock(resets)}`;
     status = period.used_percent === null ? `Closed ${when}. No plan percent kept.`
       : `Closed ${when}, at ${percentWords(period.used_percent)}.`;
   }

@@ -63,7 +63,7 @@ def local_day(page, hours_ago: float) -> str:
 def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(page):
     _panel, view = windows(page)
     expect(view.locator("[data-part=heading]")).to_have_text(
-        re.compile(rf"^Weekly windows, [A-Z][a-z]+day to [A-Z][a-z]+day, cut at the {TIME} reset$"))
+        re.compile(rf"^Weekly windows, [A-Z][a-z]{{2}} to [A-Z][a-z]{{2}}, cut at the {TIME} reset$"))
     bars = bars_of(view)
     expect(bars).to_have_count(13)
     # The open period is picked and carries its plan percent; the others are not.

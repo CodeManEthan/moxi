@@ -60,8 +60,10 @@ test("the reads name the window and the period by its times", () => {
 });
 
 test("the heading names the weekdays and the reset time of the open period", () => {
-  assert.equal(windowsHeading(periods(), UTC), "Weekly windows, Saturday to Friday, cut at the 23:00 reset");
+  assert.equal(windowsHeading(periods(), UTC), "Weekly windows, Sat to Fri, cut at the 23:00 reset");
   assert.equal(windowsHeading(null, UTC), "Weekly windows");
+  const loud = dayClock({ ...UTC, date: (at, options) => UTC.date(at, options).toUpperCase() });
+  assert.equal(windowsHeading(periods(), loud), "Weekly windows, SAT to FRI, cut at the 23:00 reset");
 });
 
 test("a bar is labelled by its first day and where it ends", () => {

@@ -2204,7 +2204,7 @@ export class UsagePage extends LitElement {
    * map's place. The map is drawn anew for each report, so a cell's focus does not
    * outlast the read it came from. */
   #heatGroup(model: HeatModel, report: Report<DayRow>, picked: ((day: string) => void) | null = null) {
-    const draw = heatDraw(model);
+    const draw = heatDraw(model, times);
     const pick = picked ?? ((day: string) => {
       const range = customRange(day, day);
       if (range !== null) holdState({ range });

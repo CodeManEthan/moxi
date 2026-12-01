@@ -7,7 +7,7 @@
 
 import type { Table } from "./chart-model.ts";
 import { costWords, countWords, sumRows } from "./cost-model.ts";
-import { addDays, dateWord, daysOf, seconds, weekday } from "./days.ts";
+import { addDays, dateWord, daysOf, noonIn, seconds, weekday } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { DayRow, Period, Periods, Report } from "./feed.ts";
 import { heatStep, heatThresholds } from "./heat-model.ts";
@@ -17,19 +17,9 @@ export interface DayClock extends Clock {
   noon(day: string): number;
 }
 
-/** A `DayClock` from the shared `Times`: a day's noon in its zone, found by
- * stepping from the day's UTC noon until the formatter names the day, then on to
- * its middle. */
+/** A `DayClock` from the shared `Times`: a day's noon in its zone (`noonIn`). */
 export function dayClock(times: Clock): DayClock {
-  return {
-    ...times,
-    noon: (day) => {
-      let at = Date.parse(`${day}T12:00:00Z`) / 1000;
-      for (let i = 0; i < 30 && times.day(at) < day; i++) at += 3600;
-      for (let i = 0; i < 30 && times.day(at) > day; i++) at -= 3600;
-      return at + 6 * 3600;
-    },
-  };
+  return { ...times, noon: (day) => noonIn(day, times) };
 }
 
 /** How many periods are read, for the calendar and Windows' bars. */

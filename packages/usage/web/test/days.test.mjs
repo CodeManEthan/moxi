@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addDays, dateWord, dayPart, dayWord, daysFrom, daysOf, isDay, monthWord, seconds, whenWord,
+  addDays, dateWord, dayPart, dayWord, daysFrom, daysOf, isDay, monthWord, noonIn, seconds, startWord, weekday,
+  whenWord,
 } from "../src/days.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
@@ -95,6 +96,33 @@ test("the words follow the zone and clock handed in, away from this browser's ow
   const moment = at("2026-11-08T21:34:00Z");
   assert.equal(whenWord(moment, "2026-11-09", kolkata), "3:04 AM");
   assert.equal(dayWord("2026-11-09", "2026-11-09", kolkata), "today");
+});
+
+test("today is the shown zone's today, in a zone a day ahead of UTC's noon", () => {
+  for (const zone of ["Pacific/Auckland", "Pacific/Kiritimati", "Pacific/Tongatapu", "Pacific/Chatham"]) {
+    const ahead = timesFor({ zone, clock: "24-hour" });
+    const today = "2026-12-01";    // a Tuesday
+    const two = noonIn(today, ahead) + 2 * 3600;
+    assert.equal(ahead.day(two), today, zone);
+    assert.equal(whenWord(two, today, ahead), "14:00", zone);
+    assert.equal(startWord(two, today, ahead), "today 14:00", zone);
+    assert.equal(weekday(today, ahead), "Tue", zone);
+    assert.equal(dayWord("2026-11-30", today, ahead), "yesterday", zone);
+    assert.equal(dayWord(today, today, ahead), "today", zone);
+  }
+});
+
+test("a day's noon is 12:00 in the shown zone, on that day", () => {
+  for (const zone of ["UTC", "America/Los_Angeles", "Asia/Dhaka", "Asia/Tokyo", "Australia/Sydney",
+                      "Pacific/Auckland", "Pacific/Kiritimati", "Asia/Kathmandu", "Pacific/Pago_Pago"]) {
+    for (const clock of ["24-hour", "12-hour"]) {
+      const times = timesFor({ zone, clock });
+      const noon = noonIn("2026-12-01", times);
+      assert.equal(times.day(noon), "2026-12-01", `${zone} ${clock}`);
+      assert.equal(times.parseTimeOfDay(times.clock(noon)), "12:00", `${zone} ${clock}`);
+    }
+  }
+  assert.ok(Number.isNaN(noonIn("soon", UTC)));
 });
 
 test("a value that is not a day can't be moved: no day is said, and nothing is thrown", () => {

@@ -49,10 +49,17 @@ export function daysOf(since: string, until: string): string[] {
     .filter((day): day is string => day !== null);
 }
 
-/** A moment at noon UTC on `day`, for a formatter's `now`: the day it names in the
- * zones the page is tested in. */
-function noonOf(day: string): string {
-  return `${day}T12:00:00Z`;
+/** `day`'s noon in the shown zone, epoch seconds: a moment inside the day there, for a
+ * formatter's `now` and for the day a period holds. Found by stepping from the day's UTC
+ * noon an hour at a time until the formatter names the day, then moving to 12:00 by the
+ * time it reads. NaN when `day` is not a day. */
+export function noonIn(day: string, clock: Clock): number {
+  if (!isDay(day)) return NaN;
+  let at = Date.parse(`${day}T12:00:00Z`) / 1000;
+  for (let i = 0; i < 30 && clock.day(at) < day; i++) at += 3600;
+  for (let i = 0; i < 30 && clock.day(at) > day; i++) at -= 3600;
+  const [hours, minutes] = clock.parseTimeOfDay(clock.clock(at)).split(":").map(Number);
+  return at - (hours * 60 + minutes - 12 * 60) * 60;
 }
 
 /** A date alone: `Oct 10` this year, `2025-10-10` another. */
@@ -60,26 +67,32 @@ export function dateWord(day: string, clock: Clock): string {
   return clock.date(day);
 }
 
+/** A month's name (`YYYY-MM`), as the formatter's date names it: `Oct`; empty when it
+ * is not a month. */
+export function monthName(month: string, clock: Clock): string {
+  const found = /^(\d{4})-(\d{2})$/.exec(month);
+  if (found === null || Number(found[2]) < 1 || Number(found[2]) > 12) return "";
+  return clock.date(`${month}-15`, { now: `${month}-15T12:00:00Z` }).split(" ")[0] ?? "";
+}
+
 /** A month (`YYYY-MM`) alone: `Oct 2026`. */
 export function monthWord(month: string, clock: Clock): string {
-  const found = /^(\d{4})-(\d{2})$/.exec(month);
-  if (found === null || Number(found[2]) < 1 || Number(found[2]) > 12) return month;
-  const name = clock.date(`${month}-15`, { now: `${month}-15T12:00:00Z` }).split(" ")[0];
-  return name === undefined || name === "" ? month : `${name} ${found[1]}`;
+  const name = monthName(month, clock);
+  return name === "" ? month : `${name} ${month.slice(0, 4)}`;
 }
 
 /** A day's weekday: `Wed`; the day as given when it is not a day. */
 export function weekday(day: string, clock: Clock): string {
   if (!isDay(day)) return day;
   const before = addDays(day, -2);
-  return before === null ? day : clock.date(day, { now: noonOf(before), words: true });
+  return before === null ? day : clock.date(day, { now: noonIn(before, clock), words: true });
 }
 
 /** A day against `today`: `today`, `yesterday`, `tomorrow`, the weekday within six days
  * either side (`Wed`), else the date (`Nov 3`). */
 export function dayWord(day: string, today: string, clock: Clock): string {
   if (!isDay(day) || !isDay(today)) return dateWord(day, clock);
-  return clock.date(day, { now: noonOf(today), words: true });
+  return clock.date(day, { now: noonIn(today, clock), words: true });
 }
 
 /** A moment's day as its words carry it: null on `today`'s date, where the time stands
@@ -98,7 +111,7 @@ export function dayPart(at: number, today: string | null, clock: Clock): string 
  */
 export function whenWord(at: number, today: string | null, clock: Clock, named = false): string {
   if (today === null) return clock.clock(at);
-  return clock.near(at, { now: noonOf(today), words: true, sayToday: named });
+  return clock.near(at, { now: noonIn(today, clock), words: true, sayToday: named });
 }
 
 /**
@@ -108,7 +121,7 @@ export function whenWord(at: number, today: string | null, clock: Clock, named =
  */
 export function startWord(at: number, today: string | null, clock: Clock): string {
   if (today === null) return clock.clock(at);
-  return clock.near(at, { now: noonOf(today), words: true, sayToday: true });
+  return clock.near(at, { now: noonIn(today, clock), words: true, sayToday: true });
 }
 
 /** A span of time, short and never more than it is: `16 h 51 m`, `40 m`, `2 d 3 h`,
