@@ -9,6 +9,10 @@ import test. On top of it a reader pays for projects' read API: importing it (wh
 for a module whose announcement is one line. The two kinds of run alternate in one loop
 and the test compares the fastest of each, so load that comes and goes during the test
 falls on both sides alike and the least-disturbed run of each is what is compared.
+
+A child a test starts carries the run's variables, so its first write loads the core's
+write guard. That is the core's part: each child makes one write into the test's tmp
+before projects' part begins, in both kinds of timed run alike.
 """
 
 from __future__ import annotations
@@ -41,10 +45,17 @@ def _env() -> dict[str, str]:
     return dict(os.environ)
 
 
-def test_the_reads_add_only_projects_sqlite3_and_the_store_helper(golden_copy):
+def _core_write(tmp_path) -> str:
+    """Code that makes one write into the test's tmp, so the core's guard is loaded
+    before projects' part is measured."""
+    return f"open({str(tmp_path / 'core-write')!r}, 'w').close(); "
+
+
+def test_the_reads_add_only_projects_sqlite3_and_the_store_helper(golden_copy, tmp_path):
     path = os.path.join(golden_copy, "alpha", "src")
     code = ("import sys; import moxi.paths; from moxi import modules; "
-            "assert modules.available('projects'); before = set(sys.modules); "
+            "assert modules.available('projects'); " + _core_write(tmp_path)
+            + "before = set(sys.modules); "
             + READS.format(path=path) + "; "
             "print(' '.join(sorted(set(sys.modules) - before)))")
     done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
@@ -86,8 +97,9 @@ def test_projects_part_of_the_hook_path_stays_under_its_budget(golden_copy, tmp_
     (info / "entry_points.txt").write_text("[moxi.modules]\nhookcost = moxi_hookcost.module\n")
     hook = (f"import sys; sys.path.insert(0, {str(site)!r}); import moxi.paths; "
             "from moxi import modules; assert modules.available({name!r}); ")
-    floor = hook.format(name="hookcost") + "assert modules.load('hookcost').ok"
-    reads = hook.format(name="projects") + READS.format(
+    core = _core_write(tmp_path)
+    floor = hook.format(name="hookcost") + core + "assert modules.load('hookcost').ok"
+    reads = hook.format(name="projects") + core + READS.format(
         path=os.path.join(golden_copy, "alpha", "src"))
     env = _env()
     read_ms, floor_ms = _fastest_ms(reads, floor, env)

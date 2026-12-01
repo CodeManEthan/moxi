@@ -2651,6 +2651,7 @@ moxi	packages/moxi/src/moxi/paths.py	"""`path` with a leading `~` expanded from 
 moxi	packages/moxi/src/moxi/paths.py	-	name	ANCHOR_HOME	ANCHOR_HOME_ENV
 moxi	packages/moxi/src/moxi/paths.py	-	name	DEVICE	DEVICE_ENV
 moxi	packages/moxi/src/moxi/paths.py	-	name	HOME	HOME_ENV
+moxi	packages/moxi/src/moxi/_guard.py	if any(name in _OS.environ for name in _RUN_SIGNALS):	keep	environ	environ
 moxi	packages/moxi/src/moxi/_guard.py	return _OS.environ.get(REAL_SUPERVISOR_ENV) == "1"	keep	environ	environ
 moxi	packages/moxi/src/moxi/_guard_impl.py	"""The account's inputs as a mapping the resolvers read: on Linux and macOS `HOME` at	keep	HOME	HOME
 moxi	packages/moxi/src/moxi/_guard_impl.py	env = {"HOME": home}	keep	HOME	HOME

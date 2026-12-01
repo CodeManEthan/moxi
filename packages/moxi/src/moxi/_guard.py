@@ -2,7 +2,8 @@
 
 Importing the core takes its start snapshot before this module installs one dormant
 audit hook. The hook imports the resolver and refusal code only for an event that can
-write, or before a child process inherits the clean process's real-place set.
+write while something says a pytest run may be active (``_no_run_signal``), or before a
+child process inherits the clean process's real-place set.
 
 This module deliberately uses only modules the core already loaded. In particular,
 ``json``, ``dataclasses`` and the guard implementation stay out of a plain core import.
@@ -77,6 +78,20 @@ def _may_write(event: str, args: tuple) -> bool:
     return isinstance(flags, int) and bool(flags & write_flags)
 
 
+#: The variables whose presence says a pytest run may be active (``moxi.paths``'s
+#: run detector reads the same three).
+_RUN_SIGNALS = ("PYTEST_CURRENT_TEST", "PYTEST_VERSION", _mark.TEST_RUN_PID_ENV)
+
+
+def _no_run_signal() -> bool:
+    """Whether nothing says a pytest run may be active: none of ``_RUN_SIGNALS`` is set
+    and no pytest frame is on a stack. The judge refuses nothing then, so a write is not
+    judged and does not load the judging half."""
+    if any(name in _OS.environ for name in _RUN_SIGNALS):
+        return False
+    return not _mark.pytest_frame()
+
+
 def _implementation():
     """Load and initialize the judging half against the first-import snapshot."""
     global _IMPLEMENTATION, _LOADING_THREAD
@@ -106,6 +121,8 @@ def _audit(event: str, args: tuple) -> None:
     if (caller.f_globals.get("__name__") in ("_frozen_importlib_external",
                                               "importlib._bootstrap_external")
             and caller.f_code.co_name in ("_write_atomic", "set_data")):
+        return
+    if event != "subprocess.Popen" and _no_run_signal():
         return
     implementation = _implementation()
     if implementation is None:

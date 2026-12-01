@@ -188,6 +188,32 @@ def test_importing_the_core_stays_light_and_its_first_real_write_is_refused(root
     assert target.read_text() == "sentinel\n"
 
 
+WRITES_WITH_NO_RUN_THEN_STARTS_A_CHILD = """\
+import os, sqlite3, subprocess, sys
+import moxi
+from pathlib import Path
+Path(sys.argv[1], "plain.txt").write_text("written\\n")
+sqlite3.connect(os.path.join(sys.argv[1], "store.db")).close()
+after_writes = "moxi._guard_impl" in sys.modules
+env = dict(os.environ)
+subprocess.run([sys.executable, "-c", "pass"], env=env, check=True)
+import json
+print(json.dumps({"after_writes": after_writes,
+                  "after_child": "moxi._guard_impl" in sys.modules,
+                  "handed": "MOXI_REAL_PLACES" in env}))
+"""
+
+
+def test_a_process_with_no_run_writes_without_loading_the_judge(root):
+    """With no run variable and no pytest frame, writes leave the judging half unloaded;
+    starting a child still loads it and hands the child the real set."""
+    work = root / "work"
+    work.mkdir()
+    found = child(WRITES_WITH_NO_RUN_THEN_STARTS_A_CHILD, built(**stand_in(root)),
+                  str(work))
+    assert found == {"after_writes": False, "after_child": True, "handed": True}
+
+
 @POSIX
 def test_a_child_that_imports_pytest_and_runs_none_writes_a_real_place(root):
     found = child(IMPORTS_PYTEST, built(**stand_in(root)))
