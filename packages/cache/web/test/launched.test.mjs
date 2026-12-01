@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   caseOf, factOf, KEEP_ALIVE_DUE, keepAliveOf, KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, keepWarmLine, keepWarmStateOf,
   launchOf, leadOf, NEXT_KEEP_ALIVE, OtherRead, parseKeepWarms, parseLaunched, RUNNING_PATH, RUNNING_TOPIC, STATE_PATH,
@@ -10,7 +12,7 @@ import * as sessions from "../../../sessions/web/src/running.ts";
 
 const iso = (at) => new Date(at * 1000).toISOString();
 const NOW = Date.parse("2026-11-10T19:09:00Z") / 1000;
-const hhmm = (at) => iso(at).slice(11, 16);
+const hhmm = timesFor({ zone: "UTC", clock: "24-hour" }).clock;
 
 /** One entry of launcher's `/api/running`, in its declared shape. */
 const entry = (request, session, extra = {}) => ({
@@ -18,7 +20,7 @@ const entry = (request, session, extra = {}) => ({
   where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" },
   started_at: iso(NOW - 3600), model: "opus", effort: "high",
   cache: { state: "warm", until: iso(NOW + 780), estimated: false },
-  waits: null, covered: false, coverable: null,
+  waits: null, covered: false,
   activity: { at: iso(NOW - 60), by: "agent", text: "Done." },
   ...extra,
 });
@@ -126,13 +128,6 @@ test("the next keep-alive: its time, due once the time has come, and nothing whe
   assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: "soon" }), NOW, hhmm), null);
   assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: 1_790_000_000 }), NOW, hhmm), null);
   assert.deepEqual([NEXT_KEEP_ALIVE, KEEP_ALIVE_DUE], ["next keep-alive", "due"]);
-});
-
-test("what launcher says a press would do is not read: the loud launch is the same without it", () => {
-  const loud = one({ waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } });
-  assert.equal("coverable" in loud, false);
-  assert.deepEqual(loud, one({ waits: { kind: "agents", count: 2 } }));
-  assert.equal(caseOf(loud), "uncovered");
 });
 
 test("launcher's state of each launch: its keep-warm by request and session", () => {

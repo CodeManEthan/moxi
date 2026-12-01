@@ -32,6 +32,7 @@ from typing import Any
 
 from moxi_sessions.api import UNKNOWN
 
+from . import harnesses
 from . import mark as listener
 
 #: Where the marks in force were read from.
@@ -105,11 +106,11 @@ class MarkState:
                 continue
             limit = (f"{p.threshold:,}" if p.threshold is not UNKNOWN
                      else f"threshold unknown: {p.reason}")
-            state = p.state if p.fired_at is None else f"fired {_utc(p.fired_at)}"
+            state = p.state if p.fired_at is None else f"fired {_moment(p.fired_at)}"
             out.append(f"{p.purpose}: {p.mark} at {limit}, {state}")
         for agent_id, purposes in sorted(self.agents.items()):
             for name, at in sorted(purposes.items()):
-                out.append(f"agent {agent_id}: {name} fired {_utc(at)}")
+                out.append(f"agent {agent_id}: {name} fired {_moment(at)}")
         out.append(f"marks from {self.marks_from}")
         return out
 
@@ -245,6 +246,7 @@ def _reader_calls(sessions: Any, source: Any, *, own_chain_only: bool) -> list:
 def session_restart_point(session_id: str, *, agent_id: str | None = None,
                           harness: str | None = None,
                           env: Mapping[str, str] | None = None,
+                          session_roots: Mapping[str, Any] | None = None,
                           marks: Any = None) -> SessionPoint:
     """The restart point of `session_id`, or of its agent `agent_id`, worked out from its
     own calls. `harness` is `claude`, `codex` or `opencode`; None asks each, and a session
@@ -258,7 +260,8 @@ def session_restart_point(session_id: str, *, agent_id: str | None = None,
 
     if harness is not None and harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness ({', '.join(HARNESSES)})")
-    source, held_by, why = _source(sessions, session_id, harness)
+    source, held_by, why = _source(
+        sessions, session_id, harness, session_roots=session_roots)
     if source is None:
         return SessionPoint(session_id, None, agent_id, reason=why, found=False)
     if agent_id is not None:
@@ -303,7 +306,7 @@ def _live_marks(session_id: str) -> dict[str, str | None] | None:
 def _record(session_id: str, harness: str | None,
             env: Mapping[str, str] | None) -> tuple[dict | None, str | None, str | None]:
     """The session's fired-purposes file: (document, path, harness)."""
-    for name in ((harness,) if harness else ("claude", "codex", "opencode")):
+    for name in ((harness,) if harness else harnesses.SESSIONS):
         path = listener.state_file(name, session_id, env)
         if path is None:
             continue
@@ -328,13 +331,15 @@ def _in_force(session_id: str, doc: dict | None,
 
 
 def mark(session_id: str, *, harness: str | None = None,
-         env: Mapping[str, str] | None = None, live: bool = True) -> MarkState:
+         env: Mapping[str, str] | None = None, live: bool = True,
+         session_roots: Mapping[str, Any] | None = None) -> MarkState:
     """The main session's marks in force, their thresholds, its current context and each
     purpose's state; its agents' fired purposes. `live=False` skips asking turns for the
     session's own stamps. Raises `moxi.config.ConfigError` when a config can't be read."""
     from .context import context
 
-    ctx = context(session_id, harness=harness, env=env)
+    ctx = context(session_id, harness=harness, env=env,
+                  session_roots=session_roots)
     held_by = ctx.harness or harness
     doc, path, file_harness = _record(session_id, held_by, env)
     held_by = held_by or file_harness
@@ -347,6 +352,7 @@ def mark(session_id: str, *, harness: str | None = None,
     model = ctx.model
     wanted_marks = sorted({m for m in (notice, crossing) if m != OFF})
     live_point = (session_restart_point(session_id, harness=held_by, env=env,
+                                        session_roots=session_roots,
                                         marks=wanted_marks) if wanted_marks else None)
     purposes = []
     for name, wanted in ((listener.NOTICE, notice), (listener.CROSSING, crossing)):
@@ -457,10 +463,10 @@ def sweep(*, now: float, marks_days: float, ceiling_days: float,
     return Swept(swept_marks, swept_ceiling, kept, tuple(problems), swept_stops)
 
 
-def _utc(epoch: float) -> str:
-    import datetime
+def _moment(epoch: float) -> str:
+    from moxi import times
 
-    return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%d %H:%MZ")
+    return times.moment(epoch)
 
 
 __all__ = ["MarkState", "PurposeState", "SessionPoint", "Fired", "Swept", "mark",

@@ -4,17 +4,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { parseRates } from "../src/cost.ts";
 import { KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, OtherRead, parseKeepWarms, parseLaunched, UNLESS_KEPT }
   from "../src/launched.ts";
 import { Arrivals, isLoud, keep, NO_OTHERS, openedModel, pageModel, rowModel } from "../src/model.ts";
+import { setHarnessWords } from "../src/words.ts";
 
 const iso = (at) => new Date(at * 1000).toISOString();
-const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slice(11, 19), day: (at) => iso(at).slice(0, 10) };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
 const NOW = at("2026-11-10T19:09:00");
 const SONNET = "claude-sonnet-4-5";
+setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
 
 /** A clock record whose last request was `ago` seconds before now. */
 const row = (session, ago, extra = {}) => ({ session, harness: "claude", kind: "warm", last_request: NOW - ago, ttl: 3600,
@@ -25,7 +29,7 @@ const entry = (request, session, ago, extra = {}) => ({
   where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" },
   started_at: iso(NOW - 7200), model: "sonnet", effort: "high",
   cache: { state: "warm", until: iso(NOW - ago + 3600), estimated: false },
-  waits: null, covered: false, coverable: null, activity: null, ...extra,
+  waits: null, covered: false, activity: null, ...extra,
 });
 const launched = (entries) => parseLaunched({ state: "up", detail: null, count: entries.length, sessions: entries });
 const states = (list) => parseKeepWarms({ state: "up", detail: null, refused: null, sessions: list.map(([request, session, keepWarm]) =>
@@ -56,9 +60,9 @@ test("a launched row is named by its launch where none was typed, and placed whe
 test("launcher's case wins while cache's clock counts the row warm", () => {
   const facts = others({ launched: launched([
     entry("r-1", "s1", 600, { waits: { kind: "agents", count: 1 }, covered: true }),
-    entry("r-2", "s2", 600, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } }),
+    entry("r-2", "s2", 600, { waits: { kind: "agents", count: 2 } }),
     entry("r-3", "s3", 600, { cache: { state: "warm", until: iso(NOW + 3000), estimated: true } }),
-    entry("r-4", "s4", 4000, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } }),
+    entry("r-4", "s4", 4000, { waits: { kind: "agents", count: 2 } }),
   ]), usage: usageOf({ "claude/s1": 412_000, "claude/s2": 655_000, "claude/s4": 100_000 }) });
   const draw = (session, ago) => rowModel(row(session, ago), NOW, new Map(), TODAY, false, UTC, facts);
   const covered = draw("s1", 600);
@@ -115,7 +119,7 @@ test("the loud row leads the warm group; the rest keep their order", () => {
   const arrivals = new Arrivals();
   arrivals.names({ state: "up", sessions: clocks.map((one) => ({ session: one.session, harness: "claude" })) });
   const input = { feed, kept: keep(null, feed, NOW), now: NOW, names: { answer: null, failed: false }, arrivals, nowMs: 0,
-                  waitedMs: 0, opened: new Set(), untimedShown: false, clock: UTC };
+                  waitedMs: 0, opened: new Set(), untimedShown: false, times: UTC };
   const order = (model) => model.groups.map((group) => group.rows.map((one) => one.session));
   assert.deepEqual(order(pageModel(input)), [["soon", "loud", "later"], ["gone"]]);
   const loud = others({ launched: launched([entry("r-1", "loud", 600, { waits: { kind: "agents", count: 2 } })]) });
@@ -160,7 +164,7 @@ test("a topic value of launcher's whose state is not up leaves no piece of its l
   // launcher publishes its gather's failure on both topics as `state: "error"` and no sessions
   let changes = 0;
   const changed = () => { changes += 1; };
-  const loud = entry("r-1", "s1", 600, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } });
+  const loud = entry("r-1", "s1", 600, { waits: { kind: "agents", count: 2 } });
   const runningRead = new OtherRead(async () => ({ status: 200, data: { state: "up", detail: null, count: 1, sessions: [loud] } }),
                                     parseLaunched, changed);
   const stateRead = new OtherRead(async () => ({ status: 200, data: { state: "up", detail: null, refused: null,

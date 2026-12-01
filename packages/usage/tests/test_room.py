@@ -64,21 +64,13 @@ def put(*found, now=NOW):
 
 @pytest.fixture
 def india():
-    """The machine's zone pinned to UTC+05:30 for one test, so a local time reads the
-    same on every machine and differs from UTC by more than whole hours."""
-    if not hasattr(time, "tzset"):
-        pytest.skip("the process's zone can be pinned only where time.tzset exists")
-    before = os.environ.get("TZ")
-    os.environ["TZ"] = "Asia/Kolkata"
-    time.tzset()
-    try:
-        yield
-    finally:
-        if before is None:
-            del os.environ["TZ"]
-        else:
-            os.environ["TZ"] = before
-        time.tzset()
+    """The shown zone pinned to UTC+05:30, on a 24-hour clock, for one test, so a
+    shown time reads the same on every machine and differs from UTC by more than
+    whole hours."""
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "24-hour")
+    yield
 
 
 def ask(harness, rule, now=NOW):
@@ -329,6 +321,16 @@ def test_a_window_that_has_reset_is_under_however_old_the_reading_is():
     assert "under its pace of 2.8" in paced.why
 
 
+def test_a_window_no_longer_reported_still_counts_as_reset_room():
+    put(codex(100.0, 300, NOW - HOUR, NOW - 2 * HOUR),
+        codex(20.0, 10080, NOW + DAY, NOW - MIN))
+    answer = ask("codex", {"marks": [percent("5h", 90)]})
+    assert answer.has_room is True and answer.reason == "under"
+    assert answer.age_s is UNKNOWN
+    assert answer.windows[0].state == "reset" and answer.windows[0].over is False
+    assert "counts as 0%" in answer.why
+
+
 def test_a_window_with_no_reading_is_unread_and_names_the_history():
     five = ask("claude", {"marks": [percent("5h", 90)]})
     assert five.reason == "unread" and five.has_room is False and five.window == "5h"
@@ -473,10 +475,11 @@ def test_room_is_on_usage_interface_6():
     from moxi_usage import api, module
     from moxi_usage import windows as window_names
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
     found = modules.load("usage", interface=6)
     assert found.ok and found.api is api
-    assert not modules.load("usage", interface=7).ok
+    assert modules.load("usage", interface=7).ok
+    assert modules.load("usage", interface=8).ok
     assert api.room is limits.room
     assert api.windows is window_names.windows
     assert api.rule is limits.rule and api.check_rule is limits.check_rule

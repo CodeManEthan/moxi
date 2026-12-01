@@ -110,6 +110,16 @@ and `moxi loadout status` says what has drifted.
     agents folder is refused, since only Codex reads one; move it aside instead. `moxi loadout move-aside PATH`
     moves one under `displaced/` and prints the command that puts it back; a move across
     volumes that copies it whole but removes it only partly says so, naming the copy.
+13. `status --json` also gives the skills Codex brings itself, as `codex_skills`: each
+    folder holding a `SKILL.md` under `skills/.system` in Codex's home (`$CODEX_HOME`,
+    else `.codex` in your home folder), with its `name`, its `path` and the
+    `description` its `SKILL.md` gives (null when it gives none that reads). That folder
+    is Codex's own, laid out by Codex; loadout only reads it. When it is absent (Codex
+    not run yet), empty, or laid out another way, nothing is given for it: an entry that
+    isn't a folder holding `SKILL.md` is left out. They are Codex's, not loadout's: the
+    text and the exit code leave them out, and a status scoped to a project section or
+    to one item gives none. `/api/status` and the page's `/api/view` give them the same
+    way.
 
 ## Install
 
@@ -134,7 +144,7 @@ the `moxi` command and lists the other modules.
 The loadout folder is the `source` setting (`moxi config set loadout source DIR`); empty,
 it is a folder in loadout's data directory (`moxi paths loadout`). Setup writes an example
 manifest into an empty folder, every item commented out; the same file is
-[`example/loadout.toml`](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.5/packages/loadout/src/moxi_loadout/example/loadout.toml)
+[`example/loadout.toml`](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.6/packages/loadout/src/moxi_loadout/example/loadout.toml)
 in the package. Take the `#` off an item, put the item's files in the folder
 (`skills/<name>/SKILL.md`, `agents/<name>.md` or `agents/<name>.toml`, `global.md`), then run
 `moxi loadout install`.
@@ -289,4 +299,4 @@ shell's gateway, so the phone doesn't reach it.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.5/packages/loadout/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.6/packages/loadout/LICENSE).

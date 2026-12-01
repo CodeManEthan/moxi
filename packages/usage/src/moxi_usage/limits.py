@@ -26,7 +26,9 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
 * **Age.** `age_s` is the time since those figures were last reported, not since they
   were first read. It is `now` minus the latest `seen_at` (or `observed_at`, when
   `seen_at` was not set) among the window's readings of the winning percent and reset.
-  The pick, the periods and the projection stay on `observed_at`.
+  The exception is a reset window the latest reading of the same limit no longer
+  reports: its `age_s` is `UNKNOWN`. The pick, the periods and the projection stay on
+  `observed_at`.
 * **States.** `fresh`, `reset` or `unavailable`, the last two with a reason: no
   `resets_at` is `reset` (the harness reports none just after a five-hour reset), `now`
   at or past `resets_at` is `reset`, no percent is `unavailable` (a reading with neither,
@@ -80,12 +82,13 @@ import os
 import re
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from moxi_sessions.api import UNKNOWN
 
+from . import harnesses
 from . import readings as store
 from .readings import CLAUDE, CODEX, FIVE_HOUR, SEVEN_DAY, Reading
 # The row states, labels and main limits live in `windows`, which the status line segment
@@ -98,7 +101,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("moxi.usage")
 
-HARNESSES = (CLAUDE, CODEX)
+HARNESSES = harnesses.LIMITS
 
 #: Seconds turns' Codex pull may take.
 PULL_TIMEOUT = 3.0
@@ -120,6 +123,8 @@ _WORDS = re.compile(r"[_-]|(?<=[a-z])(?=[A-Z])")
 _MTIME_SLACK = 60.0
 
 NO_TURNS = "turns is not installed"
+NOT_REPORTED = ("not reported since the last reading: newer readings of this limit "
+                "name no such window")
 
 
 # --- results --------------------------------------------------------------------------
@@ -136,6 +141,8 @@ class Row:
     winning figures were first read. `seen_at` is when a harness last reported them, and
     `age_s` is `now` minus that time: the latest `seen_at`, or `observed_at` where
     `seen_at` was not set, among this window's readings of the winning percent and reset.
+    The exception is a reset window the latest reading of the same limit no longer
+    reports: its `age_s` is `UNKNOWN`.
     `full_at` is the projection's time the window reaches 100%, None with `projection`
     saying why there is none; `fit` counts the readings it fitted. `opened` is when the
     window started, None when the readings cannot say (module doc). `reason` and `note`
@@ -339,7 +346,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     cannot be read.
     """
     if harness is not None and harness not in HARNESSES:
-        raise ValueError(f"{harness!r} is not a harness with limits; use claude or codex")
+        raise ValueError(f"{harness!r} is not a harness with limits; use {' or '.join(HARNESSES)}")
     from .settings import current
 
     now = time.time() if now is None else float(now)
@@ -409,7 +416,7 @@ def _window_readings(harness: str, limit_id: str, minutes: int, *, now: float,
     None where `window()` answers None. Opens the store only when it exists and writes
     nothing."""
     if harness not in HARNESSES:
-        raise ValueError(f"{harness!r} is not a harness with limits; use claude or codex")
+        raise ValueError(f"{harness!r} is not a harness with limits; use {' or '.join(HARNESSES)}")
     from moxi.store import StoreError, StoreTooNew, connect
 
     from .settings import current
@@ -570,6 +577,13 @@ def harness_rows(harness: str, found: list[Reading], *, now: float, days: float,
         by_window.setdefault(reading.window, []).append(reading)
     rows = [window_row(harness, group, now=now, projection_minutes=projection_minutes)
             for group in by_window.values()]
+    newest: dict[str, float] = {}
+    for reading in found:
+        newest[reading.limit_id] = max(newest.get(reading.limit_id, float("-inf")),
+                                       _reported_at(reading))
+    rows = [replace(row, reason=NOT_REPORTED, age_s=UNKNOWN)
+            if row.state == RESET and row.seen_at < newest[row.limit_id] else row
+            for row in rows]
     main = MAIN_LIMIT[harness]
     for minutes in (FIVE_HOUR, SEVEN_DAY):
         if (harness, main, minutes) not in by_window:
@@ -933,17 +947,13 @@ def iso(epoch: Any) -> Any:
 
 
 def format_reset(epoch: Any, now: float) -> str:
-    """Local wall time, as coarse as the distance allows: `18:20` today, `Fri 09:00`
-    within the week, `Nov 06 09:00` beyond it; `unknown` for None or `UNKNOWN`."""
+    """A reset in the shown zone and clock: `18:20` today, `Fri Nov 13 09:00` in the
+    coming week, `Nov 4 19:12` beyond it; `unknown` for None or `UNKNOWN`."""
     if epoch is None or epoch is UNKNOWN:
         return "unknown"
-    when = datetime.fromtimestamp(epoch)
-    today = datetime.fromtimestamp(now)
-    if when.date() == today.date():
-        return when.strftime("%H:%M")
-    if abs((when - today).days) < 7:
-        return when.strftime("%a %H:%M")
-    return when.strftime("%b %d %H:%M")
+    from moxi import times
+
+    return times.near(epoch, now=now)
 
 
 # --- a limit rule ---------------------------------------------------------------------
@@ -1533,7 +1543,7 @@ def _headroom(item: WindowRoom) -> float:
 
 def _why(harness: str, deciding: WindowRoom, *, reason: str, has_room: bool,
          days: float, now: float) -> str:
-    """The answer in one line. A time in it is the machine's local time; the fields
+    """The answer in one line. A time in it is in the shown zone and clock; the fields
     keep UTC."""
     window = deciding.window
     if reason == "at-mark":
@@ -1610,5 +1620,6 @@ def _room_answer(harness: str, *, has_room: bool, reason: str,
 __all__ = ["limits", "window", "readings", "current", "Limits", "Window", "Readings", "Pace",
            "Current", "Row", "Pull", "pick", "row_state",
            "project", "period", "opened", "label", "dollars", "harness_rows", "window_row",
-           "FRESH", "RESET", "UNAVAILABLE", "Rule", "LimitMark", "RuleError", "rule",
+           "FRESH", "RESET", "UNAVAILABLE", "NOT_REPORTED", "Rule", "LimitMark",
+           "RuleError", "rule",
            "check_rule", "room", "Room", "WindowRoom"]

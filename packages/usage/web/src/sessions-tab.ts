@@ -11,8 +11,10 @@
 //                                 checked
 //   table[data-table=sessions-tab] the rows: a check, the name, the project or folder, the
 //                                 start, how long it was active, requests, output, context
-//                                 and cost with bars, and with cache's records Cache and To
-//                                 resume; in a box of their own, only those in view drawn
+//                                 (with a tick at each of the session's own restart marks
+//                                 and `past 2×` naming the highest passed) and cost with
+//                                 bars, and with cache's records Cache and To resume; in a
+//                                 box of their own, only those in view drawn
 //   div[data-part=more]           `Load more` while sessions are left to read
 //
 // The list reads 500 rows at a time: the next page is read as the rows drawn near the end
@@ -32,7 +34,7 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 
-import { api, gateway, installed, readLater, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, gateway, installed, readLater, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { addressPath, sessionAddress } from "./address-model.ts";
 import { CLOCKS_PATH, CLOCKS_TOPIC, parseClocks } from "./cache-model.ts";
@@ -287,7 +289,7 @@ export class SessionsTab {
     return tabTable({
       rows: this.#shown(facts, scope), by: this.by, today: facts.today, projects: facts.projects, home: facts.home,
       running: scope === "running", launched: facts.launched ?? null, clocks: this.#clockValue(),
-      now: this.#clocks?.now() ?? Date.now() / 1000, checked: this.checked,
+      now: this.#clocks?.now() ?? Date.now() / 1000, checked: this.checked, clock: times,
     });
   }
 
@@ -435,7 +437,7 @@ export class SessionsTab {
     const chips = chipsModel({ scope, range: facts.state.range, opened, running: facts.launched, counts });
     const count = scope === "running" ? table.rows.length : list?.value?.count ?? null;
     const said = sentence({ scope, count, lead: facts.lead ?? null, opened, range: facts.state.range, today: facts.today,
-                            state: facts.state, find: this.#sent, by: this.by, home: facts.home });
+                            state: facts.state, find: this.#sent, by: this.by, home: facts.home, clock: times });
     const stale = list?.stale === true;
     const waiting = (list?.loading === true || stale) && this.#waited.waitedMs() >= READING_AFTER_MS;
     const harness = line?.harness ?? null;
@@ -550,7 +552,10 @@ export class SessionsTab {
       case "context":
         return row.context === null ? nothing : html`<span class="bar" title=${row.context.title ?? nothing}>${
           row.context.window === null ? nothing : html`<moxi-ui-meter value=${row.context.tokens} max=${row.context.window}
-            label=${row.context.title ?? "Context"}></moxi-ui-meter>`}<span>${row.context.words}</span></span>`;
+            tick=${row.context.ticks ?? nothing} tone=${row.context.warn ? "warn" : nothing}
+            label=${row.context.title ?? "Context"}></moxi-ui-meter>`}<span>${row.context.words}</span>${
+          row.context.past === null ? nothing : html`<span class=${row.context.warn ? "past warn" : "past"}
+            data-part="past">${row.context.past}</span>`}</span>`;
       case "cost":
         return html`<span class="bar"><moxi-ui-meter value=${row.cost.fraction} max="1" tone="faint"
           label="Cost against the dearest row"></moxi-ui-meter><span>${row.cost.words}</span>${row.cost.why === null ? nothing
@@ -574,12 +579,15 @@ export const SESSIONS_TAB_STYLES = css`
   .stab .scroll.tabrows { max-height: ${TAB_ROW.box}px; overflow: auto; scroll-padding-top: 32px; }
   .stab .scroll.tabrows.stale { opacity: 0.6; }
   .stab .scroll.tabrows thead th { position: sticky; top: 0; z-index: 1; background: var(--moxi-bg); }
+  .stab .scroll.tabrows th:first-child, .stab .scroll.tabrows td:first-child { padding-left: 8px; }
   .stab tbody tr { white-space: nowrap; }
   .stab .filt { margin: 0; }
   .stab tbody tr.on td { background: var(--moxi-bg-raised); }
   .stab tbody tr.on:focus-visible { outline: 1px solid var(--moxi-border-strong); outline-offset: -1px; }
   .stab .chk { margin: 0 8px 0 0; vertical-align: middle; }
   .stab .bar { display: inline-flex; align-items: center; gap: 6px; --moxi-meter-width: 56px; }
+  .stab .past { color: var(--moxi-text-dim); }
+  .stab .past.warn { color: var(--moxi-warn); font-weight: 600; }
   /* On a phone the table drops Started, Active, Requests and Output, and the session's
      name and its project wrap, so a row shows the session and its cost without scrolling. */
   @media (max-width: 720px) {

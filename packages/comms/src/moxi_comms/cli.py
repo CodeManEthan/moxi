@@ -5,16 +5,21 @@
                                          [--reply-to ID] [--audience NAME] [--held]
                                          [--interrupt] [--expires DURATION|never]
                                          [--new] [--new-name] [--check]
+                                         [--ask SENTENCE]... [--asks REF,...]
+                                         [--on ROUND|PROJECT]
     moxi comms reply <message-id> "text"      [--posture none|optional|once|open]
                                          [--cap N | --no-cap] [--standing]
                                          [--audience NAME] [--held] [--interrupt]
                                          [--expires DURATION|never] [--check]
+                                         [--ask SENTENCE]... [--asks REF,...]
+                                         [--on ROUND|PROJECT]
     moxi comms remove <message-id>            [--json]
     moxi comms agents                         [--seats | --json]
     moxi comms history <identity>             [--limit N]
     moxi comms help [<term>]
     moxi comms whois <name>
     moxi comms explain <identity> [<message-id>]
+    moxi comms notices [--json | --resolve MESSAGE-ID RECIPIENT --as NAME]
     moxi comms cache [<name> | <session-id>] ...   (the policy's cache callers only)
     moxi comms doctor
     moxi comms migrate [--dry-run]
@@ -104,6 +109,15 @@ Send boundary, enforced here:
     nominates candidate asks; the verb decides on its own read of the record, and every
     read that fails lets the send through with a NOTE. This refusal never applies to the
     exempt sender; the cold-cache hold below holds the operator's message like anyone's.
+  * questions (`asks.py`): `--ask SENTENCE` (any number), `--asks REF,...` and `--on
+    ROUND|PROJECT` name the questions a message puts to the user, which the module that
+    answers `moxi.comms.asks` checks before the post and records after it. Without such
+    a module, or with `[asks] person_answers = "off"`, `--ask` and `--asks` are refused.
+    While one answers, a send or reply to a person other than the chat whose typed
+    `--posture` is once, open or optional and that names no question is refused, where
+    its target keeps questions; elsewhere it posts with a line saying so. A reply with
+    no `--posture`, and every send of a person's own, is never checked. A person's
+    reply is handed to the module after it posts.
 Resolution is tier/route resolution, never a liveness check: nothing about delivery
 timing is inferred from it.
 
@@ -153,9 +167,9 @@ import sys
 import textwrap
 import time
 
-from moxi import exit as moxi_exit
+from moxi import exit as moxi_exit, times
 
-from . import (api, archive, attribution, cache, cards, claimfile, claimhold, config,
+from . import (api, archive, attribution, cache, cards, checks, claimfile, claimhold, config,
                directory, glossary, machine_line, policy, sending)
 from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, VersionMismatch
 from .constants import BACKEND_ENV
@@ -208,7 +222,8 @@ def cmd_send(args, ctx: Context) -> int:
 #: a recipient check, and nobody replies to a send-only name.
 _NOT_WITH_AS = (("reply_to", "--reply-to"), ("standing", "--standing"),
                 ("audience", "--audience"), ("held", "--held"), ("cap", "--cap"),
-                ("no_cap", "--no-cap"), ("new", "--new"), ("new_name", "--new-name"))
+                ("no_cap", "--no-cap"), ("new", "--new"), ("new_name", "--new-name"),
+                ("ask", "--ask"), ("asks", "--asks"), ("on", "--on"))
 
 
 def cmd_send_under(args, ctx: Context, tags) -> int:
@@ -366,7 +381,7 @@ def cmd_history(args, ctx: Context) -> int:
         # the operator's audit surface, so both words are always spelled out -- the
         # frame line's silent defaults are for a reader mid-turn, not for a review of
         # the record, where "no mark" and "not rendered" must not be confusable.
-        ctx.say(f"{m.id}  {m.timestamp}  {direction:<4} {author.qualified} "
+        ctx.say(f"{m.id}  {times.near(m.timestamp, show_seconds=True)}  {direction:<4} {author.qualified} "
                 f"({author.tier}, {attribution.rendered(author.attribution)})"
                 f"  -> {', '.join(ml.recipients)}"
                 + (f" re:{ml.reply_to}" if ml.reply_to else "")
@@ -612,7 +627,7 @@ def _wrapper_status(qualified: str, env) -> list:
     if not lines:
         return []
     return ["", "moxi-comms-opencode status (newest last):"] + [
-        f"  {row.get('at', '?')}  {row.get('text', '')}" for row in lines
+        f"  {times.near(row.get('at'), show_seconds=True) if row.get('at') else '?'}  {row.get('text', '')}" for row in lines
         if isinstance(row, dict)]
 
 
@@ -791,10 +806,13 @@ def cmd_doctor(args, ctx: Context) -> int:
             else f"none ({config.config_path(ctx.env)} does not exist)")
         choice = gw.backend_choice(None, env=ctx.env)
         row("backend", f"{choice.name} ({choice.describe()})")
-        row("credentials", ", ".join(cfg.credentials.chain)
+        chain = secrets.from_config(cfg, env=ctx.env)
+        row("credentials", chain.describe_steps()
             + ("" if tuple(cfg.credentials.chain) != tuple(secrets.default_chain())
                else " (the default)"))
         required = cfg.cache.required
+        owner_row = checks.queue_owner_rows(ctx.env)[0]
+        row("queue owner", owner_row.detail)
         for label, line in policy_rows(cfg.policy.directors, env=ctx.env):
             row(label, line)
     except (config.ConfigError, RecordError) as exc:
@@ -870,6 +888,49 @@ def cmd_migrate(args, ctx: Context) -> int:
         return getattr(exc, "exit_code", moxi_exit.ERROR)
     for line in lines:
         ctx.say(line)
+    return moxi_exit.OK
+
+
+def cmd_notices(args, ctx: Context) -> int:
+    """List unresolved expiry obligations, or explicitly resolve one without deleting it."""
+    from moxi.files import LockTimeout
+    from moxi.store import StoreError
+
+    from . import expiry_notices, pagereads
+    from .store import StoreRefused
+
+    resolving = args.resolve is not None
+    if resolving != (args.as_name is not None):
+        ctx.say("--resolve and --as go together")
+        return moxi_exit.USAGE
+    try:
+        if resolving:
+            message_id, recipient = args.resolve
+            if not pagereads.is_message_id(message_id) or not recipient or not args.as_name:
+                ctx.say("--resolve needs a numeric MESSAGE-ID, a RECIPIENT and --as NAME")
+                return moxi_exit.USAGE
+            if not expiry_notices.resolve(message_id, recipient, by=args.as_name,
+                                          env=ctx.env):
+                ctx.say(f"no unresolved expiry notice for message {message_id} to {recipient}")
+                return moxi_exit.REFUSED
+            ctx.say(f"resolved expiry notice for message {message_id} to {recipient} "
+                    f"as {args.as_name}")
+            return moxi_exit.OK
+        notices = expiry_notices.rows(env=ctx.env)
+    except (sqlite3.Error, LockTimeout, StoreError, StoreRefused) as exc:
+        ctx.say(f"expiry notices can't be read: {exc}")
+        return moxi_exit.ERROR
+    if args.json:
+        ctx.say(json.dumps({"notices": notices}, sort_keys=True))
+    elif not notices:
+        ctx.say("No unresolved expiry notices.")
+    else:
+        for notice in notices:
+            owner = notice["owner"] or "no queue owner"
+            detail = f"; {notice['reason']}" if notice["reason"] else ""
+            ctx.say(f"{times.moment(notice['expired_at'])}  {notice['state']:<9}  message "
+                    f"{notice['message_id']} to {notice['expired_recipient']}  "
+                    f"owner {owner}{detail}")
     return moxi_exit.OK
 
 
@@ -1000,7 +1061,7 @@ def _render_cursor(cursor: dict) -> str:
     if cursor["cursor"] is None:
         lines += _field("cursor", "none yet")
     else:
-        written = cursor["updated_at"] or "no time kept"
+        written = times.moment(cursor["updated_at"]) if cursor["updated_at"] else "no time kept"
         lines += _field("cursor", f"{cursor['cursor']}, moved {written}")
     if cursor["reason"]:
         lines += _field("reason", cursor["reason"], *_wrap(cursor["sentence"]))
@@ -1168,6 +1229,39 @@ EXPIRES_HELP = ("drop the message undelivered if it still waits after this long:
                 "number with s, m, h or d (30m, 6h, 3d), or never. The default is the "
                 "config's [delivery] expiry (24h). The sender is not told")
 
+ASK_HELP = ("a question this message puts to the user, as one sentence; give it once per "
+            "question. It is recorded where the message's questions go (--on, else this "
+            "folder's project) as the message is sent, and added after your text, so "
+            "don't write it again in the text")
+ASKS_HELP = ("questions already recorded that this message puts to the user: "
+             "<round>:Q<n> or <project>:P<n>, comma-separated; each must still be open")
+ON_HELP = ("where this message's questions go: a round or a project. Default: the "
+           "project of the folder you send from")
+
+#: The heading `--ask`, `--asks` and `--on` are listed under in `--help`.
+QUESTIONS_TITLE = "questions for the user"
+
+
+def _question_options(parser) -> None:
+    """`--ask`, `--asks` and `--on` on `parser`, under a heading of their own. The line
+    that teaches them (`asks.TAUGHT`) goes under the heading when the help is printed,
+    and only while a module answers `moxi.comms.asks`, so building the parser reads
+    no entry point."""
+    group = parser.add_argument_group(QUESTIONS_TITLE)
+    group.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)
+    group.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)
+    group.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)
+    plain = parser.format_help
+
+    def format_help() -> str:
+        from . import asks
+
+        group.description = asks.TAUGHT if asks.taught() else None
+        return plain()
+
+    parser.format_help = format_help
+
+
 CHECK_HELP = ("run every check this send makes before posting and then stop: posts, nudges "
               "and records nothing. Prints \"would send N message(s) to NAMES\", any "
               "held: lines and every NOTE the post would print, exit 0; or the send's own "
@@ -1231,6 +1325,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="the recipient has not started yet: send to a name comms has never "
                         "seen bound, and the message waits for its first session. Without "
                         "it such a send is refused")
+    _question_options(s)
     s.add_argument("--check", action="store_true", help=CHECK_HELP)
     s.add_argument("--as", dest="as_name", metavar="NAME",
                    help="send under NAME, a send-only name registered with `moxi comms "
@@ -1260,6 +1355,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "answers. once asks something back; none closes an open thread")
     r.add_argument("--cap", metavar="N", help=CAP_HELP)
     r.add_argument("--no-cap", dest="no_cap", action="store_true", help=NO_CAP_HELP)
+    _question_options(r)
     r.add_argument("--check", action="store_true", help=CHECK_HELP)
     r.set_defaults(func=cmd_reply, reply_to=None)
 
@@ -1335,6 +1431,19 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     m.add_argument("--dry-run", dest="dry_run", action="store_true",
                    help="say what would move, and write nothing")
     m.set_defaults(func=cmd_migrate)
+
+    n = sub.add_parser("notices", help="expired message copies that still need handling")
+    notice_action = n.add_mutually_exclusive_group()
+    notice_action.add_argument(
+        "--json", action="store_true",
+        help="print one JSON object with the unresolved notices newest first")
+    notice_action.add_argument(
+        "--resolve", nargs=2, metavar=("MESSAGE-ID", "RECIPIENT"),
+        help="mark one obligation resolved without deleting its history")
+    n.add_argument("--as", dest="as_name", metavar="NAME",
+                   help="the person or agent resolving the obligation (required with "
+                        "--resolve)")
+    n.set_defaults(func=cmd_notices)
 
     rs = sub.add_parser("reserved", help="the send-only names modules reserve")
     rs_sub = rs.add_subparsers(dest="action", required=True)

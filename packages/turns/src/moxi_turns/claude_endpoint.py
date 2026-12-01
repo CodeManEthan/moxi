@@ -109,8 +109,9 @@ ahead of that turn's end, and the core opens one more turn for it, once
 (`on_steer_held`); that submit carries `note` too, so the runner reads again where the
 note stands.
 
-A fork goes to the runner on a `fork` line, and a fork's further round
-(`fork.continue`) on a `fork.continue` line naming the fork's agent id; neither holds a
+A fork goes to the runner on a `fork` line, a fork's further round (`fork.continue`) on
+a `fork.continue` line, and an ended invocation on a `fork.cancel` line naming the
+fork's agent id; none holds a
 window. It reads `Started`, with
 the fork's agent id, at the runner's `fork.started`; `Ended`, with the answer of the
 fork's task round, at `fork.done`; and `Lost` at `fork.lost`, its reason starting
@@ -180,6 +181,11 @@ LIVE_WAIT_S = 1.0
 PARENT_POLL_S = 0.5
 #: How many closed windows the endpoint remembers, to name a late entry's delivery.
 CLOSED_KEPT = 64
+#: How many ordered report answers are replayed when the runner lost an HTTP response.
+REPORT_REPLIES_KEPT = 128
+#: One long context ask waits this many milliseconds per HTTP request. Claude Code caps
+#: one mod HTTP request at 30 seconds, so the runner polls before that cap.
+CONTEXT_WAIT_MS = 20_000
 #: The prompt of the turn a held steer opens. Claude Code sends the held note with the
 #: session's next request, beside this prompt, so the prompt does not repeat its text.
 HELD_PROMPT = ("A note came in as your last turn ended, after its last request, so it "
@@ -205,6 +211,15 @@ class _Window:
     held_set: bool = False
     #: The delivery, for the window's submit line.
     spec: Delivery | None = None
+
+
+@dataclass
+class _ContextTask:
+    """One context ask running once while the runner polls for its answer."""
+
+    done: threading.Event = field(default_factory=threading.Event)
+    context: str | None = None
+    error: Exception | None = None
 
 
 class ClaudeHarness(Harness):
@@ -242,8 +257,11 @@ class ClaudeHarness(Harness):
         self._window: _Window | None = None
         self._pending: list[Delivery] = []
         self._last_seq = 0
+        self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._asks = itertools.count(1)
         self._live: dict[int, list] = {}
+        self._context_ids = itertools.count(1)
+        self._context_tasks: dict[int, _ContextTask] = {}
         self._commands: dict[str, CommandRequest] = {}
         self._clear_passed: str | None = None
         #: A `clear` with `stop_shells` past its SessionStart: its request id and the new
@@ -295,14 +313,15 @@ class ClaudeHarness(Harness):
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
-            self.report(body)
-            return {}
-        if path in (leg.PATH_LIVE, leg.PATH_AGENTS):
+            return self.report(body)
+        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
             return {"reason": self.endpoint.on_stop(_stop_facts(body))}
         if path == leg.PATH_CONTEXT:
+            if "wait_ms" in body or "ask" in body:
+                return self._context_answer(body)
             return {"context": self._context(body)}
         if path == leg.PATH_GUARD:
             return self._guard(body)
@@ -359,6 +378,16 @@ class ClaudeHarness(Harness):
         answer = self._ask_runner(leg.LINE_AGENTS, "agents")
         return self._judged(answer.get("entries"))
 
+    def recent_turns(self, count: int) -> tuple:
+        """The session's last `count` turns from the runner's messages, each a
+        `(prompt, answer)` pair, oldest first; none when it gives none."""
+        answer = self._ask_runner(leg.LINE_RECENT, "recent turns", count=int(count))
+        turns = answer.get("turns")
+        if not isinstance(turns, list):
+            return ()
+        return tuple((str(t[0]), str(t[1])) for t in turns
+                     if isinstance(t, (list, tuple)) and len(t) >= 2)
+
     def _busy_agents(self, agents: Any) -> bool:
         """What the gate read of the subagents keeps the session busy: its entries, judged,
         hold one pending, running or waiting, or could not be read whole; an older gate's
@@ -407,7 +436,7 @@ class ClaudeHarness(Harness):
         """The core read a floor that changed: the runner gets the whole map."""
         self._lines.write({"op": leg.LINE_FLOORS, "rows": values})
 
-    def _ask_runner(self, op: str, what: str) -> dict:
+    def _ask_runner(self, op: str, what: str, **extra: Any) -> dict:
         """Send the runner a line that asks for a live read and wait `LIVE_WAIT_S` for its
         answer. Raises when the line is closed, the answer is late or it names an error."""
         ask = next(self._asks)
@@ -415,7 +444,7 @@ class ClaudeHarness(Harness):
         with self._lock:
             self._live[ask] = slot
         try:
-            if not self._lines.write({"op": op, "ask": ask}):
+            if not self._lines.write({"op": op, "ask": ask, **extra}):
                 raise OSError("the runner's line is closed")
             if not slot[0].wait(LIVE_WAIT_S):
                 raise TimeoutError(f"the runner did not answer {what} within {LIVE_WAIT_S} s")
@@ -458,11 +487,30 @@ class ClaudeHarness(Harness):
         else:
             line = {"op": leg.LINE_FORK_CONTINUE, "delivery": delivery.id,
                     "agent_id": delivery.agent_id, "text": delivery.text}
+        if delivery.name:
+            line["name"] = delivery.name
+        if delivery.fresh:
+            line["fresh"] = True
+        if delivery.report is not None:
+            line["drop_notice"] = True
+        if delivery.tools:
+            line["tool_list"] = list(delivery.tools)
+        if delivery.model:
+            line["model"] = delivery.model
         if delivery.round_timeout_s is not None:
             line["round_timeout_ms"] = max(1, round(delivery.round_timeout_s * 1000))
         if not self._lines.write(line):
             with self._lock:
                 self._forks.discard(delivery.id)
+            raise OSError("the runner's line is closed")
+
+    def cancel_fork(self, delivery: Delivery) -> None:
+        """Tell the runner to stop a fork whose invocation ended."""
+        if delivery.agent_id is None:
+            return
+        if not self._lines.write({"op": leg.LINE_FORK_CANCEL,
+                                  "delivery": delivery.id,
+                                  "agent_id": delivery.agent_id}):
             raise OSError("the runner's line is closed")
 
     def command(self, request: CommandRequest) -> None:
@@ -548,7 +596,7 @@ class ClaudeHarness(Harness):
 
     # -- reports ------------------------------------------------------------------------
 
-    def report(self, body: dict[str, Any]) -> None:
+    def report(self, body: dict[str, Any]) -> dict[str, Any]:
         kind = body.get("kind")
         if kind not in leg.REPORTS:
             raise leg.BadRequest(f"unknown report kind {kind!r}")
@@ -556,16 +604,22 @@ class ClaudeHarness(Harness):
         with self._lock:
             if isinstance(seq, int) and not isinstance(seq, bool):
                 if seq <= self._last_seq:
-                    return                      # applied already: a resend
+                    return dict(self._report_replies.get(seq, {}))
                 if seq > self._last_seq + 1 and self._window is not None:
                     log.warning("reports %d to %d from the runner were lost; the open "
                                 "submit window fails", self._last_seq + 1, seq - 1)
                     self._close(leg.END_FAIL, "a report from the runner was lost")
                 self._last_seq = seq
-            self._apply(kind, body)
+            answer = self._apply(kind, body) or {}
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                self._report_replies[seq] = answer
+                self._report_replies.move_to_end(seq)
+                while len(self._report_replies) > REPORT_REPLIES_KEPT:
+                    self._report_replies.popitem(last=False)
         self._hand_next()                       # a report may have closed the window
+        return dict(answer)
 
-    def _apply(self, kind: str, body: dict[str, Any]) -> None:
+    def _apply(self, kind: str, body: dict[str, Any]) -> dict[str, Any] | None:
         ep = self.endpoint
         if kind == leg.R_SESSION:
             version = body.get("mod_version")
@@ -625,31 +679,44 @@ class ClaudeHarness(Harness):
                 ep.on_steer_held(delivery)
         elif kind == leg.R_COMMAND_DONE:
             self._command_done(body)
-        elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_LOST):
-            self._fork_report(kind, body)
+        elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_RELEASED,
+                      leg.R_FORK_LOST):
+            return self._fork_report(kind, body)
 
-    def _fork_report(self, kind: str, body: dict[str, Any]) -> None:
+    def _fork_report(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         """Under the lock: a `fork.*` report settles the fork delivery it names."""
         ep, delivery = self.endpoint, body.get("delivery")
+        if kind == leg.R_FORK_RELEASED:
+            if isinstance(delivery, str):
+                ep.fork_released(delivery)
+            return {}
         if not isinstance(delivery, str) or delivery not in self._forks:
+            if kind == leg.R_FORK_LOST:
+                agent_id = body.get("agent_id")
+                if isinstance(agent_id, str) and agent_id:
+                    ep.fork_agent_ended(agent_id)
+                    return {}
             log.info("%s for %r, which is no open fork; it changes nothing", kind, delivery)
-            return
+            return ({"fork": {"delivery": delivery, "decision": "retired"}}
+                    if kind == leg.R_FORK_DONE else {})
         if kind == leg.R_FORK_STARTED:
             agent_id = body.get("agent_id")
             if not isinstance(agent_id, str) or not agent_id:
                 raise leg.BadRequest('fork.started needs "agent_id", a non-empty string')
             ep.fork_started(delivery, agent_id)
-            return
+            return {}
         self._forks.discard(delivery)
         if kind == leg.R_FORK_DONE:
             answer = body.get("answer")
-            ep.fork_ended(delivery, answer if isinstance(answer, str) and answer else None,
-                          outcome=_outcome(body))
-            return
+            decision = ep.fork_ended(
+                delivery, answer if isinstance(answer, str) and answer else None,
+                outcome=_outcome(body), defer_retry=True)
+            return {"fork": {"delivery": delivery, "decision": decision}}
         reason = _opt_str(body, "reason") or "the runner gave no reason"
         if not reason.startswith((LOST_DENIED, LOST_GONE)):
             reason = f"{LOST_GONE}: {reason}"
         ep.lost(delivery, reason)
+        return {}
 
     def _learn(self, session_id: str | None) -> None:
         if not session_id:
@@ -698,6 +765,71 @@ class ClaudeHarness(Harness):
                                         delivery_id=self._prompt_delivery(origin),
                                         opens=opens if isinstance(opens, bool) else None)
         raise leg.BadRequest(f"unknown context event {event!r}")
+
+    def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Start one context ask or poll it, without holding one HTTP request too long."""
+        ask = body.get("ask")
+        if "cancel" in body:
+            if body.get("cancel") is not True:
+                raise leg.BadRequest('a context cancellation needs "cancel": true')
+            if isinstance(ask, bool) or not isinstance(ask, int):
+                raise leg.BadRequest('a context cancellation needs "ask", a whole number')
+            with self._lock:
+                cancelled = self._context_tasks.pop(ask, None) is not None
+            return {"cancelled": cancelled}
+        if ask is None:
+            ask = next(self._context_ids)
+            task = _ContextTask()
+            with self._lock:
+                self._context_tasks[ask] = task
+
+            abandon_ms = body.get("abandon_ms")
+            if isinstance(abandon_ms, bool) or (abandon_ms is not None
+                                                and (not isinstance(abandon_ms, int)
+                                                     or abandon_ms < 0)):
+                with self._lock:
+                    self._context_tasks.pop(ask, None)
+                raise leg.BadRequest('a context ask needs "abandon_ms", a non-negative '
+                                     'whole number')
+
+            if abandon_ms is not None:
+                def abandon() -> None:
+                    with self._lock:
+                        if self._context_tasks.get(ask) is task:
+                            self._context_tasks.pop(ask, None)
+
+                timer = threading.Timer(abandon_ms / 1000, abandon)
+                timer.daemon = True
+                timer.start()
+
+            def answer() -> None:
+                try:
+                    task.context = self._context(body)
+                except Exception as exc:  # noqa: BLE001 -- returned on the polling request
+                    task.error = exc
+                finally:
+                    task.done.set()
+
+            threading.Thread(target=answer, daemon=True,
+                             name=f"turns-context-{ask}").start()
+        elif isinstance(ask, bool) or not isinstance(ask, int):
+            raise leg.BadRequest('a context poll needs "ask", a whole number')
+        else:
+            with self._lock:
+                task = self._context_tasks.get(ask)
+            if task is None:
+                raise leg.BadRequest(f"unknown context ask {ask}")
+        wait_ms = body.get("wait_ms", 0)
+        if isinstance(wait_ms, bool) or not isinstance(wait_ms, int) or wait_ms < 0:
+            raise leg.BadRequest('a context ask needs "wait_ms", a non-negative whole number')
+        task.done.wait(min(wait_ms, CONTEXT_WAIT_MS) / 1000)
+        if not task.done.is_set():
+            return {"ask": ask, "pending": True}
+        with self._lock:
+            self._context_tasks.pop(ask, None)
+        if task.error is not None:
+            raise task.error
+        return {"context": task.context}
 
     def _prompt_delivery(self, origin: str | None) -> str | None:
         """The delivery a prompt with `origin` is: the open window's, once the gate
@@ -1101,7 +1233,6 @@ class GuardsOnly:
         if self.endpoint_dir is not None:
             from . import protocol
 
-            protocol.remove_moved_sockets(self.endpoint_dir)
             protocol.remove_endpoint_dir(self.endpoint_dir)
 
 

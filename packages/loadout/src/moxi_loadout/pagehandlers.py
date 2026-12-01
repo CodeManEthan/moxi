@@ -103,7 +103,7 @@ def status(call: Any) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - a read says what failed, it never raises
         return {"problem": _problem(exc, "the status"), "rows": [], "lines": [],
                 "notes": [], "counts": {}, "exit": 1, "kept": [],
-                "reinstall_failed": None, "strays": []}
+                "reinstall_failed": None, "strays": [], "codex_skills": []}
     return {"problem": None, **outcome.as_json()}
 
 
@@ -205,7 +205,9 @@ def view(call: Any) -> dict[str, Any]:
     lines, notes and counts), whether every section resolved, the note, the home,
     loadout and manifest paths, the harness table's names, those on this machine
     (`harness.present`) and those the page draws (`harness.shown`), the sections (each path section with the project it is in), the
-    items as `/api/list` gives them, and the global file as `/api/global` does."""
+    items as `/api/list` gives them, the global file as `/api/global` does, and the
+    skills Codex brings itself as `status` gives them."""
+    from moxi.harnesses import display_name
     from moxi_loadout import doctor, harness, homes, install
     from moxi_loadout import view as view_mod
 
@@ -225,6 +227,7 @@ def view(call: Any) -> dict[str, Any]:
             "folder": os.fspath(plan.loadout_dir),
             "manifest": os.fspath(found.path),
             "harnesses": list(plan.harnesses),
+            "harness_names": {name: display_name(name) for name in plan.harnesses},
             "present": harness.present(plan.harnesses),
             "shown": harness.shown(plan.harnesses,
                                    [(r["harness"], r["state"], r["target"])
@@ -237,14 +240,17 @@ def view(call: Any) -> dict[str, Any]:
                                                          view_mod.row_facts(done))],
             "item_notes": list(done.run.item_notes),
             "global": _view_global(install.global_preview_of(plan, done.run), found),
+            "codex_skills": outcome["codex_skills"],
         }
     except Exception as exc:  # noqa: BLE001 - a read says what failed, it never raises
         return {"problem": _problem(exc, "the status"), "lines": [], "notes": [],
                 "counts": {}, "note": None, "home": None, "folder": None, "manifest": None,
-                "harnesses": [], "present": [], "shown": [], "resolved_all": False, "sections": [], "items": [],
+                "harnesses": [], "harness_names": {},
+                "present": [], "shown": [], "resolved_all": False, "sections": [], "items": [],
                 "rows": [],
                 "item_notes": [],
-                "global": {"source": None, "mode": "off", "chosen": False, "files": []}}
+                "global": {"source": None, "mode": "off", "chosen": False, "files": []},
+                "codex_skills": []}
     return answer
 
 

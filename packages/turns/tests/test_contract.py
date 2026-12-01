@@ -64,7 +64,7 @@ VALUES = {
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
-    "ended": ("delivery", "ref", "turn_id", "outcome", "answer"),
+    "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error"),
     "ran": ("new_session_id", "shells"),
     "failed": ("reason",),
     "passed": (),
@@ -90,7 +90,7 @@ NOTIFICATIONS = {
     "turn.started": ("turn_id", "session_id", "turn_number", "deliveries", "command"),
     "turn.steered": ("turn_id", "session_id", "delivery"),
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
-                   "command"),
+                   "command", "error"),
     "session.gone": ("reason",),
 }
 
@@ -118,6 +118,7 @@ CAPABILITIES = {
     "exit": (True, False, False),
     "compact": (True, True, True),
     "agents": (True, True, True),
+    "shells": (False, True, False),
     "stop-shells": (True, True, False),
     "guards": (True, True, False),
     "after-tool": (True, True, False),
@@ -136,6 +137,7 @@ METHODS = {
                        "nonce", "started", "endpoint_version", "mod_version"}),
     "facts": (None, "facts"),
     "agents": ("agents", "agents"),
+    "shells": ("shells", {"entries", "complete", "at"}),
     "deliver": ("deliver", {"delivery", "ref"}),
     "steer": ("steer", {"delivery", "ref"}),
     "fork": ("fork", {"delivery", "ref"}),
@@ -149,6 +151,12 @@ METHODS = {
     "environ": ("environ", {"values"}),
     "usage.codex_limits": ("usage", {"payload", "received_at"}),
     "mcp.reload": ("mcp-token", {"reloaded", "servers"}),
+    "report.accepted": (None, {"state", "end"}),
+    "report.ended": (None, {"taken", "state", "end"}),
+    "launched": (None, {"taken", "state", "end"}),
+    "invocation": (None, {"state", "end"}),
+    "invocation.register": (None, {"state", "end"}),
+    "report": (None, {"held", "reason", "invocation"}),
 }
 
 #: The fields of the `session` answer that may be absent.
@@ -169,7 +177,7 @@ SAMPLES = [
     results.Refused("draft", "d1", "r1"),
     results.Refused("rate"),
     results.Lost("expired: no word", "d1", "r1"),
-    results.Ended("t", "answer", "d1", None),
+    results.Ended("t", "error", "d1", None, error="429 Too Many Requests"),
     results.Ran("s2"),
     results.Ran(None, results.Shells(("b1",), (results.LeftShell("b2", "timeout"),
                                     results.LeftShell(None, results.SHELL_UNLISTED)), complete=False)),
@@ -189,6 +197,7 @@ NOTE_SAMPLES = [
     results.TurnSteered("t", "s", results.DeliveryRef("d2", "r2")),
     results.TurnEnded("t", "s", 1, "answer", (results.DeliveryRef("d1", "r1", "opened"),
                                         results.DeliveryRef("d2", None, "steered"))),
+    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests"),
     results.Gone("the session ended"),
 ]
 
@@ -484,6 +493,7 @@ CAPABILITY_ROWS = [
     ("deliver", {"text": "x", "only_if_idle": True}, "only-if-idle"),
     ("stops.handle", {}, "stop-handler"),
     ("agents", {}, "agents"),
+    ("shells", {}, "shells"),
     ("command", {"name": "clear"}, "clear"),
     ("command", {"name": "exit"}, "exit"),
     ("command", {"name": "compact"}, "compact"),

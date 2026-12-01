@@ -8,6 +8,7 @@ import type {
   DayRow, Group, Limits, Override, Prices, Provenance, Rate, Report, RequestRow, RequestsTotal, Sums, Term,
   TermsRow, Window,
 } from "./feed.ts";
+import type { Clock } from "./days.ts";
 
 /** The sum of what `pick` reads off each item. */
 function sum<T>(items: T[], pick: (item: T) => number): number {
@@ -69,12 +70,10 @@ export function isoSeconds(iso: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms / 1000 : null;
 }
 
-/** A moment in this browser's zone, `YYYY-MM-DD HH:MM`. */
-export function fmtMoment(at: number | null | undefined): string {
+/** A moment in the shown zone and clock, `YYYY-MM-DD HH:MM`. */
+export function fmtMoment(at: number | null | undefined, clock: Clock): string {
   if (at === null || at === undefined) return DASH;
-  const d = new Date(at * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return clock.moment(at);
 }
 
 // --- days and paths -----------------------------------------------------------------------
@@ -121,6 +120,7 @@ export function flags(row: Sums & { unpriced_models?: string[] }): string[] {
 }
 
 export const UNKNOWN_MODEL = "unknown model";
+export const NO_MODEL = "(no model)";
 
 // --- models ---------------------------------------------------------------------------------
 
@@ -362,8 +362,8 @@ const UNKNOWN_COLUMN: Record<(typeof REQUEST_CLASSES)[number][0], string> = {
 };
 
 /** The readout line for one request. */
-export function readout(row: RequestRow): string {
-  const parts = [`#${row.n}`, fmtMoment(row.ts)];
+export function readout(row: RequestRow, clock: Clock): string {
+  const parts = [`#${row.n}`, fmtMoment(row.ts, clock)];
   if (row.turn !== null) parts.push(`turn ${row.turn}`);
   parts.push(row.model ?? UNKNOWN_MODEL);
   if (row.synthetic) parts.push("synthetic");
@@ -395,6 +395,8 @@ export interface Meter {
   key: string;
   title: string;
   state: string;
+  /** The state as words: normally `state`, or `not reported since <time>`. */
+  status: string;
   /** The bar's fill, 0 to 1. */
   fill: number;
   percent: string;
@@ -412,35 +414,38 @@ export interface Meter {
 /** Where a meter turns to warn and to error, in percent. */
 export const WARN_AT = 75;
 export const ERROR_AT = 90;
+const NOT_REPORTED = "not reported since the last reading: newer readings of this limit name no such window";
 
-export function meter(row: Window, now: number): Meter {
+export function meter(row: Window, now: number, clock: Clock): Meter {
   const used = row.used_percent;
   const fresh = row.state === "fresh" && used !== null;
   const tone: Tone = !fresh ? "muted" : used >= ERROR_AT ? "error" : used >= WARN_AT ? "warn" : "ok";
   const resets = isoSeconds(row.resets_at);
   const reported = isoSeconds(row.seen_at) ?? isoSeconds(row.observed_at);
   const full = isoSeconds(row.full_at);
-  const reason = [row.reason, row.note].filter((line): line is string => !!line).join("; ");
+  const notReported = row.reason === NOT_REPORTED;
+  const reason = [notReported ? null : row.reason, row.note].filter((line): line is string => !!line).join("; ");
   return {
     key: `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`,
     title: `${row.harness} ${row.label}`,
     state: row.state,
+    status: notReported && reported !== null ? `not reported since ${fmtMoment(reported, clock)}` : row.state,
     fill: used === null ? 0 : Math.min(1, Math.max(0, used / 100)),
     percent: fmtPercent(used),
     tone,
-    reset: resets === null ? null
-      : resets > now ? `resets in ${fmtSpan(resets - now)} (${fmtMoment(resets)})` : `reset ${fmtAgo(resets, now)}`,
-    age: reported === null ? null : `read ${fmtAgo(reported, now)}`,
-    full: full !== null ? `full in ${fmtSpan(full - now)} (${fmtMoment(full)})`
+    reset: notReported || resets === null ? null
+      : resets > now ? `resets in ${fmtSpan(resets - now)} (${fmtMoment(resets, clock)})` : `reset ${fmtAgo(resets, now)}`,
+    age: notReported || reported === null ? null : `read ${fmtAgo(reported, now)}`,
+    full: full !== null ? `full in ${fmtSpan(full - now)} (${fmtMoment(full, clock)})`
       : fresh && row.projection ? `no fill time: ${row.projection}` : null,
     reason: reason || null,
   };
 }
 
 /** The meters, and the lines that apply to all of them. */
-export function meters(limits: Limits | null, now: number): { meters: Meter[]; notes: string[] } {
+export function meters(limits: Limits | null, now: number, clock: Clock): { meters: Meter[]; notes: string[] } {
   if (limits === null) return { meters: [], notes: [] };
-  return { meters: limits.rows.map((row) => meter(row, now)), notes: limits.notes };
+  return { meters: limits.rows.map((row) => meter(row, now, clock)), notes: limits.notes };
 }
 
 // --- the cost block -------------------------------------------------------------------------

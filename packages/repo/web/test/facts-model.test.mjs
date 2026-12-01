@@ -10,7 +10,7 @@ import { AT, HOME, piece, problem, record, repo, spec, UTC, value } from "./fixt
 const GIVEN = [{ key: "atlas-api" }, { key: "kestrel-web" }];
 const LINK = { text: "Git hooks", module: "repo", route: "project/atlas-api" };
 const atlas = (over = {}) => repo({ project: "atlas-api", ...over });
-const report = (repos, open = "atlas-api") => factsReport(value({ repos }), GIVEN, open, { clock: UTC });
+const report = (repos, open = "atlas-api") => factsReport(value({ repos }), GIVEN, open, { times: UTC });
 const texts = (line) => line.parts.map((part) => part.text);
 const lines = (found, key = "atlas-api") => found.projects[key].sections[0].lines.map(texts);
 
@@ -174,8 +174,8 @@ test("repos of no given project, or of none, are left out", () => {
 });
 
 test("an answer whose state is error, and a failed read, report null", () => {
-  assert.equal(factsReport(value({ state: "error", detail: "no" }), GIVEN, "atlas-api"), null);
-  assert.equal(factsReport(null, GIVEN, "atlas-api"), null);
+  assert.equal(factsReport(value({ state: "error", detail: "no" }), GIVEN, "atlas-api", { times: UTC }), null);
+  assert.equal(factsReport(null, GIVEN, "atlas-api", { times: UTC }), null);
 });
 
 test("the link's route is repo's address for the project, its key written as repo writes a name", () => {

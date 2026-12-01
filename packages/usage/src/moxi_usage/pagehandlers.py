@@ -7,7 +7,10 @@ context and what resuming it would cost come from `moxi_usage.reports.session_co
 one read per session sent (per session of the range when `/api/sessions` sorts by
 context), and
 one opened window from `moxi_usage.limits.window`, which writes nothing. The restart
-point is worked out live from one reader's calls as the index holds them.
+point is worked out live from one reader's calls as the index holds them: one reader's
+for `/api/restart-point`, and each session's main reader's for the `marks` of the rows
+`/api/sessions` sends and of `/api/session` (`moxi_usage.reports.session_points`, one
+read of the files table for all of them and one read of each session's calls).
 
 **Names.** An answer that names sessions asks the sessions module what names them, once,
 for the sessions it sends (for every session of the range when `/api/sessions` finds by
@@ -19,7 +22,7 @@ is logged once per class, every session of that answer has a null name, start an
 `known`, and the answer still goes out.
 Every report is read with `fresh=False`, so a read never runs a pass and never waits on
 the index's lock; its `index.note` says it read the index as it is. Each report's answer, the
-status, the limits and an opened window carry `today`, the page server's local date. Where the API's
+status, the limits and an opened window carry `today`, the page server's date in the shown zone. Where the API's
 answer holds a map with open keys, the cut turns it into a list of `{name, value}` rows
 (a report's `filters`, a lane's `held_reasons`, the dollar figures `limits.dollars`
 finds in a window's `extra`) or leaves it out (a price's `source`, any lane fact not
@@ -35,6 +38,11 @@ pass over more than `index.POOL_ABOVE` new sources reads them on the pass's proc
 as it does from the command line. The `index` topic is published when a pass starts and
 when it ends: `{running, last_pass, note}`, where `note` is the report's note or what
 stopped the pass.
+
+**A model price.** `POST /api/model-price` reads the user's model rows from a config
+draft, writes one exact row (replacing the prices of a row for the same model), drafts
+that change against the same file stamp, and writes it with that stamp. Every price box
+needs a number. A concurrent edit is a 409 and every refusal writes nothing.
 
 **The stream.** One stream route carries two topics, `limits` (`/api/limits`'s value
 without `now`, gathered with the Codex pull that route leaves out) and `index`. The
@@ -59,6 +67,7 @@ import datetime as dt
 import logging
 import math
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -67,7 +76,7 @@ import moxi.config
 import moxi.store
 from moxi import aio, modules
 
-from . import api, reports, store
+from . import api, reports, settings, store
 from . import limits as plan
 from .limits import dollars
 from .page import FIND_MIN_CHARS, HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
@@ -159,7 +168,11 @@ def _index(found: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _today() -> dt.date:
-    return dt.date.today()
+    import time
+
+    from moxi import times
+
+    return dt.date.fromisoformat(times.day(time.time()))
 
 
 def _home() -> str | None:
@@ -332,7 +345,8 @@ def _session_row(row: Mapping[str, Any]) -> dict[str, Any]:
             "cwd": _str(row.get("cwd")), "project": _str(row.get("project")),
             "models": _words(row.get("models")), "first_ts": _num(row.get("first_ts")),
             "last_ts": _num(row.get("last_ts")), "turns": _int(row.get("turns")) or 0,
-            "subagent_share": _share(row), "context": None, **_row_sums(row)}
+            "subagent_share": _share(row), "context": None, "marks": [],
+            "marks_reason": None, **_row_sums(row)}
 
 
 def _share(row: Mapping[str, Any]) -> float | None:
@@ -413,6 +427,47 @@ def _put_contexts(rows: list[dict[str, Any]]) -> None:
         row["context"] = _context(found.get((row["harness"], row["session_id"])))
 
 
+def _marks(found: Any) -> tuple[list[dict[str, Any]], str | None]:
+    """A session's marks from its restart point (`thresholds.Point`), as a row carries
+    them: each mark the point gives, `{mark, tokens}` in `thresholds.MARKS`' order, and
+    None; or none and why, the point's own reason (`NO_READER` when the index holds no
+    requests of the session's main reader)."""
+    from . import thresholds
+
+    if found is None:
+        return [], NO_READER
+    out = []
+    for name in thresholds.MARKS:
+        each = found.marks.get(name)
+        tokens = None if each is None else _int(each.tokens)
+        if tokens is not None:
+            out.append({"mark": name, "tokens": tokens})
+    if out:
+        return out, None
+    reasons = [_str(each.reason) for each in found.marks.values()]
+    return [], _str(found.reason) or next(filter(None, reasons), None) or thresholds.NO_POINT
+
+
+def _points(keys: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
+    try:
+        return reports.session_points(keys)
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+
+
+def _put_marks(rows: list[dict[str, Any]]) -> None:
+    """Sets each row's `marks` and `marks_reason` from its session's own restart point,
+    read in one index connection: one read of the files table for every row, and one read
+    of the calls of each row with a session id; a row with none has no marks and no
+    reason."""
+    found = _points([(row["harness"], row["session_id"]) for row in rows
+                     if row["session_id"] is not None])
+    for row in rows:
+        if row["session_id"] is not None:
+            row["marks"], row["marks_reason"] = _marks(found.get((row["harness"],
+                                                                  row["session_id"])))
+
+
 def _finds(row: Mapping[str, Any], needle: str, items: Mapping[_Key, Any]) -> bool:
     """Whether the session's typed name, its folder or its project key holds `needle`
     (already casefolded), whatever the case. The folder is the one the row shows, the
@@ -446,9 +501,12 @@ def sessions(call: Any) -> dict[str, Any]:
     most 500) after the first `skip` (none unless asked); `count` is how many there are
     and `more` how many come after the rows sent. `skip` is a place in the order as the
     index stood at this call, so a pass between two calls can move a row. Each row sent
-    carries its session's `context` and what names the session, asked of the sessions
-    module for all the rows sent at once; a row with no session id has no context and is
-    named by its folder alone.
+    carries its session's `context`, its `marks` and what names the session, asked of the
+    sessions module for all the rows sent at once; a row with no session id has no
+    context and no marks and is named by its folder alone. `marks` are the 1x, 1.5x and
+    2x marks of the session's own restart point, worked out live from its main reader's
+    calls as `/api/restart-point` works them out, each row's calls read once; with none,
+    `marks_reason` says why.
 
     `q` (2 to 200 characters) keeps the sessions whose typed name, folder or project key
     holds it, whatever the case; the total, the unpriced models and the rules are then
@@ -483,6 +541,7 @@ def sessions(call: Any) -> dict[str, Any]:
     sent = rows[skip:skip + top]
     if sort != "context":
         _put_contexts(sent)
+    _put_marks(sent)
     ref = _refs(((row["harness"], row["session_id"]) for row in sent), named=named)
     for row in sent:
         row.update(ref(row["harness"], row["session_id"], row["cwd"]))
@@ -499,9 +558,10 @@ def sessions(call: Any) -> dict[str, Any]:
 def session(call: Any) -> dict[str, Any]:
     """`GET /api/session?session=ID`: one session by agent and model, over the same
     filters, so it sums to that session's row of `/api/sessions`, and the session's
-    `context` as that row carries it, whatever the range, and `ref`, what names the
-    session. Without `harness`, the context and the reference are those of the one
-    harness holding a session of that id, null when none or two do."""
+    `context` and `marks` as that row carries them, whatever the range, and `ref`, what
+    names the session. Without `harness`, the context, the marks and the reference are
+    those of the one harness holding a session of that id: null, and no marks and no
+    reason, when none or two do."""
     key = (call.query.get("harness"), call.query["session"])
     answer = _read("session", call.query, session=key[1])
     rows = [{"agent": str(row.get("agent")), "kind": str(row.get("kind")),
@@ -510,10 +570,12 @@ def session(call: Any) -> dict[str, Any]:
              **_row_sums(row)} for row in answer["rows"]]
     harness = key[0] or (_origins([key]).get(key) or {}).get("harness")
     named = None
+    marks: tuple[list[dict[str, Any]], str | None] = ([], None)
     if harness is not None:
         named = _refs([(harness, key[1])], work_dirs=[(harness, key[1])])(harness, key[1])
+        marks = _marks(_points([(harness, key[1])]).get((harness, key[1])))
     return {**_report(answer, rows), "context": _context(_contexts([key]).get(key)),
-            "ref": named}
+            "marks": marks[0], "marks_reason": marks[1], "ref": named}
 
 
 def projects(call: Any) -> dict[str, Any]:
@@ -550,8 +612,8 @@ def models(call: Any) -> dict[str, Any]:
 
 
 def cost(call: Any) -> dict[str, Any]:
-    """`GET /api/cost`: today and the six days before it, by day and model, in the page
-    server's local zone; `today` names the last of them."""
+    """`GET /api/cost`: today and the six days before it, by day and model, in the zone
+    the page server shows times in; `today` names the last of them."""
     today = _today()
     since = today - dt.timedelta(days=COST_DAYS - 1)
     answer = _read("daily", {}, since=since.isoformat())
@@ -830,7 +892,11 @@ def _status_now() -> dict[str, Any]:
 
 def status(call: Any) -> dict[str, Any]:
     """`GET /api/status`: the index's lanes, held rows, last pass and note."""
-    return _status(_status_now())
+    from moxi.harnesses import display_name
+
+    names = ("claude", "codex", "opencode", "grok", "muse", "antigravity")
+    return {**_status(_status_now()),
+            "harness_names": {name: display_name(name) for name in names}}
 
 
 # --- limits --------------------------------------------------------------------------------
@@ -1220,6 +1286,66 @@ async def start_pass(call: Any) -> dict[str, Any]:
     return {"started": True, "running": True}
 
 
+PRICE_LABELS = {"input": "Input", "cache_read": "Cache read",
+                "cache_write_5m": "Cache write, 5 min", "cache_write_1h": "Cache write, 1 h",
+                "output": "Output"}
+PRICE_ORDER = ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
+EVERY_BOX = "Every box needs a number. Use 0 for a class the model never bills."
+
+
+def _price(name: str, text: str) -> float:
+    """A form price as a finite number of 0 or more, or a readable refusal."""
+    try:
+        value = float(text.strip())
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise lb.Refused(f"{PRICE_LABELS[name]} must be a number of 0 or more")
+    return value
+
+
+def _write_model_price(body: Mapping[str, Any]) -> dict[str, Any]:
+    """Check and write one model row against one version of usage's config."""
+    model = body["id"].strip()
+    if not model:
+        raise lb.Refused("the model id cannot be empty")
+    if any(name not in body or not isinstance(body[name], str) or not body[name].strip()
+           for name in PRICE_ORDER):
+        raise lb.Refused(EVERY_BOX)
+    row = {"id": model,
+           **{name: _price(name, body[name]) for name in settings.PRICE_FIELDS}}
+    try:
+        source, source_stamp = moxi.config.draft_text(settings.MODULE, [])
+        current = moxi.config.check_text(settings.MODULE, settings.schema(), source)
+        rows = [dict(item) for item in current[settings.KEY]]
+        # The row lookup reaches first for the model now: its exact rows in effect, a
+        # dated one before an undated one. Replacing that row's prices keeps its other
+        # fields and its period; with no such row, the save adds an undated one.
+        now = time.time()
+        reached = sorted((over for over in settings.overrides(current)
+                          if over.match == "exact" and over.id.strip() == model
+                          and over.covers(now)),
+                         key=lambda over: (not over.dated, over.number))
+        if reached:
+            index = reached[0].number - 1
+            rows[index] = {**rows[index], **row}
+        else:
+            rows.append(row)
+        _, stamp = moxi.config.draft_text(
+            settings.MODULE, [(settings.KEY, rows)], base=source_stamp)
+        moxi.config.set_many(settings.MODULE, [(settings.KEY, rows)], by="ui", base=stamp)
+    except moxi.config.ConfigChanged:
+        raise lb.Conflict("the config changed; try again") from None
+    except moxi.config.ConfigError as exc:
+        raise lb.Refused(str(exc)) from None
+    return {"model": model, "saved": True}
+
+
+async def model_price(call: Any) -> dict[str, Any]:
+    """`POST /api/model-price`: add one model's prices to usage's config."""
+    return await aio.offload(_write_model_price, call.body)
+
+
 async def events(call: Any) -> Any:
     """`GET /api/events`: the stream over `limits` and `index`. The first call starts
     the limits poller, which then runs for the page server's life."""
@@ -1230,5 +1356,5 @@ async def events(call: Any) -> Any:
 
 __all__ = ["COST_DAYS", "FACTS_MAX", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost",
            "daily", "events", "gather_limits", "limits", "models", "per_percent", "periods",
-           "prices", "projects", "readings", "requests", "restart_point", "session", "sessions",
+           "model_price", "prices", "projects", "readings", "requests", "restart_point", "session", "sessions",
            "start_pass", "status", "terms", "window"]

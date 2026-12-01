@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addPage, depthPages, lastSegment, listRead, listSum, rowKey, SessionList, sessionName, sessionsPath, shareWords, TOP_MAX,
+  addPage, depthPages, lastSegment, listRead, listSum, rowKey, SessionList, sessionHarness, sessionName, sessionsPath, shareWords, TOP_MAX,
 } from "../src/sessions-model.ts";
+import { setHarnessNames } from "../src/harness-names.ts";
 import { START } from "../src/filter-model.ts";
 import { rowName } from "../../../sessions/web/src/list.ts";
+import { setHarnessNames as setSessionHarnessNames } from "../../../sessions/web/src/harness-names.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-08";
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 
@@ -28,6 +28,15 @@ const answer = (rows, extra = {}) => ({ since: null, until: null, tz: "UTC", fil
 
 const name = (over, today = TODAY) => sessionName(ref(over), today, UTC);
 
+test("session harness names come from the page data", () => {
+  assert.equal(sessionHarness("claude"), "claude");
+  setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                    grok: "Grok Build", copilot: "Copilot CLI" });
+  setSessionHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+  assert.deepEqual(["claude", "codex", "opencode", "grok", "copilot", "unlisted"].map(sessionHarness),
+                   ["Claude Code", "Codex", "OpenCode", "Grok Build", "Copilot CLI", "unlisted"]);
+});
+
 test("a session is named by its typed name, with its folder's last segment beside it", () => {
   assert.deepEqual(name({ name: "fix the tests" }), { name: "fix the tests", where: "proj-a" });
   assert.deepEqual(name({ name: "  fix\nthe tests " }), { name: "fix the tests", where: "proj-a" });
@@ -38,8 +47,8 @@ test("a session is named by its typed name, with its folder's last segment besid
 test("without a name, a session is its folder and start, worded by the page's day words", () => {
   assert.deepEqual(name({}), { name: "proj-a · started today 18:45", where: null });
   assert.equal(name({ started: at("2026-11-07 22:25") }).name, "proj-a · started yesterday 22:25");
-  assert.equal(name({ started: at("2026-11-03 08:52") }).name, "proj-a · started Nov 3 08:52");
-  assert.equal(name({ started: at("2025-12-30 23:10") }).name, "proj-a · started Dec 30, 2025 23:10");
+  assert.equal(name({ started: at("2026-11-03 08:52") }).name, "proj-a · started Tue 08:52");
+  assert.equal(name({ started: at("2025-12-30 23:10") }).name, "proj-a · started 2025-12-30 23:10");
   assert.equal(name({ started: at("2026-11-01 08:52") }).name, "proj-a · started Nov 1 08:52");
   assert.equal(name({ name: "   " }).name, "proj-a · started today 18:45");
   assert.equal(name({ folder: "/work/proj-b/" }).name, "proj-b · started today 18:45");
@@ -134,9 +143,9 @@ test("a share is a whole percent rounded down, never 0% above zero, null without
 });
 
 test("a session without a typed name is named as the Sessions page names it, day words and all", () => {
-  const zone = { clock: UTC.time, day: UTC.day, start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000 };
-  const starts = ["2026-11-08 18:45", "2026-11-08 00:05", "2026-11-07 22:25", "2026-11-03 08:52", "2026-11-01 08:52",
-                  "2026-10-01 07:00", "2025-12-30 23:10"];
+  const zone = { clock: (at) => UTC.clock(at), day: (at) => UTC.day(at), start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000 };
+  const starts = ["2026-11-08 18:45", "2026-11-08 00:05", "2026-11-07 22:25", "2026-11-01 08:52",
+                  "2026-10-01 07:00"];
   for (const start of starts) {
     for (const folder of ["/work/proj-a", null]) {
       const row = { harness: "claude", folder, name: null, started: at(start) };

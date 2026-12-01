@@ -336,12 +336,37 @@ label = "Keep ended queued jobs for"
 group = "Queue"
 unit = "days"
 
+[queue.commands_max]
+type = "int"
+default = 4
+doc = "How many command jobs may run at once, from 1 to 32; a value outside is read as the nearer end. Command jobs and agent rotation entries do not take room from each other."
+read = "use"
+label = "Command jobs at once"
+group = "Queue"
+
+[queue.command_wall_clock_s]
+type = "int"
+default = 14400
+doc = "How many seconds a command job with no --wall-clock-s may run before its waiter ends the process tree, from 60 to 86400; a value outside is read as the nearer end."
+read = "use"
+label = "Command job wall clock"
+group = "Queue"
+unit = "seconds"
+
 [queue.wall_clock_cutoffs]
 type = "int"
 default = 3
 doc = "How many wall-clock cut-offs in a row end a queued job: the run that reaches it ends the job failed, wall-clock-loop, told; 1 to 20, a value outside is read as the nearer end."
 read = "use"
 label = "End a job after wall-clock cut-offs in a row"
+group = "Queue"
+
+[queue.context_handoffs]
+type = "int"
+default = 3
+doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end."
+read = "use"
+label = "End a job after verified context hand-offs"
 group = "Queue"
 
 [queue.notify_default]

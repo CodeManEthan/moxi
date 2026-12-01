@@ -6,6 +6,9 @@ import {
   bandText, committed, deskLines, deskOutcome, endingReach, gatewayConfirm, gatewayInfo, LAPSED, LAPSED_LINE,
   prepared, REASON_LINES, reachOf, spans,
 } from "../src/gateway-model.ts";
+import { noRawTimes, timesFor } from "../src/times.ts";
+
+const SHOWN = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
 
 test("the document says whether it came through the gateway and whether acts mount", () => {
   assert.deepEqual(gatewayInfo({}), { gateway: false, acts: false, reason: null });
@@ -81,11 +84,13 @@ test("the band: nothing answered, or the computer answered without Moxi, or Moxi
     assert.equal(reachOf(status, true), "up", `${status} json`);
   }
   for (const status of [200, 202, 303, 403, 404, 500]) assert.equal(reachOf(status, false), "up", String(status));
-  const at = new Date(2026, 0, 2, 9, 5);
-  assert.match(bandText("away", "box.example.com", null), /^Can't reach the computer \(box\.example\.com\)\. It may be asleep or off/);
-  assert.match(bandText("down", "box.example.com", null), /Moxi isn't running or the gateway is off\.$/);
-  assert.match(bandText("away", "h", at), /Moxi last answered at .*09.*05/);
-  assert.equal(bandText("up", "h", at), "");
+  const at = new Date("2026-01-02T09:05:00Z");
+  assert.match(bandText("away", "box.example.com", null, SHOWN), /^Can't reach the computer \(box\.example\.com\)\. It may be asleep or off/);
+  assert.match(bandText("down", "box.example.com", null, SHOWN), /Moxi isn't running or the gateway is off\.$/);
+  const shown = bandText("away", "h", at, SHOWN);
+  assert.match(shown, /Moxi last answered at .*2:35 PM/);
+  noRawTimes(shown, "12-hour");
+  assert.equal(bandText("up", "h", at, SHOWN), "");
 });
 
 test("the push stream's end tells the band whether the computer answered", () => {

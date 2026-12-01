@@ -19,8 +19,8 @@ import pytest
 from playwright.sync_api import expect
 
 from moxi_turns.results import Agent
-from panel_kit import (MARKS, T, address, copied, group, harness, key_of, on, open_panel,
-                       own_panel, row, rows, small, started)
+from panel_kit import (MARKS, address, copied, group, harness, key_of, on, open_panel, own_panel,
+                       row, rows, small, started, time_pattern)
 
 pytestmark = MARKS
 
@@ -56,9 +56,9 @@ def history(page) -> int:
 # --- the addresses ---------------------------------------------------------------------------
 
 def test_an_address_opens_its_row_and_opening_one_writes_it_with_no_history(
-        panel, make_endpoint, ui_contexts):
+        panel, make_endpoint, ui_contexts, ui_times):
     first, second = two(panel, make_endpoint)
-    page, root = open_panel(panel, ui_contexts, route=f"session/{first}")
+    page, root = open_panel(panel, ui_contexts, times=ui_times, route=f"session/{first}")
     expect(row(root, first).locator('[data-part="opened"]')).to_have_count(1)
     expect(row(root, first)).to_have_attribute("open", "")
     expect(row(root, first).locator('[data-action="open"]')).to_have_text("Close")
@@ -75,23 +75,25 @@ def test_an_address_opens_its_row_and_opening_one_writes_it_with_no_history(
     expect(root.locator('[data-part="opened"]')).to_have_count(0)
     assert address(page) == ""
     assert history(page) == depth
+    ui_times.check(root)
 
 
 @pytest.mark.parametrize("route", ["session/claude-gone", "sessions", "session/a/b"])
-def test_an_unknown_address_opens_nothing_and_says_so(panel, make_endpoint, ui_contexts, route):
+def test_an_unknown_address_opens_nothing_and_says_so(panel, make_endpoint, ui_contexts, route, ui_times):
     two(panel, make_endpoint)
-    _, root = open_panel(panel, ui_contexts, route=route)
+    _, root = open_panel(panel, ui_contexts, times=ui_times, route=route)
     expect(rows(root)).to_have_count(2)
     expect(root.locator('[data-line="note"]')).to_have_text([NOT_RUNNING])
     expect(root.locator('[data-part="opened"]')).to_have_count(0)
+    ui_times.check(root)
 
 
 # --- the copy acts and the link --------------------------------------------------------------
 
 def test_copy_id_copies_the_session_id_and_settings_opens_turns_settings(
-        panel, make_endpoint, ui_contexts):
+        panel, make_endpoint, ui_contexts, ui_times):
     first, _ = two(panel, make_endpoint)
-    page, root = open_panel(panel, ui_contexts, route=f"session/{first}", copying=True)
+    page, root = open_panel(panel, ui_contexts, times=ui_times, route=f"session/{first}", copying=True)
     copy = row(root, first).locator('[data-action="copy-id"]')
     expect(copy).to_have_text("Copy id")
     copy.click()
@@ -99,16 +101,18 @@ def test_copy_id_copies_the_session_id_and_settings_opens_turns_settings(
     assert copied(page) == SID
     expect(copy).to_have_text("Copy id")
 
+    ui_times.check(root)
+
     root.locator('[data-action="settings"]').click()
     expect(page).to_have_url(re.compile(r"/m/ui/settings/turns$"))
 
 
 # --- the states ------------------------------------------------------------------------------
 
-def test_while_the_first_read_is_out_the_page_says_reading(panel, make_endpoint, ui_contexts):
+def test_while_the_first_read_is_out_the_page_says_reading(panel, make_endpoint, ui_contexts, ui_times):
     two(panel, make_endpoint)
     held = []
-    _, root = open_panel(panel, ui_contexts, before=lambda page: page.route(
+    _, root = open_panel(panel, ui_contexts, times=ui_times, before=lambda page: page.route(
         "**/m/turns/api/sessions", lambda route: held.append(route)))
     expect(root.locator("div[data-state]")).to_have_attribute("data-state", "loading")
     expect(root.locator('[data-line="reading"]')).to_have_text("Reading…")
@@ -118,10 +122,11 @@ def test_while_the_first_read_is_out_the_page_says_reading(panel, make_endpoint,
     held[-1].continue_()
     expect(rows(root)).to_have_count(2)
     expect(root.locator('[data-line="reading"]')).to_have_count(0)
+    ui_times.check(root)
 
 
 def test_a_failed_route_leads_with_its_words_and_keeps_the_last_rows_dim(
-        panel, make_endpoint, ui_contexts):
+        panel, make_endpoint, ui_contexts, ui_times):
     first, second = two(panel, make_endpoint)
     failing = []
 
@@ -131,7 +136,7 @@ def test_a_failed_route_leads_with_its_words_and_keeps_the_last_rows_dim(
         else:
             route.continue_()
 
-    page, root = open_panel(panel, ui_contexts, before=lambda page: page.route(
+    page, root = open_panel(panel, ui_contexts, times=ui_times, before=lambda page: page.route(
         "**/m/turns/api/sessions", answer))
     expect(rows(root)).to_have_count(2)
     failing.append(True)
@@ -142,7 +147,7 @@ def test_a_failed_route_leads_with_its_words_and_keeps_the_last_rows_dim(
     expect(alert.locator('[data-line="lead"]')).to_have_text("Moxi can't read the live sessions")
     expect(alert.locator('[data-line="rest"]')).to_have_text("turns' page server answered 502.")
     expect(alert.locator('[data-line="last-read"]')).to_have_text(
-        re.compile(rf"^Last read {T}\. It may have changed since\.$"))
+        re.compile(rf"^Last read {time_pattern(ui_times.clock)}\. It may have changed since\.$"))
     # The last rows stay, dim, with no act and no toggle.
     expect(rows(root)).to_have_count(2)
     for key in (first, second):
@@ -150,6 +155,7 @@ def test_a_failed_route_leads_with_its_words_and_keeps_the_last_rows_dim(
         expect(row(root, key)).not_to_have_attribute("toggles", "")
     expect(root.locator('[data-line="reach"]')).to_have_count(0)
     expect(root.locator('[data-action="settings"]')).to_have_text("Settings › turns")
+    ui_times.check(root)
 
 
 def test_a_first_read_that_fails_has_no_rows_and_no_last_read(panel, ui_contexts):
@@ -161,7 +167,7 @@ def test_a_first_read_that_fails_has_no_rows_and_no_last_read(panel, ui_contexts
     expect(rows(root)).to_have_count(0)
 
 
-def test_a_failed_scan_leads_with_its_detail_over_the_rows(panel, make_endpoint, ui_contexts):
+def test_a_failed_scan_leads_with_its_detail_over_the_rows(panel, make_endpoint, ui_contexts, ui_times):
     first, _ = two(panel, make_endpoint)
     # The page reads the list from its route and then from the `turns.sessions` topic, whose
     # first value replaces the route's: both carry the scan's detail, as the page server's do.
@@ -180,7 +186,7 @@ def test_a_failed_scan_leads_with_its_detail_over_the_rows(panel, make_endpoint,
         page.add_init_script(f"window.heldTopics = Object.assign(window.heldTopics || {{}}, "
                              f"{{'turns.sessions': {json.dumps(json.dumps(held))}}});")
 
-    page, root = open_panel(panel, ui_contexts, before=before)
+    page, root = open_panel(panel, ui_contexts, times=ui_times, before=before)
     expect(root.locator("div[data-state]")).to_have_attribute("data-state", "up")
     alert = root.locator('[data-part="alert"]')
     expect(alert.locator('[data-line="lead"]')).to_have_text("Moxi couldn't look for sessions")
@@ -191,6 +197,7 @@ def test_a_failed_scan_leads_with_its_detail_over_the_rows(panel, make_endpoint,
     # The alert outlasts the topic's first value.
     page.wait_for_function("() => window.pushed.includes('turns.sessions')")
     expect(alert.locator('[data-line="lead"]')).to_have_text("Moxi couldn't look for sessions")
+    ui_times.check(root)
 
 
 def test_with_no_session_the_page_says_so_with_the_reach_line(panel, ui_contexts):
@@ -224,7 +231,7 @@ def test_the_first_time_without_claude_code_says_none_can_show_and_how_to_fix_it
 
 
 def test_while_a_sessions_watch_alone_is_down_its_row_keeps_its_group_and_says_so(
-        panel, make_endpoint, ui_contexts, monkeypatch):
+        panel, make_endpoint, ui_contexts, monkeypatch, ui_times):
     from moxi import ipc
     from moxi_turns.endpoint import Endpoint
 
@@ -235,14 +242,15 @@ def test_while_a_sessions_watch_alone_is_down_its_row_keeps_its_group_and_says_s
     monkeypatch.setattr(Endpoint, "watch", refused)
     ep, _ = make_endpoint(harness("/srv/work/unwatched"), session_id=SID)
     panel.listed({key_of(ep)})
-    _, root = open_panel(panel, ui_contexts)
+    _, root = open_panel(panel, ui_contexts, times=ui_times)
     unwatched = group(root, "idle").locator(f'moxi-ui-row[data-key="{key_of(ep)}"]')
-    expect(unwatched).to_have_attribute("name", started("unwatched"))
+    expect(unwatched).to_have_attribute("name", started("unwatched", ui_times))
     expect(unwatched).to_have_attribute("note", "read every 30 s")
     expect(unwatched).not_to_have_attribute("lead", re.compile("."))
     expect(group(root, "problem")).to_have_count(0)
     # No line for the whole panel.
     expect(root.locator('[data-line="note"]')).to_have_count(0)
+    ui_times.check(root)
 
 
 # --- markup as text --------------------------------------------------------------------------
@@ -262,12 +270,12 @@ _TAGS_UNDER = """(names) => {
 }"""
 
 
-def test_markup_from_a_session_is_drawn_as_text(panel, make_endpoint, ui_contexts):
+def test_markup_from_a_session_is_drawn_as_text(panel, make_endpoint, ui_contexts, ui_times):
     agents = [Agent("a1", "subagent", "running", final=False, description=MARKUP)]
     marked, _ = make_endpoint(harness(f"/srv/work/{MARKUP}", trouble=MARKUP), session_id=SID)
     busy, _ = make_endpoint(harness("/srv/work/busy", entries=agents), session_id=SID2)
     panel.listed({key_of(marked), key_of(busy)})
-    page, root = open_panel(panel, ui_contexts, route=f"session/{key_of(busy)}")
+    page, root = open_panel(panel, ui_contexts, times=ui_times, route=f"session/{key_of(busy)}")
     expect(row(root, key_of(marked))).to_have_attribute("rest", MARKUP)
     expect(row(root, key_of(busy))).to_have_attribute("rest", MARKUP)
     expect(row(root, key_of(busy)).locator("[data-agent]")).to_have_text([f"{MARKUP} · subagent · running"])
@@ -275,6 +283,7 @@ def test_markup_from_a_session_is_drawn_as_text(panel, make_endpoint, ui_context
     expect(row(root, key_of(marked)).locator('[data-line="session"]')).to_contain_text(MARKUP)
     assert page.evaluate(_TAGS_UNDER, ["img", "b", "script"]) == []
     assert page.evaluate("() => window.markupRan") is None
+    ui_times.check(root)
 
 
 # --- what the page holds, widths, themes and colour ------------------------------------------
@@ -376,7 +385,7 @@ _CONTROLS = """() => {
 
 
 def test_the_page_acts_on_no_session_has_no_second_heading_and_takes_colour_from_text_tokens(
-        panel, make_endpoint, ui_contexts, ui_width_check):
+        panel, make_endpoint, ui_contexts, ui_width_check, ui_times):
     long = "Check the plan against every test the parser change touches " * 4
     busy, fake = make_endpoint(harness("/srv/work/kestrel-web-with-a-rather-long-folder-name", name="claude",
                                        entries=[Agent("a1", "subagent", "running", final=False,
@@ -385,7 +394,7 @@ def test_the_page_acts_on_no_session_has_no_second_heading_and_takes_colour_from
                                session_id=SID2)
     panel.listed({key_of(busy), key_of(trouble)})
     fake.start_turn()
-    page, root = open_panel(panel, ui_contexts, route=f"session/{key_of(busy)}")
+    page, root = open_panel(panel, ui_contexts, times=ui_times, route=f"session/{key_of(busy)}")
     expect(group(root, "working")).to_have_count(1)
     expect(row(root, key_of(busy)).locator('[data-part="opened"]')).to_have_count(1)
     expect(root.get_by_role("heading")).to_have_count(0)
@@ -406,4 +415,5 @@ def test_the_page_acts_on_no_session_has_no_second_heading_and_takes_colour_from
         assert page.evaluate(PAST_THE_EDGE) == {"past": [], "scroll": 0}, scheme
         ui_width_check(page, width=400)
     assert len(texts) == 2, f"the text colour is the same in both themes: {texts}"
-    expect(row(root, key_of(busy))).to_have_attribute("name", started("kestrel-web-with-a-rather-long-folder-name"))
+    expect(row(root, key_of(busy))).to_have_attribute("name", started("kestrel-web-with-a-rather-long-folder-name", ui_times))
+    ui_times.check(root)

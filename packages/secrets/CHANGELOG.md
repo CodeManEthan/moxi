@@ -2,6 +2,16 @@
 
 ## 0.1.1 (unreleased)
 
+- The doctor's `personal-data` row, `off` while the `personal-data` extra is not
+  installed, now says so in a field of its own: `moxi doctor --json` writes
+  `"needs": "secrets[personal-data]"` on it. Its words are unchanged. secrets needs
+  moxi 0.1.10 or later.
+
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- Private names fold the 28 case pairs Unicode 17 added (three rare Latin pairs and the
+  Beria Erfe script), so a name written with one of those letters is found in its other
+  case too, on every Python and both engines. The fold table is generated on CPython
+  3.15 (Unicode 17.0.0).
 - `names_fingerprint(names=None)`: a sha256 hex digest over the four private-names lists
   (words, anywhere, emails, allowed) and the author's name and email, which count among
   the allowed entries since they cut a match as one does; each entry normalised as the

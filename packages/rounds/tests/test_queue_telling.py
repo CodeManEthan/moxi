@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    FULL, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready, repo)
+    FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
+    repo)
 
-from moxi_rounds import batching, lander, leads, module, queue_file, queue_view, telling
+from moxi_rounds import batching, ci, lander, leads, module, queue_file, queue_view, telling
 from moxi_rounds.cli import main
 
 
@@ -123,6 +124,100 @@ def test_the_projects_lead_is_told_when_the_round_names_none(repo, ready, lander
     lander_pass()
     lander_pass()
     assert comms.to("proj-lead") and comms.to("coder")
+
+
+def test_a_confirmation_notice_is_written_once(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "tests/test_a.py::test_one"}]
+    fake.words[main_head] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    notices = [text for text in comms.to("lead-a") if "being confirmed alone" in text]
+    assert len(notices) == 1
+    assert sorted(one["to"] for one in told("confirmation")) == ["coder", "lead-a"]
+
+    lander_pass(2 * batching.ABSENT_S)
+    assert len([text for text in comms.to("lead-a")
+                if "being confirmed alone" in text]) == 1
+    assert len(told("confirmation")) == 2
+
+
+def notices(comms, name: str, words: str) -> int:
+    return len([text for text in comms.to(name) if words in text])
+
+
+def test_a_hold_and_its_release_notice_are_each_written_once(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[main_head] = ci.RED
+    fake.failed_at[main_head] = [{"job": "setup", "test": None}]
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    lander_pass(batching.ABSENT_S + 1)
+    assert notices(comms, "lead-a", "is held aside") == 1
+    assert sorted(one["to"] for one in told("held")) == ["coder", "lead-a"]
+
+    fake.failed_at[main_head] = [IN_LINUX]
+    fake.full_run_ids[main_head] = "999"
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(2 * batching.ABSENT_S + 1)
+    assert queue().running().role == "released"
+    assert notices(comms, "lead-a", "was released from its hold") == 1
+    assert sorted(one["to"] for one in told("released")) == ["coder", "lead-a"]
+    assert notices(comms, "lead-a", "is held aside") == 1
+
+
+def test_a_unique_rank_tells_the_suspect_and_the_rest_once_each(
+        repo, ready, fake, lander_pass, comms):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    leads.mark(ROUND, "lead-a", by="planner")
+    leads.mark(OTHER, "lead-b", by="planner")
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "work.txt::test_one"}]
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    fake.word = ci.PENDING
+    lander_pass(batching.ABSENT_S + 1)
+
+    assert notices(comms, "lead-a", "being tested alone as the likely cause") == 1
+    assert notices(comms, "lead-b", "being tested in the rest group") == 1
+    assert notices(comms, "lead-a", "rest group") == 0
+    assert len(told("diagnosis")) == 4
+
+
+def test_each_member_tested_alone_is_told_once(repo, ready, fake, lander_pass, comms):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    leads.mark(ROUND, "lead-a", by="planner")
+    leads.mark(OTHER, "lead-b", by="planner")
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    fake.word = ci.PENDING
+    lander_pass(batching.ABSENT_S + 1)
+
+    for lead in ("lead-a", "lead-b"):
+        assert notices(comms, lead, "is being tested alone because no recorded "
+                       "failure names one build") == 1
+    assert len(told("each-alone")) == 4
 
 
 def test_a_builder_not_held_is_not_told_and_nothing_is_recorded_for_it(
@@ -370,6 +465,66 @@ def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
     assert [one["key"] for one in found] == ["landed:b:coder"]
     assert "messages not delivered: 1" in queue_view.told_lines(
         queue_file.fold("proj-a", events))
+
+
+def test_a_refusal_before_the_lander_s_last_successful_send_is_stale():
+    events = [
+        told_event("old:lead", "old-lead", telling.REFUSED,
+                   why="never-bound: comms has never seen old-lead bound"),
+        told_event("new:lead", "new-lead", "live", member=(ROUND, "B2")),
+    ]
+
+    assert telling.undelivered(queue_file.fold("proj-a", events)) == []
+
+
+def test_a_refusal_after_the_lander_s_last_successful_send_stays_visible():
+    events = [
+        told_event("new:lead", "new-lead", "live", member=(ROUND, "B2")),
+        told_event("old:lead", "old-lead", telling.REFUSED,
+                   why="never-bound: comms has never seen old-lead bound"),
+    ]
+
+    found = queue_file.fold("proj-a", events)
+    assert [one["key"] for one in telling.undelivered(found)] == ["old:lead"]
+    assert any("fix: name a lead who can receive" in line
+               for line in queue_view.told_lines(found))
+
+
+def test_a_cold_held_notice_is_not_undelivered():
+    events = [told_event("cold:lead", "old-lead", "held-cold")]
+
+    assert telling.undelivered(queue_file.fold("proj-a", events)) == []
+
+
+def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
+        repo, capsys):
+    queue_file.append("proj-a", told_event(
+        "old:lead", "old-lead", telling.REFUSED,
+        why="never-bound: comms has never seen old-lead bound"))
+    queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
+                                           member=(ROUND, "B2")))
+
+    assert main(["queue", "--repo", "proj-a", "--drop-undelivered", "--as", "tester"]) == 0
+
+    assert telling.undelivered(queue_file.read("proj-a")) == []
+    records = queue_file.read("proj-a").told
+    assert [one["delivery"] for one in records if one["key"] == "old:lead"] == [
+        telling.REFUSED, telling.DROPPED]
+    assert "dropped 1 undelivered notice(s) from proj-a" in capsys.readouterr().out
+
+
+def test_queue_does_not_drop_an_offline_send_that_is_still_being_tried(repo):
+    queue_file.append("proj-a", told_event(
+        "old:lead", "old-lead", telling.OFFLINE, why="the daemon is down"))
+    queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
+                                           member=(ROUND, "B2")))
+
+    assert main(["queue", "--repo", "proj-a", "--drop-undelivered", "--as", "tester"]) == 0
+
+    found = queue_file.read("proj-a")
+    assert [one["delivery"] for one in found.told if one["key"] == "old:lead"] == [
+        telling.OFFLINE]
+    assert [one["key"] for one in telling.trying(found)] == ["old:lead"]
 
 
 def test_the_queue_names_a_fix_for_a_never_bound_lead_and_a_credential_refusal():

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { timesFor } from "../../../ui/web/src/times.ts";
 import test from "node:test";
 
 import { joinRunning } from "../src/launched-model.ts";
@@ -8,10 +9,7 @@ import {
 } from "../src/session-model.ts";
 
 // A clock in UTC that writes the time as `HH:MM`, so the words are the same in any zone.
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (stamp) => Date.parse(`${stamp}Z`) / 1000;
 const TODAY = "2026-11-12";
 
@@ -54,12 +52,12 @@ test("the sessions read: every live row launcher gives no where, once each", () 
   assert.deepEqual(wantedSessions(rows, null).map(keyOf), ["claude/s-planner", "claude/s-builder-1"]);
   const entry = (request, sessionId, where) => ({
     request_id: request, harness: "claude", session_id: sessionId, name: request, identity: null, where,
-    cache: null, waits: null, covered: false, coverable: null,
+    cache: null, waits: null, covered: false,
   });
   const launched = joinRunning({ state: "up", detail: null, count: 2, sessions: [
     entry("r1", "s-planner", { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api" }),
     entry("r2", "s-builder-1", { target: "", slot: null, project_key: null, folder: "" }),
-  ] }, rows, UTC.time);
+  ] }, rows, UTC.clock);
   // Launcher's where wins for planner; builder-1's launch names no where, so sessions is read.
   assert.deepEqual(wantedSessions(rows, launched).map(keyOf), ["claude/s-builder-1"]);
 });

@@ -25,7 +25,7 @@ import pytest
 from moxi import modules
 from moxi import proc
 
-from moxi_launcher import catalog, first, names, page, pagehandlers, presets, slots, store, targets
+from moxi_launcher import catalog, children, first, names, page, pagehandlers, presets, slots, store, targets
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -38,7 +38,8 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
           "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
           "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-          "/api/keep-warm", "/api/running", "/api/events"]
+          "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
+          "/api/running", "/api/queue", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
@@ -148,18 +149,26 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
     assert list(routes) == ROUTES
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-        "/api/keep-warm"}
+        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment"}
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
-    assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running"]
+    assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running",
+                                                       "queue"]
     assert routes["/api/launches"]["query"]["request"]["type"] == "string"
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
 
 
+def test_the_removed_keep_warm_route_is_not_found():
+    status, _ = asyncio.run(_send(served(), "POST", "/api/keep-warm", b"",
+                                  b'{"request_id":"r1"}'))
+    assert status == 404
+
+
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
-    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js", "project-facts.js",
-                                  "prompt.js", "running.js", "sessions.js", "state.js"]
+    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js",
+                                  "project-facts.js", "prompt.js", "queue.js", "running.js",
+                                  "sessions.js", "state.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
@@ -177,7 +186,8 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"), catalog.load("grok"))
+                                           catalog.load("codex"), catalog.load("grok"),
+                                           catalog.load("muse"), catalog.load("antigravity"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
@@ -198,18 +208,58 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex", "grok"]
+    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
     assert "search" in answer["codex"] and "search" not in answer["claude"]
 
 
+def catalog_children() -> dict[str, dict | None]:
+    status, said, _ = get("/api/catalog")
+    assert status == 200 and said["state"] == "up"
+    return {h["name"]: h["child"] for h in said["harnesses"]}
+
+
+def runs_no_child(harness: str) -> bool:
+    """Whether the child checker refuses a child on `harness` for the harness alone."""
+    problems = children.check_child_problems(
+        "kid", {"route": "subagent"}, harness, available=lambda _: True,
+        conditions=lambda _: True)
+    return any(p.code == "child-needs" and "cannot run on" in p.problem for p in problems)
+
+
+def test_the_catalog_sends_no_child_form_for_a_harness_that_runs_no_children():
+    child = catalog_children()
+    assert child["codex"] is None and runs_no_child("codex")
+    assert child["claude"]["definition_fields"] and not runs_no_child("claude")
+
+
+def test_the_catalog_and_the_child_checker_read_one_list_of_harnesses_without_children(
+        monkeypatch):
+    monkeypatch.setattr(children, "NO_CHILDREN", frozenset({"grok"}))
+    child = catalog_children()
+    assert child["grok"] is None and runs_no_child("grok")
+    assert child["codex"] is not None and not runs_no_child("codex")
+
+
+def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_children():
+    status, said, _ = get("/api/catalog")
+    assert status == 200
+    keys = said["child_keys"]
+    assert [f["name"] for f in keys["definition_fields"]] == list(children.KEYS)
+    assert [f["name"] for f in keys["report_fields"]] == list(children.REPORT_KEYS)
+    claude = catalog_children()["claude"]
+    assert keys["definition_fields"] == claude["definition_fields"]
+    assert keys["report_fields"] == claude["report_fields"]
+
+
 def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
-    assert claude["harness"]["values"] == ["claude", "codex", "grok"]
+    assert claude["harness"]["values"] == [
+        "claude", "codex", "grok", "muse", "antigravity"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -249,7 +299,7 @@ def test_a_failed_catalog_read_says_only_the_class(monkeypatch):
     status, said, raw = get("/api/catalog")
     assert status == 200 and said == {
         "state": "error", "detail": pagehandlers.UNEXPECTED.format("RuntimeError"),
-        "harnesses": []}
+        "harnesses": [], "harness_names": {}, "child_keys": None}
     assert b"someone" not in raw
 
 
@@ -308,8 +358,11 @@ def test_a_presets_file_that_is_not_toml_is_one_problem():
 
 def test_no_presets_file_reads_empty():
     status, said, _ = get("/api/presets")
-    assert (status, said) == (200, {"state": "up", "detail": None, "presets": [],
-                                    "problems": []})
+    assert status == 200 and said["state"] == "up" and said["presets"] == []
+    assert said["default_children"] == [] and said["problems"] == []
+    subconscious = next(child for child in said["children"]
+                        if child["name"] == "subconscious")
+    assert subconscious["origin"] == "memory" and subconscious["user"] is False
 
 
 # --- /api/form ----------------------------------------------------------------------------
@@ -509,9 +562,14 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
     said = form("seat=coder&harness=claude")
     assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print"}
     # Every mode named is one some row of that harness composes into.
+    # None where no mode composes the target: Muse and Antigravity refuse those targets.
     for harness in catalog.HARNESSES:
         known = {mode for row in catalog.load(harness) for mode in row.modes}
-        assert set(form_modes(f"harness={harness}").values()) <= known
+        assert set(form_modes(f"harness={harness}").values()) - {None} <= known
+    assert form_modes("harness=muse") == {
+        "terminal": "interactive", "headless": "exec", "slot": None}
+    assert form_modes("harness=antigravity") == {
+        "terminal": "interactive", "headless": None, "slot": "interactive"}
 
 
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
@@ -585,6 +643,7 @@ def test_a_launch_carries_its_name_model_and_effort_as_the_running_launches_do(c
     # One launch asked by its id carries the same.
     _, said, _ = get("/api/launches", "request=r4")
     assert said["launches"][0]["name"] == "kestrel-helper"
+    assert not hasattr(pagehandlers, "_recorded")
 
 
 def test_launches_page_on_by_limit_and_before(conn):
@@ -1170,11 +1229,12 @@ def test_the_announcement_names_the_page_and_the_ui_link():
 def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_state():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "sessions",
-                                      "state", "project-facts"}
+    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "queue",
+                                      "sessions", "state", "project-facts"}
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
         "page": "page", "prompt": "block", "running": "block", "launches": "block",
-        "sessions": "block", "state": "inline", "project-facts": "inline"}
+        "queue": "block", "sessions": "block", "state": "inline",
+        "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1191,6 +1251,10 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
     assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (
         "Launches", True, "row", 999)
     assert launches["attributes"]["open"]["type"] == "bool"
+    queued = module.COMPONENTS["queue"]
+    assert (queued["title"], queued["home"]) == ("Queue", True)
+    assert "home_as" not in queued and "order" not in queued
+    assert queued["attributes"]["open"]["type"] == "bool"
     assert module.OPTIONAL["sessions"].startswith("The latest thing said in each running")
     assert module.COMPONENTS["state"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "a session id"}}
@@ -1199,7 +1263,8 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
     assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",
-                                                  "sessions", "state", "project-facts"}
+                                                  "queue", "sessions", "state",
+                                                  "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():

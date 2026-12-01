@@ -16,9 +16,6 @@ own record names the question and says what it becomes, and the fold changes the
 question from it. A question that was moved to another log stays in this one as moved,
 naming the record it became; the one that arrived names the record it was.
 
-A ruling is marked shown by an event that names it with the pointer to where the
-operator was shown it; the mark stays whatever is recorded later.
-
 A ruling may replace an earlier one or take it back, and names it. Nothing is rewritten:
 the earlier ruling stays in the rulings, marked with the id of the one that replaced it
 or took it back, and each question it changed reads as its other changes leave it
@@ -145,10 +142,23 @@ class Ruling:
     #: while it stands. A ruling with either is read by nothing but a listing.
     replaced_by: str | None = None
     revoked_by: str | None = None
-    #: The pointer to where the operator was shown it, from the first mark that named
-    #: it, or None while no mark has. The operator's read-back of the project's list
-    #: also makes a ruling shown, and is a ruling of the project's log: `shown.is_shown` reads both.
-    shown: str | None = None
+    #: The operator's words, and the ask they answered, as whoever heard them wrote
+    #: them down; None when none were kept.
+    said: str | None = None
+
+
+@dataclass(frozen=True)
+class Mark:
+    """A mark on an open question that the operator answered it, or replied in a way
+    that may answer it: the pointer to the operator's words (`record`), the words when
+    no message carries them, who was `told` to word or pair it (None for nobody), and
+    who wrote the mark and when."""
+
+    record: str
+    words: str | None
+    told: str | None
+    by: str
+    at: str
 
 
 @dataclass(frozen=True)
@@ -271,6 +281,14 @@ class Question:
     #: Every answer prepared for it, oldest first. `questions.prepared_now` reads the
     #: newest and whether it is current.
     prepared: tuple[Prepared, ...] = ()
+    #: The mark that the operator answered it and an agent is to word the answer, or
+    #: None. Any later change of its state ends it.
+    answered: Mark | None = None
+    #: The newest mark that the operator replied in a way that may answer it, not yet
+    #: paired, or None. Any later change of its state, or an answered mark, ends it.
+    replied: Mark | None = None
+    #: The pointers to the messages that put it to the user by ref, oldest first.
+    put: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -548,7 +566,8 @@ def _ruling_recorded(state: State, event: dict) -> None:
         scope=tuple(copy.deepcopy(event.get("scope") or [])),
         actor=event["actor"], at=event["at"], chose=event.get("chose"),
         question=event.get("question"), covers=tuple(event.get("covers") or ()),
-        supersedes=event.get("supersedes"), revokes=event.get("revokes")))
+        supersedes=event.get("supersedes"), revokes=event.get("revokes"),
+        said=event.get("said")))
     # A ruling of a question is the whole of its change: nothing else is written for
     # it, so a verb stopped after this event has left the question ruled.
     if event.get("question") is not None:
@@ -568,18 +587,6 @@ def _ruling_recorded(state: State, event: dict) -> None:
         if question.id is not None and question.id == event.get("rules"):
             state.questions[place] = replace(question, chose=event.get("chose"))
     _corrected(state, event)
-
-
-def _ruling_shown(state: State, event: dict) -> None:
-    """Mark each ruling the event names as shown, where its pointer says. Only a
-    pointer makes a mark, a mark is never taken off, and the first one is the one
-    kept."""
-    ids, record = event.get("ids"), event.get("record")
-    if not isinstance(ids, list) or not isinstance(record, str) or not record:
-        return
-    for place, ruling in enumerate(state.rulings):
-        if ruling.id in ids and ruling.shown is None:
-            state.rulings[place] = replace(ruling, shown=record)
 
 
 def _corrected(state: State, event: dict) -> None:
@@ -754,7 +761,29 @@ def _carried(value, *, by: str, at: str) -> tuple[Prepared, ...]:
     return tuple(one for one in found if one is not None)
 
 
+def _carried_mark(value, *, by: str, at: str) -> Mark | None:
+    """A mark a question brought from another log keeps, or None when the event has
+    none. Who wrote it and when stay as that log recorded them."""
+    if not isinstance(value, dict) or not isinstance(value.get("record"), str):
+        return None
+    words, told = value.get("words"), value.get("told")
+    return Mark(record=value["record"],
+                words=words if isinstance(words, str) else None,
+                told=told if isinstance(told, str) else None,
+                by=value["by"] if isinstance(value.get("by"), str) else by,
+                at=value["at"] if isinstance(value.get("at"), str) else at)
+
+
+def _carried_pointers(value) -> tuple[str, ...]:
+    """The message pointers a brought question keeps, oldest first."""
+    if not isinstance(value, list):
+        return ()
+    return tuple(one for one in value if isinstance(one, str))
+
+
 def _question_asked(state: State, event: dict) -> None:
+    # An answered mark ends a replied one, as a mark written here does.
+    answered = _carried_mark(event.get("answered"), by=event["actor"], at=event["at"])
     state.questions.append(Question(
         id=event.get("id"), text=event.get("text"), origin=event.get("from"),
         # A question that does not say what it holds up holds up every stage.
@@ -767,11 +796,44 @@ def _question_asked(state: State, event: dict) -> None:
         retired=tuple(event.get("retired") or ()),
         moved_from=event.get("moved_from"), held=_blocks(event.get("held")),
         builder=event.get("builder"),
-        prepared=_carried(event.get("prepared"), by=event["actor"], at=event["at"])))
+        prepared=_carried(event.get("prepared"), by=event["actor"], at=event["at"]),
+        answered=answered,
+        replied=None if answered is not None else _carried_mark(
+            event.get("replied"), by=event["actor"], at=event["at"]),
+        put=_carried_pointers(event.get("put"))))
 
 
 def _question_changed(state: State, event: dict) -> None:
     _change(state, event, question_id=event.get("id"), ruling=None)
+
+
+def _marked(state: State, event: dict, *, answered: bool) -> None:
+    """Mark the question the event names answered, or replied to. A mark of a question
+    the log never asked changes nothing; an answered mark ends a replied one."""
+    for place, question in enumerate(state.questions):
+        if question.id == event.get("id"):
+            mark = Mark(record=event.get("record"), words=event.get("words"),
+                        told=event.get("told"), by=event["actor"], at=event["at"])
+            state.questions[place] = (replace(question, answered=mark, replied=None)
+                                      if answered else replace(question, replied=mark))
+            return
+
+
+def _question_answered(state: State, event: dict) -> None:
+    _marked(state, event, answered=True)
+
+
+def _question_replied(state: State, event: dict) -> None:
+    _marked(state, event, answered=False)
+
+
+def _question_put(state: State, event: dict) -> None:
+    """A message put the question the event names to the user."""
+    for place, question in enumerate(state.questions):
+        if question.id == event.get("id") and isinstance(event.get("record"), str):
+            state.questions[place] = replace(question,
+                                             put=(*question.put, event["record"]))
+            return
 
 
 def _change(state: State, event: dict, *, question_id: str | None,
@@ -806,6 +868,9 @@ def _change(state: State, event: dict, *, question_id: str | None,
         until=question.until if change.state is None else change.until,
         ruling=question.ruling if change.ruling is None else change.ruling,
         moved_to=question.moved_to if change.moved_to is None else change.moved_to,
+        # A ruling, a reopening or any other change of state ends both marks.
+        answered=question.answered if change.state is None else None,
+        replied=question.replied if change.state is None else None,
         changes=(*question.changes, change),
         options=tuple(one for one in (*question.options, *change.options)
                       if one[0] not in change.retired),
@@ -1035,15 +1100,21 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "verdict.recorded": _verdict_recorded,
     "question.asked": _question_asked,
     "question.changed": _question_changed,
+    "question.answered": _question_answered,
+    "question.replied": _question_replied,
+    "question.put": _question_put,
     "stage.declared": _stage_declared,
     "stage.changed": _stage_changed,
     "ruling.recorded": _ruling_recorded,
-    "ruling.shown": _ruling_shown,
+    "ruling.shown": _kept,
     "build.commissioned": _kept,
+    "build.claimed": _kept,
+    "act.agent": _kept,
     "check.ran": _kept,
     "ci.read": _kept,
     "finding.marked": _kept,
     "wait.marked": _kept,
+    "wait.misfiled": _kept,
     "decision.settled": _kept,
     "decision.raised": _kept,
     "brief.sized": _kept,
@@ -1062,10 +1133,12 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "queue.landed": _kept,
     "queue.ejected": _kept,
     "queue.requeued": _kept,
+    "queue.held": _kept,
+    "queue.released": _kept,
 }
 
 __all__ = ["OPEN", "DROPPED", "CLOSED", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",
-           "Ended", "Ruling", "Change", "PreparedOption", "Prepared", "Question",
+           "Ended", "Ruling", "Mark", "Change", "PreparedOption", "Prepared", "Question",
            "Stage", "Pending", "Version",
            "Decided", "Verdict", "State", "fold", "folding", "without", "BASE", "REPORT",
            "DIGEST", "REREAD_LISTS", "with_rereads"]

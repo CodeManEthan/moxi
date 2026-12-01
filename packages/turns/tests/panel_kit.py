@@ -29,9 +29,11 @@ import re
 import stat
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from collections.abc import Iterator
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
@@ -45,7 +47,7 @@ from moxi_dev.testing import short_dir
 SMALL = ("moxi", "ui", "turns")
 PAGE = "/m/turns/"
 SESSIONS = "/m/turns/api/sessions"
-#: A time of day as the page words one: ui's hour and minute in the browser's locale.
+#: A time of day as the page words one, in either clock: ui's hour and minute.
 T = r"\d{1,2}:\d\d(?: [AP]M)?"
 #: Seconds a wait on the page server's list may take: a scan, then a first read.
 LISTED_S = 20.0
@@ -293,7 +295,7 @@ def launch(session_id: str | None, name: str, *, target: str = "slot", slot: str
     return {
         "request_id": f"r-{session_id}", "harness": "claude", "session_id": session_id, "name": name,
         "identity": None, "where": {"target": target, "slot": slot, "project_key": project, "folder": segment},
-        "started_at": at, "cache": None, "waits": None, "covered": False, "coverable": None,
+        "started_at": at, "cache": None, "waits": None, "covered": False,
         "activity": None,
     }
 
@@ -373,18 +375,39 @@ def copied(page: Any) -> str | None:
     return page.evaluate("window.__copied ?? null")
 
 
+def time_pattern(clock: str, *, seconds: bool = False) -> str:
+    """A time of day as the page words one under `clock`, to the minute or the second."""
+    tail = r":\d\d" if seconds else ""
+    return rf"\d{{1,2}}:\d\d{tail} [AP]M" if clock == "12-hour" else rf"\d\d:\d\d{tail}"
+
+
+def shown(at: float, times: Any, *, seconds: bool = False) -> str:
+    """The time of day of `at` (epoch seconds) as the page shows it under `times`, a
+    `ui_times` arrangement: in its zone and clock, to the minute or the second. Built here
+    from the arrangement's zone, not by the formatter."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(times.zone))
+    tail = f":{moment.second:02d}" if seconds else ""
+    if times.clock == "12-hour":
+        half = "AM" if moment.hour < 12 else "PM"
+        return f"{moment.hour % 12 or 12}:{moment.minute:02d}{tail} {half}"
+    return f"{moment.hour:02d}:{moment.minute:02d}{tail}"
+
+
 def open_panel(panel: Panel, ui_contexts, *, route: str = "", launches: list[dict] | None = None,
-               before=None, copying: bool = False, **context_args) -> tuple[Any, Any]:
+               before=None, copying: bool = False, times: Any = None,
+               **context_args) -> tuple[Any, Any]:
     """A signed-in page on the shell's turns panel at `route`, once the shell's push stream
     has brought the modules; with `launches`, the launcher stub serves them. `before(page)`
     runs before the page opens (a route of its own). With `copying`, `copied(page)` reads
-    back what a Copy wrote, in any browser (`ready_copying`, below). The page and the panel's
-    root.
+    back what a Copy wrote, in any browser (`ready_copying`, below). With `times`, a
+    `ui_times` arrangement, the shell's time settings and the browser's own zone and locale
+    are that arrangement's. The page and the panel's root.
 
     The shell places the page again on a modules event when the address differs from the
     one it placed, and the page writes its address as a row opens; waiting for the stream's
     first value keeps a test from acting on a page about to be placed anew."""
-    page = ui_contexts(panel.shell, **context_args).pages[0]
+    opener = ui_contexts if times is None else times.context
+    page = opener(panel.shell, **context_args).pages[0]
     if copying:
         ready_copying(page.context)
     page.add_init_script(_PUSHED)
@@ -420,9 +443,15 @@ def keys(root) -> list[str]:
     return rows(root).evaluate_all("(rows) => rows.map((r) => r.dataset.key)")
 
 
-def started(prefix: str) -> re.Pattern:
-    """A row's name by its folder: `<prefix> · started today <time>`."""
-    return re.compile(rf"^{re.escape(prefix)} · started today {T}$")
+def started(prefix: str, times: Any = None, at: float | None = None) -> re.Pattern:
+    """A row's name by its folder: `<prefix> · started today <time>`. With `times`, a
+    `ui_times` arrangement, the time is in its clock; with `at` too, it is `at`'s own, and
+    `yesterday` when the start was before midnight in its zone."""
+    if times is None:
+        return re.compile(rf"^{re.escape(prefix)} · started today {T}$")
+    if at is None:
+        return re.compile(rf"^{re.escape(prefix)} · started today {time_pattern(times.clock)}$")
+    return re.compile(rf"^{re.escape(prefix)} · started (?:today|yesterday) {re.escape(shown(at, times))}$")
 
 
 def address(page) -> str:

@@ -136,13 +136,15 @@ def _module(name, rows):
 
 
 def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped():
-    assert listeners.default_order() == ("launcher", "comms", "notes", "memory", "fleet")
+    assert listeners.default_order() == ("launcher", "comms", "notes", "memory", "machines",
+                                         "fleet")
     reg = listeners.load([Entry("comms", [("start", "listener_targets:comms")])], order=None,
                          limit=0)
     plan = listeners.plan(reg, present=lambda name: name == "comms")
     assert [e.entry for e in plan.entries] == ["comms"]
     assert dict(plan.skipped) == {"launcher": "not installed", "notes": "not installed",
-                                  "memory": "not installed", "fleet": "not installed"}
+                                  "memory": "not installed", "machines": "not installed",
+                                  "fleet": "not installed"}
     assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
 
 
@@ -291,7 +293,7 @@ def test_a_listener_written_for_the_first_events_reads_the_longer_event():
     assert names[8:] == ["cwd", "agent_id", "tool", "tool_use_id", "is_error", "point",
                          "record_path", "text", "origin", "usage", "received_at",
                          "payload", "kind", "own", "delivery_by", "delivery_senders",
-                         "opens", "deadline"]
+                         "opens", "deadline", "invocation", "child", "end", "recent_turns"]
     full = turns.SessionEvent("after-tool", "claude", "s-1", {}, None, None, None, None,
                               "/w", "a-1", "Bash", "tu-1", is_error=False, point="after", record_path="/r.jsonl")
     assert (full.cwd, full.agent_id, full.point, full.record_path) == (

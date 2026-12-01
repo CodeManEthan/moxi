@@ -4,10 +4,11 @@
 
 import { css, html, nothing, svg } from "lit";
 import type { TemplateResult } from "lit";
+import { times } from "/m/ui/client.js";
 import type { ApiResult } from "/m/ui/client.js";
 
 import { calendarChart, calendarTable } from "./calendar.ts";
-import { CALENDAR_LABEL, calendarModel, pickColumn } from "./calendar-model.ts";
+import { CALENDAR_LABEL, calendarModel, dayClock, pickColumn } from "./calendar-model.ts";
 import { CHART, TABLE } from "./chart-model.ts";
 import type { Table } from "./chart-model.ts";
 import { START, heatPath } from "./filter-model.ts";
@@ -187,8 +188,10 @@ function bars(model: WindowBars, acts: WindowsActs) {
       <rect class="hit" x=${bar.x - (size.pitch - size.bar) / 2} y="0" width=${size.pitch} height=${draw.height}></rect>
       ${bar.rects.map((part) => svg`<rect class="seg s${part.shade}${bar.picked ? " now" : ""}" data-key=${part.key}
           x=${bar.x} y=${part.y} width=${size.bar} height=${part.height} rx="1"></rect>`)}
-      <text class=${bar.picked ? "v" : ""} x=${bar.middle} y=${bar.y - 4} text-anchor="middle">${bar.label}</text>
-      ${bar.percent === null ? nothing : svg`<text class="pc" x=${bar.middle} y=${bar.y - 17}
+      <rect class="ring" x=${bar.x - 3} y=${bar.y - 1} width=${size.bar + 6} height=${size.base - bar.y + 2}
+          rx="2"></rect>
+      <text class=${bar.picked ? "v" : ""} x=${bar.middle} y=${bar.y - 8} text-anchor="middle">${bar.label}</text>
+      ${bar.percent === null ? nothing : svg`<text class="pc" x=${bar.middle} y=${bar.y - 21}
           text-anchor="middle">${bar.percent}</text>`}
       <text x=${bar.middle} y=${draw.base + 14} text-anchor="middle">${bar.under[0]}</text>
       <text x=${bar.middle} y=${draw.base + 28} text-anchor="middle">${bar.under[1]}</text></g>`)}
@@ -234,16 +237,16 @@ export function windowsView(facts: WindowsFacts, acts: WindowsActs) {
   if (row === null || periods === null || period === null) {
     return html`<div class="wins" data-part="windows">${row === null ? costOnly : nothing}${facts.map}</div>`;
   }
-  const model = windowBars(periods, measure, picked, row);
+  const model = windowBars(periods, measure, picked, row, dayClock(times));
   const heat = good(reads.heat);
-  const whole = calendarModel(periods, heat, today);
+  const whole = calendarModel(periods, heat, today, dayClock(times));
   const cal = whole === null ? null : pickColumn(whole, period.opened);
   const inspected = inspectorModel({
     periods, period, row, today, models: good(reads.models), used: good(reads.used), sessions: good(reads.sessions),
     name: acts.name,
-  });
+  }, dayClock(times));
   return html`<div class=${reads.stale ? "wins stale" : "wins"} data-part="windows">
-    <h2 class="wh" data-part="heading">${windowsHeading(periods)}</h2>
+    <h2 class="wh" data-part="heading">${windowsHeading(periods, dayClock(times))}</h2>
     <div class="wgrid">
       <div class="wmain">
         ${model === null ? html`<p class="none">${periods.reason ?? ""}</p>` : html`
@@ -279,14 +282,19 @@ export const WINDOWS_STYLES = css`
   .wins .chartl { align-items: center; }
   svg.wbars .wb { cursor: pointer; outline: none; }
   svg.wbars .wb .hit { fill: transparent; }
-  svg.wbars .wb:focus-visible .hit { stroke: var(--moxi-accent); stroke-width: 1; }
+  /* The picked or focused column's outline: around its bar, below its figure and percent
+     and above the words under it, so it crosses none of them. */
+  svg.wbars .wb .ring { fill: none; stroke: none; pointer-events: none; }
+  svg.wbars .wb.picked .ring, svg.wbars .wb:focus-visible .ring { stroke: var(--moxi-accent); stroke-width: 1; }
   svg.wbars text.pc { fill: var(--moxi-text); }
   svg.wbars line.usual { stroke: var(--moxi-text-dim); stroke-dasharray: 4 3; }
   svg.wbars text.usual { fill: var(--moxi-text-dim); }
   .wcalg { margin-top: 12px; }
-  .winsp { flex: 0 1 300px; min-width: 240px; font-size: var(--moxi-font-size-sm); line-height: 18px; }
+  .winsp { flex: 0 1 300px; min-width: 240px; padding: 10px 12px; border: 1px solid var(--moxi-border-strong);
+           border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised);
+           font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .winsp h3 { margin: 0 0 2px; font-size: 14px; font-weight: 600; line-height: 20px; }
-  .winsp h4 { margin: 12px 0 4px; font-size: var(--moxi-font-size-sm); font-weight: 600; }
+  .winsp h4 { margin: 12px 0 4px; font-size: var(--moxi-font-size-sm); font-weight: 700; }
   .winsp dl, .wins dl.costs { margin: 8px 0 0; }
   .winsp dl div, .wins dl.costs div { display: flex; justify-content: space-between; gap: 12px; }
   .winsp dt { color: var(--moxi-text-dim); }

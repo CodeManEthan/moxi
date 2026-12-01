@@ -11,14 +11,16 @@ The closed sets:
 - systemd: `systemctl --user` (always `--user`) with `daemon-reload`; `enable` and
   `disable`, each with or without `--now`; `start`, `stop`, `restart`; and `show` with
   `--property=<names>` (with no unit, only `--property=Version`: the manager's version).
+  `show-environment` takes no argument and is read only.
   The units always follow `--`, and a unit name never starts with `-`, so no name is ever
   read as an option. Also `loginctl show-user <user> -p Linger`, read only.
 - launchd: `launchctl` with `bootstrap gui/<uid> <plist>`, `bootout gui/<uid>/<label>`,
   `enable` and `disable` of `gui/<uid>/<label>`, `kickstart -k gui/<uid>/<label>`,
   `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`.
 - Task Scheduler: `schtasks` with `/create /tn <task> /xml <file> /f`, `/delete /tn <task>
-  /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, and `/change /tn <task>`
-  with only `/enable` or `/disable`; and one read-only PowerShell call, `powershell.exe
+  /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, `/query /tn <task> /xml`
+  (read only: the one task's XML), and `/change /tn <task>` with only `/enable` or
+  `/disable`; and one read-only PowerShell call, `powershell.exe
   -NoProfile -NonInteractive -Command <TASKS_SCRIPT>`. No task name ever reaches that
   command's text: the refs travel in `MOXI_TASK_REFS`, set only in the environment of that
   one call, as a JSON array of `{"path", "name"}` objects.
@@ -27,7 +29,9 @@ Every call has a 30 s limit. A runner is injectable (`runner(argv, *, env, timeo
 returning an object with `returncode`, `stdout` and `stderr` as text), so tests never
 reach a real supervisor. The default runner refuses to run under pytest unless
 `MOXI_TEST_REAL_SUPERVISOR=1` is set, so a test that forgot its fake fails loudly
-instead of acting on the user's own units.
+instead of acting on the user's own units. Under pytest means the core's detector sees a
+run (`moxi.paths.running_under_pytest`: a pytest variable, `MOXI_TEST_RUN_PID` naming a
+live run, or pytest's own frame on the stack) or pytest is imported in this process.
 """
 
 from __future__ import annotations
@@ -40,13 +44,12 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+from .._guard import REAL_SUPERVISOR_ENV
+
 #: Seconds one supervisor call may take.
 TIMEOUT = 30.0
 #: The variable that carries task refs to the PowerShell read.
 TASK_REFS_ENV = "MOXI_TASK_REFS"
-#: The variable that lets a test run a real supervisor. moxi-dev owns it, but a user
-#: install has no moxi-dev, so the core keeps its own copy.
-REAL_SUPERVISOR_ENV = "MOXI_TEST_REAL_SUPERVISOR"  # noqa: MX2 -- the core cannot import moxi-dev
 #: The most characters one environment variable holds on Windows; a longer ref list is
 #: split over more than one call.
 TASK_REFS_MAX = 32_767
@@ -183,7 +186,12 @@ class Fence:
 
 
 def under_pytest() -> bool:
-    return "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ
+    """Whether a real supervisor call here would be made under a test: the core's
+    detector sees a pytest run (`moxi.paths.running_under_pytest`), or pytest is imported
+    in this process."""
+    from .. import paths
+
+    return paths.running_under_pytest() is not None or "pytest" in sys.modules
 
 
 def default_runner() -> Runner:
@@ -204,11 +212,28 @@ def default_runner() -> Runner:
     return run
 
 
+def _fallback_encoding() -> str:
+    """The encoding a supervisor's pipe bytes use when they are not UTF-8: the OEM
+    code page on Windows (`schtasks` writes it through a pipe, whatever its XML
+    declaration names), UTF-8 elsewhere."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
+        except (AttributeError, OSError, ValueError):
+            return "oem"
+    return "utf-8"
+
+
 def _text(value) -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return value.decode(_fallback_encoding(), errors="replace")
     return str(value)
 
 
@@ -253,6 +278,12 @@ def _daemon_reload(args: list[str]) -> list[str]:
     return [SYSTEMCTL, "--user", "daemon-reload"]
 
 
+def _show_env(args: list[str]) -> list[str]:
+    if args:
+        raise _refuse("show-environment", args, "no arguments")
+    return [SYSTEMCTL, "--user", "show-environment"]
+
+
 def _linger(args: list[str]) -> list[str]:
     if len(args) != 1 or not _USER.fullmatch(args[0]):
         raise _refuse("linger", args, "one user name")
@@ -295,8 +326,10 @@ def _schtasks(verb: str):
             if len(args) != 2 or args[1] not in ("/enable", "/disable"):
                 raise _refuse(verb, args, "a task path and /enable or /disable")
             return [SCHTASKS, "/change", "/tn", _task(args, verb), args[1]]
+        if len(args) == 2 and args[1] == "/xml":
+            return [SCHTASKS, "/query", "/tn", _task(args, verb), "/xml"]
         if args:
-            raise _refuse(verb, args, "no arguments")
+            raise _refuse(verb, args, "no arguments, or a task path and /xml")
         return [SCHTASKS, "/query", "/fo", "csv", "/nh"]
     return build
 
@@ -316,6 +349,7 @@ _BUILDERS: dict[str, dict[str, Callable[[list[str]], list[str]]]] = {
         "stop": _systemctl("stop"),
         "restart": _systemctl("restart"),
         "show": _systemctl("show", properties=True),
+        "show-environment": _show_env,
         "linger": _linger,
     },
     "launchd": {

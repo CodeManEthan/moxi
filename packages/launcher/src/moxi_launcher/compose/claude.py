@@ -48,6 +48,11 @@ run file holds those settings with the key added (the user's file is read, never
 and the run file's `--settings` takes the place of the user's, so the argv holds one. A
 terminal or headless launch, or one in another mode, carries no key.
 
+**A tool limit** (`tool_limit`, `moxi_launcher.tool_limit`) composes `--permission-mode
+dontAsk` and `--allowedTools` with the tool names its list admits, over whatever the
+launch's rows set, and stamps the list for turns' tool-list guard. The launch records the
+rows as asked, so a fork or a replay composes the limit again.
+
 **No positional word follows a flag.** The opening prompt comes right after the command
 (and `-p`), before every flag, and begins with its header line, so no flag placed later
 can take it as a value. `--remote-control`, whose value is optional, goes out as
@@ -59,7 +64,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import catalog
+from .. import catalog, tool_limit
 from . import common
 from .common import Composition, Context, NoBrief, NotYet, PromptFile
 
@@ -109,6 +114,8 @@ def mode(values: Mapping[str, object], ctx: Context) -> str:
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one Claude launch. Pure: reads only `values` and `ctx`."""
     values = common.with_defaults(HARNESS, values)
+    asked = values
+    values = tool_limit.composed(HARNESS, values)
     if catalog.is_set(values.get("resume")):
         raise catalog.Refused("resume", "resume is not a value a launch sets",
                               "resume a session with moxi launcher resume")
@@ -125,7 +132,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
-                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched)
+                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
+                             handoff_to=values.get("handoff_to") or None,
+                             context_handoff=ctx.context_handoff)
+    launch = common.launch_lines(cwd=cwd if ctx.stable_prefix else None,
+                                 session_id=ctx.session_id,
+                                 posture=ctx.posture_of(values))
+    if ctx.stable_prefix:
+        text = common.with_launch_lines(text, launch)
     on_argv = mode_ == "print" or not turns
     prompt, first = (text, None) if on_argv else (None, text)
     if mode_ == "print" and prompt is None:
@@ -133,13 +147,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                       "give it --brief, --brief-file or --handoff")
 
     block = common.identity_block(
-        cwd=cwd, project_key=ctx.project_key, identity=identity, scope=scope,
+        cwd="" if ctx.stable_prefix else cwd, project_key=ctx.project_key,
+        identity=identity, scope=scope,
         handoff_dir=ctx.handoff_dir,
         agent_role=common.agent_role(str(values.get("agent") or ""), found=ctx.role_found),
         keep_warm=values.get("keep_warm") == "on")
-    launch = common.launch_lines(session_id=ctx.session_id, posture=ctx.posture_of(values))
     prompt_file = PromptFile(common.prompt_path(ctx.runs_dir, ctx.request_id),
-                             common.seat_text(block, ctx.instructions, launch))
+                             common.seat_text(block, ctx.instructions,
+                                              "" if ctx.stable_prefix else launch))
 
     owned = {"resume" if ctx.resume else "session_id": ctx.session_id,
              "append_system_prompt_file": prompt_file.path}
@@ -194,7 +209,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                         notes_dir=str(values.get("notes_dir") or "") or None,
                         granted=common.commands(values),
                         options=ctx.options(values))
-    recorded = common.recorded(HARNESS, values, mode_, fit.not_applied)
+    env.update(tool_limit.stamps(HARNESS, values, cwd))
+    recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,

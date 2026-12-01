@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { timesFor } from "../../../ui/web/src/times.ts";
 import test from "node:test";
 
 import {
@@ -8,8 +9,7 @@ import {
 import { joinRunning } from "../src/launched-model.ts";
 
 // Times in UTC, so the words are the same in any zone.
-const CLOCK = { time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-                day: (at) => new Date(at * 1000).toISOString().slice(0, 10) };
+const CLOCK = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (hhmm) => Date.parse(`2026-11-12T${hhmm}:00Z`) / 1000;
 const NOW = at("19:10");
 const TODAY = "2026-11-12";
@@ -232,16 +232,16 @@ test("a placement kept stays open after the ask it answered is gone", () => {
 
 // --- with launcher ------------------------------------------------------------------------------
 
-test("with launcher: a loud row launcher says keep-warm could cover is a plain warning with Message alone", () => {
+test("with launcher: a loud row is a plain warning with Message alone", () => {
   const value = roster([bound("builder-1", { cache: { kind: "warm", until: at("19:22") } })],
                        [{ qualified: "builder-1", count: 1, since: at("18:28") }]);
   const sessions = [{
     request_id: "r1", harness: "claude", session_id: "s-builder-1", name: "b1", identity: null,
     where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" }, started_at: "",
     cache: { state: "warm", until: "2026-11-12T19:22:00Z", estimated: false }, waits: { kind: "agents", count: 2 },
-    covered: false, coverable: { cap: 3 }, activity: null,
+    covered: false, activity: null,
   }];
-  const launched = joinRunning({ state: "up", detail: null, sessions }, value.rows, CLOCK.time);
+  const launched = joinRunning({ state: "up", detail: null, sessions }, value.rows, CLOCK.clock);
   const base = { rosterValue: value, roster: read(value), kept: { value, at: NOW }, hasLauncher: true, launched };
   const loud = frame(base).rows[0];
   assert.deepEqual([loud.row.case, loud.row.where, loud.row.fact.text, loud.row.line.lead],
@@ -254,4 +254,15 @@ test("with launcher: a loud row launcher says keep-warm could cover is a plain w
 test("with launcher: its read that failed is a foot line", () => {
   const got = frame({ hasLauncher: true, runningLine: "The running sessions can't be read: no answer from the shell." });
   assert.deepEqual(got.lines, [{ key: "running", text: "The running sessions can't be read: no answer from the shell." }]);
+});
+
+test("Launch is offered only where Home's box opens from the page: with launcher, not on the phone", () => {
+  const value = roster([row("builder-2")], [{ qualified: "builder-2", count: 1, since: at("16:30") }]);
+  const queued = { qualified: "builder-2", waiting: 1, handed: 0, from: [{ qualified: "planner", isOperator: false }] };
+  const kinds = (fields) => frame({ rosterValue: value, mail: mail({ queued: [queued] }), ...fields })
+    .rows[0].row.acts.map((act) => act.kind);
+  assert.deepEqual(kinds({ hasLauncher: true, opensBox: true }), ["launch", "message"]);
+  // Launcher answers on the phone too, but Home there seats no box.
+  assert.deepEqual(kinds({ hasLauncher: true, opensBox: false }), ["message"]);
+  assert.deepEqual(kinds({ hasLauncher: false }), ["message"]);
 });

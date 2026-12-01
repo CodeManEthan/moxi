@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   Arrivals, CACHE_LINE, coldAt, countdown, EMPTY_LINE, isCold, isOld, keep, keyOf, lastLines, NAME_WAIT_MS,
   NAMES_FAILED, NamesFeed, NO_READING_LINE, NOT_READING_LINE, openedModel, pageModel, parseNames, parsePageClocks,
   parseSession, READ_TAIL, sortRows, STOPPED_LINE, timed, untimedFact, WAITING_LINE, WAITING_MS, WATCH_COMMAND,
   watcherRow, watching, namesBy,
 } from "../src/model.ts";
-import { sessionName } from "../src/words.ts";
+import { sessionName, setHarnessWords } from "../src/words.ts";
 
-const iso = (at) => new Date(at * 1000).toISOString();
-const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slice(11, 19), day: (at) => iso(at).slice(0, 10) };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
 const NOW = at("2026-11-10T19:09:00");
+setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
 
 const row = (session, extra = {}) => ({ session, harness: "claude", kind: "warm", last_request: NOW - 60, ttl: 3600,
   warn_before: 900, seen_at: NOW - 5, stale_after: 30, code: null, ...extra });
@@ -39,7 +41,7 @@ function page(value, extra = {}) {
   return pageModel({ feed, kept, now, names: extra.names ?? { answer: null, failed: false },
                      arrivals: extra.arrivals ?? allShown(value?.clocks ?? []), nowMs: extra.nowMs ?? 0,
                      waitedMs: extra.waitedMs ?? 0, opened: extra.opened ?? new Set(),
-                     untimedShown: extra.untimedShown ?? false, clock: UTC });
+                     untimedShown: extra.untimedShown ?? false, times: UTC });
 }
 
 test("timed: warm or cold with all four values finite", () => {

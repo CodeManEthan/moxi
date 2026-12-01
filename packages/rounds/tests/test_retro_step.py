@@ -120,7 +120,7 @@ def test_a_retro_recorded_before_it_is_due_counts_once_the_rest_is_done(round_di
 
     log.append(log.round_log(round_dir), "finish.done", {"stage": "B1", "tip": TIP},
                by="coder")
-    rule(None, text="a placeholder ruling")
+    rule(None, text="a placeholder ruling", said="the operator's words")
 
     assert folded(round_dir).status == "closed"
 

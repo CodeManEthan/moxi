@@ -60,17 +60,34 @@ r.write()
 """
 
 
-@pytest.fixture(scope="module")
-def shell(ui_shells, ui_shell_options):
-    shell = seed_shell(ui_shells, SESSIONS + BULK, **ui_shell_options)
+def seeded_shell(ui_shells, options):
+    """A shell with the sessions, the bulk and Codex's session indexed."""
+    shell = seed_shell(ui_shells, SESSIONS + BULK, **options)
     run(shell, sys.executable, "-c", CODEX_SEED, str(Path(shell.env["HOME"]) / "work" / "proj-a"), CODEX)
     run(shell, sys.executable, "-m", "moxi", "usage", "index")
     return shell
 
 
+@pytest.fixture(scope="module")
+def shell(ui_shells, ui_shell_options):
+    return seeded_shell(ui_shells, ui_shell_options)
+
+
 @pytest.fixture
 def page(shell, ui_contexts):
     return ui_contexts(shell).pages[0]
+
+
+@pytest.fixture(scope="module")
+def times_shell(ui_shells, ui_shell_options):
+    """The same shell again, for the tests run in ui's time arrangements (`ui_times`),
+    which set its zone and clock."""
+    return seeded_shell(ui_shells, ui_shell_options)
+
+
+@pytest.fixture
+def times_page(times_shell, ui_contexts, ui_times):
+    return ui_times.context(times_shell).pages[0]
 
 
 def sessions(page, *, opened: bool = False):
@@ -134,7 +151,8 @@ def chip(tab, name: str):
 
 # --- the chips and the range -------------------------------------------------------------------
 
-def test_the_chips_count_their_sessions_and_this_window_opens_first(page):
+def test_the_chips_count_their_sessions_and_this_window_opens_first(times_page, ui_times):
+    page = times_page
     _panel, tab = sessions(page)
     expect(chip(tab, "This window")).to_have_text("This window 5")
     expect(chip(tab, "This window")).to_have_attribute("aria-checked", "true")
@@ -150,6 +168,7 @@ def test_the_chips_count_their_sessions_and_this_window_opens_first(page):
         ["Session", "Project", "Started", "Active", "Requests", "Output", "Context", re.compile(r"^Cost")])
     expect(rows_of(tab).first.locator("td[data-col=cost]")).to_have_text(re.compile(MONEY))
     expect(rows_of(tab).last.locator("td[data-col=cost]")).to_contain_text("no price")
+    ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_running_now_says_none_run(page):
@@ -436,6 +455,26 @@ def test_the_arrow_keys_and_j_and_k_move_the_row_cursor_and_enter_opens_its_row(
     page.keyboard.press("Enter")
     expect(page).to_have_url(re.compile(r"/m/usage/sessions/(claude|codex)/[0-9a-f-]+$"))
     expect(view_of(panel).locator("[data-part=session-name]")).to_have_text(name)
+
+
+def test_the_cursor_row_and_its_checkbox_sit_inside_the_rows_box(page):
+    _panel, tab = sessions(page)
+    rows = rows_of(tab)
+    rows.first.focus()
+    page.keyboard.press("ArrowDown")
+    cursor = rows.nth(1)
+    expect(cursor).to_be_focused()
+    checkbox = cursor.locator(".chk")
+    box_rect = box_of(tab).bounding_box()
+    row_rect = cursor.bounding_box()
+    checkbox_rect = checkbox.bounding_box()
+    assert checkbox_rect["x"] - 4 >= box_rect["x"], (box_rect, checkbox_rect)
+    assert row_rect["x"] >= box_rect["x"] and checkbox_rect["x"] > row_rect["x"], (
+        box_rect, row_rect, checkbox_rect)
+    page.keyboard.press("Tab")
+    expect(checkbox).to_be_focused()
+    checkbox_rect = checkbox.bounding_box()
+    assert checkbox_rect["x"] - 4 >= box_rect["x"], (box_rect, checkbox_rect)
 
 
 def test_the_cursor_moves_past_the_rows_drawn_and_keeps_its_row_in_view(page):

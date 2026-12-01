@@ -1,7 +1,20 @@
 # Changelog
 
+## 0.1.8 (unreleased)
+
+- Every time cache shows now follows the core time zone and clock settings: the timers
+  and watcher lines, a Codex lifetime's lowered date, and the page's times and day words.
+  The page uses ui's shared formatter and needs moxi-ui 0.2.9 or later.
+
+- The page names session harnesses from the core harness table.
+- The watcher resolves Claude Code's folder through the core harness table. On Windows it
+  follows `USERPROFILE` when `HOME` is absent, and a configured
+  `CLAUDE_CONFIG_DIR="~/x"` now expands under the supplied environment's home instead of
+  being read as a literal `~` folder.
+
 ## 0.1.7 (unreleased)
 
+- The package metadata records why its operating-system support remains Linux-only.
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
   ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive
   due` once that time has come. A null or missing time, or a failed read, draws nothing.

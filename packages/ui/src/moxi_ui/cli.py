@@ -43,7 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from moxi import files
+from moxi import files, times
 from moxi.log import LOG_FILE_ENV
 from moxi.config import ConfigError
 from moxi.paths import Layout, python
@@ -651,7 +651,7 @@ def cmd_status(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
         say(json.dumps(report, sort_keys=True))
         return 0
     if info is not None:
-        say(f"shell: running, pid {info.pid}, {report['url']}, since {info.started_at}")
+        say(f"shell: running, pid {info.pid}, {report['url']}, since {times.moment(info.started_at)}")
     elif held:
         say("shell: starting or stopping")
     else:
@@ -711,8 +711,14 @@ def cmd_gateway(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
 
 
 def cmd_serve(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
+    """Run the shell in this process. A `TZ` in the `moxi` command's environment is for
+    that command's own output; the shell serves pages for as long as it runs, so it shows
+    times by the settings, as a shell started any other way does."""
+    from moxi import times
+
     from . import serve
 
+    times.use_run_zone(None)
     return serve.main([])
 
 

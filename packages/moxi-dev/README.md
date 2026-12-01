@@ -27,11 +27,15 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   its own (see "The memory cap" below), and its last line says what memory it held.
 - `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
   scope.
-- `moxi_dev.testing` is the test kit every package loads from its root `conftest.py`:
-  the fence around each test, the run-level clear (see "A test run inside an agent's
-  session" below), the tier markers, the durations each run writes, where a run keeps
-  its temp files (see below) and the helpers tests share (`Seam` for a seam with two
-  implementations among them).
+- `moxi_dev.testing` is the test kit pytest loads automatically when moxi-dev is
+  installed: the fence around each test, the run-level clear (see "A test run inside an
+  agent's session" below), the tier markers, the durations each run writes, where a run
+  keeps its temp files (see below) and the helpers tests share (`Seam` for a seam with
+  two implementations among them). Each package still names the plugin in its root
+  `conftest.py`, which is the path when plugin autoload is disabled. The arming fixture
+  keeps its own environment patcher, so undoing a test's patches restores the fenced
+  values. Outside the function-scoped fence, the core refuses writes into real Moxi
+  config and state while the pytest run is active.
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
@@ -305,10 +309,15 @@ publishing needs on every package, whatever the change touched:
 - every requirement one package places on another, in its dependencies or any extra,
   admits the other's version as it stands in the tree;
 - each package declares `readme`, `license`, `requires-python`, `keywords`,
-  `classifiers` and `[project.urls]`, has a `CHANGELOG.md` whose first version heading
-  is its version and which its source distribution's `only-include`, when it sets one,
-  lists, and its README links to nothing by a relative path (PyPI shows the README,
-  where such a link leads nowhere; a link to a heading of the same page is fine);
+  `classifiers` and `[project.urls]`. A package that does not support Linux, macOS and
+  Windows keeps only its supported operating-system classifiers and declares
+  `[tool.moxi-dev.operating-system-classifier-exception]` with a one-line `reason` and
+  a `pointer` to the URL, round or issue that ends the exception. `unowned` records a
+  pointer that still needs routing. The check prints every package with an exception.
+  Each package also has a `CHANGELOG.md` whose first version heading is its version and
+  which its source distribution's `only-include`, when it sets one, lists, and its
+  README links to nothing by a relative path (PyPI shows the README, where such a link
+  leads nowhere; a link to a heading of the same page is fine);
 - a README link to a file in the repository, `<Repository URL>/blob/<ref>/<path>`,
   names the package's own release tag at its current version as the ref
   (`moxi-comms-v0.3.0`), so the page the index shows for a version links to that
@@ -322,8 +331,10 @@ the catalogue line is the one thing left to add by hand.
 
 A module with a web page commits the files `npm run build` makes beside its sources, with
 `build-stamp.txt`, a hash of the build's inputs. `moxi-dev stamp` recomputes that hash in
-Python, with no Node, and fails a page whose sources changed without a rebuild; `moxi-dev
-check` runs it on the packages a change picks, then, where Node and the root's
+Python, with no Node, and fails a page whose sources changed without a rebuild. A page's
+`build-stamp.txt` picks no package in the touched pick; with `--with-dependents` it picks
+that page's package, and `--full` picks every package. `moxi-dev check` checks every page's
+stamp, whatever the pick, then, where Node and the root's
 `node_modules` are present, `npm run check`, which compares the built files byte for byte
 with a fresh build, so a hand-edited built file fails too. As a pre-commit hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never
@@ -342,17 +353,31 @@ A test run started in an agent's session sees what a run in CI sees, in two part
 wider scope, collection and the processes they start see the run's own. So when a run
 starts, before collection, any fixture or any xdist worker, the test kit removes from its
 own environment what a harness or a Moxi module stamps into an agent's session: every
-name starting `CLAUDE`, `CODEX_` or `OPENCODE`, the harness names outside those prefixes
-(`AI_AGENT`, `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`,
-`NoDefaultCurrentDirectoryInExePath`), and every `MOXI_` name but the kit's own
-`MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
-`MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. A run's input is a
+name starting `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_` or `MUSE_`, Claude Code's names
+outside those prefixes, and every `MOXI_` name but the kit's own `MOXI_TEST_` names, the
+start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or
+`MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. If the environment has a non-empty
+`GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID`, the clear also
+removes the generic names Grok and Muse set outside their prefixes. Without one of those
+markers, it leaves the generic names alone. A run's input is a
 name the command starting the run sets for a pytest plugin of the run: the plugin lists
 it in a module-level tuple, `RUN_INPUT_ENV`, and the kit keeps every name a plugin loaded
 by then lists. The contract check refuses a `MOXI_` read in a module's plugin file
 (a `src/` file that defines a top-level `pytest_*` function) that its `RUN_INPUT_ENV`
 doesn't name. On Windows names match without case. A variable a test or fixture sets
 later is left alone.
+
+The names outside the prefixes:
+
+| harness | sets | clear rule |
+|---|---|---|
+| Claude Code | `AI_AGENT`; on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`, `NoDefaultCurrentDirectoryInExePath` | every run (`AGENT_ENV_NAMES`) |
+| Grok | on its shell commands `PAGER`, `GIT_PAGER`, `GH_PAGER`, `MANPAGER`, `SYSTEMD_PAGER`, `AWS_PAGER`, `GIT_EDITOR`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `GIT_TERMINAL_PROMPT`, `GIT_SEQUENCE_EDITOR`, `CARGO_TERM_PROGRESS_WHEN`, `CARGO_TERM_PROGRESS_WIDTH`, `NPM_CONFIG_PROGRESS`, `PIP_PROGRESS_BAR` | `GIT_EDITOR` on every run; the rest when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+| Muse | on its shell commands `TRACEPARENT`, `TRACESTATE` | when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+
+Grok also sets `TERM`, `GPG_TTY`, `GRADLE_OPTS` and `MAVEN_OPTS` on its shell commands.
+The clear leaves those four alone: the first two describe the terminal, and the build
+options may hold your own settings and credentials.
 
 **The run's name.** The core's agent test (`moxi.terminal.agent`) also walks up the
 process tree for a harness. So right after the clear, the run's controlling process sets
@@ -418,8 +443,8 @@ stayed under the line, 2.0 CPUs by default (`--idle-line`). The run waits for th
 most `--wait-s` seconds in all (300 by default), spent once across every package. Each
 test ends `passed`, `failed`, `skipped`, or `not measured` (the machine was busy during
 it, whatever it read), which is neither a pass nor a failure. On macOS the gauge is the
-one-minute load average; on Windows there is none yet, and a timed test there is not
-measured.
+one-minute load average; on Windows it is `systimes`, the busy rise of `GetSystemTimes`
+less the CPU time of the session's own Job Object.
 
 The last line is the summary:
 `moxi-dev timed: commit <sha> on <machine> | passed <n>, failed <n>, skipped <n>, not
@@ -489,26 +514,38 @@ empty, and exit 2 when its results folder is gone.
 
 ### The scheduled run
 
-`moxi-dev timed schedule` runs the timed tests every morning on Linux, as systemd user
-units. Run it once on each machine that measures, from the tree it should measure (the
-source), which is a uv workspace root:
+`moxi-dev timed schedule` runs the timed tests every morning: on Linux as systemd user
+units, and on Windows as one Task Scheduler task per account. Run it once on each machine
+that measures, from the tree it should measure (the source), which is a uv workspace root:
 
 ```sh
 uv run --locked moxi-dev timed schedule --machine NAME [--slack F] [--idle-line CPUS]
     [--record-dir DIR] [--stamp] [--take NAME=DIR]...
 ```
 
-On macOS it refuses, since the timer is Linux only (run `moxi-dev timed` by hand there),
-and on Windows too. On a git clone the run tree is a worktree of it, made with `git
-worktree add --detach` (a run tree removed by hand is made again, its stale entry in the
-clone removed first), and the record goes to the clone's git directory unless
-`--record-dir` says otherwise. On a tree with no git (a synced copy, below) the run tree
-is a verified copy, `--record-dir` is required and `--stamp` refused. The run directory,
-`<user cache>/moxi-dev/timed/<12 hex of the source's path>` (`~/.cache` unless
-`XDG_CACHE_HOME` says otherwise), holds the run tree (`tree/`), the machine's settings
-(`schedule.json`) and the tick script (`tick.py`). `--slack` is the machine's set factor,
-1 by default, which every scheduled run passes as `MOXI_TEST_TIMED_SLACK`; `--idle-line`
-is passed to each run.
+On macOS it refuses (run `moxi-dev timed` by hand there). On a git clone the run tree is
+a worktree of it, made with `git worktree add --detach` (a run tree removed by hand is
+made again, its stale entry in the clone removed first), and the record goes to the
+clone's git directory unless `--record-dir` says otherwise. On a tree with no git (a
+synced copy, below) the run tree is a verified copy, `--record-dir` is required and
+`--stamp` refused. The run directory, `<user cache>/moxi-dev/timed/<12 hex of the source's
+path>` (`~/.cache` unless `XDG_CACHE_HOME` says otherwise; on Windows `<LocalAppData>`
+in place of the user cache), holds the run tree (`tree/`), the machine's settings
+(`schedule.json`) and the tick script (`tick.py`, with `tick_win.py` beside it on
+Windows). `--slack` is the machine's set factor, 1 by default, which every scheduled run
+passes as `MOXI_TEST_TIMED_SLACK`; `--idle-line` is passed to each run.
+
+On Windows `schedule` registers the task `\moxi-dev-timed-<account SID>` through the
+core's task call, at normal priority, firing at 08:00, 09:00, 10:00 and 11:00 local time
+and stopped after 40 minutes; it runs `pythonw.exe -I <run dir>/tick.py`, so no window
+opens, and the tick's lines go to `<run dir>/tick.log`. The task fires only while the
+account is signed in; `schedule` says so when automatic sign-in is not set for it. With
+`--stamp` the stamp is written at each tick only. On Windows the tick holds the run lock
+for the whole tick and the run proves it with a token, since a Windows byte-range lock
+belongs to the process that took it. When the interpreter the task names is gone, the
+tick never runs: read the task's last result with `schtasks /query /tn <task> /v /fo
+list`, then run `schedule` again. A one-tick test is `schtasks /run /tn <task>`, then the
+tick's lines in `tick.log`.
 
 It writes `moxi-dev-timed.timer`, which fires at 08:00, 09:00, 10:00 and 11:00 local time
 and never runs a missed tick later, and `moxi-dev-timed.service`, which runs one tick (at
@@ -608,7 +645,8 @@ uv run --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-tim
 ```
 
 The host needs uv with its Python 3.12, git on its PATH (some timed tests build temporary
-repositories), and linger, so its timer fires while no one is logged in.
+repositories), and linger on Linux, so its timer fires while no one is logged in; a
+Windows host is set up the same way, with automatic sign-in in place of linger.
 
 ## The memory cap
 

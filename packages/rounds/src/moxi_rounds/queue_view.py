@@ -1,6 +1,7 @@
 """What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, a
 pause and its reason, a wait on something outside the queue, each running batch and its
-CI reading (two or more while a red batch is split) or the CI run it waits on to end,
+CI reading, the batch below a stacked batch, the stack's count when members wait at its
+cap, or the CI run it waits on to end,
 each member still in the queue in the order it is taken, the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
 candidate's run (a carried landing names the head it was carried onto), a running
@@ -19,7 +20,7 @@ UNDELIVERED_SHOWN = 5
 
 
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
-          started: str | None = None) -> list[str]:
+          started: str | None = None, batches_at_once: int = 1) -> list[str]:
     """The lines for `queue`. `lander_runs` says whether a lander holds the repo's lock,
     and `started` how one was started by this command, None when none was."""
     said = [f"queue of {queue.repo}"]
@@ -45,8 +46,14 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
                       if one.get("kind") == "carry" and one.get("carried")), None)
         carrying = (f", carrying onto {str(carry.get('onto') or '')[:12]}"
                     if carry is not None else "")
+        stacked = f", on {running.on}" if running.on is not None else ""
         said.append(f"batch {running.id} on {running.main[:12]}: {len(running.members)} "
-                    f"member(s), CI {reading}{carrying}{url}")
+                    f"member(s), CI {reading}{stacked}{carrying}{url}")
+    running = queue.running_batches()
+    if (queue.waiting() and len(running) >= batches_at_once
+            and not any(one.source for one in running) and not queue.regrouped()):
+        said.append(f"stack: {len(running)}/{batches_at_once} batches running; members "
+                    "wait at batches_at_once")
     members = queue.queued()
     if not members:
         said.append("members: none waiting")
@@ -56,6 +63,15 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         urgent = f", urgent (by {member.by})" if member.urgent else ""
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
                     f"{urgent}{where}")
+    holds = queue.held()
+    if holds:
+        said.append("held aside:")
+    for member in holds:
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: "
+                    "comparison did not prove the failure new; other builds keep "
+                    "landing")
+        said.append(f"    retry: moxi rounds finish {member.name} {member.stage}")
+        said.append(f"    leave: moxi rounds finish {member.name} {member.stage} --leave")
     if queue.mains:
         last = queue.mains[-1]
         said.append(f"main's last full run: {last['event']} at "

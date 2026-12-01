@@ -10,6 +10,8 @@ a ledger of what each owner placed.
     apply(steps, replace=False, accept_diff=False, ask=None)
                                          carry a plan out (`Placed` per placement left)
     status(owner)                        each placement of `owner` read against the disk
+    targets()                            every owner's placed targets, and where each
+                                         target's directory came from
     remove(owner)                        remove every placement of `owner`
     adopt(from_owner, to_owner, placed, seeded=False)
                                          hand placements from one owner to another
@@ -305,6 +307,24 @@ class Placed:
 
 
 @dataclass(frozen=True)
+class Target:
+    """One placed target of any owner, as `targets` lists it: `path` is its target,
+    `target_dir` the directory it lies in, `source` where that directory came from
+    (`"built-in"` for the built-in default, `"setting"` for a directory a setting
+    names), and `key` the setting's key when `source` is `"setting"` and the core's
+    table names it, else None."""
+
+    owner: str
+    kind: str
+    harness: str
+    name: str
+    path: Path
+    target_dir: Path
+    source: str
+    key: str | None
+
+
+@dataclass(frozen=True)
 class Harness:
     """One row of the harness table: its folders, absolute, or None for none."""
 
@@ -418,26 +438,25 @@ def _row_problem(row, seen: dict, env=None) -> str | None:
 
 
 def _harness_dir(name: str, kind: str, value: str, env=None) -> Path | None:
-    """A row's folder of `kind`, or the built-in one, from `environ` alone; not made
-    absolute (`harness_dirs`)."""
+    """A row's folder of `kind`, or the built-in one, from `env` alone; not made absolute
+    (`harness_dirs`). The built-in ones are under the harness's own folder
+    (`moxi.harnesses.own_dir`)."""
     from .paths import _expanduser
 
     env = os.environ if env is None else env
     if value:
         return Path(_expanduser(value, env))
-    if name == "claude":
-        from .paths import claude_home
+    if name not in _BUILT_IN:
+        return None
+    from . import harnesses
 
-        try:
-            return claude_home(env) / kind
-        except LookupError:
-            # Nothing places the home: the `~` stays as written, as it always has here.
-            base = env.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")
-            return Path(_expanduser(base, env)) / kind
-    if name == "codex":
-        base = env.get("CODEX_HOME") or os.path.join("~", ".codex")
-        return Path(_expanduser(base, env)) / kind
-    return None
+    try:
+        found = harnesses.own_dir(name, env)
+    except LookupError:
+        # Nothing places the home: the `~` stays as written, as it always has here.
+        facts = harnesses.built_in()[name]
+        found = Path(_expanduser(env.get(facts.own_dir_env) or facts.own_dir, env))
+    return None if found is None else found / kind
 
 
 # -- plan ---------------------------------------------------------------------------------
@@ -1302,6 +1321,47 @@ def _displace(path: str, stamp: str, harness: str, name: str) -> Path:
     os.makedirs(dest.parent, exist_ok=True)
     _move(path, str(dest))
     return dest
+
+
+def targets() -> list[Target]:
+    """Every owner's placed targets, by owner then target, each with the source of the
+    directory setting it lies under: `"built-in"` when the harness row's directory
+    is the built-in default, `"setting"` with key `"harnesses"` when the person's
+    own row names the directory, and `"setting"` with no key for a placement at an
+    explicit `dest`, whose directory a caller chose outside the harness table. Reads the ledger
+    and the core settings only: it writes nothing and moves nothing."""
+    ledger = _read_ledger()
+    settings = _core_settings()
+    raw: dict[str, dict] = {}
+    for row in settings["harnesses"]:
+        if isinstance(row, dict) and isinstance(row.get("name"), str) \
+                and row["name"] not in raw:
+            raw[row["name"]] = row
+    found: list[Target] = []
+    for owner in sorted(ledger):
+        placed = ledger[owner].get("placed", {})
+        for key in sorted(placed):
+            entry = placed[key]
+            if not isinstance(entry, dict):
+                continue
+            kind = entry.get("kind", "skill")
+            dir_key = "skills" if kind == "skill" else "agents"
+            if entry.get("dest"):
+                source, setting_key = "setting", None
+            else:
+                row = raw.get(entry.get("harness", ""))
+                value = row.get(dir_key, "") if row is not None else ""
+                if isinstance(value, str) and value:
+                    source, setting_key = "setting", "harnesses"
+                elif row is not None:
+                    source, setting_key = "built-in", None
+                else:
+                    source, setting_key = "setting", None
+            path = Path(key)
+            found.append(Target(owner, kind, entry.get("harness", ""),
+                                entry.get("name", path.name), path, path.parent,
+                                source, setting_key))
+    return found
 
 
 def placed_targets() -> frozenset[str]:

@@ -1,7 +1,90 @@
 # Changelog
 
+## 0.1.13 (unreleased)
+
+- A write relative to a directory descriptor is not seen. `open` and `os.open` given
+  `dir_fd` report the relative path and not the folder the descriptor stands for, so the
+  guard judges that path against the working directory. A write by an absolute path, or
+  one relative to the working directory, into a real place is still refused.
+- One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
+  variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
+  Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in
+  `moxi._harness_rows`, and the `harnesses` setting's rows join them: a new name adds a
+  harness; a shipped name's row may rename it and add programs and tool marks, and its
+  home variable and folder are not read. A program or mark another shipped harness has is
+  not read from any row. `built_in()`, `table()`, `known()`, `display_name()` and
+  `own_dir()` read it; `known()` falls back to the shipped rows when the settings can't be
+  read.
+- The agent test and the walk read the table's programs and tool marks, the setting's
+  rows' too. Grok, Muse and Antigravity are named: `grok`, `muse` and, for an `agy`
+  process, `antigravity`. `walk()` and `agent()` read the core config once per call.
+  `moxi._mark` keeps the names of the start environment (`start_names`) in place of
+  `TOOL_MARKS` and `tool_marks`, and `Run.here()` takes the table's rows. `_walk.HARNESSES`
+  is gone.
+- The terminal record's set takes its harness names from the shipped rows' home
+  variables, so `GROK_HOME` joins it; a record written before lacks it, and on a machine
+  where it is set the next typed command records again. The doctor's terminal words name
+  an agent by its display name from the table.
+- `paths.claude_home` is the folder rule (`paths._own_dir`) over the `claude` row; the
+  placer's built-in claude and codex folders come from `moxi.harnesses.own_dir`.
+- The `harnesses` setting is labelled Harnesses, and its doc and comment say what a row
+  may hold. The doctor warns of each row or key the harness table skips, a row of yours
+  with no program and no tool mark, and a program or mark of yours this process's tree or
+  start environment holds; one `ok` row lists the harnesses it knows.
+
 ## 0.1.12 (unreleased)
 
+- The core refuses a write into a real place while a pytest run is active: an audit
+  hook, installed only in a process that can be under pytest, raises
+  `moxi.paths.UnfencedTest` (a `RuntimeError`; exit 1 in a CLI) before anything is
+  written to the operator's own Moxi folders, or, from Moxi code, to a harness home or a
+  supervisor unit folder. Reads, folder creation, resolution and writes anywhere a test
+  placed go through, and `MOXI_TEST_REAL_SUPERVISOR=1` lifts it for the unit folders. The
+  places are what Moxi's resolvers give from the account's own inputs (its home in the
+  user database, logind's runtime folder, the shell's folders on Windows) and, in a
+  process no test could have chosen, from its environment, which it hands to every
+  process it starts in `MOXI_REAL_PLACES` (`moxi.paths.REAL_PLACES_ENV`). The
+  `moxi.paths` docstring says what it refuses and what it can't see.
+- `moxi.paths.running_under_pytest()` says why a pytest run is active, or None: a pytest
+  variable, `MOXI_TEST_RUN_PID` naming a live pytest run, or pytest's own frame on a
+  stack. An imported pytest alone is no run. `moxi.paths.register_fence(is_active)` has
+  the guard stand aside while a test kit's fence is active in the process.
+- The units fence refuses a real supervisor call where the core sees a pytest run, or
+  where pytest is imported: a child a test names in `MOXI_TEST_RUN_PID` is refused too.
+- New public module `moxi.writes`: which audit events can write a path (`EVENTS`), and
+  what one would write (`from_event(event, args)`, a `Write` with the call's name and
+  each path it writes, resolved as the call follows it, or None for an event that writes
+  nothing, such as an `open` for reading or a `mode=ro` SQLite connect). `plain(path)`
+  reads a Windows long-form path as the plain path it names. moxi-dev's test fence reads
+  its write events through it.
+- `moxi.names` holds the portable-name rule, the one a project's key and a machine's name
+  follow: letters, digits, `.`, `_` and `-` only, starting with a letter or a digit, not
+  ending with `.`, and not a Windows device name with or without an extension.
+  `portable_fault(word)` says which part a word breaks, or None; `DEVICE_NAMES` and
+  `PORTABLE_RULE` give the device names and the rule in words.
+- The catalogue lists machines, the record of your machines, marked `unreleased`. Its
+  version is 9.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- On Windows, a named pipe's name now includes its home's runtime directory, so two
+  homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
+  and daemons that were already running; they still serve under the old name.
+- A unit's PATH. On macOS each plist Moxi writes carries `PATH` in `EnvironmentVariables`,
+  and on Linux each `.service` an `Environment="PATH=..."` line, taken from the terminal
+  record: each folder on its PATH that is a full path, exists, isn't a virtual
+  environment's scripts folder and holds no control character, in order, once each, at
+  most 65,536 bytes in all. On Linux no line is written while your own environment.d sets
+  PATH, so your units keep the user manager's PATH, and while that folder can't be read a
+  written unit keeps the line it has. Task Scheduler tasks don't change: they read your
+  registry PATH at each start. Each module's next `moxi install` rewrites its units with
+  PATH on macOS, and on Linux unless your environment.d sets PATH. A changed unit follows
+  its existing upgrade policy: a kept daemon takes the PATH at its next start, and a
+  disabled unit is not started. `moxi doctor` gains the `units PATH` row, and a unit row
+  names a change only in PATH. `moxi.units` exports `path_source`, `recorded_path` and
+  `search_path`.
+- `moxi doctor`'s clear hint for a record quotes the key for this system's shell: double
+  quotes on Windows, which cmd.exe and PowerShell both read, and POSIX quotes elsewhere.
+  A key with a space, such as a repo record under a folder with a space, used to split
+  when pasted into cmd.exe.
 - The config writer keeps a list of tables as an array of tables. A list whose items are
   all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
   file holds no value for the key yet or holds it empty (`key = []`, what removing the
@@ -101,6 +184,14 @@
   `near` or `clock` text, ISO 8601 (a zone-less one in the zone) and epoch seconds; a
   day as `2026-11-08`, `Nov 5` or `today`. A text with no year reads in the year that
   puts it nearest now across the year's end; a weekday with no date is refused.
+- `moxi.times.near` and `date` take `words`, for a line or a page that words a day:
+  `yesterday 21:34`, `tomorrow 00:10`, and `Wed 23:58` for another day within six days
+  either side of today; `date` gives `today`, `yesterday`, `tomorrow` or `Wed`. Further
+  off, each is the form as it is without `words`. A caller that starts a sentence with
+  one capitalises it. `read_local` reads `yesterday` and `tomorrow` with a time, and
+  `read_day` reads `yesterday` and `tomorrow`, in any case; a bare weekday is refused by
+  both, with the fix to give the date. `tests/time_cases.json` gains the cases, which
+  ui's page formatter is held to as well.
 - `moxi config set moxi time.zone` refuses a zone the zone database doesn't know and
   leaves the file as it was: the core has a `CONFIG_CHECK` of its own,
   `moxi.times.check_config`, which `moxi config moxi check` runs too (both take a
@@ -121,6 +212,33 @@
 - The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 
 ## 0.1.11 (unreleased)
+
+- `moxi.units.register_task(key, command, at=, mark=, cwd=, limit_minutes=)` and
+  `remove_task(key, mark=)` register and remove one command's timer task on Windows, for
+  a timer no module declares: the task `\<key>-<SID>` in the library's root, one per
+  account, running as this account (`InteractiveToken`, `LeastPrivilege`) at `Priority`
+  4, the normal priority class, with daily calendar triggers at local times, `IgnoreNew`,
+  no catch-up and no wake, and the given time limit. `register_task` reads the earlier
+  task, registers from a temporary UTF-16 file, reads the task back and checks its mark,
+  times, priority and limit; on a failure it puts the earlier task back (or deletes the
+  new one) and raises `OSError` with `schtasks`' text, and it returns `Registered(task,
+  earlier_mark)`. `remove_task` ends and deletes the task only when its mark is the one
+  given. Both raise `NotImplementedError` off Task Scheduler. Pipe bytes that are not
+  UTF-8 are read in the machine's OEM code page, which is what `schtasks` writes through
+  a pipe, so a mark or path with non-ASCII characters reads back as written. Its XML is
+  written by the same code as a declared unit's, whose XML is unchanged, and the fence
+  gains one read,
+  `schtasks /query /tn <task> /xml`.
+- `moxi._win.Job` takes `name=`, made under that name so another process can open it,
+  and raises `FileExistsError` for a name a job already has. `Job.start(args,
+  **popen_kwargs)` starts a process suspended, puts it in the job and only then resumes
+  it, so nothing it starts runs outside the job; a start it can't place is ended before
+  it ran and raises `OSError`. `Job.cpu_s()` is the user plus kernel time of every
+  process the job has held. `job_cpu_s(name)` reads that from a process inside a named
+  job, and `is_below_normal()` says whether this process runs below the normal priority
+  class.
+- `moxi.files.replace(src, dst)`, the replace `atomic_write` uses, is public: on Windows
+  it tries a refused replace again for up to a second; elsewhere it is `os.replace`.
 
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
