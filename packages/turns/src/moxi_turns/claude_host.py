@@ -115,6 +115,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi import files
+
 from .harness import CommandRequest, Delivery, Harness
 from .results import Agent, Agents, Ran, StopFacts
 
@@ -596,9 +598,8 @@ class ClaudeHostHarness(Harness):
     def start(self) -> None:
         """Write the runs' settings file in the endpoint's folder, which the endpoint
         has made by now, serve the hooks and start the hour's ticker."""
-        fd = os.open(self.settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(self._settings, fh, indent=1)
+        files.atomic_write(self.settings_path, json.dumps(self._settings, indent=1),
+                           mode=0o600)
         self.hook_server.start()
         self._ticker = threading.Thread(target=self._tick, daemon=True,
                                         name="turns-claude-host-hour")
@@ -1096,6 +1097,8 @@ class ClaudeHostHarness(Harness):
         """Under the lock: why `run` stays, or None when it may end now."""
         if self._turn is not None:
             return "a turn is open"
+        # This includes a steer reported held at the preceding result: its `started`
+        # belongs to the turn Claude Code opens for it next and can follow that result.
         if any(m.run is run and not m.started for m in self._msgs.values()):
             return "a message waits"
         if self.clock() - self._last_end >= self.hold_s:
@@ -1148,7 +1151,6 @@ class ClaudeHostHarness(Harness):
         if run.proc is not None:
             with contextlib.suppress(Exception):
                 run.proc.lifeline.close()
-        run.close_stdin()
 
     def _fail(self, run: _Run, reason: str) -> None:
         log.error("run %s: %s", run.number, reason)

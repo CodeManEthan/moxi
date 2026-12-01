@@ -486,7 +486,9 @@ def test_the_forms_modes_are_null_where_a_launch_under_the_identity_is_refused(m
     installed(monkeypatch, "comms", "turns")
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
     monkeypatch.setattr(presets, "comms_codex", lambda: True)
-    assert form_modes("identity=planner") == {"terminal": "interactive", "headless": None,
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace(
+        HEADLESS=frozenset({"claude", "codex"})))
+    assert form_modes("identity=planner") == {"terminal": "interactive", "headless": "print",
                                               "slot": "interactive"}
     monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace())
     assert form_modes("harness=codex&identity=planner") == {

@@ -399,7 +399,7 @@ run; `--interrupt` mail goes into the running turn. `-- --resume <id>` continues
 earlier session, and `-- --resume <id> --fork-session` forks one; a resume that names no
 id (`--continue`) is refused. The host refuses `-p`, `--bare`, `--worktree`, a
 `--session-id` after `--` (the wrapper names the session itself), a `--settings` that
-turns hooks off and the rest [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md#a-headless-claude-code-session)
+turns hooks off and the rest [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md#a-headless-claude-code-session)
 lists, and the wrapper refuses each before anything starts. A headless
 session's adapter that dies ends the session with it: no new adapter is started for it.
 Claude Code 2.1.332 or later is needed.

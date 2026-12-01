@@ -237,6 +237,8 @@ comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	ClaudeAdapter.loo
 comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	ClaudeAdapter.look	name	e	exc
 comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	self.shim.notify_endpoint(present=False)	keep	present	present
 comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	self.shim.notify_endpoint(present=True)	keep	present	present
+comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	return self.shim._client	keep	_client	_client
+comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	self._brief_failed(f"{'refused' if refused else 'lost'}: {reason}")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	serve	name	e	exc
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	ClaudeShim._attempt	name	e	exc
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	ClaudeShim._open	name	e	exc
@@ -832,6 +834,7 @@ comms	packages/comms/tests/test_claim_wire.py	code, out = rig.send("reviewer@pro
 comms	packages/comms/tests/test_claim_wire.py	code, out = rig.send("reviewer@proj-a", "no posture", posture=None, sender=planner)	keep	fail	fail
 comms	packages/comms/tests/test_claim_wire.py	got, out = rig.send("reviewer@proj-a", "hello",	keep	fail	fail
 comms	packages/comms/tests/test_claude_adapter.py	return rig.send(REVIEWER, text, *flags, sender=PLANNER)	keep	fail	fail
+comms	packages/comms/tests/test_claude_headless.py	return rig.send(IDENTITY, text, *flags, sender=PLANNER)	keep	fail	fail
 comms	packages/comms/tests/test_claude_adapter.py	return rig.send(REVIEWER, text, *flags, sender=PLANNER)	keep	interrupt	interrupt
 comms	packages/comms/tests/test_claude_adapter.py	assert rig.send(REVIEWER, "from the builder", sender=BUILDER)[0] == 0	keep	fail	fail
 comms	packages/comms/tests/test_claude_adapter.py	send(rig, "refused")	keep	refused	refused
@@ -6361,6 +6364,9 @@ turns	packages/turns/src/moxi_turns/claude_endpoint.py	self.session_known.set()	
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	slot[0].set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self._loaded = False	keep	_loaded	_loaded
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	first, self._loaded = not self._loaded, True	keep	_loaded	_loaded
+turns	packages/turns/src/moxi_turns/claude_host.py	self._loaded = False	keep	_loaded	_loaded
+turns	packages/turns/src/moxi_turns/claude_host.py	first = not self._loaded	keep	_loaded	_loaded
+turns	packages/turns/src/moxi_turns/claude_host.py	self._loaded = True	keep	_loaded	_loaded
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	"environ", "fork", "keep", "stale-agents"})	keep	environ	environ
 turns	packages/turns/src/moxi_turns/claude_setup.py	-	name	PACKAGE_FOLDER	PACKAGE_DIR
 turns	packages/turns/src/moxi_turns/claude_setup.py	-	name	_market_folder	_marketplace_dir
@@ -6433,6 +6439,7 @@ turns	packages/turns/src/moxi_turns/codex_hooks.py	command	name	wait_seconds	wai
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted = getattr(self.harness, "compacted", None)	use	"compacted"	"on_compacted"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted()	keep	compacted	compacted
 turns	packages/turns/src/moxi_turns/codex_hooks.py	hooks_socket	name	directory	endpoint_dir
+turns	packages/turns/src/moxi_turns/codex_hooks.py	where.add_argument("--hooks", metavar="NAME")	keep	NAME	NAME
 turns	packages/turns/src/moxi_turns/codex_hooks.py	parser.add_argument("--wait-seconds", type=float, default=PING_TIMEOUT,	use	"--wait-seconds"	"--wait-s"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	reply = self.conn.recv(self.wait_seconds)	use	self.wait_seconds	self.wait_s
 turns	packages/turns/src/moxi_turns/codex_hooks.py	self.wait_seconds = wait_s	use	self.wait_seconds	self.wait_s

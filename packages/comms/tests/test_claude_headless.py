@@ -473,7 +473,7 @@ def test_a_refused_or_lost_brief_ends_the_session(headless_adapter, answer, says
 
 
 def test_an_endpoint_that_goes_with_the_brief_open_fails_it(headless_adapter):
-    a = headless_adapter()
+    a = headless_adapter(auto=False)
     brief_handed(a)
     a.ep.go_away("the host crashed")
     assert wait_until(lambda: a.exit_watch.brief_refused is not None)

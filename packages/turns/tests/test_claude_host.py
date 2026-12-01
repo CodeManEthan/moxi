@@ -894,6 +894,38 @@ def test_a_steer_its_turn_ended_without_is_held_and_ties_the_next_turn(stream):
     assert ep.named("turn_started")[-1] == ("r1t2", "s1")
 
 
+def test_a_held_steer_and_a_delivery_keep_the_run_until_each_starts(stream):
+    harness, run, ep, written, clock = stream
+    mail = _write(harness, run, "mail")
+    harness._on_line(run, _life(mail))
+    harness._on_line(run, INIT)
+    harness.append(claude_host.Delivery("s1", "late steer", "steer"))
+    steer = next(m for m in harness._msgs.values() if m.delivery_id == "s1")
+
+    # The observed order: the result comes before the held steer's `started`. Ending
+    # the run in this gap would lose the steer by ending the watch lifeline.
+    harness._on_line(run, _result(mail))
+    assert ep.named("on_steer_held") == [("s1",)]
+    assert harness._run is run and not run.ended_by_host
+    harness.submit(claude_host.Delivery("s1", "late steer", "steer"))
+    count = len(written)
+
+    # A delivery may arrive in the gap too. It waits behind the held steer and neither
+    # message is merged with or lost to the other.
+    harness.submit(claude_host.Delivery("d2", "mail after the steer", "deliver"))
+    delivery = next(m for m in harness._msgs.values() if m.delivery_id == "d2")
+    assert len(written) == count + 1
+    harness._on_line(run, _life(steer))
+    harness._on_line(run, INIT)
+    harness._on_line(run, _result(steer))
+    assert harness._run is run and not run.ended_by_host
+    harness._on_line(run, _life(delivery))
+    harness._on_line(run, INIT)
+    harness._on_line(run, _result(delivery))
+    assert ep.named("turn_started")[-2:] == [("r1t2", "s1"), ("r1t3", "d2")]
+    assert ep.named("lost") == []
+
+
 def test_a_held_steer_another_turn_takes_in_needs_no_turn_of_its_own(stream):
     harness, run, ep, written, clock = stream
     harness._tasks = {"a1": "subagent"}
@@ -932,6 +964,27 @@ def test_the_run_ends_an_hour_after_the_last_turn_whatever_it_holds(stream):
     assert harness._holds(run) is None
 
 
+def test_every_self_started_monitor_turn_resets_the_hour(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"m1": "monitor"}
+    first_end = harness._last_end
+
+    # A monitor may expire and be re-armed every 30 minutes. Each report is a real turn,
+    # even though no delivery opened it, so each turn resets the one-hour idle bound.
+    for _ in range(3):
+        clock.now += 1800
+        harness._on_line(run, INIT)
+        harness._on_line(run, _result())
+        assert harness._last_end == clock.now
+        assert harness._holds(run) == "background work runs"
+    assert clock.now - first_end > harness.hold_s
+
+    clock.now += harness.hold_s - 1
+    assert harness._holds(run) == "background work runs"
+    clock.now += 1
+    assert harness._holds(run) is None
+
+
 def test_a_message_waiting_in_the_queue_holds_the_run(stream):
     harness, run, ep, written, clock = stream
     _write(harness, run, "mail")
@@ -963,6 +1016,24 @@ def test_a_steer_a_run_ended_before_taking_in_is_held(stream, monkeypatch):
     _write(harness, run, "s1", kind="steer")
     harness._on_exit(run, 0)
     assert _until(lambda: ep.named("on_steer_held"), 5) == [("s1",)]
+
+
+def test_ending_a_held_run_closes_the_lifeline_not_stdin(stream, monkeypatch):
+    harness, run, ep, written, clock = stream
+    closed = []
+
+    class Lifeline:
+        def close(self):
+            closed.append("lifeline")
+
+    run.proc.lifeline = Lifeline()
+    monkeypatch.setattr(run, "close_stdin", lambda: closed.append("stdin"))
+    harness.end_run("the hold ended")
+    assert closed == ["lifeline"]
+
+    # The write end is cleanup after the watched process exits, never the stop signal.
+    harness._on_exit(run, -15)
+    assert closed == ["lifeline", "stdin"]
 
 
 # -- the host as a process -------------------------------------------------------------------
