@@ -2255,9 +2255,9 @@ green for done, amber for waiting on the operator, red for failed or sent back. 
 lists them all, and every where-it-is code with its words. A marker opens its step's record in place: a build's CI, the checks run
 and their output files, verdicts and their open findings, finish gates, what the step
 waits on and the command that clears it, and the newest events. A marker that waits on
-the operator opens the question, decision or job, with the answers it takes. A round's
-name opens its card, which counts what the finishes of its builds left behind (`left at
-finish`) when they left anything; `moxi rounds show` lists each one.
+the operator opens the question, decision or job, with the answers it takes. A round
+line's where-it-is codes open its card, which counts what the finishes of its builds left
+behind (`left at finish`) when they left anything; `moxi rounds show` lists each one.
 Whatever is open is in the page's address, so a link reopens it and Back closes it. An
 address that names something no longer open says so at the foot.
 

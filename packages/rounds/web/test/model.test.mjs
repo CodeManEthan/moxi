@@ -322,7 +322,7 @@ test("a step record's sections in order, with CI red first and green folded", ()
     { role: "checker", harness: "codex", session: "host-1", agent: "thread-1", known: true,
       at: "2026-11-21T08:02:00Z", ended: { why: "moved", at: "2026-11-21T09:00:00Z" } },
   ];
-  const ctx = { today: "2026-11-21", home: "/home/u", now: NOW, clock: UTC, sessions: true };
+  const ctx = { today: "2026-11-21", home: "/home/u", now: NOW, clock: UTC, hasSessions: true };
   const sections = stepSections(record, ctx);
   assert.deepEqual(sections.map((one) => one.head),
                    ["Started in", "Worked on in", null, "CI at 0123456, read 11:00: red", "Checks run", "Next: check of B1, ready, owed by builder (builder-1)",
@@ -330,6 +330,9 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.equal(sections[0].rows[0][0].session, "claude/lead-1");
   assert.equal(sections[1].rows[0][1].session, "claude/lead-1/agent-1");
   assert.equal(sections[1].rows[1].map((one) => one.text).join(""), "checker codex/thread-1; ended: moved");
+  const plain = stepSections(record, { ...ctx, hasSessions: false });
+  assert.equal(plain[0].rows[0][0].session, undefined);
+  assert.equal(plain[1].rows[0][1].session, undefined);
   assert.equal(sections[2].rows[1][1].text, "~/w/a");
   assert.deepEqual(sections[3].rows.map((row) => row.map((one) => one.text).join("")),
                    ["red linux  run 446 job 135", "pending mac"]);
@@ -575,8 +578,13 @@ test("moving and stalled read only the owing role's known current worker", () =>
   assert.equal(liveMotion(worker(), [session()]), "moving");
   assert.equal(liveMotion(worker(), [session({ agents: { complete: true,
     entries: [{ id: "thread", kind: "teammate", state: "idle", final: false }] } })]), "stalled");
+  assert.equal(liveMotion(worker(), [session({ agents: { complete: true,
+    entries: [{ id: "thread", kind: "teammate", state: "running", final: true }] } })]), "stalled");
   assert.equal(liveMotion(worker(), [session({ agents: { complete: true, entries: [] } })]), "stalled");
   assert.equal(liveMotion(worker(), [session({ agents: { complete: false, entries: [] } })]), null);
+  assert.equal(liveMotion(worker(), []), null);
+  assert.equal(liveMotion(worker(), [session({ session_id: "other" })]), null);
+  assert.equal(liveMotion(worker(), [session({ read_error: "watch-only" })]), null);
   assert.equal(liveMotion(worker({ known: false }), [session()]), null);
   assert.equal(liveMotion(worker({ ended: { why: "moved", at: null } }), [session()]), "moving");
   assert.equal(currentWorker([worker({ ended: { why: "moved", at: null } })], "builder"), null);
@@ -585,6 +593,9 @@ test("moving and stalled read only the owing role's known current worker", () =>
   const main = worker({ agent: null });
   assert.equal(liveMotion(main, [session({ facts: { turn_open: true } })]), "moving");
   assert.equal(liveMotion(main, [session({ agents: { complete: true, entries: [] } })]), "stalled");
+  assert.equal(liveMotion(main, [session({ agents: { complete: true,
+    entries: [{ id: "sh-1", kind: "shell", state: "running", final: false }] } })]), null);
+  assert.equal(liveMotion(main, [session({ read_error: "watch-only", facts: { turn_open: true } })]), null);
   assert.equal(liveMotion({ ...main, harness: "claude" }, [{ ...session(), harness: "claude",
     facts: { turn_open: false }, agents: { complete: true, entries: [] } }]), null);
 
@@ -593,10 +604,29 @@ test("moving and stalled read only the owing role's known current worker", () =>
   });
   owed.cells[5] = cell("owed", { here: true, by: "builder" });
   assert.equal(lineMotion(owed, COLUMNS, [session()]), "moving");
-  assert.equal(recentMotion({ round: "k/a", project: "k", stage: "B1", build: 1, closed: false,
+  const otherRole = line("build", "B1", stageCells(["done", "done", "owed", "todo", "todo"]), {
+    workers: [worker({ role: "checker" })],
+  });
+  otherRole.cells[5] = cell("owed", { here: true, by: "builder" });
+  assert.equal(lineMotion(otherRole, COLUMNS, [session()]), null);
+  const notOwed = line("build", "B1", stageCells(["done", "done", "failed", "todo", "todo"]), {
+    workers: [worker()],
+  });
+  notOwed.cells[5] = cell("failed", { here: true, by: "builder" });
+  assert.equal(lineMotion(notOwed, COLUMNS, [session()]), null);
+  const waiting = line("build", "B1", stageCells(["done", "done", "waiting", "todo", "todo"]), {
+    workers: [worker()],
+  });
+  waiting.cells[5] = cell("waiting", { here: true, by: "builder" });
+  assert.equal(lineMotion(waiting, COLUMNS, [session()]), null);
+
+  const recent = (more = {}) => ({ round: "k/a", project: "k", stage: "B1", build: 1, closed: false,
     act_at: null, act: "claimed", on: { step: "check", state: "ready" }, builder: null, branch: null,
     workers: [worker()], steps: ["commission", "build", "check"],
-    cells: [cell("done"), cell("done"), cell("owed", { by: "builder" })] }, [session()]), "moving");
+    cells: [cell("done"), cell("done"), cell("owed", { by: "builder" })], ...more });
+  assert.equal(recentMotion(recent(), [session()]), "moving");
+  assert.equal(recentMotion(recent({ workers: [worker({ role: "checker" })] }), [session()]), null);
+  assert.equal(recentMotion(recent({ cells: [cell("done"), cell("done"), cell("waiting", { by: "builder" })] }), [session()]), null);
 });
 
 test("a round links to its live lead, then its newest build's start", () => {

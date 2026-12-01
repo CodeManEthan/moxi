@@ -223,15 +223,15 @@ export function liveMotion(worker: Worker | null, sessions: readonly LiveSession
 
 /** Motion for one board line. Round-only cells never carry it. */
 export function lineMotion(line: Line, columns: readonly Column[], sessions: readonly LiveSession[]): Motion {
-  const at = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
-  if (at < 0) return null;
-  return liveMotion(currentWorker(line.workers, line.cells[at]?.by ?? null), sessions);
+  const position = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
+  if (position < 0) return null;
+  return liveMotion(currentWorker(line.workers, line.cells[position]?.by ?? null), sessions);
 }
 
 /** Motion for one recent-build card. */
 export function recentMotion(entry: Recent, sessions: readonly LiveSession[]): Motion {
-  const at = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
-  const cell = at < 0 ? null : entry.cells[at] ?? null;
+  const position = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
+  const cell = position < 0 ? null : entry.cells[position] ?? null;
   return cell?.state === "owed" ? liveMotion(currentWorker(entry.workers, cell.by), sessions) : null;
 }
 
@@ -749,7 +749,7 @@ export interface Context {
   now: number | null;
   clock?: Clock;
   /** Whether the Sessions page is installed, so session addresses are links. */
-  sessions?: boolean;
+  hasSessions?: boolean;
   /** The kind of one of the operator's items in a round, by its id. */
   kindOf?: (round: string, id: string) => ItemKind | null;
 }
@@ -859,7 +859,7 @@ function factRow(fact: { key: string; value: string }, ctx: Context): Row {
 
 function placePiece(place: StartedIn, ctx: Context): Piece {
   const route = sessionRoute(place);
-  return { text: sessionWords(place), mono: true, session: ctx.sessions ? route ?? undefined : undefined };
+  return { text: sessionWords(place), mono: true, session: ctx.hasSessions ? route ?? undefined : undefined };
 }
 
 /** Where a build started and where its workers worked, for a stage-step record. */

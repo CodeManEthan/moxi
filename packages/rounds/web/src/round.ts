@@ -196,7 +196,7 @@ export class RoundsRound extends LitElement {
       onSession: () => this.#toPage(),
       roundSession: () => null,
       motion: () => null,
-      sessions: false,
+      hasSessions: false,
     };
   }
 

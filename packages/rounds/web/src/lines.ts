@@ -54,7 +54,7 @@ export interface LineHost {
   openKey(round: Round, line: Line): string | null;
   /** A mark on the round's rail was pressed (`moxi-rail-mark`). */
   onMark(event: Event, round: Round): void;
-  /** Whether the round's card is open, for its name's `aria-expanded`. */
+  /** Whether the round's card is open, for its where-it-is codes' `aria-expanded`. */
   isCardOpen(round: Round): boolean;
   /** The round card's where-it-is codes were pressed. */
   onCard(round: Round): void;
@@ -65,7 +65,7 @@ export interface LineHost {
   /** The live state of this build line's current worker. */
   motion(line: Line): Motion;
   /** Whether the Sessions page is installed. */
-  sessions: boolean;
+  hasSessions: boolean;
   /** Whether the lines name their project beside the round. */
   many: boolean;
   /** The server's time now, in epoch seconds, for the round's age; null before a read. */
@@ -74,11 +74,11 @@ export interface LineHost {
 
 /** A rail of small marks, quiet, one per cell; a null cell draws an empty place. */
 export function smallRail(cells: readonly (Cell | null)[], label: string,
-                          { motion = null as Motion, at = -1 } = {}): TemplateResult {
+                          { motion = null as Motion, position = -1 } = {}): TemplateResult {
   return html`<moxi-ui-rail size="small" aria-label=${label}>${cells.map((cell, index) => html`<moxi-ui-mark
     ${attributes(cell ? { state: cell.state, settled: cell.settled ? "" : null, quiet: "", label: stateWords(cell),
-                          moving: motion === "moving" && index === at ? "" : null,
-                          stalled: motion === "stalled" && index === at ? "" : null }
+                          moving: motion === "moving" && index === position ? "" : null,
+                          stalled: motion === "stalled" && index === position ? "" : null }
                       : { state: null, settled: null, quiet: "", label: null, moving: null, stalled: null })}></moxi-ui-mark>`)}</moxi-ui-rail>`;
 }
 
@@ -99,14 +99,14 @@ export function phraseView(phrase: readonly PhrasePart[], { roundLine = true } =
  * on the round line the `+N` that unfolds the round's other stages. */
 function stageCell(round: Round, line: Line, first: boolean, host: LineHost): TemplateResult {
   const more = first ? moreLabel(round, host.unfolded) : null;
-  const route = host.sessions ? sessionRoute(headingWorker(line.workers)) : null;
+  const route = host.hasSessions ? sessionRoute(headingWorker(line.workers)) : null;
   const stage = line.stage ? html`<span class="stage">${line.stage}</span>
     <span class="branch">${broken(line.branch ?? "")}</span>` : nothing;
   return html`<span class="stagecell">${line.stage ? route ? html`<a class="buildlink" href=${`/m/sessions/${route}`}
       title="Open the session working on this build" @click=${(event: Event) => {
         event.preventDefault(); host.onSession(route);
       }}>${stage}</a>` : html`<span class="buildplain"
-        title=${host.sessions ? "No session seen working on this build" : nothing}>${stage}</span>` : nothing}${more ? html`<button type="button" class="more"
+        title=${host.hasSessions ? "No session seen working on this build" : nothing}>${stage}</span>` : nothing}${more ? html`<button type="button" class="more"
       aria-label=${more.label} aria-expanded=${host.unfolded.has(foldKey(round.name, "more")) ? "true" : "false"}
       @click=${() => host.flip(foldKey(round.name, "more"))}>${more.text}</button>` : nothing}</span>`;
 }

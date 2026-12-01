@@ -758,7 +758,7 @@ export class RoundsPage extends LitElement {
   #ctx(value: Board): Context {
     return {
       today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: LOCAL,
-      sessions: installed("sessions"),
+      hasSessions: installed("sessions"),
       kindOf: (round, id) => {
         const found = itemsOf(value).find((one) => one.holder === round && one.id === id);
         return found ? found.kind : null;
@@ -807,12 +807,12 @@ export class RoundsPage extends LitElement {
           const card = stripCard(entry, now);
           const key = stripKey(entry);
           const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
-          const motionAt = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
+          const motionPosition = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
           return html`<button type="button" class="card" data-card=${key} aria-expanded=${open === key ? "true" : "false"}
               aria-label=${card.label} @click=${() => this.#openStrip(entry)}>
             <span class="top"><span class="slug"><span class="strong">${card.slug}</span>
               <span class="dim">${card.stage}</span></span><span class="dim age">${card.age}</span></span>
-            <span class="bottom">${smallRail(entry.cells, card.label, { motion, at: motionAt })}<span class="on">${card.on}</span></span>
+            <span class="bottom">${smallRail(entry.cells, card.label, { motion, position: motionPosition })}<span class="on">${card.on}</span></span>
           </button>`;
         })}</div>`}`;
   }
@@ -878,7 +878,7 @@ export class RoundsPage extends LitElement {
    * the page's. */
   #lineHost(many: boolean): LineHost {
     return {
-      unfolded: this.#unfolded, many, now: this.#feed?.now() ?? null, sessions: installed("sessions"),
+      unfolded: this.#unfolded, many, now: this.#feed?.now() ?? null, hasSessions: installed("sessions"),
       flip: (key) => this.#flip(key),
       isOpenLine: (round, line) => this.#isOpenLine(round, line),
       openKey: (round, line) => this.#openKey(round, line),
@@ -1472,9 +1472,9 @@ export class RoundsPage extends LitElement {
     const recent = html`<div class="group">${STRIP_HEAD}</div>${value.recent.slice(0, 5).map((entry) => {
       const card = stripCard(entry, now);
       const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
-      const motionAt = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
+      const motionPosition = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
       return html`<div class="recent"><span class="strong">${card.slug}</span><span class="dim">${card.stage}</span>
-        ${smallRail(entry.cells, card.label, { motion, at: motionAt })}<span class="on">${card.on}</span>
+        ${smallRail(entry.cells, card.label, { motion, position: motionPosition })}<span class="on">${card.on}</span>
         <span class="dim">${card.age}</span></div>`;
     })}`;
     return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">
@@ -1487,10 +1487,10 @@ export class RoundsPage extends LitElement {
           const lead = installed("sessions") ? roundSession(round, this.#roster) : null;
           const line = round.lines[0];
           const motion = installed("turns") ? lineMotion(line, value.columns, this.#sessions) : null;
-          const motionAt = line.cells.findIndex((cell, index) => value.columns[index]?.part === "stage"
+          const motionPosition = line.cells.findIndex((cell, index) => value.columns[index]?.part === "stage"
             && cell?.here && cell.state === "owed");
           const row = html`<span class="slug">${round.slug}</span>
-            <span class="top">${smallRail(line.cells, round.slug, { motion, at: motionAt })}<span class="grow"></span>
+            <span class="top">${smallRail(line.cells, round.slug, { motion, position: motionPosition })}<span class="grow"></span>
               <span class="dim">${ageWord(round.last_at, now)}</span></span>
             <span class="phrase">${phraseView(round.phrase)}</span>`;
           return html`<div class="roundbox" data-box=${round.name}>

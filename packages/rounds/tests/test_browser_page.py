@@ -870,11 +870,12 @@ HELD_TOPICS = r"""(() => {
 
 
 def attach_live_work(page):
-    """Give a full-install page one moving worker and one live round lead."""
+    """Give a full-install page one moving worker, one stalled worker and one live round lead."""
     sessions = {"listed": True, "detail": None, "home": "/home/someone", "sessions": [{
         "harness": "codex", "session_id": "thread-1", "facts": {"turn_open": True},
         "agents": {"complete": True, "entries": [
             {"id": "agent-1", "kind": "subagent", "state": "running", "final": False},
+            {"id": "agent-2", "kind": "subagent", "state": "idle", "final": False},
         ]},
         "read_error": None,
     }]}
@@ -899,11 +900,13 @@ def test_live_work_and_session_links_follow_the_installed_modules(install, insta
             root = home / "roots" / "osprey"
             base = page_kit.git(root, "rev-parse", "main")
             page_kit.git(root, "branch", "motion-b1", "main")
+            page_kit.git(root, "branch", "motion-b2", "main")
             rounds_dir = home / "osprey-notes" / "rounds"
             opening.open_round(motion, description="one moving build", by="planner",
                                flow="staged", lead="atlas")
             round_dir = rounds_dir / "motion"
-            page_kit.design(round_dir, motion, page_kit.stage("B1", "osprey"))
+            page_kit.design(round_dir, motion,
+                            page_kit.stage("B1", "osprey") + "\n" + page_kit.stage("B2", "osprey"))
             page_kit.append(
                 round_dir, "build.commissioned", stage="B1", repo="osprey",
                 branch="motion-b1", base=base, target="main", builder="builder-1",
@@ -916,6 +919,15 @@ def test_live_work_and_session_links_follow_the_installed_modules(install, insta
                 act="2222222222222222", sole=False)
             page_kit.append(round_dir, "act.agent", act="1111111111111111", agent="lead-agent")
             page_kit.append(round_dir, "act.agent", act="2222222222222222", agent="agent-1")
+            page_kit.append(
+                round_dir, "build.commissioned", stage="B2", repo="osprey",
+                branch="motion-b2", base=base, target="main", builder="builder-2",
+                build="3333333333333333", worktree="/w/motion-b2")
+            page_kit.append(
+                round_dir, "build.claimed", stage="B2", build="3333333333333333",
+                role="builder", harness="codex", session="thread-1",
+                act="3333333333333333", sole=False)
+            page_kit.append(round_dir, "act.agent", act="3333333333333333", agent="agent-2")
 
     desk = ui_contexts(install_shell, viewport={"width": 1280, "height": 900}).pages[0]
     phone = ui_contexts(install_shell, viewport={"width": 390, "height": 844}).pages[0]
@@ -925,7 +937,13 @@ def test_live_work_and_session_links_follow_the_installed_modules(install, insta
         panel = open_panel(desk)
         box = panel.locator(f'.box[data-box="{motion}"]')
         expect(box.locator('.stagecell a[href="/m/sessions/codex/agent-1"]')).to_be_visible()
+        expect(box.locator('.stagecell a[href="/m/sessions/codex/agent-2"]')).to_be_visible()
         expect(box.locator('moxi-ui-mark[key="build|B1"]')).to_have_attribute("moving", "")
+        expect(box.locator('moxi-ui-mark[key="build|B2"]')).to_have_attribute("stalled", "")
+        expect(panel.locator(".strip .card").filter(has_text="motion B1").locator("moxi-ui-mark[moving]")).to_have_count(1)
+        expect(panel.locator(".strip .card").filter(has_text="motion B2").locator("moxi-ui-mark[stalled]")).to_have_count(1)
+        expect(panel.locator(f'.box[data-box="{BUSY}"] .stagecell .buildplain')).to_have_attribute(
+            "title", "No session seen working on this build")
         expect(box.locator('.name a[href="/m/sessions/claude/live-lead"]')).to_be_visible()
         box.locator('moxi-ui-mark[key="build|B1"]').click()
         pop = popover(panel)
@@ -938,15 +956,19 @@ def test_live_work_and_session_links_follow_the_installed_modules(install, insta
         expect(popover(panel).locator(".title")).to_have_text("motion")
 
         small = open_panel_phone(phone)
+        expect(small.locator('.recent moxi-ui-rail[aria-label^="motion B1"] moxi-ui-mark[moving]')).to_have_count(1)
+        expect(small.locator('.recent moxi-ui-rail[aria-label^="motion B2"] moxi-ui-mark[stalled]')).to_have_count(1)
         phone_box = small.locator(f'.roundbox[data-box="{motion}"]')
         expect(phone_box.locator('a.round[href="/m/sessions/claude/live-lead"]')).to_be_visible()
         expect(phone_box.locator("moxi-ui-mark[moving]")).to_have_count(1)
         phone_box.locator(".sheetbtn").click()
         expect(small.locator('.sheet moxi-ui-mark[key="build|B1"]')).to_have_attribute("moving", "")
+        expect(small.locator('.sheet moxi-ui-mark[key="build|B2"]')).to_have_attribute("stalled", "")
     else:
         panel = open_panel(desk)
         busy = panel.locator(f'.box[data-box="{BUSY}"]')
         expect(busy.locator(".stagecell a.buildlink")).to_have_count(0)
+        expect(busy.locator(".stagecell .buildplain")).not_to_have_attribute("title", re.compile(r".+"))
         expect(busy.locator(".name a.link")).to_have_count(0)
         expect(panel.locator("moxi-ui-mark[moving], moxi-ui-mark[stalled]")).to_have_count(0)
         busy.locator(".cardlink").click()
