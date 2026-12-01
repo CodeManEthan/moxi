@@ -69,7 +69,7 @@ export function isDay(text: string): boolean {
   if (found === null) return false;
   const [year, month, day] = [Number(found[1]), Number(found[2]), Number(found[3])];
   const d = new Date(Date.UTC(year, month - 1, day));
-  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day; // noqa: MX7 -- a parse check
 }
 
 /** Whether `group` may stand in `more`: the list's own group keys. */

@@ -235,7 +235,7 @@ def _start(wait: float) -> int:
             raise TmuxError(f"the slots server exited {code} as it started; its output is "
                             f"in {places.server_log()}")
         if time.monotonic() >= deadline:
-            raise TryAgain(f"the slots server started (pid {started}) but did not answer "
+            raise TryAgain(f"the slots server started (pid {started}) but did not answer "  # noqa: MX7 -- started is a process id
                            f"on {places.socket()} within {wait:g} s")
         time.sleep(0.05)
 

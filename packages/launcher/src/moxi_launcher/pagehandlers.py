@@ -1410,7 +1410,7 @@ def ticket(body: Mapping[str, Any], request_id: str,
     wait = int(settings.current()["page.launch_wait_s"])
     expires = int(time.time() if now is None else now) + wait
     at = store.stamp(datetime.fromtimestamp(expires, timezone.utc))
-    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at
+    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at  # noqa: MX7 -- a signed token
 
 
 def verify(body: Mapping[str, Any],

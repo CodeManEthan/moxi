@@ -2,6 +2,11 @@
 
 ## 0.1.2 (unreleased)
 
+- `moxi-dev check` gains a final static shown-time step. It scans shipped Python and
+  TypeScript sources for local-zone reads, platform date formatting, display
+  directives, stamp cuts and time-like values put into text. A deliberate exception
+  carries `MX7`; packages record existing conversion work as exact multiset rows in
+  `times-pending.txt`, whose stale rows and growth a scoped check refuse.
 - `moxi-dev timed show` names a machine's newest tick and each result's run in the
   core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
   and `--json` keep their UTC stamps.

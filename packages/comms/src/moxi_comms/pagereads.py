@@ -229,7 +229,7 @@ def _limit(raw: int | None, default: int) -> int:
 
 def stamp(epoch: float) -> str:
     """Epoch seconds in the record's time spelling."""
-    return time.strftime(STAMP, time.gmtime(epoch))
+    return time.strftime(STAMP, time.gmtime(epoch))  # noqa: MX7 -- a stored UTC stamp
 
 
 def day_bounds(day: dt.date) -> tuple[str, str]:

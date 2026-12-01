@@ -621,18 +621,18 @@ def _last_row(module: str, label: str, line: Mapping | None, log: str | None) ->
     if result == "ran" and code == 0:
         seconds = line.get("seconds")
         took = f" in {seconds} s" if isinstance(seconds, (int, float)) else ""
-        return Row(module, name, "ok", f"ran at {at}, exit 0{took}")
+        return Row(module, name, "ok", f"ran at {at}, exit 0{took}")  # noqa: MX7 -- at is shared-formatter output
     if result == "ran":
-        return Row(module, name, "warn", f"ran at {at}, exit {code}", log)
+        return Row(module, name, "warn", f"ran at {at}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
     if result == "off":
-        return Row(module, name, "ok", f"at {at}: switched off, so it did not run")
+        return Row(module, name, "ok", f"at {at}: switched off, so it did not run")  # noqa: MX7 -- at is shared-formatter output
     if result == "unreadable":
         return Row(module, name, "fail",
-                   f"at {at}: its config file could not be read, so it did not run",
+                   f"at {at}: its config file could not be read, so it did not run",  # noqa: MX7 -- at is shared-formatter output
                    f"moxi config {module} check")
     if result == "not-started":
-        return Row(module, name, "fail", f"at {at}: the command did not start", log)
-    return Row(module, name, "warn", f"at {at}: result {result!r}, exit {code}", log)
+        return Row(module, name, "fail", f"at {at}: the command did not start", log)  # noqa: MX7 -- at is shared-formatter output
+    return Row(module, name, "warn", f"at {at}: result {result!r}, exit {code}", log)  # noqa: MX7 -- at is shared-formatter output
 
 
 def _wrap_rows(module: str, ref: str, wrapped, state) -> list[Row]:
@@ -904,7 +904,7 @@ def _check_records(ctx: _Context) -> list[Row]:
 
                 at = times.moment(at)
             rows.append(Row(module, f"record {key}", "fail",
-                            str(record.get("text", "")) + (f" (at {at})" if at else ""),
+               str(record.get("text", "")) + (f" (at {at})" if at else ""),  # noqa: MX7 -- at is shared-formatter output
                             f"{fix}, then: {clear}" if fix else clear))
     return rows
 
@@ -1415,7 +1415,8 @@ def _started(pid: int) -> float | None:
 
 
 def _stamp(when: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+    return time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
 
 
 def _parse_stamp(text) -> float | None:

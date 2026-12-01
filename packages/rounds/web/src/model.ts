@@ -1077,7 +1077,7 @@ export function parkedGroups(board: Board, order: readonly string[] = board.roun
   const groups = new Map<string, { id: string; text: string; until: string | null }[]>();
   for (const one of board.waiting.parked_questions ?? []) {
     const rows = groups.get(one.holder) ?? [];
-    rows.push({ id: one.id, text: one.text ?? "", until: one.until ? `until ${one.until}` : null });
+    rows.push({ id: one.id, text: one.text ?? "", until: one.until ? `until ${one.until}` : null }); // noqa: MX7 -- until is a stage
     groups.set(one.holder, rows);
   }
   const rank = (holder: string) => (order.includes(holder) ? order.indexOf(holder) : order.length);
@@ -1093,7 +1093,7 @@ export function parkingWords(record: RecordValue, today: string, clock: Clock = 
   const ruling = record.ruling;
   if (!ruling || record.item?.state !== "parked") return "";
   const at = ruling.at ? ` at ${timeWord(ruling.at, today, clock)}` : "";
-  const until = record.item?.until ? `, until ${record.item.until}` : "";
+  const until = record.item?.until ? `, until ${record.item.until}` : ""; // noqa: MX7 -- until is a stage
   return `Parked by ${ruling.id}${at}${until}`;
 }
 
@@ -1293,7 +1293,7 @@ export function footWords(board: Board | null, readAt: number | null, failed: st
                           clock: Clock = LOCAL): string[] {
   const made: string[] = [];
   if (readAt !== null) {
-    const at = new Date(readAt * 1000).toISOString();
+    const at = new Date(readAt * 1000).toISOString(); // noqa: MX7 -- a record's stamp
     made.push(failed ? `Read ${timeWord(at, today, clock)}; the last read failed: ${failed}`
                      : `Read ${timeWord(at, today, clock)}`);
   }

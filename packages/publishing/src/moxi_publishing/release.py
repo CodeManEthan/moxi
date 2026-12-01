@@ -131,7 +131,7 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
         ws = tags.work_tree_workspace(root)
     except tags.ReleaseError as exc:
         raise Failure(f"the workspace can't be read: {exc}", 1) from None
-    date = today or datetime.date.today().isoformat()
+    date = today or datetime.date.today().isoformat()  # noqa: MX7 -- a date written to a file
     plan: dict[str, str] = {}
     problems: list[str] = []
     for package in packages:

@@ -23,6 +23,12 @@
    `noqa: MX6 -- <why>`. `moxi-dev check`'s machine-text step refuses them in shipped
    code, docs and tests (a test's made-up home folder passes; a private name takes no
    mark, and what is public on purpose goes in secrets' `private_names.allowed`).
+7. Text that shows a moment formats it through `moxi.times` in Python or `times` on a
+   page. Stored machine stamps and intentional exceptions carry
+   `noqa: MX7 -- <why>`. While a package is being converted, each remaining source
+   line has one identical `<path>: <stripped source line>` row in that package's
+   `times-pending.txt`. The rows form a multiset: changing or removing source changes
+   or removes its row, stale rows fail, and the total may not grow.
 
 ### Names anyone can see: config keys, flags, verbs, scripts, parameters, tools and output
 
@@ -96,8 +102,8 @@
 A line a check refuses on purpose carries `# noqa: <code> -- <why>`. In a
 `settings.toml` the mark goes on the key's `[table]` line. The codes are ruff's (`N`,
 `A`, `FBT`) and the naming check's own: `MX1` units, `MX2` environment constants, `MX3`
-one word per concept, `MX4` verbs and switch keys; the pronoun step's `MX5`; and the
-machine-text step's `MX6`. A Markdown or TypeScript line writes `MX5` or `MX6` in its own
-comment syntax. The check refuses a bare `# noqa`,
+one word per concept, `MX4` verbs and switch keys; the pronoun step's `MX5`; the
+machine-text step's `MX6`; and the shown-time step's `MX7`. A Markdown or TypeScript
+line writes `MX5`, `MX6` or `MX7` in its own comment syntax. The check refuses a bare `# noqa`,
 and a mark for one of these codes without its `-- <why>`. A console script's name is
 held by contract check 7, which takes no mark.

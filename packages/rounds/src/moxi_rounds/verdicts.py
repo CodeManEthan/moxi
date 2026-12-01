@@ -182,17 +182,17 @@ def _still_made(state: states.State, one: states.Pending, n: int
     stays = f"a pass that read version {n} does not take out what the design says now"
     if one.what == states.QUESTION:
         if one.id in said[states.QUESTION]:
-            return None, one, f"{since} asks {one.id} again, and {stays}"
+            return None, one, f"{since} asks {one.id} again, and {stays}"  # noqa: MX7 -- since is a version
     elif one.what == states.STAGE:
         if one.id in said[states.STAGE]:
-            return None, one, f"{since} plans {one.id} again, and {stays}"
+            return None, one, f"{since} plans {one.id} again, and {stays}"  # noqa: MX7 -- since is a version
     elif one.what == states.AFTER:
         waits = (said[states.STAGE].get(one.id) or {}).get("after") or ()
         back = tuple(stage for stage in one.gone if stage in waits)
         if back:
             rest = tuple(stage for stage in one.gone if stage not in waits)
             return (replace(one, gone=rest) if rest else None, replace(one, gone=back),
-                    f"{since} has {one.id} wait for {', '.join(back)} again, and "
+                    f"{since} has {one.id} wait for {', '.join(back)} again, and "  # noqa: MX7 -- since is a version
                     f"{stays}")
     else:
         asked = said[states.QUESTION].get(one.id)
@@ -201,7 +201,7 @@ def _still_made(state: states.State, one: states.Pending, n: int
                      if entry.get("id") == one.id), None)
         if asked is not None and then is not None and not questions.holds_every(
                 _hold(then), _hold(asked)):
-            return None, one, (f"{since} has {one.id} hold up more than version {n} "
+            return None, one, (f"{since} has {one.id} hold up more than version {n} "  # noqa: MX7 -- since is a version
                                f"did, and {stays}")
     return one, None, ""
 

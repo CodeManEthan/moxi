@@ -622,9 +622,9 @@ def as_markdown(export: Export) -> str:
              f"{what} {export.computed}: {', '.join(counts)}", ""]
     if export.ended is not None:
         ended = export.ended
-        how = f"{ended.get('how')} at {ended.get('at')}"
+        how = f"{ended.get('how')} at {ended.get('at')}"  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
         if ended.get("how") != states.CLOSED:
-            how = (f"{ended.get('how')} by {ended.get('by')} at {ended.get('at')}, "
+            how = (f"{ended.get('how')} by {ended.get('by')} at {ended.get('at')}, "  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
                    f"record {ended.get('record')}")
         lines += [f"This round has ended: {how}. Nothing of it is put to the "
                   "operator.", ""]
@@ -720,9 +720,9 @@ def _entry_lines(entry: Entry) -> list[str]:
              + ("" if entry.left_as is None
                 else f" (reads as {entry.left_as}, and the round has ended)"),
              f"- by: {questions.asker(entry.by, entry.builder)}",
-             f"- at: {entry.at}"]
+             f"- at: {entry.at}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
     if entry.until is not None:
-        lines.append(f"- until: {entry.until}")
+        lines.append(f"- until: {entry.until}")  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
     if entry.moved_from is not None:
         was = ("" if entry.held is None
                else f", where it held up {questions.said(entry.held)}")

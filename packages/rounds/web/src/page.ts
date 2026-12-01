@@ -912,7 +912,7 @@ export class RoundsPage extends LitElement {
               @click=${() => this.#open({ kind: "question", holder: group.holder, id: row.id },
                                         { anchor: { kind: "parked", key } })}>
             <span class="strong">${row.id}</span> ${row.text}</button>
-            ${row.until ? html`<span class="dim">${row.until}</span>` : nothing}</div>`;
+            ${row.until /* noqa: MX7 -- until is a stage */ ? html`<span class="dim">${row.until}</span>` : nothing}</div>`;
         })}`)}</div>`;
   }
 

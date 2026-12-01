@@ -1,0 +1,75 @@
+packages/comms/src/moxi_comms/adapters/claude_shim.py: then = time.localtime(epoch)
+packages/comms/src/moxi_comms/adapters/claude_shim.py: if time.strftime("%Y-%m-%d", then) == time.strftime("%Y-%m-%d", time.localtime(now)):
+packages/comms/src/moxi_comms/adapters/claude_shim.py: return time.strftime("%H:%M", then)
+packages/comms/src/moxi_comms/adapters/claude_shim.py: return time.strftime("%b %d %H:%M", then)
+packages/comms/src/moxi_comms/cache.py: then = time.localtime(now - age_seconds)
+packages/comms/src/moxi_comms/cache.py: if time.strftime("%Y-%m-%d", then) == time.strftime("%Y-%m-%d", time.localtime(now)):
+packages/comms/src/moxi_comms/cache.py: return time.strftime("%H:%M", then)
+packages/comms/src/moxi_comms/cache.py: return time.strftime("%b %d %H:%M", then)
+packages/comms/src/moxi_comms/cache.py: return f"held: {state.target}'s cache is counted as cold: {why}{when}."
+packages/comms/src/moxi_comms/chat_address.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+packages/comms/src/moxi_comms/chat_address.py: text = f"recorded {doc.get('at')}, last changed {doc.get('changed_at')}"
+packages/comms/src/moxi_comms/chat_address.py: f"{text}; stale since {since}" + (f": {reason}" if reason else "")
+packages/comms/src/moxi_comms/cli.py: ctx.say(f"{m.id}  {m.timestamp}  {direction:<4} {author.qualified} "
+packages/comms/src/moxi_comms/cli.py: f"  {row.get('at', '?')}  {row.get('text', '')}" for row in lines
+packages/comms/src/moxi_comms/cli.py: ctx.say(f"{notice['expired_at']}  {notice['state']:<9}  message "
+packages/comms/src/moxi_comms/cli.py: when = f", written {at}" if at else ""
+packages/comms/src/moxi_comms/cli.py: return (f" Its cursor file for {identity} stands at {cursor['position']}{when}: "
+packages/comms/src/moxi_comms/cli.py: return (f" Its cursor file for {identity} stands at {cursor['position']}{when}: "
+packages/comms/src/moxi_comms/cli.py: lines += _field("delivered", f"{when}{of}")
+packages/comms/src/moxi_comms/connector/ringer.py: f"{opened.get('at')}")]
+packages/comms/src/moxi_comms/connector/ringer.py: text = f"last attempt {seq} at {address_mod.stamp(last.at or 0)}: {last.cls}" + (
+packages/comms/src/moxi_comms/connector/ringer.py: text += f"; the last that may have run claude started {doc['last_at']}"
+packages/comms/src/moxi_comms/connector/ringer.py: f"{doc.get('next_ring_at')}")
+packages/comms/src/moxi_comms/daemon.py: stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(floor))
+packages/comms/src/moxi_comms/daemon.py: when = time.strftime("%H:%M", time.localtime(at)) if isinstance(at, (int, float)) \
+packages/comms/src/moxi_comms/daemon.py: f"{binding.qualified}'s request at {when} (thread {lowered.get('thread')}) "
+packages/comms/src/moxi_comms/expiry_notices.py: sent = f", sent {notice.source_sent_at}" if notice.source_sent_at else ""
+packages/comms/src/moxi_comms/expiry_notices.py: f"{notice.expired_recipient} at {notice.expired_at}. Inspect unresolved "
+packages/comms/src/moxi_comms/listener.py: f"had stopped at {time.strftime('%H:%M', time.localtime(stopped_at))}"
+packages/comms/src/moxi_comms/local_record.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
+packages/comms/src/moxi_comms/local_record.py: cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+packages/comms/src/moxi_comms/mail_status.py: lines.append(f"queued: {words}, the oldest from {when(oldest, now)}"
+packages/comms/src/moxi_comms/mail_status.py: at = f", delivered {when(delivered, now)}" if delivered is not None else ""
+packages/comms/src/moxi_comms/mail_status.py: lines.append(f"  msg {row['message_id']} from {row.get('author')}{at}: "
+packages/comms/src/moxi_comms/mail_status.py: f"({when(refusal.get('at'), now)})")
+packages/comms/src/moxi_comms/mail_status.py: stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at))
+packages/comms/src/moxi_comms/mail_status.py: return f"{stamp}, {waited(now - at)} ago"
+packages/comms/src/moxi_comms/mock_record.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
+packages/comms/src/moxi_comms/pagereads.py: return dt.datetime.fromtimestamp(epoch).date().isoformat()
+packages/comms/src/moxi_comms/spans.py: return time.strftime(_STAMP, time.gmtime(at))
+packages/comms/src/moxi_comms/store/upgrade_0_2.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+packages/comms/src/moxi_comms/teller.py: return at.strftime("%Y-%m-%d %H:%M:%S UTC")
+packages/comms/src/moxi_comms/teller.py: parts.append(f"trying {names} ({reason}, until {until})")
+packages/comms/web/src/agents-model.ts: return { text: `warm until ${when(cache.until)}`, heavy: false };
+packages/comms/web/src/agents-model.ts: line: { lead: `wrote to you ${when(oldest)}, wants one reply`, heavy: false, more: null } };
+packages/comms/web/src/agents-model.ts: const parts = [...(sinces.length > 0 ? [`since ${when(Math.min(...sinces))}`] : []),
+packages/comms/web/src/agents-model.ts: if (from.length > 0) more = `from ${authorsWords(from)}${since !== null ? ` ${when(since)}` : ""}`;
+packages/comms/web/src/agents-model.ts: else if (since !== null) more = `since ${when(since)}`;
+packages/comms/web/src/agents-model.ts: line: { lead: `waiting on ${name}'s reply${ask !== null ? ` since ${when(ask.at)}` : ""}`, heavy: false,
+packages/comms/web/src/agents-model.ts: more: lead.last !== null ? `last message ${when(lead.last)}` : null } };
+packages/comms/web/src/agents-model.ts: if (address.waiting !== null) text += ` since ${when(address.waiting.since)}`;
+packages/comms/web/src/box-model.ts: : { lead: `Answering ${nameOf(this.reply.author)}'s ${when(this.reply.at)} message:`, text: this.reply.text },
+packages/comms/web/src/frame-model.ts: lastRead: down !== null && kept !== null ? `Last read ${when(kept.at)}. It may have changed since.` : null,
+packages/comms/web/src/frame-model.ts: foot: up && kept !== null ? `${ANSWERING} · read ${when(kept.at)}` : null,
+packages/comms/web/src/launched-model.ts: return { text: `${until !== null ? `goes cold at ${when(until)}` : "goes cold"}${est}`, heavy: true };
+packages/comms/web/src/launched-model.ts: return { text: `${until !== null ? `warm until ${when(until)}` : "warm"}${est}`, heavy: false };
+packages/comms/web/src/launched-model.ts: return `${NEXT_KEEP_ALIVE} ${next <= now ? KEEP_ALIVE_DUE : when(next)}`;
+packages/comms/web/src/mail-model.ts: time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+packages/comms/web/src/mail-model.ts: return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+packages/comms/web/src/mail-model.ts: const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+packages/comms/web/src/mail-model.ts: const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+packages/comms/web/src/mail-model.ts: if (back > 0 && back <= 6) return `${WEEKDAYS[d.getUTCDay()]} ${time}`;
+packages/comms/web/src/mail-model.ts: return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${time}`;
+packages/comms/web/src/opened-model.ts: const at = theirs.until !== null ? ` ${when(theirs.until)}` : "";
+packages/comms/web/src/opened-model.ts: before.push({ key: "cache", label: CACHE_LABEL, value: `${warm ? "warm until" : "cold since"} ${when(cache.until)}`,
+packages/comms/web/src/opened-model.ts: tail = `for one reply to its ${when(ask.at)} message`;
+packages/comms/web/src/page.ts: ${item.open && item.to !== null ? mail ? this.#mailPart() : this.opened(item, item.to) : nothing}
+packages/comms/web/src/thread-model.ts: ? { text: `${countWords(held.earlier.count)}, back to ${when(held.earlier.first_at)}`, before: oldest } : null,
+packages/comms/web/src/words.ts: const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+packages/comms/web/src/words.ts: const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+packages/comms/web/src/words.ts: return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+packages/comms/web/src/words.ts: return Number.isNaN(at) ? day : `${WEEKDAYS[new Date(at).getUTCDay()]} ${dateWord(day)}`;
+packages/comms/web/src/words.ts: if (Math.abs(off) <= 6) return WEEKDAYS[new Date(stamp(day)).getUTCDay()];
+packages/comms/web/src/words.ts: const at = recipient.cold_at === null ? "" : ` at ${when(recipient.cold_at)}`;
+packages/comms/web/src/words.ts: return said(null, text, { key: `Sent ${when(sentAt)}`, dim: dim.length > 0 ? dim.join(" ") : null });

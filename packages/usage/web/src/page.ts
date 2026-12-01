@@ -2028,8 +2028,8 @@ export class UsagePage extends LitElement {
       holdState({ range });
     };
     return html`<form class="custom" data-part="custom" @submit=${set}>
-      <label>${days.from} <input type="date" name="since" required .value=${days.since}></label>
-      <label>${days.to} <input type="date" name="until" required .value=${days.until}></label>
+      <label>${days.from} <input type="date" name="since" required .value=${days.since /* noqa: MX7 -- a date input's value */}></label>
+      <label>${days.to} <input type="date" name="until" required .value=${days.until /* noqa: MX7 -- a date input's value */}></label>
       <button type="submit">${days.act}</button>
     </form>`;
   }

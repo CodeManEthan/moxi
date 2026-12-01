@@ -1,0 +1,5 @@
+packages/moxi-dev/src/moxi_dev/testing.py: own = time.localtime(now).tm_gmtoff
+packages/moxi-dev/src/moxi_dev/testing.py: shown_offset = (datetime.fromtimestamp(now).astimezone().utcoffset()
+packages/moxi-dev/src/moxi_dev/testing.py: moved = real_datetime.fromtimestamp(moved_time())
+packages/moxi-dev/src/moxi_dev/tick.py: where = ticks / f"{self.started:%Y%m%dT%H%M%SZ}.json"
+packages/moxi-dev/src/moxi_dev/timed_show.py: f"{since}")

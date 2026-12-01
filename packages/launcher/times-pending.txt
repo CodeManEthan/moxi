@@ -1,0 +1,57 @@
+packages/launcher/src/moxi_launcher/cli.py: return (f"{row.created_at[:19]}Z  {row.declaration_id}  {row.name} ({row.kind}"
+packages/launcher/src/moxi_launcher/cli.py: return f"{row.created_at[:19]}Z  {relaunch.run_line(row)}"
+packages/launcher/src/moxi_launcher/cli.py: shut = "open" if row.released_at is None else f"released {row.released_at[:19]}Z"
+packages/launcher/src/moxi_launcher/cli.py: return f"{row.opened_at[:19]}Z  {row.name}  launch {row.request_id}  {shut}"
+packages/launcher/src/moxi_launcher/cli.py: return (f"{row.created_at[:19]}Z  {row.request_id}  {row.harness}/{row.target}  "
+packages/launcher/src/moxi_launcher/exits.py: said = f"{row.at} {row.verdict}"
+packages/launcher/src/moxi_launcher/keepwarm.py: said = "opened" if opened.new else f"is already open (since {opened.hold.opened_at})"
+packages/launcher/src/moxi_launcher/keepwarm.py: lines = [f"{h.name}  opened {h.opened_at}"
+packages/launcher/src/moxi_launcher/listen_children.py: return frozenset(f"{local}-{name}{at}{domain}" for name in names)
+packages/launcher/src/moxi_launcher/names.py: return datetime.now().astimezone()
+packages/launcher/src/moxi_launcher/names.py: started = store.parse_time(row.created_at).astimezone()
+packages/launcher/src/moxi_launcher/names.py: return f"{dir_name(row.cwd)} {started:%H:%M}"
+packages/launcher/src/moxi_launcher/presets.py: raise ConfigError(where, f"{at}.child", "is not a table of child tables",
+packages/launcher/src/moxi_launcher/presets.py: f"write each as [{at}.child.NAME]")
+packages/launcher/src/moxi_launcher/queue.py: f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
+packages/launcher/src/moxi_launcher/queue_store.py: return f"{event.at[:19]}Z  {job}  {event.kind}  {words}{sent}".rstrip()
+packages/launcher/src/moxi_launcher/quiet.py: return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
+packages/launcher/src/moxi_launcher/relaunch.py: f"{latest.detail.get('detail')} (since {latest.at})")
+packages/launcher/src/moxi_launcher/relaunch.py: lines += [f"{e.at} {e.kind}{_detail(e.detail)}" for e in events]
+packages/launcher/src/moxi_launcher/resume.py: said = (f"{past.created_at} {past.harness} in {where}, launch {past.request_id}, "
+packages/launcher/src/moxi_launcher/room.py: return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+packages/launcher/src/moxi_launcher/state.py: head += (f"red, {self.word} since {self.since}: {self.why}" if self.red else "ok")
+packages/launcher/src/moxi_launcher/state.py: rec += f"; last: {last.kind} {last.said} at {last.updated_at}"
+packages/launcher/src/moxi_launcher/state.py: rec += f"; told to recycle itself at {recycled.told_at}"
+packages/launcher/src/moxi_launcher/state.py: kw += f"; last: {warm.last.said} at {warm.last.updated_at}"
+packages/launcher/src/moxi_launcher/targets.py: when = (f" until {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(until))}"
+packages/launcher/src/moxi_launcher/targets.py: return f"{holder}{when}"
+packages/launcher/src/moxi_launcher/tick.py: reasons.append(f"backoff {item.name} until {store.stamp(until)}")
+packages/launcher/src/moxi_launcher/tick.py: key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
+packages/launcher/src/moxi_launcher/tick.py: tell = f"was cut off by {harness}'s limit; it continues when room returns{when}."
+packages/launcher/src/moxi_launcher/tick.py: f"since {j.updated_at[:19]}Z"
+packages/launcher/web/src/fill-model.ts: const today = then.getFullYear() === now.getFullYear() && then.getMonth() === now.getMonth()
+packages/launcher/web/src/fill-model.ts: && then.getDate() === now.getDate();
+packages/launcher/web/src/launches-model.ts: return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+packages/launcher/web/src/launches-model.ts: return then.toLocaleDateString([], then.getFullYear() === now.getFullYear()
+packages/launcher/web/src/name-model.ts: const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+packages/launcher/web/src/name-model.ts: case "yyyy": return String(now.getFullYear());
+packages/launcher/web/src/name-model.ts: case "yy": return two(now.getFullYear() % 100);
+packages/launcher/web/src/name-model.ts: case "mmm": return MONTHS[now.getMonth()];
+packages/launcher/web/src/name-model.ts: case "mm": return hours ? two(now.getMinutes()) : two(now.getMonth() + 1);
+packages/launcher/web/src/name-model.ts: case "dd": return two(now.getDate());
+packages/launcher/web/src/name-model.ts: case "hh": return two(now.getHours());
+packages/launcher/web/src/name-model.ts: default: return two(now.getSeconds());
+packages/launcher/web/src/page.ts: <p class="dim">${row.when}${row.preset ? ` · ${row.preset}` : ""} · launch ${row.request}</p>
+packages/launcher/web/src/page.ts: <p class="dim">${row.when}${row.session ? ` · session ${row.session}` : ""}</p>
+packages/launcher/web/src/place-model.ts: return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+packages/launcher/web/src/preview.ts: ${preview.expires_at ? html`<p class="dim">This preview can be launched until ${when(preview.expires_at)}.</p>` : nothing}` : nothing}
+packages/launcher/web/src/prompt-model.ts: export const HOUR: Clock = (at) => at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+packages/launcher/web/src/prompt-model.ts: export const DAY: Clock = (at) => at.toLocaleDateString([], { month: "short", day: "numeric" });
+packages/launcher/web/src/prompt-model.ts: const today = then.getFullYear() === now.getFullYear() && then.getMonth() === now.getMonth()
+packages/launcher/web/src/prompt-model.ts: && then.getDate() === now.getDate();
+packages/launcher/web/src/prompt.ts: @click=${(event: MouseEvent) => this.#openAt(event, outsidePlace)}>${OPEN}</a>`}</span></div>`;
+packages/launcher/web/src/running-model.ts: return new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+packages/launcher/web/src/views.ts: const since = entry.since ? ` since ${when(entry.since)}` : "";
+packages/launcher/web/src/views.ts: if (recycle.last !== null) line += `; last: ${recycle.last.kind} ${said(recycle.last)} at ${when(recycle.last.updated_at)}`;
+packages/launcher/web/src/views.ts: if (recycle.told_at) line += `; told to recycle itself at ${when(recycle.told_at)}`;
+packages/launcher/web/src/views.ts: if (warm.last !== null) line += `; last: ${said(warm.last)} at ${when(warm.last.updated_at)}`;

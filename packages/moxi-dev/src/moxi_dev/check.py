@@ -49,6 +49,9 @@ it there, before any step runs. Then, in order:
    text, no name from the running contributor's own private-names list (secrets'), and
    no package-manager command. Each hit is printed as `path:line: machine text: ...`,
    with the fix; the private name itself is never printed.
+   Then the shown-time step (`moxi_dev.times`): every shipped Python and TypeScript
+   source formats a moment through the core or ui formatter, or carries an `MX7`
+   reason or a matching pending row.
 3. Pick the packages. The changed paths are the commits since the branch left `main`
    (`git merge-base main HEAD`, or `--base REV` in place of `main`) plus the working
    tree's staged, unstaged and untracked files. The check runs the packages the change
@@ -152,7 +155,8 @@ it there, before any step runs. Then, in order:
 8. Read each suite's durations (the kit writes them), keep the commit's record and find
    the newest record on `main` to compare with (`moxi_dev.durations`).
 9. Print one summary line, the last line of the output: the commit, the packages, the
-   lock, tag, reference, name, Ruff, renames, release, pronoun, machine-text, stamp, web,
+   lock, tag, reference, name, Ruff, renames, release, pronoun, machine-text, shown-time,
+   stamp, web,
    sync and lint
    results, each package's tests and seconds (and `without its browser tests` where
    Chromium couldn't start), `timed held <n>` with the number of timed tests the suites
@@ -173,7 +177,8 @@ it there, before any step runs. Then, in order:
    prints the scope's memory state at once and ends the check by that signal, with no
    summary.
 
-The tags, references, names, Ruff, renames, release, pronoun and machine-text steps all
+The tags, references, names, Ruff, renames, release, pronoun, machine-text and shown-time
+steps all
 run even when one before them failed, as do each package's lint and each package's
 tests, so one run shows every failure of its kind. Outside `--full`, when a static step
 failed the check stops there, printing `moxi-dev check: a static step failed, so the
@@ -192,7 +197,8 @@ expected, `uv` not on PATH, a private-names list secrets can't read). The summar
 printed in every case but a caller's signal.
 
 `--static` reads the workspace and runs step 2 alone, over the whole repository: the
-tag, comment-reference, naming, Ruff, renames, release, pronoun and machine-text steps,
+tag, comment-reference, naming, Ruff, renames, release, pronoun, machine-text and shown-time
+steps,
 with the same printed lines, the same summary line (every other step `not run`,
 `packages: none`, `temp not run`, `memory not run`) and the same exit codes. It reads no
 changed paths and no worker count, makes no memory scope and runs no lock check, so no
@@ -229,7 +235,7 @@ from typing import Callable, Iterator, Mapping, Protocol, Sequence
 from moxi import proc
 
 from . import (durations, lint, machine_text, naming, pronouns, refs, release, rename,
-               ruff_check, scope, stamp, tags, temp)
+               ruff_check, scope, stamp, tags, temp, times)
 from .scope import SCOPE_ENV, WORKERS_ENV
 from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                       LEAVE_OUT_ENV, PARENT_PID_ENV, STACKS_AT_ENV, STACKS_ENV, TIERS_ENV,
@@ -628,6 +634,7 @@ class Result:
     release: str = "not run"
     pronouns: str = "not run"
     machine: str = "not run"
+    shown_times: str = "not run"
     stamps: str = "not run"
     web: str = "not run"
     sync: str = "not run"
@@ -707,7 +714,8 @@ class Result:
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | renames {self.renames} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
-                f"machine {self.machine} | stamps {self.stamps} | "
+                f"machine {self.machine} | times {self.shown_times} | "
+                f"stamps {self.stamps} | "
                 f"web {self.web} | sync {self.sync} | "
                 f"lint {linted} | {suites} | timed {timed} | {self.timing()} | "
                 f"{self.temp_text()} | memory {self.memory} | "
@@ -915,8 +923,8 @@ class _Steps:
         return self.suites(chosen, venv, suite_env) and ok
 
     def static(self) -> bool:
-        """The tag, comment-reference, naming, Ruff, renames, release, pronoun and
-        machine-text steps over the whole tree, each run even when one before it failed;
+        """The tag, comment-reference, naming, Ruff, renames, release, pronoun,
+        machine-text and shown-time steps over the whole tree, each run after a failure;
         True when all passed."""
         ok = self.tags()
         ok = self.references() and ok
@@ -925,7 +933,8 @@ class _Steps:
         ok = self.renames() and ok
         ok = self.release() and ok
         ok = self.pronouns() and ok
-        return self.machine() and ok
+        ok = self.machine() and ok
+        return self.times() and ok
 
     def selection_env(self, work: Path) -> dict[str, str]:
         """The kit's variables for what the suites run besides the plain run."""
@@ -1126,6 +1135,17 @@ class _Steps:
         self.result.machine = "fail" if hits else "pass"
         return not hits
 
+    def times(self) -> bool:
+        try:
+            base = self.base if self.changed is not None else None
+            hits = times.scan(self.root, base) if base is not None else times.scan(self.root)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CheckError(f"the shown-time step could not read the tree ({exc})") from exc
+        for hit in hits:
+            print(f"moxi-dev check: {hit}", flush=True)
+        self.result.shown_times = "fail" if hits else "pass"
+        return not hits
+
     def references(self) -> bool:
         try:
             hits = refs.scan(self.root)
@@ -1263,7 +1283,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="moxi-dev check",
         description="Run the checks a change must pass before it merges: the lock, the "
                     "tag, comment-reference, naming and Ruff checks, the renames step, "
-                    "the release step, the pronoun step and the machine-text step, "
+                    "the release, pronoun, machine-text and shown-time steps, "
                     "then the import rules and the tests "
                     "of every package the change touches, in an environment of the "
                     "check's own. In the touched pick, a page's build stamp picks "
@@ -1285,13 +1305,13 @@ def _parser() -> argparse.ArgumentParser:
                              "more than once")
     parser.add_argument("--static", action="store_true",
                         help="run only the tag, comment-reference, naming, Ruff, renames, "
-                             "release, pronoun and machine-text steps, over the whole "
+                             "release, pronoun, machine-text and shown-time steps, over the whole "
                              "repository")
     parser.add_argument("--pick", action="store_true",
                         help="print the packages the change picks, as one JSON line, and "
                              "run nothing")
     parser.add_argument("--only", choices=("refs", "names", "ruff", "renames", "pronouns",
-                                           "machine"),
+                                           "machine", "times"),
                         help="run only this whole-tree code check")
     parser.add_argument("paths", nargs="*", metavar="PATH",
                         help="with --only, print findings only under these paths")
@@ -1324,7 +1344,7 @@ def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
     """Run one whole-tree code check and print its selected findings."""
     scanner = {"refs": refs.scan, "names": naming.scan, "ruff": ruff_check.scan,
                "renames": _renames_scan, "pronouns": pronouns.scan,
-               "machine": machine_text.scan}[step]
+               "machine": machine_text.scan, "times": times.scan}[step]
     try:
         hits = scanner(root)
     except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:

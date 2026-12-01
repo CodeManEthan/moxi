@@ -1,0 +1,23 @@
+packages/repo/src/moxi_repo/checks.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else "never"
+packages/repo/src/moxi_repo/cli.py: print(f"    refused since {item['refused_since']}, "
+packages/repo/src/moxi_repo/committer.py: when = time.localtime(t)
+packages/repo/src/moxi_repo/committer.py: hour = time.strftime("%H:%M", when)
+packages/repo/src/moxi_repo/committer.py: if time.strftime("%Y-%m-%d", when) == time.strftime("%Y-%m-%d", time.localtime(_now())):
+packages/repo/src/moxi_repo/committer.py: return f"{time.strftime('%b', when)} {when.tm_mday} {hour}"
+packages/repo/web/src/items-model.ts: if (record !== null) dim.push(time === null ? "it broke" : `it broke at ${at(ctx, time)}`);
+packages/repo/web/src/items-model.ts: return spec.last_commit_time === null ? [] : [`last commit ${at(ctx, spec.last_commit_time)}`];
+packages/repo/web/src/items-model.ts: const also = spec.refused_since !== null ? [`refused since ${at(ctx, spec.refused_since)}`]
+packages/repo/web/src/items-model.ts: : spec.error_since !== null ? [`failed since ${at(ctx, spec.error_since)}`] : [];
+packages/repo/web/src/opened-model.ts: : ` at ${at(spec.last_commit_time)}`}`);
+packages/repo/web/src/opened-model.ts: const when = spec.time === null ? "" : ` at ${at(spec.time)}`;
+packages/repo/web/src/page.ts: ${this.#actAt(HOOKS_END, drawn, acts)}
+packages/repo/web/src/page.ts: ${open && row.repo !== null ? this.#opened(row, drawn) : nothing}
+packages/repo/web/src/rows-model.ts: const last = spec.last_commit_time === null ? null : `last commit ${at(spec.last_commit_time)}`;
+packages/repo/web/src/rows-model.ts: if (spec.refused_since !== null) return head + [`refused since ${at(spec.refused_since)}`, last].filter(Boolean).join(" · ");
+packages/repo/web/src/rows-model.ts: if (spec.error_since !== null) return head + [`failed since ${at(spec.error_since)}`, last].filter(Boolean).join(" · ");
+packages/repo/web/src/words.ts: time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+packages/repo/web/src/words.ts: return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+packages/repo/web/src/words.ts: const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+packages/repo/web/src/words.ts: const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+packages/repo/web/src/words.ts: return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+packages/repo/web/src/words.ts: if (Math.abs(off) <= 6) return WEEKDAYS[new Date(stamp(day)).getUTCDay()];

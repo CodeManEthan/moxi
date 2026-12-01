@@ -1,0 +1,9 @@
+packages/projects/src/moxi_projects/cli.py: lines.append(("created", project.created))
+packages/projects/src/moxi_projects/store.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+packages/projects/src/moxi_projects/store.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - STATUS_KEPT))
+packages/projects/web/src/words.ts: time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+packages/projects/web/src/words.ts: return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+packages/projects/web/src/words.ts: const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+packages/projects/web/src/words.ts: const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+packages/projects/web/src/words.ts: return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+packages/projects/web/src/words.ts: if (Math.abs(off) <= 6) return WEEKDAYS[new Date(stamp(day)).getUTCDay()];

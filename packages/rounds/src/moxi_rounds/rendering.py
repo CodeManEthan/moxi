@@ -231,14 +231,14 @@ def _questions_by_state(listed: list, heading: str) -> list[str]:
             lines += _item(f"{one['id']}: {one['text']}")
             said = [f"from: {one['from']}", f"blocks: {_listed(one['blocks'])}",
                     f"by: {asked.asker(one['by'], one.get('builder'))}",
-                    f"at: {one['at']}"]
+                    f"at: {one['at']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
             if "left_as" in one:
                 said.append(f"reads as {one['left_as']}, and the round has ended")
             if "recorded" in one:
-                said.append(f"recorded as {one['recorded']} until {one.get('until')}, "
+                said.append(f"recorded as {one['recorded']} until {one.get('until')}, "  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
                             "which has come")
             elif "until" in one:
-                said.append(f"until: {one['until']}")
+                said.append(f"until: {one['until']}")  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
             said += [f"{called}: {one[key]}" for key, called in (
                 ("ruling", "ruling"), ("chose", "chose"), ("record", "record"),
                 ("moved_from", "moved from"), ("moved_to", "moved to")) if key in one]
@@ -274,7 +274,7 @@ def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
     said = [f"record: {one['record']}"]
     if kind:
         said.append(f"kind: {one['kind']}")
-    said += [f"by: {one['by']}", f"at: {one['at']}"]
+    said += [f"by: {one['by']}", f"at: {one['at']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
     said += [f"{called}: {_listed(one[key])}" for key, called in (
         ("rules", "rules"), ("chose", "chose"), ("stages", "stages"),
         ("scope", "scope"), ("supersedes", "replaces"), ("revokes", "takes back"),
@@ -294,7 +294,7 @@ def _verdicts(shown_as: dict) -> list[str]:
         lines += _item(f"{one['verdict']} for v{one['version']}: {one['pass']} pass "
                        f"by {one['by']}, model {one['model']}")
         said = [f"report: {one['report']}", f"sha256: {one['sha256']}",
-                f"recorded: {one['at']} by {one['recorded_by']}"]
+                f"recorded: {one['at']} by {one['recorded_by']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
         if one["flags"]:
             said.append(f"flags: {', '.join(one['flags'])}")
         said += [f"finding {finding.get('id')}: {finding.get('severity')}, "
@@ -314,7 +314,7 @@ def _history(shown_as: dict) -> list[str]:
     for event in events:
         of = showing.history_of(event)
         named = f" {of}" if of else ""
-        lines.append(f"{event.get('n')}. {event.get('at')} {event.get('actor')} "
+        lines.append(f"{event.get('n')}. {event.get('at')} {event.get('actor')} "  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
                      f"{event.get('type')}{named}")
     return lines
 
@@ -325,7 +325,7 @@ def _repairs(shown_as: dict) -> list[str]:
         return ["No repair."]
     lines = []
     for one in listed:
-        lines += _item(f"{showing.repair_line(one)}, {one['at']} by {one['actor']}")
+        lines += _item(f"{showing.repair_line(one)}, {one['at']} by {one['actor']}")  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
     return lines
 
 
@@ -337,7 +337,7 @@ def _builds(shown_as: dict) -> list[str]:
     lines = []
     for one in listed:
         lines += _item(showing.build_line(one))
-        said = [f"commissioned: {one['at']}"]
+        said = [f"commissioned: {one['at']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
         if one["record"] is not None:
             said.append(f"go: {one['record']}")
         said += [showing.check_line(run) for run in [one.get("check"),

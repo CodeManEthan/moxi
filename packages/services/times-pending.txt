@@ -1,0 +1,28 @@
+packages/services/src/moxi_services/cli.py: given = [flag for flag, value in (("--every", args.every), ("--at", args.at),
+packages/services/src/moxi_services/cli.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+packages/services/src/moxi_services/cli.py: return f"since {time.strftime('%Y-%m-%d %H:%M', time.localtime(st.since))}" \
+packages/services/src/moxi_services/cli.py: return f"last run {last.text}" + (f" at {last.at}" if last.at else "")
+packages/services/src/moxi_services/cli.py: put("added", f"{row.created} on {row.platform}")
+packages/services/src/moxi_services/cli.py: lines.append(f"    {run.get('at', '?')}  {run.get('result', '?')}  "
+packages/services/src/moxi_services/cli.py: f"{last.text}" + (f" at {last.at}" if last.at else ""))
+packages/services/src/moxi_services/cli.py: print(f"{time.strftime('%H:%M:%S')} {exc.reason}", file=sys.stderr)
+packages/services/src/moxi_services/cli.py: stamp = time.strftime("%H:%M:%S")
+packages/services/src/moxi_services/cli.py: print(f"{stamp}  {ident}  gone", file=out)
+packages/services/src/moxi_services/cli.py: print(f"{stamp}  {ident}  {verdict.state}  {verdict.reason}{fix}", file=out)
+packages/services/src/moxi_services/pagehandlers.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+packages/services/src/moxi_services/pagehandlers.py: return None if seconds is None else time.localtime(seconds)[:3]
+packages/services/src/moxi_services/pagehandlers.py: today = time.localtime()[:3]
+packages/services/src/moxi_services/store.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+packages/services/src/moxi_services/verdict.py: at = f" at {last.at}" if last.at else ""
+packages/services/src/moxi_services/verdict.py: return Verdict("warn", f"last run failed ({last.text}{at}){hint}", st.log,
+packages/services/web/src/facts.ts: time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+packages/services/web/src/facts.ts: return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+packages/services/web/src/facts.ts: const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+packages/services/web/src/facts.ts: const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+packages/services/web/src/facts.ts: if (Math.abs(off) <= 6) return WEEKDAYS[new Date(at).getUTCDay()];
+packages/services/web/src/facts.ts: return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+packages/services/web/src/page.ts: ${open ? this.#opened(row) : nothing}
+packages/services/web/src/views.ts: const at = last.at ? ` at ${when(last.at)}` : "";
+packages/services/web/src/views.ts: if (row.state === "active" && row.since) return `running since ${when(row.since)}`;
+packages/services/web/src/views.ts: if (row.stopped) return `stopped by hand at ${when(row.stopped)}`;
+packages/services/web/src/views.ts: if (row.since) return `${row.state ?? "state unknown"} since ${when(row.since)}`;

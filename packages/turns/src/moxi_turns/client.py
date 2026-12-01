@@ -946,7 +946,8 @@ class Delivery:
 
     def _timed_out(self, until: str, deadline: float | None) -> TimeoutError:
         what = self.id if self.id is not None else f"with ref {self.ref!r}"
-        return TimeoutError(f"delivery {what} has not {until} in the time given")
+        return TimeoutError(
+            f"delivery {what} has not {until} in the time given")  # noqa: MX7 -- until is a word
 
     def _resolve(self, until: str, deadline: float | None):
         """Look an unanswered hand-in up by its `ref`. Sets `id` when the endpoint has the
