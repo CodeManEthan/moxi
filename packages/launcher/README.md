@@ -305,7 +305,8 @@ the launch is named by the shipped template and warns, naming the setting.
 
 ## Presets
 
-Presets live in `presets.toml` in the launcher's config directory. Moxi ships none.
+Presets live in `presets.toml` in the launcher's config directory. The launcher ships no
+seat or project presets; installed modules may ship child presets.
 
 ```toml
 [defaults]                     # your defaults for every launch
@@ -497,13 +498,31 @@ both (`child-conflict`) until you save your own table of it; your table of a shi
 name replaces the shipped one whole. `from = "NAME"` starts a child preset from another,
 one level deep, its own keys winning key by key, its `report` table's too.
 
+`moxi launcher presets set child NAME KEY=VALUE ...` writes a user child. Child keys,
+catalog rows and dotted report keys use their declared types, so a list is one TOML list:
+
+```console
+$ moxi launcher presets set child myreviewer from=reviewer \
+    report.to=parent report.tries=2
+child.myreviewer: made
+```
+
+`moxi launcher presets list child` shows each name's origin, whether a user table shadows
+a module's table, its base and attachment count. `moxi launcher presets remove child NAME`
+removes only the user table. If that table shadows a module's child, removal reveals the
+module's table again. A write or removal first checks the complete candidate file; a stale
+edit, bad value, missing base or still-referenced removal changes no bytes.
+
 A child is on for a launch when its name is in the launch's nested tables:
 `[seat.S.child.NAME]` or `[project.P.child.NAME]` for every launch of that preset,
 `[defaults.child.NAME]` for every launch, or `--child NAME` (repeatable) for one launch
 with its saved settings. `--leave-out child.NAME` takes one out. The layers resolve as
 rows do: the saved preset, then `[defaults.child.NAME]`, then the preset's nested table.
 An empty nested table turns the child on as saved. Installing a module that ships a child
-preset turns nothing on.
+preset turns nothing on. An attachment cannot set `from`; inheritance belongs to the
+top-level definition. The page and launcher API can save or detach attachments under
+defaults, seats and project presets. Saving a seat or project may change its flat rows and
+attachments in one locked edit.
 
 A child on for a launch is checked with the launch, and a problem refuses the launch with
 nothing written: an unknown name (`unknown-child`), a key no child takes or a value of
@@ -540,17 +559,31 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-The child itself is a fork of its parent's session into a slot, named as above, whose
-first turn is the brief. It takes its child preset's rows over the rows a fork copies,
-and none of the parent's children. A child that reports to its parent is first granted
+A child starts as its `start` says: `fork`, a fork of its parent's session into a slot,
+named as above, whose first turn is the brief; or `fresh`, a launch of its own (its
+row's kind reads `child`) on the harness its preset names or its parent's. Only a fresh
+child takes a `context`: `none`, `prompt` (the prompt that fired it), or `recent-turns`
+(its parent's last `context_turns` turns, each prompt and answer, then the firing
+prompt), which goes ahead of its brief under `Context from the session that started
+you:`. A fork takes no context. With `route = "subagent"` the child runs as a subagent
+in its parent's session through turns' fork request, named for the child, a fresh
+subagent when it starts fresh; where the harness offers no fork request it is refused
+at check. An agent may fire one of its session's children itself with
+`moxi launcher child NAME`.
+
+On the session route, a fork child runs from its parent's session and a fresh child runs
+as a separate child launch. Both run in a slot in this release, and neither takes the
+parent's children. A child that reports to its parent is first granted
 its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
 unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
 grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
 reason, and a grant already made is revoked. A plain fork takes none of the parent's
-children either. On Codex, a hold whose cap plus turns' flight bound plus 1 s reaches
-Codex's own limit on a hook (600 s) is refused at check (`child-key`), since Codex would
-cut the held prompt.
+children either. Child presets are refused on Codex. A subagent child's tool limit
+is enforced on the subagent by turns' tool-list guard, keyed by the fork's agent id;
+a fresh subagent may set `model`, which its spawn runs on, and a subagent child is
+refused when it sets another catalog row, which a subagent has no launch of its own
+to set on.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. Each end runs `moxi
@@ -561,10 +594,13 @@ park leaves a child's slot alone, restore drops its entry, and crash discovery s
 its slot, since nothing brings a child back.
 
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
-where it came from (`user`, or the shipping module); `moxi launcher presets show
+where it came from (`user`, or the shipping module); `moxi launcher presets list child`
+shows the child catalogue alone; `moxi launcher presets show
 child.NAME` prints one resolved, every key at its value, so you can copy a shipped one;
-`moxi launcher presets check` checks each saved child preset and the children each
-preset and `[defaults]` turn on.
+`moxi launcher presets check` checks a definition against each harness where defaults or
+a preset attaches it, and uses the defaults harness for an unattached definition. It also
+checks definitions reached through `from` and the resolved children each preset and
+`[defaults]` turn on.
 
 **Project preset agent names.** With comms installed, a fresh launch of a project preset
 that sets no `identity` (and types no `--identity`) fills the next free comms name from
@@ -1611,7 +1647,8 @@ The page has four parts.
   state beside it, and keeps showing it when a clear or a compact gives the session a new
   id. When a launch is refused after "Launch" but before its row is written (its
   directory went away since the preview, say), the refusal shows under the launch.
-- **Past sessions.** Each launch's session, newest first. A session that ran in a slot
+- **Past sessions.** `GET /api/sessions` lists each launch's session, newest first, and
+  `?request=ID` reads one launch's entry. A session that ran in a slot
   resumes from here, in a detached job as a launch does; one that ran in a terminal gives
   the `moxi launcher resume` command to copy, with the brief. Each row takes a brief, or a
   brief file (an absolute path), sent as the resumed session's first turn; a session
@@ -1871,18 +1908,23 @@ model and effort, and its state in a word: `spawning` or `failed` before its ses
 started, with `(stale)` beside a launch still starting long after it should have, then
 `running` while its session is live and `ended` once it isn't. A failed launch has its
 reason under it in the error colour. Click a launch to open it: where it ran and its
-comms name, its folder, `launch <request id>`, its reason, and for a live launch its
+comms name, its folder, `launch <request id>`, `Resume` on an ended launch that can be
+resumed (opening Home's box on `/m/ui/box/resume/<session id>` without launching anything
+itself), its reason, and for a live launch its
 session's state, red when it needs a look, as the page's Launches part shows them.
 `All launches` shows every launch read and reads the next older page of the log in
 place, until there is none. Each launch has an address on Home, `#launch-<request id>`
 (`/m/ui/#launch-<request id>`), which opens its row and brings it into view; a launch
 older than the rows read is read by its id and shown under them. When the box stops
 watching a launch, or one is late, the line under the box names `Launches` with a link
-to that launch's row. The row reads `GET /api/launches` and `GET /api/state` and follows
-the stream's topics `launches` and `sessions`, as the page does; each row of
+to that launch's row. The row reads `GET /api/launches`, `GET /api/state` and
+`GET /api/sessions` (matching each `/api/launches` page on `before`, or `?request=ID` for
+an addressed launch, joined on `request_id`, and read again when a launch turns `running`
+to `ended` or a new launch arrives; a failed read draws no `Resume` and no error), and
+follows the stream's topics `launches` and `sessions`, as the page does; each row of
 `/api/launches` carries `name`, what the launch is called wherever it is listed, and
-`model` and `effort` as `/api/running` gives them. The phone's gateway reaches neither
-route, so the phone's Home shows no Launches row.
+`model` and `effort` as `/api/running` gives them. The phone's gateway reaches none of
+those routes, so the phone's Home shows no Launches row.
 
 **On the Projects page.** With projects' page in the shell too, the launcher's
 `project-facts` component gives that page what the launcher knows of each project. A
@@ -1971,9 +2013,9 @@ and the `launcher section` row says so.
 | `moxi launcher log --table runs\|exits\|holds\|declarations\|queue [...]` | the runs (with their events), the exit log, every hold, the declarations, or the run queue's events, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
 | `--declaration ID`, on `run` | the mark `declare` printed for this launch |
-| `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show (with a project preset's agent names) or check the presets |
-| `moxi launcher presets set seat\|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names |
-| `moxi launcher presets remove seat\|project NAME [--json]` | take one preset out of the file |
+| `moxi launcher presets [list [child] \| show NAME \| check] [--json]` | list, show (with a project preset's agent names) or check the presets; `list child` includes origins, shadows and attachment counts |
+| `moxi launcher presets set seat\|project\|child NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names; child reports use dotted keys such as `report.to` |
+| `moxi launcher presets remove seat\|project\|child NAME [--json]` | take one user preset out of the file; removing a child shadow reveals the shipped child |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
 | `moxi launcher catalog [HARNESS] [--json]` | the flag rows this install offers |
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
