@@ -41,6 +41,8 @@ secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
 # The limit-notice timer sends through comms' teller. usage loads interface 4 only at a
 # firing, so without this extra the firing is still recorded and usage imports normally.
 comms = ["moxi-comms>=0.3.1,<0.4"]
+# The store doctor compares the launcher's last queue observation when it is present.
+launcher = ["moxi-launcher>=0.1.5,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

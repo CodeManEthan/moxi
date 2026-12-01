@@ -1802,6 +1802,9 @@ connector = [
     { name = "moxi-connector" },
     { name = "moxi-secrets", extra = ["personal-data"] },
 ]
+launcher = [
+    { name = "moxi-launcher" },
+]
 projects = [
     { name = "moxi-projects" },
 ]
@@ -1828,6 +1831,7 @@ requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
+    { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-sessions", editable = "packages/sessions" },
@@ -1836,7 +1840,7 @@ requires-dist = [
     { name = "moxi-usage", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/usage" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2025.2" },
 ]
-provides-extras = ["turns", "projects", "ui", "connector", "secrets", "comms"]
+provides-extras = ["turns", "projects", "ui", "connector", "secrets", "comms", "launcher"]
 
 [package.metadata.requires-dev]
 dev = [

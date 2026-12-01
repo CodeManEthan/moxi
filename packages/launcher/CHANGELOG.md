@@ -2,6 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
+- Rotation entries may select a usage account. Queued launches apply only that harness's
+  account home, stamp the account id, use it for room checks, and bracket each run with
+  usage's passive job observation. Launcher config refuses the usage state-home locator
+  in either relaunch environment list, and the doctor reports usage-store agreement.
 - The page names launch harnesses from the core harness table.
 - Harness homes, home-variable names and user agent folders come from the core harness
   table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no

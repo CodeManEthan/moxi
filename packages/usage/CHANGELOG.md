@@ -2,6 +2,9 @@
 
 ## 0.2.2 (unreleased)
 
+- Usage accounts now provide launcher-safe home selection, and interface 7 brackets
+  queued runs with durable, account-scoped passive observations. The doctor prints the
+  canonical usage store and checks the launcher's last observation.
 - The dearest-sessions line and the page name session harnesses from the core harness
   table. The plan-limit lines keep their plan names.
 

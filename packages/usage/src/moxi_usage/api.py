@@ -14,8 +14,9 @@ usage with `interface=5`. Interface 6 is interface 5 plus the room answer, marke
 `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
 `LimitMark` and `RuleError`. A caller that asks whether a harness has room loads usage
 with `interface=6`.
-Interface 7 is interface 6 plus the passive job-observation protocol: `begin_job`,
-`finish_job`, `JobStart` and `JobResult`.
+Interface 7 is interface 6 plus the passive job-observation protocol and its launcher
+account contract: `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`,
+`state_home`, `AccountHome`, `ACCOUNT_ENV` and `STATE_HOME_ENV`.
 
 Model facts (`moxi_usage.models`):
 
@@ -105,6 +106,16 @@ Passive job observations (under interface 7; `moxi_usage.jobs`):
   The returned `JobResult` names the session and telemetry states and row counts. A
   failed read remains a recorded end and an unavailable or error state; repeating the
   same call retries safely.
+
+Launcher account selection (under interface 7; `moxi_usage.client`):
+
+* `account_home(harness, usage_account=None)`: the selected account id, source root and
+  non-secret harness-home variable/value. A harness with two configured accounts needs
+  an explicit id. A default account removes the harness-home override.
+* `state_home()`: the canonical usage state directory resolved by this process.
+* `ACCOUNT_ENV`: the launch stamp that records the selected account id.
+* `STATE_HOME_ENV`: the locator for the installation's canonical store, never an account
+  selector.
 
 Context (`moxi_usage.context`):
 
@@ -222,6 +233,8 @@ _HOMES: dict[str, str] = {
                     "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
+    **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
+                     "STATE_HOME_ENV"), "client"),
     "Crossing": "mark",
 }
 

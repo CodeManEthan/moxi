@@ -124,7 +124,8 @@ from moxi import files
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import catalog, live, presets, queue, queue_store, room, rotation, store, waiter
+from . import (catalog, live, presets, queue, queue_store, room, rotation, store,
+               usage_client, waiter)
 
 #: The queue's lock file and the file holding each entry's last room answer, beside the
 #: launch log.
@@ -251,6 +252,7 @@ class _Tick:
     def __init__(self, conn, *, env, room_api, teller, launch, at) -> None:
         self.conn, self.env = conn, env
         self.room_api = room_api
+        self.usage_api = usage_client.api() if room_api is ... else room_api
         self.teller = _teller(teller)
         self.launch_call = launch
         self.at = at or datetime.now(timezone.utc)
@@ -269,7 +271,7 @@ class _Tick:
 
     def run(self) -> Ticked:
         enabled = _get(self.settings, "queue.enabled", default=False) is True
-        self._read_rotation()
+        self._load_rotation()
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             self._reap(job, enabled=enabled)
         keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
@@ -294,7 +296,7 @@ class _Tick:
         self.data["outcome"] = "ticked"
         return Ticked(tuple(self.lines), self.data)
 
-    def _read_rotation(self) -> None:
+    def _load_rotation(self) -> None:
         try:
             self.found = presets.read(env=self.env)
         except (ConfigError, OSError) as exc:
@@ -302,9 +304,13 @@ class _Tick:
             self.found, self.entries = None, []
             return
         self.entries = rotation.entries(self.found)
-        checker = room.rule_checker(self.room_api)
+        checker = room.rule_checker(self.usage_api)
+        account_checker = usage_client.account_checker(self.usage_api, env=self.env)
+        if self.usage_api is not None:
+            usage_client.record_state_home(self.usage_api, env=self.env)
         for item in self.entries:
-            problems = rotation.check_entry(item, self.found, check_rule=checker)
+            problems = rotation.check_entry(item, self.found, check_rule=checker,
+                                            check_account=account_checker)
             self.refused[item.name] = [p.problem for p in problems
                                        if p.level == presets.ERROR]
 
@@ -544,7 +550,8 @@ class _Tick:
     def _room(self, item: rotation.Entry) -> room.Answer:
         if item.name not in self.answers:
             self.answers[item.name] = room.ask(item.harness, item.limit,
-                                               api=self.room_api)
+                                               usage_account=item.usage_account,
+                                               api=self.usage_api)
             self.shown[item.name] = self.answers[item.name]
         return self.answers[item.name]
 
@@ -702,8 +709,17 @@ class _Tick:
         request_id = request_id or str(uuid.uuid4())
         runs = [dict(r) for r in job.runs]
         first = not runs or (again and len(runs) == 1)
+        selected_id = ((job.last_run or {}).get("usage_account")
+                       if again else item.usage_account)
+        try:
+            selected = usage_client.select(item.harness, selected_id,
+                                           api=self.usage_api, env=self.env)
+        except (LookupError, ValueError) as exc:
+            self._fail(job, "usage-account", _words(exc), expect=(job.state,))
+            return None
         request = launch_request(job, item, request_id, first=first,
-                                 run_n=len(runs) if again else len(runs) + 1)
+                                 run_n=len(runs) if again else len(runs) + 1,
+                                 selected=selected)
         try:
             resolved = presets.resolve(request, env=self.env)
             cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -727,7 +743,10 @@ class _Tick:
             bound_s, bound_from = bound_for(job, item)
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
                          "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
-                         "bound_from": bound_from, **git_at(cwd)})
+                         "bound_from": bound_from,
+                         **({"usage_account": selected.id,
+                             "usage_started_at": time.time()} if selected else {}),
+                         **git_at(cwd)})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -739,22 +758,58 @@ class _Tick:
             if stored is None:
                 return None
             job = stored
+        existing_handle = (job.last_run or {}).get("usage_job")
+        if (selected is not None and existing_handle is not None
+                and existing_handle.get("source_root") != selected.source_root):
+            self._fail(job, "usage-account",
+                       "the usage account's source root changed before launch",
+                       expect=("launching",))
+            return None
+        if selected is not None and existing_handle is None:
+            started_at = (job.last_run or {}).get("usage_started_at")
+            if started_at is None:
+                fresh_runs = [dict(run) for run in job.runs]
+                fresh_runs[-1]["usage_started_at"] = started_at = time.time()
+                stored = queue_store.update(self.conn, job.seq, expect=("launching",),
+                                            runs=fresh_runs)
+                if stored is None:
+                    return None
+                job = stored
+            try:
+                handle = usage_client.begin(
+                    self.usage_api, request_id, item.name, selected, job.work,
+                    str(resolved.values.get("model")) if resolved.values.get("model")
+                    else None, float(started_at), env=self.env)
+            except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
+                self._fail(job, "usage-begin", _words(exc), expect=("launching",))
+                return None
+            fresh_runs = [dict(run) for run in job.runs]
+            fresh_runs[-1]["usage_job"] = handle
+            stored = queue_store.update(self.conn, job.seq, expect=("launching",),
+                                        runs=fresh_runs)
+            if stored is None:
+                return None
+            job = stored
         launch_call = self.launch_call or api.launch
         current = job.runs[-1] if job.runs else {"n": 1}
         try:
             clear_handoff(job, current)
         except OSError as exc:
+            self._finish_usage(job, "launch-failed")
             self._fail(job, "handoff-folder", f"its hand-off file "
                        f"{handoff_path(job, current)} can't be made ready: {exc}",
                        expect=("launching",))
             return None
         try:
-            result = launch_call(request, env=self.env)
+            result = launch_call(request, env=usage_client.launch_env(selected, self.env))
         except (catalog.Refused, core_store.StoreError, ConfigError) as exc:
+            self._finish_usage(job, "launch-failed")
             self._fail(job, getattr(exc, "code", "refused"), _words(exc),
                        expect=("launching",))
             return None
         if result.state == "failed":
+            self._finish_usage(job, "launch-failed",
+                               session_id=getattr(result, "session_id", None))
             self._fail(job, result.reason or "failed", "its launch failed: "
                        f"{result.reason or 'failed'}", expect=("launching",),
                        request_id=request_id)
@@ -768,6 +823,20 @@ class _Tick:
         if result.target == "slot":
             start_slot_waiter(request_id, env=self.env, conn=self.conn)
         return new
+
+    def _finish_usage(self, job: queue_store.Job, outcome: str, *,
+                      session_id: str | None = None) -> None:
+        """Close a passive observation for a launch that failed before settlement."""
+        runs = [dict(run) for run in job.runs]
+        handle = runs[-1].get("usage_job") if runs else None
+        if handle is None or self.usage_api is None:
+            return
+        try:
+            runs[-1]["usage_result"] = usage_client.finish(
+                self.usage_api, handle, time.time(), outcome, session_id, env=self.env)
+        except Exception as exc:  # noqa: BLE001 -- launch failure still must be recorded
+            runs[-1]["usage_error"] = str(exc)
+        queue_store.update(self.conn, job.seq, expect=("launching",), runs=runs)
 
     def _write_room(self) -> None:
         if not self.shown:
@@ -786,7 +855,8 @@ class _Tick:
 
 
 def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
-                   first: bool, run_n: int | None = None):
+                   first: bool, run_n: int | None = None,
+                   selected: usage_client.Selected | None = None):
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
@@ -825,7 +895,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         off_posture=bool(item.off_posture and preset == item.preset),
         cwd=found.get("caller_cwd") or job.cwd, request_id=request_id, actor=job.actor,
         declaration=found.get("declaration") if first else None,
-        wall_clock_s=bound_for(job, item)[0])
+        wall_clock_s=bound_for(job, item)[0],
+        stamps=({selected.stamp: selected.id} if selected is not None else {}))
 
 
 def _ends_by(conn, job: queue_store.Job, request_id: str) -> dict[str, Any]:
@@ -1233,7 +1304,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     elif turn_result is not None and turn_result.completed:
         state, reason, outcome = "done", None, "done"
     elif not job.is_command and harness and (
-            limit := room.limit_reached(harness, api=room_api)) is not None:
+            limit := room.limit_reached(harness,
+                                        usage_account=run.get("usage_account"),
+                                        api=room_api)) is not None:
         state, reason, outcome = "continuing", "cut-off", "cut-off"
         cut = {"reason": "limit", "harness": harness}
         when = (f" (expected {room.expected(limit.room_at)})" if limit.room_at else "")
@@ -1254,6 +1327,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["error"] = turn_result.error
         if end.get("cause") == waiter.WALL_CLOCK and not cut:
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
+        handle = run.get("usage_job")
+        active_api = usage_client.api() if room_api is ... else room_api
+        if handle and active_api is not None:
+            try:
+                run["usage_result"] = usage_client.finish(
+                    active_api, handle, moment.timestamp(), outcome,
+                    getattr(row, "session_id", None) if row is not None else None,
+                    env=env)
+            except Exception as exc:  # noqa: BLE001 -- settlement itself must continue
+                run["usage_error"] = str(exc)
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
                                              "request_id": request_id})]
     if turn_result is not None and turn_result.brief_completed:

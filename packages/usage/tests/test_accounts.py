@@ -5,7 +5,7 @@ import json
 import pytest
 
 from moxi.config import ConfigError, check_text
-from moxi_usage import accounts, index, limits, readings, settings
+from moxi_usage import accounts, client, index, limits, readings, settings
 
 from conftest import write_config
 
@@ -145,6 +145,25 @@ def test_room_refuses_an_accountless_ambiguous_harness(tmp_path):
         f'home = {toml_path(tmp_path / "two")}\n')
     with pytest.raises(accounts.AmbiguousAccount, match="several usage accounts"):
         limits.room("codex", None, now=100, pull=False)
+
+
+def test_launcher_account_home_selects_only_the_harness_own_home(tmp_path):
+    alternate = tmp_path / "alternate"
+    write_config(
+        f'[[usage_account]]\nid = "ultra"\nname = "Ultra"\nharness = "claude"\n'
+        'home = "default"\ndefault = true\n'
+        f'[[usage_account]]\nid = "max"\nname = "Max"\nharness = "claude"\n'
+        f'home = {toml_path(alternate)}\n')
+    with pytest.raises(accounts.AmbiguousAccount):
+        client.account_home("claude")
+    default_selected = client.account_home("claude", "ultra")
+    assert (default_selected.variable, default_selected.value) == (
+        "CLAUDE_CONFIG_DIR", None)
+    selected = client.account_home("claude", "max")
+    assert (selected.usage_account_id, selected.variable, selected.value) == (
+        "max", "CLAUDE_CONFIG_DIR", accounts.normalize(alternate))
+    with pytest.raises(ValueError, match="belongs to claude"):
+        client.account_home("codex", "max")
 
 
 def test_detected_plan_changes_close_the_old_epoch(tmp_path):

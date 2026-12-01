@@ -405,13 +405,7 @@ def _source_root(name: str, home: str,
         if own_env is not None and own_env.own_dir_env:
             root_env.pop(own_env.own_dir_env, None)
         return normalize(sessions.root(name, root_env), root_env)
-    home_base = root_env.get("HOME") or root_env.get("USERPROFILE") or str(Path.home())
-    expanded = home
-    if expanded == "~" or expanded.startswith("~/") or expanded.startswith("~\\"):
-        expanded = home_base + expanded[1:]
-    elif not os.path.isabs(expanded):
-        expanded = os.path.join(home_base, expanded)
-    base = Path(normalize(expanded, root_env))
+    base = Path(home_path_value(home, root_env))
     suffixes: Mapping[str, Sequence[str]] = {
         "claude": ("projects",),
         "codex": ("sessions",),
@@ -421,6 +415,18 @@ def _source_root(name: str, home: str,
         "antigravity": (),
     }
     return normalize(base.joinpath(*suffixes[name]), root_env)
+
+
+def home_path_value(home: str, env: Mapping[str, str] | None = None) -> str:
+    """A configured non-default account home, expanded and normalized."""
+    root_env = dict(os.environ if env is None else env)
+    home_base = root_env.get("HOME") or root_env.get("USERPROFILE") or str(Path.home())
+    expanded = home
+    if expanded == "~" or expanded.startswith("~/") or expanded.startswith("~\\"):
+        expanded = home_base + expanded[1:]
+    elif not os.path.isabs(expanded):
+        expanded = os.path.join(home_base, expanded)
+    return normalize(expanded, root_env)
 
 
 def _implicit(name: str, env: Mapping[str, str] | None) -> UsageAccount:
@@ -467,4 +473,4 @@ def _refuse(where: Any, number: int, problem: str, fix: str) -> ConfigError:
 
 __all__ = ["AmbiguousAccount", "Plan", "PlanWindow", "UsageAccount", "all_accounts",
            "by_id", "compatibility", "configured", "detected_plan", "effective_plan",
-           "for_harness", "normalize", "resolve"]
+           "for_harness", "home_path_value", "normalize", "resolve"]

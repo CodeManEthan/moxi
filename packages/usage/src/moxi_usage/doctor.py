@@ -3,6 +3,9 @@
 The core's own checks cover each declared store's existence, mode and size. These look
 at what usage's answers rest on:
 
+* `store`: the canonical usage state directory, and whether the launcher's last queue
+  tick observed the same one. A disagreement warns; without launcher the row still
+  names the directory.
 * `models.snapshot`: `warn` when the model table in effect (the snapshot `moxi usage
   prices update` wrote, else the shipped table) is older than `prices.max_age_days`, or
   when a snapshot is on disk but cannot be read, so the shipped table rules.
@@ -70,6 +73,7 @@ def rows(*, now: float | None = None,
     """Every check's row, in the order the module docstring gives. `now` is epoch
     seconds (the clock when None); `env` the environment the roots are read from."""
     when = time.time() if now is None else now
+    yield store_row(env=env)
     found = open_index(env)
     try:
         yield from model_rows(found, now=when, env=env)
@@ -81,6 +85,26 @@ def rows(*, now: float | None = None,
     yield turns_row()
     yield notices_row(env=env)
     yield windows_row(now=when, env=env)
+
+
+def store_row(*, env: Mapping[str, str] | None = None) -> Row:
+    """The canonical usage store and whether launcher observed the same one."""
+    from moxi import modules
+
+    from .client import state_home
+
+    current = state_home(env=env)
+    found = modules.load("launcher", interface=5)
+    if found.state != modules.PRESENT or found.api is None:
+        return Row(MODULE, "store", "ok", current)
+    observed = found.api.usage_state_home(env=env)
+    if observed is not None and str(observed) != current:
+        return Row(MODULE, "store", "warn",
+                   f"usage resolves {current}, but launcher observed {observed}",
+                   "remove MOXI_USAGE_STATE_HOME from launcher service and relaunch env")
+    detail = (f"{current}; launcher has not recorded a queue tick yet"
+              if observed is None else f"{current}; launcher agrees")
+    return Row(MODULE, "store", "ok", detail)
 
 
 # --- the model table --------------------------------------------------------------------

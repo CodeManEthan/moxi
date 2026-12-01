@@ -373,6 +373,9 @@ def test_usage_offers_interfaces_1_to_7_and_no_other():
         assert found.api is api
     assert not modules.load("usage", interface=8).ok
     assert callable(api.begin_job) and callable(api.finish_job)
+    assert callable(api.account_home) and callable(api.state_home)
+    assert (api.ACCOUNT_ENV, api.STATE_HOME_ENV) == ("MOXI_USAGE_ACCOUNT",
+                                                     "MOXI_USAGE_STATE_HOME")
     # what interface 6 adds is there to call: the room answer
     assert callable(api.room) and callable(api.rule) and callable(api.check_rule)
     assert api.windows("claude") == ("5h", "7d")

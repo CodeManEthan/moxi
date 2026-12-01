@@ -17,6 +17,7 @@
     continue_headless(session_id, text, by=None)  # interface 4: a headless resume
     run_log(request_id) -> Path             # interface 4: a launch's run log
     end_headless(request_id) -> Ended       # interface 4: end a headless launch's tree
+    usage_state_home() -> str | None        # interface 5: queue-observed usage store
 
 A request is a `LaunchRequest` (presets and flags, resolved here) or a `ReplayRequest`
 (a stored launch made again: a relaunch, a resume or a fork, its values the stored
@@ -180,6 +181,14 @@ if TYPE_CHECKING:
     from . import keepwarm
 
 log = logging.getLogger("moxi.launcher.api")
+
+
+def usage_state_home(*, env: Mapping[str, str] | None = None) -> str | None:
+    """The usage store last observed by a queue tick, under interface 5."""
+    from .usage_client import recorded_state_home
+
+    return recorded_state_home(env)
+
 
 #: A refusal: what `check` lists and `launch` raises, with `code`, `problem`, `hint` and
 #: `exit_code`.

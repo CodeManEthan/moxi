@@ -8,8 +8,10 @@
 #: `per_percent`, `periods` and `session_resume`. Interface 6 is 5 plus the room answer:
 #: `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
 #: `LimitMark` and `RuleError`. Interface 7 is 6 plus the passive job-observation
-#: protocol: `begin_job`, `finish_job`, `JobStart` and `JobResult`. A caller that needs a name asks for the interface that
-#: adds it or a later one; one written against 1 still loads.
+#: protocol and launcher account contract: `begin_job`, `finish_job`, `JobStart`,
+#: `JobResult`, `account_home`, `state_home`, `AccountHome`, `ACCOUNT_ENV` and
+#: `STATE_HOME_ENV`. A caller that needs a name asks for the interface that adds it or a
+#: later one; one written against 1 still loads.
 INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -30,10 +32,13 @@ OPTIONAL = {
                "The connector extra brings it",
     "comms": "limit notices are delivered under usage's reserved name; without it each "
              "firing is recorded and sent to no one",
+    "launcher": "the store doctor compares the launcher's last queue observation; "
+                "without it the canonical usage store is still shown",
 }
 GATED = {}
 #: The launcher stamps these per launch; usage reads them in the session's listener.
 INTERNAL_ENV = {
+    "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
     "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
@@ -44,6 +49,7 @@ INTERNAL_ENV = {
 #: Per-session variables a launcher stamps for usage, so it scrubs them from what a launch
 #: inherits.
 SESSION_ENV = {
+    "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
     "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",

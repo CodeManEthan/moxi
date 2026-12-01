@@ -8,6 +8,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -66,7 +67,7 @@ def rollout(thread, **kw):
 
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
-    assert [r.name for r in found] == ["models.snapshot", "models.unpriced", "index",
+    assert [r.name for r in found] == ["store", "models.snapshot", "models.unpriced", "index",
                                        "codex.imports", "marks", "turns", "notices",
                                        "windows"]
     assert {r.module for r in found} == {"usage"}
@@ -77,6 +78,16 @@ def test_the_rows_write_nothing():
     assert not store.index_path().exists()
     assert not models.snapshot_path().exists()
     assert not readings.path().exists()
+
+
+def test_the_store_row_warns_when_launcher_observed_another_store(monkeypatch):
+    observed = SimpleNamespace(usage_state_home=lambda **kwargs: "/state/queue")
+    loaded = SimpleNamespace(state=modules.PRESENT, api=observed)
+    monkeypatch.setattr(modules, "load", lambda *args, **kwargs: loaded)
+    found = doctor.store_row()
+    assert (found.state, found.name) == ("warn", "store")
+    assert "/state/queue" in found.detail
+    assert "MOXI_USAGE_STATE_HOME" in found.fix
 
 
 # --- windows -----------------------------------------------------------------------------
@@ -503,10 +514,10 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert set(found.stores) == {"index", "index_lock", "readings", "marks", "ceiling",
                                  "stop", "restart_point", "snapshot", "notices"}
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
-    assert set(found.session_env) == {"MOXI_USAGE_WARN_AT", "MOXI_USAGE_CROSSING_AT",
+    assert set(found.session_env) == {"MOXI_USAGE_ACCOUNT", "MOXI_USAGE_WARN_AT", "MOXI_USAGE_CROSSING_AT",
                                       "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
     assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets",
-                                   "comms"}
+                                   "comms", "launcher"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
     assert set(found.timers) == {"notice"}
     assert found.reserved_names == ("usage",)

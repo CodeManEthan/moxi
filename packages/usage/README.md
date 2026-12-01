@@ -263,6 +263,23 @@ retry sends it recorded as offline or cache-unread, for up to an hour. Without t
 
 ## The token index
 
+### Accounts and queued jobs
+
+`[[usage_account]]` rows give a stable `id`, display `name`, `harness`, and `home`.
+`home = "default"` means the harness's normal home; another absolute or home-relative
+path selects that harness home. One row per harness may set `default = true`; a sole row
+is the default automatically. Optional `plan` facts carry the account's tier and window
+shape. Source roots are derived from the core harness table, normalized, and must not
+overlap.
+
+The launcher selects an account before a queued run, stamps its id, and brackets the run
+with `begin_job` and `finish_job`. usage records the account and plan epoch at the start,
+then records the end before indexing and joining the exact source session. The compact
+job tables keep normalized token vectors and window boundaries, never prompts,
+responses, credentials, environment values, or configured home paths. Repeating either
+call is safe. `moxi doctor usage` prints the canonical usage store and warns if the
+launcher last observed another one.
+
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
 lane's sources through sessions and reads only what changed since the last pass, from the
@@ -1098,8 +1115,8 @@ covers the door itself.
 
 usage keeps its files in Moxi's roots (see "Where its files live"), each made by its first
 write and readable only by you: the token index `STATE/usage/index.db` and the lock a pass holds on it,
-`STATE/usage/index.lock`, the limits readings `STATE/usage/readings.db`
-(kept 8 days, a row's age counted from its last report), the model
+`STATE/usage/index.lock`, the limits readings and passive job observations in
+`STATE/usage/readings.db` (raw limits kept 8 days and ended job observations 90 days), the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
 `STATE/usage/marks/`, the worker ceiling's markers `STATE/usage/ceiling/`, and notice
 firings `STATE/usage/notices.json` (kept 8 days).
@@ -1109,6 +1126,8 @@ firings `STATE/usage/notices.json` (kept 8 days).
 
 `moxi doctor usage` checks each store and adds usage's own rows; only `marks` deletes:
 
+- `store`: the canonical usage state directory and whether the launcher queue last
+  observed the same one.
 - `models.snapshot`: the model table in effect is older than `prices.max_age_days` (120),
   or a snapshot on disk can't be read; the fix is `moxi usage prices update`.
 - `models.unpriced`: each model the index saw in the last 30 days with no price or no window.
@@ -1147,6 +1166,10 @@ for row in now.rows:
     row.label, row.state, row.used_percent, row.resets_at   # api.UNKNOWN when not read
     row.age_s, row.seen_at                     # age from the last report of the figures
     row.full_at                                # None when there is no projection
+
+account = api.account_home("claude", "backup")  # interface 7, for an optional launcher
+account.variable, account.value, account.source_root
+api.state_home()                               # this process's canonical usage store
 
 report = api.report("daily", since="2026-10-01", tz="UTC")
 for row in report.rows:

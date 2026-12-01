@@ -31,7 +31,7 @@ from moxi import modules
 #: The usage interface that offers `room`, `check_rule` and `windows`: the number usage
 #: takes for them. None: no usage interface is named, so every entry with a rule reads
 #: `usage-missing` and `presets check` says so.
-USAGE_INTERFACE: int | None = 6
+USAGE_INTERFACE: int | None = 7
 #: How long one call to usage may take, in seconds.
 ASK_S = 10.0
 USAGE_MISSING = "usage-missing"
@@ -108,7 +108,8 @@ def has_rule(limit: Mapping[str, object] | None) -> bool:
     return bool(limit.get("marks")) or bool(limit.get("wrap_marks"))
 
 
-def ask(harness: str, limit: Mapping[str, object] | None, *, api: Any = ...,
+def ask(harness: str, limit: Mapping[str, object] | None, *,
+        usage_account: str | None = None, api: Any = ...,
         timeout_s: float = ASK_S) -> Answer:
     """The room answer for one entry's rule."""
     if not has_rule(limit):
@@ -120,7 +121,11 @@ def ask(harness: str, limit: Mapping[str, object] | None, *, api: Any = ...,
                       why="usage is not installed or offers no room interface, so a rule "
                           "can't be read")
     try:
-        room = _bounded(lambda: api.room(harness, dict(limit)), timeout_s)
+        if usage_account is not None:
+            call = lambda: api.room(harness, dict(limit), usage_account=usage_account)
+        else:
+            call = lambda: api.room(harness, dict(limit))
+        room = _bounded(call, timeout_s)
     except BaseException as exc:  # noqa: BLE001 -- any failure of usage is no room
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
@@ -134,12 +139,14 @@ def ask(harness: str, limit: Mapping[str, object] | None, *, api: Any = ...,
                   get("window"), get("used_percent"), get("room_at"))
 
 
-def at_limit(harness: str, *, api: Any = ..., timeout_s: float = ASK_S) -> bool:
+def at_limit(harness: str, *, usage_account: str | None = None, api: Any = ...,
+             timeout_s: float = ASK_S) -> bool:
     """Whether usage reads a window of `harness` at its limit (100%)."""
-    return limit_reached(harness, api=api, timeout_s=timeout_s) is not None
+    return limit_reached(harness, usage_account=usage_account, api=api,
+                         timeout_s=timeout_s) is not None
 
 
-def limit_reached(harness: str, *, api: Any = ...,
+def limit_reached(harness: str, *, usage_account: str | None = None, api: Any = ...,
                   timeout_s: float = ASK_S) -> Answer | None:
     """usage's answer when it reads a window of `harness` at its limit (100%), its
     `room_at` saying when room is expected; None when it does not, or can't say."""
@@ -153,7 +160,11 @@ def limit_reached(harness: str, *, api: Any = ...,
             return None
         full = {"marks": [{"window": name, "percent": 100} for name in names],
                 "when_unknown": "wait"}
-        room = _bounded(lambda: api.room(harness, full), timeout_s)
+        if usage_account is not None:
+            call = lambda: api.room(harness, full, usage_account=usage_account)
+        else:
+            call = lambda: api.room(harness, full)
+        room = _bounded(call, timeout_s)
     except BaseException as exc:  # noqa: BLE001 -- not known to be at its limit
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise

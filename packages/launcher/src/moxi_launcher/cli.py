@@ -501,19 +501,24 @@ def _child_row(cat, name: str) -> dict:
 
 def _rotation_problems(found) -> list:
     """Every rotation entry's problems, the limit rules checked by usage where it loads."""
-    from . import room, rotation
+    from . import room, rotation, usage_client
 
-    return rotation.check(found, check_rule=room.rule_checker())
+    usage_api = usage_client.api()
+    return rotation.check(found, check_rule=room.rule_checker(usage_api),
+                          check_account=usage_client.account_checker(usage_api))
 
 
 def _rotation_set(args: argparse.Namespace) -> int:
-    from . import room, rotation
+    from . import room, rotation, usage_client
 
     values = {key: rotation.parse_value(key, value)
               for key, value in (row.split("=", 1) for row in args.rows)}
     unset = list(dict.fromkeys(args.unset or ()))
     _set_rows_ok({k: "x" for k in values}, unset)
-    saved = rotation.save(args.name, values, unset, check_rule=room.rule_checker())
+    usage_api = usage_client.api()
+    saved = rotation.save(args.name, values, unset,
+                          check_rule=room.rule_checker(usage_api),
+                          check_account=usage_client.account_checker(usage_api))
     outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"
     if args.json:
         print(_dump({"outcome": outcome, "kind": "rotation", "name": args.name,
