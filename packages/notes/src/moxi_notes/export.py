@@ -526,13 +526,18 @@ def _tip_files(clone_run) -> dict[str, str]:
             if e.path.startswith(prefix)}
 
 
-def _history(tip: dict, keep: dict, held: set) -> list[str]:
+def _history(tip: dict, keep: dict, held: set, tip_dir: str, rel_dir: str) -> list[str]:
     """The paths the clone's tip held that the pass took out while the notes folder they
     were written from still holds them, less any whose content the export still
-    carries."""
+    carries. A tip path is still carried when the notes-repo file it was written from
+    (`tip_dir/p`) is one the pass keeps (`rel_dir/q`)."""
+    def at(base_dir: str, p: str) -> str:
+        return f"{base_dir}/{p}" if base_dir else p
+
+    carried = {at(rel_dir, q) for q in keep}
     kept = set(keep.values())
     return sorted(p for p, blob in tip.items()
-                  if p not in keep and p in held and blob not in kept)
+                  if at(tip_dir, p) not in carried and p in held and blob not in kept)
 
 
 def _write_tree(clone: str, keep: dict, modes: dict, contents: dict, notes_run,
@@ -714,7 +719,7 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
             held = {e.path for e in list_tree(notes_run, f"{source}:{tip_dir}")}
         except blobs.GitError:
             held = set()
-    written.history = _history(_tip_files(clone_run), keep, held)
+    written.history = _history(_tip_files(clone_run), keep, held, tip_dir, rel_dir)
     changed = _write_tree(row.clone, keep, modes, judged.contents, notes_run, clone_run)
     export_state.update(row.name, fingerprint=fp,
                         clean={f"{rel_dir}/{p}": b for p, b in keep.items()

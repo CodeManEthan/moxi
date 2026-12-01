@@ -125,6 +125,18 @@ def test_a_narrowed_dir_names_the_history_of_what_it_no_longer_carries(tmp_path)
     assert export_state.read("api")["history"]["files"] == 1
 
 
+def test_a_narrowed_dir_counts_an_old_note_whose_name_the_new_dir_reuses(tmp_path):
+    _, origin, clone = world(tmp_path, {"work/api/a.md": "parent a\n",
+                                        "work/api/sub/a.md": "sub a\n"})
+    export.run(row("api"))
+    set_row("api", folder="work/api/sub", clone=str(clone))
+    ran = export.run(row("api"))
+    assert pushed(origin) == {"notes/a.md", export.MARKER}
+    assert sh(origin, "show", "HEAD:notes/a.md").stdout == "sub a\n"
+    assert ran.history == 1
+    assert export_state.read("api")["history"]["files"] == 1
+
+
 def test_a_widened_dir_takes_nothing_out(tmp_path):
     _, origin, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
                                         "work/api/sub/inner.md": "inner\n"})
