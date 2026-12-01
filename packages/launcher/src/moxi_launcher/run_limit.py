@@ -14,10 +14,16 @@ from . import catalog
 
 LIMIT_S, LIMIT_CALLS = "run_limit_s", "run_limit_calls"
 LIMITS = (LIMIT_S, LIMIT_CALLS)
+#: The code for a run limit on a harness that can't enforce one yet.
+NOT_YET = "not-yet"
 
 
 class RunLimitRefused(catalog.Refused):
-    """A run limit this launcher cannot enforce."""
+    """A run limit this launcher cannot enforce, with its code."""
+
+    def __init__(self, row: str | None, problem: str, hint: str, code: str = "refused"):
+        self.code = code
+        super().__init__(row, problem, hint)
 
 
 def _turns():
@@ -45,7 +51,8 @@ def refuse(harness: str, settings: Mapping[str, object]) -> None:
                                    f"set {name} to zero or a positive integer")
     if is_limited(settings) and harness != "claude":
         raise RunLimitRefused(LIMIT_S, f"run limits on {harness} are not built yet",
-                              f"leave {LIMIT_S} and {LIMIT_CALLS} out of this launch")
+                              f"leave {LIMIT_S} and {LIMIT_CALLS} out of this launch",
+                              code=NOT_YET)
 
 
 def stamps(settings: Mapping[str, object]) -> dict[str, str]:
@@ -61,5 +68,5 @@ def stamps(settings: Mapping[str, object]) -> dict[str, str]:
     return {name: str(make(*values(settings)))}
 
 
-__all__ = ["LIMIT_S", "LIMIT_CALLS", "LIMITS", "RunLimitRefused", "is_limited",
+__all__ = ["LIMIT_S", "LIMIT_CALLS", "LIMITS", "NOT_YET", "RunLimitRefused", "is_limited",
            "refuse", "stamps", "values"]

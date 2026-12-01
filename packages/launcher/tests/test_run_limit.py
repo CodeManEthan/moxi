@@ -89,3 +89,18 @@ def test_a_limited_child_needs_turns():
                       "run_limit_calls": 8}, "claude",
             available=lambda name: name != "turns", conditions=every)
     assert caught.value.code == "child-needs" and "run limit" in caught.value.problem
+
+
+@pytest.mark.parametrize("name", run_limit.LIMITS)
+def test_a_seat_run_limit_on_codex_is_refused_not_yet(name):
+    with pytest.raises(run_limit.RunLimitRefused) as caught:
+        resolve(f'[seat.s]\nharness = "codex"\n{name} = 5\n', seat="s")
+    assert caught.value.code == "not-yet"
+
+
+def test_a_codex_child_run_limit_is_refused_not_yet():
+    got = children.check_child_problems(
+        "probe", {"target": ["slot"], "lifetime": "until-report", "run_limit_s": 60},
+        "codex", available=every, conditions=every)
+    limits = [problem for problem in got if "run_limit_s" in problem.problem]
+    assert [problem.code for problem in limits] == ["not-yet"]
