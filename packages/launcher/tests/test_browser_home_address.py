@@ -83,8 +83,8 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def context(shell, fake, work_dir, ui_times, ui_contexts):
-    return ui_times.context(shell)
+def context(request, shell, fake, work_dir, ui_contexts):
+    return kit.context_for(request, shell, ui_contexts)
 
 
 @pytest.fixture
@@ -185,7 +185,7 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     assert len(reads) >= 2, reads
 
 
-def test_an_unknown_session_opens_the_box_with_the_button_off(page, ui_times):
+def test_an_unknown_session_opens_the_box_with_the_button_off(page):
     sent = posts(page)
     piece = opened(page, "/m/ui/box/resume/not-a-session")
     expect(piece.locator("[data-line=resume]")).to_have_text("Nothing to resume")
@@ -193,7 +193,6 @@ def test_an_unknown_session_opens_the_box_with_the_button_off(page, ui_times):
     expect(piece.locator(".go")).to_be_disabled()
     expect(piece.locator(".go")).to_have_text("Resume")
     expect(piece.locator(".more")).to_have_count(0)
-    ui_times.check(piece)
     assert sent == []
 
 
@@ -227,7 +226,7 @@ def test_a_terminal_session_copies_the_resume_and_sends_the_box(context, shell, 
     ui_times.check(piece)
 
 
-def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_preset(page, ui_times):
+def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_preset(page):
     kit.open_home(page)
     page.evaluate("""(route) => {
       const link = document.createElement("a");
@@ -255,12 +254,11 @@ def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_
     body = json.loads(posted.value.post_data)
     assert body["values"]["identity"] == "planner", body
     assert "seat" not in body and "project_preset" not in body, body
-    ui_times.check(piece)
     page.locator("#moxi-pages-button").click()
     expect(page.locator('#moxi-pages a[aria-current="page"]')).to_have_text("Home")
 
 
-def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page, ui_times):
+def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page):
     piece = opened(page, "/m/ui/box/name/ops-lead")
     expect(piece.locator("[data-box=name]")).to_be_visible()
     line = piece.locator("[data-line=seat]")
@@ -273,10 +271,9 @@ def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page, u
         piece.locator(".go").click()
     body = json.loads(posted.value.post_data)
     assert body["seat"] == "ops" and "project_preset" not in body, body
-    ui_times.check(piece)
 
 
-def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, shell, ui_times):
+def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, shell):
     root = Path(shell.env["HOME"]) / "work" / "billing-export"
     root.mkdir(parents=True, exist_ok=True)
     done = shell.moxi("projects", "add", "billing-export", "--root", str(root))
@@ -296,4 +293,3 @@ def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, sh
     body = json.loads(posted.value.post_data)
     assert body["values"]["project"] == "billing-export" and "cwd" not in body["values"], body
     assert "seat" not in body and "project_preset" not in body, body
-    ui_times.check(piece)

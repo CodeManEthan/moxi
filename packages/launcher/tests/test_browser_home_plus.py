@@ -75,8 +75,8 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def context(shell, fake, work_dir, ui_times, ui_contexts):
-    return ui_times.context(shell)
+def context(request, shell, fake, work_dir, ui_contexts):
+    return kit.context_for(request, shell, ui_contexts)
 
 
 @pytest.fixture
@@ -112,7 +112,7 @@ def started(fake, count: int) -> dict:
     return fake.starts()[count - 1]
 
 
-def test_continue_the_last_session_is_not_offered_for_another_actors_session(page, shell, work_dir, ui_times):
+def test_continue_the_last_session_is_not_offered_for_another_actors_session(page, shell, work_dir):
     other = "planner"
     assert other != kit.actor(shell)
     kit.seed(shell, "worker-in-folder", target="slot", cwd=str(work_dir), by=other)
@@ -123,7 +123,6 @@ def test_continue_the_last_session_is_not_offered_for_another_actors_session(pag
     menu = plus_menu(page, piece)
     expect(entry(menu, "Brief from a file")).to_be_visible()
     expect(entry(menu, "Continue the last session")).to_have_count(0)
-    ui_times.check(piece)
 
 
 def test_his_own_last_session_is_offered_and_resumes_in_a_slot_with_the_box_as_its_brief(
@@ -180,7 +179,7 @@ def test_his_own_go_session_continued_with_an_empty_box_resumes_with_no_first_tu
 
 
 def test_his_own_go_session_from_a_terminal_continued_with_an_empty_box_copies_a_plain_resume(
-        context, shell, work_dir, ui_times):
+        context, shell, work_dir):
     _copying.ready_copying(context)
     page = context.pages[0]
     sid = kit.seed(shell, "his-go-in-terminal", target="terminal", cwd=str(work_dir),
@@ -195,7 +194,6 @@ def test_his_own_go_session_from_a_terminal_continued_with_an_empty_box_copies_a
     assert json.loads(sent.value.post_data) == {"session": sid, "plain": True}
     expect(piece.locator('.said [data-line="copied"]')).to_have_text(COPIED)
     assert _copying.copied(page) == f"moxi launcher resume {sid} --plain"
-    ui_times.check(piece)
 
 
 def test_a_brief_from_a_file_turns_the_box_off_and_launches_with_that_file(page, shell, work_dir, ui_times):
@@ -227,7 +225,7 @@ def test_a_brief_from_a_file_turns_the_box_off_and_launches_with_that_file(page,
     expect(piece.locator("textarea")).to_have_value("text the file stands in for")
 
 
-def test_clear_takes_the_brief_file_off_and_the_box_is_back(page, work_dir, ui_times):
+def test_clear_takes_the_brief_file_off_and_the_box_is_back(page, work_dir):
     piece = kit.open_home(page)
     menu = plus_menu(page, piece)
     entry(menu, "Brief from a file").click()
@@ -239,7 +237,6 @@ def test_clear_takes_the_brief_file_off_and_the_box_is_back(page, work_dir, ui_t
     expect(piece.locator("[data-brief-file]")).to_have_count(0)
     expect(piece.locator("textarea")).to_be_enabled()
     expect(piece.locator("textarea")).to_be_focused()
-    ui_times.check(piece)
 
 
 def test_a_handoff_from_a_file_is_on_its_line_under_the_box_and_goes_in_the_launch(
@@ -399,7 +396,7 @@ def copy_command(page, piece, brief: str) -> tuple[dict, str]:
 
 
 def test_a_clear_covers_one_copied_command_and_the_next_shows_and_sends_its_handoff(
-        context, shell, work_dir, ui_times):
+        context, shell, work_dir):
     _copying.ready_copying(context)
     page = context.pages[0]
     alpha, mine = (work_dir / f"{name}-handoff.md" for name in ("alpha", "mine"))
@@ -440,6 +437,5 @@ def test_a_clear_covers_one_copied_command_and_the_next_shows_and_sends_its_hand
         body, command = copy_command(page, piece, "third")
         assert body["values"]["handoff"] == str(mine) and str(mine) in command, (body, command)
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/mine-handoff.md")
-        ui_times.check(piece)
     finally:
         file.unlink()

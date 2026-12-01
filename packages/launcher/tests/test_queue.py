@@ -409,6 +409,9 @@ def test_a_jobs_wall_clock_is_its_own_copied_by_again_and_shown(brief, capsys):
 
 
 def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "12-hour")
     added(capsys, "--brief-file", str(brief), "--id", "j")
     conn = store.connect()
     try:
@@ -421,7 +424,7 @@ def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
         conn.close()
     assert run("show", "j") == codes.OK
     out = capsys.readouterr().out
-    assert ("wall clock 600 s from its entry, ends by 2026-01-01T00:10:00Z; "
+    assert ("wall clock 600 s from its entry, ends by 2026-01-01 5:40:00 AM; "
             "cut-off (wall-clock)") in out
 
 

@@ -344,7 +344,7 @@ def test_a_self_wait_goes_past_a_subagent_turns_judged_stale_and_records_it(conn
     [detail] = [e.detail for e in store.run_events(conn, got.run.run_id)
                 if e.kind == "passed-stale"]
     assert detail == {"id": "a1", "description": "probe",
-                      "last_write_at": quiet._shown(wrote),
+                      "last_write_at": quiet._utc(wrote),
                       "why": "judged stale by turns"}
 
 

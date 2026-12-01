@@ -486,6 +486,35 @@ def day_stamps(times: Any) -> str:
                             for step in (-1, 0, 1)) + ")"
 
 
+class PerArrangement:
+    """What a module-scoped fixture makes once for each time arrangement: `each(times)` is
+    `make(times.clock)`, made the first time a test in that arrangement asks and the same
+    thing after. A module's tests then share a shell in each arrangement, as they shared
+    one before they ran in two, and the arrangements never see each other's launches."""
+
+    def __init__(self, make: Callable[[str], Any]):
+        self._make = make
+        self._made: dict[str, Any] = {}
+
+    def __call__(self, times: Any) -> Any:
+        return self.of(times.clock)
+
+    def of(self, clock: str) -> Any:
+        """The thing made for the arrangement whose root's clock is `clock`."""
+        if clock not in self._made:
+            self._made[clock] = self._make(clock)
+        return self._made[clock]
+
+
+def context_for(request: Any, shell: Any, ui_contexts: Callable[..., Any]) -> Any:
+    """A browser context on `shell` for the test of `request`: in its time arrangement when
+    it takes `ui_times`, as a test that draws a time does, so it runs in each; else one
+    context as `ui_contexts` opens it, for a test that draws none and runs once."""
+    if "ui_times" in request.fixturenames:
+        return request.getfixturevalue("ui_times").context(shell)
+    return ui_contexts(shell)
+
+
 def home_prompt(page: Any) -> Any:
     """The launcher's piece in Home's main spot, on the shell's document in `page`."""
     return page.locator("#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt")

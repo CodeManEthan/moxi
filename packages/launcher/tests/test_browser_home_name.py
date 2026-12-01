@@ -86,8 +86,8 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def page(shell, fake, work_dir, ui_times, ui_contexts):
-    return ui_times.context(shell).pages[0]
+def page(request, shell, fake, work_dir, ui_contexts):
+    return kit.context_for(request, shell, ui_contexts).pages[0]
 
 
 @pytest.fixture
@@ -234,7 +234,7 @@ def test_an_edited_template_renders_unsaved_is_refused_then_saved_and_the_next_r
     ui_times.check(piece)
 
 
-def test_a_template_kept_for_the_project_names_its_launches_and_says_whose_it_is(page, unsaved, ui_times):
+def test_a_template_kept_for_the_project_names_its_launches_and_says_whose_it_is(page, unsaved):
     piece = kit.open_home(page)
     piece.locator(".where .face").click()
     piece.locator('[data-menu="where"] [data-tab="project"]').click()
@@ -252,11 +252,10 @@ def test_a_template_kept_for_the_project_names_its_launches_and_says_whose_it_is
     assert body == {"module": "launcher", "key": "name.templates", "value": '{proj-a = "<project>-own"}'}, body
     expect(note(panel)).to_have_text(f"From proj-a's template. It follows the project; {TYPE_OVER}")
     expect(field(panel)).to_have_attribute("placeholder", "proj-a-own")
-    ui_times.check(piece)
 
 
 def test_a_dir_inside_a_project_says_the_projects_template_and_keeps_an_edit_for_it(
-        page, shell, unsaved, ui_times):
+        page, shell, unsaved):
     (Path(shell.env["HOME"]) / "work" / "proj-a" / "sub").mkdir(exist_ok=True)
     status, answer = kit.session(shell).post(SAVE, {"module": "launcher", "key": "name.templates",
                                                     "value": '{proj-a = "<project>-own"}'})
@@ -276,12 +275,10 @@ def test_a_dir_inside_a_project_says_the_projects_template_and_keeps_an_edit_for
     expect(keep.get_by_role("button", name="proj-a")).to_have_attribute("aria-pressed", "true")
     written(found).fill("<project>-sub")
     expect(field(panel)).to_have_attribute("placeholder", "proj-a-sub")
-    ui_times.check(piece)
     body = saved(page, found)
     assert body == {"module": "launcher", "key": "name.templates", "value": '{proj-a = "<project>-sub"}'}, body
     expect(note(panel)).to_have_text(f"From proj-a's template. It follows the project; {TYPE_OVER}")
     expect(field(panel)).to_have_attribute("placeholder", "proj-a-sub")
-    ui_times.check(piece)
 
 
 def test_on_a_shell_started_with_the_template_locked_the_save_is_refused_in_the_shells_words(

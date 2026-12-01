@@ -183,7 +183,9 @@ def test_a_launchs_time_is_the_settings_exactly(ui_shell, ui_times, ui_browser, 
     fixed = seed(ui_shell, "fixed-at", state="spawning", at=at)
     with kit.launch_log(ui_shell) as conn:
         store.set_state(conn, fixed, "started")
-    ui_page.goto("/m/ui/")
+    # Past 19:12 in that zone, the other tests' launches may push it out of the newest
+    # five: its address shows it.
+    ui_page.goto(f"/m/ui/#launch-{fixed}")
     row = _launch(ui_page, fixed)
     expect(row.locator(".time")).to_have_text(
         "7:12 PM" if ui_times.clock == "12-hour" else "19:12")

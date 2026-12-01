@@ -48,33 +48,42 @@ brief = "{SEAT_BRIEF}"
 STALE = "What you would launch has changed since this preview. Preview again to launch it."
 
 
-@pytest.fixture
-def harness(tmp_path):
-    """The test's own fake harness, so every run it records is one this test made."""
-    return kit.Harness(tmp_path / "fake-harness")
-
-
-@pytest.fixture
-def on_path(harness):
-    """The fake harness first on `PATH` for every shell the test starts."""
-    with kit.first_on_path(harness.bin):
-        yield
-
-
 @pytest.fixture(scope="module")
 def module_fake(tmp_path_factory):
     return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
 
 
+@pytest.fixture(scope="module")
+def harnesses(tmp_path_factory):
+    """Each time arrangement's fake harness, so every run one records was made in its
+    arrangement."""
+    return kit.PerArrangement(lambda clock: kit.Harness(
+        tmp_path_factory.mktemp(f"fake-harness-{clock}")))
+
+
 @pytest.fixture
-def shell(ui_shells, module_fake, on_path):
-    """The full install, with the seat `planner` and its inline brief; the test's own."""
-    module_fake.script(placed=2, slots=kit.free(2, 3))
-    shell = ui_shells(**module_fake.options())
-    file = presets.path(env=shell.env)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(PRESETS)
-    return shell
+def harness(harnesses, ui_times):
+    return harnesses(ui_times)
+
+
+@pytest.fixture(scope="module")
+def shells(ui_shells, module_fake, harnesses):
+    """In each time arrangement, the full install started with that arrangement's fake
+    harness first on `PATH`, with the seat `planner` and its inline brief."""
+    def make(clock):
+        module_fake.script(placed=2, slots=kit.free(2, 3))
+        with kit.first_on_path(harnesses.of(clock).bin):
+            shell = ui_shells(**module_fake.options())
+        file = presets.path(env=shell.env)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(PRESETS)
+        return shell
+    return kit.PerArrangement(make)
+
+
+@pytest.fixture
+def shell(shells, ui_times):
+    return shells(ui_times)
 
 
 @pytest.fixture
@@ -91,14 +100,23 @@ def install(base: Path) -> dict[str, Any]:
     return {"site": [str(kit.left_out(base, *gone))], "leave_out": gone}
 
 
+@pytest.fixture(scope="module")
+def small_shells(ui_shells, harnesses, tmp_path_factory):
+    """In each time arrangement, the small install started with that arrangement's fake
+    harness first on `PATH`, with the user's defaults writing a brief inline."""
+    def make(clock):
+        with kit.first_on_path(harnesses.of(clock).bin):
+            shell = ui_shells(**install(tmp_path_factory.mktemp("small-install")))
+        file = presets.path(env=shell.env)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f'[defaults]\nbrief = "{DEFAULT_BRIEF}"\n')
+        return shell
+    return kit.PerArrangement(make)
+
+
 @pytest.fixture
-def small_shell(ui_shells, tmp_path_factory, on_path):
-    """The small install, with the user's defaults writing a brief inline; the test's own."""
-    shell = ui_shells(**install(tmp_path_factory.mktemp("small-install")))
-    file = presets.path(env=shell.env)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(f'[defaults]\nbrief = "{DEFAULT_BRIEF}"\n')
-    return shell
+def small_shell(small_shells, ui_times):
+    return small_shells(ui_times)
 
 
 @pytest.fixture

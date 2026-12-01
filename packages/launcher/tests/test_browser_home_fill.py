@@ -51,19 +51,6 @@ home = "proj-b"
 """
 
 
-@pytest.fixture
-def harness(tmp_path):
-    """The test's own fake harnesses, so every run they record is one this test made."""
-    return kit.Harness(tmp_path / "fake-harness")
-
-
-@pytest.fixture
-def on_path(harness):
-    """The fake harnesses first on `PATH` for every shell the test starts."""
-    with kit.first_on_path(harness.bin):
-        yield
-
-
 @pytest.fixture(scope="module")
 def module_fake(tmp_path_factory):
     return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
@@ -78,19 +65,35 @@ def add_project(shell, key: str) -> Path:
     return where
 
 
+@pytest.fixture(scope="module")
+def setups(ui_shells, module_fake, tmp_path_factory):
+    """In each time arrangement, fake harnesses and a shell started with them first on
+    `PATH`: the projects `proj-a` and `proj-b`, `proj-a` among the places, and the two
+    seats above."""
+    def make(clock):
+        harness = kit.Harness(tmp_path_factory.mktemp(f"fake-harness-{clock}"))
+        module_fake.script(placed=2, slots=kit.free(2, 3))
+        with kit.first_on_path(harness.bin):
+            shell = ui_shells(**module_fake.options())
+        root = add_project(shell, "proj-a")
+        add_project(shell, "proj-b")
+        file = presets.path(env=shell.env)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(PRESETS)
+        kit.place(shell, "place-project", cwd=str(root), project_key="proj-a",
+                  at="2001-01-01T09:00:00.000000Z")
+        return harness, shell
+    return kit.PerArrangement(make)
+
+
 @pytest.fixture
-def shell(ui_shells, module_fake, on_path):
-    """A shell with the projects `proj-a` and `proj-b`, `proj-a` among the places, and the
-    two seats above."""
-    module_fake.script(placed=2, slots=kit.free(2, 3))
-    shell = ui_shells(**module_fake.options())
-    root = add_project(shell, "proj-a")
-    add_project(shell, "proj-b")
-    file = presets.path(env=shell.env)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(PRESETS)
-    kit.place(shell, "place-project", cwd=str(root), project_key="proj-a", at="2001-01-01T09:00:00.000000Z")
-    return shell
+def harness(setups, ui_times):
+    return setups(ui_times)[0]
+
+
+@pytest.fixture
+def shell(setups, ui_times):
+    return setups(ui_times)[1]
 
 
 @pytest.fixture

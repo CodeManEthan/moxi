@@ -1370,7 +1370,7 @@ def test_a_subagent_turns_judged_stale_is_passed_with_no_flag_and_recorded(conn)
     assert result.exit_code == 0 and result.data["outcome"] == "started"
     [run] = runs(conn)
     assert passed(conn, run) == [{"id": "a1", "description": "probe",
-                                  "last_write_at": relaunch.quiet._shown(wrote),
+                                  "last_write_at": relaunch.quiet._utc(wrote),
                                   "why": "judged stale by turns"}]
     shown = relaunch.status(run.run_id, conn=conn, slots_api=FakeSlots())
     assert any("passed-stale id a1, description probe" in line
