@@ -682,3 +682,32 @@ def test_the_catalogue_route_is_the_desks_and_never_the_gateways():
     assert dict(route.returns) == CATALOGUE_SHAPE
     exported = {item["path"]: item for item in export(PAGE)["routes"]}
     assert exported["/api/catalogue"]["gateway"] is False
+
+
+def test_leave_out_takes_a_module_and_an_extra_out_of_every_read_the_page_joins(tmp_path):
+    from moxi_ui.snapshot import catalogue_value
+
+    listing = {"moxi": "0.1.12", "modules": [
+        _listed("cache"),
+        _listed("comms", requires=["cache", "turns"],
+                optional=[_extra("cache", installed=True), _extra("launcher", installed=True)]),
+        _listed("turns"),
+        _listed("ui", optional=[_extra("gateway", installed=True),
+                                _extra("testing", installed=True)])]}
+    catalogue = {"modules": [
+        {"name": name, "summary": name, "state": "present", "install": f"moxi install {name}"}
+        for name in ("cache", "comms", "turns", "ui")]}
+    snap = ModuleSnapshot(cwd=tmp_path, leave_out=["cache", "ui[gateway]"],
+                          run=_fake_run(listing, {}, [], catalogue=catalogue))
+    view = snap.read()
+    rows = {item["name"]: item for item in view.value["modules"]}
+    assert sorted(rows) == ["comms", "turns", "ui"]
+    assert rows["comms"]["requires"] == ["turns"]
+    assert {e["extra"]: e["installed"] for e in rows["comms"]["optional"]} == {
+        "cache": False, "launcher": True}
+    assert {e["extra"]: e["installed"] for e in rows["ui"]["optional"]} == {
+        "gateway": False, "testing": True}
+    states = {row["name"]: row["state"] for row in catalogue_value(view)["modules"]}
+    assert states == {"cache": "absent", "comms": "present", "turns": "present", "ui": "present"}
+    whole = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, [], catalogue=catalogue))
+    assert [m["name"] for m in whole.read().value["modules"]] == ["cache", "comms", "turns", "ui"]

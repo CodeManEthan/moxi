@@ -173,7 +173,9 @@ class TestShell:
     `site` are directories put on the shell's `PYTHONPATH`, where a test installs modules
     of its own. `child_args` go to every page server the shell starts (for example
     `("--idle-s", "0.5")`), and `leave_out` names installed modules the shell's snapshot
-    leaves out. `failed_for` shortens the seconds a page server's failed start answers
+    leaves out, and as `<module>[<extra>]` extras that read not installed (`ui[gateway]`);
+    a left-out module is out of the listing and each module's `requires`, reads `absent`
+    in the catalogue, and its name as an extra reads not installed. `failed_for` shortens the seconds a page server's failed start answers
     with its failure (10 by default), for a test that waits out several. These reach only
     this shell: no setting or variable carries them. `port` is the port it binds on
     127.0.0.1, 0 (the default) for one the system picks. `env` adds variables to the

@@ -515,8 +515,12 @@ class ModuleSnapshot:
     `cwd` is the shell's runtime dir, the commands' working directory; `env` gives the
     environment they run in (the children's, a callable read at each refresh, or None for
     this process's). `own` is the shell's own page export, used to check its own
-    components. `leave_out` names installed modules the snapshot leaves out (test shells
-    only). `on_view(view)` runs on the loop after each refresh. `dirs`, `every`, `clock`
+    components. `leave_out` names installed modules, and as `<module>[<extra>]` extras,
+    the snapshot leaves out (test shells only), from every read the modules view and the
+    catalogue join: a left-out module is out of the listing and of each module's
+    `requires`, and reads `absent` in the catalogue; an extra named in the set, or named
+    for a left-out module, reads not installed in its module's `optional`.
+    `on_view(view)` runs on the loop after each refresh. `dirs`, `every`, `clock`
     and `run` are seams for tests.
 
     Everything but the commands runs on the shell's loop; the commands run on a worker
@@ -534,6 +538,7 @@ class ModuleSnapshot:
         self._env = env
         self.own = dict(own) if own is not None else None
         self.leave_out = frozenset(leave_out)
+        self._left_modules = frozenset(name for name in self.leave_out if "[" not in name)
         self.on_view = on_view
         self.every = every
         self.clock = clock
@@ -650,6 +655,24 @@ class ModuleSnapshot:
         self._retry_wait = min(max(self._retry_wait * 2, self.every), RETRY_MAX)
         self._retry_at = self.clock() + self._retry_wait
 
+    def _without_left_out(self, item: dict[str, Any]) -> dict[str, Any]:
+        """A listed module as it reads with the left-out modules and extras absent."""
+        if not self.leave_out:
+            return item
+        name = item["name"]
+        requires = item.get("requires")
+        if isinstance(requires, list):
+            item = {**item, "requires": [m for m in requires if m not in self._left_modules]}
+        optional = item.get("optional")
+        if isinstance(optional, list):
+            item = {**item, "optional": [
+                {**extra, "installed": False}
+                if isinstance(extra, Mapping) and (extra.get("extra") in self._left_modules
+                                                   or f"{name}[{extra.get('extra')}]"
+                                                   in self.leave_out)
+                else extra for extra in optional]}
+        return item
+
     def read(self) -> View:
         """One refresh's commands and checks: blocking, so the shell runs it on a worker
         thread. The watched directories' mtimes are taken first, so a change made while
@@ -665,7 +688,9 @@ class ModuleSnapshot:
             catalogue = previous.catalogue if previous is not None else ()
             catalogue_at = previous.catalogue_at if previous is not None else None
         else:
-            catalogue, catalogue_at = tuple(rows), at
+            catalogue = tuple({**row, "state": "absent"} if row["name"] in self._left_modules
+                              else row for row in rows)
+            catalogue_at = at
         read = {"catalogue": catalogue, "catalogue_at": catalogue_at,
                 "catalogue_error": catalogue_error}
         if listing is None:
@@ -676,7 +701,8 @@ class ModuleSnapshot:
             value = dict(previous.value, error=error)
             return View(previous.listing, previous.pages, previous.exports, previous.versions,
                         value, error, **read)
-        listing = [item for item in listing if item["name"] not in self.leave_out]
+        listing = [self._without_left_out(item) for item in listing
+                   if item["name"] not in self._left_modules]
         pages = tuple(item["name"] for item in listing
                       if item.get("state") == "present" and item.get("page")
                       and item["name"] != OWN_MODULE)

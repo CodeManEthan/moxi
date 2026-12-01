@@ -212,7 +212,8 @@ class Shell:
     mounted at `/m/ui`. `modules` and `mounts` are the table before any snapshot. With
     `snapshot` True (or a `ModuleSnapshot`), the shell reads its module snapshot when
     `run()` starts and takes each refresh's table, versions, exports and modules view;
-    `leave_out` names installed modules it leaves out (test shells only).
+    `leave_out` names installed modules, and as `<module>[<extra>]` extras, it leaves out
+    (test shells only; see `ModuleSnapshot`).
 
     `idle_s` is the idle exit's wait, None for none. The shell exits idle only on
     inherited listeners and only as `may_exit_idle` allows, so a bound listener never
