@@ -9507,7 +9507,7 @@ repo	packages/repo/tests/test_page.py	assert facts["place"] == "inline" and set(
 repo	packages/repo/tests/test_page.py	assert set(body) == {"now", "state", "detail", "repos"}	keep	set	set
 repo	packages/repo/tests/test_page.py	assert set(listed) == {str(broken_repo), str(fine_repo)}	keep	set	set
 repo	packages/repo/tests/test_page.py	assert set(module.COMPONENTS) == {"page", "project-facts"}	keep	set	set
-repo	packages/repo/tests/test_page.py	assert set(module.OPTIONAL) == {"ui", "projects"}	keep	set	set
+repo	packages/repo/tests/test_page.py	assert set(module.OPTIONAL) == {"ui", "projects", "notes"}	keep	set	set
 repo	packages/repo/tests/test_page.py	inner = lb.app(page.PAGE, module="repo", server_id=SERVER_ID, strict=True)	keep	strict	strict
 repo	packages/repo/tests/test_page.py	monkeypatch.setattr(pagehandlers, "_logged", set())	keep	set	set
 repo	packages/repo/tests/test_page.py	assert set(body) == {"now", "today", "home", "state", "detail", "repos", "offered",	keep	set	set

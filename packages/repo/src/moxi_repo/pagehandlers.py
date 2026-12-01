@@ -107,6 +107,29 @@ def _problem(problem: Any) -> dict[str, Any]:
             "uninstalled_at": getattr(problem, "uninstalled_at", None)}
 
 
+def _spec_words(root: str, name: str, saved: dict) -> tuple[str | None, str | None]:
+    """The spec's line and timer for the page. notes owns the live words for its one
+    spec, read through its interface 2; without that interface or a matching live spec,
+    nothing is said. Other modules' specs keep the words they saved."""
+    if name != "notes/snapshot":
+        return saved.get("doc"), saved.get("timer")
+    try:
+        from moxi import modules
+
+        if not modules.available("notes"):
+            return None, None
+        found = modules.load("notes", interface=2)
+        if not found.ok or found.api is None:
+            return None, None
+        live = found.api.find_repo_spec(root, name)
+        if live is None:
+            return None, None
+        return live.get("doc"), live.get("timer")
+    except Exception as exc:  # noqa: BLE001 - one module's words never fail the page
+        _log_once(exc, "reading notes' auto-commit words failed")
+        return None, None
+
+
 def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
     """One spec of the repo at `root`; `head()` is the branch its work tree has checked
     out, asked for only by a spec that pushes."""
@@ -117,6 +140,7 @@ def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
     spec = item.get("spec") or {}
     remote = spec.get("push")
     pushed_at = item.get("pushed_at") or {}
+    doc, timer = _spec_words(root, name, spec)
     return {
         "name": name, "saved": bool(item.get("saved")), "problem": item.get("problem"),
         "status": last.get("status"), "line": last.get("line"), "time": last.get("time"),
@@ -126,7 +150,7 @@ def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
         "index_busy_since": item.get("index_busy_since"),
         "index_stale": bool(item.get("index_stale")),
         "last_commit": commit.get("sha"), "last_commit_time": commit.get("time"),
-        "remote": remote, "doc": spec.get("doc"), "timer": spec.get("timer"),
+        "remote": remote, "doc": doc, "timer": timer,
         "pushed": [{"branch": branch, "sha": sha, "at": pushed_at.get(branch)}
                    for branch, sha in sorted((item.get("pushed") or {}).items())],
         "push_failed": [{"branch": branch, "error": (info or {}).get("error"),

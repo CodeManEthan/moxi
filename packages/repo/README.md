@@ -598,7 +598,9 @@ An auto-commit says whether it still pushes: a push that keeps failing is an ite
 its news with `last pushed <time>` until everything is pushed again. Opened, an
 auto-commit whose module gives it a line says it first (`notes/snapshot · commits and
 pushes your notes on its own`), with a `Services` button to the timer that runs it when
-the module names one and services is installed. A piece left by a module that was
+the module names one and services is installed. notes' line and timer come from its live
+read API, so switching both snapshot triggers off removes them at the next page read,
+without waiting for another snapshot pass. A piece left by a module that was
 uninstalled says `<module> was uninstalled at <time> and left its piece`, timed `since`
 then.
 
@@ -661,8 +663,9 @@ lists the other modules.
 ## Dependencies
 
 `moxi`, Moxi's core. The projects module is optional and reached only when installed.
-The `ui` extra (`moxi-ui`, the browser UI shell) adds the git hooks page; see
-[The git hooks page](#the-git-hooks-page).
+The notes module is optional too; when installed, repo reads notes' current snapshot
+sentence and timer through its API. The `ui` extra (`moxi-ui`, the browser UI shell)
+adds the git hooks page; see [The git hooks page](#the-git-hooks-page).
 
 ## License
 

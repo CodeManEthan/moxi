@@ -12,6 +12,7 @@ OPTIONAL = {
     "ui": "The git hooks page in the browser UI shell.",
     "projects": "Project keys: a project key works where a command takes a path, and "
                 "listings show each repo's key. Without it repos are named by path.",
+    "notes": "Notes' live sentence and timer for its snapshot spec on the Git hooks page.",
 }
 GATED = {}
 INTERNAL_ENV = {

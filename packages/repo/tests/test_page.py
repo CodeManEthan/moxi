@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import logging
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -155,7 +156,7 @@ def test_the_announcement_offers_the_page_and_nothing_imports_it():
 
     assert module.PAGE == "moxi_repo.page:PAGE"
     assert module.COMPONENTS["page"]["place"] == "page"
-    assert set(module.OPTIONAL) == {"ui", "projects"}
+    assert set(module.OPTIONAL) == {"ui", "projects", "notes"}
 
 
 def test_the_project_facts_component_is_inline_with_its_two_attributes():
@@ -588,6 +589,25 @@ def test_a_spec_carries_its_push_times_its_doc_and_its_timer(demo, clock):
     assert [(p["branch"], p["at"]) for p in snap["pushed"]] == [("main", pushed_at)]
     [failed] = snap["push_failed"]
     assert (failed["since"], failed["failed_at"]) == (began, clock[0])
+
+
+def test_notes_spec_words_come_from_notes_live_config(demo, monkeypatch):
+    repo = demo.repo()
+    api.add(repo, ["demo/gate"])
+    moxi_repo.save_spec(spec(repo, name="notes/snapshot",
+                             doc="commits and pushes your notes on its own",
+                             timer="notes/snapshot"))
+    notes_api = SimpleNamespace(
+        find_repo_spec=lambda root, name: {"doc": None, "timer": None})
+    real_available, real_load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: True if name == "notes" else real_available(name))
+    monkeypatch.setattr(
+        modules, "load",
+        lambda name, **kwargs: (SimpleNamespace(ok=True, api=notes_api)
+                                if name == "notes" else real_load(name, **kwargs)))
+    [snap] = read()["repos"][0]["specs"]
+    assert (snap["doc"], snap["timer"]) == (None, None)
 
 
 def test_a_piece_left_by_an_uninstalled_module_carries_when_it_went(demo, monkeypatch):
