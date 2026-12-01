@@ -22,6 +22,7 @@ import type { SessionKey } from "./address-model.ts";
 import { resumeOf } from "./cache-model.ts";
 import type { CacheState } from "./cache-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
+import { priceable } from "./price-form-model.ts";
 import { LAST_MARK, markName, pastLast } from "./marks-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
 
@@ -538,6 +539,8 @@ export interface Look {
   key: string;
   lead: string;
   rest: string;
+  /** The model `Price it` opens the price form for; absent or null on another row. */
+  price?: string | null;
   compare?: [SessionKey, SessionKey] | null;
 }
 
@@ -607,14 +610,16 @@ export function pastLook(given: readonly PastSession[]): Look | null {
   };
 }
 
-/** A row for each model of the last 30 days that has tokens and no price. */
+/** A row for each model of the last 30 days that has tokens and no price, each with
+ * `Price it` but the model of requests that named none. */
 export function unpricedLooks(models: Report<ModelRow> | null): Look[] {
   if (models === null) return [];
   return models.unpriced_models.map((model) => {
     const row = models.rows.find((one) => one.model === model);
     const tokens = row === undefined || row.unpriced_tokens <= 0 ? "Its tokens" : `${fmtTokens(row.unpriced_tokens)} tokens`;
     return { key: `unpriced:${model}`, lead: model,
-             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".` };
+             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".`,
+             price: priceable(model) ? model : null };
   });
 }
 
