@@ -449,6 +449,10 @@ the panel.
   Code session with text in its prompt box. A problem row says its lead and reason
   instead (`Its link to Moxi has trouble`, `Moxi can't read its live state`, then why,
   such as `the session did not answer in time`). A row with nothing to say is one line.
+- **Times.** Every time on the panel is in the core's time zone and clock (`moxi config
+  set moxi time.zone ...`, `time.clock`), through ui's shared formatter: `09:40` or
+  `9:40 AM` today, `yesterday`, `tomorrow` or a weekday within six days either side, else
+  the date (`Nov 3 09:40`, or `2025-11-03 09:40` in another year).
 - **The opened row.** `Open` opens one row at a time and writes `session/<key>` to the
   address, so a link opens that row and Back leaves the page; the address survives a
   `/clear`. The opened row adds a line each for `Now` (`working on turn 4 since 09:40`),
