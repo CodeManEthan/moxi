@@ -125,9 +125,11 @@ With the folder in a git work tree and a branch checked out, it:
 1. reads that branch's tip on the remote `push.remote` (default `origin`) and fetches
    it. A remote it can't read fails the push (`failed: not pushed: can't read origin's
    tip: ...`), since it can't tell what would go out;
-2. scans the added lines of every commit the remote lacks (on a first push, every
-   commit), your own commits included, with the secrets sets `push.sets` (default
-   `credentials` and `private-names`, the sets notes' gates judge);
+2. scans every commit the remote lacks (on a first push, every commit), your own
+   commits included, with the secrets sets `push.sets` (default `credentials` and
+   `private-names`, the sets notes' gates judge): the lines it adds, its author and
+   committer lines (`name <email>`, scanned at the path `@author`, as notes' push gate
+   scans them) and its message (at `@message`);
 3. commits the folder's changes through repo's committer, whose prepare step scans what
    it staged with the same sets, then, in a second pass, pushes the branch;
 4. prints one line: `pushed N commits to origin main`, `clean: origin main has every
@@ -136,14 +138,22 @@ With the folder in a git work tree and a branch checked out, it:
    whole result, and the last one is kept in `STATE/loadout/push.json`.
 
 A hit refuses the push; nothing is sent, and nothing is rewritten, since the folder is
-your own text and a redacted copy would differ from the file on disk. The refusal names
-each hit's commit (its first 12 characters, or `staged` for a change not yet
-committed), path, line and rule, never the matched text, and then says what to do:
+your own text and a redacted copy would differ from the file on disk. One case sends
+something: the branch is scanned before the first committer pass, and a change you stage
+after that pass is scanned by the second, whose push still sends the branch already
+scanned; the line then reads `refused: pushed N commits to origin main; not committed:
+...`. The refusal names each hit's commit (its first 12 characters, or `staged` for a
+change not yet committed), path, line and rule (`author`, `committer` or `message line
+N` for a commit's own lines), never the matched text, and then says what to do:
 
 - **A staged hit**: fix the file and run the push again.
 - **A hit in a commit**: the commit still holds the secret after you fix the file, and
-  the push would send it. Rewrite that commit (`git rebase -i <commit>~1` and edit it,
-  or `git commit --amend` when it is the newest), and revoke the secret if it was real.
+  the push would send it. Rewrite that commit (`git rebase -i <commit>~1` and edit or
+  reword it, or `git commit --amend` when it is the newest), and revoke the secret if it
+  was real.
+- **A hit in an author or committer line**: set `user.name` and `user.email` to what may
+  go out, then rewrite those commits with it (`git rebase <commit>~1 --exec 'git commit
+  --amend --no-edit --reset-author'`).
 - **A hit that is no secret**: keep it in the repo's private allowlist,
   `<common git dir>/secrets-allow-private`, which git never tracks. The refusal prints
   the line to add for each hit: path, rule and fingerprint (`sha256:` and 16 hex digits
@@ -162,10 +172,18 @@ email of this machine's own at `moxi.invalid`. A push you make with git itself i
 scanned, and neither is a commit made by hand in the moment between the scan and the
 push.
 
+A failed push leaves a `fail` record in `moxi doctor repo` for `loadout/push`, whose fix
+names `moxi repo commit`. That command doesn't run the push, since the spec isn't saved:
+the retry is `moxi loadout push`, and a push that goes, or finds nothing to send, clears
+the record. When the remote's branch has commits this clone lacks (another machine
+pushed), the remote rejects the push, and the push says to take them first: `git -C
+<folder> pull origin main` (a merge or a rebase), then `moxi loadout push`.
+
 `moxi doctor loadout`'s `push` row reads the push without reaching the remote: `off`
 without repo or secrets or with the folder in no git work tree, `ok` saying never
 pushed, how many commits ahead of the remote, or that the remote has every commit, and
-`warn` when the last push was refused or failed, with its line.
+`warn` when the last push was refused or failed, with its line, or when the remote's
+branch, as last fetched, has commits this clone lacks, with the pull as its fix.
 
 The push runs where repo's committer runs. repo calls Windows and macOS untested, and
 so the push is untested there too.

@@ -12,9 +12,11 @@ tree and a branch checked out:
 1. It reads the tip of that branch on the remote `push.remote` (`git ls-remote`) and
    fetches it into `refs/remotes/<remote>/<branch>`. A remote it can't read refuses,
    since the scan can't know what is outgoing.
-2. It scans the added lines of every commit reachable from `HEAD` and not from that tip
-   (on a first push, every commit), the user's own commits included, with secrets'
-   `scan_lines` and the sets `push.sets`. A hit refuses.
+2. It scans every commit reachable from `HEAD` and not from that tip (on a first push,
+   every commit), the user's own commits included, with secrets' `scan_lines` and the
+   sets `push.sets`: the lines each adds, its author and committer lines (at the path
+   `@author`, as notes' push gate scans them) and its message (at `@message`). A hit
+   refuses.
 3. It runs repo's committer with the spec `loadout/push`, whose path is the loadout
    folder's in its repo, in two passes. The spec's prepare step scans the lines a pass
    staged with the same sets and refuses the pass on a hit. The first pass commits and
@@ -23,21 +25,25 @@ tree and a branch checked out:
    failed push, and commits whatever changed in between, through the same scan. The
    first pass, having no remote, also clears the committer's record of any other
    branch's failed `loadout/push` push, so the second pushes the checked-out branch
-   alone.
+   alone. repo's push part runs whatever its commit part returned, so when the second
+   pass refuses something staged after the first, the branch step 2 scanned is still
+   pushed, and the result says so.
 4. It returns a `Result` and keeps it in `STATE/loadout/push.json` (`last()`): `pushed` with the
    commit count, `clean` (nothing to push), `refused` with each hit's commit, path, line
    and rule, or `failed` with the reason. Exit 0 for pushed or clean, 3 refused, 1
-   failed, as `moxi repo commit` uses them.
+   failed, as `moxi repo commit` uses them. A push the remote rejects because it has
+   commits this clone lacks says to merge or rebase onto them first.
 
 `push_state()` reads how the push stands without reaching the remote, for the doctor and
 for other modules: on, or off with what is missing; never pushed; how many commits ahead
-of the remote-tracking ref; and the last result.
+of the remote-tracking ref and behind it; and the last result.
 
 A refusal never names the matched text. Each hit carries the commit it is in (or
 `staged`) and secrets' fingerprint of the match, which an allowlist line takes; the
 result's `advice()` says what to do: fix a staged file, rewrite a commit that holds the
-secret (fixing the file leaves the old commit, which the push would still send), or,
-for a hit that is no secret, add a line to the private allowlist.
+secret (fixing the file leaves the old commit, which the push would still send; a name
+in an author or committer line is rewritten with another identity), or, for a hit that
+is no secret, add a line to the private allowlist.
 
 The scan reads secrets' two allowlist files as notes' judges do: the public
 `.secrets-allow` at the work tree's top (credentials lines only) and the private
@@ -51,7 +57,10 @@ commit`, which runs every saved spec, never pushes the loadout folder without th
 of step 2. `moxi repo specs` still lists it, with its last result.
 
 What it can't hold: a commit made by hand between step 2 and the second pass's push is
-sent unscanned. A push made with git itself, outside loadout, is never scanned.
+sent unscanned. A push made with git itself, outside loadout, is never scanned. A failed
+push leaves repo's doctor record for the spec, whose fix names `moxi repo commit`; that
+command doesn't run an unsaved spec, so the retry is the next `moxi loadout push`, and a
+push that goes (or finds nothing to send) clears the record.
 """
 
 from __future__ import annotations
@@ -63,6 +72,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi_loadout import pushscan
 from moxi_loadout.pushscan import Hit
 
 #: The committer spec's name.
@@ -88,7 +98,8 @@ class Result:
     """One push's outcome.
 
     `status` is one of `STATUSES`; `detail` the reason for `refused` and `failed`, or a
-    note; `hits` each hit that refused it; `pushed` how many commits reached the remote;
+    note; `hits` each hit that refused it; `pushed` how many commits reached the remote
+    (with `refused` or `failed`, those a second pass pushed before its refused commit);
     `remote` and `branch` what
     it pushed to; `missing` the modules it needs and lacks; `fix` the one command that
     helps, or None; `allow_file` the private allowlist a hit can be kept in; `notes`
@@ -121,6 +132,9 @@ class Result:
         if self.status == "clean":
             return f"clean: {self._where()} has every commit"
         what = "; ".join(h.words() for h in self.hits) or self.detail
+        if self.pushed:
+            return (f"{self.status}: pushed {_commits(self.pushed)} to {self._where()}; "
+                    f"not committed: {what}")
         return f"{self.status}: not pushed: {what}"
 
     def advice(self) -> list[str]:
@@ -133,6 +147,13 @@ class Result:
         if staged:
             out.append("a staged hit is in a file not yet committed: fix the file, then "
                        "run moxi loadout push again")
+        people = [h for h in made if h.path == pushscan.AUTHOR]
+        if people:
+            out.append("a hit in an author or committer line: set user.name and user.email "
+                       "to what may go out, rewrite those commits with it (git rebase "
+                       f"{people[0].commit[:12]}~1 --exec 'git commit --amend --no-edit "
+                       "--reset-author'), then run moxi loadout push again")
+        made = [h for h in made if h.path != pushscan.AUTHOR]
         if made:
             oldest = made[0].commit[:12]
             out.append("a hit in a commit stays in that commit after the file is fixed, and "
@@ -221,8 +242,10 @@ class PushState:
     helps (`missing` names the modules not installed). `remote` and `branch` are what it
     pushes to; `pushed_before` is whether this clone has a remote-tracking ref of that
     branch, which a fetch or a push leaves; `ahead` is how many commits `HEAD` has that
-    the ref lacks (None when there is no ref or git can't say); `last` is the last push's
-    result, or None. `problem` says what git couldn't read, or None.
+    the ref lacks and `behind` how many the ref has that `HEAD` lacks, which a push
+    can't send until they are merged (each None when there is no ref or git can't say);
+    `last` is the last push's result, or None. `problem` says what git couldn't read, or
+    None. With commits behind, `fix` is the pull that takes them, then the push.
     """
 
     enabled: bool
@@ -233,6 +256,7 @@ class PushState:
     branch: str | None = None
     pushed_before: bool = False
     ahead: int | None = None
+    behind: int | None = None
     last: Result | None = None
     problem: str | None = None
 
@@ -245,6 +269,10 @@ class PushState:
             head = f"on, and {self.problem}"
         elif not self.pushed_before:
             head = f"never pushed to {where}"
+        elif self.behind:
+            head = (f"{where} has {_commits(self.behind)} this clone lacks"
+                    + (f", and this clone {_commits(self.ahead)} it lacks" if self.ahead
+                       else ""))
         elif self.ahead:
             head = f"{_commits(self.ahead)} ahead of {where}"
         else:
@@ -257,7 +285,7 @@ class PushState:
         return {"enabled": self.enabled, "why": self.why, "fix": self.fix,
                 "missing": list(self.missing), "remote": self.remote, "branch": self.branch,
                 "pushed_before": self.pushed_before, "ahead": self.ahead,
-                "last": None if self.last is None else self.last.as_dict(),
+                "behind": self.behind, "last": None if self.last is None else self.last.as_dict(),
                 "problem": self.problem, "line": self.line()}
 
 
@@ -266,8 +294,9 @@ def _when(at: float) -> str:
 
 
 def push_state(*, timeout_s: float = 3.0) -> PushState:
-    """The push's state; each git call may take `timeout_s` seconds. Never raises for a
-    reading it can name."""
+    """The push's state; its git calls may take `timeout_s` seconds in all, each the time
+    the ones before it left, so a slow first start of git has most of it. Never raises for
+    a reading it can name."""
     import subprocess
 
     from moxi.config import ConfigError
@@ -291,30 +320,47 @@ def push_state(*, timeout_s: float = 3.0) -> PushState:
                          why=f"the loadout folder {loadout_dir} is in no git work tree")
     remote, last_result = machine.push_remote, last()
     git = _Git(apis["repo"], loadout_dir)
+    deadline = time.monotonic() + timeout_s
+
+    def left() -> float:
+        rest = deadline - time.monotonic()
+        if rest <= 0:
+            raise subprocess.TimeoutExpired("git", timeout_s)
+        return rest
+
     try:
-        code, out, err = git.text("symbolic-ref", "-q", "HEAD", timeout_s=timeout_s)
+        code, out, err = git.text("symbolic-ref", "-q", "HEAD", timeout_s=left())
         ref = out.strip()
         if code != 0 or not ref.startswith("refs/heads/"):
             return PushState(enabled=True, remote=remote, last=last_result,
                              problem="HEAD is detached")
         branch = ref[len("refs/heads/"):]
         tracking = f"refs/remotes/{remote}/{branch}"
-        code, _, _ = git.text("rev-parse", "-q", "--verify", tracking, timeout_s=timeout_s)
+        code, _, _ = git.text("rev-parse", "-q", "--verify", tracking, timeout_s=left())
         if code != 0:
             return PushState(enabled=True, remote=remote, branch=branch, last=last_result)
-        code, out, err = git.text("rev-list", "--count", f"{tracking}..HEAD",
-                                  timeout_s=timeout_s)
-    except subprocess.TimeoutExpired as exc:
+        code, out, err = git.text("rev-list", "--left-right", "--count",
+                                  f"{tracking}...HEAD", timeout_s=left())
+    except subprocess.TimeoutExpired:
         return PushState(enabled=True, remote=remote, last=last_result,
-                         problem=f"git did not answer in {exc.timeout:g} s")
+                         problem=f"git did not answer in {timeout_s:g} s")
     except OSError as exc:
         return PushState(enabled=True, remote=remote, last=last_result,
                          problem=f"git couldn't run ({exc})")
-    ahead = int(out.strip()) if code == 0 and out.strip().isdigit() else None
-    return PushState(enabled=True, remote=remote, branch=branch, pushed_before=True, ahead=ahead,
-                     last=last_result,
-                     problem=None if ahead is not None else
-                     f"git can't count the commits ahead: {_last_line(err, code)}")
+    counts = out.split()
+    if code != 0 or len(counts) != 2 or not all(c.isdigit() for c in counts):
+        return PushState(enabled=True, remote=remote, branch=branch, pushed_before=True,
+                         last=last_result, problem="git can't count the commits ahead: "
+                         f"{_last_line(err, code)}")
+    behind, ahead = int(counts[0]), int(counts[1])
+    return PushState(enabled=True, remote=remote, branch=branch, pushed_before=True,
+                     ahead=ahead, behind=behind, last=last_result,
+                     fix=pull_line(loadout_dir, remote, branch) if behind else None)
+
+
+def pull_line(loadout_dir, remote: str, branch: str) -> str:
+    """What to run when the remote's branch has commits this clone lacks."""
+    return f"git -C {loadout_dir} pull {remote} {branch}, then moxi loadout push"
 
 
 # -- the push -------------------------------------------------------------------------------
@@ -503,14 +549,33 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
     made += 1 if done.status == "committed" else 0
     stop = _stopped(done, staged, unscanned, base)
     if stop is not None:
+        if done.pushed:
+            return dataclasses.replace(stop, pushed=len(commits) + made)
         return stop
 
     # 4. The result.
     if done.push_error:
+        if _rejected_behind(git, remote, branch, done.push_error):
+            base["notes"] = (*base["notes"], f"{remote} {branch} has commits this clone "
+                             f"lacks: merge or rebase onto them "
+                             f"({pull_line(top, remote, branch)})")
         return Result("failed", f"the push failed: {done.push_error}", **base)
     if done.pushed:
         return Result("pushed", pushed=len(commits) + made, **base)
     return Result("clean", **base)
+
+
+def _rejected_behind(git, remote: str, branch: str, error: str) -> bool:
+    """Whether a failed push was refused for commits the remote has and `HEAD` lacks: the
+    tip step 1 fetched isn't in `HEAD`, or git's rejection says so."""
+    if "(non-fast-forward)" in error or "(fetch first)" in error:
+        return True
+    tracking = f"refs/remotes/{remote}/{branch}"
+    code, _, _ = git.text("rev-parse", "-q", "--verify", tracking)
+    if code != 0:
+        return False
+    code, _, _ = git.text("merge-base", "--is-ancestor", tracking, "HEAD")
+    return code == 1
 
 
 def _stopped(done, staged, unscanned, base) -> Result | None:
@@ -542,4 +607,5 @@ def _allowlist(secrets, top: str, common: str) -> tuple[object, tuple[str, ...]]
 
 
 __all__ = ["SPEC", "NEEDS", "STATUSES", "EXIT_CODES", "Result", "PushState", "links",
-           "install_line", "missing_words", "author", "push", "push_state", "last"]
+           "install_line", "missing_words", "pull_line", "author", "push", "push_state",
+           "last"]

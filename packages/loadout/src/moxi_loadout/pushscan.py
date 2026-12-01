@@ -3,9 +3,12 @@ of what a committer pass stages.
 
 - `outgoing_lines(git, rev, tip)` reads every commit reachable from `rev` and not from
   `tip` (every commit reachable from `rev` when `tip` is None), oldest first, each with
-  the lines it adds as `(path, line number, text)`. A merge's lines are those it adds
-  against every parent, so a merge brings in only what it wrote itself, such as a
-  resolved conflict; the merged branch's own commits are read on their own.
+  the lines it sends as `(path, line number, text)`: the lines it adds, then its author
+  and committer lines at the path `AUTHOR` (line 1 the author, line 2 the committer, each
+  `name <email>`, as notes' push gate reads them) and its message at the path `MESSAGE`,
+  a line each. A merge's added lines are those it adds against every parent, so a merge
+  brings in only what it wrote itself, such as a resolved conflict; the merged branch's
+  own commits are read on their own.
 - `staged_lines(git, pathspec, paths)` reads the lines the index adds against `HEAD`
   under one literal pathspec, keeping only the files in `paths`.
 - `scan(lines, sets, allow, *, commit)` runs secrets' `scan_lines` over one commit's (or
@@ -25,6 +28,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+#: The path a commit's author and committer lines are scanned at, as notes' push gate
+#: scans them, so one allowlist line keeps a name in either.
+AUTHOR = "@author"
+#: The path a commit's message is scanned at.
+MESSAGE = "@message"
 #: git's own option that makes a read ignore `refs/replace/*`.
 NO_REPLACE = "--no-replace-objects"
 #: The patch every read asks for: added lines only, no renames, binary read as text.
@@ -53,8 +61,14 @@ class Hit:
     fingerprint: str
 
     def words(self) -> str:
-        """`<commit's 12> <path> line <n> <rule>`, or `staged <path> ...` for the index."""
+        """`<commit's 12> <path> line <n> <rule>`, or `staged <path> ...` for the index;
+        `<commit's 12> author <rule>` (or `committer`) and `<commit's 12> message line <n>
+        <rule>` for a commit's own lines."""
         where = self.commit[:12] if self.commit else "staged"
+        if self.path == AUTHOR:
+            return f"{where} {'author' if self.line == 1 else 'committer'} {self.rule}"
+        if self.path == MESSAGE:
+            return f"{where} message line {self.line} {self.rule}"
         return f"{where} {self.path} line {self.line} {self.rule}"
 
     def as_dict(self) -> dict:
@@ -162,8 +176,29 @@ def outgoing(git, rev: str, tip: str | None) -> list[str]:
     return out.decode("ascii").split()
 
 
+def commit_lines(git, commits) -> dict[str, list[tuple[str, int, str]]]:
+    """Each commit's author and committer lines at `AUTHOR` and message lines at
+    `MESSAGE`, by commit id."""
+    if not commits:
+        return {}
+    out = _checked(git, "log", "--no-walk=unsorted", "--stdin", "-z", "--no-show-signature",
+                   "--encoding=UTF-8", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B",
+                   stdin_data="\n".join(commits) + "\n")
+    fields = out.decode("utf-8", "surrogateescape").split("\0")
+    found: dict[str, list[tuple[str, int, str]]] = {}
+    for i in range(0, len(fields) - 3, 4):
+        sha, author_line, committer_line, message = fields[i:i + 4]
+        found[sha.strip()] = [(AUTHOR, 1, author_line), (AUTHOR, 2, committer_line),
+                              *((MESSAGE, n, text) for n, text in
+                                enumerate(message.rstrip("\n").split("\n"), 1))]
+    missing = [sha for sha in commits if sha not in found]
+    if missing:
+        raise ScanError(f"git log gave no author or message for {missing[0][:12]}")
+    return found
+
+
 def outgoing_lines(git, rev: str, tip: str | None) -> list[tuple[str, list]]:
-    """Each outgoing commit's id with the lines it adds. See the module's docs."""
+    """Each outgoing commit's id with the lines it sends. See the module's docs."""
     commits = outgoing(git, rev, tip)
     if not commits:
         return []
@@ -186,7 +221,8 @@ def outgoing_lines(git, rev: str, tip: str | None) -> list[tuple[str, list]]:
             added = {(path, n) for path, n, _ in against}
             lines = [t for t in lines if (t[0], t[1]) in added]
         done.append((sha, lines))
-    return done
+    own = commit_lines(git, commits)
+    return [(sha, [*lines, *own[sha]]) for sha, lines in done]
 
 
 def staged_lines(git, pathspec: str, paths) -> list[tuple[str, int, str]]:
@@ -207,5 +243,6 @@ def scan(lines, sets, allow, *, commit: str | None, scan_lines) -> list[Hit]:
             for h in scan_lines(lines, sets, allow=allow)]
 
 
-__all__ = ["NO_REPLACE", "DIFF_FLAGS", "ScanError", "Hit", "parse_patch", "outgoing",
-           "outgoing_lines", "staged_lines", "scan"]
+__all__ = ["AUTHOR", "MESSAGE", "NO_REPLACE", "DIFF_FLAGS", "ScanError", "Hit",
+           "parse_patch", "outgoing", "commit_lines", "outgoing_lines", "staged_lines",
+           "scan"]

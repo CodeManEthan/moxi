@@ -15,8 +15,10 @@ Interface 1 is three calls:
 - `push_state(timeout_s=3.0)`: how the push stands, without reaching the remote, as a
   `PushState`: `enabled`, or off with `why`, `fix` and the `missing` modules; `remote`
   and `branch`; `pushed_before`, false when this clone has never pushed or fetched the
-  branch; `ahead`, the commits the remote-tracking ref lacks; `last`, the last push's
-  `Result`; `problem`, what git couldn't read; `line()` and `as_dict()`.
+  branch; `ahead`, the commits the remote-tracking ref lacks, and `behind`, the commits
+  it has that this clone lacks (with `fix` the pull that takes them); `last`, the last
+  push's `Result`; `problem`, what git couldn't read; `line()` and `as_dict()`. Its git
+  calls take `timeout_s` seconds in all.
 - `reads(harness)`: the global text files `harness` reads through loadout, as absolute
   paths: the shared file (`global.md` by default) while it exists, then the harness's
   part (`global.claude.md` for `claude`) while one is there. Empty when the manifest's
@@ -44,7 +46,7 @@ def push() -> Result:
 
 
 def push_state(*, timeout_s: float = 3.0) -> PushState:
-    """How the push stands; each git call may take `timeout_s` seconds."""
+    """How the push stands; its git calls may take `timeout_s` seconds in all."""
     from moxi_loadout import push as _push
 
     return _push.push_state(timeout_s=timeout_s)

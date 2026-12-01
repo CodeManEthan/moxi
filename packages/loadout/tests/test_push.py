@@ -10,6 +10,7 @@ credential is put together at run time, so no test file holds one.
 from __future__ import annotations
 
 import json
+import os
 import random
 import string
 import subprocess
@@ -135,10 +136,17 @@ def run(where: Path, *args: str) -> str:
                           text=True).stdout
 
 
-def commit_by_hand(work: Path, message: str) -> str:
+def commit_by_hand(work: Path, message: str, env: dict | None = None) -> str:
     run(work, "add", "-A")
-    run(work, "commit", "-q", "-m", message)
+    subprocess.run(["git", "-C", str(work), "commit", "-q", "--allow-empty", "-m", message],
+                   check=True, capture_output=True, env={**os.environ, **(env or {})})
     return run(work, "rev-parse", "HEAD").strip()
+
+
+def private_names(*words: str) -> None:
+    from moxi import config
+
+    config.set_value("secrets", "private_names.words", list(words), by="test")
 
 
 class World:
@@ -354,3 +362,197 @@ def test_the_push_state_reads_never_pushed_then_ahead_then_the_last_refusal(worl
     row = doctor.push_row(state)
     assert row.state == "warn" and "skill.md line 1 credentials/github-pat" in row.detail
     assert "push" in {r.name for r in doctor.rows()}
+
+
+# -- what else a commit sends, and the cases around the scan --------------------------------
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_private_name_in_an_author_or_committer_line_refuses(world):
+    private_names("quillfeather")
+    bad = commit_by_hand(world.work, "by another name", env={
+        "GIT_AUTHOR_NAME": "Quillfeather Jones", "GIT_AUTHOR_EMAIL": "aj@example.invalid",
+        "GIT_COMMITTER_NAME": "sample-user", "GIT_COMMITTER_EMAIL":
+        "quillfeather@example.invalid"})
+    result = push.push()
+    assert result.status == "refused"
+    assert [h.words().rsplit(" ", 1)[0] for h in result.hits] == [
+        f"{bad[:12]} author", f"{bad[:12]} committer"]
+    assert all(h.rule.startswith("private-names/") and h.path == "@author"
+               for h in result.hits)
+    assert "quillfeather" not in result.line().casefold()
+    assert "--reset-author" in "\n".join(result.advice())
+    assert world.remote_tip() is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_credential_in_a_commit_message_refuses(world):
+    secret = token(23)
+    bad = commit_by_hand(world.work, f"a note\n\nkey {secret}")
+    result = push.push()
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        f"{bad[:12]} message line 3 credentials/github-pat"]
+    assert secret not in json.dumps(result.as_dict())
+    assert world.remote_tip() is None
+
+
+def test_the_extras_ask_for_the_repo_and_secrets_whose_calls_the_push_makes():
+    import re
+    import tomllib
+
+    data = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(
+        encoding="utf-8"))
+    extras = data["project"]["optional-dependencies"]
+
+    def floor(spec: str) -> tuple[int, ...]:
+        return tuple(int(x) for x in re.search(r">=([0-9.]+)", spec).group(1).split("."))
+
+    # repo 0.1.3 names git()'s stdin_data= and timeout_s=; secrets 0.1.1 reads an
+    # allowlist with git_dir=.
+    assert floor(extras["repo"][0]) >= (0, 1, 3)
+    assert floor(extras["secrets"][0]) >= (0, 1, 1)
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_remote_that_moved_on_fails_saying_to_pull_first_as_the_row_does(world, tmp_path):
+    assert push.push().status == "pushed"
+    other = tmp_path / "other"
+    run(tmp_path, "clone", "-q", str(world.remote), str(other))
+    run(other, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+    run(other, "push", "-q", "origin", "main")
+    (world.loadout_dir / "global.md").write_text("local edit\n", encoding="utf-8")
+    result = push.push()
+    assert result.status == "failed"
+    advice = "\n".join(result.advice())
+    assert "origin main has commits this clone lacks: merge or rebase onto them" in advice
+    assert "pull origin main, then moxi loadout push" in advice
+    state = api.push_state()
+    assert (state.behind, state.ahead) == (1, 1)
+    row = doctor.push_row(state)
+    assert row.state == "warn"
+    assert row.detail.startswith("origin main has 1 commit this clone lacks, and this "
+                                 "clone 1 commit it lacks")
+    assert row.fix.endswith("pull origin main, then moxi loadout push")
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_private_names_list_that_cant_be_read_fails_with_nothing_sent(world):
+    from moxi import paths
+
+    path = Path(paths.Layout("secrets").config_dir()) / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[private_names]\nwords = ["quillfeather", 2024]\n', encoding="utf-8")
+    (world.loadout_dir / "global.md").write_text("changed\n", encoding="utf-8")
+    result = push.push()
+    assert result.status == "failed" and result.exit_code == 1
+    assert result.line().startswith("failed: not pushed: the scan can't run: ")
+    assert world.remote_tip() is None
+    assert run(world.work, "rev-parse", "HEAD").strip() == world.first
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_hit_the_public_allowlist_keeps_is_pushed(world):
+    secret = token(31)
+    (world.loadout_dir / "global.md").write_text(f"sample {secret}\n", encoding="utf-8")
+    commit_by_hand(world.work, "a public sample")
+    refused = push.push()
+    assert refused.status == "refused"
+    line = refused.advice()[-1].strip().replace("<why it is no secret>", "a public sample")
+    (world.work / ".secrets-allow").write_text(line + "\n", encoding="utf-8")
+    result = push.push()
+    assert result.status == "pushed", result.line()
+    assert not result.notes
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_an_allowlist_that_cant_be_read_reads_as_empty_and_the_push_says_so(world):
+    (world.work / ".git" / push.PRIVATE_ALLOW).write_text("not a line\n", encoding="utf-8")
+    result = push.push()
+    assert result.status == "pushed", result.line()
+    assert len(result.notes) == 1
+    assert result.notes[0].startswith("the allowlist reads as empty: ")
+    assert result.advice()[0] == result.notes[0]
+    assert push.last().notes == result.notes
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_the_push_sends_the_checked_out_branch_alone_after_another_branch_failed(world):
+    hook = world.remote / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho refused by the test >&2\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    run(world.work, "checkout", "-q", "-b", "side")
+    failed = push.push()
+    assert failed.status == "failed" and failed.branch == "side"
+    # A hit made on side after its failed push is never scanned by a push from main.
+    (world.loadout_dir / "side.md").write_text(f"key {token(37)}\n", encoding="utf-8")
+    commit_by_hand(world.work, "side, by hand")
+    hook.unlink()
+    run(world.work, "checkout", "-q", "main")
+    result = push.push()
+    assert result.status == "pushed", result.line()
+    refs = run(world.remote, "for-each-ref", "--format=%(refname)").split()
+    assert refs == ["refs/heads/main"]
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_change_staged_between_the_passes_refuses_and_says_what_was_pushed(
+        world, monkeypatch):
+    real_links = push.links
+    secret = token(41)
+
+    def links():
+        apis, missing, broken = real_links()
+        repo = apis["repo"]
+
+        class LateEdit:
+            def __getattr__(self, name):
+                return getattr(repo, name)
+
+            def commit(self, spec, **kwargs):
+                if spec.push is not None:
+                    (world.loadout_dir / "late.md").write_text(f"key {secret}\n",
+                                                               encoding="utf-8")
+                return repo.commit(spec, **kwargs)
+
+        return {**apis, "repo": LateEdit()}, missing, broken
+
+    monkeypatch.setattr(push, "links", links)
+    result = push.push()
+    assert result.status == "refused" and result.pushed == 1
+    assert result.line() == ("refused: pushed 1 commit to origin main; not committed: "
+                             "staged loadout/late.md line 1 credentials/github-pat")
+    assert world.remote_tip() == world.first
+    assert not world.remote_has("loadout/late.md")
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_the_push_row_gives_a_slow_first_start_of_git_most_of_its_time(world, monkeypatch):
+    import time
+
+    real = push._Git.__call__
+    given: list[float] = []
+    # git's first start takes half a second, as a cold one on Windows or a slow disk can.
+    cold_s = 0.5
+
+    def cold_start(self, *args, stdin_data=None, timeout_s=push.GIT_TIMEOUT_S):
+        given.append(timeout_s)
+        if len(given) == 1:
+            if timeout_s <= cold_s:
+                raise subprocess.TimeoutExpired(["git", *args], timeout_s)
+            time.sleep(cold_s)
+            timeout_s -= cold_s
+        return real(self, *args, stdin_data=stdin_data, timeout_s=timeout_s)
+
+    monkeypatch.setattr(push._Git, "__call__", cold_start)
+    row = doctor._push()
+    assert row.state == "ok", row.detail
+    assert len(given) == 2 and given[0] <= doctor.PUSH_GIT_SECONDS

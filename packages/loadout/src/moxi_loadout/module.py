@@ -19,8 +19,8 @@ OPTIONAL = {
     "projects": "Name a project section by its project key, not only by its path.",
     "repo": "A commit to your loadout folder reinstalls it; with secrets, moxi loadout push "
             "commits and pushes the folder.",
-    "secrets": "With repo, moxi loadout push scans every line it would send and refuses "
-               "on a secret.",
+    "secrets": "With repo, moxi loadout push scans every line it would send, each "
+               "commit's author, committer and message included, and refuses on a secret.",
     "ui": "The loadout page in the browser UI shell: items, states, the global file and "
           "installs.",
 }

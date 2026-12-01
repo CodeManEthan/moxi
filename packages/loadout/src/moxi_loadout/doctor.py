@@ -25,8 +25,10 @@ The core's own rows already show every loadout placement that isn't ok. These ad
 - push: `moxi loadout push`'s state, read without reaching the remote. `off` without
   repo or secrets (naming the install line) or with the folder in no git work tree;
   `warn` when the last push was refused or failed (its line, with each hit's commit,
-  path, line and rule) or git can't read the branch; else `ok`, saying never pushed,
-  how many commits ahead of the remote, or that the remote has every commit.
+  path, line and rule), when the remote's branch has commits this clone lacks (its fix
+  the pull that takes them, then the push) or git can't read the branch; else `ok`,
+  saying never pushed, how many commits ahead of the remote, or that the remote has
+  every commit.
 - codex: Codex's agents switch, its desktop import, and hooks waiting for trust (`ok`
   with the detail).
 - module <name>: an adopted module skill whose module is gone (`off`, needing the module
@@ -38,7 +40,8 @@ time for is named in a `warn` row. The core placer's tracked check gets two seco
 in all; an occupant it had no time for reads `blocked`, its reason saying git did not
 answer. repo's reading of the work tree for the git hook row gets three seconds; past
 them the row is `warn`, saying git did not answer. The push row's three git calls get
-0.3 seconds each.
+0.9 seconds in all, each what the ones before it left, so a slow first start of git
+has most of it.
 """
 
 from __future__ import annotations
@@ -62,9 +65,9 @@ PLACE_GIT_SECONDS = 2.0
 #: Seconds repo's reading of the work tree may take for the git hook row. With the two
 #: budgets above, the doctor's rows stay inside the ten seconds the core gives them.
 STATUS_SECONDS = 3.0
-#: Seconds each of the push row's three git calls may take, none of which reaches the
-#: remote: under a second in all, so the rows still fit the ten seconds.
-PUSH_GIT_SECONDS = 0.3
+#: Seconds the push row's three git calls may take in all, none of which reaches the
+#: remote, so the rows still fit the ten seconds.
+PUSH_GIT_SECONDS = 0.9
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 #: What makes a hook's command more than one program with its arguments: a check of its
 #: first word could then be wrong, so the doctor leaves such a command unchecked.
@@ -338,8 +341,10 @@ def push_row(state) -> Row:
                    else state.why, state.fix,
                    needs=state.missing[0] if state.missing else None)
     last = state.last
-    if state.problem or (last is not None and last.status in ("refused", "failed")):
-        return Row(MODULE, "push", "warn", state.line(), "moxi loadout push")
+    if state.problem or state.behind or (
+            last is not None and last.status in ("refused", "failed")):
+        return Row(MODULE, "push", "warn", state.line(),
+                   state.fix if state.behind else "moxi loadout push")
     fix = "moxi loadout push" if not state.pushed_before or state.ahead else None
     return Row(MODULE, "push", "ok", state.line(), fix)
 
