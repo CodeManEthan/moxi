@@ -420,10 +420,18 @@ def test_on_linux_the_url_goes_to_the_browser(monkeypatch):
 # --- status -------------------------------------------------------------------------------
 
 
-def test_status_lists_each_page_server_from_the_servers_rows(monkeypatch, capsys):
+@pytest.mark.parametrize(("clock", "started"), [
+    ("12-hour", "2026-11-15 6:42 PM"),
+    ("24-hour", "2026-11-15 18:42"),
+])
+def test_status_lists_each_page_server_from_the_servers_rows(monkeypatch, capsys, clock, started):
     from types import SimpleNamespace
 
-    info = SimpleNamespace(pid=10, port=8460, server_id="s", version="1", started_at="t")
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
+    info = SimpleNamespace(pid=10, port=8460, server_id="s", version="1",
+                           started_at="2026-11-15T13:12:30Z")
     data = {"shell": {"pid": 10}, "servers": [
         {"module": "notes", "state": "running", "pid": 42},
         {"module": "cache", "state": "idle", "pid": None}]}
@@ -433,7 +441,8 @@ def test_status_lists_each_page_server_from_the_servers_rows(monkeypatch, capsys
     monkeypatch.setattr(cli, "_units_status", lambda: [socket_unit()])
     assert cli.main(["status"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith("shell: running, pid 10")
+    assert out[0] == f"shell: running, pid 10, http://127.0.0.1:8460/, since {started}"
+    assert_no_raw_times("\n".join(out), clock)
     assert out[-2:] == ["page notes: running, pid 42", "page cache: idle"]
     assert cli.main(["status", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)

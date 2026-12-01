@@ -96,7 +96,7 @@ def test_a_failed_atomic_write_leaves_the_file_and_no_temp(work, monkeypatch):
     def broken(src, dst):
         raise OSError("disk full")
 
-    monkeypatch.setattr(files, "_replace", broken)
+    monkeypatch.setattr(files, "replace", broken)
     with pytest.raises(OSError, match="disk full"):
         files.atomic_write(target, "new")
     assert target.read_text() == "old"
@@ -105,13 +105,13 @@ def test_a_failed_atomic_write_leaves_the_file_and_no_temp(work, monkeypatch):
 
 def test_atomic_write_uses_a_dotted_temp_name(tmp_path, monkeypatch):
     seen = []
-    real = files._replace
+    real = files.replace
 
     def spy(src, dst):
         seen.append(Path(src).name)
         real(src, dst)
 
-    monkeypatch.setattr(files, "_replace", spy)
+    monkeypatch.setattr(files, "replace", spy)
     files.atomic_write(tmp_path / "state.json", "{}")
     (name,) = seen
     assert name.startswith(".state.json.") and name.endswith(".tmp")
@@ -919,13 +919,13 @@ def test_the_roll_goes_through_the_retrying_replace(tmp_path, monkeypatch):
     retries a sharing violation rather than losing the record."""
     log = tmp_path / "r.jsonl"
     moves = []
-    real = files._replace
+    real = files.replace
 
     def spy(src, dst):
         moves.append((Path(src).name, Path(dst).name))
         real(src, dst)
 
-    monkeypatch.setattr(files, "_replace", spy)
+    monkeypatch.setattr(files, "replace", spy)
     for i in range(3):
         files.append_record(log, {"i": i}, max_bytes=20)
     assert ("r.jsonl", "r.jsonl.1") in moves
@@ -1456,3 +1456,56 @@ def test_collapse_refuses_a_negative_bound():
         files.Collapse(after=-1)
     with pytest.raises(ValueError):
         files.Collapse(hourly_past=-1)
+
+
+def test_replace_on_windows_tries_again_until_the_target_is_let_go(tmp_path, monkeypatch):
+    """A replace refused twice, then allowed, succeeds."""
+    src, dst = tmp_path / "new", tmp_path / "old"
+    src.write_text("new")
+    dst.write_text("old")
+    real = os.replace
+    tries = []
+
+    def held(a, b):
+        tries.append(1)
+        if len(tries) <= 2:
+            raise PermissionError(13, "in use", str(b))
+        real(a, b)
+
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(files, "POLL", 0.001)
+    monkeypatch.setattr(files.os, "replace", held)
+    files.replace(src, dst)
+    assert len(tries) == 3
+    assert dst.read_text() == "new"
+
+
+def test_replace_on_windows_gives_up_after_its_retry_time(tmp_path, monkeypatch):
+    clock = iter(range(100))
+    tries = []
+
+    def held(a, b):
+        tries.append(1)
+        raise PermissionError(13, "in use", str(b))
+
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(files, "POLL", 0)
+    monkeypatch.setattr(files.time, "monotonic", lambda: next(clock) * 0.3)
+    monkeypatch.setattr(files.os, "replace", held)
+    with pytest.raises(PermissionError):
+        files.replace(tmp_path / "a", tmp_path / "b")
+    assert 2 <= len(tries) <= 5
+
+
+def test_replace_elsewhere_is_os_replace_with_no_retry(tmp_path, monkeypatch):
+    tries = []
+
+    def held(a, b):
+        tries.append(1)
+        raise PermissionError(13, "in use", str(b))
+
+    monkeypatch.setattr(files, "_WINDOWS", False)
+    monkeypatch.setattr(files.os, "replace", held)
+    with pytest.raises(PermissionError):
+        files.replace(tmp_path / "a", tmp_path / "b")
+    assert tries == [1]

@@ -19,8 +19,6 @@ failed with no test named excuses no test. A failure whose log names no test (a
 whole-tree step, a setup step, a timeout) is the target's own only when the target's
 run has that job failing with no test named either, so a red target never excuses a
 candidate's whole-tree failure for a test it fails.
-
-`halves` splits a batch's members in two by join order, the first half the larger.
 """
 
 from __future__ import annotations
@@ -88,10 +86,140 @@ def new(candidate: Sequence[Mapping], target: Sequence[Mapping]) -> list[dict]:
     return [dict(one) for one in candidate if not is_own(one, target)]
 
 
-def halves(members: Sequence) -> tuple[list, list]:
-    """`members` split in two in their order, the first half the larger."""
-    middle = (len(members) + 1) // 2
-    return list(members[:middle]), list(members[middle:])
+def resolved_path(failure: Mapping, tracked: Sequence[str],
+                  workflows: Sequence[Mapping]) -> tuple[str | None, str]:
+    """Resolve a failed test's path in ``tracked``.
+
+    The id's path stands directly when tracked, or by one unique suffix.  Where a
+    suffix has several matches, a configured matrix job may narrow it only when one
+    captured field is one recorded picked unit and exactly one matching path contains
+    that unit as a component.  The second value records how the answer was reached, or
+    why there is none.
+    """
+    test = failure.get("test")
+    if not isinstance(test, str) or not test:
+        return None, "the failure names no test"
+    raw = test.split("::", 1)[0]
+    paths = list(dict.fromkeys(str(one) for one in tracked))
+    if raw in paths:
+        return raw, "the id is a tracked path"
+    matches = [one for one in paths if one.endswith("/" + raw)]
+    if len(matches) == 1:
+        return matches[0], "one tracked path has the id as its suffix"
+    if not matches:
+        return None, "no tracked path has the id as its suffix"
+    job = str(failure.get("job") or "")
+    picked: list[str] = []
+    patterns: list[str] = []
+    for flow in workflows:
+        units = [str(one) for one in flow.get("picked") or ()]
+        for entry in flow.get("jobs") or ():
+            pattern = entry.get("matrix")
+            if isinstance(pattern, str) and _matrix_fields(pattern, job) is not None:
+                fields = _matrix_fields(pattern, job) or ()
+                exact = [field for field in fields if field in units]
+                if len(exact) == 1:
+                    picked.extend(exact)
+                    patterns.append(pattern)
+    units = list(dict.fromkeys(picked))
+    if len(units) != 1:
+        return None, "several tracked paths match and no matrix names one picked unit"
+    narrowed = [one for one in matches if units[0] in one.split("/")]
+    if len(narrowed) != 1:
+        return None, "the matrix unit does not name one matching tracked path"
+    return narrowed[0], f"matrix {patterns[0]} names picked unit {units[0]}"
+
+
+def unit_of(path: str | None, picked: Sequence[str]) -> str | None:
+    """The one picked unit that is a component of ``path``, else None."""
+    if path is None:
+        return None
+    components = set(path.split("/"))
+    found = list(dict.fromkeys(str(one) for one in picked if str(one) in components))
+    return found[0] if len(found) == 1 else None
+
+
+def fixed_unit(failure: Mapping, workflows: Sequence[Mapping]) -> str | None:
+    """The one picked unit of the fixed job that recorded ``failure``, else None."""
+    job = str(failure.get("job") or "")
+    found: list[str] = []
+    for flow in workflows:
+        jobs = flow.get("jobs") or ()
+        if any(one.get("name") == job and not one.get("matrix") for one in jobs):
+            picked = [str(one) for one in flow.get("picked") or ()]
+            if len(picked) == 1:
+                found.extend(picked)
+    units = list(dict.fromkeys(found))
+    return units[0] if len(units) == 1 else None
+
+
+def evidence(failures: Sequence[Mapping], tracked: Sequence[str],
+             workflows: Sequence[Mapping], members: Sequence[Mapping]) -> dict:
+    """Rank ``failures`` against members' exact paths and reached units.
+
+    Each member mapping names ``key``, ``paths`` and ``reach`` (None when unavailable).
+    The returned record is fit for the append-only queue log and has ``rank`` of
+    ``unique``, ``none`` or ``several`` plus ``suspect`` where unique.
+    """
+    picked = [str(unit) for flow in workflows for unit in flow.get("picked") or ()]
+    details = []
+    named: list[object] = []
+    for failure in failures:
+        path, resolution = resolved_path(failure, tracked, workflows)
+        unit = unit_of(path, picked) or fixed_unit(failure, workflows)
+        exact = [one.get("key") for one in members if path in set(one.get("paths") or ())]
+        candidates = exact or ([one.get("key") for one in members
+                                if unit is not None and unit in set(one.get("reach") or ())])
+        candidates = [one for index, one in enumerate(candidates)
+                      if one is not None and one not in candidates[:index]]
+        named.extend(candidates)
+        details.append({"failure": dict(failure), "path": path,
+                        "resolution": resolution, "unit": unit,
+                        "candidates": candidates})
+    union = [one for index, one in enumerate(named) if one not in named[:index]]
+    rank = "unique" if len(union) == 1 else "none" if not union else "several"
+    return {"rank": rank, "suspect": union[0] if len(union) == 1 else None,
+            "picked": list(dict.fromkeys(picked)), "failures": details,
+            "members": [dict(one) for one in members]}
+
+
+def comparison(candidate: Sequence[Mapping], target_event: Mapping,
+               target_failures: Sequence[Mapping]) -> list[dict]:
+    """Classify each candidate failure as target-own, new, or not compared."""
+    result = []
+    for failure in candidate:
+        if is_own(failure, target_failures):
+            word = "target-own"
+        elif _reached(failure, target_event, target_failures):
+            word = "new"
+        else:
+            word = "not compared"
+        result.append({"failure": dict(failure), "result": word})
+    return result
+
+
+def _reached(failure: Mapping, target_event: Mapping,
+             target_failures: Sequence[Mapping]) -> bool:
+    """Whether the target run reached the job ``failure`` is compared with."""
+    if target_event.get("event") == "green":
+        return True
+    job = str(failure.get("stands_for") or failure.get("job") or "")
+    if job == "local" and target_event.get("local_reached"):
+        return True
+    if any(one.get("job") == job and one.get("test") is not None
+           for one in target_failures):
+        return True
+    return any(one.get("name") == job and one.get("reading") in ("green", "red")
+               for flow in target_event.get("workflows") or ()
+               for one in flow.get("jobs") or ())
+
+
+def _matrix_fields(pattern: str, name: str) -> tuple[str, ...] | None:
+    """The fields matched by ``*`` in a configured matrix pattern."""
+    parts = pattern.split("*")
+    expression = "^" + "(.*?)".join(map(re.escape, parts)) + "$"
+    match = re.fullmatch(expression, name)
+    return None if match is None else tuple(match.groups())
 
 
 def said(failures: Sequence[Mapping]) -> str:
@@ -101,4 +229,5 @@ def said(failures: Sequence[Mapping]) -> str:
 
 
 __all__ = ["FAILED_LINE", "FAILED_CONCLUSIONS", "tests_of_log", "failed_jobs", "of_run",
-           "is_own", "new", "halves", "said"]
+           "is_own", "new", "resolved_path", "unit_of", "fixed_unit", "evidence",
+           "comparison", "said"]
