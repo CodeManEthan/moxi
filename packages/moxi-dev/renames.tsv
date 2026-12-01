@@ -7605,6 +7605,25 @@ turns	packages/turns/tests/test_client.py	# A link that closes before the answer
 turns	packages/turns/tests/test_page.py	raise turns.TurnsError("the endpoint did not answer agents", why="closed")	keep	closed	closed
 turns	packages/turns/tests/test_page.py	assert pagereader.read_error({"agents": "unreadable", "watch": "closed"}) == (	keep	closed	closed
 turns	packages/turns/tests/test_page.py	("closed", "its link closed during the read"),	keep	closed	closed
+turns	packages/turns/tests/test_page.py	self.held.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	self._gone.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	super().set()	keep	set	set
+turns	packages/turns/tests/test_page.py	self.dirty.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	assert not set(page.SESSION.items) & {"address", "dir", "nonce", "endpoint_pid", "earlier"}	keep	set	set
+turns	packages/turns/tests/test_page.py	assert {"deliver", "agents", "steer"} <= set(row["capabilities"])	keep	set	set
+turns	packages/turns/tests/test_page.py	assert set(keys(data)) == {a.dir.name, b.dir.name}	keep	set	set
+turns	packages/turns/tests/test_page.py	assert set(keys(data)) == {key, "claude-hung"}	keep	set	set
+turns	packages/turns/tests/test_page.py	pagehandlers._reader_now._held[key].dirty.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	held.dirty.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	failing.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	pagehandlers._reader_now._held["claude-named"].dirty.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	self.go.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	reach.go.set()	keep	set	set
+turns	packages/turns/tests/test_page.py	assert pagereader.read_error(set()) is None	keep	set	set
+turns	packages/turns/tests/test_page.py	assert set(pagereader.REASONS) == set(client.WHYS)	keep	set	set
+turns	packages/turns/tests/test_page.py	assert len(set(pagereader.REASONS.values())) == len(client.WHYS)	keep	set	set
+turns	packages/turns/tests/test_page.py	assert set(module.OPTIONAL) == {"codex", "ui"}	keep	set	set
+turns	packages/turns/tests/test_page.py	assert set(module.COMPONENTS) == {"page", "project-facts"}	keep	set	set
 sessions	packages/sessions/tests/test_browser_address.py	pick(view, "folder", "atlas")	keep	folder	folder
 sessions	packages/sessions/tests/test_browser_address.py	expect(filter_button(view, "folder")).to_have_text(re.compile("^atlas"))	keep	folder	folder
 sessions	packages/sessions/tests/test_browser_address.py	expect(filter_button(view, "folder")).to_have_class("set")	keep	folder	folder
@@ -8045,6 +8064,7 @@ rounds	packages/rounds/tests/test_browser_round.py	return ui_component_check(ui_
 rounds	packages/rounds/tests/test_browser_round.py	check = ui_component_check(ui_page, "rounds", "round", {"round": BUSY, "stage": "B1"},	keep	round	round
 rounds	packages/rounds/tests/test_browser_round.py	assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests	keep	any	any
 rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": BUSY})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(install_page, ui_component_check, {"round": BUSY})	keep	round	round
 rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": BUSY, "stage": "B1"})	keep	round	round
 rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": SHUT})	keep	round	round
 rounds	packages/rounds/tests/test_browser_round.py	gone = placed(ui_page, ui_component_check, {"round": "kestrel/nowhere"})	keep	round	round

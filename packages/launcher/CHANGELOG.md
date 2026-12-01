@@ -2,6 +2,7 @@
 
 ## 0.1.5 (unreleased)
 
+- The page names launch harnesses from the core harness table.
 - Harness homes, home-variable names and user agent folders come from the core harness
   table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no
   `HOME`; configured `~` paths follow the launch environment rather than the process.

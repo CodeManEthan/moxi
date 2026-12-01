@@ -29,7 +29,10 @@ export interface Column {
 
 /** A part of a "where it is" phrase. */
 export interface PhrasePart {
+  /** Its words. */
   text: string;
+  /** Its short code, such as `21Q` or `B2 check failed`, which the board shows. */
+  code: string;
   /** `yours`, `bad`, `waits`, `moves` or `quiet`. */
   weight: string;
 }
@@ -141,6 +144,9 @@ export interface Recent {
   closed: boolean;
   act_at: string | null;
   act: string;
+  /** The step the build is on, its stage's first step not settled, and that step's
+   * state; `landed` or `dropped`, done, once the build has ended. */
+  on?: { step: string; state: string } | null;
   builder: string | null;
   branch: string | null;
   /** The stage's step ids, parallel to `cells`. */
