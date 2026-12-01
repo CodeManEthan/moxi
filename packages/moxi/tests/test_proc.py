@@ -640,14 +640,14 @@ def test_handle_refuses_a_wrong_start_time_and_a_missing_pid():
         ident = proc.identity(child.pid)
         with pytest.raises(ProcessLookupError):
             proc.Handle.open(child.pid, ident.started - 10)
-        with pytest.raises(OSError):
+        with pytest.raises(ProcessLookupError):
             proc.Handle.open(2 ** 22 + 12345, 0.0)
     finally:
         child.kill()
         child.wait()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_handle_on_windows_waits_ends_and_has_no_fileno():
     child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
     handle = proc.Handle.open(child.pid, proc.identity(child.pid).started)
@@ -679,7 +679,7 @@ def test_handle_taken_after_fork_on_macos_waits_on_the_process():
     try:
         assert os.read(read_end, 5) == b"ready"
         child.terminate()
-        _, status, _ = os.waitpid(forked, 0)
+        _, status = os.waitpid(forked, 0)
         assert os.waitstatus_to_exitcode(status) == 0
         child.wait(timeout=30)
     finally:
@@ -689,7 +689,7 @@ def test_handle_taken_after_fork_on_macos_waits_on_the_process():
             child.wait()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_tie_on_windows_ends_its_child_on_close():
     child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
     lifeline = proc.tie(child)

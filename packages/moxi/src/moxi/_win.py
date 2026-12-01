@@ -31,6 +31,7 @@ from pathlib import Path
 
 # Win32 constants.
 _ERROR_FILE_EXISTS = 80
+_ERROR_INVALID_PARAMETER = 87
 _ERROR_ALREADY_EXISTS = 183
 _GENERIC_WRITE = 0x40000000
 _CREATE_NEW = 1
@@ -602,7 +603,10 @@ def process_handle(pid: int) -> int:
         _SYNCHRONIZE | _PROCESS_TERMINATE | _PROCESS_QUERY_LIMITED_INFORMATION,
         False, pid)  # noqa: FBT003 -- Win32 API arguments are positional
     if not handle:
-        raise _error(f"opening process {pid}")
+        exc = _error(f"opening process {pid}")
+        if exc.winerror == _ERROR_INVALID_PARAMETER:
+            raise ProcessLookupError(f"no process {pid}") from exc
+        raise exc
     return int(handle)
 
 
