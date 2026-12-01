@@ -728,6 +728,39 @@ def test_a_subagent_child_carries_its_tool_list_to_the_fork(conn):
     assert seen["tools"] == ("read", "search", "command:moxi turns report")
 
 
+def test_a_fresh_subagent_child_carries_its_model_to_the_fork(conn):
+    seen = {}
+
+    class Ended:
+        pass
+
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            return Ended()
+
+    class Session:
+        def fork(self, text, **kw):
+            seen.update(kw)
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", start="fresh",
+                report={"to": "parent"}, rows={"model": "sonnet"})
+    firing.launch_child(job(child=sub), "look", turns=Turns())
+    assert seen["fresh"] is True and seen["model"] == "sonnet"
+
+
 def test_a_subagent_wait_that_expires_fails_the_launch(conn):
     class Delivery:
         id = "d1"

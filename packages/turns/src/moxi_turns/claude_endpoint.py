@@ -479,6 +479,8 @@ class ClaudeHarness(Harness):
             line["drop_notice"] = True
         if delivery.tools:
             line["tool_list"] = list(delivery.tools)
+        if delivery.model:
+            line["model"] = delivery.model
         if delivery.round_timeout_s is not None:
             line["round_timeout_ms"] = max(1, round(delivery.round_timeout_s * 1000))
         if not self._lines.write(line):
@@ -673,6 +675,11 @@ class ClaudeHarness(Harness):
                 ep.fork_released(delivery)
             return {}
         if not isinstance(delivery, str) or delivery not in self._forks:
+            if kind == leg.R_FORK_LOST:
+                agent_id = body.get("agent_id")
+                if isinstance(agent_id, str) and agent_id:
+                    ep.fork_agent_ended(agent_id)
+                    return {}
             log.info("%s for %r, which is no open fork; it changes nothing", kind, delivery)
             return ({"fork": {"delivery": delivery, "decision": "retired"}}
                     if kind == leg.R_FORK_DONE else {})

@@ -415,7 +415,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.8'
+const MOD_VERSION = '0.3.9'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -1110,7 +1110,7 @@ async function heldSteers($: Dollar, of: readonly Steer[]): Promise<string[]> {
 
 /** What a fork needs of the engine and the leg; the runner passes `$`'s own calls. */
 export type ForkEngine = {
-  spawn: (args: { subagentType: string; prompt: string; description: string }) => Promise<{ agentId?: string; deny?: string }>
+  spawn: (args: { subagentType: string; prompt: string; description: string; model?: string }) => Promise<{ agentId?: string; deny?: string }>
   send: (args: { to: { agentId: string }; text: string }) => Promise<{ isDelivered: boolean; reason?: string }>
   after: (ms: number, then: () => void) => { cancel: () => void }
   report: (kind: 'fork.started' | 'fork.done' | 'fork.released' | 'fork.lost', fields: Json) => Promise<Json | undefined>
@@ -1169,6 +1169,7 @@ export function noteForkEnd(forks: Map<string, Fork>, agentId: unknown, e: { rea
   if (f === undefined) return undefined
   if (f.lapsed === true) {
     forks.delete(agentId as string)
+    forkToolLists.delete(agentId as string)
     return undefined
   }
   const gate = f.dropNotice === true && f.checking === true ? newForkGate() : undefined
@@ -1202,13 +1203,13 @@ export function roundWaitMs(value: unknown): number {
 /** The `fork` line: spawn with the warm-up, then give the task as the first resumed round,
  *  waiting `roundMs` for its answer. `forks` holds the fork's id from the spawn until its
  *  own turn.complete for the round. */
-export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[] } = {}): Promise<void> {
+export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[]; model?: string } = {}): Promise<void> {
   const lostBefore = (reason: string) => engine.report('fork.lost', { delivery, reason })
   const description = opts.name !== undefined && opts.name !== '' ? opts.name : FORK_DESCRIPTION
   let agentId: string | undefined
   try {
     const r = opts.fresh === true
-      ? await engine.spawn({ subagentType: 'general-purpose', prompt: text, description })
+      ? await engine.spawn({ subagentType: 'general-purpose', prompt: text, description, ...(opts.model ? { model: opts.model } : {}) })
       : await engine.spawn({ subagentType: 'fork', prompt: WARM_UP, description })
     if (r.deny !== undefined) return lostBefore(`denied: ${r.deny}`)
     agentId = r.agentId
@@ -1553,7 +1554,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
   } else if (op === 'agents') {
     await agentList($, m.ask)
   } else if (op === 'fork' && delivery !== undefined) {
-    void runFork(forkEngine($), held, delivery, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { name: str(m.name), fresh: m.fresh === true, dropNotice: m.drop_notice === true, tools: Array.isArray(m.tool_list) ? m.tool_list.filter((t): t is string => typeof t === 'string') : undefined }).catch(err => log($, `fork ${delivery} failed: ${String(err)}`))
+    void runFork(forkEngine($), held, delivery, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { name: str(m.name), fresh: m.fresh === true, dropNotice: m.drop_notice === true, tools: Array.isArray(m.tool_list) ? m.tool_list.filter((t): t is string => typeof t === 'string') : undefined, model: str(m.model) }).catch(err => log($, `fork ${delivery} failed: ${String(err)}`))
   } else if (op === 'fork.continue' && delivery !== undefined && str(m.agent_id) !== undefined && m.agent_id !== '') {
     void runRound(forkEngine($), held, delivery, m.agent_id as string, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { dropNotice: m.drop_notice === true, tools: Array.isArray(m.tool_list) ? m.tool_list.filter((t): t is string => typeof t === 'string') : undefined }).catch(err => log($, `fork round ${delivery} failed: ${String(err)}`))
   } else if (op === 'fork.cancel' && str(m.agent_id) !== undefined && m.agent_id !== '') {
@@ -2062,6 +2063,13 @@ export function catchRefuses(table: readonly Guard[], e: Json): boolean {
   }
 }
 
+/** Would the tool.call catch refuse this call, counting a fork agent's own tool-list
+ *  guard? As `catchRefuses` over the session table plus that agent's synthetic entry. */
+export function catchRefusesFork(table: readonly Guard[], e: Json): boolean {
+  const synth = forkToolGuard(e.agentId)
+  return catchRefuses(synth === null ? table : [...table, synth], e)
+}
+
 /** A permission ask's tool input: the hook input's `tool_input` when it is an object. */
 export function askInput(e: Json): Json {
   const v = e.tool_input
@@ -2359,7 +2367,11 @@ export const register: Register = on => {
     const hook = watch()
     try {
       if (e.agentId === undefined && e.isAborted) dropMainLoopCalls()
+      const lapsedFork = e.agentId === undefined ? undefined : held.get(e.agentId)
       const gate = e.agentId === undefined ? undefined : noteForkEnd(held, e.agentId, e)
+      if (lapsedFork?.lapsed === true && e.agentId !== undefined) {
+        void report($, 'fork.lost', { delivery: lapsedFork.delivery, reason: 'gone: the fork ended after its round was lost', agent_id: e.agentId })
+      }
       if (e.agentId !== undefined) {
         if (gate !== undefined) return behind(hook, performance.now(), await checkedForkTurn(gate, () => next(e)))
         return behind(hook, performance.now(), await next(e))
@@ -2508,7 +2520,7 @@ export const register: Register = on => {
     const own = ownCall(next.origin.plugin, e.agentId, e.tool, (e as Json).task_id, stopping)
     const early = own ? null : earlyDenyNow(e.tool, e.agentId, inputOf(e as Json))
     if (early !== null) return { deny: early }
-    if (!own && catchRefuses(guards, e as Json)) return { deny: CANNOT_CHECK }
+    if (!own && catchRefusesFork(guards, e as Json)) return { deny: CANNOT_CHECK }
     if (!own) tasksMarked = true
     return next(e)
   })

@@ -612,7 +612,8 @@ class Session:
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
              round_timeout_s: float | None = None, name: str | None = None,
              fresh: bool = False, report: dict | None = None,
-             tools: tuple[str, ...] | list[str] | None = None) -> Delivery:
+             tools: tuple[str, ...] | list[str] | None = None,
+             model: str | None = None) -> Delivery:
         """Start a fork of the session's main loop with `text` as its task, or a fresh
         subagent (`fresh`) with no context. `by` is the asking module's name. `name`
         labels the agent in the session's agent list. `report`, a child fork's check
@@ -640,6 +641,8 @@ class Session:
             params["report"] = report
         if tools:
             params["tools"] = list(tools)
+        if model:
+            params["model"] = model
         return self._hand("fork", params, ref, keep=keep)
 
     def fork_continue(self, delivery: str, text: str, *, ref: str | None = None,

@@ -8,7 +8,12 @@
   `late_report`. `Fired` carries both, and wire method `invocation.register`
   (`Session.register_invocation`) registers a firing made outside a prompt.
 - A fork request may carry a tool list (`Session.fork(tools=)`), enforced on the
-  fork's agent id by turns' tool-list guard; the Claude runner is 0.3.8.
+  fork's agent id by turns' tool-list guard; the Claude runner is 0.3.9. A lapsed
+  round (or a cancel whose stop fails) keeps that list while the fork's agent still
+  runs: it drops only when the agent's own round ends. The runner's tool-call catch
+  counts a fork's tool-list guard too, so a fork agent's call fails closed there as
+  the session's own list does. A fresh fork request may carry a model
+  (`Session.fork(model=)`), which the runner passes to the fresh subagent's spawn.
 - The fork request takes a `name` and a fresh start (`Session.fork(name=, fresh=,
   report=)`): the runner labels the agent with the name and spawns a general
   subagent for a fresh child, drops the engine's notice of a checked child fork's

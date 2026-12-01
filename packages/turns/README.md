@@ -353,10 +353,13 @@ arrives. A nothing-found answer a child delivers (`deliver_nothing_found`) trave
 like any report; with it off, it is only logged.
 
 A child may run as a subagent in its parent's session: the fork request takes a
-`name` for the agent list and may start fresh, with no context. A fork request may
+`name` for the agent list and may start fresh, with no context; a fresh fork may
+carry a model (`Session.fork(model=)`), which its subagent spawn runs on. A fork request may
 carry a tool list (`Session.fork(tools=)`): turns' tool-list guard enforces it on
 that fork's agent id, refusing every call the list does not admit, while the main
-loop keeps its own list. Its round's answer
+loop keeps its own list. That list holds while the fork's agent runs: a round that
+reads lost, or a cancel whose stop fails, leaves it in place until the agent's own
+round ends. Its round's answer
 is its report: the endpoint checks it at the round's end, before the answer is
 returned, sends a refusal back as the next round's text while tries remain, and
 places an accepted answer by its invocation; the runner drops the engine's own

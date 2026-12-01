@@ -452,7 +452,10 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                            f"{harness} offers no fork request for one",
                            _hint_leave_out(name))
     if settings["route"] == "subagent" and rows:
-        unsupported = sorted(set(rows) - FORK_ROWS)
+        runnable = set(FORK_ROWS)
+        if settings["start"] == "fresh":
+            runnable.add("model")
+        unsupported = sorted(set(rows) - runnable)
         if unsupported:
             raise ChildRefused(
                 "child-needs",

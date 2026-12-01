@@ -195,7 +195,8 @@ class Rpc:
                              round_timeout_s=round_timeout_s,
                              name=_opt_str(params, "name"),
                              fresh=_bool(params, "fresh"), report=report,
-                             tools=tuple(tools or ()))
+                             tools=tuple(tools or ()),
+                             model=_opt_str(params, "model"))
         await self._hook("fork", d)
         return self._handed(d)
 

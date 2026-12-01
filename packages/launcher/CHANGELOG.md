@@ -11,9 +11,9 @@
   deliver a nothing-found answer. Library: `api.LaunchRequest.child`,
   `firing.launch_subagent`, `firing.fire_one`.
 - A subagent child's tool limit is enforced on the subagent by turns' tool-list
-  guard, keyed by the fork's agent id; another catalog row on that route is refused,
-  as a subagent has no launch of its own to set it on. Child presets are refused on
-  Codex.
+  guard, keyed by the fork's agent id; a fresh subagent may set `model`, which its
+  spawn runs on. Another catalog row on that route is refused, as a subagent has
+  no launch of its own to set it on. Child presets are refused on Codex.
 - `moxi launcher child NAME` fires one of this session's children by name.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Ending a child because its invocation or parent ended now exits it while its turn is

@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { world } from './world'
 import type { World } from './world'
-import { WARM_UP, cancelFork, checkedForkNotice, checkedForkTurn, forkToolGuard, heldFork, holdCheckedForkNotice, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
+import { WARM_UP, cancelFork, catchRefusesFork, checkedForkNotice, checkedForkTurn, forkToolGuard, heldFork, holdCheckedForkNotice, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
 import type { Fork, ForkEngine } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -86,7 +86,7 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     fork(delivery = 'd1', text = 'recall what we said', roundMs?: number): Promise<void> {
       return runFork(engine, s.forks, delivery, text, roundMs)
     },
-    forkOpts(delivery: string, text: string, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[] }): Promise<void> {
+    forkOpts(delivery: string, text: string, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[]; model?: string }): Promise<void> {
       return runFork(engine, s.forks, delivery, text, undefined, opts)
     },
     /** The endpoint's `fork.continue` line. */
@@ -459,6 +459,28 @@ describe('the fork line through the runner', () => {
     expect(w.got.filter(g => g.path === '/ask/after-tool').map(g => (g.body.call as Json).agentId)).toEqual(['a9'])
   })
 
+  test('a fork agent\'s calls pass through the tool.call hook by its own list', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await w.hello({ guards: [] })
+    await w.line({ op: 'fork.continue', delivery: 'd11', agent_id: 'hookfork1', text: 'go on', tool_list: ['read', 'search'] })
+    w.answers['/ask/guard'] = async (body: Record<string, unknown>) => {
+      const call = body.call as Record<string, unknown>
+      return call.tool === 'Write'
+        ? { ok: true, deny: 'Write is not in this fork\'s tool list', lines: [], broken: [] }
+        : { ok: true, lines: [], broken: [] }
+    }
+    const read = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x', agentId: 'hookfork1' })
+    expect(read.deny).toBeUndefined()
+    const write = await $.tool.call({ tool: 'Write', tool_use_id: 'u2', file_path: '/x', agentId: 'hookfork1' })
+    expect(write).toEqual({ deny: 'Write is not in this fork\'s tool list' })
+    const mainWrite = await $.tool.call({ tool: 'Write', tool_use_id: 'u3', file_path: '/x' })
+    expect(mainWrite.deny).toBeUndefined()
+    expect(w.got.filter(g => g.path === '/ask/guard').map(g => (g.body as Json).guards)).toEqual([['turns.tool-list'], ['turns.tool-list']])
+    expect(w.toolCalls.map(c => c.tool)).toEqual(['Read', 'Write'])
+    await $.turn.complete({ answer: 'found: x', durationMs: 1, isAborted: false, turnId: 'f-t', reason: 'answer', agentId: 'hookfork1' })
+  })
+
   test('the engine\'s notice of a finished round passes through as the engine sent it', async ($: E, on) => {
     const w = world(on)
     await start($)
@@ -521,6 +543,15 @@ describe('a child fork', () => {
     expect(s.reports.at(-1)).toMatchObject({ kind: 'fork.done', answer: 'fresh answer' })
   })
 
+  test('a fresh subagent spawns on its fork request model', async () => {
+    const s = stand()
+    const done = s.forkOpts('d3', 'fresh task', { name: 'freshy', fresh: true, model: 'haiku' })
+    await s.settle()
+    expect(s.spawns).toEqual([{ subagentType: 'general-purpose', prompt: 'fresh task', description: 'freshy', model: 'haiku' }])
+    await s.end('f1', 'fresh answer')
+    await done
+  })
+
   test('a fork with a tool list keys its guard to its agent id', async () => {
     const s = stand({ spawn: { model: 'm', agentId: 'toolfork1' } })
     const done = s.forkOpts('d9', 'recall', { name: 'sub', tools: ['read', 'search'] })
@@ -531,6 +562,22 @@ describe('a child fork', () => {
     await s.end('toolfork1', 'READY')
     await s.end('toolfork1', 'found: x')
     await done
+  })
+
+  test('a lapsed fork keeps its tool-list guard until its own turn ends', async () => {
+    const s = stand({ spawn: { model: 'm', agentId: 'lapsefork1' } })
+    const done = s.forkOpts('d10', 'recall', { name: 'sub', tools: ['read', 'search'] })
+    await s.settle()
+    await s.end('lapsefork1', 'READY')
+    // No answer within the default bound: the round lapses, the agent still runs.
+    await s.advance(120_000)
+    await done
+    expect(forkToolGuard('lapsefork1')?.id).toBe('turns.tool-list')
+    expect(catchRefusesFork([], { tool: 'Write', agentId: 'lapsefork1' })).toBe(true)
+    expect(catchRefusesFork([], { tool: 'Write', agentId: 'someone-else' })).toBe(false)
+    expect(catchRefusesFork([], { tool: 'Write' })).toBe(false)
+    await s.end('lapsefork1', 'a late answer')
+    expect(forkToolGuard('lapsefork1')).toBeNull()
   })
 
   test('the recent turns are read from the session messages, oldest first', async () => {

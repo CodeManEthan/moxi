@@ -276,6 +276,9 @@ class Delivery:
     #: A fork's tool-list entries (turns' one form), enforced on its agent id by the
     #: tool-list guard; empty for a fork with no list.
     tools: tuple[str, ...] = ()
+    #: A fresh fork's model, as its asker set it; None for the agent's own, and for
+    #: every fork (which inherits its parent's).
+    model: str | None = None
 
 
 @dataclass(frozen=True)

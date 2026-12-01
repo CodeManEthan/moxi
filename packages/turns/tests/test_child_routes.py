@@ -262,6 +262,46 @@ def test_a_fork_tool_list_is_enforced_by_agent_id(parent):
         harness.guards.close()
 
 
+def test_a_lapsed_fork_keeps_its_tool_list_until_its_agent_ends(parent):
+    from moxi_turns.guards import ToolCall
+    from moxi_turns.guards.run import GuardRunner
+
+    ep, harness = parent, parent.harness
+    harness.guards = GuardRunner("claude", env={})
+    try:
+        ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
+        d = ep.fork("do it", by="launcher", name="sub", report=dict(SPEC),
+                    tools=("read", "search"))
+        ep.invocations.launched("s1", d.id)
+        _wait_forked(harness)
+        ep.fork_started(d.id, "a1")
+
+        def ask(tool, agent="a1"):
+            call = ToolCall("claude", "s-1", agent, tool,
+                            input={"file_path": "/tmp/x"}, cwd="/tmp", env={})
+            return harness.guards.ask(call, [], step="call").deny
+
+        assert ask("Write") is not None
+        ep.lost(d.id, "gone: the fork did not answer within 120 s")
+        assert ask("Read") is None
+        assert ask("Write") is not None
+        ep.fork_agent_ended("a1")
+        assert ask("Write") is None
+    finally:
+        harness.guards.close()
+
+
+def test_a_fresh_fork_carries_its_model_and_a_fork_does_not(parent):
+    ep, harness = parent, parent.harness
+    fresh = ep.fork("task", by="launcher", name="freshy", fresh=True, model="haiku")
+    _wait_forked(harness)
+    assert harness.forked[-1].model == "haiku"
+    plain = ep.fork("task", by="launcher", name="plain", model="haiku")
+    _wait_forked(harness, 2)
+    assert harness.forked[-1].model is None
+    assert fresh.id != plain.id
+
+
 def test_a_fresh_subagent_is_named_and_fresh(parent):
     ep, harness = parent, parent.harness
     d = ep.fork("task", by="launcher", name="freshy", fresh=True)

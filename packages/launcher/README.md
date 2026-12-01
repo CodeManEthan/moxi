@@ -529,8 +529,9 @@ grant comms refuses, or a launch that fails, ends the firing `launch-failed` wit
 reason, and a grant already made is revoked. A plain fork takes none of the parent's
 children either. Child presets are refused on Codex. A subagent child's tool limit
 is enforced on the subagent by turns' tool-list guard, keyed by the fork's agent id;
-a subagent child is refused when it sets another catalog row, which a subagent has
-no launch of its own to set on.
+a fresh subagent may set `model`, which its spawn runs on, and a subagent child is
+refused when it sets another catalog row, which a subagent has no launch of its own
+to set on.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. Each end runs `moxi

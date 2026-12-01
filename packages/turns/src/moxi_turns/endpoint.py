@@ -1584,7 +1584,7 @@ class Endpoint:
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
              round_timeout_s: float | None = None, name: str | None = None,
              fresh: bool = False, report: object | None = None,
-             tools: tuple[str, ...] = ()) -> Handed:
+             tools: tuple[str, ...] = (), model: str | None = None) -> Handed:
         """Start a fork of the session's main loop with `text` as its task, or a fresh
         subagent (`fresh`) that starts with no context. The fork runs beside the main
         loop's turns and holds no slot: it is handed on at once, whatever turn runs.
@@ -1599,7 +1599,8 @@ class Endpoint:
         with self._lock:
             d = self._new("fork", text, ref, keep=keep, by=by,
                           round_timeout_s=round_timeout_s, name=name, fresh=fresh,
-                          report=report, tools=tuple(tools or ()))
+                          report=report, tools=tuple(tools or ()),
+                          model=model if fresh else None)
             if isinstance(report, Mapping):
                 inv_id = str(report.get("invocation") or "")
                 if inv_id and self.invocations.state(inv_id).get("end") is not None:
@@ -1705,7 +1706,7 @@ class Endpoint:
                                   by=d.spec.by, agent_id=agent,
                                   round_timeout_s=d.spec.round_timeout_s,
                                   name=d.spec.name, fresh=d.spec.fresh, report=spec,
-                                  tools=d.spec.tools)
+                                  tools=d.spec.tools, model=d.spec.model)
                 retry.state = _FORKING
                 retry.handed_at = time.monotonic()
                 self._fork_chain[retry.id] = delivery_id
@@ -2232,17 +2233,27 @@ class Endpoint:
         agent = d.agent
         if not agent or not d.spec.tools:
             return
+        self._clear_fork_tools_for_agent(agent)
+
+    def _clear_fork_tools_for_agent(self, agent_id: str) -> None:
         guards = getattr(self.harness, "guards", None)
         clearer = getattr(guards, "clear_fork_list", None)
         if clearer is not None:
-            clearer(agent)
+            clearer(agent_id)
+
+    def fork_agent_ended(self, agent_id: str) -> None:
+        """The agent `agent_id`'s own round has ended: drop its fork tool list."""
+        with self._lock:
+            self._clear_fork_tools_for_agent(agent_id)
 
     def _settle(self, d: Handed, *, started=None, ended=None) -> None:
         if started is not None:
             d.started = started
         if ended is not None:
             d.ended = ended
-            if d.spec.kind == "fork":
+            # A lost fork's agent may still be running (its round lapsed, or a
+            # cancel's stop failed), so its list holds until its own round ends.
+            if d.spec.kind == "fork" and not isinstance(ended, Lost):
                 self._clear_fork_tools(d)
         if d.ended is not None and d.state != _DONE:
             d.state = _DONE
