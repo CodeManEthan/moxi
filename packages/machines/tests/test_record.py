@@ -96,6 +96,8 @@ def test_an_ssh_key_on_a_machine_not_reached_is_refused(key):
     ('os = "linux"\nssh = []\n', "machines.m.ssh", "non-empty list"),
     ('os = "linux"\nssh = "ssh"\n', "machines.m.ssh", "non-empty list"),
     ('os = "linux"\nssh = ["ssh", ""]\n', "machines.m.ssh", "non-empty list"),
+    ('os = "linux"\nconnect_timeout_s = nan\n', "machines.m.connect_timeout_s", "above 0"),
+    ('os = "linux"\nconnect_timeout_s = inf\n', "machines.m.connect_timeout_s", "above 0"),
     ('os = "linux"\nconnect_timeout_s = 0\n', "machines.m.connect_timeout_s", "above 0"),
     ('os = "linux"\nconnect_timeout_s = true\n', "machines.m.connect_timeout_s", "above 0"),
     ('os = "linux"\nconnect_timeout_s = "5"\n', "machines.m.connect_timeout_s", "above 0"),

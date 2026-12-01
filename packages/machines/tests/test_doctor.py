@@ -77,6 +77,18 @@ def test_the_start_line_row_reads_turns_start_list():
     assert row.fix == "moxi config set turns start.order --add machines"
 
 
+def test_the_start_line_row_names_the_turns_doctor_when_turns_is_broken(monkeypatch):
+    write_record(BOX)
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        types.SimpleNamespace(state=modules.BROKEN, reason="its entry does not load",
+                              api=None)
+        if name == "turns" else real(name, **kw)))
+    row = by_name()["start line"]
+    assert row.state == "warn" and "turns is broken" in row.detail
+    assert row.fix == "moxi doctor turns"
+
+
 def test_the_start_line_row_is_off_without_turns(monkeypatch):
     write_record(BOX)
     write_order(["comms"])

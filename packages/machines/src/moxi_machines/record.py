@@ -24,6 +24,7 @@ A name follows the core's portable-name rule (`moxi.names.portable_fault`) and i
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -192,7 +193,8 @@ def machine(file, name: str, table: object) -> Machine:
                       "leave it out")
     timeout_s = table.get("connect_timeout_s", DEFAULT_TIMEOUT_S)
     if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
-            or timeout_s <= 0):
+            or timeout_s <= 0
+            or (isinstance(timeout_s, float) and not math.isfinite(timeout_s))):
         raise _refuse(file, f"{where}.connect_timeout_s",
                       f"is {timeout_s!r}, not a number of seconds above 0",
                       f"moxi machines set {name} --connect-timeout-s 10, or leave it out")

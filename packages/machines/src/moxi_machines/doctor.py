@@ -11,7 +11,8 @@ No row reaches a machine or writes anything; `moxi machines check` asks the mach
   ssh.
 - start line: with turns installed and a machine recorded, `ok` when turns' start plan
   holds machines; `warn` when it doesn't, naming the command that puts it on the list.
-  `off` without turns or without a machine.
+  With turns installed but broken, `warn` naming `moxi doctor turns`. `off` without
+  turns or without a machine.
 """
 
 from __future__ import annotations
@@ -89,6 +90,11 @@ def _start(machines) -> Row:
         return Row(MODULE, "start line", "off",
                    "turns is not installed, so no session's start names your machines",
                    needs=TURNS)
+    if turns.state != modules.PRESENT:
+        why = turns.reason or f"turns is {turns.state}"
+        return Row(MODULE, "start line", "warn",
+                   f"turns is broken ({why}), so no session sees your machines",
+                   "moxi doctor turns")
     plan = turns.api.start_plan(PLAN_HARNESS)
     if any(e.name == MODULE for e in plan.entries):
         return Row(MODULE, "start line", "ok", "on turns' start list")

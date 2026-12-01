@@ -115,7 +115,7 @@ never waits on a prompt or a stuck connection.
 ```
 build-box: answers in 1.4 s: Linux, posix shell, moxi 0.1.12
 win-test: answers in 2.6 s: Windows, PowerShell, no Moxi at 'moxi': ...
-old-box: doesn't answer: ssh: connect to host old-box port 22: Connection timed out (10 s); fix: check that ssh old-box works here with no prompt, or moxi machines set old-box --host <host>
+old-box: doesn't answer: ssh could not reach old-box: ssh: connect to host old-box port 22: Connection timed out; fix: check that ssh old-box works here with no prompt, or moxi machines set old-box --host <host>
 mac-b: answers in 1.1 s, but differs from the record: its system is linux, the record says macos; fix: moxi machines set mac-b --os linux
 ```
 
@@ -186,8 +186,9 @@ and how to take it off. A marker in machines' state directory says the step has 
 then on the list is yours, and later installs and upgrades leave it alone, whether you
 took `machines` off, wrote a new list without it, or installed turns after machines. When
 turns' config doesn't read, the step leaves the list alone, names `moxi doctor turns`, and
-the next install tries again. `moxi uninstall machines --purge` removes the marker, so the
-next install counts as a first one.
+the next install tries again. `moxi uninstall machines --purge` asks before removing the
+marker, because it can't be rebuilt: say yes and the next install counts as a first one;
+a no keeps it.
 
 To put machines on the list at any time:
 
@@ -206,7 +207,8 @@ moxi config set turns start.order --add machines
   is reached by ssh.
 - `start line`: with turns installed and a machine recorded, whether turns' start list
   holds machines; `warn` with `moxi config set turns start.order --add machines` when it
-  doesn't. `off` without turns or without a machine.
+  doesn't, and `warn` naming `moxi doctor turns` when turns is installed but broken.
+  `off` without turns or without a machine.
 
 ## The library
 
