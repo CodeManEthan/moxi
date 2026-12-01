@@ -220,10 +220,17 @@ export interface AddressLine {
 }
 
 /** An act of an agent row: `Reply` writes to the asker's own address and answers its oldest
- * `owed` message; `Message` writes to the lead. */
+ * `owed` message; `Message` writes to the lead; `Launch` opens Home's box on the name. */
 export type Act =
   | { kind: "reply"; to: string; message_id: string }
-  | { kind: "message"; to: string };
+  | { kind: "message"; to: string }
+  | { kind: "launch" };
+
+/** The route that opens Home's box on `name`. Launcher owns the address; this is the path
+ * the page asks the shell to open. */
+export function launchRoute(name: string): string {
+  return `box/name/${encodeURIComponent(name)}`;
+}
 
 /** One agent row. */
 export interface AgentRow {
@@ -276,6 +283,9 @@ export interface Options {
   when?: (at: number) => string;
   /** The cache module is installed: without it, held mail reads `not read yet`. */
   hasCache: boolean;
+  /** Home's box opens from the page: launcher is installed and the page is not on the phone.
+   * A name with mail and no session then offers `Launch`. */
+  opensBox?: boolean;
   /** Each address's running launch, with launcher installed; null without it. */
   launched?: ReadonlyMap<string, Launched> | null;
   /** The address the open box writes to while it holds a Send's answer: its name stays a
@@ -427,6 +437,7 @@ interface Words {
   now: number;
   when: (at: number) => string;
   hasCache: boolean;
+  opensBox: boolean;
 }
 
 /** A case's fact and line two, for a name whose addresses are `addresses`, whose lead is
@@ -521,14 +532,17 @@ function linesOf(addresses: readonly Address[], lead: Address, full: ReadonlySet
   return out;
 }
 
-/** The acts of a row, in the order they are drawn. */
-function actsOf(kind: Case | null, addresses: readonly Address[], lead: Address): Act[] {
+/** The acts of a row, in the order they are drawn. `Launch` leads when Home's box opens from
+ * the page, the row's top case is mail and no address of the name is bound to a session. */
+function actsOf(kind: Case | null, addresses: readonly Address[], lead: Address, opensBox: boolean): Act[] {
   const message: Act = { kind: "message", to: lead.qualified };
+  const launch: Act[] = opensBox && kind === "mail" && addresses.every((address) => !address.bound)
+    ? [{ kind: "launch" }] : [];
   if (kind === "owed") {
     const oldest = addresses.flatMap((address) => address.owed).sort((a, b) => a.at - b.at)[0];
     return [{ kind: "reply", to: oldest.author, message_id: oldest.message_id }, message];
   }
-  return [message];
+  return [...launch, message];
 }
 
 /** Line one's dim words for the lead: comms' own words for its binding when its kind says what
@@ -560,7 +574,7 @@ function rowOf(name: string, addresses: Address[], full: ReadonlySet<string>, as
     where: whereOf(lead),
     fact: top.fact, line: top.line,
     note: { second: note, lines },
-    acts: actsOf(first, addresses, lead),
+    acts: actsOf(first, addresses, lead, words.opensBox),
   };
 }
 
@@ -618,7 +632,8 @@ function sentBy(row: RosterRow): string | null {
  * `options.keep` is a row whatever it meets.
  */
 export function agentsOf(roster: PageRoster, mail: MailState | null, options: Options): Agents {
-  const words: Words = { now: options.now, when: options.when ?? LOCAL.time, hasCache: options.hasCache };
+  const words: Words = { now: options.now, when: options.when ?? LOCAL.time, hasCache: options.hasCache,
+                         opensBox: options.opensBox === true };
   const kept = mail !== null && mail.state === "up" ? mail : null;
   const keep = options.keep ?? null;
   const names = gather(roster, kept, options.launched ?? null, keep);

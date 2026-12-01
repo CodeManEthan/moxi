@@ -127,7 +127,7 @@ def test_the_package_requires_the_core_and_turns_and_codex_is_an_extra():
     """turns is required: it is the one way into a harness session. The MCP SDK is too:
     comms' tools are how a session's model sends, served on uvicorn."""
     project = PYPROJECT["project"]
-    assert project["dependencies"] == ["moxi>=0.1.12,<0.2", "moxi-turns>=0.2.5,<0.3",
+    assert project["dependencies"] == ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.5,<0.3",
                                        "keyring>=25", "psutil>=5.9", "mcp>=2.3,<3",
                                        "uvicorn>=0.54,<1"]
     assert [d.split(">")[0] for d in project["optional-dependencies"]["codex"]] == \
@@ -152,6 +152,27 @@ def test_comms_registers_its_listener_with_turns():
     assert group == {"comms": "moxi_comms.listeners"}
 
 
+def test_comms_registers_its_report_route_as_session():
+    """turns picks the report route named `session`; comms' entry there is its route
+    object, which has the two calls turns makes."""
+    import inspect
+
+    from moxi import modules
+
+    from moxi_comms import grants
+
+    group = PYPROJECT["project"]["entry-points"]["moxi.turns.report_routes"]
+    assert group == {"session": "moxi_comms.grants:ROUTE"}
+    chosen = [ep for ep in modules.extensions("moxi.turns.report_routes")
+              if ep.name == "session"]
+    assert len(chosen) == 1
+    route = chosen[0].load()
+    assert route is grants.ROUTE
+    assert list(inspect.signature(route.claim).parameters) == ["grant"]
+    assert list(inspect.signature(route.deliver).parameters) == [
+        "claim", "invocation", "text"]
+
+
 def test_the_config_schema_ships_in_the_package():
     assert PYPROJECT["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == \
         ["src/moxi_comms"]
@@ -164,7 +185,22 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert module.SETTINGS == "settings.toml"
     assert set(module.OPTIONAL) == set(PYPROJECT["project"]["optional-dependencies"])
     assert module.GATED == {"moxi-comms-codex": "codex"}
-    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset({2, 3, 4})
+    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset({2, 3, 4, 5})
+    assert module.RESERVED_NAMES == ["comms-notices"]
+
+
+def test_the_launcher_extra_describes_both_interfaces_once():
+    tree = ast.parse((SOURCE / "module.py").read_text())
+    optional = next(node.value for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "OPTIONAL"
+                            for target in node.targets))
+    launcher_keys = [key for key in optional.keys
+                     if isinstance(key, ast.Constant) and key.value == "launcher"]
+    assert len(launcher_keys) == 1
+    description = module.OPTIONAL["launcher"]
+    assert "interface 4" in description and "Headless turn outcomes" in description
+    assert "interface 2" in description and "grant" in description
 
 
 def test_internal_env_is_the_wrapper_wiring_the_secrets_step_and_the_test_seam():

@@ -10,7 +10,9 @@ what a flow and a project table may hold is checked here.
 
 A setting is read for a round or for a build. `round_setting` reads one of `ROUND_KEYS`
 for the round's home project; `build_setting` reads one of `BUILD_KEYS` for the build's
-repo. Each takes the project's own table first, then `defaults`.
+repo. Each takes the project's own table first, then `defaults`, except `brief`, whose
+`defaults` lines come first and the project's own after them: a project's brief adds
+to the lines every build carries, it doesn't replace them.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
@@ -109,6 +111,8 @@ def check(settings):
                       settings["defaults.disposable"])
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
+    _check_batches_at_once(settings.file, "defaults.batches_at_once",
+                           settings["defaults.batches_at_once"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
     _check_lanes(settings.file, settings["lanes"])
@@ -137,7 +141,7 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
-              "private_files", "generated_files")
+              "private_files", "generated_files", "batches_at_once")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -176,7 +180,7 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None, "ci": None, "finish": DEFAULT_FINISH,
                  "shared_paths": (), "drift_ignore": (), "keep_branch": False, "lock_ref": None,
-                 "brief": (), "private_files": (), "generated_files": None}
+                 "private_files": (), "generated_files": None}
 
 #: The keys of a project's `generated_files` table: the globs of the paths its commands
 #: write, the command lines that remake them, and how long all of them together may run.
@@ -197,9 +201,12 @@ def round_setting(settings, project: str, key: str):
 def build_setting(settings, repo: str, key: str):
     """The value of `key`, one of `BUILD_KEYS`, for a build in the project `repo`: the
     project's own, else the `defaults` value, else what the key reads when unset.
-    `finish` is the list of actions with each one's `id` filled in."""
+    `finish` is the list of actions with each one's `id` filled in. `brief` is the
+    `defaults` lines, then the project's own."""
     if key not in BUILD_KEYS:
         raise KeyError(f"{key!r} is not a setting read for a build")
+    if key == "brief":
+        return [*settings["defaults.brief"], *project_table(settings, repo).get(key, ())]
     value = _setting(settings, repo, key)
     return finish_actions(value) if key == "finish" else value
 
@@ -352,6 +359,9 @@ def _check_project(file, name, table) -> None:
         _check_director(file, f"{key}.director", table["director"])
     if "disposable" in table:
         _check_disposable(file, f"{key}.disposable", table["disposable"])
+    if "batches_at_once" in table:
+        _check_batches_at_once(file, f"{key}.batches_at_once",
+                               table["batches_at_once"])
     if "dir" in table:
         _check_dir(file, f"{key}.dir", name, table["dir"])
 
@@ -412,6 +422,12 @@ def _check_at_once(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
                           "give how many runs may hold the check lock at once: 1, or 2 "
                           "where two checks fit in memory")
+
+
+def _check_batches_at_once(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
+                          "give how many merge-queue batches may run at once: 1 or more")
 
 
 def _check_need(file, where, value) -> None:
@@ -915,7 +931,11 @@ def _unclosed(part: str) -> bool:
 
 #: The keys of `ci`.
 _CI_KEYS = ("workflows", "local", "remote", "ref", "full_ref", "status", "ids", "jobs",
-            "status_timeout_s")
+            "status_timeout_s", "reach")
+#: The keys of `ci.reach`.
+_REACH_KEYS = ("command", "timeout_s")
+#: How long a `reach` command may run when its table leaves `timeout_s` out, in seconds.
+REACH_TIMEOUT_S = 300
 #: The keys of a `ci.workflows` entry written as a table.
 _WORKFLOW_KEYS = ("path", "jobs", "matrix", "pick", "reads_candidates", "stands_for")
 
@@ -972,6 +992,51 @@ def _check_ci(file, where, value) -> None:
         if key in value:
             flows.check_argv(file, f"{where}.{key}", value[key])
     flows.check_timeout(file, f"{where}.status_timeout_s", value.get("status_timeout_s"))
+    if "reach" in value:
+        _check_reach(file, f"{where}.reach", value["reach"])
+
+
+def _check_reach(file, where, value) -> None:
+    """`ci.reach`: the command that names the packages a change reaches, and how long it
+    may run. Absent, a moved target ends a batch as before."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          'write it as { command = "tool {base}", timeout_s = 300 }')
+    for other in value:
+        if other not in _REACH_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of reach",
+                              "remove it; reach takes `command` and `timeout_s`")
+    _check_reach_command(file, f"{where}.command", value.get("command"))
+    if "timeout_s" in value:
+        _check_reach_timeout(file, f"{where}.timeout_s", value["timeout_s"])
+
+
+def _check_reach_command(file, where, command) -> None:
+    """A reach command: one string that splits into words. `{base}` stays as written."""
+    import shlex
+
+    if command is None:
+        raise ConfigError(file, where, "is missing",
+                          'give the command as one string, as command = "tool {base}"')
+    if not isinstance(command, str):
+        raise ConfigError(file, where, "is not a string",
+                          "give the command as one string")
+    try:
+        words = shlex.split(command)
+    except ValueError as exc:
+        raise ConfigError(file, where, f"does not split into words ({exc})",
+                          "close every quote, as you would in a shell") from None
+    if not words:
+        raise ConfigError(file, where, "splits into no words",
+                          "name the command to run")
+
+
+def _check_reach_timeout(file, where, timeout_s) -> None:
+    """A reach time limit: a number of seconds above 0. A bool is not one."""
+    if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+            or timeout_s <= 0):
+        raise ConfigError(file, where, "is not a number of seconds above 0",
+                          "give a number above 0, or leave the key out for 300")
 
 
 def _names_problem(value) -> str | None:
@@ -1128,7 +1193,7 @@ _PROJECT_CHECKS = {
     "shared_paths": _check_strings, "drift_ignore": _check_drift_ignore,
     "keep_branch": _check_bool,
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
-    "brief": _check_strings, "private_files": _check_private_files,
+    "private_files": _check_private_files,
     "generated_files": _check_generated_files,
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}

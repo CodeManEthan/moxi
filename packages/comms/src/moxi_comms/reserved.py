@@ -43,7 +43,8 @@ one comms can't place, may only register a name nobody uses: `session_guard` ref
 `add --take`, `renew` and `remove` before anything is touched.
 
 It runs from the core's `moxi.installs` group (`on_install`, `on_uninstall`), at the
-daemon's start, and in comms' doctor checks. `on_uninstall(module)` reconciles with the
+daemon's start, and in comms' doctor checks. That pass also revokes a granted sender
+whose claim has ended (`grants.py`). `on_uninstall(module)` reconciles with the
 module treated as gone, whatever its package's state: the core calls it after the
 module's teardown and before its package is removed, while it still reads as installed.
 comms' own uninstall frees every name it reserved or a program registered, and removes
@@ -150,6 +151,8 @@ class Result:
     words_freed: list = field(default_factory=list)
     word_conflicts: list = field(default_factory=list)
     word_failed: list = field(default_factory=list)
+    #: Each granted sender this pass revoked: (grant id, name, why).
+    grants_revoked: list = field(default_factory=list)
 
 
 class Refused(Exception):
@@ -271,15 +274,19 @@ def _blocked(conn, name: str) -> str | None:
 # --------------------------------------------------------------------------- reconcile
 
 def reconcile(gone: str | None = None, *, declared=None, words=None, chain=None,
-              env=None, target=None, clock=time.time) -> Result:
+              env=None, target=None, clock=time.time, proc=None, launches=None) -> Result:
     """Bring the `reserved` table in line with the names every installed module but
-    `gone` declares, and the `scoped` table with the words they declare for scoped
-    senders. `declared` (module -> names, or `UNKNOWN` for a module whose names can't be
-    read) stands in for the installed modules' names; `words` (module -> {word:
-    description}) for the group `moxi.comms.scoped_senders`; `chain` for the credential
-    chain the config names. Raises `StoreRefused` with nothing written when comms.db
-    can't be opened for writing."""
-    from . import scoped
+    `gone` declares, the `scoped` table with the words they declare for scoped senders,
+    and the granted senders whose claim has ended. A grant still unclaimed past its
+    bound, one whose claiming process is gone, or one whose launch has ended, is
+    revoked, and its name is free. `declared` (module -> names, or `UNKNOWN` for a
+    module whose names can't be read) stands in for the installed modules' names;
+    `words` (module -> {word: description}) for the group `moxi.comms.scoped_senders`;
+    `chain` for the credential chain the config names. `proc` reads the claiming
+    process, and `launches` answers the launch ids that have ended, or None when it
+    cannot tell, in place of the launcher. Raises `StoreRefused` with nothing written
+    when comms.db can't be opened for writing."""
+    from . import grants, scoped
 
     if declared is None:
         declared = declared_names(gone)
@@ -291,6 +298,10 @@ def reconcile(gone: str | None = None, *, declared=None, words=None, chain=None,
     with _Held(target, env) as conn:
         result = _reconcile(conn, declared, chain, clock)
         scoped.reconcile(conn, words, chain, clock, result)
+        for grant_id, name, why in grants.sweep(conn, clock=clock, proc=proc,
+                                                 launches=launches):
+            result.grants_revoked.append((grant_id, name, why))
+            result.lines.append(f"granted sender {name} revoked: {why}")
         return result
 
 
@@ -398,10 +409,10 @@ def _minted(chain, found: dict) -> set:
 
 
 def renew(name: str, *, chain=None, env=None, target=None, clock=time.time) -> Result:
-    """Mint a fresh token for the reserved name `name` into the first writable step of
-    this process's chain, and commit its hash: the one repair for a token a context
-    can't read. Raises `KeyError` when `name` isn't reserved for a module, and
-    `Refused` when a program registered it (`renew_program` renews that one)."""
+    """Remove the reserved name `name`'s old token from every reachable step, mint a
+    fresh one into the first writable step, and commit its hash. Raises `KeyError` when
+    `name` isn't reserved for a module, and `Refused` when a program registered it
+    (`renew_program` renews that one)."""
     chain = _chain(chain, env)
     result = Result()
     with _Held(target, env) as conn:
@@ -411,24 +422,39 @@ def renew(name: str, *, chain=None, env=None, target=None, clock=time.time) -> R
                           f"moxi comms send-only renew {name}")
         if row is None or row["state"] != ACTIVE:
             raise KeyError(name)
+        unreached = _remove_everywhere(
+            chain, secret_id(name), owner(row["module"]))
         _mint(conn, chain, name, row["module"], clock, result, renew=True)
-    if not result.failed:
-        trace_send(row["module"], name, credential=False, sent=True)
+    if result.failed:
+        return result
+    for where in unreached:
+        result.lines.append(f"{name}: {where} couldn't be reached from here; a copy of "
+                            "the old token there stays, and is refused")
+    trace_send(row["module"], name, credential=False, sent=True)
     return result
 
 
 def renew_word(word: str, *, chain=None, env=None, target=None,
                clock=time.time) -> Result:
-    """Mint a fresh token for `word`, a word one module declares for scoped senders,
-    into the first writable step of this process's chain, and commit its hash: the
-    repair for a word token a context can't read. Raises `KeyError` when no one module
+    """Remove `word`'s old token from every reachable step, mint a fresh one into the
+    first writable step, and commit its hash. Raises `KeyError` when no one module
     declares `word`."""
     from . import scoped
 
     chain = _chain(chain, env)
     result = Result()
     with _Held(target, env) as conn:
+        row = scoped.word_row(conn, word)
+        if row is None or row["state"] != scoped.ACTIVE:
+            raise KeyError(word)
+        unreached = _remove_everywhere(
+            chain, scoped.secret_id(word), owner(row["module"]))
         scoped.renew(conn, chain, word, clock, result)
+    if result.word_failed:
+        return result
+    for where in unreached:
+        result.lines.append(f"{word}: {where} couldn't be reached from here; a copy of "
+                            "the old token there stays, and is refused")
     return result
 
 
@@ -441,9 +467,10 @@ INSIDE, UNPLACED = "inside", "unplaced"
 
 def session_place(proc=None) -> str | None:
     """Where this process stands against the live sessions, walked as the daemon walks a
-    sender under a send-only name: `INSIDE` a live session, `UNPLACED` when its ancestry
-    can't be read up to a process with no parent, or None outside every session. Reads
-    the claim files only, so it answers with the daemon down."""
+    sender under a send-only name: `INSIDE` a live session, `UNPLACED` when a live process
+    can't be read, or None outside every session. A gone parent, or one that started after
+    its child, is the top of the walk. Reads the claim files only, so it answers with the
+    daemon down."""
     from . import claimfile, membership
 
     try:
@@ -520,6 +547,11 @@ def register(name: str, *, take: bool = False, chain=None, env=None, target=None
             raise Refused(f"{name} has the form of a scoped sender of the word "
                           f"{form.word}, which {' and '.join(scoped.declarers(form.row))} "
                           "declares: no program registers it")
+        from . import grants
+
+        held_grant = grants.lookup(conn, name)
+        if held_grant is not None:
+            raise Refused(grants.register_refusal(held_grant))
         why = _blocked(conn, name)
         if why:
             raise Refused(f"{name} can't be registered: {why}")
@@ -583,7 +615,8 @@ def renew_program(name: str, *, chain=None, env=None, target=None,
             if row["state"] == ACTIVE:
                 raise Refused(f"{module_words(row)}: moxi comms reserved renew {name}")
             raise Refused(f"{module_words(row)}: no token sends under it")
-        unreached = _remove_everywhere(chain, name)
+        unreached = _remove_everywhere(
+            chain, program_secret_id(name), program_owner())
         token = _secrets.token_urlsafe(32)
         try:
             step = chain.put(program_secret_id(name), token, owner=program_owner())
@@ -631,7 +664,7 @@ def remove_program(name: str, *, chain=None, env=None, target=None,
             _free_row(c, name, stamp(clock()))
     result.freed.append((name, None))
     result.lines.append(f"{name} removed: it is an ordinary name again")
-    for where in _remove_everywhere(chain, name):
+    for where in _remove_everywhere(chain, program_secret_id(name), program_owner()):
         result.lines.append(f"{name}: {where} couldn't be reached from here; a copy of "
                             "its token there stays, and sends nothing")
     trace_send(None, name, credential=False, sent=True, holder=PROGRAM_HOLDER)
@@ -646,17 +679,18 @@ def _not_registered(name: str, row) -> str:
             f"{name}")
 
 
-def _remove_everywhere(chain, name: str) -> list[str]:
-    """Remove the token of `name`, a program's send-only name, from every step of
-    `chain` that holds it. Returns the steps that couldn't be reached, in a sentence's
-    words: a keychain with no usable backend, and a step that broke."""
+def _remove_everywhere(chain, secret_id: str, holder) -> list[str]:
+    """Remove `secret_id` for `holder` from every step of `chain` that holds it.
+
+    Returns the steps that couldn't be reached, in a sentence's words: a keychain with
+    no usable backend, and a step that broke.
+    """
     from .secrets import STEP_KEYCHAIN, SecretStepFailed
 
-    sid, holder = program_secret_id(name), program_owner()
     unreached = []
     for step in getattr(chain, "steps", (chain,)):
         try:
-            if step.delete(sid, owner=holder):
+            if step.delete(secret_id, owner=holder):
                 continue
         except SecretStepFailed as exc:
             unreached.append(f"the {step.name} step ({exc})")
@@ -1044,10 +1078,13 @@ def _say(lines) -> None:
 
 # --------------------------------------------------------------------------- doctor
 
-def doctor_rows(env=None, *, declared=None, words=None, chain=None) -> list:
+def doctor_rows(env=None, *, declared=None, words=None, chain=None, proc=None,
+                launches=None) -> list:
     """comms' doctor rows about reserved names: reconcile first (which catches a module
-    installed before comms, and a store restored from a backup), then one row per name
-    that isn't reserved as declared, and per reserved token this process can't read."""
+    installed before comms, a store restored from a backup, and a granted sender whose
+    claim has ended), then one row per name that isn't reserved as declared, per
+    reserved token this process can't read, and per granted sender the reconcile
+    revoked."""
     from moxi.doctor import Row
 
     from .store import StoreRefused, zero_two_files
@@ -1057,7 +1094,8 @@ def doctor_rows(env=None, *, declared=None, words=None, chain=None) -> list:
         # reconciles then.
         return []
     try:
-        result = reconcile(declared=declared, words=words, chain=chain, env=env)
+        result = reconcile(declared=declared, words=words, chain=chain, env=env,
+                           proc=proc, launches=launches)
     except StoreRefused as exc:
         return [Row(MODULE, "reserved", "warn", f"reserved names weren't checked: "
                     f"{exc.reason}")]
@@ -1076,6 +1114,9 @@ def doctor_rows(env=None, *, declared=None, words=None, chain=None) -> list:
             for word, module, why in result.word_failed]
     out += token_rows(env=env, chain=chain)
     out += _scoped_rows(env, _chain(chain, env))
+    out += [Row(MODULE, "granted", "ok",
+                f"{name} was revoked ({why}), so the name is free")
+            for _grant_id, name, why in result.grants_revoked]
     return out
 
 

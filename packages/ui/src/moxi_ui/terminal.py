@@ -22,7 +22,9 @@ place under both. Otherwise it returns the one line to refuse with:
 - a program of `programs` (`{name: why}`, programs whose absence would let the act do what
   the terminal's run refuses) that the record's `PATH` finds and this process's doesn't.
   A program found here and not by the terminal is let through: the act then runs a check
-  the terminal skipped, so it refuses more, never less.
+  the terminal skipped, so it refuses more, never less. Where Moxi writes the shell's PATH
+  into its unit, the fix for PATH is `moxi install ui` typed in the person's own terminal;
+  other variables keep `where()`'s place and step.
 
 The line's fix names every variable that `places` read under either mapping whose value
 differs between them, with the terminal's value, so setting all of them in one step makes
@@ -47,6 +49,10 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import PurePath
 
 Places = Callable[[Mapping[str, str]], Mapping[str, "str | os.PathLike[str]"]]
+
+#: The step that records the terminal's PATH in the browser shell's unit and restarts it.
+INSTALL_UI_STEP = ("type moxi install ui in your own terminal: it writes that terminal's "
+                   "PATH into the browser shell's unit and restarts the shell")
 
 
 class Where(namedtuple("Where", ("place", "step"))):
@@ -179,8 +185,15 @@ def check(places: Places, *, programs: Mapping[str, str] | None = None,
             problems.append(program_missing(name, why))
     if not problems:
         return None
-    sets, takes = _fix(read, there_env, here, givers, missing, is_windows=windows)
-    return _with_anchor(fix(problems, sets, takes, for_page=for_page), anchor=anchor, for_page=for_page)
+    writes = bool(missing) and _writes_path()
+    sets, takes = _fix(read, there_env, here, givers, missing, is_windows=windows,
+                       writes_path=writes)
+    return _with_anchor(
+        fix(problems, sets, takes, for_page=for_page,
+            path_step=INSTALL_UI_STEP if writes else None),
+        anchor=anchor,
+        for_page=for_page,
+    )
 
 
 # -- the comparison --------------------------------------------------------------------------
@@ -231,11 +244,12 @@ def _giver(path: str, noting: Noting, *, is_windows: bool) -> str | None:
 
 
 def _fix(read: list[str], terminal: Noting, here: Noting, givers: set[str],
-         missing: list[str], *, is_windows: bool) -> tuple[list[str], list[str]]:
+         missing: list[str], *, is_windows: bool,
+         writes_path: bool = False) -> tuple[list[str], list[str]]:
     """The fix's words: each name read whose value differs, set to the terminal's value or
     taken out; a name that gave a relative path, set to a full path when the terminal's
     own value is relative (even when the two agree); `PATH` with each missing program's
-    folder on it, last."""
+    folder on it, last, unless Moxi writes PATH into the shell's unit."""
     sets, takes = [], []
     for name in read:
         if name in ("PATH", "PATHEXT") and missing:
@@ -251,8 +265,34 @@ def _fix(read: list[str], terminal: Noting, here: Noting, givers: set[str],
             sets.append(to_empty(name))
         else:
             sets.append(to_value(name, there))
-    sets += [path_with(program) for program in missing]
+    if not writes_path:
+        sets += [path_with(program) for program in missing]
     return sets, takes
+
+
+def _writes_path() -> bool:
+    """Whether Moxi writes the shell's PATH into its unit: always on macOS, on Linux
+    when the person's environment.d sets none, and during the transition from a written
+    override to environment.d. Then `where()` cannot change its PATH."""
+    try:
+        from moxi import units
+
+        backend = units.backend()
+        if backend is None:
+            return False
+        if units.path_source() is None:
+            return True
+        if backend != "systemd":
+            return False
+
+        def unavailable(*args, **kwargs):
+            raise OSError("the written unit check does not read the supervisor")
+
+        written = units.search_path("ui", "shell", runner=unavailable)
+        return (written.value is not None
+                and written.source == "the unit file, from your terminal record")
+    except Exception:  # noqa: BLE001 - an unavailable core answer keeps the ordinary fix
+        return False
 
 
 def _windows() -> bool:
@@ -315,12 +355,19 @@ def path_with(program: str) -> str:
 
 
 def fix(problems: Iterable[str], sets: list[str], takes: list[str], *, for_page: bool,
-        platform: str | None = None) -> str:
+        platform: str | None = None, path_step: str | None = None) -> str:
     """The difference line: `problems` joined, then the fix that sets every name in `sets`
     (already worded) and takes every name in `takes` out of the browser shell's
-    environment. With neither, no variable places it differently."""
+    environment. With neither, no variable places it differently. `path_step` gives PATH
+    its own step instead of changing the shell's stored environment."""
     said = "; ".join(problems) + ". "
     if not sets and not takes:
+        if path_step:
+            if for_page:
+                return said + f"{_capital(path_step)}; or run the command in a terminal."
+            return (said + "The browser page refuses to write while its shell differs from "
+                    "the last run in a terminal; to give the browser shell the terminal's "
+                    f"PATH, {path_step}.")
         if for_page:
             return said + ("No variable places it differently here, so run the command "
                            "in a terminal.")
@@ -330,10 +377,14 @@ def fix(problems: Iterable[str], sets: list[str], takes: list[str], *, for_page:
     place, step = where(platform)
     action = _action(sets, takes, place)
     if for_page:
+        if path_step:
+            return (said + f"{_capital(action)}, then {step}; for PATH, {path_step}; or run "
+                    "the command in a terminal.")
         return said + f"{_capital(action)}, then {step}; or run the command in a terminal."
-    return (said + "The browser page refuses to write while its shell differs from the "
+    line = (said + "The browser page refuses to write while its shell differs from the "
             f"last run in a terminal; to give the browser shell the terminal's values at "
             f"every login, {action}, then {step}.")
+    return line + (f" For PATH, {path_step}." if path_step else "")
 
 
 def _action(sets: list[str], takes: list[str], place: str) -> str:

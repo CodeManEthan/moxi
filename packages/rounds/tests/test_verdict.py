@@ -519,7 +519,7 @@ def test_a_stage_whose_build_was_dropped_is_taken_out(round_dir):
 
 def test_only_what_still_stands_is_applied(round_dir):
     taken_away(round_dir)
-    ruling.rule(ROUND, item="Q1", text="They follow the settings.",
+    ruling.rule(ROUND, item="Q1", text="They follow the settings.", said="the operator's words",
                 record="comms:1234567", by="planner")
     ruling.rule(ROUND, item="unstage:B4", record="comms:1234567", by="planner")
     ruling.rule(ROUND, item="unafter:B3=B1", record="comms:1234567", by="planner")
@@ -551,7 +551,7 @@ def test_a_hold_a_verdict_made_smaller_stays_so_when_an_earlier_ruling_is_taken_
 def test_a_question_a_design_declared_reads_as_open_again_when_its_answer_is_taken_back(
         round_dir):
     fold(round_dir, question("Q1", blocks='["B1"]'), stage("B1"))
-    ruling.rule(ROUND, item="Q1", text="They follow the settings.",
+    ruling.rule(ROUND, item="Q1", text="They follow the settings.", said="the operator's words",
                 record="comms:1234567", by="planner")
     assert questions.find(folded(round_dir), "Q1").state == questions.RULED
 
@@ -1032,6 +1032,26 @@ def test_a_build_report_is_recorded_against_the_head_it_read(built):
     assert "gate 2, findings: finding B1.L1: major, open: a line is unclear" in done.waits
 
 
+def test_a_publishable_build_report_with_open_notes_is_refused_at_each_note(built):
+    round_dir, _repo, tree = built
+    path = of_build(round_dir, tree.rev(), "publishable", findings=[
+        finding("L1", "note"),
+        finding("L2", "note", text="an explanation is missing"),
+    ])
+
+    with pytest.raises(BadBlock) as refused:
+        record(path)
+
+    assert [one.what for one in refused.value.problems] == [
+        "the publishable build report leaves the note L1 open",
+        "the publishable build report leaves the note L2 open",
+    ]
+    assert {one.fix for one in refused.value.problems} == {
+        "have the checker mark it no-action and give the reason in the report, mark it "
+        "fixed, or raise its severity"
+    }
+
+
 def test_a_head_under_the_tip_is_recorded_after_the_branch_moved(built):
     round_dir, _repo, tree = built
     read = tree.rev()
@@ -1203,7 +1223,7 @@ def traced(opened, write_config):
         """)
     round_dir = opened()
     ruling.rule(ROUND, record="comms:1234567", by="planner",
-                text="Agent-read times follow the settings.")
+                text="Agent-read times follow the settings.", said="the operator's words")
     fold(round_dir)
     return round_dir
 
