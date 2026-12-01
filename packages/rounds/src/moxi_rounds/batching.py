@@ -118,24 +118,26 @@ member finishes, as it does when `C` is already on the target.
 **Red** (`red`): a candidate whose CI reads red, or whose `ci.local` failed, has its
 failed jobs rerun once (`ci.local` run again for `local`); green then lands. Still red,
 its failures are listed (`failures.of_run`, the local job as `local`). With two or more
-members and no target run already known red, the lander ranks test ids against exact
-changed paths and each member's recorded `ci.reach`. One implicated member ends the
-parent as `diagnosing`: the rest are built together first and the suspect alone second.
-No implicated member, or several, ends it as `each-alone` and builds one source group
-per member. A job with no test id names nobody. Every group requests the target's full
-run at its own base when built.
+members, while the target's full run at `M` is not yet read green or red and main is not
+known red, the lander ranks test ids against exact changed paths and each member's
+recorded `ci.reach`. One implicated member ends the parent as `diagnosing`: the rest
+are built together first and the suspect alone second. No implicated member, or
+several, ends it as `each-alone` and builds one source group per member. A job with no
+test id names nobody. Every group requests the target's full run at its own base when
+built.
 
-For one member, or when a target run is already known red, the failures are compared
-with the target's full run at `M` (`target_failures`) and, for a local failure, one
-`ci.local` run at `M`. An ordinary candidate requests that comparison only after its
-rerun stays red. Once requested, it remains wanted even if the target moves. A
-comparison records each failure as target-own, new or not compared. Target-own
-failures are excused. A new lone failure builds one confirmation candidate; only a new
-failure after that candidate's rerun and its own base comparison ejects the member. A
-not-compared or unavailable lone comparison ends the batch and holds the member aside,
-out of running batches and queue selection. A later hand-started target run or a lead's
-finish or leave releases that hold. With two or more members, new failures are ranked;
-when none is new, the not-compared failures are ranked instead.
+For one member, or when the target's full run at `M` is already read (green or red), or
+main is known red, the failures are compared with the target's full run at `M`
+(`target_failures`) and, for a local failure, one `ci.local` run at `M`. An ordinary
+candidate requests that comparison only after its rerun stays red. Once requested, it
+remains wanted even if the target moves. A comparison records each failure as
+target-own, new or not compared. Target-own failures are excused. A new lone failure
+builds one confirmation candidate; only a new failure after that candidate's rerun and
+its own base comparison ejects the member. A not-compared or unavailable lone comparison
+ends the batch and holds the member aside, out of running batches and queue selection. A
+later hand-started target run or a lead's finish or leave releases that hold. With two
+or more members, new failures are ranked; when none is new, the not-compared failures
+are ranked instead.
 
 A red stacked batch reruns and lists its failures, then waits while its batch below still
 runs. If the lower batch lands by fast-forward, `M` is the target and the red path above
