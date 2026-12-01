@@ -483,10 +483,10 @@ def test_room_is_on_usage_interface_6():
     from moxi_usage import api, module
     from moxi_usage import windows as window_names
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7}
     found = modules.load("usage", interface=6)
     assert found.ok and found.api is api
-    assert not modules.load("usage", interface=7).ok
+    assert modules.load("usage", interface=7).ok
     assert api.room is limits.room
     assert api.windows is window_names.windows
     assert api.rule is limits.rule and api.check_rule is limits.check_rule

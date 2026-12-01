@@ -11,9 +11,11 @@ import os
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from connector_kit import API, HOST, call, call_async, make_root, token
+from moxi_dev.testing import assert_no_raw_times, time_settings
 from notes_kit import add_project, configure, no_projects, repo
 
 if not HOST.ok:
@@ -446,26 +448,44 @@ def test_a_newest_older_than_an_hour_isnt_compared(root, tool):
     assert len(_notes(root)) == 2
 
 
+def _near(at: datetime, now: datetime, clock: str) -> str:
+    """`at` as `near` shows it from `now` in `now`'s zone, for a time today or tomorrow,
+    built here rather than by `moxi.times`."""
+    at = at.astimezone(now.tzinfo)
+    hour = f"{at:%H}" if clock == "24-hour" else str(at.hour % 12 or 12)
+    text = f"{hour}:{at:%M}" + ("" if clock == "24-hour" else
+                                (" AM" if at.hour < 12 else " PM"))
+    return text if at.date() == now.date() else f"{at:%a %b} {at.day} {text}"
+
+
 @pytest.mark.parametrize("with_request", [True, False])
-@pytest.mark.parametrize("one_title", [True, False])
+@pytest.mark.parametrize("one_title, clock", [(True, "12-hour"), (False, "24-hour")])
 def test_the_91st_handoff_of_an_hour_is_refused_whatever_it_says(root, tool, with_request,
-                                                                   one_title):
+                                                                   one_title, clock):
+    time_settings("Asia/Kolkata", clock)
+    zone = ZoneInfo("Asia/Kolkata")
     filed = _fill_hour(root, handoff.HANDOFFS_PER_HOUR,
                        title="Startup design" if one_title else None)
     args = dict(BASIC) if with_request else {
         k: v for k, v in BASIC.items() if k != "request"}
+    before = datetime.now(zone)
     result, logged = _file(tool, {**args, "title": "a new title"})
+    after = datetime.now(zone)
     assert result.refusal == "too-many"
     assert logged["refusal"] == "too-many" and "trigger" not in logged
     frees = min(filed) + timedelta(hours=1)
     if frees.second:
         frees = frees.replace(second=0) + timedelta(minutes=1)
-    assert result.text == handoff.TEXTS["too-many"].format(at=f"{frees:%H:%M}")
+    # The day may turn in Kolkata during the call: either side's text is right then.
+    shown = {_near(frees, before, clock), _near(frees, after, clock)}
+    assert result.text in {handoff.TEXTS["too-many"].format(at=at) for at in shown}
+    at = result.text.split("can be filed at ")[1].split(". Nothing")[0]
     assert result.text == (
         "Not filed: 90 handoffs were filed in the last hour, the most handoff files in an "
         "hour, so a chat may be calling it in a loop; the call log lists each. The next "
-        f"can be filed at {frees:%H:%M} UTC. Nothing is lost by waiting: the next handoff "
+        f"can be filed at {at}. Nothing is lost by waiting: the next handoff "
         "restates everything.")
+    assert_no_raw_times(result.text, clock)
     assert len(_notes(root)) == handoff.HANDOFFS_PER_HOUR
 
 

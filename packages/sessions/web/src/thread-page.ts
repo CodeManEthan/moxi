@@ -5,7 +5,9 @@
 //
 // The head: the link back to the list, the session's name and where it runs, launcher's
 // state of a running launch (its own `state` component, placed beside the name), and
-// `Refresh` on one line; under it the facts, one line each: `Session`; `Now`, turns' turn
+// `Refresh` on one line; a Codex subagent thread or an OpenCode child session also names
+// its parent session there as a link to the parent's page; under it the facts, one line
+// each: `Session`; `Now`, turns' turn
 // and the open questions, which never block it; `Round`, the step of each round the name
 // is on while the session holds it; `Cache`; and `Mail from`, who mailed the name in the
 // newest span, each pressable to its latest message, what it sent and the mail held for
@@ -86,7 +88,7 @@ import {
 import type { Asked, SwitchRow } from "./switcher.ts";
 import { CLOSE } from "./pane.ts";
 import { SessionView } from "./view.ts";
-import { entryView, fmtBytes, headerFields, headingOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
+import { entryView, fmtBytes, headerFields, headingOf, parentOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
 import type { EntryView, Item, Pages, Target } from "./views.ts";
 
 const TAG = "moxi-sessions-thread";
@@ -1245,6 +1247,13 @@ export class SessionThread extends SessionView {
       event.preventDefault();
       navigate("ui", box.route);
     };
+    const parent = answer !== null && target.agent === null && target.harness !== "claude"
+      ? parentOf(answer, target) : null;
+    const openParentHead = (event: MouseEvent): void => {
+      if (parent === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate("sessions", routeOf(parent) + location.search);
+    };
     let name: string | null = null;
     let where: string | null = null;
     let facts = nothing as unknown;
@@ -1316,7 +1325,10 @@ export class SessionThread extends SessionView {
           ? html`<span class="sep" aria-hidden="true">›</span><span class="nm" data-line="name">${name}</span>${where !== null
             ? html`<span class="wh" data-line="where">${where}</span>` : nothing}`
           : plain.mode === "plain" ? html`<span class="sep" aria-hidden="true">›</span><span class="nm"
-            data-line="heading">${headingOf(answer, target)}</span>` : nothing}</span>
+            data-line="heading">${headingOf(answer, target)}</span>` : nothing}${parent !== null
+          ? html`<span class="sep" aria-hidden="true">›</span><span data-line="parent">Parent session: <a
+            href=${`/m/sessions/${routeOf(parent)}${location.search}`} data-action="parent-head"
+            @click=${openParentHead}>${parent.session}</a></span>` : nothing}</span>
           <span class="acts"><span data-part="state"></span>${box !== null
             ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
             <button type="button" data-action="refresh" ?disabled=${feed.reading}
