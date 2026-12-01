@@ -305,7 +305,8 @@ the launch is named by the shipped template and warns, naming the setting.
 
 ## Presets
 
-Presets live in `presets.toml` in the launcher's config directory. Moxi ships none.
+Presets live in `presets.toml` in the launcher's config directory. The launcher ships no
+seat or project presets; installed modules may ship child presets.
 
 ```toml
 [defaults]                     # your defaults for every launch
@@ -497,13 +498,31 @@ both (`child-conflict`) until you save your own table of it; your table of a shi
 name replaces the shipped one whole. `from = "NAME"` starts a child preset from another,
 one level deep, its own keys winning key by key, its `report` table's too.
 
+`moxi launcher presets set child NAME KEY=VALUE ...` writes a user child. Child keys,
+catalog rows and dotted report keys use their declared types, so a list is one TOML list:
+
+```console
+$ moxi launcher presets set child myreviewer from=reviewer \
+    report.to=parent report.tries=2
+child.myreviewer: made
+```
+
+`moxi launcher presets list child` shows each name's origin, whether a user table shadows
+a module's table, its base and attachment count. `moxi launcher presets remove child NAME`
+removes only the user table. If that table shadows a module's child, removal reveals the
+module's table again. A write or removal first checks the complete candidate file; a stale
+edit, bad value, missing base or still-referenced removal changes no bytes.
+
 A child is on for a launch when its name is in the launch's nested tables:
 `[seat.S.child.NAME]` or `[project.P.child.NAME]` for every launch of that preset,
 `[defaults.child.NAME]` for every launch, or `--child NAME` (repeatable) for one launch
 with its saved settings. `--leave-out child.NAME` takes one out. The layers resolve as
 rows do: the saved preset, then `[defaults.child.NAME]`, then the preset's nested table.
 An empty nested table turns the child on as saved. Installing a module that ships a child
-preset turns nothing on.
+preset turns nothing on. An attachment cannot set `from`; inheritance belongs to the
+top-level definition. The page and launcher API can save or detach attachments under
+defaults, seats and project presets. Saving a seat or project may change its flat rows and
+attachments in one locked edit.
 
 A child on for a launch is checked with the launch, and a problem refuses the launch with
 nothing written: an unknown name (`unknown-child`), a key no child takes or a value of
@@ -575,10 +594,13 @@ park leaves a child's slot alone, restore drops its entry, and crash discovery s
 its slot, since nothing brings a child back.
 
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
-where it came from (`user`, or the shipping module); `moxi launcher presets show
+where it came from (`user`, or the shipping module); `moxi launcher presets list child`
+shows the child catalogue alone; `moxi launcher presets show
 child.NAME` prints one resolved, every key at its value, so you can copy a shipped one;
-`moxi launcher presets check` checks each saved child preset and the children each
-preset and `[defaults]` turn on.
+`moxi launcher presets check` checks a definition against each harness where defaults or
+a preset attaches it, and uses the defaults harness for an unattached definition. It also
+checks definitions reached through `from` and the resolved children each preset and
+`[defaults]` turn on.
 
 **Project preset agent names.** With comms installed, a fresh launch of a project preset
 that sets no `identity` (and types no `--identity`) fills the next free comms name from
@@ -1973,9 +1995,9 @@ and the `launcher section` row says so.
 | `moxi launcher log --table runs\|exits\|holds\|declarations\|queue [...]` | the runs (with their events), the exit log, every hold, the declarations, or the run queue's events, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
 | `--declaration ID`, on `run` | the mark `declare` printed for this launch |
-| `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show (with a project preset's agent names) or check the presets |
-| `moxi launcher presets set seat\|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names |
-| `moxi launcher presets remove seat\|project NAME [--json]` | take one preset out of the file |
+| `moxi launcher presets [list [child] \| show NAME \| check] [--json]` | list, show (with a project preset's agent names) or check the presets; `list child` includes origins, shadows and attachment counts |
+| `moxi launcher presets set seat\|project\|child NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names; child reports use dotted keys such as `report.to` |
+| `moxi launcher presets remove seat\|project\|child NAME [--json]` | take one user preset out of the file; removing a child shadow reveals the shipped child |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
 | `moxi launcher catalog [HARNESS] [--json]` | the flag rows this install offers |
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
