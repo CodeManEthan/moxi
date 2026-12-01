@@ -155,7 +155,7 @@ def server_pid() -> int:
     return int(out)
 
 
-def _tmux_quoted(text: str) -> str:
+def tmux_quoted(text: str) -> str:
     """`text` as one word of a tmux command, single-quoted (tmux joins quoted parts)."""
     return "'" + text.replace("'", "'\"'\"'") + "'"
 
@@ -194,7 +194,7 @@ def hook_command(number: int, token: str, state_dir: Path | str | None = None) -
               "printf", _word(_KILLED), *fields, '"$((s-128))";', "else",
               "printf", _word(_NOT_STARTED), *fields, '"$s";', "fi",
               ">>" + _word(str(places.hooks_log(Path(state_dir))))]
-    return "run-shell -b " + _tmux_quoted(
+    return "run-shell -b " + tmux_quoted(
         " ".join(words) + " >/dev/null 2>&1 || { " + " ".join(logged)
         + "; } 2>/dev/null || :")
 
@@ -391,7 +391,7 @@ def _log_failure(args: list[str], exc: Exception) -> None:
 
 __all__ = ["HOOK", "LOCK_WAIT_S", "BOOT_ID", "WINDOW_S", "JOURNAL_TIMEOUT_S",
            "JOURNAL_RETRY_S", "HOOKS_LOG_BYTES", "new_token", "boot_id", "server_id",
-           "server_pid", "hook_command", "set_hook_args", "journal_end",
+           "server_pid", "tmux_quoted", "hook_command", "set_hook_args", "journal_end",
            "read_journal_first", "journal_closed", "server_end", "ended_by_itself",
            "crashed", "write_ended", "main"]
 

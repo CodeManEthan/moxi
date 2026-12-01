@@ -2,6 +2,12 @@
 
 ## 0.1.6 (unreleased)
 
+- Three doctor rows that are `off` because a module is not installed now say which in
+  a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing
+  projects), `git hook` while repo is absent (needing repo), and `module <name>` for an
+  adopted skill whose module is not installed (needing that module; one installed but
+  broken needs none). Their words are unchanged. loadout needs moxi 0.1.10 or later.
+
 - Lines and the page name harnesses from the core harness table, including names added
   or changed in Moxi's settings.
 - The page declares its harness names as a table whose keys are data, so the `ui`
@@ -14,6 +20,9 @@
 
 ## 0.1.5 (unreleased)
 
+- `status`'s line for a failed automatic reinstall shows its time in the core's time
+  settings (`time.zone`, `time.clock`) through `moxi.times`; `--json` keeps the record's
+  UTC stamp. loadout requires `moxi>=0.1.12`.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A project's Codex skills go to `.codex/skills` by default (`project_folders.codex.skills`),
   in place of `.agents/skills`, which other harnesses (Antigravity among them) read too.

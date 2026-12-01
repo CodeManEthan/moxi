@@ -172,12 +172,15 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
         assert (claude.type, claude.default) == (grok.type, grok.default)
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Claude, Codex and Grok launches all read it. Claude: Another directory the "
+        "Claude, Codex, Grok and Antigravity launches all read it. Claude: Another "
+        "directory the "
         "session's tools may reach; may be given more than once. Codex: Another directory "
         "the session may write to; may be given more than once. Grok: Another directory "
-        "the session's tools may reach; may be given more than once.")
+        "the session's tools may reach; may be given more than once. Antigravity: Another "
+        "directory the session's tools may reach; may be given more than once.")
     assert listed["model"]["line"].startswith(
-        defaults.read_by(["claude", "codex", "grok", "muse"]) + " Claude: The model: ")
+        defaults.read_by(["claude", "codex", "grok", "muse", "antigravity"])
+        + " Claude: The model: ")
     # A name only Claude and Codex have keeps the line both read.
     assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
 

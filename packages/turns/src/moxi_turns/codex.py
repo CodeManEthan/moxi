@@ -1877,6 +1877,7 @@ def launch_args(argv) -> dict:
 
 def rows() -> list[moxi_doctor.Row]:
     """The Codex rows. The host is optional: a missing extra or binary is `off`; a
+    missing extra needs `turns[codex]`; a
     missing hook command in an installed turns is a fault, and so is a `codex.program`
     that names no program here. With Codex not installed (`codex_user.installed`) the hook
     command row reads `off` in the words of the hook's row. Last, the guards hook in the
@@ -1889,7 +1890,8 @@ def rows() -> list[moxi_doctor.Row]:
     output = [moxi_doctor.Row(
         MODULE, "Codex extra", "ok" if installed else "off",
         f"{EXTRA_IMPORT} is installed" if installed else "the Codex host is not installed",
-        None if installed else "moxi install turns --with codex")]
+        None if installed else "moxi install turns --with codex",
+        needs=None if installed else "turns[codex]")]
     from .codex_appserver import program
 
     try:

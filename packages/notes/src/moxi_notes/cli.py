@@ -38,6 +38,7 @@ import sys
 from collections.abc import Sequence
 
 from moxi import exit as codes
+from moxi import times
 from moxi.config import ConfigError
 
 from . import api
@@ -242,7 +243,7 @@ def _inbox(args, out) -> int:
             print(json.dumps([one.as_dict() for one in found]), file=out)
         else:
             for one in found:
-                print(f"{one.slug}  {one.path}  {one.modified}", file=out)
+                print(f"{one.slug}  {one.path}  {times.moment(one.modified)}", file=out)
         return codes.OK
     if args.action == "add":
         print(api.make_inbox(args.slug), file=out)
