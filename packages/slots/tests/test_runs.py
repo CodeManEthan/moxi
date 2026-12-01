@@ -16,6 +16,7 @@ pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/runs.py",
 
 BOOT = "11111111-2222-3333-4444-555555555555"
 OLD_BOOT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+MAC_BOOT = "9F1C2D3E-4A5B-6C7D-8E9F-0A1B2C3D4E5F"
 #: The server answering now: started at 10000 in this boot.
 NOW = ServerNow(pid=700, start_time=10000)
 #: The journal read and the boot id, before the fixture stands in for them.
@@ -207,6 +208,55 @@ def test_a_journal_that_fails_is_unknown(monkeypatch, fence):
 def test_the_boot_id_is_this_machines():
     real = _real_boot_id()
     assert real is None or len(real.replace("-", "")) == 32
+
+
+def _fake_sysctl(monkeypatch, *, out=MAC_BOOT + "\n", code=0, raises=None):
+    from moxi import proc
+
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(list(argv))
+        if raises is not None:
+            raise raises
+        return type("Done", (), {"returncode": code, "stdout": out, "stderr": ""})()
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(runs, "_mac_boot", None)
+    return calls
+
+
+def test_macos_boot_id_comes_from_sysctl_once_per_process(monkeypatch):
+    calls = _fake_sysctl(monkeypatch)
+    assert _real_boot_id("darwin") == MAC_BOOT
+    assert _real_boot_id("darwin") == MAC_BOOT
+    assert len(calls) == 1
+    assert calls[0][1:] == ["-n", "kern.bootsessionuuid"]
+
+
+@pytest.mark.parametrize("fake", [dict(code=1), dict(out=""), dict(out="  \n"),
+                                  dict(raises=OSError("no sysctl"))])
+def test_a_failed_macos_read_is_none_and_asked_again(monkeypatch, fake):
+    calls = _fake_sysctl(monkeypatch, **fake)
+    assert _real_boot_id("darwin") is None
+    assert _real_boot_id("darwin") is None
+    assert len(calls) == 2
+
+
+def test_another_system_has_no_boot_id_and_runs_nothing(monkeypatch):
+    calls = _fake_sysctl(monkeypatch)
+    assert _real_boot_id("win32") is None
+    assert _real_boot_id("freebsd14") is None
+    assert calls == []
+
+
+def test_a_macos_server_names_its_boot_and_an_earlier_one(monkeypatch):
+    _fake_sysctl(monkeypatch)
+    monkeypatch.setattr(runs, "boot_id", lambda: _real_boot_id("darwin"))
+    assert runs.server_id(321) == f"{MAC_BOOT}:321"
+    assert runs._earlier_boot(f"{MAC_BOOT.lower()}:321") is None
+    other = "00000000-1111-2222-3333-444444444444"
+    assert runs._earlier_boot(f"{other}:321") == other
 
 
 def test_server_ids_need_both_parts():

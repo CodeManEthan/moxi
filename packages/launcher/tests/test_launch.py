@@ -21,8 +21,8 @@ from moxi_dev.testing import wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import api, catalog, first, presets, store, targets
-from moxi_launcher.api import LaunchRequest
+from moxi_launcher import api, catalog, children, first, presets, slots, store, targets
+from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, codex, common
 
 TESTS = Path(__file__).resolve().parent
@@ -67,6 +67,47 @@ def request(work: Path, *, rid: str = "r1", sid: str | None = SID,
             **typed) -> LaunchRequest:
     return LaunchRequest(typed=typed, cwd=str(work), request_id=rid, session_id=sid,
                          actor="ann")
+
+
+CHILD_PRESETS = """
+[child.probe]
+target = ["slot"]
+trigger = "prompt-submit"
+lifetime = "until-report"
+brief = "look"
+
+[seat.nested]
+harness = "claude"
+
+[seat.nested.child.probe]
+
+[child.reporter]
+target = ["slot"]
+trigger = "prompt-submit"
+hold = "until-report"
+delivery = "with-prompt"
+lifetime = "until-report"
+
+[child.reporter.report]
+to = "parent"
+
+[seat.reporting]
+harness = "claude"
+identity = "planner"
+
+[seat.reporting.child.reporter]
+"""
+
+
+@pytest.fixture
+def child_presets(monkeypatch):
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(CHILD_PRESETS, encoding="utf-8")
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "slots", "turns"})
+    monkeypatch.setattr(catalog, "CONDITIONS",
+                        {**catalog.CONDITIONS, "slots-here": lambda harness: None})
+    monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
 
 
 def row(rid: str = "r1") -> store.LaunchRow | None:
@@ -304,6 +345,40 @@ def test_on_windows_the_terminal_waits_for_its_child(work, harness, monkeypatch,
     assert Child.seen["env"][terminal.STARTED_BY_ENV] == marked
 
 
+@pytest.mark.parametrize("argv", [
+    (r"C:\env\Scripts\moxi-turns-codex-host.exe", "--model", "o3"),
+    (r"C:\env\Scripts\moxi.exe", "comms", "codex", "--name", "worker",
+     "--model", "o3"),
+])
+def test_on_windows_the_codex_host_runs_the_composed_command(work, monkeypatch, argv):
+    seen = {}
+
+    class Child:
+        pid = os.getpid() + 7919
+
+        def __init__(self, argv, env, cwd):
+            seen.update(argv=argv, env=env, cwd=cwd)
+
+        def wait(self):
+            return 0
+
+    composition = common.Composition(
+        harness="codex", mode="host", target="terminal",
+        argv=argv,
+        env={}, values={}, first=BRIEF)
+    launch = targets.Launch(
+        conn=None, request_id="r1", composition=composition, argv=composition.argv,
+        command=composition.argv[0], env={}, cwd=str(work))
+    monkeypatch.setattr(targets, "_popen", Child)
+    monkeypatch.setattr(targets, "_on_started", lambda conn, rid, pid: None)
+    monkeypatch.setattr(targets, "_start_deliverer", lambda launch, pid: None)
+
+    result = targets.Terminal()._start_child(launch)
+
+    assert seen["argv"] == list(argv)
+    assert result.pid == Child.pid
+
+
 def test_on_windows_a_deliverer_that_fails_to_start_fails_the_launch_as_its_row(
         work, harness, monkeypatch, turns):
     class Child:
@@ -417,7 +492,8 @@ def test_a_headless_spawn_that_fails_ends_the_row_failed(work, harness, monkeypa
 
 def test_the_row_is_inserted_with_full_sync_before_the_start(work, harness, monkeypatch):
     """The insert is written with `synchronous = FULL`, and every later write is back at
-    NORMAL; nothing starts before the insert."""
+    NORMAL; nothing starts before the insert, though the start may run inside a later
+    NORMAL write."""
     real = store._writing
     writes = []
 
@@ -435,8 +511,10 @@ def test_the_row_is_inserted_with_full_sync_before_the_start(work, harness, monk
     api.launch(request(work, target="headless", brief=BRIEF))
     full, normal = 2, 1
     assert writes[0] == ("write", full)
-    assert writes[1] == ("spawn", None)
-    assert writes[2:] and all(w == ("write", normal) for w in writes[2:])
+    spawned = writes.index(("spawn", None))
+    assert spawned > 0
+    rest = [w for i, w in enumerate(writes) if i and w[0] == "write"]
+    assert rest and all(w == ("write", normal) for w in rest)
 
 
 def test_a_duplicate_request_starts_nothing_and_gives_the_stored_outcome(work, harness,
@@ -461,6 +539,92 @@ def test_a_duplicate_of_a_failed_launch_exits_as_it_failed(work, harness, monkey
     again = api.launch(request(work, target="headless", brief=BRIEF))
     assert again.duplicate and again.exit_code == exits.ERROR
     assert again.reason == targets.SPAWN_FAILED
+
+
+def test_a_typed_child_is_in_preview_and_the_launch_row(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann", children=("probe",))
+    previewed = api.preview(asked)
+    (shown,) = previewed.values["children"]
+    assert shown["preset"] == "probe" and shown["origin"] == "user"
+    api.launch(asked)
+    (recorded,) = row().values["children"]
+    assert recorded == shown and recorded["trigger"] == "prompt-submit"
+
+
+def test_a_preset_nested_child_is_in_the_launch_row(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(seat="nested", typed={"brief": BRIEF}, cwd=str(work),
+                          request_id="r1", session_id=SID, actor="ann")
+    api.launch(asked)
+    assert [child["preset"] for child in row().values["children"]] == ["probe"]
+
+
+def test_leaving_out_a_preset_nested_child_records_no_children(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(seat="nested", typed={"brief": BRIEF}, cwd=str(work),
+                          request_id="r1", session_id=SID, actor="ann",
+                          left_out=("child.probe",))
+    api.launch(asked)
+    assert "children" not in row().values
+
+
+def test_a_launch_without_children_records_no_children(work, harness, no_exec):
+    api.launch(request(work, brief=BRIEF))
+    assert "children" not in row().values
+
+
+def test_a_reporting_child_without_a_comms_name_is_refused_before_the_row(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann", children=("reporter",))
+    with pytest.raises(children.ChildRefused) as caught:
+        api.launch(asked)
+    assert caught.value.code == "child-no-parent-name"
+    assert "--identity NAME" in caught.value.hint
+    assert "--leave-out child.reporter" in caught.value.hint
+    assert nothing_written()
+
+
+def test_a_typed_comms_name_lets_a_reporting_child_launch(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF, "identity": "planner"}, cwd=str(work),
+                          request_id="r1", session_id=SID, actor="ann",
+                          children=("reporter",))
+    api.launch(asked)
+    assert row().identity == "planner"
+    assert [child["preset"] for child in row().values["children"]] == ["reporter"]
+
+
+def test_a_preset_comms_name_lets_a_reporting_child_launch(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(seat="reporting", typed={"brief": BRIEF}, cwd=str(work),
+                          request_id="r1", session_id=SID, actor="ann")
+    api.launch(asked)
+    assert row().identity == "planner"
+    assert [child["preset"] for child in row().values["children"]] == ["reporter"]
+
+
+def test_a_replay_keeps_the_children_its_source_launch_recorded(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann", children=("probe",))
+    api.launch(asked)
+    original = row()
+    api.launch(ReplayRequest(original, relaunch_of="r1", request_id="r2", actor="ann"))
+    assert row("r2").values["children"] == original.values["children"]
+
+
+def test_a_fork_drops_the_children_its_source_launch_recorded(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann", children=("probe",))
+    api.launch(asked)
+    original = row()
+    api.launch(ReplayRequest(original, fork_of=SID, target="terminal", request_id="r2",
+                             actor="ann"))
+    assert "children" not in row("r2").values
 
 
 @pytest.mark.parametrize("reason, code", [

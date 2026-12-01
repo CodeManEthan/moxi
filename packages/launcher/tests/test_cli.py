@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
-from moxi import modules
+from moxi import modules, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
 
@@ -54,6 +54,13 @@ def no_projects(monkeypatch):
     """projects not installed, whatever this environment holds."""
     real = modules.available
     monkeypatch.setattr(modules, "available", lambda name: name != "projects" and real(name))
+
+
+@pytest.fixture
+def no_comms(monkeypatch):
+    """comms not installed, whatever this environment holds."""
+    real = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: name != "comms" and real(name))
 
 
 @pytest.fixture
@@ -117,6 +124,16 @@ PARSES = [
     (["presets", "show", "planner"], {"action": "show", "name": "planner"}),
     (["presets", "check", "--json"], {"action": "check", "json": True}),
     (["presets", "--project", "moxi"], {"action": "list", "project": "moxi"}),
+    (["presets", "set", "seat", "planner", "model=opus", "add_dir=[\"/a\"]", "--unset",
+      "brief", "--json"],
+     {"action": "set", "kind": "seat", "name": "planner",
+      "rows": ["model=opus", 'add_dir=["/a"]'], "unset": ["brief"], "json": True}),
+    (["presets", "set", "project", "web", "--unset", "a", "--unset", "b"],
+     {"kind": "project", "name": "web", "rows": [], "unset": ["a", "b"]}),
+    (["presets", "set", "seat", "x", "extra_flags=[\"--verbose=a=b\"]"],
+     {"rows": ['extra_flags=["--verbose=a=b"]']}),
+    (["presets", "remove", "project", "web"],
+     {"action": "remove", "kind": "project", "name": "web", "rows": []}),
     (["catalog"], {"verb": "catalog", "harness": None, "json": False}),
     (["catalog", "codex", "--json"], {"harness": "codex", "json": True}),
     (["handoff", "dir"], {"verb": "handoff", "what": "dir"}),
@@ -136,10 +153,10 @@ def test_each_verb_parses(argv, expected):
 
 
 def test_every_verb_has_a_handler():
-    assert set(cli.VERBS) == {"run", "preview", "log", "presets", "catalog", "handoff",
-                              "handoffs", "deliver", "relaunch", "exit-session", "exits",
+    assert set(cli.VERBS) == {"run", "preview", "declare", "log", "presets", "catalog", "handoff",
+                              "handoffs", "deliver", "fire", "end-child", "relaunch", "exit-session", "exits",
                               "sessions", "resume", "fork", "park", "restore", "unpark",
-                              "clear-expired", "keep-warm", "show"}
+                              "clear-expired", "keep-warm", "show", "queue", "wait"}
 
 
 REFUSED = [
@@ -150,6 +167,18 @@ REFUSED = [
     ["log", "--limit", "many"],
     ["presets", "show"],
     ["presets", "list", "planner"],
+    ["presets", "show", "planner", "extra"],
+    ["presets", "list", "--unset", "model"],
+    ["presets", "set"],
+    ["presets", "set", "seat"],
+    ["presets", "set", "bench", "planner", "model=x"],
+    ["presets", "set", "seat", "planner", "model"],
+    ["presets", "set", "seat", "planner", "=x"],
+    ["presets", "set", "seat", "planner", "model=a", "model=b"],
+    ["presets", "set", "seat", "planner", "--project", "moxi"],
+    ["presets", "remove", "seat"],
+    ["presets", "remove", "seat", "planner", "model=x"],
+    ["presets", "remove", "seat", "planner", "--unset", "model"],
     ["handoff"],
     ["handoff", "file"],
     ["handoff", "dir", "h.md"],
@@ -533,6 +562,41 @@ def test_log_marks_a_row_stale(capsys):
     assert "spawning, stale" in run(["log"], capsys)[1]
 
 
+def test_log_says_a_launch_ended(capsys):
+    stored("r-1")
+    conn = store.connect()
+    try:
+        store.set_facts(conn, "r-1", pid=os.getpid(), pid_started=1.0)
+    finally:
+        conn.close()
+    assert "started, ended" in run(["log"], capsys)[1]
+    conn = store.connect()
+    try:
+        store.add_event(conn, "ended", {"status": 3, "signal": None},
+                        request_id="r-1")
+    finally:
+        conn.close()
+    assert "started, ended, status 3" in run(["log"], capsys)[1]
+
+
+def test_log_json_says_how_a_launch_ended(capsys):
+    ident = proc.identity(os.getpid())
+    stored("ended")
+    stored("running")
+    conn = store.connect()
+    try:
+        store.set_facts(conn, "ended", pid=ident.pid, pid_started=ident.started)
+        store.add_event(conn, "ended", {"status": 3, "signal": None},
+                        request_id="ended")
+        store.set_facts(conn, "running", pid=ident.pid, pid_started=ident.started)
+    finally:
+        conn.close()
+    rows = {row["request_id"]: row
+            for row in map(json.loads, run(["log", "--json"], capsys)[1].splitlines())}
+    assert rows["ended"]["end"] == "ended, status 3"
+    assert rows["running"]["end"] is None
+
+
 def test_log_json_and_paging_go_to_the_store(monkeypatch, capsys):
     seen = {}
 
@@ -585,12 +649,20 @@ scratch = true
 """
 
 
-def test_presets_list_with_no_file(capsys):
+@pytest.fixture
+def none_shipped(monkeypatch):
+    """No installed module ships a child preset, whatever is installed here."""
+    from moxi_launcher import children
+
+    monkeypatch.setattr(children, "shipped", lambda entries=None: ({}, {}))
+
+
+def test_presets_list_with_no_file(capsys, none_shipped):
     code, out, err = run(["presets"], capsys)
     assert code == codes.OK and out == "" and "no presets in" in err
 
 
-def test_presets_list_names_each_preset_its_harness_and_place(capsys):
+def test_presets_list_names_each_preset_its_harness_and_place(capsys, none_shipped):
     write_presets(PRESETS)
     code, out, _ = run(["presets", "list"], capsys)
     assert code == codes.OK
@@ -620,8 +692,11 @@ def test_presets_show_one_kind(capsys):
     write_presets(PRESETS)
     code, out, _ = run(["presets", "show", "project.planner", "--json"], capsys)
     assert code == codes.OK
-    assert json.loads(out) == [{"kind": "project", "name": "planner", "harness": "codex",
-                                "values": {"harness": "codex", "scratch": True}}]
+    shown = json.loads(out)
+    assert len(shown) == 1
+    assert shown[0]["kind"] == "project" and shown[0]["name"] == "planner"
+    assert shown[0]["harness"] == "codex"
+    assert shown[0]["values"] == {"harness": "codex", "scratch": True}
 
 
 @pytest.mark.parametrize("name, short", [("nobody", "no-preset"),
@@ -664,6 +739,89 @@ def test_presets_of_a_file_that_is_not_toml_exits_2(capsys):
     for argv in (["presets"], ["presets", "check"], ["presets", "show", "a"]):
         code, _, err = run(argv, capsys)
         assert code == codes.USAGE and "[bad-config]" in err
+
+
+def test_presets_set_writes_only_the_rows_given_and_keeps_the_rest(capsys):
+    write_presets(PRESETS)
+    code, out, err = run(["presets", "set", "seat", "planner", "effort=high",
+                          "add_dir=[\"/a\", \"/b\"]", "--unset", "cwd"], capsys)
+    assert code == codes.OK and err == ""
+    assert out == "seat.planner: changed: set effort, add_dir; unset cwd\n"
+    assert presets.path().read_text() == PRESETS.replace(
+        'cwd = "/work"\n', 'effort = "high"\nadd_dir = ["/a", "/b"]\n')
+
+
+def test_presets_set_makes_a_missing_preset_and_says_so_in_json(capsys):
+    write_presets(PRESETS)
+    code, out, _ = run(["presets", "set", "project", "web", "harness=codex", "cwd=/work/web",
+                        "search=true", "--json"], capsys)
+    assert code == codes.OK
+    shown = json.loads(out)
+    assert shown["outcome"] == "made" and shown["kind"] == "project"
+    assert shown["set"] == ["harness", "cwd", "search"] and shown["unset"] == []
+    assert shown["values"] == {"harness": "codex", "cwd": "/work/web", "search": True}
+    assert shown["warnings"] == [] and shown["file"] == str(presets.path())
+    assert presets.path().read_text().endswith(
+        '\n[project.web]\nharness = "codex"\ncwd = "/work/web"\nsearch = true\n')
+    code, out, _ = run(["presets", "set", "project", "web", "search=true"], capsys)
+    assert code == codes.OK and out == "project.web: unchanged, already as given\n"
+
+
+def test_presets_set_prints_the_warnings_the_preset_meets(no_comms, capsys):
+    write_presets(PRESETS)
+    code, out, err = run(["presets", "set", "seat", "coder", "identity=coder"], capsys)
+    assert code == codes.OK and out == "seat.coder: made: set identity\n"
+    assert err.startswith("warning: seat.coder: identity: identity is ignored without comms")
+    assert err.rstrip().endswith("[needs-module]")
+
+
+@pytest.mark.parametrize("argv, code, short", [
+    (["presets", "set", "seat", "planner", "effort=lots"], codes.USAGE, "bad-value"),
+    (["presets", "set", "seat", "planner", "scratch=maybe"], codes.USAGE, "bad-value"),
+    (["presets", "set", "seat", "planner", "model="], codes.USAGE, "bad-value"),
+    (["presets", "set", "seat", "planner", "model=x", "--unset", "model"], codes.USAGE,
+     "bad-value"),
+    (["presets", "set", "seat", "planner", "project=moxi"], codes.USAGE, "two-places"),
+    (["presets", "remove", "seat", "nobody"], codes.REFUSED, "no-preset"),
+])
+def test_presets_set_and_remove_refusals_write_nothing(argv, code, short, capsys):
+    write_presets(PRESETS)
+    status, out, err = run(argv, capsys)
+    assert status == code and out == ""
+    assert err.splitlines()[0].endswith(f"[{short}]") and "hint: " in err
+    assert presets.path().read_text() == PRESETS
+
+
+def test_presets_set_refuses_in_the_commands_words(capsys):
+    write_presets(PRESETS)
+    _, _, err = run(["presets", "set", "seat", "planner", "model=x", "--unset", "model"],
+                    capsys)
+    assert "model is both set and given to --unset" in err
+    assert "give model=VALUE or --unset model, not both" in err
+    _, _, err = run(["presets", "set", "seat", "planner", "model="], capsys)
+    assert "model= gives no value" in err
+    assert "--unset model leaves it to the layers under the preset" in err
+    assert presets.path().read_text() == PRESETS
+
+
+def test_presets_remove_takes_the_preset_out(capsys):
+    write_presets(PRESETS)
+    code, out, _ = run(["presets", "remove", "seat", "planner"], capsys)
+    assert code == codes.OK and out == "seat.planner: removed\n"
+    assert presets.path().read_text() == PRESETS.replace(
+        '[seat.planner]\nharness = "claude"\nidentity = "planner"\ncwd = "/work"\n\n', "")
+    code, out, _ = run(["presets", "remove", "project", "planner", "--json"], capsys)
+    assert json.loads(out) == {"outcome": "removed", "file": str(presets.path()),
+                               "kind": "project", "name": "planner", "harness": "codex",
+                               "values": {"harness": "codex", "scratch": True}}
+
+
+def test_presets_set_of_a_file_that_is_not_toml_exits_2(capsys):
+    write_presets("[seat.a\n")
+    for argv in (["presets", "set", "seat", "a", "model=x"], ["presets", "remove", "seat", "a"]):
+        code, _, err = run(argv, capsys)
+        assert code == codes.USAGE and "[bad-config]" in err
+    assert presets.path().read_text() == "[seat.a\n"
 
 
 def test_presets_project_lists_its_agents_beside_their_seats(monkeypatch, capsys):
@@ -722,7 +880,7 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex"]
+    assert groups == ["launcher", "claude", "codex", "grok", "muse"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
@@ -735,6 +893,50 @@ def test_catalog_json_for_one_harness(capsys):
     assert rows_["approval"]["modes"] == {"interactive": "-a"}
     assert rows_["cwd"]["owned"] is True and rows_["cwd"]["option"] is None
     assert rows_["sandbox"]["option"] == "--sandbox"
+
+
+def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(capsys):
+    assert cli.main(["catalog", "grok", "--json"]) == codes.OK
+    rows_ = {row["name"]: row for row in json.loads(capsys.readouterr().out)["launcher"]}
+    for name in ("identity", "scope", "posture", "instructions", "instructions_file"):
+        assert rows_[name]["offered"] is False
+        assert rows_[name]["unoffered"].startswith("grok launches take no ")
+    for name in ("director", "warn_at", "keep_warm", "headless_exit"):
+        assert rows_[name]["offered"] is False
+        assert rows_[name]["unoffered"] == f"{name} is not taken by grok launches"
+    assert all(rows_[name]["offered"] for name in ("harness", "brief", "target", "slot"))
+    assert cli.main(["catalog", "grok"]) == codes.OK
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+             if line.startswith("  ")}
+    assert "--identity" not in lines["identity"] and "--warn-at" not in lines["warn_at"]
+    assert "--brief" in lines["brief"]
+
+
+def test_catalog_ends_each_reason_before_the_description(capsys):
+    assert cli.main(["catalog", "grok"]) == codes.OK
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+             if line.startswith("  ")}
+    assert "Claude and Codex sessions only. The comms name" in lines["identity"]
+    assert "director is not taken by grok launches. " in lines["director"]
+    assert "retired." in lines["limit_at"]
+    assert "needs None" not in lines["limit_at"]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_catalog_for_claude_or_codex_lists_the_launcher_rows_as_before(harness, capsys):
+    assert cli.main(["catalog", "--json"]) == codes.OK
+    every = json.loads(capsys.readouterr().out)["launcher"]
+    assert cli.main(["catalog", harness, "--json"]) == codes.OK
+    assert json.loads(capsys.readouterr().out)["launcher"] == every
+
+
+def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
+    assert cli.main(["catalog"]) == codes.OK
+    out = capsys.readouterr().out.splitlines()
+    left = out[out.index("grok") + 1]
+    assert left.startswith("  grok launches leave out the launcher rows inbox, identity, scope, ")
+    assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
+    assert not any("leave out" in line for line in out[:out.index("grok")])
 
 
 def test_catalog_of_an_unknown_harness_exits_2(capsys):

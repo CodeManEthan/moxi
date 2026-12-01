@@ -277,7 +277,7 @@ export class ListReader {
     this.#onChange = onChange;
     this.#zone = zone;
     this.#wait = wait;
-    this.filters = { folder: null, harness: null, when: { kind: "any" }, find: "" };
+    this.filters = { folder: null, project: null, harness: null, when: { kind: "any" }, find: "" };
     this.list = new Feed<Asked>(() => this.#askList(), (data) => this.#parseList(data), () => this.#listRead());
   }
 

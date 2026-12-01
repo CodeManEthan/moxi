@@ -136,6 +136,14 @@ label = "Most files a start's export judges"
 line = "An export with more files to judge is given to the session as last pushed."
 unit = "files"
 
+[handoff.type]
+type = "string"
+default = ""
+doc = "The document type written in the header of each handoff a Claude app files into the chat-handoffs folder: a type of your types file. Empty leaves the type key out, and moxi notes validate reports it missing."
+read = "use"
+label = "Type of a filed handoff"
+line = "A type of your types file. Not set: the header has no type."
+
 # Keys an earlier notes read, kept declared so a file that still sets one is told what to
 # do rather than refused as unknown.
 

@@ -2,7 +2,7 @@
 sessions' real page server: a two-line row with every piece (the typed message, the
 reply, the subagents, the `Session` line, the resume command and the foot); a row with
 each piece absent; a one-line row; a Codex session's subagent; each harness's resume
-command and its `Copy`; `Copy id`; `Read the transcript` reaching the session's view and
+command and its `Copy`; `Copy id`; `Open` reaching the session's page and
 the way back; the line shown while the session is read and when the read fails; a session
 read again only once the list shows it changed; the 360 px width check; and the whole by
 keyboard.
@@ -147,7 +147,7 @@ def test_an_opened_row_shows_every_piece_and_is_read_only_once_opened(seeded, ui
     expect(resume.locator("code")).to_have_text(f"claude --resume {sid(1)}")
     expect(resume.locator('[data-line="where"]')).to_have_text("run it in /work/proj-a")
     expect(resume.get_by_role("button", name="Copy", exact=True)).to_be_visible()
-    expect(det.get_by_role("link", name="Read the transcript")).to_have_attribute("href", f"/m/sessions/claude/{sid(1)}")
+    expect(det.get_by_role("link", name="Open", exact=True)).to_have_attribute("href", f"/m/sessions/claude/{sid(1)}")
     expect(det.get_by_role("button", name="Copy id")).to_be_visible()
     expect(det.locator('[role="status"]')).to_have_count(0)
     expect(det.locator('[data-line]').first).to_have_attribute("data-line", "you")
@@ -170,7 +170,7 @@ def test_a_piece_whose_fact_was_not_read_is_not_drawn(seeded, ui_page):
     for absent in ("you", "reply", "subagents", "resume"):
         expect(det.locator(f'[data-line="{absent}"]')).to_have_count(0)
     expect(det.locator(".r")).to_have_count(1)
-    expect(det.get_by_role("link", name="Read the transcript")).to_be_visible()
+    expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     expect(det.get_by_role("button", name="Copy id")).to_be_visible()
 
     # A typed message with nothing said after it: no reply line.
@@ -190,7 +190,7 @@ def test_a_one_line_row_opens_to_its_reply_its_session_line_and_its_command(seed
     expect(det.locator('[data-line="you"]')).to_have_count(0)
     expect(det.locator('[data-line="reply"]')).to_contain_text("Done.")
     expect(det.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {sid(2)}")
-    expect(det.get_by_role("link", name="Read the transcript")).to_be_visible()
+    expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     expect(one.locator('[slot="acts"]')).to_have_count(0)
 
 
@@ -240,7 +240,7 @@ def test_each_harness_has_its_own_resume_command_and_copy_copies_it(seeded, ui_c
 def test_read_the_transcript_goes_to_the_sessions_view_and_back_returns_to_the_list(seeded, ui_page):
     view = open_list(ui_page)
     _, det = open_row(view, "claude", sid(1))
-    det.get_by_role("link", name="Read the transcript").click()
+    det.get_by_role("link", name="Open", exact=True).click()
     expect(ui_page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
     panel = ui_page.locator("#moxi-panel > moxi-sessions-page")
     expect(panel.locator("moxi-sessions-list")).to_have_count(0)
@@ -262,14 +262,14 @@ def test_an_opened_row_says_it_is_reading_and_says_why_when_the_read_fails(seede
     det = opened(one)
     expect(det.get_by_role("status")).to_have_text("Reading the session…")
     expect(det.locator(".r")).to_have_count(0)
-    expect(det.get_by_role("link", name="Read the transcript")).to_be_visible()
+    expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     expect(det.get_by_role("button", name="Copy id")).to_be_visible()
     expect(ui_page.get_by_text("Reading the session…")).to_have_count(1)
     assert len(held) == 1
     held[0].fulfill(status=500, content_type="application/json", body="{}")
     expect(det.get_by_role("status")).to_have_text("Moxi couldn't read the session: sessions' page server answered 500")
     expect(det.locator(".r")).to_have_count(0)
-    expect(det.get_by_role("link", name="Read the transcript")).to_be_visible()
+    expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     # Closed and opened again, the session is asked for again.
     ui_page.unroute(SESSION_API)
     one.get_by_role("button", name="Close").click()
@@ -309,7 +309,7 @@ def test_an_opened_row_fits_a_phone(seeded, ui_page, ui_width_check):
     view = ui_page.locator("#moxi-panel > moxi-sessions-page moxi-sessions-list")
     for harness, session in (("claude", sid(1)), ("claude", sid(3)), ("codex", tid(1))):
         _, det = open_row(view, harness, session)
-        expect(det.get_by_role("link", name="Read the transcript")).to_be_visible()
+        expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     expect(opened(row(view, "claude", sid(1))).locator('[data-line="resume"] code')).to_be_visible()
     ui_width_check(ui_page)
 
@@ -324,9 +324,9 @@ def test_a_row_is_opened_read_and_left_for_its_transcript_by_keyboard(seeded, ui
     expect(det.locator('[data-line="session"]')).to_be_visible()
     expect(line).to_have_attribute("aria-expanded", "true")
     # From the line: the row's act, then what the opened row offers, in the order drawn.
-    for name in ("Close", "Copy", "Read the transcript", "Copy id"):
+    for name in ("Close", "Copy", "Open", "Copy id"):
         ui_page.keyboard.press("Tab")
-        focused = one.get_by_role("link" if name == "Read the transcript" else "button", name=name, exact=True)
+        focused = one.get_by_role("link" if name == "Open" else "button", name=name, exact=True)
         expect(focused).to_be_focused()
         ring = focused.evaluate("el => { const s = getComputedStyle(el); return [el.matches(':focus-visible'),"
                                 " s.outlineStyle, s.outlineWidth]; }")

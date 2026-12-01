@@ -55,11 +55,12 @@ from moxi import proc
 from moxi import store as core_store
 from moxi.paths import Layout
 
-from . import store
+from . import catalog, store
 
 log = logging.getLogger("moxi.launcher.first")
 
 MODULE = "launcher"
+WINDOWS = sys.platform == "win32"
 #: The turns interface the sender speaks: `wait_ready`, `Session.deliver(text, ref=)` and
 #: the `Delivery` it returns.
 TURNS_INTERFACE = 2
@@ -90,6 +91,8 @@ SESSIONS_READ = "`moxi sessions read {old}` shows how it ended."
 CACHE_EVENT = "cache"
 _HEADER_STARTS = ("Brief from launcher, launched by ", "Handoff from launcher, launched by ",
                   "Handoff from launcher, relaunched by ")
+HANDOFF_TO = ("When you stop before the work is done, write your hand-off to {path}. "
+              "Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.")
 
 #: The reason written with `first-sent` when turns could not say whether the text went in.
 UNCONFIRMED = "unconfirmed"
@@ -135,7 +138,8 @@ def actor(env: Mapping[str, str] | None = None) -> str:
 
 def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None = None,
          handoff_text: str | None = None, relaunched: bool = False,
-         note: str | None = None) -> str | None:
+         note: str | None = None,
+         handoff_to: str | os.PathLike | None = None) -> str | None:
     """The first turn a launch sends, or None when it has neither brief nor handoff.
 
     It starts with one header line naming the launcher and `by`. With a handoff the
@@ -150,7 +154,11 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
     if handoff is None and brief is None:
         return None
     if handoff is None:
-        return BRIEF_HEADER.format(actor=by) + "\n\n" + brief
+        parts = [BRIEF_HEADER.format(actor=by)]
+        if handoff_to is not None:
+            parts.append(HANDOFF_TO.format(path=os.fspath(handoff_to)))
+        parts.append(brief)
+        return "\n\n".join(parts)
     path = os.fspath(handoff)
     if handoff_text is None:
         handoff_text = read_handoff(path)
@@ -158,6 +166,8 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
     if note:
         header += "\n" + note
     parts = [header, handoff_text.strip("\n")]
+    if handoff_to is not None:
+        parts.append(HANDOFF_TO.format(path=os.fspath(handoff_to)))
     if brief is not None:
         parts.append(brief)
     return "\n\n".join(parts)
@@ -308,8 +318,10 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
     outcome to its row.
 
     The sender waits for turns to say the session is ready, up to `ready_wait_s`
-    (`ready.wait_s`): by the minted session id for Claude, by `pid` for Codex under turns'
-    host (`pid` defaults to the row's). For Codex it records the session id turns names.
+    (`ready.wait_s`): by the minted session id for Claude, by exact harness pid for Codex
+    under turns' host (`pid` defaults to the row's). A Windows terminal command has
+    launcher processes below that pid, so its wait accepts the nearest descendant host.
+    For Codex it records the session id turns names.
     It then claims the send (`sending`), hands turns the text with the launch's `ref`, and
     waits for the delivery to start, up to `first_wait_s` (`first.wait_s`). `turns`
     defaults to `turns_api()`.
@@ -328,6 +340,7 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
         return Outcome(request_id, "not-claimed", detail=f"the launch is {row.state}")
     try:
         body = text(by=row.actor, brief=row.brief, handoff=row.handoff_path,
+                    handoff_to=row.values.get("handoff_to"),
                     relaunched=bool(row.relaunch_of), note=relaunch_note(conn, row))
     except HandoffUnreadable as exc:
         return _fail(conn, row, HANDOFF_UNREADABLE, exc.why, leaving=_CLAIMABLE)
@@ -373,12 +386,16 @@ def _waits(ready_wait_s: float | None, first_wait_s: float | None) -> tuple[floa
 
 def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
                 timeout: float) -> Any:
-    """The ready `Session`, or a string saying why there is none."""
+    """The ready `Session`, or a string saying why there is none: always a string for a
+    plain harness's launch (`catalog.plain`), which no turns host reads."""
+    if catalog.plain(row.harness):
+        return f"turns reads no {row.harness} session"
     if row.harness == "codex":
         pid = row.pid if pid is None else pid
         if not pid:
             return "no process to find the Codex host by"
-        where = {"pid": pid}
+        where = ({"descendant_of_pid": pid}
+                 if WINDOWS and row.target == "terminal" else {"harness_pid": pid})
     else:
         if not row.session_id:
             return "no session id to find the session by"

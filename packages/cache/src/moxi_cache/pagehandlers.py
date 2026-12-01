@@ -122,7 +122,11 @@ def _today() -> str:
 def gather() -> dict[str, Any]:
     """The `clocks` topic's value: `state`, `detail`, `today`, the reading and the rows.
     Never raises."""
+    from moxi.harnesses import display_name
+
     today = _today()
+    names = ("claude", "codex", "opencode")
+    harness_names = {name: display_name(name) for name in names}
     try:
         rows = [_row(record) for record in api.clock_records()]
         reading = _reading()
@@ -131,9 +135,11 @@ def gather() -> dict[str, Any]:
         return {"state": "error",
                 "detail": f"cache's page server hit an unexpected error "
                           f"({type(exc).__name__}); its log has the details",
-                "today": today, "reading": None, "clocks": []}
+                "today": today, "reading": None, "clocks": [],
+                "harness_names": harness_names}
     return {"state": "up", "detail": None, "today": today, "reading": reading,
-            "clocks": rows}
+            "clocks": rows,
+            "harness_names": harness_names}
 
 
 def clocks(call: Any) -> dict[str, Any]:

@@ -3,9 +3,9 @@ import test from "node:test";
 
 import {
   choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields, followedOf, formPath,
-  HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderPath, outcomeOf, parseCatalog,
+  HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderLaunchesPath, olderPath, outcomeOf, parseCatalog,
   parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, presetLines, presetProblems, presetsOf,
-  quote, refusalLine, requestOf, resumeBody, shownValue, sourceNote, statusOf,
+  quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf,
 } from "../src/panel.ts";
 
 const T = "2026-10-31T10:01:02.123456Z";
@@ -353,6 +353,8 @@ test("a preview reads whole, and a refusal keeps only its four fields", () => {
   assert.equal(preview.ticket, "q1.123.abc");
   assert.deepEqual(preview.left_out, []);
   assert.deepEqual(parsePreview({ ...PREVIEW, left_out: ["model", "add_dir", 3] }).left_out, ["model", "add_dir"]);
+  assert.deepEqual(preview.removes, []);
+  assert.deepEqual(parsePreview({ ...PREVIEW, removes: ["GROK_SANDBOX", null] }).removes, ["GROK_SANDBOX"]);
   assert.equal(parsePreview({ refused: [] }), null);
   assert.equal(parsePreview(null), null);
 });
@@ -405,17 +407,28 @@ test("what a launch or resume answered", () => {
 const ROW = { request_id: "q1", created_at: T, updated_at: T, actor: "page", harness: "claude", target: "slot",
               state: "first-sent", reason: null, posture: "default", stale: false, preset_kind: "seat",
               preset_name: "reviewer", slot: "3", cwd: "/w", project_key: null, identity: null, scope: null,
-              session_id: "s1", relaunch_of: null, resume_of: null };
+              session_id: "s1", relaunch_of: null, resume_of: null, name: "reviewer", model: "opus", effort: null };
 
 test("a status path gives the row, a refusal from before the row, or nothing yet", () => {
   const up = (extra) => ({ status: 200, data: { state: "up", detail: null, launches: [], refused: null, ...extra } });
-  assert.deepEqual(followedOf(up({ launches: [ROW] })), { kind: "row", row: ROW, why: null });
+  assert.deepEqual(followedOf(up({ launches: [ROW] })), { kind: "row", row: ROW, why: null, slotMade: false });
   assert.equal(followedOf(up({ launches: [ROW], why: "slot 3 is taken" })).why, "slot 3 is taken");
   assert.deepEqual(followedOf(up({ refused: { code: "no-cwd", row: null, problem: "p", hint: "h" } })),
                    { kind: "refused", refusal: { code: "no-cwd", row: null, problem: "p", hint: "h" } });
   assert.deepEqual(followedOf(up({})), { kind: "waiting" });
   assert.deepEqual(followedOf({ status: 200, data: { state: "error", detail: "it broke" } }), { kind: "failed", text: "it broke" });
   assert.equal(followedOf({ status: 503, data: null }).kind, "failed");
+});
+
+test("a row slots made a new slot for says so, and only then", () => {
+  const up = (extra) => ({ status: 200, data: { state: "up", detail: null, launches: [ROW], refused: null, ...extra } });
+  const made = followedOf(up({ slot_made: true }));
+  assert.equal(made.slotMade, true);
+  assert.equal(slotMadeWords(made), "made slot 3: no slot was free");
+  assert.equal(slotMadeWords(followedOf(up({ slot_made: false }))), null);
+  assert.equal(slotMadeWords(followedOf(up({}))), null);
+  assert.equal(slotMadeWords({ kind: "row", row: { ...ROW, slot: null }, slotMade: true }), null);
+  assert.equal(slotMadeWords({ kind: "waiting" }), null);
 });
 
 // --- the lists -------------------------------------------------------------------------------
@@ -434,6 +447,21 @@ test("the launches list marks the live rows and this visit's launches", () => {
   assert.equal(view.rows[0].label, "claude · slot 3");
   assert.equal(view.rows[0].preset, "seat reviewer");
   assert.equal(view.rows[0].when, "2026-10-31 10:01 UTC");
+  assert.deepEqual([view.rows[0].name, view.rows[0].harness, view.rows[0].model, view.rows[0].effort, view.rows[0].where,
+                    view.rows[0].at, view.rows[0].started],
+                   ["reviewer", "claude", "opus", null, "slot 3", T, true]);
+  assert.deepEqual([view.rows[1].where, view.rows[1].started], ["headless", false]);
+});
+
+test("the launches list takes the older pages after the newest, each launch once", () => {
+  const newest = [ROW, { ...ROW, request_id: "q2", created_at: "2026-10-30T09:00:00.000000Z" }];
+  const older = [{ ...ROW, request_id: "q2" }, { ...ROW, request_id: "q3", state: "failed", reason: "occupied",
+                                                 created_at: "2026-10-29T09:00:00.000000Z" }];
+  const view = launchesView(feed({ state: "up", detail: null, launches: newest }), null, new Set(), older);
+  assert.deepEqual(view.rows.map((r) => [r.request, r.started, r.reason]),
+                   [["q1", true, null], ["q2", true, null], ["q3", false, "occupied"]]);
+  assert.equal(olderLaunchesPath(older), "api/launches?before=2026-10-29T09%3A00%3A00.000000Z");
+  assert.equal(olderLaunchesPath([]), null);
 });
 
 test("the launches list's own states", () => {

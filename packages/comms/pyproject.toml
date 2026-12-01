@@ -1,6 +1,6 @@
 [project]
 name = "moxi-comms"
-version = "0.3.1"
+version = "0.3.2"
 description = "Messages between coding-agent sessions, delivered into their turns."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -24,21 +24,34 @@ classifiers = [
 # mcp is the SDK comms' tools are served with, from the daemon alone, and uvicorn the
 # HTTP server the daemon starts it on: required, since the tools are how a session's
 # model sends; `[mcp] enabled = false` turns them off.
-dependencies = ["moxi>=0.1.11,<0.2", "moxi-turns>=0.2.5,<0.3", "keyring>=25", "psutil>=5.9",
+dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.5,<0.3", "keyring>=25", "psutil>=5.9",
                 "mcp>=2.3,<3", "uvicorn>=0.54,<1"]
 
 [project.optional-dependencies]
 # `moxi-comms-codex` launches each Codex session through turns' Codex host, whose
 # app-server link needs `websockets`: turns' own `codex` extra, which this one installs.
 codex = ["moxi-turns[codex]>=0.2.5,<0.3"]
+# Headless adapters record each turn's outcome through launcher's interface 4 so the
+# run queue can distinguish completed work from a harness error. A grant claimed for
+# a launcher run is revoked when that launch has ended; comms reaches the launch log
+# only through moxi.modules.load("launcher", interface=2).
+launcher = ["moxi-launcher>=0.1.4,<0.2"]
 # The cold-send hold reads each agent's prompt cache through the cache module, an
 # optional Moxi module comms reaches only through moxi.modules.load("cache").
 cache = ["moxi-cache>=0.1,<0.2"]
 # The browser UI shell: with it, comms' panel and its roster of agents show there.
 ui = ["moxi-ui>=0.2.6,<0.3"]
 # The public MCP host: with it, comms' four tools reach the Claude apps through the host,
-# as its provider `moxi_comms.connector`, which only the host loads.
-connector = ["moxi-connector>=0.1,<0.2"]
+# as its provider `moxi_comms.connector`, which only the host loads, and the mail waiting
+# for its name is a section of the host's `startup` tool (the host's interface 2, from
+# 0.1.1). That section's line goes through secrets' chat redaction, which this extra
+# brings through comms' own `secrets` extra, with python-stdnum for its personal-data set,
+# so `--with connector` alone gives a working section.
+connector = ["moxi-connector>=0.1.2,<0.2", "python-stdnum>=2.2", "moxi-comms[secrets]"]
+# secrets with its personal-data set: the chat redaction of the `startup` tool's mail
+# section, which comms reaches only through moxi.modules.load("secrets"). The `connector`
+# extra brings it; without secrets the section is off.
+secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
 # The services module: with it, a doctor fix that restarts comms' daemon names services'
 # restart verb. comms reaches it only through moxi.modules.load("services").
 services = ["moxi-services>=0.1,<0.2"]
@@ -77,6 +90,11 @@ comms = "moxi_comms.listeners"
 # server only when comms' wrapper stamped the session's token and the server's URL.
 [project.entry-points."moxi.turns.additions"]
 comms = "moxi_comms.mcp.additions:additions"
+
+# A granted sender's report. turns loads the route named `session` and posts through
+# its claim(grant) and deliver(claim, invocation, text), strings both ways.
+[project.entry-points."moxi.turns.report_routes"]
+session = "moxi_comms.grants:ROUTE"
 
 # The adapter kinds a binding may register as. comms declares its own here, as any module
 # declares one (see moxi_comms/kinds.py).
@@ -127,3 +145,7 @@ only-include = ["CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "README.md", "conf
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not browser and not slow and not build and not live'"
+
+[tool.moxi-dev.operating-system-classifier-exception]
+reason = "macOS and Windows are not supported yet."
+pointer = "moxi/comms-cross-platform"

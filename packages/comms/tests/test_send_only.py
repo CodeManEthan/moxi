@@ -197,7 +197,7 @@ def test_renew_replaces_the_hash_and_the_old_token_in_every_step(chain, store):
     from test_secrets import FakeKeychain
 
     keychain = FakeKeychain()
-    both = secrets.build(["keychain", "store"], store=store, keychain=keychain)
+    both = secrets.build(["keychain", "store"], env={}, store=store, keychain=keychain)
     reserved.register("ticker", chain=chain)            # into the store
     old = token(store)
     keychain.set_password(secrets.KEYCHAIN_SERVICE,
@@ -218,7 +218,7 @@ def test_renew_names_a_step_it_couldnt_reach(chain, store):
 
     reserved.register("ticker", chain=chain)
     result = reserved.renew_program("ticker", chain=secrets.build(
-        ["keychain", "store"], store=store, keychain=Unusable()))
+        ["keychain", "store"], env={}, store=store, keychain=Unusable()))
     assert ("ticker: the keychain step couldn't be reached from here; a copy of the old "
             "token there stays, and is refused") in result.lines
 

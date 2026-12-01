@@ -46,6 +46,7 @@ import sys
 from collections.abc import Sequence
 
 from moxi import exit as codes
+from moxi import times
 from moxi.config import ConfigError
 
 from . import api
@@ -82,6 +83,14 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                        "when it has no notes directory.")
     p.add_argument("path", nargs="?", metavar="PATH",
                    help="the folder (default: the working directory)")
+    p = actions.add_parser("migrate", help="copy legacy handoffs under one identifier",
+                           description="Plan a non-destructive copy of checked legacy "
+                                       "handoffs into one identifier's folder. Writes "
+                                       "only with --apply.")
+    p.add_argument("--identifier", required=True, metavar="IDENTIFIER")
+    p.add_argument("paths", nargs="*", metavar="PATH")
+    p.add_argument("--all", action="store_true", dest="all_legacy")
+    p.add_argument("--apply", action="store_true")
 
     verbs.add_parser("snapshot", help="commit a snapshot of the notes repo now",
                      description="Run one pass of notes' snapshot spec through repo's "
@@ -209,7 +218,7 @@ NO_DIR = {
     "excluded": "no notes directory: this folder is inside one of the folders the "
                 "exclude setting names",
     "reserved": "no notes directory: the folder notes would compute for it falls inside "
-                "the topics or inbox folder",
+                "the topics, inbox or chat-handoffs folder",
     "none": "no notes directory: notes computes one only for a folder below your home "
             "folder and outside the notes root and the excluded folders (a project or a "
             "git work tree counts from its top)",
@@ -230,6 +239,23 @@ def _dir(args, out) -> int:
 
 
 def _handoffs(args, out) -> int:
+    if args.action == "migrate":
+        import importlib
+
+        handoff_migration = importlib.import_module("moxi_notes.connector.migration")
+        if bool(args.paths) == bool(args.all_legacy):
+            raise ValueError("give PATH... or --all, but not both")
+        found, _, where = handoff_migration.plan(
+            args.identifier, args.paths, all_legacy=args.all_legacy)
+        for item in found:
+            print(f"plan  {item.source} -> {item.destination}", file=out)
+        if args.apply:
+            for item in handoff_migration.apply(found, where):
+                print(f"{item.state}  {item.source} -> {item.destination}"
+                      + (f" ({item.error})" if item.error else ""), file=out)
+            return codes.ERROR if any(item.error for item in found) else codes.OK
+        print(f"{len(found)} handoff(s) planned; pass --apply to copy them", file=out)
+        return codes.OK
     handoffs_dir = api.handoffs_dir(_path(args.path), override=_override())
     if handoffs_dir is None:
         print("no notes directory for this folder, so no handoffs folder", file=sys.stderr)
@@ -245,7 +271,7 @@ def _inbox(args, out) -> int:
             print(json.dumps([one.as_dict() for one in found]), file=out)
         else:
             for one in found:
-                print(f"{one.slug}  {one.path}  {one.modified}", file=out)
+                print(f"{one.slug}  {one.path}  {times.moment(one.modified)}", file=out)
         return codes.OK
     if args.action == "add":
         print(api.make_inbox(args.slug), file=out)

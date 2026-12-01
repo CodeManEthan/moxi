@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S, wait_for
+from moxi_ui.testing import LANDING_PATH
 from moxi_ui.testing.browser import copied, ready_copying
 from playwright.sync_api import expect
 
@@ -158,7 +159,7 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     expect(skills.locator("[data-line=key]")).to_have_text("skills.harnesses")
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
-    expect(more.locator("[data-line=more]")).to_have_text("2 settings: how skills are placed, harness folders")
+    expect(more.locator("[data-line=more]")).to_have_text("2 settings: how skills are placed, harnesses")
     expect(_row(view, "skills.form")).to_have_count(0)
     more.get_by_role("button", name="Show").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings/moxi/more")
@@ -183,7 +184,7 @@ _POLICY = """document.addEventListener("securitypolicyviolation", (event) => {
 
 
 def _side_by_side(row):
-    """The core's harness folders drawn as a table: its column heads on one line, left to right."""
+    """The core's harnesses table: its column heads on one line, left to right."""
     heads = row.get_by_role("table").locator("[role=columnheader]")
     expect(heads).to_have_text(["name", "skills", "agents"])
     boxes = [head.bounding_box() for head in heads.all()]
@@ -207,7 +208,7 @@ def test_a_list_of_tables_is_drawn_as_a_table_wherever_it_is_drawn(ui_shells, ui
     _side_by_side(_row(view, "harnesses"))
     # Found.
     _all_read(view)
-    _find(view, "harness folders")
+    _find(view, "harnesses")
     _side_by_side(_group(view, "moxi").locator(".set[data-key=harnesses]"))
     # In the changed view.
     view = _settings(page, "settings")
@@ -239,7 +240,7 @@ def test_the_page_writes_its_own_address_and_back_leaves_it(ui_shell, ui_page):
     expect(view.locator("[data-part=pane][data-module=fixture]")).to_be_visible()
     # Back from the page leaves it: the address it wrote replaced its entry.
     ui_page.go_back()
-    expect(ui_page).to_have_url(ui_shell.url + "/m/ui/")
+    expect(ui_page).to_have_url(ui_shell.url + LANDING_PATH)
 
 
 def test_an_address_naming_no_listed_module_opens_the_core_and_says_so(ui_page):
@@ -417,7 +418,7 @@ def test_theme_mode_picks_the_colour_set_on_the_root_and_inside_a_shadow_root(
         expect(inside).to_have_css("background-color", colour)
 
     def pick(mode: str) -> None:
-        view.locator(f"[data-control='theme.mode'] [role=radio][data-value={mode}]").click()
+        view.locator(f"[data-control='theme.mode'] [role=radio][value={mode}]").click()
 
     # system follows the browser's scheme, both ways.
     expect(html).to_have_attribute("data-theme", "system")
@@ -486,7 +487,7 @@ def test_theme_palette_switches_the_colours_on_the_root_and_inside_a_shadow_root
     view = _settings(page, "settings/ui")
     name = view.locator("select[data-control='theme.palette']")
     shows(neon["dark"])
-    view.locator("[data-control='theme.mode'] [role=radio][data-value=light]").click()
+    view.locator("[data-control='theme.mode'] [role=radio][value=light]").click()
     _save(view, rf"^Saved {CLOCK}")
     expect(html).to_have_attribute("data-theme", "light")
     expect(html).to_have_attribute("data-theme-name", "midnight-neon")
@@ -502,7 +503,7 @@ def test_theme_palette_switches_the_colours_on_the_root_and_inside_a_shadow_root
 def test_changes_are_kept_across_modules_and_leaving_asks_in_the_save_line(ui_shells, ui_contexts, fixture_site):
     shell = ui_shells(site=[fixture_site])
     page = ui_contexts(shell).pages[0]
-    # Opened from Home inside the one document, so Back stays in it.
+    # Opened from the signed-in page inside the one document, so Back stays in it.
     page.locator("#moxi-settings").click()
     view = _view(page)
     _list(view).and_(page.locator("[data-list=fixture]")).click()
@@ -541,7 +542,7 @@ def test_changes_are_kept_across_modules_and_leaving_asks_in_the_save_line(ui_sh
     expect(view.locator("[data-part=pane][data-module=fixture] [data-part=foot]")).to_be_visible()
     view.locator("input[data-control=workers]").fill("5")
     _list(view).and_(page.locator("[data-list=ui]")).click()
-    view.locator("[data-control='theme.mode'] [role=radio][data-value=dark]").click()
+    view.locator("[data-control='theme.mode'] [role=radio][value=dark]").click()
     view.locator("[data-part=foot]").get_by_role("link", name="Modules").click()
     ask = _save_line(view)
     expect(ask.locator("[data-line=save]")).to_contain_text("Leave Settings with 2 changes not saved?")
@@ -711,7 +712,7 @@ def test_switching_the_pages_to_light_is_found_under_ui_and_applies_now(ui_shell
     expect(choices.and_(page.locator("[aria-checked=true]"))).to_have_text("follow the browser")
     expect(mode.locator("[data-line=default]")).to_have_count(0)
     expect(mode.locator("[data-line=line]")).to_have_count(0)
-    choices.and_(page.locator("[data-value=light]")).click()
+    choices.and_(page.locator("[value=light]")).click()
     line = _group(view, "ui").locator("[data-part=save] [data-line=save]")
     expect(line).to_have_text("1 not saved in ui · Light or dark")
     _group(view, "ui").locator("[data-part=save]").get_by_role("button", name="Save").click()
@@ -1476,9 +1477,9 @@ def test_a_modules_table_is_one_open_block_after_more_and_saves_its_rows(
     expect(foot.locator("[data-line=table-file]")).to_have_text(
         re.compile(rf"^{Table.TITLE} are kept in ~{sep}.+{sep}fixture{sep}defaults\.json$"))
     # Choosing it again is no change; a pick and a Reset save as any key's do.
-    radios.and_(page.locator("[data-value=wild]")).click()
+    radios.and_(page.locator("[value=wild]")).click()
     expect(_held(view, "defaults.mode")).to_have_count(0)
-    radios.and_(page.locator("[data-value=fast]")).click()
+    radios.and_(page.locator("[value=fast]")).click()
     stray.get_by_role("button", name="Reset").click()
     _save(view, "^Saved")
     assert json.loads(_rows_file(shell).read_text()) == {"mode": "fast"}

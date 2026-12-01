@@ -1,7 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (unreleased)
 
+- `moxi-dev timed show` names a machine's newest tick and each result's run in the
+  core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
+  and `--json` keep their UTC stamps.
+- The test kit derives built-in harness home variables, relative default folders and tool
+  marks from the core harness table. `GROK_HOME` now points under each test's fenced home,
+  and the run-level clear removes every built-in row's home variable and mark in addition
+  to the kit's broader harness prefixes.
+- The contract check counts the core's public `harnesses` module among the modules another
+  package may import.
+
+- `moxi-dev check` refuses a package whose classifiers omit Linux, macOS or Windows
+  unless its own metadata records a one-line reason and a pointer to the work that ends
+  the exception. The check prints every exception, and `moxi-dev new` gives new packages
+  all three classifiers.
+- The test kit's run-level clear also removes every name starting `GROK_` or `MUSE_`.
+  When `GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID` is
+  non-empty, it removes Grok's pagers, color switches, git prompt, sequence editor and
+  progress settings and Muse's trace context. It leaves those generic names alone
+  without a marker. The clear always removes Claude Code's `AI_AGENT`, `GIT_EDITOR`,
+  `COREPACK_ENABLE_AUTO_PIN` and `NoDefaultCurrentDirectoryInExePath`. `TERM`, `GPG_TTY`,
+  `GRADLE_OPTS` and `MAVEN_OPTS` remain untouched.
+- `moxi-dev check`'s touched pick ignores a page's generated `build-stamp.txt`.
+  `--with-dependents`, `--full` and the build-stamp check keep their wider coverage.
+- The touched pick limits `tools/web/client.d.ts` to `ui` and `moxi-dev`, while
+  `--with-dependents` continues to pick every package for it.
+- The contract check counts the core's `times` among the core modules another module
+  may import, so a module shows its times through `moxi.times`.
+- Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
+  `.gitattributes`), so two branches that each append rows merge without a conflict.
+  `moxi-dev rename` and the check's renames step read the rows in whatever order the
+  merge leaves them, and a row that stands twice is read once, at its first line: a
+  `use` row read twice could rename its line twice.
+- The test kit gains `pin_machine_time(monkeypatch, zone, clock, fell_back=...)`, which
+  has the core read a zone and clock as the machine's own for one test, so a module's
+  test pins them without reaching the core's private machine readers.
 - The renames step looks for a row's leftovers only where a use could reach what it
   renamed: its own package and the files that import its module, directly, by a dotted
   import or through a package `__init__` that re-exports from it. In reach, a keyword is
@@ -42,7 +77,7 @@
   the run it names, so a run started in an agent's session answers as one in CI. A child
   whose environment a test builds from nothing lacks it and answers as outside a test.
 - `moxi-dev check` (any form but `--only`) runs its steps in a memory-capped
-  `systemd-run --user --scope` of its own: MemoryHigh 2496 MiB plus 512 MiB per worker,
+  `systemd-run --user --scope` of its own: MemoryHigh 4928 MiB plus 384 MiB per worker,
   MemoryMax 1536 MiB above it, no swap (`MOXI_TEST_MEMORY_HIGH_MIB` and
   `MOXI_TEST_MEMORY_MAX_MIB` replace them; `none` runs uncapped). A check that holds its
   unreclaimable memory at 95 % of MemoryHigh for 5 s at MemoryHigh is ended with exit 1
@@ -58,6 +93,13 @@
   line when it changed a memory choice; after the command, and once its unit is gone
   where it made one, the cap sweeps what test runs left, on every system.
 - `python -m moxi_dev` runs the `moxi-dev` command.
+- The test kit gains `time_settings(zone, clock)`, `far_zone()`, `far_clock()` and
+  `assert_no_raw_times(text, clock)`, for a test that checks a shown time under settings
+  opposite the machine's. moxi-dev requires `moxi>=0.1.12`.
+- The contract check counts the core's `times` among the core modules another module
+  may import, so a module shows its times through `moxi.times`.
+- The contract check counts the core's `catalogue` among the core modules another module
+  may import, so a module can read the catalogue's names (`catalogue.load()`).
 - `moxi-dev check` bounds each package's test run at 900 s of wall clock, or the
   seconds `MOXI_TEST_SUITE_BOUND_S` gives. A run past it is ended with every process
   under it (the process group on Linux and macOS, a job on Windows), and the check

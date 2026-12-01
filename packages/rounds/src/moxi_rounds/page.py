@@ -7,10 +7,14 @@
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
                       waiting. A question is answered in every state, with the ruling
-                      that put it there; a ruling (`what=ruling`) in every shown
-                      state, with the newest ruling that replaces it
+                      that put it there; a ruling (`what=ruling`) with the newest
+                      ruling that replaces it
     GET /api/events   the stream; its one topic, `rounds`, is the board without `now`, so
                       time passing alone publishes nothing
+    GET /api/name     `?name=&since=&until=`: the rounds one agent's name leads or
+                      builds in, their step, their events from `since` to `until` (left
+                      out: to now) and the operator's open questions asked in that span
+                      that the name asked or that its rounds hold
     GET /api/agents   the names comms gives as bound, for the To picker; none, with
                       comms' reason, when comms is not installed or can't be read; and
                       whether comms is installed
@@ -61,16 +65,19 @@ WORDS = _list(TEXT)
 
 #: One step's cell: its state (one of the board's eight), its short word, the count of
 #: the operator's items, whether it is settled or where its line is, rounds' own state
-#: word for the step, who does it and, when known, that one's name. A null cell is a
-#: column the round has no step in.
+#: word for the step, who does it and, when known, that one's name, and when the step
+#: last became due (`from_at`) and settled (`done_at`), each null where not known. A
+#: null cell is a column the round has no step in.
 CELL = lb.Out("table", nullable=True, items={
     "state": TEXT, "word": _s(), "count": lb.Out("int", nullable=True),
     "settled": BOOL, "here": BOOL, "step_state": _s(), "by": _s(), "who": _s(),
+    "from_at": _s(), "done_at": _s(),
 })
 
-#: A "where it is" phrase: its parts in order, each with its weight (`yours`, `bad`,
-#: `waits`, `moves` or `quiet`).
+#: A "where it is" phrase: its parts in order, each with its words, short code and
+#: weight (`yours`, `bad`, `waits`, `moves` or `quiet`).
 PHRASE = _list(lb.Out("table", items={"text": lb.Out("string", mark="scrub"),
+                                       "code": TEXT,
                                        "weight": TEXT}))
 
 COLUMN = lb.Out("table", items={"id": TEXT, "label": TEXT, "part": TEXT})
@@ -93,17 +100,36 @@ PREPARED = lb.Out("table", nullable=True, items={
     "actor": _s(), "at": _s(), "current": BOOL,
 })
 
+#: The rulings made since an open question was asked that might answer it: how many,
+#: and the newest few, each with its holder, its id and its sentence.
+SINCE = lb.Out("table", nullable=True, items={
+    "count": INT,
+    "newest": _list(lb.Out("table", items={"holder": TEXT, "id": TEXT,
+                                           "text": _s("scrub")})),
+})
+
+#: A mark on an open question: the operator answered it (`answered`), or replied in a
+#: way that may answer it, not yet paired (`replied`). The pointer to the operator's
+#: words, the words when no message carries them, who was told, and who wrote the mark
+#: and when.
+MARK = lb.Out("table", nullable=True, items={
+    "record": _s("scrub"), "words": _s("scrub"), "told": _s(), "by": _s(), "at": _s(),
+})
+
 #: A question or a decision as what waits on the operator gives it. `blocks` is the
 #: stages it holds; `blocks_word` is `all` or `none` where the item says that in place of
-#: a list; `prepared` is a question's newest prepared answer, null when it has none.
-#: The keys after `at` are present only where the item has them.
+#: a list; `prepared` is a question's newest prepared answer, null when it has none;
+#: `since` an open question's rulings made since it was asked, and `replied` a reply of
+#: the operator's not yet paired with it. The keys after `at` are present only where the
+#: item has them.
 ENTRY = lb.Out("table", items={
     "holder": TEXT, "id": TEXT, "text": _s("scrub"), "from": _s("scrub"),
     "blocks": WORDS, "blocks_word": _s(), "state": _s(), "by": _s(), "at": _s(),
     "builder": _s(), "left_as": _s(), "until": _s(), "options": _list(OPTION),
     "moved_from": _s(), "stage": _s(), "weight": _s(),
     "forecloses": lb.Out("bool", nullable=True), "alone": lb.Out("bool", nullable=True),
-    "not_put": _s(), "prepared": PREPARED,
+    "not_put": _s(), "prepared": PREPARED, "since": SINCE, "answered": MARK,
+    "replied": MARK,
 })
 
 #: A job for the operator: the round that holds it, its id (`B<n>.W<k>`), its stage and
@@ -113,35 +139,53 @@ WAIT = lb.Out("table", items={
     "report": _s("scrub"), "by": _s(), "at": _s(),
 })
 
-#: A ruling not yet shown to the operator, as a project's read-back list holds it.
-SHOWN = lb.Out("table", items={
-    "holder": TEXT, "id": TEXT, "text": _s("scrub"), "rules": _s(), "record": _s("scrub"),
-    "supersedes": _s(), "revokes": _s(), "at": _s(),
+#: What a ruling answers: the question's or decision's id and sentence, the key or
+#: `accept` or `reject` it chose, and that option's line; null for a ruling that answers
+#: none.
+ANSWERED = lb.Out("table", nullable=True, items={
+    "id": TEXT, "text": _s("scrub"), "chose": _s(), "line": _s("scrub"),
 })
 
 #: What waits on the operator. Parked questions are not put to the operator: they are
 #: listed apart, in `parked_questions`, and counted in `parked`.
 WAITING = lb.Out("table", items={
     "questions": _list(ENTRY), "parked_questions": _list(ENTRY), "decisions": _list(ENTRY),
-    "waits": _list(WAIT),
-    "not_shown": _list(lb.Out("table", items={"project": TEXT, "through": _s(),
-                                              "rows": _list(SHOWN)})),
-    "parked": INT,
+    "waits": _list(WAIT), "parked": INT,
 })
 
 #: One build of the strip: its round and stage, the line of its commission, whether the
-#: round has closed, its act in words and when, its builder and branch, and its stage's
-#: steps with their cells.
+#: round has closed, its act in words and when, the step it is on and that step's state,
+#: its builder and branch, and its stage's steps with their cells.
 RECENT = lb.Out("table", items={
     "round": TEXT, "project": TEXT, "stage": TEXT, "build": INT, "closed": BOOL,
     "act_at": _s(),
     "act": lb.Out("string", mark="scrub"), "builder": _s(), "branch": _s(),
+    "on": lb.Out("table", items={"step": TEXT, "state": TEXT}),
     "steps": WORDS, "cells": _list(CELL),
 })
 
+#: Where a build was started: the harness and session its commission ran in, its agent
+#: (null for the main loop) and whether that is `known`, and when. Null where the
+#: commission found no session.
+STARTED_IN = lb.Out("table", nullable=True, items={
+    "harness": _s(), "session": _s(), "agent": _s(), "known": BOOL, "at": _s(),
+})
+
+#: One worker of a build, from its claim: the role, the harness and session the claim
+#: found, its agent (null for the main loop, and while not `known`), when it claimed,
+#: and how its record `ended` (`why`: `superseded`, `yielded`, `moved` or `build`, and
+#: when), null while it is open.
+WORKER = lb.Out("table", items={
+    "role": TEXT, "harness": _s(), "session": _s(), "agent": _s(), "known": BOOL,
+    "at": _s(),
+    "ended": lb.Out("table", nullable=True, items={"why": TEXT, "at": _s()}),
+})
+
+#: A line: its kind, stage, branch and fold, its phrase and cells, and its stage's
+#: current build's workers, newest first, and where that build was started.
 LINE = lb.Out("table", items={
     "kind": TEXT, "stage": _s(), "branch": _s(), "fold": _s(), "phrase": PHRASE,
-    "cells": _list(CELL),
+    "cells": _list(CELL), "workers": _list(WORKER), "started_in": STARTED_IN,
 })
 
 FOLDS = lb.Out("table", items={
@@ -152,17 +196,17 @@ FOLDS = lb.Out("table", items={
 
 #: One open round: what its show says of it, its lead, the step `next` reads for it and the
 #: rounds listing's counts, its group, phrase, how many of the operator's items it holds,
-#: its newest event, a short hash of the whole (`rev`), its lines and its folds.
+#: its newest event, a short hash of the whole (`rev`), its lines and its folds, and
+#: where its newest build was started.
 ROUND = lb.Out("table", items={
     "name": TEXT, "project": TEXT, "slug": TEXT, "description": _s("scrub"),
     "flow": _s(), "standing": _s(), "version": lb.Out("int", nullable=True),
     "step": lb.Out("table", nullable=True, items={"step": TEXT, "stage": _s(),
                                                   "state": TEXT}),
     "counts": lb.Out("table", items={"open": lb.Out("int", nullable=True),
-                                     "parked": lb.Out("int", nullable=True),
-                                     "not_shown": lb.Out("int", nullable=True)}),
+                                     "parked": lb.Out("int", nullable=True)}),
     "lead": LEAD, "group": TEXT, "phrase": PHRASE, "mine": INT, "last_at": _s(), "rev": TEXT,
-    "lines": _list(LINE), "folds": FOLDS,
+    "lines": _list(LINE), "folds": FOLDS, "started_in": STARTED_IN,
 })
 
 CLOSED = lb.Out("table", items={"name": TEXT, "project": TEXT, "flow": _s(),
@@ -186,11 +230,11 @@ EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "b
 FINDINGS = lb.Out("table", items={"blocker": INT, "major": INT, "minor": INT,
                                   "note": INT})
 
-#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when, and
-#: whether it is shown.
+#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when,
+#: the operator's words kept with it (`said`), and what it answers.
 RULING = lb.Out("table", nullable=True, items={
     "id": TEXT, "text": _s("scrub"), "record": _s("scrub"), "actor": _s(), "at": _s(),
-    "shown": BOOL})
+    "said": _s("scrub"), "answers": ANSWERED})
 
 #: A step's record: its head (round, column, stage, the cell's state and word) and each
 #: section, empty or null when it has nothing. Keys of a card and of a waiting item's
@@ -228,7 +272,8 @@ RECORD = lb.Out("table", nullable=True, items={
     "drift": lb.Out("table", nullable=True, items={
         "why": _s("scrub"), "owed": BOOL, "moved": lb.Out("int", nullable=True),
         "meeting": _list(lb.Out("string", mark="path")),
-        "shared": _list(lb.Out("string", mark="path"))}),
+        "shared": _list(lb.Out("string", mark="path")),
+        "ignored": _list(lb.Out("string", mark="path"))}),
     "gates": lb.Out("table", nullable=True, items={
         "unmet": _list(lb.Out("table", items={"number": lb.Out("int", nullable=True),
                                               "reason": lb.Out("string", mark="scrub"),
@@ -243,15 +288,20 @@ RECORD = lb.Out("table", nullable=True, items={
     "close": _list(lb.Out("string", mark="scrub")),
     "fixes": _list(lb.Out("table", items={"id": TEXT, "since": _s()})),
     "events": _list(EVENT),
+    # a stage's step: its build's workers and where it was started
+    "workers": _list(WORKER), "started_in": STARTED_IN,
     "rev": _s(),
     # a round's card
     "name": TEXT, "project": TEXT, "lead": LEAD, "description": _s("scrub"), "flow": _s(),
     "opened": _s(), "standing": _s(),
     "stages": lb.Out("table", items={"finished": INT, "building": INT,
                                      "not_started": INT}),
+    # what the finishes of its builds left behind, counted
+    "kept": INT,
     "rulings": INT,
     "newest_rulings": _list(lb.Out("table", items={"id": TEXT, "text": _s("scrub"),
-                                                   "at": _s()})),
+                                                   "at": _s(), "said": _s("scrub"),
+                                                   "answers": ANSWERED})),
     "phrase": PHRASE,
     "ended": lb.Out("table", nullable=True, items={"how": _s(), "at": _s()}),
     "ends": _list(lb.Out("table", items={"stage": TEXT, "how": TEXT})),
@@ -261,13 +311,13 @@ RECORD = lb.Out("table", nullable=True, items={
     # none did)
     "what": TEXT,
     "item": lb.Out("table", items={
-        **ENTRY.items, **WAIT.items, **SHOWN.items, "project": _s(), "ruling": _s("scrub"),
+        **ENTRY.items, **WAIT.items, "project": _s(), "ruling": _s("scrub"),
         "chose": _s(), "holder": _s(), "round": _s(), "id": TEXT}),
     "answer": lb.Out("string", mark="scrub"),
     "passage": _s("scrub"),
     "ruling": RULING,
-    # a ruling's record, read from its log whatever its shown state: the log that holds
-    # it (`holder`), the ruling (`ruling`), and the newest ruling that replaces it
+    # a ruling's record, read from its log: the log that holds it (`holder`), the ruling
+    # (`ruling`), and the newest ruling that replaces it
     # (`replaced_by`, null while none has)
     "holder": TEXT,
     "replaced_by": RULING,
@@ -278,18 +328,20 @@ QUERY_MAX = 200
 
 #: What one act did: the draft it answers, its state (`recorded`,
 #: `recorded-not-told`, `sent`, `refused` or `kept`), why it was refused or kept, what
-#: rounds holds after it, the message that told of it, and for a drop what the drop
-#: removed and kept.
+#: rounds holds after it, the message that told of it, the question words marked
+#: answered and why nobody was told of it, and for a drop what the drop removed and
+#: kept.
 RECEIPT = lb.Out("table", items={
     "act": TEXT, "tell": _s(), "holder": TEXT, "item": TEXT, "kind": TEXT, "state": TEXT,
     "reason": _s("scrub"), "fix": _s("scrub"), "busy": BOOL, "to": _s(),
     "record": _s(), "at": _s(),
     "ruling": lb.Out("table", nullable=True, items={"id": _s(), "text": _s("scrub")}),
-    "marked": WORDS, "already": BOOL, "done": _s(), "closed": BOOL, "dropped": _s(),
+    "already": BOOL, "done": _s(), "closed": BOOL, "dropped": _s(),
     "again": BOOL, "repeat": BOOL, "left": lb.Out("int", nullable=True), "freed": WORDS,
     "message": lb.Out("table", nullable=True, items={"to": _s(), "at": _s(), "id": _s(),
                                                      "delivery": _s()}),
-    "not_told": _s("scrub"), "command": _s("scrub"),
+    "not_told": _s("scrub"), "command": _s("scrub"), "answered": _s(),
+    "nobody": _s("scrub"),
     "branch": _s(), "tip": _s(), "removed": _list(lb.Out("string", mark="path")),
     "kept": _list(lb.Out("table", items={"path": lb.Out("string", mark="path"),
                                          "why": _s("scrub")})),
@@ -310,6 +362,39 @@ DROP_FACTS = {
     "refs": _list(lb.Out("string", mark="scrub")),
 }
 
+#: One round an agent's name is on: whether the name leads it, the stages whose build
+#: the name holds, the step it is at (null once it has ended) and how and when it ended.
+NAMED_ROUND = lb.Out("table", items={
+    "round": TEXT, "project": TEXT, "leads": BOOL, "stages": WORDS,
+    "step": lb.Out("table", nullable=True, items={"step": _s("scrub"), "stage": _s(),
+                                                  "state": _s("scrub")}),
+    "ended": lb.Out("table", nullable=True, items={"how": _s(), "at": _s()}),
+})
+
+#: One event of such a round in the span: its round, stage and step, its line in the
+#: log, when, and what it did in words.
+NAMED_EVENT = lb.Out("table", items={
+    "round": TEXT, "stage": _s(), "step": _s(), "n": lb.Out("int", nullable=True),
+    "at": _s(), "words": lb.Out("string", mark="scrub"),
+})
+
+#: The name read's answer: the name and span asked, the rounds the name is on, their
+#: events in the span (the newest, oldest first, with `older` counting those left
+#: out) and the operator's open questions asked in the span that are the name's.
+#: `state` is `up`, or `error` with the failure in `detail` and nothing listed.
+NAMED = {
+    "name": TEXT, "since": TEXT, "until": _s(), "state": TEXT, "detail": _s("scrub"),
+    "rounds": _list(NAMED_ROUND), "events": _list(NAMED_EVENT), "older": INT,
+    "questions": _list(ENTRY),
+}
+
+#: The name read's query: a name as comms qualifies it (`name@scope`, bare for a
+#: global name), and the span, `since` to `until` (left out: to now), each an ISO time,
+#: read as UTC when it names no zone.
+NAMED_QUERY = {"name": lb.Field("string", max=QUERY_MAX),
+               "since": lb.Field("string", max=QUERY_MAX),
+               "until": lb.Field("string", required=False, max=QUERY_MAX)}
+
 #: The most drafts one send carries.
 DRAFTS_MAX = 200
 #: The longest words one draft carries, in characters.
@@ -328,12 +413,13 @@ ANSWERS_BODY = {
     "kind": _drafts(), "chose": _drafts(required=False),
     "text": _drafts(required=False, max_chars=DRAFT_TEXT_MAX),
     "tell": _drafts(required=False),
+    "ruling": _drafts(required=False),
     "to": lb.Field("string", max=QUERY_MAX),
 }
 
 
 #: The record route's query: what the record is of (`step`, `card`, `question`,
-#: `decision`, `wait` or `shown`), the round (`<project>/<slug>`, or the project alone
+#: `decision`, `wait` or `ruling`), the round (`<project>/<slug>`, or the project alone
 #: for a project-level item), and the column and stage of a step or the id of an item.
 #: The handler checks which of these `what` needs.
 RECORD_QUERY = {key: lb.Field("string", required=False, max=QUERY_MAX)
@@ -347,6 +433,8 @@ PAGE = lb.Page(
                  query=RECORD_QUERY, returns={"gone": BOOL, "record": RECORD}),
         lb.Route("/api/events", "read", "moxi_rounds.pagehandlers:events", stream=True,
                  topics={"rounds": lb.Out("table", items=BOARD)}),
+        lb.Route("/api/name", "read", "moxi_rounds.pagehandlers:name",
+                 query=NAMED_QUERY, returns=NAMED),
         lb.Route("/api/agents", "read", "moxi_rounds.pagehandlers:agents",
                  returns={"agents": WORDS, "reason": _s("scrub"), "comms": BOOL}),
         lb.Route("/api/drop", "read", "moxi_rounds.pagehandlers:drop_confirm",
@@ -364,4 +452,5 @@ PAGE = lb.Page(
 )
 
 __all__ = ["ANSWERS_BODY", "BOARD", "CELL", "DRAFTS_MAX", "DRAFT_TEXT_MAX", "DROP_FACTS",
-           "MESSAGE", "PAGE", "QUERY_MAX", "RECEIPT", "RECORD", "RECORD_QUERY"]
+           "MESSAGE", "NAMED", "NAMED_QUERY", "PAGE", "QUERY_MAX", "RECEIPT", "RECORD",
+           "RECORD_QUERY"]

@@ -128,6 +128,7 @@ class Debt:
     counted: bool = False       # its one reminder has counted
     pending: bool = False       # a printed block named it, not yet counted or voided
     asked_back: bool = False    # R sent the author a `once` message after it, at a Stop
+    delivered_at: float | None = None   # when it was injected and the debt opened
 
 
 @dataclass
@@ -170,9 +171,19 @@ class Ledger:
         debt = Debt(message_id=message_id, author=author, branch=branch,
                     reply_to=payload.get("reply_to"),
                     posture=str(payload.get("posture") or "open"), at=at,
-                    session_id=session_id)
+                    session_id=session_id, delivered_at=now)
         self.debts[message_id] = debt
         return debt
+
+    def owed_rows(self, now: float) -> list[dict]:
+        """The debts still owed at `now` (under `OWED_TTL` old), oldest id first, as the
+        claim socket's `mail` answers them: {message_id, author, delivered_at, why},
+        `why` being the branch the debt owes through (`operator`, `director` or
+        `peer`). Changes nothing: an expired debt is left for `expire`."""
+        live = [d for d in self.debts.values() if now - d.at < constants.OWED_TTL]
+        return [{"message_id": d.message_id, "author": d.author,
+                 "delivered_at": d.delivered_at, "why": d.branch}
+                for d in sorted(live, key=lambda d: _as_id(d.message_id))]
 
     # ------------------------------------------------------------------ housekeeping
     def expire(self, now: float) -> None:

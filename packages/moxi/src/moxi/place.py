@@ -33,9 +33,11 @@ row's skills folder, an `agent` to its agents folder. With `dest`, an absolute p
 goes exactly there, and `harness` only labels the placement. The harness table is the core
 setting `harnesses` (`moxi config moxi`): one row per harness, `{name, skills, agents}`. An
 empty folder is the built-in one, which only `claude` (`$CLAUDE_CONFIG_DIR/skills` and
-`/agents`, else `~/.claude/...`) and `codex` (`~/.agents/skills`, and `$CODEX_HOME/agents`,
-else `~/.codex/agents`) have; another row with an empty folder has no folder of that
-kind. `~` is expanded. A row whose name is not a lower-case word (letters, digits, `-`,
+`/agents`, else `~/.claude/...`) and `codex` (`$CODEX_HOME/skills` and `/agents`, else
+`~/.codex/...`) have; another row with an empty folder has no folder of that kind.
+Codex also reads `~/.agents/skills`, but other harnesses read that folder too, so nothing
+is placed there by default. `~` is expanded. A row whose name is not a lower-case word
+(letters, digits, `-`,
 `_`), that repeats an earlier row's name, or whose folder is not a string or not absolute
 once `~` is expanded, is skipped with one line (`harnesses()`), and the first row of a
 name wins.
@@ -79,11 +81,13 @@ writes them writes them again; an item whose `volatile` differs from the mark's 
 What `plan` decides (`Step.action`, with `cause` for a `refuse`):
 
     add      nothing at the target
-    keep     the owner's placement, current, in the form resolved now; or a held
-             item's target that is its source ("held in place")
+    keep     the owner's placement, current, in the form resolved now; a held item's
+             target that is its source ("held in place"); or a path taken over
+             ("Taken over")
     update   the owner's placement with a changed source and an unmodified copy, a
              link to an older source, in another form than the one resolved now, or a
-             copy whose mark names other volatile paths than the item
+             copy whose mark names other volatile paths than the item; or a path taken
+             over in another form ("Taken over")
     remove   an entry of the owner's ledger that no item's target names
     skip     a target the owner handed to another (`adopt`), while any other owner's
              ledger places it (the taker, or one it handed the target on to); once no
@@ -137,6 +141,20 @@ Windows holds locked, say) fails the move, and nothing is placed. When placing t
 after the move fails, whatever was written at the target is removed and the occupant is
 moved back the same way before the error goes on; a move back that fails says where the
 occupant is kept.
+
+Taken over
+----------
+
+A path at the target that no owner's ledger names and git doesn't track, and that is
+already what the item would place, is taken over, not refused: a link or junction
+pointing at the item's source is `keep`, which `apply` records in the ledger as the
+owner's, or `update` when its form or text is not the one resolved now (replacing a link
+loses nothing). A copied folder is the owner's by its mark, with or without a ledger
+entry, as before. So a placement moved by hand into its new folder (`~/.agents/skills` to
+Codex's own, say) is taken over at the next plan, and its old entry, gone from the disk,
+is a `remove` that only drops it from the ledger. Anything else in the way stays an
+occupant: a link elsewhere, a file, an unmarked folder even with the source's files
+(`replace=True` moves those aside, an equal one with no question, below).
 
 Held items
 ----------
@@ -400,29 +418,25 @@ def _row_problem(row, seen: dict, env=None) -> str | None:
 
 
 def _harness_dir(name: str, kind: str, value: str, env=None) -> Path | None:
-    """A row's folder of `kind`, or the built-in one, from `environ` alone; not made
-    absolute (`harness_dirs`)."""
+    """A row's folder of `kind`, or the built-in one, from `env` alone; not made absolute
+    (`harness_dirs`). The built-in ones are under the harness's own folder
+    (`moxi.harnesses.own_dir`)."""
     from .paths import _expanduser
 
     env = os.environ if env is None else env
     if value:
         return Path(_expanduser(value, env))
-    if name == "claude":
-        from .paths import claude_home
+    if name not in _BUILT_IN:
+        return None
+    from . import harnesses
 
-        try:
-            return claude_home(env) / kind
-        except LookupError:
-            # Nothing places the home: the `~` stays as written, as it always has here.
-            base = env.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")
-            return Path(_expanduser(base, env)) / kind
-    if name == "codex":
-        if kind == "skills":
-            base = os.path.join("~", ".agents")
-        else:
-            base = env.get("CODEX_HOME") or os.path.join("~", ".codex")
-        return Path(_expanduser(base, env)) / kind
-    return None
+    try:
+        found = harnesses.own_dir(name, env)
+    except LookupError:
+        # Nothing places the home: the `~` stays as written, as it always has here.
+        facts = harnesses.built_in()[name]
+        found = Path(_expanduser(env.get(facts.own_dir_env) or facts.own_dir, env))
+    return None if found is None else found / kind
 
 
 # -- plan ---------------------------------------------------------------------------------
@@ -657,7 +671,8 @@ class _Planner:
         recorded = entry.get("source") if entry else None
         ours = entry is not None and (_same(pointed, source)
                                       or (recorded is not None and _same(pointed, recorded)))
-        if not ours:
+        if not ours and not (entry is None and _same(pointed, source)
+                             and self._tracked(key) is False):
             return self._occupant(item, key, form, "a link the placer did not make")
         made = "junction" if _is_junction(key) else "link"
         if made != form:

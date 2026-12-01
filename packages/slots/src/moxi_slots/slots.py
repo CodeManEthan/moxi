@@ -17,6 +17,8 @@ import time
 from collections.abc import Iterable
 from dataclasses import replace
 
+from moxi import times
+
 from . import panes, places, registry, server, tmux
 from .errors import Refused, UsageError
 from .model import (ENDED, FREE, HIGHEST, HOLD_MAX, HOME_MARK, LOWEST, MISSING, OCCUPIED,
@@ -79,6 +81,38 @@ def _lowest_free(reg: Registry, listing: Listing, taken: Iterable[int] = ()) -> 
     return next((n for n in range(LOWEST, HIGHEST + 1) if n not in used), None)
 
 
+def _cap_words(count: int, cap: int, adding: int, *, launch: bool) -> str:
+    """Why `adding` new slots are refused with `count` registered and `cap` the most
+    `max_slots` allows, with the setting that would let them in."""
+    if count == cap:
+        head = f"there are {count} slots, the most max_slots allows"
+    elif count > cap:
+        head = f"there are {count} slots, more than max_slots ({cap}) allows"
+    else:
+        head = (f"there are {count} slots, and {adding} more would pass max_slots "
+                f"({cap})")
+    raise_to = min(count + adding, HIGHEST)
+    fix = f"raise it with: moxi config set slots max_slots {raise_to}"
+    if launch:
+        return f"no slot is free and {head}; free a slot, or {fix}"
+    return f"{head}; remove a slot with `moxi slots remove N`, or {fix}"
+
+
+def refuse_past_cap(reg: Registry, adding: int, *, launch: bool) -> None:
+    """Refuse `no-free-slot` when adding `adding` new slot numbers to the registry would
+    put more slots in it than `max_slots` allows. Slots already registered, missing ones
+    included, count; a slot made again keeps its number and adds nothing. `launch` words
+    the refusal for a start that found no slot free. Call it under the lock."""
+    from .settings import max_slots
+
+    cap = max_slots()[0]
+    count = len(reg.rows)
+    if adding < 1 or count + adding <= cap or (cap == HIGHEST and count + adding > cap):
+        # At 999 the numbers themselves run out first, and that refusal says so.
+        return
+    raise Refused("no-free-slot", _cap_words(count, cap, adding, launch=launch))
+
+
 def make_session(number: int) -> None:
     """Make session `slot-<number>` and its home window, in one tmux call: the session
     keeps living with no client (`destroy-unattached off`), and its home window is marked
@@ -97,7 +131,9 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
     lowest free numbers. `name` names the one slot made. Returns the numbers made.
 
     Refuses `in-use` for a number whose session is live, `name-taken` for a name another
-    slot has, and `no-free-slot` when no number from 1 to 999 is free."""
+    slot has, and `no-free-slot` when no number from 1 to 999 is free or the new numbers
+    would put more slots in the registry than `max_slots` allows (a missing slot made
+    again adds none)."""
     wanted = None if numbers is None else sorted({check_number(n) for n in numbers})
     if wanted == []:
         wanted = None
@@ -120,6 +156,7 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
                                             "name, or `moxi slots rename "
                                             f"{other} --clear` first")
         if wanted is None:
+            refuse_past_cap(reg, count, launch=False)
             wanted = []
             for _ in range(count):
                 number = _lowest_free(reg, listing, wanted)
@@ -133,6 +170,8 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
             if found is not None and found.state != MISSING:
                 raise Refused("in-use", f"slot {number} already exists; attach with "
                                         f"`{_words_attach(number)}`")
+        refuse_past_cap(reg, sum(1 for number in wanted if number not in reg.rows),
+                        launch=False)
         try:
             for number in wanted:
                 make_session(number)
@@ -170,16 +209,12 @@ def _remove_why(found: Slot | None, number: int, *, force: bool,
                       "removes it anyway")
 
 
-def _when(epoch: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
-
-
 def until_words(reservation: Hold) -> str:
     """How long a hold lasts, for a sentence: `until <time>`, or `until released by hand`
     for one with no `until`."""
     if reservation.until is None:
         return "until released by hand"
-    return f"until {_when(reservation.until)}"
+    return f"until {times.moment(reservation.until, show_seconds=True)}"
 
 
 def remove(numbers: Iterable[int | str] | None = None, *, all_free: bool = False,
@@ -381,8 +416,9 @@ def inside_this_server(env=None) -> bool:
 def attach_argv(slot: int | str) -> list[str]:
     """The command that attaches a terminal to a slot: `tmux -S <socket> attach-session
     -t =slot-<n>`, or `switch-client` from a pane of this same server. A slot with no
-    session (missing, or a number not yet a slot) is made first; an unknown name is
-    refused (`no-slot`)."""
+    session (missing, or a number not yet a slot) is made first, through `create`, so a
+    new number is refused at `max_slots` (`no-free-slot`); an unknown name is refused
+    (`no-slot`)."""
     from .settings import tmux_path
 
     path = tmux_path()
@@ -433,6 +469,6 @@ def quoted(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
-__all__ = ["resolve", "list_slots", "show", "make_session", "create", "remove", "rename",
+__all__ = ["resolve", "list_slots", "show", "refuse_past_cap", "make_session", "create", "remove", "rename",
            "hold", "release", "until_words", "SETTLED_MAX", "settle", "inside_this_server",
            "attach_argv", "attach_env", "busy", "quoted"]
