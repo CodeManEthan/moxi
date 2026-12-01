@@ -36,7 +36,7 @@ from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_comms import cli, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
-from moxi_comms.daemon import Refusal
+from moxi_comms.daemon import Daemon, Refusal
 from moxi_comms.record import RecordError
 
 # The cold-cache fixtures (the autouse tmp-path guard among them), so a held send can be
@@ -231,38 +231,59 @@ def with_check(argv: list) -> list:
     return ["send", "--check", *argv[1:]]
 
 
-def _in_flight(rig) -> bool:
-    """A delivery the daemon has handed a shim that is not in its queue yet: the
-    shim records the id as held before it queues the payload, so the gap between
-    the two is exactly what is still moving. The snapshot alone cannot see it."""
+#: The ids whose routing pass the daemon has ended, its push to each recipient and its
+#: own bookkeeping after it included; `routed_passes` fills it for each test.
+_ROUTE_ENDED: set = set()
+
+
+@pytest.fixture(autouse=True)
+def routed_passes(monkeypatch):
+    """Count each routing pass the daemon ends. Whatever wraps `_route` later (a test
+    that slows the pump) runs inside the count, so a pass is counted only once it is
+    over."""
+    real = Daemon._route
+
+    def route(self, msg, **kwargs):
+        try:
+            return real(self, msg, **kwargs)
+        finally:
+            _ROUTE_ENDED.add(str(msg.id))
+
+    _ROUTE_ENDED.clear()
+    monkeypatch.setattr(Daemon, "_route", route)
+    yield _ROUTE_ENDED
+    _ROUTE_ENDED.clear()
+
+
+def _all_routed(rig) -> bool:
+    """The daemon has ended its routing pass of the record's newest #names message."""
+    newest = rig.record.history(rig.names_channel, limit=1)
+    return not newest or str(newest[-1].id) in _ROUTE_ENDED
+
+
+def _all_landed(rig) -> bool:
+    """Every id the daemon has handed a shim's binding is held by that shim: the shim
+    holds an id and queues its payload under one lock, so held is queued."""
+    with rig.daemon._lock:
+        handed = {q: set(b.delivered) for q, b in rig.daemon.bindings.items()}
     for shim in rig.shims:
         with shim._lock:
-            queued = {p["message_id"] for p in shim.queue}
-            if shim.held_ids - queued:
-                return True
-    return False
+            if handed.get(shim.own_qualified(), set()) - shim.held_ids:
+                return False
+    return True
 
 
 def settle(rig):
-    """Wait until every delivery in flight has landed: nothing is between the
-    daemon's hand-over and a shim's queue, the daemon's own queue is empty, and
-    the snapshot has stopped changing. A fixed sleep proves none of these, so a
-    message still moving can enter a shim's queue after the before-snapshot."""
-    last = None
-    stable = 0
+    """Wait until every message in the record has been routed and every delivery has
+    landed: the daemon has ended its pass of the newest #names message, then each
+    shim holds what the daemon handed its binding. A quiet spell is no proof: a pass
+    that stalls before it hands anything over changes nothing anyone can see."""
     deadline = time.monotonic() + PROC_WAIT_S
     while time.monotonic() < deadline:
-        now = snapshot(rig)
-        if now == last and not now["daemon"]["queue"] and not _in_flight(rig):
-            stable += 1
-            if stable >= 3:
-                return
-        else:
-            stable = 0
-        last = now
+        if _all_routed(rig) and _all_landed(rig):
+            return
         time.sleep(0.01)
-    raise AssertionError("deliveries did not settle: the snapshot kept changing "
-                         f"for {PROC_WAIT_S:.0f} s")
+    raise AssertionError(f"deliveries did not land within {PROC_WAIT_S:.0f} s")
 
 
 def sent_ids(out: str) -> list:
@@ -796,18 +817,21 @@ def test_every_refusal_is_data_with_its_code(rig, monkeypatch, row):
 
 # --------------------------------------------------------------------------- passing
 
-def test_settle_waits_for_a_delayed_delivery(rig):
-    """The delayed-pump control: a delivery held for 0.6 s must still have landed
-    when `settle` returns. The old fixed 0.3 s sleep returned before it landed, so
-    the before-snapshot missed it and the late arrival broke the comparison."""
+@pytest.mark.parametrize("delay", [0.07, 0.6])
+def test_settle_waits_for_a_delayed_delivery(rig, monkeypatch, delay):
+    """The delayed-pump control: the daemon routes each message `delay` seconds late,
+    and the delivery must still have landed when `settle` returns. A fixed sleep
+    returns before a long stall ends, and a quiet spell before a short one does, since
+    nothing moves while the pump stalls."""
     _planner, reviewer = pair(rig)
+    settle(rig)
+    pumped = Daemon._route
 
-    class DelayedQueue(list):
-        def append(self, item):
-            time.sleep(0.6)
-            super().append(item)
+    def late(self, msg, **kwargs):
+        time.sleep(delay)
+        return pumped(self, msg, **kwargs)
 
-    reviewer.queue = DelayedQueue(reviewer.queue)
+    monkeypatch.setattr(Daemon, "_route", late)
     mid = ok(rig, PLANNER, ["send", "reviewer", "held a moment", "--posture", "none"])
     settle(rig)
     assert [p["message_id"] for p in reviewer.queue] == [mid]

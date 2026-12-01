@@ -1111,6 +1111,7 @@ comms	packages/comms/tests/test_secrets.py	-	name	test_the_operator_credential_t
 comms	packages/comms/tests/test_send_as.py	assert (result.outcome, result.refusal.code) == ("refused", "credential")	keep	refused	refused
 comms	packages/comms/tests/test_send_check.py	assert after["daemon"]["delivered"] != before["daemon"]["delivered"]	keep	delivered	delivered
 comms	packages/comms/tests/test_send_check.py	delivered={q: sorted(b.delivered) for q, b in rig.daemon.bindings.items()})	keep	delivered	delivered
+comms	packages/comms/tests/test_send_check.py	handed = {q: set(b.delivered) for q, b in rig.daemon.bindings.items()}	keep	delivered	delivered
 comms	packages/comms/tests/test_send_rule.py	assert wait_for(lambda: mid in rig.daemon.bindings["seat@proj-a"].delivered)	keep	delivered	delivered
 comms	packages/comms/tests/test_send_under.py	assert (result.outcome, result.refusal.code) == ("refused", "module-reserved")	keep	refused	refused
 comms	packages/comms/tests/test_send_under.py	assert (result.outcome, result.refusal.code) == ("refused", "not-registered")	keep	refused	refused
