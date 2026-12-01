@@ -24,10 +24,10 @@ from typing import Any
 
 import pytest
 from moxi import modules
-from moxi_sessions.testing import ClaudeTranscript
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout
 from playwright.sync_api import expect
 
-from test_browser_list import changed_at, env_of, sid
+from test_browser_list import changed_at, env_of, sid, tid
 from test_browser_thread import DESK, PANEL, PHONE, SMALL, Stubs
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -76,6 +76,21 @@ def seed(env: dict[str, str]) -> None:
     t.turn_duration()
     T["end"] = t.clock
     changed_at(t.write(), time.time() - 300)
+
+
+def seed_codex(env: dict[str, str]) -> None:
+    """A Codex thread whose two opening hooks are written after its first turn starts, so
+    their records carry that turn's id, as Codex writes them."""
+    rollout = CodexRollout(Path(env["CODEX_HOME"]) / "sessions", thread_id=tid(1),
+                           cwd=f"{env['HOME']}/code/proj-a", start=time.time() - 900)
+    rollout.turn()
+    rollout.user("Rules of the house.", role="developer", kinds=["hooks.additional_context"])
+    rollout.user("Fix the tooltip.", kinds=["user.text"])
+    rollout.user("Your name is builder-1.", role="developer", kinds=["hooks.additional_context"])
+    rollout.reasoning()
+    rollout.assistant("Looking at the tooltip.")
+    rollout.turn_end()
+    changed_at(rollout.write(), time.time() - 300)
 
 
 class Activity(Stubs):
@@ -154,12 +169,13 @@ def small_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(leave_out=[found.name for found in modules.scan() if found.name not in SMALL],
                       **env_of(tmp_path_factory.mktemp("small")))
     seed(shell.env)
+    seed_codex(shell.env)
     return shell
 
 
-def open_thread(page: Any, width: dict = DESK):
+def open_thread(page: Any, width: dict = DESK, route: str = f"claude/{sid(1)}"):
     page.set_viewport_size(width)
-    page.goto(f"/m/sessions/claude/{sid(1)}")
+    page.goto(f"/m/sessions/{route}")
     panel = page.locator(PANEL)
     expect(panel.locator('section[data-part="window"]')).to_have_attribute("data-state", "up")
     thread = panel.locator('ol.thread[data-part="records"]')
@@ -327,3 +343,13 @@ def test_each_kinds_mark_is_drawn_in_its_kinds_colour(small_shell, ui_contexts):
         return [getComputedStyle(node).backgroundColor, want];
     }""")
     assert colour == want
+
+
+def test_a_codex_threads_opening_hooks_are_drawn_once_in_the_start_item(small_shell, ui_contexts):
+    page = ui_contexts(small_shell).pages[0]
+    thread = open_thread(page, route=f"codex/{tid(1)}")
+    expect(thread.locator('li.msg[data-role="user"]')).to_have_count(1)
+    hooks = thread.locator('li[data-kind="hook"]')
+    expect(hooks).to_have_count(1)
+    expect(hooks.first.locator(".mini")).to_contain_text(
+        "Before turn 1, hooks gave the agent 2 injections · ")

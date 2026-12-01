@@ -24,7 +24,8 @@ const sums = (extra = {}) => ({ requests: 1, input: 0, fresh_input: 0, cache_rea
 const row = (extra = {}) => ({ ...sums(), harness: "claude", session_id: "s-1", name: null, folder: "/work/proj-a",
   started: at("2026-11-08 08:52"), known: true, cwd: "/work/proj-a", project: "atlas-api", models: ["opus"],
   first_ts: at("2026-11-08 08:52"), last_ts: at("2026-11-08 10:20"), turns: 3, subagent_share: null, context: null,
-  ...extra });
+  marks: [], marks_reason: null, ...extra });
+const MARKS = [{ mark: "1x", tokens: 116000 }, { mark: "1.5x", tokens: 220000 }, { mark: "2x", tokens: 279000 }];
 const launched = (entries) => new Map(entries.map(([key, extra = {}]) =>
   [key, { name: "builder", runs: "slot 4", effort: null, project: "atlas-api", cache: null, ...extra }]));
 
@@ -123,12 +124,13 @@ test("a running row is the session's whole read with launcher's project; a read 
   const report = { since: null, until: null, tz: "UTC", filters: [], unpriced_models: [], rules: [], index: {},
     total: sums({ requests: 12, cost: 2 }), rows: [{ ...sums(), agent: "main", kind: "main", title: null, model: "opus",
       first_ts: at("2026-11-08 08:52"), last_ts: at("2026-11-08 10:20") }],
-    context: { tokens: 404000, window: 1000000 },
+    context: { tokens: 404000, window: 1000000 }, marks: MARKS, marks_reason: null,
     ref: { harness: "claude", session_id: "s-1", name: null, folder: "/work/proj-a", started: null, known: true } };
   const found = runningRow(report, launched([["claude/s-1"]]).get("claude/s-1"));
   assert.equal(found.project, "atlas-api");
   assert.equal(found.requests, 12);
   assert.deepEqual(found.context, { tokens: 404000, window: 1000000 });
+  assert.deepEqual(found.marks, MARKS, "a running row carries the marks its session's read does");
   assert.equal(runningRow({ ...report, rows: [] }, null), null);
 });
 
@@ -156,7 +158,8 @@ test("the table: its columns, Running drawing Requests alone, and Cache and To r
   assert.equal(first.name, "proj-a · started today 08:52");
   assert.equal(first.started, "today 08:52");
   assert.equal(first.active, "1h 28m");
-  assert.deepEqual(first.context, { words: "404k", tokens: 404000, window: 1000000, title: "context 40% full of 1.00M" });
+  assert.deepEqual(first.context, { words: "404k", tokens: 404000, window: 1000000, title: "context 40% full of 1.00M",
+                                    ticks: null, past: null, warn: false });
   assert.deepEqual(first.cost, { words: "$4.00", fraction: 1, why: null });
   assert.equal(second.cost.fraction, 0.5);
   assert.equal(second.badge.text, "codex");
@@ -178,6 +181,28 @@ test("the table: its columns, Running drawing Requests alone, and Cache and To r
   assert.equal(run.rows[0].name, "builder");
   assert.equal(run.rows[0].cache, "warm for 56 m more");
   assert.equal(run.rows[0].resume.text, "warm, no cost");
+});
+
+test("a row's context bar ticks at each of the session's marks, with past 2× naming the highest passed", () => {
+  const facts = { by: TAB_START, today: TODAY, projects: true, home: null, running: false, launched: null, clocks: null,
+                  now: at("2026-11-08 12:00"), checked: [], clock: UTC };
+  const context = (tokens, window = 1000000) => ({ tokens, window, resume: { dollars: null, write: "5m", model: null, reason: null } });
+  const rows = [row({ session_id: "past", context: context(404000), marks: MARKS }),
+                row({ session_id: "half", context: context(230000), marks: MARKS }),
+                row({ session_id: "under", context: context(90000), marks: MARKS }),
+                row({ session_id: "none", context: context(404000), marks_reason: "no model is known for the session" }),
+                row({ session_id: "small", context: context(240000, 250000), marks: MARKS }),
+                row({ session_id: "nowindow", context: { ...context(404000), window: null }, marks: MARKS })];
+  const [past, half, under, none, small, nowindow] = tabTable({ ...facts, rows }).rows.map((one) => one.context);
+  assert.deepEqual(past, { words: "404k", tokens: 404000, window: 1000000, ticks: "116000 220000 279000", past: "past 2×",
+                           warn: true, title: "context 40% full of 1.00M; restart marks 1× 116k, 1.5× 220k, 2× 279k" });
+  assert.deepEqual([half.past, half.warn], ["past 1.5×", false]);
+  assert.deepEqual([under.past, under.warn, under.ticks], [null, false, "116000 220000 279000"]);
+  assert.deepEqual([none.past, none.warn, none.ticks, none.title], [null, false, null, "context 40% full of 1.00M"],
+                   "a session with no marks draws none and says nothing in their place");
+  assert.equal(small.ticks, "116000 220000", "a mark past the window has no tick");
+  assert.deepEqual([nowindow.window, nowindow.ticks, nowindow.past, nowindow.title],
+                   [null, null, "past 2×", "restart marks 1× 116k, 1.5× 220k, 2× 279k"]);
 });
 
 test("j and k, and the arrow keys, step the cursor within the rows", () => {

@@ -53,6 +53,7 @@ class FakeHarness(Harness):
         self.box_fails = False
         self.submitted: list[Delivery] = []
         self.appended: list[Delivery] = []
+        self.cancelled_forks: list[Delivery] = []
         #: The forks handed in, in order; the test starts and ends each.
         self.forked: list[Delivery] = []
         self.commands: list[CommandRequest] = []
@@ -108,6 +109,9 @@ class FakeHarness(Harness):
 
     def fork(self, delivery: Delivery) -> None:
         self.forked.append(delivery)
+
+    def cancel_fork(self, delivery: Delivery) -> None:
+        self.cancelled_forks.append(delivery)
 
     def command(self, request: CommandRequest) -> None:
         self.commands.append(request)

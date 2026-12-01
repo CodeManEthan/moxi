@@ -2,6 +2,13 @@
 
 ## 0.2.11 (unreleased)
 
+- The page server's new `/api/shells` read gives a Claude Code or Codex session's
+  background shells, including those started by its subagents or spawned threads: the
+  command, start and end, status, exit code and last 4 KiB of output. It reads each
+  harness's own records incrementally. An ended Claude Code shell's tail is copied on the
+  first read into private `shell-tails.jsonl`, capped at 4 MB with one older generation;
+  Codex keeps its tail in the rollout. The module declares that store, doctor reports its
+  size, and the retention note names it. OpenCode answers with no entries.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
@@ -66,14 +73,18 @@
 - `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
   plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
   posts to launcher's `/api/keep-warm`.
-- A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
-  added, a Stop hook's block, a denied permission request, and a tool call a hook
-  refused, whose error result stays a `tool_result` too. `moxi sessions read` prints
-  each as `Hook added` or `Hook refused` with its label and text. Readers that ask for
-  their own kinds get the same records as before.
+- A new record kind, `hook`, reads what Claude Code and Codex record of their hooks.
+  Claude Code supplies added text, Stop blocks, denied permissions and refused tool
+  calls. Codex supplies hook-context developer messages, Stop prompts and call outputs
+  marked by its fixed PreToolUse refusal words; a refused call's result stays a
+  `tool_result` too, and a paginated history's duplicate completed Stop item is skipped.
+  `moxi sessions read` prints each as `Hook added` or `Hook refused` with its label and
+  text. A Codex session's opening hook context in its first turn, through its first
+  model response, is included in `start_hooks`.
+  Readers that ask for their own kinds get the same records as before.
 - The page's routes carry facts its next page draws: `/api/window` rows carry `writer`;
   `/api/session` carries `prompts` (the messages a person wrote) and `start_hooks` (the
-  hook records before the first turn); `/api/subagents` entries carry `started`,
+  opening hook records); `/api/subagents` entries carry `started`,
   `last_at` and `ended`; and `/api/list`, `/api/more` and `/api/folders` take a
   `project` filter, refused without projects. The count, the start hooks and the
   subagents' ends are kept per transcript and read on as it grows.

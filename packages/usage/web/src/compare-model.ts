@@ -14,6 +14,7 @@ import { LOCAL, spanShort, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { AgentRow, Report, RequestRow, RequestsTotal, SessionRef } from "./feed.ts";
 import type { Launch } from "./launched-model.ts";
+import { LAST_MARK, markName, pastLast } from "./marks-model.ts";
 import { SESSION_CHART } from "./opened-session.ts";
 import type { ChartScale, ChartShape } from "./opened-session.ts";
 import { sessionName } from "./sessions-model.ts";
@@ -208,4 +209,17 @@ export function scaleRows(a: Side, b: Side, cache: boolean): ScaleRow[] {
 export function sideAgents(session: Report<AgentRow> | null): string | null {
   const count = new Set((session?.rows ?? []).filter((row) => row.agent !== "main").map((row) => row.agent)).size;
   return count === 0 ? null : countWords(count, "subagent");
+}
+
+/** The sentence under `On one scale` on the two sessions' marks: `Both are past their 2×
+ * restart mark.`, or the one that is, and `and cold` where cache says both are; null when
+ * neither is past it or neither read has answered. */
+export function marksSentence(a: Side, b: Side, names: [string, string]): string | null {
+  const past = [a, b].map((side) => pastLast(side.session?.marks ?? [], side.session?.context?.tokens ?? null));
+  const mark = `${markName(LAST_MARK)} restart mark`;
+  if (past[0] && past[1]) return `Both are past their ${mark}${a.cache?.cold && b.cache?.cold ? " and cold" : ""}.`;
+  const i = past.indexOf(true);
+  if (i < 0) return null;
+  const side = i === 0 ? a : b;
+  return `${names[i]} is past its ${mark}${side.cache?.cold ? " and cold" : ""}.`;
 }

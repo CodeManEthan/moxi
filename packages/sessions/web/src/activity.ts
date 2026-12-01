@@ -457,6 +457,12 @@ const folds = (item: Item): boolean =>
       && item.marker !== "turn_aborted" && item.marker !== "rollback")
   || (item.type === "message" && item.reasoning);
 
+/** What names one start hook and the hook record it stands for alike. */
+function startHookKey(time: number | null, event: string | null,
+                      outcome: string, text: string | null, textBytes: number): string {
+  return JSON.stringify([time, event, outcome, text, textBytes]);
+}
+
 /** The transcript's part of the thread: its records, the folded runs between messages,
  * and its hook items. */
 function transcriptItems(facts: ThreadFacts): ThreadItem[] {
@@ -469,15 +475,28 @@ function transcriptItems(facts: ThreadFacts): ThreadItem[] {
     out.push({ type: "tools", key: `tools:${run.key}`, at: run.at, calls, items: run.items });
     run = null;
   };
-  // Before the first turn, where the start hooks stand for the hook records.
-  let beforeTurns = facts.atStart && facts.startHooks !== null;
+  // The start hooks stand for the hook records they name, wherever those records
+  // sit: a harness that opens a turn before its hooks write them gives those records
+  // the first turn's id, so the turn's id cannot tell them apart.
+  const stoodFor = new Map<string, number>();
+  if (facts.atStart && facts.startHooks !== null) {
+    for (const hook of facts.startHooks) {
+      const key = startHookKey(hook.time, hook.event, hook.outcome, hook.text, hook.text_bytes);
+      stoodFor.set(key, (stoodFor.get(key) ?? 0) + 1);
+    }
+  }
   facts.rows.forEach((row, index) => {
     const item = facts.items[index];
     const at = finite(row.time) ? row.time : last;
     if (finite(row.time)) last = row.time;
-    if (typeof row.turn_id === "string" && row.turn_id !== "") beforeTurns = false;
     if (row.kind === "hook") {
-      if (beforeTurns) return;
+      const key = startHookKey(finite(row.time) ? row.time : null, row.event ?? null,
+                               row.outcome ?? "added", row.text ?? null, row.text_bytes ?? 0);
+      const left = stoodFor.get(key) ?? 0;
+      if (left > 0) {
+        stoodFor.set(key, left - 1);
+        return;
+      }
       close();
       out.push({ type: "hook", key: item.key, at, kind: "hook", row });
       return;

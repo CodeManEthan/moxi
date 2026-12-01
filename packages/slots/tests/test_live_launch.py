@@ -82,6 +82,19 @@ def test_start_places_a_launch_in_the_lowest_launchable_slot(server, base, tmp_p
     assert launch_files() == []
 
 
+def test_an_unnamed_start_skips_a_slot_whose_home_runs_another_program(server, base,
+                                                                       tmp_path):
+    slots.create()
+    home = next(p for p in slots.panes.read() if p.session == "slot-1" and p.home)
+    tmux.call("respawn-pane", "-k", "-t", home.pane_id, "sleep", "60")
+    wait_for(lambda: pane_field(home.pane_id, "pane_current_command") == "sleep",
+             what="sleep in the home pane")
+
+    placed = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert (placed.slot, placed.made_new) == (2, True)
+    assert go(1, "sleep", "60", env=base, cwd=tmp_path).slot == 1
+
+
 def test_start_with_create_takes_the_lowest_slot_with_no_session_running(server, base,
                                                                          tmp_path):
     slots.create(count=3)

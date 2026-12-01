@@ -738,13 +738,13 @@ def _presets_names(module) -> set[str]:
             and isinstance(node.value, ast.Name) and node.value.id == "presets"}
 
 
-def test_the_presets_file_is_written_only_through_save_and_remove():
+def test_the_presets_file_is_written_only_through_the_preset_api():
     readers = {"read", "check", "layered", "harness_of", "Request", "Presets", "Preset",
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
                "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
-               "PresetChanged", "PLACE_ROWS"}
-    writers = {"save", "remove"}
+               "PresetChanged", "PLACE_ROWS", "ChildTable", "typed_child_values"}
+    writers = {"save", "remove", "save_child", "remove_child"}
     for module in (page, pagehandlers):
         text = Path(module.__file__).read_text(encoding="utf-8")
         assert "presets.toml" not in text and "presets.path" not in text, module.__name__

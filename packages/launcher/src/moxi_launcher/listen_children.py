@@ -108,6 +108,28 @@ def wait_ms(env: Mapping[str, str]) -> int | None:
     return int(longest * 1000) if longest > 0 else None
 
 
+def recent_turns_wanted(env: Mapping[str, str]) -> int | None:
+    """How many recent turns this session's prompt rows want: the most `context_turns`
+    among its children on with `context = "recent-turns"`, or None when none asks."""
+    from . import store
+
+    request_id = (env or {}).get(listeners.REQUEST_ENV)
+    if not request_id:
+        return None
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = store.get(conn, request_id)
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    asked = [int(c.get("context_turns") or 3) for c in _children(row)
+             if c.get("context") == "recent-turns"]
+    return max(asked) if asked else None
+
+
 def granted_names(row, names) -> frozenset[str]:
     """The granted senders' names of a launch's children (comms forms them from the
     parent's comms name and the child's word: `builder@acme` and `subconscious` make
@@ -137,6 +159,8 @@ def trigger_problem(child: Mapping[str, Any], row) -> str | None:
     if report.get("to") == "parent" and child.get("route") == "session" \
             and not getattr(row, "identity", None):
         return "the session has no comms name for its report to reach"
+    if child.get("route") == "subagent":
+        return None
     target = child.get("target") or []
     if target and target[0] == "slot":
         from . import catalog
@@ -201,7 +225,8 @@ def prompt(event):
                          parent_request=row.request_id, harness=row.harness,
                          cwd=str(event.cwd or row.cwd), prompt=str(event.text or ""),
                          child=child, launch_s=launch_s, flight_s=flight_s,
-                         failed=problem)
+                         failed=problem,
+                         recent_turns=tuple(getattr(event, "recent_turns", None) or ()))
         try:
             firing.start(job, env=listeners.event_env(event))
         except OSError as exc:
@@ -214,7 +239,9 @@ def prompt(event):
         wait_s = (float(child.get("hold_cap_s") or 0) if hold == UNTIL_REPORT
                   else float(child.get("hold_s") or 0) if hold == "timed" else 0.0)
         out.append(fired_type(invocation, name, hold=hold, wait_s=wait_s, launch_s=launch_s,
-                              lifetime=str(child.get("lifetime") or UNTIL_REPORT)))
+                              lifetime=str(child.get("lifetime") or UNTIL_REPORT),
+                              delivery=str(child.get("delivery") or "while-running"),
+                              late_report=str(child.get("late_report") or "at-once")))
     return out or None
 
 
@@ -287,4 +314,4 @@ def gone(event) -> None:
 
 
 __all__ = ["PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "gone", "granted_names", "invocation",
-           "prompt", "trigger_problem", "turn", "wait_ms"]
+           "prompt", "recent_turns_wanted", "trigger_problem", "turn", "wait_ms"]

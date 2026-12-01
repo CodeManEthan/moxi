@@ -118,6 +118,7 @@ CAPABILITIES = {
     "exit": (True, False, False),
     "compact": (True, True, True),
     "agents": (True, True, True),
+    "shells": (False, True, False),
     "stop-shells": (True, True, False),
     "guards": (True, True, False),
     "after-tool": (True, True, False),
@@ -136,6 +137,7 @@ METHODS = {
                        "nonce", "started", "endpoint_version", "mod_version"}),
     "facts": (None, "facts"),
     "agents": ("agents", "agents"),
+    "shells": ("shells", {"entries", "complete", "at"}),
     "deliver": ("deliver", {"delivery", "ref"}),
     "steer": ("steer", {"delivery", "ref"}),
     "fork": ("fork", {"delivery", "ref"}),
@@ -153,6 +155,7 @@ METHODS = {
     "report.ended": (None, {"taken", "state", "end"}),
     "launched": (None, {"taken", "state", "end"}),
     "invocation": (None, {"state", "end"}),
+    "invocation.register": (None, {"state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
 }
 
@@ -490,6 +493,7 @@ CAPABILITY_ROWS = [
     ("deliver", {"text": "x", "only_if_idle": True}, "only-if-idle"),
     ("stops.handle", {}, "stop-handler"),
     ("agents", {}, "agents"),
+    ("shells", {}, "shells"),
     ("command", {"name": "clear"}, "clear"),
     ("command", {"name": "exit"}, "exit"),
     ("command", {"name": "compact"}, "compact"),

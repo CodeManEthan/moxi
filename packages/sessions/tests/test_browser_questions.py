@@ -573,6 +573,7 @@ def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_
 
 def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_with_no_resume_act(
         on_both, ui_browser, moment):
+    settled = pytest.importorskip("moxi_ui.testing.browser").settled
     clipboard = ui_browser.browser_type.name == "chromium"
 
     def walk(page, shell) -> list:
@@ -625,6 +626,8 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         start = window.locator('[data-line="start"]')
         launcher = page.evaluate("async () => (await import('/m/ui/client.js')).installed('launcher')")
         expect(start).to_have_text(re.compile(r"^Started .* in proj-a, by hand$") if launcher else START_LINE)
+        settled(page)
+        expect(head.locator('[data-line="usage"]')).to_have_count(0)
         steps.append([line for line in shown(page) if line != START_LINE and not line.endswith(", by hand")])
 
         # And back, to the list from its top.

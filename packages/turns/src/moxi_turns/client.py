@@ -12,7 +12,7 @@ two shared connections, each opened on first use and closed with the `Session` (
 
 - the first carries the calls whose answer never waits on the harness: `session`,
   `deliver`, `steer`, `fork`, `fork.continue`, `ack`, `environ`, and the look-up by `ref`
-  of a hand-in whose answer never came;
+  of a hand-in whose answer never came; `shells` uses it too;
 - the second carries `facts` and `agents`, which wait on the harness's live read for up
   to its live bound, so a `deliver` never queues behind one.
 
@@ -452,6 +452,31 @@ class Session:
         return self._value(self._read(self._reads, "agents", LIVE_READ_S), "agents",
                            Agents)
 
+    def shells(self) -> dict[str, Any]:
+        """A Codex host's running terminal tails from memory: `{entries, complete, at}`.
+        Each entry is `{id, tail, tail_cut, tail_at}`. Raises `TurnsError`, including the
+        `capability` error on a session without `shells`."""
+        answer = self._read(self._short, "shells", READ_S, {})
+        entries = answer.get("entries") if isinstance(answer, dict) else None
+        complete = answer.get("complete") if isinstance(answer, dict) else None
+        at = answer.get("at") if isinstance(answer, dict) else None
+        if (not isinstance(entries, list) or not isinstance(complete, bool)
+                or isinstance(at, bool) or not isinstance(at, (int, float))):
+            raise TurnsError(f"the endpoint at {self.address} answered shells with "
+                             "something turns cannot read")
+        for entry in entries:
+            if (not isinstance(entry, dict)
+                    or set(entry) != {"id", "tail", "tail_cut", "tail_at"}
+                    or not isinstance(entry.get("id"), str)
+                    or not isinstance(entry.get("tail"), (str, type(None)))
+                    or not isinstance(entry.get("tail_cut"), bool)
+                    or isinstance(entry.get("tail_at"), bool)
+                    or not isinstance(entry.get("tail_at"), (int, float, type(None)))):
+                raise TurnsError(f"the endpoint at {self.address} answered shells with "
+                                 "something turns cannot read")
+        return {"entries": [dict(entry) for entry in entries], "complete": complete,
+                "at": at}
+
     def env(self, names: Iterable[str]) -> dict[str, str | None]:
         """The values of the named variables in the session's own environment, None for
         one that is unset, read from the session's endpoint: on Claude Code the
@@ -493,6 +518,19 @@ class Session:
         Answers `{taken, state, end}`. Raises `TurnsError`."""
         return self._invocation_call("launched", {
             "invocation": invocation, "launch": launch, "session_id": session_id})
+
+    def register_invocation(self, invocation: str, child: str, *, hold: str = "none",
+                            wait_s: float = 0.0, launch_s: float | None = None,
+                            lifetime: str = "until-report",
+                            delivery: str = "while-running",
+                            late_report: str = "at-once") -> dict[str, Any]:
+        """Register `invocation` for `child` in this session, as a `Fired` answer does,
+        for a firing made outside a prompt. Answers `{state, end}`. Raises
+        `TurnsError`."""
+        return self._invocation_call("invocation.register", {
+            "invocation": invocation, "child": child, "hold": hold, "wait_s": wait_s,
+            "launch_s": launch_s, "lifetime": lifetime, "delivery": delivery,
+            "late_report": late_report})
 
     def invocation(self, invocation: str) -> dict[str, Any]:
         """Read `invocation`'s state in this session, writing nothing. Answers `{state,
@@ -597,15 +635,22 @@ class Session:
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
-             round_timeout_s: float | None = None) -> Delivery:
-        """Start a fork of the session's main loop with `text` as its task. `by` is the
-        asking module's name. The fork runs beside the main loop's turns, whatever turn
+             round_timeout_s: float | None = None, name: str | None = None,
+             fresh: bool = False, report: dict | None = None,
+             tools: tuple[str, ...] | list[str] | None = None,
+             model: str | None = None) -> Delivery:
+        """Start a fork of the session's main loop with `text` as its task, or a fresh
+        subagent (`fresh`) with no context. `by` is the asking module's name. `name`
+        labels the agent in the session's agent list. `report`, a child fork's check
+        (a mapping with `invocation`, `fields`, `references`, `tries`, `nothing_found`,
+        `deliver_nothing_found`, `cwd`), makes the endpoint check each round's answer
+        before it is returned. The fork runs beside the main loop's turns, whatever turn
         runs. `wait_started` reads `Started` with the fork's `agent_id`; `wait_ended`
         reads `Ended` with the fork's answer, or `Lost` with a reason starting `denied`
         (the harness refused the fork) or `gone` (it went away with no answer). `keep` as
         `deliver`'s. `round_timeout_s`: how long the harness's half waits for the task's
         answer before the fork reads `Lost` `gone`; None for its default (120 s on Claude
-        Code). An endpoint older than this option ignores it and keeps its default.
+        Code). An endpoint older than these options ignores them and keeps its defaults.
         Raises `TurnsError` with the `capability` code on a session that cannot fork."""
         _check_text(text)
         ref = check_ref(ref)
@@ -613,6 +658,16 @@ class Session:
             raise ValueError("by is the asking module's name, a non-empty string")
         params: dict[str, Any] = {"text": text, "by": by, **_kept_params(ref, keep=keep),
                                   **_round_params(round_timeout_s)}
+        if name is not None:
+            params["name"] = name
+        if fresh:
+            params["fresh"] = True
+        if report is not None:
+            params["report"] = report
+        if tools:
+            params["tools"] = list(tools)
+        if model:
+            params["model"] = model
         return self._hand("fork", params, ref, keep=keep)
 
     def fork_continue(self, delivery: str, text: str, *, ref: str | None = None,

@@ -26,7 +26,8 @@ classifiers = [
 # the only way memory reads a transcript (it needs the release that says which messages
 # the harness injected, the one with `retention()`, the one with archive folders and
 # `corpus`, and interface 7, with `writer` and `opening`, which no released version
-# carries yet); secrets' sets redact every text memory stores.
+# carries yet); secrets' sets redact every text memory stores. The core's floor is the
+# release with `moxi.times`, which every time memory shows goes through.
 dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.8,<0.3", "moxi-sessions>=0.2.6,<0.3",
                 "moxi-secrets>=0.1,<0.2"]
 

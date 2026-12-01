@@ -410,6 +410,8 @@ class GuardRunner:
         #: Guards whose doctor record may stand: unknown at start (an earlier endpoint's
         #: record), so the first clean judge of each clears once.
         self._clean: set[str] = set()
+        #: Tool-list stamps keyed by a fork's agent id, for a child fork's list.
+        self._fork_lists: dict[str, str] = {}
         #: Guards whose Allow at the ask step was logged.
         self._allowed_at_ask: set[str] = set()
         #: Each `sessions` function's answer for this session, by target, kept from the
@@ -572,6 +574,23 @@ class GuardRunner:
         self._warm = threading.Thread(target=warm, name="turns-guard-import", daemon=True)
         self._warm.start()
 
+    def set_fork_list(self, agent_id: str, stamp_value: str) -> None:
+        """Key one fork agent's tool list (a `MOXI_TURNS_TOOLS` stamp value) to its id."""
+        with self._cond:
+            self._fork_lists[agent_id] = stamp_value
+
+    def clear_fork_list(self, agent_id: str) -> None:
+        """Drop one fork agent's tool list."""
+        with self._cond:
+            self._fork_lists.pop(agent_id, None)
+
+    def fork_list(self, agent_id: str | None) -> str | None:
+        """One fork agent's tool-list stamp value, or None."""
+        if not agent_id:
+            return None
+        with self._cond:
+            return self._fork_lists.get(agent_id)
+
     # -- asking ------------------------------------------------------------------------
 
     def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call") -> Answer:
@@ -580,6 +599,19 @@ class GuardRunner:
         Never raises."""
         t0 = self._clock()
         wanted = list(dict.fromkeys(i for i in ids if isinstance(i, str)))
+        fork_stamp = self.fork_list(call.agent_id) if step == "call" else None
+        fork_deny: str | None = None
+        if fork_stamp is not None:
+            from .. import tool_list as turns_tool_list
+
+            effective = replace(call, env={**dict(call.env or {}),
+                                           turns_tool_list.TOOLS_ENV: fork_stamp})
+            call = effective
+            verdict = turns_tool_list.judge(effective)
+            if verdict is not None:
+                fork_deny = verdict.reason
+            # The fork's own list is judged here; leave the session's guard out below.
+            wanted = [i for i in wanted if i != turns_tool_list.GUARD_ID]
         with self._cond:
             chosen = [e for e in self._entries if e.id in wanted and e.step == step]
             dead = dict(self._dead)
@@ -628,7 +660,10 @@ class GuardRunner:
             except concurrent.futures.TimeoutError:
                 outcomes[gid] = _Outcome(
                     why=f"it took longer than {by_id[gid].deadline_ms} ms", clean=False)
-        return self._answer(call, chosen, outcomes, step)
+        answer = self._answer(call, chosen, outcomes, step)
+        if fork_deny is not None:
+            return Answer(fork_deny, answer.lines, answer.broken, answer.breaks)
+        return answer
 
     def _start(self, lane: _Lane, e: Entry, call: ToolCall,
                deadline: float) -> concurrent.futures.Future:

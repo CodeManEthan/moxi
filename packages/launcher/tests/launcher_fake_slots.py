@@ -170,6 +170,7 @@ class Slot:
     last: Last | None
     created: float | None
     crashed: bool = False
+    home_runs_shell: bool = False
 
 
 #: When a fake slot's registry row was made.

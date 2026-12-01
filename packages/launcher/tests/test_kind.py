@@ -92,8 +92,13 @@ def test_each_launch_answers_the_first_kind_that_holds(conn, preset_kind, projec
     assert kind in api.KINDS
 
 
-def test_the_kinds_are_five_and_fork_comes_first():
-    assert api.KINDS == ("fork", "scratch", "seat", "project", "one-off")
+def test_a_fresh_child_launch_reads_child(conn):
+    launch(conn, child_of="parent-session", child="sub", lifetime="until-report")
+    assert api.launch_kind(CLAUDE_ID) == "child"
+
+
+def test_the_kinds_are_six_and_fork_comes_first():
+    assert api.KINDS == ("fork", "child", "scratch", "seat", "project", "one-off")
 
 
 def test_a_row_made_before_the_place_rows_were_recorded_reads_by_its_columns(conn):

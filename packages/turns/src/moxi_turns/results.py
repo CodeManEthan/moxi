@@ -28,7 +28,7 @@ from typing import Any, ClassVar
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
 #: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
 CAPABILITIES = ("deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
-                "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
+                "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
                 "mcp-token", "environ", "fork", "keep", "stale-agents")
 
 #: The most names one `environ` call may ask.
@@ -650,6 +650,9 @@ class SessionEvent:
     invocation: str | None = None
     child: str | None = None
     end: str | None = None
+    #: On `prompt`, when a listener row asks for them: the session's recent turns, each
+    #: a `(prompt, answer)` pair of text, oldest first; None when no row asked.
+    recent_turns: tuple | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the
@@ -664,8 +667,10 @@ class Fired:
     child's name; `hold`, one of `HOLDS`; `wait_s`, the hold's wait (`timed`) or cap
     (`until-report`); `launch_s`, the most the firing may take to give word of its launch,
     else `wait_s`; `lifetime`, `until-report` (a newer firing of the same child supersedes
-    an open one) or `with-parent`. turns registers the invocation whatever the hold, and
-    keeps the prompt until each hold has ended."""
+    an open one) or `with-parent`; `delivery`, `with-prompt` or `while-running`, and
+    `late_report`, where a `with-prompt` report that arrives after its prompt has gone
+    goes. turns registers the invocation whatever the hold, and keeps the prompt until
+    each hold has ended."""
 
     invocation: str
     child: str
@@ -673,6 +678,8 @@ class Fired:
     wait_s: float = 0.0
     launch_s: float | None = None
     lifetime: str = "until-report"
+    delivery: str = "while-running"
+    late_report: str = "at-once"
 
 
 _KINDS: dict[str, type[_Value]] = {

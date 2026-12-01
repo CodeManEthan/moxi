@@ -21,10 +21,11 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
-`report`, `report.accepted`, `report.ended` and `launched` read and write the endpoint's record of
-its invocations and answer at once, and `invocation` reads one invocation's state. `facts`, `agents` and `watch` await the endpoint's
-bounded live read, which runs on its reader threads, so they answer within the harness's
-live bound. A `wait` with
+`shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`
+and `launched` read and write the endpoint's record of its invocations and answer at once,
+and `invocation` reads one invocation's state. `facts`, `agents` and `watch` await the
+endpoint's bounded live read, which runs on its reader threads, so they answer within the
+harness's live bound. A `wait` with
 a bound or none, and a `command`, which waits for its settle, run on a thread of their
 own, so the loop keeps serving every other connection while they wait.
 """
@@ -86,6 +87,7 @@ class Rpc:
             "session": self._session,
             "facts": self._facts,
             "agents": self._agents,
+            "shells": self._shells,
             "deliver": self._deliver,
             "steer": self._steer,
             "fork": self._fork,
@@ -103,6 +105,7 @@ class Rpc:
             "report.ended": self._report_ended,
             "launched": self._launched,
             "invocation": self._invocation_state,
+            "invocation.register": self._invocation_register,
             "report": self._report,
         }
 
@@ -135,6 +138,13 @@ class Rpc:
         self._needs("agents")
         agents = await self.ep.agents_async()
         return agents.to_wire()
+
+    async def _shells(self, conn, params: dict) -> dict:
+        self._needs("shells")
+        read = getattr(self.ep.harness, "shells", None)
+        if read is None:
+            raise lacks("shells")
+        return read()
 
     async def _deliver(self, conn, params: dict) -> dict:
         text = _text(params)
@@ -182,9 +192,20 @@ class Rpc:
         round_timeout_s = _round_timeout(params)
         self._needs("fork")
         keep = self._keep(params, ref)
+        report = params.get("report")
+        if report is not None and not isinstance(report, dict):
+            raise invalid("report is a child fork's check, an object")
+        tools = params.get("tools")
+        if tools is not None and (not isinstance(tools, list)
+                                  or not all(isinstance(t, str) for t in tools)):
+            raise invalid("tools is a fork's tool list, a list of entries")
         with _kept_ref_invalid():
             d = self.ep.fork(text, ref=ref, by=by, keep=keep,
-                             round_timeout_s=round_timeout_s)
+                             round_timeout_s=round_timeout_s,
+                             name=_opt_str(params, "name"),
+                             fresh=_bool(params, "fresh"), report=report,
+                             tools=tuple(tools or ()),
+                             model=_opt_str(params, "model"))
         await self._hook("fork", d)
         return self._handed(d)
 
@@ -334,6 +355,23 @@ class Rpc:
 
     async def _invocation_state(self, conn, params: dict) -> dict:
         return self.ep.invocations.state(_invocation(params))
+
+    async def _invocation_register(self, conn, params: dict) -> dict:
+        invocation = _invocation(params)
+        child = params.get("child")
+        if not isinstance(child, str) or not child:
+            raise invalid("child is the child's name, a non-empty string")
+        try:
+            return self.ep.register_child(
+                invocation, child, hold=str(params.get("hold") or "none"),
+                wait_s=float(params.get("wait_s") or 0),
+                launch_s=(float(params["launch_s"]) if params.get("launch_s") is not None
+                          else None),
+                lifetime=str(params.get("lifetime") or "until-report"),
+                delivery=str(params.get("delivery") or "while-running"),
+                late_report=str(params.get("late_report") or "at-once"))
+        except (ValueError, TypeError) as exc:
+            raise invalid(str(exc)) from None
 
     async def _launched(self, conn, params: dict) -> dict:
         invocation = _invocation(params)

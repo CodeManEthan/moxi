@@ -33,6 +33,12 @@ fork asked with `keep` has its end kept in turns' state folder until the caller 
 turns removes none by age. Each kept delivery needs a `ref` of its own: turns refuses a
 `keep` under a `ref` whose kept end is not acked yet.
 
+For a Codex session, `Session.shells()` reads the live endpoint's running terminal tails.
+Each entry is a process id, its newest output (at most 4096 bytes, beginning at a line),
+whether older output was cut, and the time of its newest output. The host keeps at most
+64 tails in memory and drops each when its command ends; `complete` is false if the cap
+dropped one. Claude Code and OpenCode endpoints do not offer this capability.
+
 Each session turns can reach has an endpoint with a Unix socket and a ledger of the
 session's turns (a small process of its own for a Claude Code session, and part of the
 host turns runs for a Codex or OpenCode session), so whether a session is idle and whether
@@ -287,10 +293,17 @@ answer within 10 s, exits without an answer or can't start, the plugin
 refuses a shell command with an `rm` word and a subagent's `task` or `subagent` call by the record of
 the last table, as the Claude Code runner does before its table, and lets every other call
 run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
-beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
-modules. It is one default export with the id `moxi.turns.guards`, which OpenCode 1 loads
-through its `server` and OpenCode 2 through its `setup`, so an OpenCode 2 run is guarded
-as an OpenCode 1 run is; turns' OpenCode host itself starts OpenCode 1 only.
+beside it (`moxi_turns.opencode_plugin.write_settings`). Before throwing either refusal,
+it writes one JSON line under `STATE/turns/hook-results/opencode`, in a file named for
+that session. The line carries the session and call ids, tool, refusal text and its full
+byte count; text is cut at 8,000 characters. A session file rolls at 128 KiB and keeps one
+older generation. Once a day, in the background, the plugin keeps the harness folder
+under 64 MiB by removing the least recently written sessions first. The settings file
+also names that folder; an older one without it still refuses calls but writes no results.
+The plugin uses only the runtime's own modules. It is one default export with the id
+`moxi.turns.guards`, which OpenCode 1 loads through its `server` and OpenCode 2 through
+its `setup`, so an OpenCode 2 run is guarded as an OpenCode 1 run is; turns' OpenCode
+host itself starts OpenCode 1 only.
 
 `moxi install turns` places that plugin and its settings file in your OpenCode plugin
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
@@ -342,6 +355,31 @@ nothing-found text is accepted and only logged.
 
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
 `undeliverable`, `late`, `parent-gone`), with the stops each took.
+
+A prompt may hold for a child it fired in three ways (`Fired`'s `hold`): `none`, the
+prompt goes on at once; `timed`, it waits up to its seconds and a later report is
+placed by its timing; and `until-report`, it waits for the report. Where a report
+reads is its `delivery`: `with-prompt` rides the prompt it held for, and a report that
+arrives after that prompt has gone is a late report, which its `late_report` sends
+`at-once` into the running turn (or as a turn of its own), keeps for the session's
+next prompt, or logs only; `while-running` slips it into the running turn as it
+arrives. A nothing-found answer a child delivers (`deliver_nothing_found`) travels
+like any report; with it off, it is only logged.
+
+A child may run as a subagent in its parent's session: the fork request takes a
+`name` for the agent list and may start fresh, with no context; a fresh fork may
+carry a model (`Session.fork(model=)`), which its subagent spawn runs on. A fork request may
+carry a tool list (`Session.fork(tools=)`): turns' tool-list guard enforces it on
+that fork's agent id, refusing every call the list does not admit, while the main
+loop keeps its own list. That list holds while the fork's agent runs: a round that
+reads lost, or a cancel whose stop fails, leaves it in place until the agent's own
+round ends. Its round's answer
+is its report: the endpoint checks it at the round's end, before the answer is
+returned, sends a refusal back as the next round's text while tries remain, and
+places an accepted answer by its invocation; the runner drops the engine's own
+notice of that round, so the agent reads it once. A prompt listener row may ask for
+the session's recent turns with its `recent_turns` option; turns reads them live
+from the harness and puts them on the prompt's event.
 
 ## Settings
 
@@ -506,6 +544,24 @@ session. Besides its harness, ids, folder and state, an entry carries:
   closed during the read`, `the session is ending`, `it speaks another version of turns`,
   `it refused the read`, `its answer could not be read`, or `the read failed`. While only
   the watch is down it says the session is read on a timer.
+
+### The shell tails route
+
+`/m/turns/api/shells` takes `harness` and `session`. For the current id of a live Codex
+endpoint that offers `shells`, it answers `{entries, complete}` with the endpoint's
+in-memory running terminal tails. Each entry is `{id, tail, tail_cut, tail_at}`; `tail` is
+marked `redact`. A different harness, an old or missing session id, an endpoint without
+the capability, or a failed read answers `{entries: [], complete: true}`. This is a
+read-only route and is not exposed through the phone gateway.
+
+### The hook results route
+
+`/m/turns/api/hooks?harness=opencode&session_id=ID&since=SECONDS` reads the kept results
+for one OpenCode session, oldest first, from its older generation and then its current
+file. `since` is optional and keeps results after that wall-clock time. An unknown harness,
+an empty id or a session with no kept result answers an empty `records` list. The route is
+a desk-only read and is not exposed to phone reads. Only each record's `text` field is
+marked `redact`.
 
 ### On the Projects page
 

@@ -344,8 +344,11 @@ def test_placed_alone_it_reports_what_runs_in_each_project_and_the_opened_ones_r
         full_shell, busy, ui_contexts):
     page = ui_contexts(full_shell).pages[0]
     assert page.evaluate(_PLACE, [given(full_shell), "atlas-api"]) == "moxi-launcher-project-facts"
-    report = reported(page, lambda got: "sections" in got["projects"].get("atlas-api", {})
-                      and len(got["projects"]["atlas-api"]["sections"][0]["lines"][0]["parts"]) == 2)
+    report = reported(page, lambda got: [section["label"] for section in
+                      got["projects"].get("atlas-api", {}).get("sections", [])]
+                      == ["Launch", "Sessions"]
+                      and [len(line["parts"]) for section in got["projects"]["atlas-api"]["sections"]
+                           for line in section["lines"]] == [2, 1, 2, 2])
     atlas = report["projects"]["atlas-api"]
     launch = atlas["sections"][0]
     assert re.fullmatch(LAST, launch["lines"][0]["parts"][1]["text"]), launch

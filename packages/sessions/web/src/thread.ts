@@ -122,7 +122,8 @@ export function usagePath(harness: string, session: string): string {
 /** usage's `/api/session` answer as the page shows it; null for one that isn't one. */
 export function parseUsage(data: unknown): UsageFacts | null {
   if (!isRow(data) || !isRow(data.total)) return null;
-  const cost = finite(data.total.cost) ? data.total.cost : null;
+  const requests = finite(data.total.requests) ? data.total.requests : null;
+  const cost = requests !== 0 && finite(data.total.cost) ? data.total.cost : null;
   const context = isRow(data.context) ? data.context : null;
   const resume = context !== null && isRow(context.resume) ? context.resume : null;
   return {
