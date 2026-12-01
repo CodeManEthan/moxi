@@ -3,7 +3,7 @@
 // reason. It reads `/api/limits`, then follows the topic `limits`.
 
 import { css, html, LitElement, nothing } from "lit";
-import { api, subscribe } from "/m/ui/client.js";
+import { api, subscribe, times } from "/m/ui/client.js";
 
 import { Feed, parseLimits } from "./feed.ts";
 import type { Limits } from "./feed.ts";
@@ -55,7 +55,7 @@ export class UsageLimits extends LitElement {
   render() {
     const feed = this.#feed;
     if (feed === null || feed.gone) return nothing;
-    const view = meters(feed.value, feed.now());
+    const view = meters(feed.value, feed.now(), times);
     let status = nothing as unknown;
     if (feed.loading) status = html`<p class="dim">Reading the limits…</p>`;
     else if (feed.value === null) status = html`<p class="problem">The limits can't be read: ${feed.refused ?? feed.failure?.why}.</p>`;
