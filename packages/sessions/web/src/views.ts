@@ -2,6 +2,7 @@
 // no DOM so the Node tests can read it. Every string here goes into the page as text.
 
 import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.ts";
+import { displayName } from "./harness-names.ts";
 
 /** The harnesses whose sessions the page reads. */
 export const HARNESSES = ["claude", "codex", "opencode"] as const;
@@ -9,10 +10,12 @@ export type Harness = (typeof HARNESSES)[number];
 
 /** Each harness's name as the page shows it. */
 export const HARNESS_LABELS: Record<Harness, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
+  get claude() { return displayName("claude"); },
+  get codex() { return displayName("codex"); },
+  get opencode() { return displayName("opencode"); },
 };
+
+export const harnessLabel = (name: string): string => displayName(name);
 
 /** A message's text is shown up to this many characters until it is expanded. */
 export const CUT = 2000;

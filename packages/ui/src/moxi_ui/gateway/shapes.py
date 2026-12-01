@@ -214,6 +214,8 @@ def redact_value(value: Any, out: Mapping[str, Any] | None, key: bytes) -> Any:
     if out.get("type") == "list" and isinstance(value, list) and isinstance(items, Mapping):
         return [redact_value(item, items, key) for item in value]
     if out.get("type") == "table" and isinstance(value, dict) and isinstance(items, Mapping):
+        if isinstance(items.get("type"), str):
+            return {name: redact_value(item, items, key) for name, item in value.items()}
         return redact(value, items, key)
     return value
 

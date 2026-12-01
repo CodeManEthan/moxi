@@ -2,6 +2,11 @@
 
 ## 0.2.9 (unreleased)
 
+- For module authors, a page's `Out` may declare a table whose keys are data with one
+  value shape, `Out("table", items=<one Out>)`, in place of a map of key names to
+  `Out`s: strict projection and the gateway cut every entry by that one shape, so a
+  map whose keys a module's data chooses (a harness name, for one) keeps them. A table
+  declared with a key map is unchanged.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Every page's existing borders are now visible: `border` and `border-strong` hold
   3:1 against all four page backgrounds. The plain theme now distinguishes raised

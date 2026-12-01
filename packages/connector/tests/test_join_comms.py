@@ -680,7 +680,7 @@ def test_startup_hands_the_id_to_comms_and_records_it(registry):
     session = "session_" + "a1" * 12
     logged = {}
     got = asyncio.run(registry.startup.call(
-        {"session": f"https://claude.ai/code/{session}?x=1"},
+        {"identifier": "example", "session": f"https://claude.ai/code/{session}?x=1"},
         SimpleNamespace(log=logged.update)))
     assert logged["session"] == "recorded" and got.structured is None
     assert comms("connector").NOTE in got.text

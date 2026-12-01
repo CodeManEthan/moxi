@@ -456,6 +456,8 @@ LANE = lb.Out("table", items={
 _FILE = {"lane": _TEXT, "path": lb.Out("string", mark="path"), "part": _TEXT}
 STATUS = {
     "today": _TEXT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in (
+        "claude", "codex", "opencode", "grok", "muse", "antigravity")}),
     "lanes": lb.Out("list", items=LANE),
     "total": lb.Out("table", items={
         "files": _INT,

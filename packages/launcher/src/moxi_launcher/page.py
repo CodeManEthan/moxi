@@ -148,6 +148,8 @@ FIELD = _table(
 )
 
 CATALOG = {**STANDING,
+           "harness_names": Out("table", items={name: _text() for name in (
+               "claude", "codex", "grok", "muse")}),
            "harnesses": Out("list", items=_table(name=_text(), fields=Out("list", items=FIELD)))}
 
 #: One value a preset sets: a list row's in `items`, any other's in `value`, spelled as
