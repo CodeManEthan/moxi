@@ -46,7 +46,7 @@ from . import claude, codex
 from .errors import Unreadable
 from .reader import LIMIT, START, read_back
 from .shape import CLAUDE, CODEX, OPENCODE, UNKNOWN, Marker, Record, Request, known
-from .source import Header, Source, file_header, opencode_header, unpack
+from .source import Header, Source, file_header, opencode_header, sessions_root_of, unpack
 
 #: The cursor format this reader writes. A cursor with a newer version is refused, and
 #: one with an older version restarts the read.
@@ -344,7 +344,8 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
                              keep_raw=keep_raw, prompt_id=prompt_id, open_key=open_key,
                              kinds=wanted, loads=loads)
     return codex.Mapper(session_id=source.session_id, agent_id=source.agent_id,
-                        keep_raw=keep_raw, state=state)
+                        keep_raw=keep_raw, state=state, kinds=wanted,
+                        sessions_root=sessions_root_of(source.path))
 
 
 def _skipper(source: Source, mapper: Any,
@@ -355,7 +356,8 @@ def _skipper(source: Source, mapper: Any,
         return None
     if source.harness == CLAUDE:
         return mapper.skip
-    return lambda raw: not codex.needs_decode(raw, wanted, legacy=mapper.state.legacy)
+    return lambda raw: (not mapper.busy
+                        and not codex.needs_decode(raw, wanted, legacy=mapper.state.legacy))
 
 
 def _feed(source: Source, mapper: Any, data: bytes, wanted: frozenset[str] | None, *,
@@ -367,7 +369,8 @@ def _feed(source: Source, mapper: Any, data: bytes, wanted: frozenset[str] | Non
         if source.harness == CLAUDE:
             if mapper.skip(data):
                 return []
-        elif not codex.needs_decode(data, wanted, legacy=mapper.state.legacy):
+        elif not mapper.busy and not codex.needs_decode(
+                data, wanted, legacy=mapper.state.legacy):
             return []
     return mapper.feed(data, line=line, offset=offset, unterminated=unterminated)
 
@@ -1027,6 +1030,11 @@ def records_since(source: Any, cursor: str | None = None, *,
             and "skill_load" in wanted and fields["loads"] is None):
         # The cursor was read without loads, so it holds none of the state a load needs
         # from the lines before it: the read starts over.
+        fields, reset = None, True
+    if (fields is not None and src.harness == CODEX and wanted is not None
+            and "skill_load" in wanted and not fields["state"].loads_tracked):
+        # A cursor read without loads did not keep calls that can finish later. Start at
+        # the beginning when a caller first adds the kind.
         fields, reset = None, True
     handle, st, end = _open(src, bound)
     with handle:
