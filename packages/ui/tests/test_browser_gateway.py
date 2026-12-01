@@ -355,15 +355,16 @@ def gw(tmp_path_factory, fixture_site):
 
 @pytest.fixture
 def phones(ui_browser, tmp_path_factory):
-    """`phones(bridge)`: a fresh phone context through `bridge`; closed at the test's end.
+    """`phones(bridge, **context_args)`: a fresh phone context through `bridge`, with the
+    browser's own zone and locale when given; closed at the test's end.
     Chromium is launched per bridge, since its SPKI flag is a launch argument."""
     engine = _engine(ui_browser)
     opened: list = []
 
-    def open_phone(bridge: PhoneBridge):
+    def open_phone(bridge: PhoneBridge, **context_args):
         browser = bridge.launch(ui_browser.browser_type)
         opened.append(browser)
-        context = browser.new_context(**PhoneBridge.context_args(engine))
+        context = browser.new_context(**PhoneBridge.context_args(engine, **context_args))
         context.set_default_timeout(WAIT_MS)
         return context
 
@@ -476,15 +477,18 @@ def test_the_fixture_panel_hides_its_desk_only_acts_and_fits_360_px(gw, phones,
 
 
 def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_only_line(
-        gw, phones, ui_width_check):
+        gw, phones, ui_times, ui_width_check):
     shell, bridge = gw
-    page = pair_page(phones(bridge), shell)
+    ui_times.apply(shell)
+    page = pair_page(phones(bridge, **ui_times.context_args), shell)
     page.set_viewport_size({"width": 360, "height": 740})
     home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
     row = home.get_by_role("button", name=re.compile("Health"))
     # The counts alone: the worst check's sentence can hold a path.
     expect(row.locator(".fact")).to_have_text("1 check failing, 2 warnings")
-    expect(row.locator(".time")).to_have_text(re.compile(r"^checked \d\d?:\d\d"))
+    clock = r"\d{1,2}:\d{2} [AP]M" if ui_times.clock == "12-hour" else r"\d{2}:\d{2}"
+    expect(row.locator(".time")).to_have_text(re.compile(rf"^checked {clock}$"))
+    ui_times.check(home)
     # No spot and no sentence: the rows start under the shell's line, which says the
     # phone only reads and sits first under the top line.
     expect(home.locator(".spot")).to_have_count(0)

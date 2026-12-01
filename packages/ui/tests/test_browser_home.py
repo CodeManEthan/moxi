@@ -32,6 +32,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 DOCTOR_MS = 30_000
 
 SENTENCE = "Nothing needs you."
+# A clock time as Health words it, by the clock on the shell's root (`ui_times`).
+CLOCKS = {"12-hour": r"\d{1,2}:\d{2} [AP]M", "24-hour": r"\d{2}:\d{2}"}
 ONE, TWO, HEALTH = "fixture.row-one", "fixture.row-two", "ui.health"
 
 FAIL = {"module": "turns", "name": "guard", "state": "fail",
@@ -464,17 +466,21 @@ def test_under_1100_px_of_window_a_side_panel_moves_nothing(main_shell, ui_conte
     _expect_centre(page, 1099 / 2)
 
 
-def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(ui_shells, ui_contexts,
-                                                                    tmp_path_factory):
+def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(
+        ui_shells, ui_contexts, ui_times, tmp_path_factory):
     home_dir = tmp_path_factory.mktemp("small")
-    _kept(home_dir, {"at": _now(), "rows": [PASS], "error": None})
-    page = ui_contexts(ui_shells(home=home_dir, leave_out=_others())).pages[0]
+    _kept(home_dir, {"at": "2026-12-01T13:12:30Z", "rows": [PASS], "error": None})
+    shell = ui_shells(home=home_dir, leave_out=_others())
+    ui_times.apply(shell)
+    page = ui_contexts(shell, **ui_times.context_args).pages[0]
     home = _home(page)
     expect(home.get_by_text(SENTENCE)).to_be_visible()
     _expect_shown(page, [HEALTH])
     line = _line(page, HEALTH)
     expect(line.locator(".fact")).to_have_text("All checks pass")
-    expect(line.locator(".time")).to_have_text(re.compile(r"^checked \d\d?:\d\d"))
+    stamp = "6:42 PM" if ui_times.clock == "12-hour" else "18:42"
+    expect(line.locator(".time")).to_have_text(f"checked {stamp}")
+    ui_times.check(home)
     # Nothing opens while every check passes: the row leads to the full list.
     expect(home.get_by_role("button")).to_have_count(0)
     page.locator("#moxi-pages-button").click()
@@ -488,8 +494,9 @@ def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(ui_shells, u
 # --- Health ------------------------------------------------------------------------------
 
 def test_health_says_what_fails_and_opens_to_only_the_failing_and_warning_checks(
-        kept_shell, ui_contexts):
-    page = ui_contexts(kept_shell).pages[0]
+        kept_shell, ui_contexts, ui_times):
+    ui_times.apply(kept_shell)
+    page = ui_contexts(kept_shell, **ui_times.context_args).pages[0]
     home = _home(page)
     _say(page, "row-one", {"parts": [{"text": "quiet"}]})
     # A failing check puts Health first, heavy, and the sentence goes.
@@ -498,7 +505,8 @@ def test_health_says_what_fails_and_opens_to_only_the_failing_and_warning_checks
     row = home.get_by_role("button", name=re.compile("Health"))
     expect(row.locator(".fact")).to_have_text(f"1 check failing, 1 warning · {FAIL['detail']}")
     expect(row.locator(".fact .heavy")).to_have_text("1 check failing")
-    expect(row.locator(".time")).to_have_text(re.compile(r"^checked \d\d?:\d\d"))
+    expect(row.locator(".time")).to_have_text(re.compile(rf"^checked {CLOCKS[ui_times.clock]}$"))
+    ui_times.check(home)
     health = home.locator("moxi-ui-health")
     expect(health).to_be_hidden()
     row.click()
@@ -519,7 +527,8 @@ def test_health_says_what_fails_and_opens_to_only_the_failing_and_warning_checks
     expect(health).not_to_contain_text(PASS["detail"])
     foot = health.locator(".foot")
     expect(foot).to_contain_text("Every other check passes")
-    expect(foot).to_contain_text(re.compile(r"checked \d\d?:\d\d"))
+    expect(foot).to_contain_text(re.compile(rf"checked {CLOCKS[ui_times.clock]}"))
+    ui_times.check(health)
     expect(foot.get_by_role("button", name="Check again")).to_be_visible()
     foot.get_by_role("link", name="All checks on Modules").click()
     expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=ui]")).to_be_visible()
