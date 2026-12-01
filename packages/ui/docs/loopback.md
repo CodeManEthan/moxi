@@ -112,13 +112,24 @@ PAGE = lb.Page(
   type, is refused rather than cut, and the request gets a 500.
 - An `Out` may carry a mark, which only the gateway acts on, on the way to the phone:
   `redact` sends `null`, `path` sends a handle that shows the path's last segment, and
-  `scrub` sends the text with each host path in it cut to its last folder name
-  (`hooks /home/me/code/app` reaches the phone as `hooks app`, and `run:/home/me/bin/x`
-  as `run:x`). `path` and `scrub` go on a string. A path `scrub` finds starts with `/` or
-  `~` at the start of a word or after `:` or `=`, and runs to the next whitespace: one
-  with a space in it is cut at the space and the rest of it is sent, and a path glued to
-  other text (`"/srv/x"`, `(/srv/x)`), a relative path, a variable and a drive-letter path
-  are sent as they are. Mark a value `redact` when it may hold a path in another form.
+  `scrub` sends the text with each host path in it cut to its last component
+  (`hooks /home/you/code/app` reaches the phone as `hooks app`, `run:/home/you/bin/x` as
+  `run:x`, and `hooks C:\Users\you\code\app` as `hooks app`). `path` and `scrub` go on a
+  string. A path `scrub` finds starts with `/`, `\` (a UNC path `\\server\share\x`, a
+  rooted `\x`), `~`, or a drive letter with its separator (`C:\`, `c:/`), at the start of
+  the text or after a character that isn't a letter, a digit, `_`, `.` or `-` (so after
+  whitespace, `:`, `=`, a quote or a bracket). The forms are the same on every system.
+  Since a folder name may hold spaces, a path runs through the end of the last later word
+  in the text that holds a `/` or `\`, and, when no later word holds one, to the end of its
+  own word. That costs words, on every field the mark is on, prose as much as names:
+  everything from a host path through the text's last word holding a separator goes,
+  other paths and plain words between them included. `hooks /a/x and /b/y` sends `hooks
+  y`, and `Should the hook at ~/.claude/hooks/x.py read/write the cache?` sends `Should
+  the hook at write the cache?`. A sentence may lose words; no piece of a path reaches the
+  phone. Weigh that before you put `scrub` on a field of sentences. A relative path, a
+  variable (`$HOME/x`) and a path glued to a letter, a digit, `_`, `.` or `-` (`-I/usr/x`)
+  are sent as they are, unless a host path before them in the text takes them. Mark a
+  value `redact` when it may hold a path in another form.
 - Handlers are `"package.module:function"` strings, so the shell and tests read the table
   without importing handler code. A handler is `def fn(call) -> dict` or
   `async def fn(call) -> dict`. A plain `def` runs on a worker thread. `call` carries the

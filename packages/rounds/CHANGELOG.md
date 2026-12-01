@@ -21,6 +21,12 @@
 - rounds joins `moxi.comms.asks`: questions named by a comms send are checked before the
   post, rendered with it, recorded after it, and matched against every question in the
   project so an open or already-answered question is not asked again.
+- The `connector` extra now also serves the `answer` tool by default: it records picks,
+  accepts, rejects, parks, unparks and dones through the page's act engine with a
+  `page:connector/` pointer, marks a question answered by the user's words, and sends
+  an `answered-by`, a correction, an explain request or words on another item, quoted
+  with the user's words, to the item's lead to record, recording nothing itself for
+  those kinds. `open_questions`' description gains its sentence on `answer`.
 - The `connector` extra now serves the read-only `open_questions` tool, with optional
   project, round and comms-message filters, structured counts and items, a 6,000-character
   answer bound, and chat redaction with local-path cutting. The `startup` questions

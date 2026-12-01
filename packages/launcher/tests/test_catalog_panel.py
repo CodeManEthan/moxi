@@ -34,7 +34,8 @@ ASSIGNED = {
     ("model", None): {"harness", "model", "effort", "max_budget_usd"},
     ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
                            "approval_mode", "approval_judge", "permission_profile",
-                           "disable_approval", "disable_sandbox", "sandbox_network"},
+                           "disable_approval", "disable_sandbox", "sandbox_network",
+                           "mode", "terminal_sandbox", "skip_permissions"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
@@ -54,6 +55,7 @@ ASSIGNED = {
     ("lifecycle", "Headless"): {"headless_exit"},
     ("lifecycle", "Memory"): {"subconscious", "subconscious_route"},
     ("config", "Layers"): {"profile", "config"},
+    ("config", "Roots"): {"profile_dir", "usage_state_home"},
     ("config", "Pass-through"): {"extra_flags"},
     ("config", None): {"scratch"},
 }
@@ -67,6 +69,7 @@ LABELS = {
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "max_budget_usd": "Budget (USD)",
     "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",
+    "profile_dir": "Harness profile folder", "usage_state_home": "Usage state root",
     "identity": "Comms identity", "scope": "Comms scope", "director": "Directors",
     "takes_policy_directors": "Takes policy directors",
     "posture": "Start posture", "instructions": "Standing instructions (inline)",
@@ -92,6 +95,8 @@ LABELS = {
     "disable_sandbox": "No sandbox", "sandbox_network": "Sandbox network",
     "disable_request_user_input": "No questions to a person", "emit_json": "JSON events",
     "max_model_steps": "Max model steps",
+    "mode": "Mode", "terminal_sandbox": "Terminal sandbox",
+    "skip_permissions": "Skip permissions",
 }
 
 

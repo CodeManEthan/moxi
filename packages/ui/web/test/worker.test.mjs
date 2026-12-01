@@ -8,8 +8,8 @@ import { manifest, OPTIONS } from "../gen.mjs";
 import { bandText } from "../src/gateway-model.ts";
 import { PUSH_URL } from "../src/push.ts";
 import {
-  ANSWERED, AHEAD_MS, answeredAt, answerReach, CACHE, EARLIEST_MS, GATEWAY_HEADERS, handling,
-  navigationReach, offlineDocument, offlineInfo, ownHeaders, RETRY_MS,
+  ANSWERED, AHEAD_MS, answeredAt, answerReach, CACHE, CLOCK, EARLIEST_MS, GATEWAY_HEADERS, handling, KEPT,
+  navigationReach, offlineDocument, offlineInfo, ownHeaders, RETRY_MS, rootTimes, ZONE,
 } from "../src/worker-model.ts";
 
 const ORIGIN = "https://gw.example.test";
@@ -94,6 +94,32 @@ test("the offline page says the case the worker saw and when the gateway last an
   assert.equal(RETRY_MS, 30_000);
 });
 
+test("a document's zone and clock are read from its root, each only in its closed form", () => {
+  const doc = (attrs) => `<!doctype html>\n<html lang="en" data-theme="system"${attrs}>\n<head></head><body data-clock="12-hour"></body></html>`;
+  assert.deepEqual(rootTimes(doc(' data-time-zone="Asia/Kolkata" data-clock="12-hour" data-gateway="on"')),
+                   { zone: "Asia/Kolkata", clock: "12-hour" });
+  assert.deepEqual(rootTimes(doc(' data-time-zone="Etc/GMT+6" data-clock="24-hour"')),
+                   { zone: "Etc/GMT+6", clock: "24-hour" });
+  assert.deepEqual(rootTimes(doc("")), { zone: null, clock: null });
+  for (const bad of ['"><script>x()</script>', "A".repeat(65), "Asia Kolkata", "&quot;", ""]) {
+    assert.equal(rootTimes(doc(` data-time-zone="${bad}" data-clock="13-hour"`)).zone, null, bad);
+  }
+  assert.equal(rootTimes(doc(' data-clock="machine"')).clock, null);
+  // Only the root's attributes count, not a later element's.
+  assert.equal(rootTimes(doc("")).clock, null);
+  assert.deepEqual(rootTimes("no document"), { zone: null, clock: null });
+});
+
+test("the offline page's root carries the kept zone and clock, each in its closed form", () => {
+  const kept = '<!doctype html>\n<html lang="en">\n<head></head></html>';
+  assert.match(offlineDocument(kept, "away", null, { zone: "Asia/Kolkata", clock: "12-hour" }),
+               /<html data-reach="away" data-time-zone="Asia\/Kolkata" data-clock="12-hour" lang="en">/);
+  assert.match(offlineDocument(kept, "down", 1_700_000_000_123, { zone: '"><b>', clock: "24-hour" }),
+               /<html data-reach="down" data-last-answered="1700000000123" data-clock="24-hour" lang="en">/);
+  assert.match(offlineDocument(kept, "away", null, { zone: null, clock: "noon" }), /<html data-reach="away" lang="en">/);
+  assert.deepEqual([...KEPT].sort(), [ANSWERED, CLOCK, ZONE].sort());
+});
+
 test("the manifest starts the shell, standalone, in the default theme's light background, with both icons", () => {
   const value = JSON.parse(manifest(tokens));
   const { light } = Object.values(tokens.$themes)[0];
@@ -127,7 +153,7 @@ const BUILT = new URL("../../src/moxi_ui/web/", import.meta.url);
 /** The built worker in a sandbox: its listeners, and a Cache Storage a squatter's page
  * filled with its own `/offline`, `/offline.js` and `client.js`, under the worker's cache
  * name and another, with `answered` as the kept time. The network never answers. */
-function sandbox(answered) {
+function sandbox(answered, { zone, clock, network } = {}) {
   const planted = (body) => new Response(body, { headers: { "Content-Type": "text/html" } });
   const store = new Map([
     ["/offline", planted("<title>planted</title><script>planted()</script>")],
@@ -135,14 +161,22 @@ function sandbox(answered) {
     ["/m/ui/client.js", planted("planted()")],
     [ANSWERED, new Response(answered)],
   ]);
+  if (zone !== undefined) store.set(ZONE, new Response(zone));
+  if (clock !== undefined) store.set(CLOCK, new Response(clock));
   const read = [];
+  const put = [];
   const cache = {
     async match(key) {
       const path = new URL(typeof key === "string" ? key : key.url, ORIGIN).pathname;
       read.push(path);
       return store.get(path)?.clone();
     },
-    async put() {},
+    async put(key, value) {
+      const path = new URL(typeof key === "string" ? key : key.url, ORIGIN).pathname;
+      const text = await value.text();
+      put.push([path, text]);
+      store.set(path, new Response(text));
+    },
     async keys() { return []; },
     async delete() { return true; },
   };
@@ -160,17 +194,24 @@ function sandbox(answered) {
     clients: { async claim() {} },
     addEventListener(type, fn) { listeners[type] = fn; },
   };
-  const fetch = async () => { throw new TypeError("no network"); };
+  const fetch = network ?? (async () => { throw new TypeError("no network"); });
   vm.runInNewContext(fs.readFileSync(new URL("sw.js", BUILT), "utf8"),
                      { self: scope, caches, fetch, Response, Headers, Request, URL });
-  const answer = (path) => new Promise((done, failed) => {
+  const waits = [];
+  const answer = (path, request = new Request(url(path))) => new Promise((done, failed) => {
     listeners.fetch({
-      request: new Request(url(path)),
+      request,
       respondWith(promise) { Promise.resolve(promise).then(done, failed); },
-      waitUntil() {},
+      waitUntil(promise) { waits.push(promise); },
     });
   });
-  return { answer, read };
+  const settled = () => Promise.all(waits);
+  return { answer, read, put, settled };
+}
+
+/** A navigation, as the browser hands one to the worker. */
+class Navigation extends Request {
+  get mode() { return "navigate"; }
 }
 
 test("the built worker answers its own offline page and script, never a stored copy", async () => {
@@ -185,7 +226,42 @@ test("the built worker answers its own offline page and script, never a stored c
   assert.equal(html, offlineDocument(page, "away", 1_700_000_000_123));
   for (const [name, value] of GATEWAY_HEADERS) assert.equal(offline.headers.get(name), value);
   await assert.rejects(answer("/m/ui/client.js"), /no network/);
-  assert.deepEqual([...new Set(read)], [ANSWERED]);
+  assert.deepEqual([...new Set(read)].sort(), [ANSWERED, CLOCK, ZONE].sort());
+});
+
+test("the built worker writes the kept zone and clock on the offline page, only in their closed forms", async () => {
+  const page = fs.readFileSync(new URL("../../web/offline.html", import.meta.url), "utf8");
+  let { answer } = sandbox("1700000000123", { zone: "Asia/Kolkata", clock: "12-hour" });
+  assert.equal(await (await answer("/offline")).text(),
+               offlineDocument(page, "away", 1_700_000_000_123, { zone: "Asia/Kolkata", clock: "12-hour" }));
+  ({ answer } = sandbox("", { zone: '"><script>planted()</script>', clock: "machine" }));
+  const html = await (await answer("/offline")).text();
+  assert.match(html, /<html data-reach="away" lang="en">/);
+  assert.doesNotMatch(html, /data-time-zone|data-clock|planted/);
+});
+
+test("the built worker takes the zone and clock from a document the gateway sends, when they change", async () => {
+  const doc = (zone, clock) => new Response(
+    `<!doctype html>\n<html lang="en" data-time-zone="${zone}" data-clock="${clock}" data-gateway="on"><head></head></html>`,
+    { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+  let sent = doc("Asia/Kolkata", "12-hour");
+  const box = sandbox("", { zone: "Asia/Kolkata", clock: "24-hour", network: async () => sent });
+  const shown = await box.answer("/m/ui/", new Navigation(url("/m/ui/")));
+  assert.match(await shown.text(), /data-time-zone="Asia\/Kolkata"/);
+  await box.settled();
+  // Only what changed is written.
+  assert.deepEqual(box.put.filter(([path]) => path !== ANSWERED), [[CLOCK, "12-hour"]]);
+  sent = doc("America/Chicago", "13-hour");
+  await box.answer("/m/ui/", new Navigation(url("/m/ui/")));
+  await box.settled();
+  assert.deepEqual(box.put.filter(([path]) => path !== ANSWERED), [[CLOCK, "12-hour"], [ZONE, "America/Chicago"]]);
+  const html = await (await box.answer("/offline")).text();
+  assert.match(html, /data-time-zone="America\/Chicago" data-clock="12-hour"/);
+  // A page that is no document of the gateway's, a JSON read, notes nothing.
+  sent = new Response('{"zone": "UTC"}', { status: 200, headers: { "Content-Type": "application/json" } });
+  await box.answer("/m/ui/api/times");
+  await box.settled();
+  assert.equal(box.put.filter(([path]) => path === ZONE).length, 1);
 });
 
 test("the built worker shows the offline page when the kept time is bad", async () => {
