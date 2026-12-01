@@ -122,6 +122,87 @@ def test_adding_a_second_error_to_a_broken_definition_is_refused():
     assert text() == original
 
 
+def test_attaching_a_second_broken_child_under_the_same_context_is_refused():
+    write("[child.a]\nbogus = 1\n\n[child.b]\nbogus = 1\n\n"
+          '[seat.planner]\nharness = "claude"\n\n[seat.planner.child.a]\n\n'
+          '[project.work]\nharness = "claude"\n\n[project.work.child.a]\n')
+    original = text()
+    for table in (presets.ChildTable.attachment("seat", "b", "planner"),
+                  presets.ChildTable.attachment("project", "b", "work")):
+        with pytest.raises(presets.Unsaved):
+            presets.save_child(table, {}, available=every)
+        assert text() == original
+    with pytest.raises(presets.Unsaved):
+        presets.save("seat", "planner", {}, child_values={"a": {}, "b": {}},
+                     available=every)
+    assert text() == original
+    write("[child.a]\nbogus = 1\n\n[child.b]\nbogus = 1\n\n"
+          "[defaults.child.a]\n")
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.attachment("defaults", "b"), {},
+                           available=every)
+    assert text() == original
+
+
+def test_adding_the_same_error_to_another_attached_child_is_refused():
+    write('[child.a]\ntarget = ["slot"]\ndelivery = "with-prompt"\n'
+          'lifetime = "until-report"\n\n[child.b]\ntarget = ["slot"]\n'
+          'delivery = "with-prompt"\nlifetime = "until-report"\n\n'
+          '[seat.planner]\nharness = "claude"\n\n[seat.planner.child.a]\n'
+          "bogus = 1\n\n[seat.planner.child.b]\n")
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.attachment("seat", "b", "planner"),
+                           {"bogus": 1}, available=every)
+    assert text() == original
+
+
+def test_adding_a_rule_error_beside_a_bad_key_is_refused():
+    runs = ('target = ["slot"]\ndelivery = "with-prompt"\n'
+            'lifetime = "until-report"\nhold = "until-report"\n')
+    write(f"[child.a]\nbogus = 1\n{runs}\n[child.a.report]\nto = \"parent\"\n")
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.definition("a"),
+                           {"brief": "x", "brief_file": "/x.md"}, available=every)
+    assert text() == original
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.definition("a"), {"hold": "none"},
+                           available=every)
+    assert text() == original
+
+
+def test_adding_a_rule_error_beside_a_missing_from_is_refused():
+    runs = ('delivery = "with-prompt"\nlifetime = "until-report"\n'
+            'hold = "until-report"\n')
+    write(f'[child.a]\nfrom = "missing"\n{runs}\n[child.a.report]\nto = "parent"\n')
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.definition("a"),
+                           {"brief": "x", "brief_file": "/x.md"}, available=every)
+    assert text() == original
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.definition("a"), {"hold": "none"},
+                           available=every)
+    assert text() == original
+
+
+def test_a_rule_runs_beside_a_refused_key_it_does_not_read():
+    problems = children.check_child_problems(
+        "probe", {**VALID, "hold": "until-report",
+                  "report": {"to": "parent"}, "context_turns": "four",
+                  "brief": "x", "brief_file": "/x.md"},
+        "claude", available=every, conditions=every)
+    assert [p.problem for p in problems if "brief is set two ways" in p.problem]
+    assert any("context_turns" in p.problem for p in problems)
+    skipped = children.check_child_problems(
+        "probe", {**VALID, "start": "spawn", "context": "none"},
+        "claude", available=every, conditions=every)
+    assert any("start must be" in p.problem for p in skipped)
+    assert not any("a fork takes no context" in p.problem for p in skipped)
+
+
 def test_removing_a_broken_table_passes():
     write('[child.broken]\nfrom = "missing"\n\n[seat.planner]\nharness = "claude"\n'
           '\n[seat.planner.child.broken]\n')

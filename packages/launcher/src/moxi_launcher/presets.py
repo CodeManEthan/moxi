@@ -410,7 +410,8 @@ ERROR, WARNING = "error", "warning"
 @dataclass(frozen=True)
 class Problem:
     """One thing wrong with a preset. `where` is `defaults`, `seat.<name>` or
-    `project.<name>`; `key` the key at fault, if one is; `level` `error` or `warning`."""
+    `project.<name>`; `key` the key at fault, if one is; `child` the child preset
+    at fault, if one is; `level` `error` or `warning`."""
 
     where: str
     key: str | None
@@ -419,6 +420,7 @@ class Problem:
     code: str = "bad-value"
     level: str = ERROR
     exit_code: int = codes.USAGE
+    child: str | None = None
 
     @classmethod
     def of(cls, where: str, key: str | None, exc: Refused, level: str = ERROR
@@ -426,8 +428,11 @@ class Problem:
         return cls(where, key, exc.problem, exc.hint, exc.code, level, exc.exit_code)
 
     def as_json(self) -> dict:
-        return {"where": self.where, "key": self.key, "problem": self.problem,
-                "hint": self.hint, "code": self.code, "level": self.level}
+        out = {"where": self.where, "key": self.key, "problem": self.problem,
+               "hint": self.hint, "code": self.code, "level": self.level}
+        if self.child is not None:
+            out["child"] = self.child
+        return out
 
     def __str__(self) -> str:
         key = f" {self.key}:" if self.key else ""
@@ -492,7 +497,8 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             (exc.child, exc.code, exc.problem)
         if mark not in seen:
             seen.add(mark)
-            out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code))
+            out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code,
+                               child=exc.child))
 
     def collect(where: str, name: str, values, harness: str, origin: str):
         """Every problem of one resolved child in one context, added under `where`;
@@ -542,8 +548,12 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                 except children.ChildRefused as own_exc:
                     add(f"child.{name}", own_exc)
                     continue
-                for key_exc in children.check_child_keys(name, own.values, harness):
-                    add(f"child.{name}", key_exc)
+                conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
+                    catalog.CONDITIONS[condition](h) is None)
+                for own_exc in children.check_child_problems(
+                        name, own.values, harness, available=avail,
+                        conditions=conditions, origin=own.origin):
+                    add(f"child.{name}", own_exc)
                 continue
             collect(f"child.{name}", name, saved.values, harness, saved.origin)
 
@@ -1512,14 +1522,14 @@ def _new_errors(before: Sequence[Problem], after: Sequence[Problem]) -> list[Pro
     """Errors in `after` that were not already present in `before`.
 
     A check can rediscover a pre-existing error while an unrelated table is edited. Its
-    stable identity is its location, refusal code and problem text; hints and exit codes
-    only describe that same refusal.
+    stable identity is its location, the child it belongs to, its refusal code and
+    problem text; hints and exit codes only describe that same refusal.
     """
-    held = {(problem.where, problem.code, problem.problem)
+    held = {(problem.where, problem.child, problem.code, problem.problem)
             for problem in before if problem.level == ERROR}
     return [problem for problem in after
             if problem.level == ERROR
-            and (problem.where, problem.code, problem.problem) not in held]
+            and (problem.where, problem.child, problem.code, problem.problem) not in held]
 
 
 def _candidate(doc, *, env: Mapping[str, str] | None,
