@@ -1189,9 +1189,15 @@ api.check_rule("claude", {"marks": [{"window": "5h", "percent": 90}]})
 
 # interface 7: modules.load("usage", interface=7)
 api.STATE_HOME_ENV                            # "MOXI_USAGE_STATE_HOME"
+
+# interface 8: modules.load("usage", interface=8)
+roots = {"claude": "/profiles/work/projects"}
+api.context(session_id, session_roots=roots)
+api.mark(session_id, session_roots=roots)
+api.session_restart_point(session_id, session_roots=roots)
 ```
 
-usage offers interfaces 1 to 7. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 8. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1200,7 +1206,10 @@ restart point. Interface 5 is interface 4 plus the page's reads: `readings`,
 Interface 6 is interface 5 plus the room answer: `room`, `rule`, `check_rule`, `windows`,
 and the types `Room`, `WindowRoom`, `Rule`, `LimitMark` and `RuleError`.
 Interface 7 is interface 6 plus `STATE_HOME_ENV`, the name that moves usage's state
-root.
+root. Interface 8 lets `context`, `mark`, and `session_restart_point` take
+`session_roots`, a mapping from harness name to transcript root. This lets a caller read
+a session under the profile recorded by its launch instead of the caller's current
+profile.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

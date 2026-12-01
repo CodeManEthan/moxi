@@ -6,6 +6,7 @@ cause, a waiter settling its own job, and `queue list`."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import subprocess
@@ -18,10 +19,11 @@ from types import SimpleNamespace
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import (brief as brief_result, catalog, cli, module, presets, queue,
-                           queue_store, rotation, store, targets, tick, waiter)
+from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
+                           queue, queue_store, rotation, store, targets, tick, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
+CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
 
 HARNESS_A, HARNESS_B = "claude", "codex"
 RULE = '\n[rotation.{name}.limit]\nmarks = [{{ window = "5h", percent = 90 }}]\n'
@@ -91,6 +93,7 @@ Comms = Teller
 def quiet(monkeypatch):
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda: True)
 
 
 @pytest.fixture
@@ -644,6 +647,35 @@ def test_a_claude_queue_run_uses_the_stable_prefix_and_context_warning(
     assert request.context_handoff == tick.CONTEXT_HANDOFF
 
 
+def test_a_claude_without_stable_prefix_support_records_no_layout(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda: False)
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    request = tick.launch_request(
+        job, rotation.entry("a1", {"harness": HARNESS_A}), "r", first=True)
+    assert request.stable_prefix is False
+    assert request.append_flags == ()
+
+
+def test_claude_stable_prefix_support_reads_one_install_once(tmp_path, monkeypatch):
+    executable = tmp_path / "claude"
+    executable.write_text("stand-in")
+    calls = []
+
+    def read(argv, *, remove):
+        calls.append((tuple(argv), tuple(remove)))
+        return "Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n"
+
+    monkeypatch.setattr(catalog, "_run_help", read)
+    monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
+    tick._claude_stable_prefix_supported.cache_clear()
+    env = {"PATH": "stand-in"}
+    assert CLAUDE_SUPPORT(env)
+    assert CLAUDE_SUPPORT(env)
+    assert [argv for argv, _ in calls] == [(str(executable), "--help")]
+
+
 def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
     job = add(brief, tmp_path, "--id", "j")
@@ -1178,6 +1210,75 @@ def test_a_usage_verified_context_hand_off_uses_its_own_total_counter(
     assert (new.state, new.reason) == ("continuing", "left")
     assert run["wrap_asked"] is True
     assert run["context_handoff"] == {"fired_at": fired_at}
+
+
+def test_context_hand_off_reads_the_launch_rows_env_and_session_roots(
+        usage, brief, tmp_path, monkeypatch):
+    job = launched(usage, brief, tmp_path)
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+    finally:
+        conn.close()
+    profile = tmp_path / "profile"
+    row = dataclasses.replace(
+        row, env_json=json.dumps({"MOXI_USAGE_STATE_HOME": str(tmp_path / "usage")}),
+        base_env_json=json.dumps({"CLAUDE_CONFIG_DIR": str(profile)}))
+    started_at = store.parse_time(row.created_at).timestamp()
+    end = {"at": store.stamp(datetime.fromtimestamp(
+        started_at + 2, tz=timezone.utc))}
+    seen = {}
+
+    def mark(*args, **kwargs):
+        seen["args"], seen["kwargs"] = args, kwargs
+        return SimpleNamespace(purpose=lambda name: SimpleNamespace(
+            state="fired", fired_at=started_at + 1))
+
+    def load(name, *, interface):
+        seen[f"{name}_interface"] = interface
+        return SimpleNamespace(ok=True, api=SimpleNamespace(mark=mark))
+
+    monkeypatch.setattr(tick.modules, "load", load)
+    assert tick._context_handoff(row, end, env={}) == started_at + 1
+    assert seen["args"] == (row.session_id,)
+    assert seen["kwargs"] == {
+        "harness": "claude", "env": api.launch_env(row), "live": False,
+        "session_roots": {"claude": str(profile / "projects")},
+    }
+    assert (seen["usage_interface"], seen["turns_interface"]) == (8, 2)
+
+
+@pytest.mark.parametrize(("case", "purpose_state", "offset_s", "usage_ok", "turns_ok"), [
+    ("before-run", "fired", -1.0, True, True),
+    ("after-run", "fired", 3.0, True, True),
+    ("armed", "armed", 1.0, True, True),
+    ("usage-before-interface-8", "fired", 1.0, False, True),
+    ("turns-absent", "fired", 1.0, True, False),
+])
+def test_context_hand_off_is_unverified_without_in_run_fired_evidence(
+        usage, brief, tmp_path, monkeypatch, case, purpose_state, offset_s, usage_ok,
+        turns_ok):
+    job = launched(usage, brief, tmp_path)
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+    finally:
+        conn.close()
+    started_at = store.parse_time(row.created_at).timestamp()
+    end = {"at": store.stamp(datetime.fromtimestamp(
+        started_at + 2, tz=timezone.utc))}
+
+    def mark(*args, **kwargs):
+        return SimpleNamespace(purpose=lambda name: SimpleNamespace(
+            state=purpose_state, fired_at=started_at + offset_s))
+
+    def load(name, *, interface):
+        if name == "usage":
+            return SimpleNamespace(ok=usage_ok, api=SimpleNamespace(mark=mark))
+        return SimpleNamespace(ok=turns_ok, api=SimpleNamespace())
+
+    monkeypatch.setattr(tick.modules, "load", load)
+    assert tick._context_handoff(row, end, env={}) is None, case
 
 
 def test_context_hand_offs_are_counted_across_other_outcomes():

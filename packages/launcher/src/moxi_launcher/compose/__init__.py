@@ -275,7 +275,8 @@ def _replay(request) -> dict[str, object] | None:
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
             "fork_of": getattr(request, "fork_of", None) or None,
-            "relaunched": relaunched, "extra_stamps": stamped}
+            "relaunched": relaunched, "extra_stamps": stamped,
+            "stable_prefix": request.row.values.get("stable_prefix") is True}
 
 
 def _stamped(request) -> dict[str, object] | None:

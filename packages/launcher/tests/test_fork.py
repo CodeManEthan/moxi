@@ -64,12 +64,16 @@ def row(rid: str) -> store.LaunchRow:
     return found
 
 
-def parent(work: Path, **typed) -> api.LaunchResult:
+def parent(work: Path, *, stable_prefix: bool | None = None,
+           append_flags: tuple[str, ...] = (), wall_clock_s: int | None = None,
+           **typed) -> api.LaunchResult:
     """A launch to fork: a named session with a model, a brief, a posture and options."""
     typed = {"model": "opus", "effort": "high", "name": "lead", "posture": "go",
              "brief": "Start the build.", "add_dir": [str(work)], **typed}
-    return api.launch(LaunchRequest(typed=typed, cwd=str(work), request_id="r1",
-                                    session_id=SID, actor="ann"))
+    return api.launch(LaunchRequest(
+        typed=typed, cwd=str(work), request_id="r1", session_id=SID, actor="ann",
+        stable_prefix=stable_prefix, append_flags=append_flags,
+        wall_clock_s=wall_clock_s))
 
 
 # -- the values -----------------------------------------------------------------------
@@ -271,7 +275,7 @@ def test_a_headless_claude_fork_takes_its_own_prompt_files_warning_and_bound(
         return 999999
 
     monkeypatch.setattr(targets, "_spawn", spawn)
-    parent(work, target="headless")
+    parent(work, target="headless", wall_clock_s=30)
     handoff = work / "handoff.md"
     result = fork.fork(
         SID, target="headless", request_id="r2", brief="Check it.",
@@ -283,6 +287,30 @@ def test_a_headless_claude_fork_takes_its_own_prompt_files_warning_and_bound(
     assert launched.values["handoff_to"] == str(handoff)
     assert launched.values["warn_at"] == "2x"
     assert "Check it." in " ".join(spawned[-1]["argv"])
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_a_public_headless_fork_matches_its_parents_prompt_layout(
+        work, harness, monkeypatch, supported):
+    spawned = []
+
+    def spawn(argv, **kwargs):
+        spawned.append(list(argv))
+        return 999999
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    flag = "--exclude-dynamic-system-prompt-sections"
+    parent(work, target="headless", stable_prefix=supported,
+           append_flags=(flag,) if supported else ())
+    fork.fork(SID, target="headless", request_id="r2", brief="Check it.")
+    launched = row("r2")
+    argv = spawned[-1]
+    prompt_path = Path(argv[argv.index("--append-system-prompt-file") + 1])
+    system_prompt = prompt_path.read_text()
+    assert launched.values[api.STABLE_PREFIX] is supported
+    assert (flag in argv) is supported
+    assert ("project cwd:" not in system_prompt) is supported
+    assert ("project cwd:" in " ".join(argv)) is supported
 
 
 def test_a_session_no_launch_holds_is_refused(work, harness, no_exec):

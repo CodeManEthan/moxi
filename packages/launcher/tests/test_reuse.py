@@ -38,10 +38,13 @@ def row(request_id: str):
 def request(work: Path, request_id: str, brief: str, **kw) -> api.LaunchRequest:
     typed = {"target": "headless", "brief": brief, "model": "sonnet",
              "tools": ["Read"], **kw.pop("typed", {})}
+    stable_prefix = kw.pop("stable_prefix", True)
+    append_flags = kw.pop(
+        "append_flags", ("--exclude-dynamic-system-prompt-sections",)
+        if stable_prefix else ())
     return api.LaunchRequest(
         typed=typed, cwd=str(work), request_id=request_id, actor="queue",
-        append_flags=("--exclude-dynamic-system-prompt-sections",),
-        stable_prefix=True, **kw)
+        append_flags=append_flags, stable_prefix=stable_prefix, **kw)
 
 
 def test_a_fresh_request_forks_the_conversation_and_keeps_its_own_rows(
@@ -75,6 +78,22 @@ def test_a_compared_row_mismatch_refuses_before_writing(tmp_path, harness, spawn
     with pytest.raises(api.ReuseMismatch) as raised:
         api.launch(child)
     assert "model" in raised.value.rows and row("r2") is None
+
+
+def test_an_unsupported_layout_is_recorded_and_cannot_be_reused(
+        tmp_path, harness, spawned):
+    work = tmp_path / "work"
+    work.mkdir()
+    api.launch(request(work, "r1", "Run fresh.", session_id=SID,
+                       stable_prefix=False))
+    assert row("r1").values[api.STABLE_PREFIX] is False
+    for stable_prefix in (False, True):
+        child = request(
+            work, f"r-{stable_prefix}", "Check it.",
+            reuse=api.Reuse(SID, "fork"), stable_prefix=stable_prefix)
+        assert api.STABLE_PREFIX in api.reuse_mismatch(child, "r1")
+        with pytest.raises(api.ReuseMismatch):
+            api.launch(child)
 
 
 @pytest.mark.parametrize(("typed", "name"), [

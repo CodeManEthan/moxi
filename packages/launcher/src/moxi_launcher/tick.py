@@ -115,6 +115,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -125,7 +126,8 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import catalog, live, presets, queue, queue_store, room, rotation, store, waiter
+from . import (catalog, live, presets, queue, queue_store, room, rotation, store, targets,
+               waiter)
 
 #: The queue's lock file and the file holding each entry's last room answer, beside the
 #: launch log.
@@ -175,6 +177,35 @@ MERGE_STOP_S = 10.0
 TELLER_INTERFACE: int | None = 4
 #: Claude Code keeps its static prompt sections stable across queue worktrees.
 CLAUDE_STABLE_PREFIX_FLAG = "--exclude-dynamic-system-prompt-sections"
+
+
+@cache
+def _claude_stable_prefix_supported(executable: str,
+                                    install_key: tuple[int, int, int, int]) -> bool:
+    """Whether one Claude Code install lists the stable-prefix flag in its help."""
+    del install_key
+    try:
+        text = catalog._run_help(  # noqa: SLF001 -- the catalog owns harness help reads
+            [executable, "--help"], remove=catalog.load("claude").env_remove)
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return False
+    return bool(text and CLAUDE_STABLE_PREFIX_FLAG in catalog.help_flags(text))
+
+
+def claude_stable_prefix_supported(
+        env: Mapping[str, str] | None = None) -> bool:
+    """Whether the Claude Code install on `env`'s PATH supports the queue layout."""
+    found_env = dict(os.environ if env is None else env)
+    try:
+        executable = targets.find("claude", found_env)
+        found = os.stat(executable)
+    except (OSError, targets.NoCommand):
+        return False
+    install_key = (int(found.st_dev), int(found.st_ino), int(found.st_size),
+                   int(found.st_mtime_ns))
+    return _claude_stable_prefix_supported(executable, install_key)
+
+
 #: The queue's instruction for a run whose usage warning fires.
 CONTEXT_HANDOFF = (
     "When the context warning arrives, start nothing new. Finish the smallest safe unit, "
@@ -834,6 +865,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
             typed[row] = found[row]
     if found.get("cwd"):
         typed["cwd"] = found["cwd"]
+    stable_prefix = (claude_stable_prefix_supported()
+                     if item.harness == "claude" else None)
     return api.LaunchRequest(
         seat=name if kind == "seat" else None,
         project_preset=name if kind == "project" else None, typed=typed,
@@ -841,8 +874,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         cwd=found.get("caller_cwd") or job.cwd, request_id=request_id, actor=job.actor,
         declaration=found.get("declaration") if first else None,
         wall_clock_s=bound_for(job, item)[0],
-        append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if item.harness == "claude" else ()),
-        stable_prefix=item.harness == "claude",
+        append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if stable_prefix else ()),
+        stable_prefix=stable_prefix,
         context_handoff=CONTEXT_HANDOFF if warned else None)
 
 

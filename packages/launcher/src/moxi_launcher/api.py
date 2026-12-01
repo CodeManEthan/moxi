@@ -317,8 +317,10 @@ class LaunchRequest:
     reuse: Reuse | None = None
     #: Harness flags a product path adds after a preset's pass-through flags.
     append_flags: Sequence[str] = ()
-    #: Keep launch-varying facts out of Claude's appended system prompt.
-    stable_prefix: bool = False
+    #: Keep launch-varying facts out of Claude's appended system prompt. None leaves the
+    #: launch row unmarked; a queued Claude launch records whether its install supports
+    #: the layout.
+    stable_prefix: bool | None = None
     #: Extra queue-owned words after the hand-off destination instruction.
     context_handoff: str | None = None
 
@@ -709,8 +711,8 @@ def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
     mismatches: list[str] = []
     if resolved.target != "headless" or parent.target != "headless":
         mismatches.append("target")
-    if bool(getattr(request, "stable_prefix", False)) != bool(
-            parent.values.get(STABLE_PREFIX)):
+    if (getattr(request, "stable_prefix", None) is not True
+            or parent.values.get(STABLE_PREFIX) is not True):
         mismatches.append(STABLE_PREFIX)
     parent_values = catalog.drop_retired(parent.harness, parent.values)[0]
     rows = {**catalog.launcher().rows, **catalog.load(parent.harness).rows}
@@ -867,8 +869,9 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     if sources.get("identity") == presets.FILLED and "identity" not in filled:
         filled.append("identity")
     kept: dict[str, object] = {headless.STAMPS: stamps} if stamps else {}
-    if getattr(request, "stable_prefix", False):
-        kept[STABLE_PREFIX] = True
+    stable_prefix = getattr(request, "stable_prefix", None)
+    if stable_prefix is not None:
+        kept[STABLE_PREFIX] = bool(stable_prefix)
     bound = getattr(request, "wall_clock_s", None)
     if bound is not None:
         kept[waiter.BOUND] = int(bound)
