@@ -683,6 +683,8 @@ class Start:
     * `hooks`: each hook record before that line as a row (`START_HOOK_KEYS`, plus
       `unknown`), its text cut at `TEXT_MAX` bytes.
     * `state`: the Codex mapper state after the last line read; None for Claude Code.
+    * `first_turn`: the turn the first Codex `task_started` read opened; `UNKNOWN` before
+      one is read, and for Claude Code.
     """
 
     dev: int
@@ -694,6 +696,7 @@ class Start:
     settled: bool
     hooks: tuple[dict[str, Any], ...]
     state: dict[str, Any] | None = None
+    first_turn: Any = UNKNOWN
 
     @property
     def stamp(self) -> tuple[int, int, int, int]:
@@ -715,10 +718,18 @@ def _codex_response_started(records: list[Any]) -> bool:
                for record in records)
 
 
+def _codex_turn_started(records: list[Any]) -> bool:
+    """Whether records hold a turn's start, which only `task_started` gives: a
+    `turn_context` also names a turn, but a thread may write one before its first turn."""
+    return any(isinstance(record, Marker) and record.marker == "turn_start"
+               for record in records)
+
+
 def read_start(listed: Listed, kept: Start | None = None) -> Start:
     """The hook records before a Claude Code transcript's first `promptId` or in a
     Codex rollout's first turn before its first model response, among its complete
-    lines. A Codex turn that ends with no response gives no later turn's hooks.
+    lines. A Codex rollout's first turn is the one its first `task_started` opens, and
+    a turn that ends with no response gives no later turn's hooks.
 
     With the `Start` of an earlier read of the same path, a file whose device, inode,
     size and mtime are the kept ones is not read. One that is the same device and inode,
@@ -741,14 +752,14 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                 held = _still(fh, kept.offset, kept.digest)
             if held is not None and kept.settled:
                 return Start(*stamp, kept.offset, kept.digest, kept.settled, kept.hooks,
-                             kept.state)
+                             kept.state, kept.first_turn)
             offset, hooks, before = ((kept.offset, list(kept.hooks), held)
                                      if held is not None else (0, [], b""))
             codex_state = (codex.State.from_json(kept.state)
                            if held is not None and kept.state is not None
                            else codex.State(session_id=source.session_id))
             settled = False
-            first_turn = codex_state.turn if source.harness == CODEX else UNKNOWN
+            first_turn = kept.first_turn if held is not None else UNKNOWN
             fh.seek(offset)
             while offset < end:
                 line = fh.readline(end - offset)
@@ -768,12 +779,13 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                     records, codex_state = codex.line_records(
                         line, position={"line": None, "offset": position},
                         state=codex_state, agent_id=source.agent_id)
-                    if first_turn is UNKNOWN and codex_state.turn is not UNKNOWN:
-                        first_turn = codex_state.turn
-                    settled = _codex_response_started(records) or (
-                        first_turn is not UNKNOWN
-                        and codex_state.turn is not UNKNOWN
-                        and codex_state.turn != first_turn)
+                    turned = False
+                    if _codex_turn_started(records) and codex_state.turn is not UNKNOWN:
+                        if first_turn is UNKNOWN:
+                            first_turn = codex_state.turn
+                        else:
+                            turned = codex_state.turn != first_turn
+                    settled = _codex_response_started(records) or turned
                 if settled:
                     break
                 hooks.extend(_start_row(r) for r in records if r.kind == "hook")
@@ -781,7 +793,7 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
         raise Unreadable(
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
     state = codex_state.to_json() if source.harness == CODEX else None
-    return Start(*stamp, offset, _digest(before), settled, tuple(hooks), state)
+    return Start(*stamp, offset, _digest(before), settled, tuple(hooks), state, first_turn)
 
 
 # --- a subagent's times ----------------------------------------------------------------------
