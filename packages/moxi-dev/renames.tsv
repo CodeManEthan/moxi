@@ -8099,6 +8099,53 @@ turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=Tru
 turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash", "shell")} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
+moxi	packages/moxi/tests/test_win.py	child = job.start([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)	keep	text	text
+moxi	packages/moxi/tests/test_win.py	out, _ = child.communicate(timeout=60)	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.jobs: set[str] = set()	keep	set	set
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.busy += round((other + own + child) * ticks)	keep	round	round
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.idle += round((self.cpus - other - own - child - iowait) * ticks)	keep	round	round
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	for place, package in enumerate(chosen, start=1):	keep	start	start
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	env={**env, TIMED_JOB_ENV: name})	keep	env	env
+moxi-dev	packages/moxi-dev/tests/test_timed.py	self.starts, self.closed = [], False	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	self.closed = True	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	for job, package in zip(jobs.made, LAYOUT, strict=True):	keep	strict	strict
+moxi-dev	packages/moxi-dev/tests/test_timed.py	assert job.closed	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	assert all(job.closed for job in jobs.made)	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	lock.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+moxi	packages/moxi/tests/test_units_task.py	args = dict(at=AT, mark=MARK, cwd=RUN_DIR, limit_minutes=40, runner=fake)	keep	at	at
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:RegistrationInfo/t:Source", N).text == MARK	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:RegistrationInfo/t:Description", N) is None	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	settings = {child.tag.split("}")[1]: child.text for child in root.find("t:Settings", N)}	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	principal = root.find("t:Principals/t:Principal", N)	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:UserId", N).text == "BOX\\ana"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:LogonType", N).text == "InteractiveToken"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:RunLevel", N).text == "LeastPrivilege"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	action = root.find("t:Actions/t:Exec", N)	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:Command", N).text == PY	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:Arguments", N).text == subprocess.list2cmdline(	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:WorkingDirectory", N).text == os.path.join(RUN_DIR, "<dir>")	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:Settings/t:ExecutionTimeLimit", N).text == "PT7M"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert not any(os.path.exists(path) for path, _ in fake.files)	keep	any	any
+moxi	packages/moxi/tests/test_units_task.py	assert parsed(fake.tasks[TASK]).find("t:RegistrationInfo/t:Source", N).text == MARK	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert not any(c[0] in ("/end", "/delete") for c in fake.calls)	keep	any	any
+moxi-dev	packages/moxi-dev/src/moxi_dev/tick.py	proc = job.start(cmd, cwd=settings.tree, env=env, stdout=subprocess.PIPE,	keep	env	env
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	self.start_kw, self.terminated, self.closed = None, 0, False	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	self.closed = True	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert job.closed and job.terminated == 0	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert all(job.closed for job in windows.jobs)	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	clone_run.uv.plan(run={"sleep_s": 60, "ignore_int": True})	keep	run	run
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert job.terminated == 1 and job.closed	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	stdlib = set(sys.stdlib_module_names) | {"__future__"}	keep	set	set
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert any(from_moxi for _, from_moxi, _ in moxi_imports(source))	keep	any	any
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)	keep	text	text
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	out, err = child.communicate(timeout=60)	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	out, err = child.communicate(timeout=120)	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	holder.communicate("\n", timeout=60)	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	while any(is_running(pid) for pid in started.values()):	keep	any	any
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	assert child.wait(timeout=60) == 0	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	parser.add_argument("--package", metavar="NAME", action="append", default=[],	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	parser.add_argument("--machine", metavar="NAME", default=None,	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed_record.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
 usage	packages/usage/src/moxi_usage/connector/__init__.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",	keep	NAME	NAME
 usage	packages/usage/src/moxi_usage/connector/answer.py	"folder": {"type": ["string", "null"]},	keep	folder	folder
 usage	packages/usage/src/moxi_usage/connector/answer.py	"required": ["harness", "session", "name", "folder", "cost_usd", "complete",	keep	folder	folder
@@ -8553,3 +8600,4 @@ comms	packages/comms/tests/test_page_notices.py	("105", "resolved", None, None, 
 comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	refused	refused
 comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	delivered	delivered
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME

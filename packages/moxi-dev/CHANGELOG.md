@@ -11,6 +11,18 @@
 - The test fence reads which audit events write, and where, through the core's
   `moxi.writes`; its policy is unchanged. The contract check counts `writes` among the
   core modules another module may import.
+- On Windows the test kit's idle gate is the `systimes` gauge: `GetSystemTimes`' busy
+  rise less the CPU time of the session's own Job Object. `moxi-dev timed` starts each
+  pytest session inside its own named Job Object and passes its name in
+  `MOXI_TEST_TIMED_JOB`.
+- `moxi-dev timed schedule` and `unschedule` work on Windows: one Task Scheduler task
+  per account, registered through the core's `moxi.units.register_task` at normal
+  priority for 08:00 to 11:00, with the run directory under LocalAppData. The tick
+  holds the run lock for the whole tick and the run proves it with a token in
+  `MOXI_TEST_TIMED_LOCK_TOKEN`; the tick runs its run inside a Job Object, refuses
+  below-normal priority, and writes its lines to `tick.log` when it has no console.
+  These use the core's Job Object and task calls first shipped for `moxi>=0.1.11`.
+
 - `moxi-dev timed show` names a machine's newest tick and each result's run in the
   core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
   and `--json` keep their UTC stamps.

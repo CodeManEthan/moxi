@@ -18,8 +18,9 @@ The closed sets:
   `enable` and `disable` of `gui/<uid>/<label>`, `kickstart -k gui/<uid>/<label>`,
   `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`.
 - Task Scheduler: `schtasks` with `/create /tn <task> /xml <file> /f`, `/delete /tn <task>
-  /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, and `/change /tn <task>`
-  with only `/enable` or `/disable`; and one read-only PowerShell call, `powershell.exe
+  /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, `/query /tn <task> /xml`
+  (read only: the one task's XML), and `/change /tn <task>` with only `/enable` or
+  `/disable`; and one read-only PowerShell call, `powershell.exe
   -NoProfile -NonInteractive -Command <TASKS_SCRIPT>`. No task name ever reaches that
   command's text: the refs travel in `MOXI_TASK_REFS`, set only in the environment of that
   one call, as a JSON array of `{"path", "name"}` objects.
@@ -211,11 +212,28 @@ def default_runner() -> Runner:
     return run
 
 
+def _fallback_encoding() -> str:
+    """The encoding a supervisor's pipe bytes use when they are not UTF-8: the OEM
+    code page on Windows (`schtasks` writes it through a pipe, whatever its XML
+    declaration names), UTF-8 elsewhere."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
+        except (AttributeError, OSError, ValueError):
+            return "oem"
+    return "utf-8"
+
+
 def _text(value) -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return value.decode(_fallback_encoding(), errors="replace")
     return str(value)
 
 
@@ -308,8 +326,10 @@ def _schtasks(verb: str):
             if len(args) != 2 or args[1] not in ("/enable", "/disable"):
                 raise _refuse(verb, args, "a task path and /enable or /disable")
             return [SCHTASKS, "/change", "/tn", _task(args, verb), args[1]]
+        if len(args) == 2 and args[1] == "/xml":
+            return [SCHTASKS, "/query", "/tn", _task(args, verb), "/xml"]
         if args:
-            raise _refuse(verb, args, "no arguments")
+            raise _refuse(verb, args, "no arguments, or a task path and /xml")
         return [SCHTASKS, "/query", "/fo", "csv", "/nh"]
     return build
 
