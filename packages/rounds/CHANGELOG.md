@@ -17,10 +17,12 @@
   command runs inside it: the system keeps a folder in use (Windows does), and a later
   sweep removes it once no process works there.
 - On Windows the sweep, and the scratch gate of `finish` and `drop`, read which
-  processes hold a file open under a folder in a child process, ended after 30 s.
-  psutil's read there kills a thread of its own when a handle doesn't answer, which
-  could hang the command for good, in that read or at its next thread start. A read
-  the child doesn't finish counts as nothing, as an unreadable field always did.
+  processes hold a file open under a folder in a child process, ended after 30 s,
+  that reads the system's handle table once and names only disk files. psutil's read
+  there kills a thread of its own when a handle doesn't answer, which could hang the
+  command for good, in that read or at its next thread start, and it walked the whole
+  table again for each process, about 25 s on a loaded machine. A read the child
+  doesn't finish counts as nothing, as an unreadable field always did.
 - On Windows a sweep or drop removes a build's folders again. The removal's walk read each
   entry's device from its folder listing, which on Windows holds none, so every folder
   read as holding another device and was kept. A scratch folder's trash entry, which the

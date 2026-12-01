@@ -778,9 +778,12 @@ _OPEN_FILES_APART = sys.platform == "win32"
 OPEN_FILES_TIMEOUT_S = 30.0
 
 # The child's read: each process of its user's but itself and the pids it is given, as
-# `[pid, create time, [path, ...]]`, one JSON list on stdout.
-_OPEN_FILES_READ = """\
-import json, os, sys
+# `[pid, create time, [path, ...]]`, one JSON list on stdout. On Windows it reads the
+# system's handle table once and names each handle to a disk file through a copy of the
+# handle; psutil walks the whole table again for each process, about 25 s for the lot on
+# a loaded machine, and asks each handle's name, the call that doesn't answer for some
+# pipes. A pipe is no disk file, so it is never named here.
+_OPEN_FILES_READ = r"""import json, os, sys
 import psutil
 me = os.getpid()
 skip = {int(one) for one in sys.argv[1:]}
@@ -788,18 +791,86 @@ try:
     user = psutil.Process(me).username()
 except (psutil.Error, OSError):
     user = None
-found = []
+made = {}
 for process in psutil.process_iter():
     if process.pid == me or process.pid in skip:
         continue
     try:
-        if user is not None and process.username() != user:
-            continue
-        found.append([process.pid, process.create_time(),
-                      [one.path for one in process.open_files()]])
+        if user is None or process.username() == user:
+            made[process.pid] = process.create_time()
     except (psutil.Error, OSError):
         continue
-print(json.dumps(found))
+opened = {}
+if sys.platform != "win32":
+    for pid in made:
+        try:
+            opened[pid] = [one.path for one in psutil.Process(pid).open_files()]
+        except (psutil.Error, OSError):
+            continue
+else:
+    import ctypes, msvcrt
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("object", ctypes.c_void_p), ("pid", ctypes.c_size_t),
+                    ("handle", ctypes.c_size_t), ("access", w.ULONG),
+                    ("trace", w.USHORT), ("kind", w.USHORT), ("attributes", w.ULONG),
+                    ("reserved", w.ULONG)]
+
+    ntdll = ctypes.WinDLL("ntdll")
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    kernel.DuplicateHandle.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE,
+                                       ctypes.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
+    kernel.GetFileType.argtypes = [w.HANDLE]
+    kernel.GetFinalPathNameByHandleW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    # Held open before the table is read, so the table's entry for it gives the type
+    # number a file's handles carry.
+    probe = open(sys.executable, "rb")
+    mine = msvcrt.get_osfhandle(probe.fileno())
+    size = 1 << 22
+    while True:
+        table = ctypes.create_string_buffer(size)
+        status = ntdll.NtQuerySystemInformation(64, table, size, None) & 0xFFFFFFFF
+        if status != 0xC0000004:
+            break
+        size *= 2
+    if status != 0:
+        raise SystemExit(f"the handle table: NTSTATUS {status:#x}")
+    count = ctypes.c_size_t.from_buffer(table).value
+    entries = (Entry * count).from_buffer(table, 2 * ctypes.sizeof(ctypes.c_size_t))
+    file_kind = next(one.kind for one in entries if one.pid == me and one.handle == mine)
+    here = kernel.GetCurrentProcess()
+    sources = {}
+    name = ctypes.create_unicode_buffer(32768)
+    for one in entries:
+        if one.kind != file_kind or one.pid not in made:
+            continue
+        if one.pid not in sources:
+            sources[one.pid] = kernel.OpenProcess(0x40, False, one.pid) or 0
+        copy = w.HANDLE()
+        if not sources[one.pid] or not kernel.DuplicateHandle(
+                sources[one.pid], one.handle, here, ctypes.byref(copy), 0, False, 2):
+            continue
+        try:
+            if kernel.GetFileType(copy) != 1:
+                continue
+            got = kernel.GetFinalPathNameByHandleW(copy, name, len(name), 0)
+            if 0 < got < len(name):
+                path = name.value
+                if path.startswith("\\\\?\\UNC\\"):
+                    path = "\\\\" + path[8:]
+                elif path.startswith("\\\\?\\"):
+                    path = path[4:]
+                opened.setdefault(one.pid, []).append(path)
+        finally:
+            kernel.CloseHandle(copy)
+    for source in sources.values():
+        if source:
+            kernel.CloseHandle(source)
+print(json.dumps([[pid, made[pid], opened.get(pid, [])] for pid in made]))
 """
 
 
