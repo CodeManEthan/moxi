@@ -2,6 +2,12 @@
 
 ## 0.1.6 (unreleased)
 
+- The git reader keeps, for the life of the process, the answers only the commit
+  graph decides (a commit's tree, parents and date; ranges, ancestries and merge
+  bases): commits are immutable, so a kept answer cannot go stale, and the
+  queue's passes no longer start a git process for each re-read. A branch's
+  position is still read fresh every time.
+
 - A finish lock whose holder's process this account can't read (another user's, where
   the system hides other users' processes) is no longer cleared as dead on Linux and
   macOS: signal 0 tells such a process from none, as before the lock read its holder
