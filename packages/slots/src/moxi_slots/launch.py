@@ -13,6 +13,11 @@ ends), and `select-window`, so an attached person sees it. The window's name is 
 label. `respawn` is the strict form relaunch uses: the run pane must exist and have
 ended, and its id is kept.
 
+Every run window also gets the shell hook (`SHELL_HOOK`, a `pane-died` hook at its own
+index): when the run pane dies it selects the slot's shell (home) window, so the slot
+shows its shell instead of the dead run pane. Setting it at a fixed index replaces any
+hook a placement set before, so a respawn never stacks it.
+
 The rule: no slots call kills a live run pane. `respawn` refuses a live one
 (`live-pane`), and `respawn-pane` runs without `-k`: a session ends through its own exit.
 
@@ -46,6 +51,9 @@ from .slots import (_holder_of, _lowest_free, make_session, refuse_past_cap, res
 
 #: The `pane-died` hook's index on a run window; the hook signals `wait_ended`.
 HOOK = "pane-died[64]"
+#: The `pane-died` hook's index on a run window; the hook selects the slot's shell
+#: window when the run pane dies. Its own index, apart from `HOOK` and `runs.HOOK`.
+SHELL_HOOK = "pane-died[66]"
 #: The `wait-for` channel a pane's death signals.
 CHANNEL = "moxi-slots-ended-"
 
@@ -100,10 +108,26 @@ def _registered(found: Slot | None, number: int, reg) -> Slot:
     return found
 
 
+def _shell_target(number: int, seen: list[panes.Pane]) -> str:
+    """The target of slot `number`'s shell (home) window: its window id when `seen`
+    shows that window, else the session's first window (`=slot-<n>:^`)."""
+    name = session_name(number)
+    home = next((p for p in seen if p.session == name and p.home), None)
+    return home.window_id if home is not None else f"={name}:^"
+
+
+def shell_hook_args(window: str, shell: str) -> list[str]:
+    """The tmux arguments that set the shell hook on run window `window`, selecting
+    `shell` when its pane dies. The target is quoted as one word of the hook's tmux
+    command, so a target needing quoting stays one target."""
+    return ["set-hook", "-w", "-t", window, SHELL_HOOK,
+            "select-window -t " + runs.tmux_quoted(shell)]
+
+
 def _new_window(number: int, seen: list[panes.Pane], script: str, path,
                 label: str, token: str) -> tuple[str, str]:
-    """Make slot `number`'s run window at a fresh index, with run `token`'s ended hook,
-    in one tmux call; return its window and pane ids."""
+    """Make slot `number`'s run window at a fresh index, with run `token`'s ended hook
+    and the shell hook, in one tmux call; return its window and pane ids."""
     name = session_name(number)
     index = max((p.window_index for p in seen if p.session == name), default=0) + 1
     target = f"={name}:{index}"
@@ -112,18 +136,21 @@ def _new_window(number: int, seen: list[panes.Pane], script: str, path,
                      ";", "set-option", "-w", "-t", target, RUN_MARK, "on",
                      ";", "set-option", "-w", "-t", target, "remain-on-exit", "on",
                      ";", *runs.set_hook_args(target, number, token),
+                     ";", *shell_hook_args(target, _shell_target(number, seen)),
                      ";", "select-window", "-t", target)
     window_id, pane_id = made.out.split()[:2]
     return window_id, pane_id
 
 
 def _respawn(number: int, found: Slot, script: str, path, label: str,
-             token: str) -> None:
+             token: str, seen: list[panes.Pane]) -> None:
     """Run the trampoline in slot `number`'s ended run pane, keeping its id, and set run
-    `token`'s ended hook after it. A pane that is live is refused (`live-pane`); tmux
-    refuses it too, since no `-k` is given, and then sets no hook."""
+    `token`'s ended hook and the shell hook after it. A pane that is live is refused
+    (`live-pane`); tmux refuses it too, since no `-k` is given, and then sets no hook."""
     result = tmux.attempt("respawn-pane", "-t", found.pane_id, script, str(path),
                           ";", *runs.set_hook_args(found.window_id, number, token),
+                          ";", *shell_hook_args(found.window_id,
+                                                _shell_target(number, seen)),
                           ";", "rename-window", "-t", found.window_id, tmux_text(label),
                           ";", "select-window", "-t", found.window_id)
     if result.ok:
@@ -151,7 +178,7 @@ def _place(number: int, found: Slot | None, seen: list[panes.Pane], reg, script:
         if found is None or found.state == FREE:
             window_id, pane_id = _new_window(number, seen, script, path, label, token)
         else:
-            _respawn(number, found, script, path, label, token)
+            _respawn(number, found, script, path, label, token, seen)
             window_id, pane_id = found.window_id, found.pane_id
     except BaseException:
         launchfile.remove(path)
@@ -328,4 +355,5 @@ def wait_ended(slot: int | str, *, pane_id: str, timeout_s: float) -> Ended:
             time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
 
 
-__all__ = ["HOOK", "CHANNEL", "tmux_text", "start", "respawn", "wait_ended"]
+__all__ = ["HOOK", "SHELL_HOOK", "CHANNEL", "tmux_text", "shell_hook_args", "start",
+           "respawn", "wait_ended"]
