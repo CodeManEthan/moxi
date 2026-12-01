@@ -91,7 +91,7 @@ config`.
 
 A module's schema decides how its settings look on the page with page fields (`label`,
 `line`, `common`, `group`, `unit`, `choices`, `pick`, `hurts`, `terminal`, `elsewhere`;
-the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/settings.md)
+the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/settings.md)
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
 
@@ -106,11 +106,14 @@ address still opens it. turns' `Live sessions` names sessions this way.
 
 ## A module on Home
 
-Home, at `/m/ui/`, shows one main piece and a row per module with something to report. A
-module takes a seat there by announcing a component with `home_as` (`"main"` or `"row"`)
+Home, at `/m/ui/`, shows one main piece and a row per module with something to report.
+`/m/ui/box/resume/<id>`, `/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` are Home too:
+the main piece reads which one and opens on that session, name or project. Any other
+`box` path is not Home. A module takes a seat there by announcing a component with
+`home_as` (`"main"` or `"row"`)
 and an `order`; a row component reports its line with a `moxi-home-row` event and Home
 draws it. A main piece that opens a panel at the window's right edge sends
-`moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/home.md)
+`moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/home.md)
 has the fields, how rows are ordered and opened, the `needs` and `order` scales and the
 side panel's event.
 
@@ -122,7 +125,7 @@ what was last said and the row's acts;
 and an opened state for content under the row. `/m/ui/client.js` defines it, so a page
 places it with attributes and bundles nothing. It draws nothing for an attribute that is
 unset, and a row opens by its lines only when it carries `toggles`.
-[docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/row.md)
+[docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/row.md)
 has every attribute, the slots and the `moxi-row-toggle` event.
 
 ## The rail of steps
@@ -131,18 +134,250 @@ has every attribute, the slots and the `moxi-row-toggle` event.
 in one of eight shapes with a short word under it, and the line runs solid through what is
 settled, up to where the work is, and dashed after. Done, waiting on you and failed take a
 green, an amber and a red, from the theme's `--moxi-state-*` tokens, in every colour set;
-the rest stay ink and grey. `/m/ui/client.js` defines it, so a page places it with
-attributes and bundles nothing. A marker is a button that sends `moxi-rail-mark` with the
-mark's `key`, and the page sets `open` on the mark while it shows that step. A small rail
-is a picture for a card, and a vertical one stacks the steps for a phone.
-[docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/rail.md)
+the rest stay ink and grey. A mark flagged `moving` draws a pulsing ring round its marker
+and one flagged `stalled` a still dashed ring with a pause sign, so a page can show which
+step is being worked and which is left; with the reduced-motion setting the moving ring
+holds still. `/m/ui/client.js` defines it, so a page places it with attributes and
+bundles nothing. A marker is a button that sends `moxi-rail-mark` with the mark's `key`,
+and the page sets `open` on the mark while it shows that step; its hover title is its
+accessible name. A small rail is a picture for a card, and a vertical one stacks the steps
+for a phone.
+[docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
+
+## A list with a reading pane
+
+`<moxi-ui-frame>` holds a list (its default slot) and a pane that reads one thing beside
+it (the `pane` slot). At rest the list takes the full width. `frame.show(from)` opens the
+pane from any control, a row or a button alike: the list narrows to one 432 px column and
+the pane takes the rest, holding to the window's top and scrolling on its own. A page that
+sets the frame's `pane-width-px` (`540`) gives the pane that width and the list the rest;
+in a frame narrower than twice that width the two share it evenly. At 720 px
+and under the pane takes the list's place at the full width, with a back link of `‹ ` and
+the frame's `back` words, under the shell's top line and the phone's reads-only line,
+which stay in view; the list leaves the tab order until the pane closes. A page that draws
+anything above the frame hides it on a narrow screen while the pane is open. The back link, Escape and the page's own Close call `frame.requestClose()`, which
+sends `moxi-pane-close`; the page calls `preventDefault()` to keep the pane open. On
+closing, the focus goes back to the control that opened it.
+
+```js
+import { listKeys, popOut, toast } from "/m/ui/client.js";
+
+const keys = listKeys({ next, previous, read, popOut: () => popOut("atlas", `item/${name}`),
+                        find: () => findField.focus(), close: () => frame.requestClose() });
+keyLine.textContent = keys.line;  // "j k move, Enter read, o pop out, / find, Esc close"
+```
+
+- `listKeys(on)` takes `j`, `k`, Enter, `o`, `/` and Escape on the document, each calling
+  the page's handler; a key with no handler is not taken. The keys are quiet while a field
+  is typed in (Escape leaves the field), while the confirm sheet is open (Escape closes
+  the sheet alone), while the shell's band of pages is open (Escape closes the band
+  alone) and while a popover is open (Escape sends the popover's `moxi-popover-close`
+  alone; one that is `hidden` is not open). Call `keys.stop()` when the page leaves. On
+  the phone and in the window form no key is taken.
+- `popOut(module, route)` opens the route in its own window in the shell's window form,
+  at `/w/<module>/<route>`: the page alone, under one line naming the page and the item
+  the frame's `label` names, with `Back into the page`, which shows the route in the
+  window that opened it. A reload or a link opens the same form. `inWindow()` says a page
+  is in it; there the open frame is the pane alone, and `navigate` within the page and
+  `setAddress` keep the form. On the phone `popOut` opens nothing.
+
+## Toasts
+
+`toast(text, action?)` shows a short line at the window's bottom left, each run between
+backticks drawn as code, with at most one action whose words and handler the page gives:
+
+```js
+toast("Turned off `atlas`.", { label: "Undo", run: () => undo() });
+```
+
+Pressing the action runs it once and takes the toast away. Toasts stack upward to three, a
+fourth sending the oldest away; each leaves six seconds after it shows, and stays while
+the pointer is over it or the focus is in it. A page may raise one at any time. It gives
+a handle whose `close()` takes the toast away.
+
+## The Markdown reader
+
+`<moxi-ui-markdown>` reads a skill's or an agent's Markdown: set its `text`. It draws with
+DOM calls only, so raw HTML in the text stays text, a link opens only a web or mail
+address (in a new tab; any other target is its words alone), and an image is its alt text.
+Front matter is left out. Each heading gets an id from its words. With the `show-contents`
+attribute, a margin at the right lists the headings of levels 1 to 3, above what the page
+puts in the `margin` slot; at 720 px and under the margin moves above the document without
+the list. `reader.contents` gives those headings.
+
+## The strip of tabs
+
+`<moxi-ui-tabs>` is a strip of tabs: fixed ones, closable ones after them, an action after
+the tabs and a slot at the right end. `/m/ui/client.js` defines it, with its tabs
+`<moxi-ui-tab>`, so a page places it with attributes and bundles nothing. It draws what its
+tabs carry and decides nothing: the page says which tab is selected and removes a tab it
+closes.
+
+```html
+<moxi-ui-tabs label="Usage views">
+  <moxi-ui-tab key="overview" selected>Overview</moxi-ui-tab>
+  <moxi-ui-tab key="prices" label="Prices, one model has no price">Prices ●</moxi-ui-tab>
+  <moxi-ui-tab key="s:6557229d" closable title="billing-export, Nov 26 09:12">billing-export</moxi-ui-tab>
+  <button slot="action" type="button">+ Open…</button>
+  <span slot="end">Claude 38% left</span>
+</moxi-ui-tabs>
+```
+
+- **A tab.** Its children are its label, as text or elements. `key` is opaque and comes
+  back in the events. `label`, when set, is its accessible name in place of its text.
+  `selected` (a flag) draws it in the text colour at weight 600 over the accent's
+  underline. `closable` (a flag) adds a close button named `Close <name>`; a closable tab
+  is at most `--moxi-tab-max` (220px) wide, its label cut with an ellipsis, and shrinks to
+  `--moxi-tab-min` (96px) before the strip scrolls. A gap is drawn before the first
+  closable tab that follows one that isn't. A tab with `hidden` is not drawn, and a child
+  that is no tab and has no slot is not drawn either.
+- **The strip.** `label` is the tab list's accessible name. The `action` slot sits just
+  after the tabs and the `end` slot at the right end; neither scrolls. The strip is
+  `--moxi-tabs-height` (40px) tall, over a line in `--moxi-border`.
+- **Events.** A click on a tab, or Enter or Space on it, sends `moxi-tab-select`; a click
+  on its close button, or Delete on a closable tab, sends `moxi-tab-close`. Each bubbles
+  and crosses shadow roots, with `{key}` (null for a tab with none). A key held down or
+  held with a modifier sends nothing.
+- **Keys.** The strip is one tab stop: the selected tab, else the first, of the tabs
+  drawn, so hiding or showing a tab moves it. The left and right arrows move the focus
+  along the tabs drawn, wrapping at the ends, and Home and End go to the first and the
+  last; moving the focus selects nothing. Once a tab closed with the
+  focus in it is gone, the focus goes to the tab in its place, else the new last one.
+- **Overflow.** Tabs that don't fit scroll sideways, and the edge with tabs out of sight
+  fades. The strip scrolls to show the selected tab and the tab the focus moves to, and a
+  wheel turned over the tabs scrolls them.
+
+## The meter and the spark
+
+`<moxi-ui-meter>` is a small bar: its used part, ticks across it and a label beside it.
+`<moxi-ui-spark>` is a sparkline: a small line of values over time with a dot on the last.
+`/m/ui/client.js` defines both, so a page places them with attributes and bundles nothing.
+Each draws what its attributes carry and reads nothing, in the theme's colours only.
+
+```html
+<moxi-ui-meter value="62" tick="70" label="62% used, 70% of the week gone">62% used</moxi-ui-meter>
+<moxi-ui-spark values="3120 2890 3410 4178" label="Cost by window, last four"></moxi-ui-spark>
+```
+
+| `<moxi-ui-meter>` | draws |
+|---|---|
+| `value` | The used part, `value` of `max`, held to the bar. Unset or not a number, the bar is empty and reports no value. |
+| `max` | The bar's whole: 100 when unset, not a number or not above 0. |
+| `tick` | One or more marks across the bar on the same scale, such as how much of a window's time has gone, each in `--moxi-text` edged in `--moxi-bg`: numbers separated by commas or spaces, each held to the bar, a part that is not a number left out. Unset, none is drawn. |
+| `tone` | `warn`, `error` or `faint` draws the used part in `--moxi-warn`, `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`. The bar's ground is `--moxi-track`. |
+| `label` | The bar's accessible name. Unset, the label's text names it. |
+| its children | The label, after the bar: small, dim, cut with an ellipsis. |
+
+The bar is a `meter` to assistive tech, from 0 to `max`, and `--moxi-meter-width` (72px)
+by `--moxi-meter-height` (6px).
+
+| `<moxi-ui-spark>` | draws |
+|---|---|
+| `values` | Numbers separated by commas or spaces, spread evenly from the left edge to the right, with a dot in `--moxi-text` on the last number. An entry that is not a number (`-`) is a gap in the line; a value alone between gaps is a small dot. One value alone sits at the right. |
+| `min`, `max` | The scale's bottom and top, each the values' own when unset; a value past either is held to it. With the two the same, the line sits halfway up. |
+| `label` | Its accessible name, as an image. Unset, it is hidden from assistive tech. |
+
+The line is `--moxi-text-dim`, and the spark is `--moxi-spark-width` (70px) by
+`--moxi-spark-height` (18px).
+
+## The popover and the switch
+
+`<moxi-ui-popover>` is a box of the page's own content that hangs beside a control, such as
+an `Open…` button's list or a figure's working. `<moxi-ui-switch>` is a segmented switch, one
+choice of a few, each `<moxi-ui-segment>` child one choice. `/m/ui/client.js` defines them,
+so a page places them and bundles nothing. Each draws what it carries and decides nothing:
+the page sets what shows and answers their events.
+
+```html
+<moxi-ui-popover label="Open a session">…the page's content…</moxi-ui-popover>
+<moxi-ui-switch label="Chart shows" value="cost">
+  <moxi-ui-segment value="cost">Cost</moxi-ui-segment>
+  <moxi-ui-segment value="tokens">Tokens</moxi-ui-segment>
+</moxi-ui-switch>
+```
+
+| `<moxi-ui-popover>` | does |
+|---|---|
+| its children | Its content. It shows while it is in the document; the page removes it to close it. |
+| `label` | Its accessible name, as a `dialog`. |
+| `anchor` (property) | The element it hangs from. It goes under the anchor, else over it, else beside it, centred on the anchor and kept inside the window, and goes again when its size or the window's changes or anything scrolls. With no anchor it is out of sight. |
+| `line` (property) | The box it must not cover, such as the anchor's row; unset, the anchor itself. |
+| `reveal()` | Scrolls the window, when the anchor is near the foot or under the top edge, so the popover opens under its line at its height now. Call it once the content is in. |
+| `place()` | Places it again, as the window is now. |
+| `moxi-popover-close` | Sent for Escape, or a press outside it and its anchor, with `{reason}`: `escape` or `outside`. It bubbles and crosses shadow roots. The page removes the popover, or keeps it open. |
+
+It moves no focus; where the focus goes on close is the page's. It is
+`--moxi-popover-width` (460px) wide, at most the window's width, and at most
+`--moxi-popover-height` (`min(70vh, 640px)`) tall, its content scrolling past that, on
+`--moxi-bg-raised` with a `--moxi-border-strong` edge. A page sets
+`--moxi-popover-width` on it in its own styles for a wider one.
+
+| `<moxi-ui-switch>` | does |
+|---|---|
+| `<moxi-ui-segment value>` children | The choices, in order; each one's children are its words. |
+| `value` | The chosen segment's value, outlined in `--moxi-accent`, its words in `--moxi-text`; the others are dim. Unset, none is chosen. |
+| `label` | Its accessible name, as a `radiogroup`; the segments are its radios. |
+| `disabled` | Turns the whole switch off: no segment is a tab stop and none sends. |
+| `moxi-switch-change` | Sent with `{value}` for a click on a segment other than the chosen one, or Space or Enter on it. It bubbles and crosses shadow roots. The page sets the switch's `value`. |
+
+The switch is one tab stop, the chosen segment, else the first. The arrow keys step the
+choice, wrapping at the ends, and Home and End go to the first and the last; each moves
+the focus and sends `moxi-switch-change`, as a radio group's keys do. A setting with a few
+choices (a `choices` control on the Settings page) is drawn as one.
+
+## The kind colours
+
+A page that tells up to five kinds of item apart in one list, such as mail, hooks and
+background work in one feed, colours each kind's mark or label with one of the theme's five
+kind colours, `--moxi-kind-1` to `--moxi-kind-5`. They are muted colours in every colour
+set, light and dark, `plain` included, told apart from each other, from the state colours
+(`--moxi-state-*`) and from the text and accent colours, and each holds 4.5:1 on every
+background of the theme, so a kind's label can be written in its colour. Give each kind its
+own shape or word as well, so the list still reads for someone who can't tell the colours
+apart. The page chooses which kind takes which colour.
+
+## Times on a page
+
+A page shows every time through `times`, from `/m/ui/client.js`, so it reads in the zone
+and clock the core's settings give (`moxi config set moxi time.zone America/Chicago`,
+`time.clock 12-hour`; `machine` for this computer's own), not in the browser's. The shell
+writes the two on its document's root each time it serves it, as `data-time-zone` and
+`data-clock`, and the gateway's document carries them too; `times` reads them at each
+call. The forms are those of the core's `moxi.times`:
+
+| call | 24-hour | 12-hour |
+|---|---|---|
+| `times.clock(at)` | `19:12` | `7:12 PM` |
+| `times.near(at)` | `19:12` today, `Fri Nov 13 09:00` in the next six days, `Nov 4 19:12` this year, `2025-11-04 19:12` | the same with `7:12 PM` |
+| `times.moment(at)` | `2026-11-08 19:12` | `2026-11-08 7:12 PM` |
+| `times.day(at)` | `2026-11-08` | the same |
+| `times.date(at)` | `Nov 5` this year, `2025-11-05` | the same |
+| `times.timeOfDay("17:30")` | `17:30` | `5:30 PM` |
+
+`at` is epoch seconds or ISO 8601 text with a zone (`2026-11-08T14:03:09Z`, or a space for
+the `T`, with a fraction or an offset); other text, and a moment outside the years 0001 to
+9999 in the zone, comes back as given, the same as `moxi.times` does. `near` takes `{now, showSeconds, sayToday, words}` and `date` takes `{now, words}`:
+with `words`, a day within six days either side reads as `yesterday 21:34`, `tomorrow`,
+or `Wed`. `times.parseTimeOfDay("5:30 PM")` gives `17:30` and throws `RangeError` for
+text that is no time of day. `duration(lengthS)`, or `duration(null, {start, end})`, gives
+a length the same in every setting: `<1m`, `14m`, `3h 05m`, `13h`, `2d 4h`, `12d`. A zone
+the browser doesn't know is shown in the browser's own zone, and a document with neither
+attribute (a page before sign-in) in the browser's zone and clock.
+
+A page model takes its formatter as a parameter of the `Times` type (`import type` from
+`client.d.ts`), so its Node test passes `timesFor({zone: "Asia/Kolkata", clock:
+"12-hour"})` and reads the same words on any machine. When Settings saves a core `time.*`
+key, the tab that saved reads `GET /m/ui/api/times` and sets the two attributes, so its
+times follow at their next drawing; another tab, and the phone, follow when they next
+load. The phone's offline page carries the zone and clock of the last document the
+gateway's worker passed on.
 
 ## Confirmed acts in a page
 
 An act the user should confirm a second time, such as stopping a service, is a confirmed
 act: it runs at most once, and only after the user says yes on a sheet the shell draws. The page declares it in its route table with `confirmed=True` and
-the status route it reports on; [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/loopback.md), "Confirmed acts",
+the status route it reports on; [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md), "Confirmed acts",
 has the route's whole shape. For example:
 
 ```python
@@ -185,6 +420,14 @@ if (outcome.outcome === "accepted") {
     came with the gateway: a component that matches the outcomes exhaustively, such as a
     `switch` TypeScript checks for `never`, needs a branch for it.
 - The component shows the outcome itself; the sheet closes once the answer is in.
+- A sheet line may be a marked line of a change, `{text, mark}` with `mark` `added`,
+  `removed` or `same`; each run of marked lines is drawn as one block with its signs and
+  the theme's add and delete tints.
+- `confirmRun(sheet, run)` shows the same sheet before an act the page runs itself, such
+  as a page job's start: `{title, lines, label}`, `label` being the confirming button's
+  words. Confirm runs `run` once and resolves `{outcome: "done", value}`; Cancel or
+  Escape resolves `{outcome: "cancelled"}` without running it; a failing `run` closes the
+  sheet and rejects. On the phone it resolves `{outcome: "desk", text}`.
 - `api()` on a confirmed act's path throws a `TypeError`, so a component can't skip the
   sheet. `confirm()` on any other path throws one too. The shell reads which paths are
   confirmed from the page's export.
@@ -270,7 +513,7 @@ marks `gateway=True`, with marked fields redacted, and every request is in an au
 A text that may name a path, such as a check's name, reaches the phone with each path
 that starts a word, or follows `:` or `=`, with `/` or `~` cut to its last folder name, up
 to the next space; a path in another form is sent as it is
-([docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/loopback.md)
+([docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md)
 has the rule).
 
 To set it up, outside Moxi: a Tailscale account, Tailscale on the computer and the phone,
@@ -322,7 +565,9 @@ installed once any tunnel is, so it leaves an older tunnel as it is; `moxi ui ga
 `moxi doctor ui` shows three gateway rows: `gateway` (its address, endpoint, devices and
 whether the phone's acts are mounted, or what stops it), `gateway login` (whether the shell
 starts at login while the gateway is on) and `gateway audit` (the audit log's directory 0700
-and its files 0600).
+and its files 0600). While the `gateway` extra is not installed, as `moxi modules` lists it,
+each of them that is `off` carries `needs: ui[gateway]` in `moxi doctor --json`; with the
+extra, an `off` row is the switch turned off and carries none.
 
 ## The check a page makes before it writes
 
@@ -347,7 +592,7 @@ too, and names the step: install or update moxi-ui.
 The shell starts each module's page server on the first request for its page, as
 `python -P -m moxi_ui.loopback.serve <module>`, and reads every module's route table with
 `python -P -m moxi_ui.loopback.export <module>...`. Both run on loopback, ui's
-page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/loopback.md) has the request check, how a page
+page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md) has the request check, how a page
 is declared, and the runner's rules.
 
 ## Testing a module's pages
@@ -359,6 +604,10 @@ beside it. Its `ui_*` fixtures start a real shell over the installed modules
 components. The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
 docstring lists every fixture.
+
+A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
+places no module's component, so a test shell starts a module's page server only when a
+test opens something of that module; a test that reads Home opens `/m/ui/` itself.
 
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with
@@ -374,6 +623,17 @@ function's text once, in a call the policy lets through, but a bare expression o
 poll, and the policy refuses each poll after the first: the wait passes only when its
 condition already holds at the first poll. ui's tests refuse a bare predicate anywhere in
 this repository.
+
+A test that checks a shown time takes `ui_times`, and runs twice: the shell's root at
+`Asia/Kolkata` and `12-hour` in a browser whose own zone is `America/St_Johns` and whose
+locale is `en-GB`, then the root at `24-hour` with the locale `en-US`.
+`ui_times.context(shell)` sets the shell's core time settings and opens a context in the
+browser's zone and locale (the test takes `ui_contexts` too), and `ui_times.check(page)`
+refuses a time in the page's text that `times` didn't write under the root's clock. A time
+a page formats itself then fails: in the wrong clock in one run, which `check` refuses, and
+in the browser's zone in both, which the test's exact text for one drawn time refuses.
+`Days(zone=ui_times.zone)` (`moxi_ui.testing.days`) cuts the days a test seeds in the same
+zone.
 
 A test of a module's phone face uses `moxi_ui.testing.phone`: `gateway_shell(home, site)`
 starts a shell in gateway mode with its tunnel address written, a `PhoneBridge` reaches its
@@ -399,4 +659,4 @@ and `psutil`, which the shell uses to watch its page servers.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/LICENSE).

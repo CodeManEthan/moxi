@@ -14,6 +14,11 @@ const UTC = {
 const TODAY = "2026-11-08";
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 const words = (parts) => parts.map((part) => part.text).join("");
+// A restart point's answer with its three marks at `tokens` (null for none).
+const restartPoint = (tokens) => ({
+  harness: "claude", session: "s-1", model: "m-opus", reason: null,
+  marks: ["1x", "1.5x", "2x"].map((mark, i) => ({ mark, tokens: tokens[i], reason: tokens[i] === null ? "none" : null })),
+});
 // The chart's words measured at a fixed width per character, as no face draws them.
 const perChar = (px) => (text) => text.length * px;
 const CHAR_5 = perChar(5);
@@ -49,7 +54,7 @@ test("an opened session reads its list's days, the filters and its row's harness
     terms: "api/terms?by=agent&session=s+1&harness=claude",
     session: "api/session?session=s+1&harness=claude",
   });
-  assert.equal(restartPath("m-opus[1m]"), "api/restart-point?model=m-opus%5B1m%5D");
+  assert.equal(restartPath("claude", "s 1"), "api/restart-point?harness=claude&session=s+1");
 });
 
 test("the requests line counts them, gives their first and last times and the dearest with its turn", () => {
@@ -116,12 +121,18 @@ test("the session line gives harness, newest model and start, each absent when u
   assert.equal(newestModel([request(1, null), request(2, null, { model: "m-b" }), request(3, null, { model: null })]), "m-b");
 });
 
-test("the restart point is a dim line, past it in the text colour at or over it, absent with no measure", () => {
-  const point = { model: "m-opus", tokens: 101_000, reason: null };
-  assert.deepEqual(restartLine(point, "m-opus", 50_000), [{ text: "101k tokens for m-opus", dim: true }]);
-  assert.deepEqual(restartLine(point, "m-opus", 101_000),
-                   [{ text: "101k tokens for m-opus", dim: true }, { text: " · this session is past it", dim: false }]);
-  assert.equal(restartLine({ model: "m-opus", tokens: null, reason: "no measure" }, "m-opus", 1), null);
+test("the restart point gives its three marks dim, then past 1x, 1.5x or 2x in the text colour for the highest passed, absent with none", () => {
+  const point = restartPoint([115_000, 220_000, 292_000]);
+  const marks = "115k · 1.5x 220k · 2x 292k for this session";
+  assert.deepEqual(restartLine(point, 50_000), [{ text: marks, dim: true }]);
+  assert.deepEqual(restartLine(point, null), [{ text: marks, dim: true }]);
+  const past = (context) => restartLine(point, context).slice(1);
+  assert.deepEqual(past(115_000), [{ text: " · past 1x", dim: false }]);
+  assert.deepEqual(past(219_999), [{ text: " · past 1x", dim: false }]);
+  assert.deepEqual(past(220_000), [{ text: " · past 1.5x", dim: false }]);
+  assert.deepEqual(past(400_000), [{ text: " · past 2x", dim: false }]);
+  const none = { ...restartPoint([null, null, null]), reason: "the model table has no price for m-x" };
+  assert.equal(restartLine(none, 1), null);
 });
 
 test("a read still out shows one Reading in place of the first line it fills, and lines come in order", () => {
@@ -139,10 +150,10 @@ test("a read still out shows one Reading in place of the first line it fills, an
                    ["requests", "context", "chart:", "reading:terms", "subagents", "session", "reading:restart"]);
   assert.deepEqual(model.sessions, { harness: "claude", id: "s-1" });
   const done = openedSession({ harness: "claude", id: "s-1", requests, terms: out, session,
-                               restart: { value: { model: "m-opus", tokens: 100_000, reason: null }, loading: false },
+                               restart: { value: restartPoint([100_000, 190_000, 250_000]), loading: false },
                                today: TODAY }, UTC);
   assert.equal(words(done.items.find((item) => item.key === "restart").parts),
-               "100k tokens for m-opus · this session is past it");
+               "100k · 1.5x 190k · 2x 250k for this session · past 1x");
   // The session's requests line is its main agent's, and says so.
   assert.equal(words(done.items.find((item) => item.key === "requests").parts),
                "2 requests by the main agent from 12:45 to 13:00 · the dearest $0.02 at 13:00");
@@ -227,6 +238,46 @@ test("the plot ends where the widest word after it still fits, and a compaction'
   const big = (text) => (text === kWords(3000) ? 120 : text.length * 5);
   assert.equal(sessionChart(marked, "cost", 500, big, TODAY, UTC).end, 500 - 128);
   assert.equal(sessionChart(marked, "cost", 500, big, TODAY, UTC).dot.words, kWords(3000));
+});
+
+test("the chart draws the session's marks within the band, and passed names the highest where it was crossed", () => {
+  const MARKS = [{ mark: "1x", tokens: 116_000 }, { mark: "1.5x", tokens: 220_000 }, { mark: "2x", tokens: 279_000 }];
+  const contexts = [100_000, 300_000, 120_000, 260_000, 290_000, 330_000];
+  const rows = contexts.map((context, i) => request(i + 1, `2026-11-08 1${i}:00`, { context, window: 1_000_000 }));
+  const marked = report(rows, {}, { total: { ...sums(), ...requestsTotal() } });
+  const chart = sessionChart(marked, "cost", 600, CHAR_5, TODAY, UTC, undefined, null, MARKS);
+  assert.deepEqual(chart.marks.map((one) => [one.mark, one.words, one.warn]),
+                   [["1x", "1× 116k", false], ["1.5x", "1.5× 220k", false], ["2x", "2× mark 279k", true]]);
+  // Each line sits at its size on the context band, under the window's line.
+  const level = (tokens) => 136 - (tokens / 1_000_000) * (136 - 78);
+  for (const [i, one] of chart.marks.entries()) assert.ok(Math.abs(one.y - (level(MARKS[i].tokens) + 0.5)) <= 0.1, one.mark);
+  // Their words keep clear of each other's, the window's and the last context's.
+  const levels = [chart.window.y, chart.dot.y, ...chart.marks.map((one) => one.labelY)];
+  for (const [i, a] of levels.entries()) for (const b of levels.slice(i + 1)) assert.ok(Math.abs(a - b) >= 11, `${a} ${b}`);
+  // The last request is past 2x; the crossing is where its run over 2x began, not the first time.
+  assert.equal(chart.crossing.words, "passed 2×");
+  assert.equal(chart.crossing.warn, true);
+  assert.equal(chart.crossing.x, chart.bars[4].x + chart.bars[4].width / 2);
+  assert.deepEqual([chart.crossing.anchor, chart.crossing.labelX], ["end", chart.crossing.x - 6]);
+  // Below the 1.5x mark at the end, passed names 1x and is not the warning; the context
+  // stayed over 1x from the second request on, so that is where it was crossed.
+  const lower = report(rows.slice(0, 3), {}, { total: { ...sums(), ...requestsTotal() } });
+  const one = sessionChart(lower, "cost", 600, CHAR_5, TODAY, UTC, undefined, null, MARKS);
+  assert.deepEqual([one.crossing.words, one.crossing.warn], ["passed 1×", false]);
+  assert.equal(one.crossing.x, one.bars[1].x + one.bars[1].width / 2);
+  // No marks: no lines, no crossing; a mark over the band's top is not drawn.
+  const none = sessionChart(marked, "cost", 600, CHAR_5, TODAY, UTC);
+  assert.deepEqual([none.marks, none.crossing], [[], null]);
+  const small = report([request(1, "2026-11-08 10:00", { context: 50_000, window: null }),
+                        request(2, "2026-11-08 11:00", { context: 150_000, window: null })], {},
+                       { total: { ...sums(), ...requestsTotal() } });
+  const under = sessionChart(small, "cost", 600, CHAR_5, TODAY, UTC, undefined, null, MARKS);
+  assert.deepEqual(under.marks.map((one) => one.mark), ["1x"]);
+  assert.equal(under.crossing.words, "passed 1×");
+  // A crossing too near the left edge for its words before it has them after it.
+  assert.deepEqual([one.crossing.anchor, one.crossing.labelX], ["end", one.crossing.x - 6]);
+  const early = sessionChart(lower, "cost", 600, perChar(40), TODAY, UTC, undefined, null, MARKS);
+  assert.deepEqual([early.crossing.anchor, early.crossing.labelX], ["start", early.crossing.x + 6]);
 });
 
 test("an addressed session's row comes from the session answer over its whole life", () => {

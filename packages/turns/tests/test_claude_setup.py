@@ -256,6 +256,27 @@ def test_setup_updates_a_plugin_installed_at_another_version(turns_env, claude_r
     assert [line for line in _log(fake_claude) if "--json" not in line] == []
 
 
+def test_setup_refreshes_a_user_cache_holding_the_previous_runner_version(
+        turns_env, claude_root, fake_claude, capsys):
+    assert claude_setup.setup() == 0
+    placed = claude_setup.placed_root()
+    manifest = placed / "moxi-turns" / ".claude-plugin" / "plugin.json"
+    data = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps({**data, "version": "0.3.7"}))
+    (fake_claude / "markets.json").write_text(json.dumps(
+        [{"name": "moxi-turns", "source": "directory", "path": str(placed)}]))
+    (fake_claude / "plugins.json").write_text(json.dumps([
+        {"id": "moxi-turns@moxi-turns", "scope": "user", "version": "0.3.6"},
+        {"id": "moxi-turns-gate@moxi-turns", "scope": "user", "version": "0.1.0"},
+    ]))
+    (fake_claude / "log").unlink()
+    capsys.readouterr()
+    lines = claude_setup.install_plugins()
+    calls = [line for line in _log(fake_claude) if "--json" not in line]
+    assert calls == ["plugin update moxi-turns@moxi-turns --scope user"]
+    assert any("from 0.3.6 to 0.3.7" in line for line in lines)
+
+
 SKIPPED_LINE = ("turns: Claude Code not found; skipped its plugin. Run moxi install turns "
                 "again after installing it.")
 
@@ -391,12 +412,6 @@ def _ledger_entries():
 # -- TEARDOWN ----------------------------------------------------------------------------
 
 
-def test_the_announcement_names_the_teardown():
-    from moxi_turns import module
-
-    assert module.TEARDOWN == "moxi_turns.claude_setup:teardown"
-
-
 def test_teardown_removes_the_marketplace_and_the_copy(turns_env, claude_root,
                                                        fake_claude, capsys):
     assert claude_setup.setup() == 0
@@ -483,13 +498,6 @@ def test_a_project_scope_install_only_warns(turns_env, claude_root, fake_claude)
     assert _rows()["claude endpoint.json"].state == "warn"
 
 
-def test_a_missing_endpoint_json_warns_when_claude_cannot_say(turns_env, claude_root,
-                                                              monkeypatch):
-    monkeypatch.setattr(claude_setup, "_claude", lambda: None)
-    row = _rows()["claude endpoint.json"]
-    assert row.state == "warn" and "could not say" in row.detail
-
-
 def test_a_missing_endpoint_json_warns_when_the_plugin_list_fails(turns_env, claude_root,
                                                                    fake_claude):
     (fake_claude / "plugins.json").write_text("not json")
@@ -497,19 +505,41 @@ def test_a_missing_endpoint_json_warns_when_the_plugin_list_fails(turns_env, cla
     assert row.state == "warn" and "could not say" in row.detail
 
 
-def test_no_claude_on_path_is_an_off_row(turns_env, monkeypatch):
+CLAUDE_ROWS = ("claude plugin moxi-turns", "claude plugin moxi-turns-gate",
+               claude_setup.PLACED_ROW, claude_setup.ENDPOINT_ROW)
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["nothing placed", "left from before"])
+def test_with_no_claude_the_claude_rows_read_off_not_installed(turns_env, claude_root,
+                                                               fake_claude, monkeypatch,
+                                                               left):
+    """With `claude` not on PATH, the test SETUP skips by, the plugin, placed copy and
+    endpoint.json rows read `off` in one wording and offer no fix, a copy left from before
+    included; no `claude` command runs."""
+    if left:
+        claude_setup.place_copy()
     monkeypatch.setattr(claude_setup, "_claude", lambda: None)
-    assert _rows()["claude code"].state == "off"
-    assert all(row.module == "turns" for row in claude_setup.rows())
+    assert claude_setup.installed() is False
+    rows = _rows()
+    assert set(rows) == {*CLAUDE_ROWS, "claude code"}
+    if left:
+        want = (f"{claude_setup.NOT_INSTALLED}; turns' plugin copy from before is still "
+                f"in {claude_setup.placed_root()}, unchecked until Claude Code is installed")
+    else:
+        want = (f"{claude_setup.NOT_INSTALLED}, so turns places no plugin for it; moxi "
+                "install turns places it once Claude Code is installed")
+    for name in CLAUDE_ROWS:
+        assert (rows[name].state, rows[name].detail, rows[name].fix) == ("off", want, None)
+    assert (rows["claude code"].state, rows["claude code"].detail) == (
+        "off", "`claude` is not on PATH")
+    assert all(row.module == "turns" for row in rows.values())
+    assert _log(fake_claude) == []
 
 
-@pytest.mark.parametrize("claude", [True, False], ids=["claude", "no-claude"])
-def test_with_no_placed_copy_no_row_fails(turns_env, claude_root, fake_claude, monkeypatch,
-                                          claude):
-    """An install whose Claude step was skipped, or never ran, reads its plugin rows from
-    the package and fails none."""
-    if not claude:
-        monkeypatch.setattr(claude_setup, "_claude", lambda: None)
+def test_with_no_placed_copy_no_row_fails(turns_env, claude_root, fake_claude):
+    """An install whose Claude step never ran reads its plugin rows from the package and
+    fails none."""
+    assert claude_setup.installed() is True
     rows = _rows()
     assert [r.name for r in rows.values() if r.state == "fail"] == []
     for plugin in ("moxi-turns", "moxi-turns-gate"):
@@ -518,7 +548,7 @@ def test_with_no_placed_copy_no_row_fails(turns_env, claude_root, fake_claude, m
     assert (row.state, row.detail, row.fix) == (
         "off", "no placed copy; launches use the package's folders", None)
     assert rows["claude endpoint.json"].state == "warn"
-    assert rows["claude code"].state == ("ok" if claude else "off")
+    assert rows["claude code"].state == "ok"
 
 
 def test_the_placed_copy_row_compares_versions(placed, fake_claude):

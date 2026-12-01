@@ -64,6 +64,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi import times
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
 from moxi_loadout import adoption, displaced, entries, homes, ignores, ledger, planner, repo_link
@@ -119,7 +120,8 @@ class Outcome:
 
     def text(self) -> list[str]:
         out = [] if self.reinstall_failed is None else [
-            f"The last automatic reinstall failed ({self.reinstall_failed['at']}): "
+            f"The last automatic reinstall failed "
+            f"({times.moment(self.reinstall_failed['at'])}): "
             f"run {REINSTALL_FIX}"]
         out += self.lines
         out += [r.line() for r in self.rows if r.state != "ok"]

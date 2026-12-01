@@ -34,7 +34,7 @@ from typing import Literal
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.types import CallToolResult, TextContent
 
-from .. import archive, attribution, config, directory, machine_line, sending
+from .. import archive, asks, attribution, config, directory, machine_line, sending
 from ..client import DaemonError, DaemonOffline
 from ..provision import NAMES
 from ..roster_view import SEND_ONLY, render_agents
@@ -70,9 +70,12 @@ Posture = Literal["none", "optional", "once", "open"]
 
 # --------------------------------------------------------------------------- the texts
 
-def descriptions(expiry: str = "24h") -> dict[str, str]:
+def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]:
     """Each tool's description, as the agent reads it. `expiry` is the config's
-    `[delivery] expiry`, the expiry of a send that sets none."""
+    `[delivery] expiry`, the expiry of a send that sets none. `taught` adds the line
+    that teaches `ask` and `asks` (`asks.TAUGHT_TOOL`) to `send` and `reply`, as the
+    daemon does while a module answers `moxi.comms.asks`."""
+    teach = f" {asks.TAUGHT_TOOL}" if taught else ""
     spoken = _spoken(expiry)
     expires = (f"An undelivered message expires after {spoken} unless you set expires; "
                "nobody is told when one expires." if spoken else
@@ -86,12 +89,12 @@ def descriptions(expiry: str = "24h") -> dict[str, str]:
             "Set interrupt to reach a busy recipient between its tool calls (on OpenCode "
             f"it still waits for idle). {expires} Set new when a recipient owes you a "
             "reply and this is something else. Set new_name to message a name that "
-            "hasn't started yet."),
+            f"hasn't started yet.{teach}"),
         "reply": (
             "Reply to a message by its id. The reply goes to whoever sent it, or for "
             "your own message to its recipients. A reply to a once message asks nothing "
-            "back unless you set a posture; in an open exchange it stays open. expires "
-            "and interrupt work as in send."),
+            "back unless you set a posture; in an open exchange it stays open. expires, "
+            f"interrupt, ask, asks and on work as in send.{teach}"),
         "agents": (
             "List the agents you can message: each name, whether its session is running "
             "now, and its harness."),
@@ -100,11 +103,11 @@ def descriptions(expiry: str = "24h") -> dict[str, str]:
             "An identity is a name only one session can hold at a time."),
         "history": (
             "Read recent messages to and from an identity, newest last, with who really "
-            "sent each. A message that expired or was withdrawn is shown as such. To read "
-            "further back, skip that many of the newest messages."),
+            "sent each. Expired and withdrawn messages say so. To read further back, skip "
+            "that many of the newest messages."),
         "remove": (
-            "Withdraw a message you sent from every recipient who hasn't had it yet. One "
-            "already delivered can't be withdrawn; the result says who had it."),
+            "Withdraw a message you sent from every recipient who hasn't had it yet; the "
+            "result says who had it."),
     }
 
 
@@ -130,6 +133,12 @@ _ID = {"type": "string", "description": "a message id"}
 _EXPIRES = {"type": "string", "description": "30m, 6h, 3d or never"}
 _STRS = {"type": "array", "items": _STR}
 _NULL_STR = {"type": ["string", "null"]}
+#: The questions a send or reply puts to the user.
+_ASK = {"type": "array", "items": _STR,
+        "description": "new questions for the user, one sentence each"}
+_ASKS = {"type": "array", "items": _STR,
+         "description": "recorded questions: <round>:Q<n> or <project>:P<n>"}
+_ON = {"type": "string", "description": "where questions go: a round or project"}
 
 #: Each tool's `inputSchema`.
 INPUTS: dict[str, dict] = {
@@ -143,6 +152,9 @@ INPUTS: dict[str, dict] = {
         "reply_to": _ID,
         "new": _BOOL,
         "new_name": _BOOL,
+        "ask": _ASK,
+        "asks": _ASKS,
+        "on": _ON,
     }, "required": ["to", "text", "posture"]},
     "reply": {"type": "object", "properties": {
         "message_id": _ID,
@@ -152,6 +164,9 @@ INPUTS: dict[str, dict] = {
                                    "in an open exchange it stays open"},
         "expires": _EXPIRES,
         "interrupt": _BOOL,
+        "ask": _STRS,
+        "asks": _STRS,
+        "on": _STR,
     }, "required": ["message_id", "text"]},
     "agents": {"type": "object", "properties": {}},
     "whoami": {"type": "object", "properties": {}},
@@ -174,7 +189,8 @@ _SENT = _object({
     "outcome": {"type": "string", "enum": [sending.OUTCOME_SENT, sending.OUTCOME_UNKNOWN]},
     "message_id": _NULL_STR,
     "recipients": {"type": "array", "items": _object({
-        "name": _STR, "delivery": {"type": "string", "enum": list(sending.DELIVERIES)}})},
+        "name": _STR, "delivery": {"type": "string", "enum": list(sending.DELIVERIES)},
+        "reason": _NULL_STR})},
     "expires_at": {"type": ["integer", "null"]},
     "interrupt": {"type": "boolean"},
     "notes": _STRS,
@@ -224,7 +240,7 @@ def _send_result(daemon, result: sending.SendResult, *, interrupt: bool) -> Call
     return _result(text, {
         "outcome": result.outcome,
         "message_id": result.message_id,
-        "recipients": [{"name": r.qualified, "delivery": r.delivery}
+        "recipients": [{"name": r.qualified, "delivery": r.delivery, "reason": r.reason}
                        for r in result.recipients],
         "expires_at": expires_at,
         "interrupt": marked,
@@ -289,7 +305,8 @@ class Tools:
         names = to.split(",") if isinstance(to, str) else [str(t) for t in to]
         tags = [t.strip() for t in names if t.strip()]
         reply_to = params.get("reply_to")
-        args = _args(params, reply_to=None if reply_to is None else str(reply_to))
+        args = _args(params, reply_to=None if reply_to is None else str(reply_to),
+                     work_dir=self.daemon.binding_work_dir(sender.identity))
         result = sending.run(self._context(), args, tags=tags, sender=sender)
         return _send_result(self.daemon, result, interrupt=bool(params.get("interrupt")))
 
@@ -297,7 +314,8 @@ class Tools:
         sender = inprocess.bound_sender(self.daemon, claim, identity)
         if sender is None:
             return refused("reconnecting", RECONNECTING)
-        args = _args(params, message_id=str(params["message_id"]))
+        args = _args(params, message_id=str(params["message_id"]),
+                     work_dir=self.daemon.binding_work_dir(sender.identity))
         result = sending.run(self._context(), args, sender=sender)
         return _send_result(self.daemon, result, interrupt=bool(params.get("interrupt")))
 
@@ -372,14 +390,15 @@ class Tools:
     # ---- the server
     def add(self, server) -> None:
         """Add the six tools to `server`, the SDK's `MCPServer`, with this module's
-        schemas and descriptions."""
+        schemas and descriptions; `send` and `reply` teach `ask` and `asks` when a
+        module answers `moxi.comms.asks` as they are added."""
         expiry = "24h"
         try:
             expiry = config.load().delivery.expiry
         except Exception:  # noqa: BLE001 - the description keeps the default
             log.warning("comms' [delivery] expiry couldn't be read for the send tool's "
                         "description; it says 24 hours")
-        texts = descriptions(expiry)
+        texts = descriptions(expiry, taught=asks.taught())
         for name, fn in self._functions().items():
             server.add_tool(fn, name=name, description=texts[name],
                             structured_output=False)
@@ -395,18 +414,23 @@ class Tools:
         async def send(to: list[str] | str, text: str, posture: Posture,
                        expires: str | int | None = None, *, interrupt: bool = False,
                        reply_to: str | int | None = None, new: bool = False,
-                       new_name: bool = False) -> CallToolResult:
+                       new_name: bool = False, ask: list[str] | None = None,
+                       asks: list[str] | None = None,
+                       on: str | None = None) -> CallToolResult:
             return await call(self.send, {
                 "to": to, "text": text, "posture": posture, "expires": expires,
                 "interrupt": interrupt, "reply_to": reply_to, "new": new,
-                "new_name": new_name})
+                "new_name": new_name, "ask": ask, "asks": asks, "on": on})
 
         async def reply(message_id: str | int, text: str, posture: Posture | None = None,
                         expires: str | int | None = None,
-                        *, interrupt: bool = False) -> CallToolResult:
+                        *, interrupt: bool = False, ask: list[str] | None = None,
+                        asks: list[str] | None = None,
+                        on: str | None = None) -> CallToolResult:
             return await call(self.reply, {
                 "message_id": message_id, "text": text, "posture": posture,
-                "expires": expires, "interrupt": interrupt})
+                "expires": expires, "interrupt": interrupt, "ask": ask, "asks": asks,
+                "on": on})
 
         async def agents() -> CallToolResult:
             return await call(self.agents, {})
@@ -431,15 +455,19 @@ def adder(daemon):
     return Tools(daemon).add
 
 
-def _args(params: dict, *, reply_to=None, message_id=None) -> SimpleNamespace:
+def _args(params: dict, *, reply_to=None, message_id=None,
+          work_dir=None) -> SimpleNamespace:
     """The verb's fields for a tool's send or reply, as `api.send` builds them: the
-    tools pass none of the command line's other flags."""
+    tools pass none of the command line's other flags. `work_dir` is the sender's own
+    working folder, the one its binding registered from; never the daemon's."""
     return SimpleNamespace(
         text=str(params["text"]), posture=params.get("posture"), cap=None, no_cap=False,
         audience=None, new=bool(params.get("new")), held=False, standing=False,
         new_name=bool(params.get("new_name")), interrupt=bool(params.get("interrupt")),
         expires=params.get("expires"), check=False, reply_to=reply_to,
-        message_id=message_id)
+        message_id=message_id, ask=list(params.get("ask") or ()),
+        asks=list(params.get("asks") or ()), on=params.get("on") or None,
+        work_dir=work_dir)
 
 
 def _read_refused(e: DaemonError) -> CallToolResult:

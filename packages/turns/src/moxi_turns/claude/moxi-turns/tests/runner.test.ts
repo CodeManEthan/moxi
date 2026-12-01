@@ -24,9 +24,16 @@ async function attached($: E, w: World): Promise<void> {
 const startAs = ($: E, isInteractive: unknown) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive })
 const sessionStart = ($: E) => $.classic.SessionStart({ source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' })
 const READY = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
-const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => g.body)
+const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => {
+  const body = { ...g.body }
+  delete body.wait_ms
+  delete body.abandon_ms
+  return body
+})
 const DROPPED = 'moxi-turns: the ready context was dropped: SessionStart ran out its 1 s hold before session.start'
-const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: no endpoint, and every hook passes'
+const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: a guards-only endpoint, and every hook but the guards passes'
+/** A headless session's endpoint command. */
+const GUARDS_ONLY_ARGV = [...ROOT_ARGV, '--guards-only']
 /** A data-only ask entry: it denies every Bash permission ask. */
 const ASK_GUARD = { id: 't.asks', calls: ['Bash'], who: 'any', match: null, match_flags: '', judge: false, deny: 'nobody is there to ask', wants: [], on_error: 'allow', deadline_ms: 500, step: 'ask' }
 const permission = ($: E) => $.classic.PermissionRequest({
@@ -42,14 +49,19 @@ async function settled(w: World, p: Promise<unknown>): Promise<boolean> {
   return done
 }
 
-/** After the decision: the later hooks of a turn and an ask post nothing and spawn nothing. */
+/** After a headless decision: the endpoint was spawned guards-only; once its first line
+ *  brings an empty table, the later hooks of a turn and an ask post nothing but the
+ *  session line, and nothing else is spawned or written for the gate. */
 async function quietAfter($: E, w: World): Promise<void> {
+  await w.hello({ guards: [] })
   await turnStart($, 't1')
   await turnEnd($, 't1')
   await $.classic.Stop({ stop_hook_active: false })
   expect((await permission($)).decision).toBeUndefined()
-  expect(w.spawned).toEqual([])
-  expect(w.got).toEqual([])
+  expect(w.spawned).toEqual([GUARDS_ONLY_ARGV])
+  expect(w.kinds()).toEqual(['session'])
+  expect(w.got.map(g => g.path)).toEqual(['/report'])
+  expect(w.stateWrites.filter(x => x.value !== null)).toEqual([])
 }
 
 describe('the non-interactive rule', () => {
@@ -67,7 +79,7 @@ describe('the non-interactive rule', () => {
     expect(w.spawned).toEqual([ROOT_ARGV])
   })
 
-  test('session.start first, not interactive: nothing spawned, SessionStart passes at once, later hooks post nothing', async ($: E, on) => {
+  test('session.start first, not interactive: spawned guards-only, SessionStart passes at once, later hooks post nothing', async ($: E, on) => {
     const w = world(on)
     await startAs($, false)
     const r = await sessionStart($)
@@ -94,7 +106,7 @@ describe('the non-interactive rule', () => {
     expect(w.clock.now()).toBe(1_150)
   })
 
-  test('the -p order: SessionStart holds 1 s and passes with nothing, then session.start not interactive spawns nothing', async ($: E, on) => {
+  test('the -p order: SessionStart holds 1 s and passes with nothing, then session.start not interactive spawns guards-only and makes no ready', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
     await w.clock.advance(999)
@@ -182,14 +194,15 @@ describe('the non-interactive rule', () => {
     expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
   })
 
-  test('in the -p order the ask passes untouched', async ($: E, on) => {
+  test('in the -p order the ask goes to the guards-only table', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
     await w.clock.advance(1_000)
     await r
     await startAs($, false)
-    expect((await permission($)).decision).toBeUndefined()
-    expect(w.got).toEqual([])
+    await w.hello({ guards: [ASK_GUARD] })
+    expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
+    expect(readies(w)).toEqual([])
   })
 
   test('a subagent\'s SessionStart never holds, even before the decision, and leaves nothing missed', async ($: E, on) => {
@@ -261,7 +274,7 @@ describe('the non-interactive rule', () => {
     expect(await settled(w, r)).toBe(true)
     expect((await r).additionalContext ?? []).toEqual([])
     expect(w.clock.now()).toBe(1_150)
-    expect(w.spawned).toEqual([])
+    expect(w.spawned).toEqual([GUARDS_ONLY_ARGV])
     expect(w.got).toEqual([])
   })
 
@@ -419,7 +432,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.3' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.9' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -492,7 +505,7 @@ describe('the context asks', () => {
     await w.hello()
     const out = await r
     expect(out.additionalContext).toEqual(['ROSTER'])
-    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl' })
+    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', abandon_ms: 3000, wait_ms: 3000 })
   })
 
   test('SessionStart gives up on the first line after 2 s', async ($: E, on) => {
@@ -542,6 +555,42 @@ describe('the context asks', () => {
     await w.clock.advance(1)
     await w.clock.settle()
     expect(readyDone).toBe(true)
+  })
+
+  test('a prompt ask polls one context operation past the mod HTTP limit', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await w.hello({ prompt_wait_ms: 90000 })
+    let polls = 0
+    w.answers['/ask/context'] = body => {
+      polls += 1
+      if (polls < 3) return { ask: 7, pending: true }
+      return { context: 'HELD' }
+    }
+    const out = await $.classic.UserPromptSubmit({ prompt: 'hi' })
+    expect(out.additionalContext).toEqual(['HELD'])
+    expect(w.got.filter(g => g.path === '/ask/context').map(g => g.body)).toEqual([
+      { event: 'prompt', source: null, session_id: expect.any(String), text: 'hi', origin: null, opens: true, abandon_ms: 91000, wait_ms: 20000 },
+      { ask: 7, wait_ms: 20000 },
+      { ask: 7, wait_ms: 20000 },
+    ])
+  })
+
+  test('a context poll abandoned at the outer bound is cancelled', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    let polls = 0
+    w.answers['/ask/context'] = body => {
+      if (body.cancel === true) return {}
+      polls += 1
+      if (polls === 1) return { ask: 7, pending: true }
+      return new Promise(() => {})
+    }
+    const result = $.classic.UserPromptSubmit({ prompt: 'hi' })
+    await w.clock.advance(3000)
+    expect((await result).additionalContext ?? []).toEqual([])
+    await w.clock.settle()
+    expect(w.got.filter(g => g.path === '/ask/context').at(-1)?.body).toEqual({ ask: 7, cancel: true })
   })
 
   test('a prompt ask says whether it opens a turn or joins the running one', async ($: E, on) => {
@@ -825,6 +874,68 @@ describe('the other lines', () => {
       expect(w.stateWrites.slice(n)).toContainEqual({ key: 'endpoint', value: { sock: SOCK } })
     })
   }
+})
+
+describe('the session record: the transcript path kept across a reload', () => {
+  const RECORD = { session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
+  const session = (w: World) => w.reports().find(r => r.kind === 'session')
+
+  test('a ready keeps its transcript path in the session record', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await sessionStart($)
+    expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
+    // A fresh start has nothing kept yet, so its session report names no path.
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.9' })
+  })
+
+  test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await sessionStart($)
+    await $.classic.SessionStart({ source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl' })
+    const kept = w.stateWrites.filter(s => s.key === 'session').map(s => s.value)
+    expect(kept).toEqual([RECORD, { session_id: 'S-2', transcript_path: '/p/S-2.jsonl' }])
+  })
+
+  test('a ready with no transcript path keeps nothing', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await $.classic.SessionStart({ source: 'startup', session_id: 'S-1', transcript_path: '' })
+    expect(w.stateWrites.filter(s => s.key === 'session')).toEqual([])
+  })
+
+  test('loaded again in a running session: the session report carries the kept path, with no SessionStart', async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = RECORD
+    await attached($, w)
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.9', transcript_path: '/p/S-1.jsonl' })
+    expect(readies(w)).toEqual([])
+  })
+
+  test("a ready replaces only its own field: the record's other fields stay", async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-1', carried: 'x', transcript_path: '/p/old.jsonl' }
+    await attached($, w)
+    await sessionStart($)
+    expect(w.stateWrites.filter(s => s.key === 'session').map(s => s.value)).toEqual([
+      { session_id: 'S-1', carried: 'x', transcript_path: '/p/S-1.jsonl' }])
+  })
+
+  test("a ready of another session starts the record over: nothing of the old one carries", async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-0', carried: 'x', transcript_path: '/p/S-0.jsonl' }
+    await attached($, w)
+    await sessionStart($)
+    expect(w.stateWrites.filter(s => s.key === 'session').map(s => s.value)).toEqual([RECORD])
+  })
+
+  test('a kept record of another session adds no path', async ($: E, on) => {
+    const w = world(on)
+    w.keptSession = { session_id: 'S-0', transcript_path: '/p/S-0.jsonl' }
+    await attached($, w)
+    expect(session(w)).not.toHaveProperty('transcript_path')
+  })
 })
 
 describe('hook times', () => {
