@@ -9,6 +9,7 @@ in the shell's time zone and clock (`ui_times`).
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
 
 import pytest
@@ -51,6 +52,18 @@ def panel_of(page):
     return panel
 
 
+def checked_row(shell) -> dict:
+    """The shell's row once a health pass has given it a checked time; a read before the
+    first pass ends has none."""
+    deadline = time.monotonic() + 30
+    while True:
+        row = get(shell, "api/rows")["rows"][0]
+        if (row.get("checked") or {}).get("at"):
+            return row
+        assert time.monotonic() < deadline, row
+        time.sleep(0.05)  # polling the page server, not waiting in a page
+
+
 def ids(items) -> list[str]:
     return [item.get_attribute("data-id") for item in items.all()]
 
@@ -90,7 +103,7 @@ def test_the_small_install_fits_the_width(small, ui_browser, ui_times, ui_width_
     page.set_viewport_size({"width": width, "height": 800})
     panel = panel_of(page)
     ui_width_check(page, width=width)
-    row = get(small, "api/rows")["rows"][0]
+    row = checked_row(small)
     item = panel.locator(f'.item[data-id="{SHELL}"]')
     item.get_by_role("button", name=f"Open {row['name']}", exact=True).click()
     opened = item.locator('[data-part="opened"]')
@@ -98,7 +111,7 @@ def test_the_small_install_fits_the_width(small, ui_browser, ui_times, ui_width_
     # The page shows the newest health pass's time; one may begin while the row opens.
     shown = "|".join(re.escape(shown_clock(datetime.fromisoformat(read["checked"]["at"]).timestamp(),
                                            ui_times.zone, ui_times.clock))
-                     for read in (row, get(small, "api/rows")["rows"][0]))
+                     for read in (row, checked_row(small)))
     expect(opened).to_contain_text(re.compile(
         rf"healthy: the shell answers, checked (yesterday )?({shown})"))
     ui_times.check(opened)
