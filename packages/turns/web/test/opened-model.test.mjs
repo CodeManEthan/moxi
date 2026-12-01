@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { setHarnessNames } from "../src/harness-names.ts";
 import {
   agentsLines, BOX_NOT_KNOWN, COPY_ID, detailsLine, EMPTY_BOX, LABELS, NOT_KNOWN, nowLine, openedOf, promptBoxLine,
   sessionLine, tildeForm,
 } from "../src/opened-model.ts";
 import { DRAFT_NOT_SENT } from "../src/rows-model.ts";
+
+setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
 
 const UTC = {
   time: (at) => new Date(at * 1000).toISOString().slice(11, 16),

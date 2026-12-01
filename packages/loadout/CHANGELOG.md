@@ -2,6 +2,10 @@
 
 ## 0.1.6 (unreleased)
 
+- Lines and the page name harnesses from the core harness table, including names added
+  or changed in Moxi's settings.
+- The page declares its harness names as a table whose keys are data, so the `ui`
+  extra asks for moxi-ui 0.2.9 or later.
 - Claude Code, Codex and OpenCode home-variable handling comes from the core harness
   table. Their files now follow `USERPROFILE` when a Windows environment has no `HOME`,
   and configured `~` paths expand under the supplied environment's home. For Codex this

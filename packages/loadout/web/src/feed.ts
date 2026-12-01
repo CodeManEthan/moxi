@@ -373,6 +373,7 @@ export function parseView(data: unknown): View | null {
       || !isListOf(data.sections, isViewSection) || !isListOf(data.items, isViewItem)
       || !isListOf(data.rows, isViewRow) || !isListOf(data.item_notes, isItemNote)
       || !isViewGlobal(data.global)) return null;
+  setHarnessWords(data.harness_names);
   return {
     problem: data.problem, lines: data.lines, notes: data.notes, counts: data.counts,
     note: data.note, home: data.home, folder: data.folder, manifest: data.manifest,
@@ -597,3 +598,4 @@ export class Feed<V> {
     }
   }
 }
+import { setHarnessWords } from "./words.ts";

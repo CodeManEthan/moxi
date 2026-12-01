@@ -279,6 +279,7 @@ VIEW = {
     "folder": _MAYBE_PATH,
     "manifest": _MAYBE_PATH,
     "harnesses": lb.Out("list", items=_TEXT),
+    "harness_names": lb.Out("table", items=_TEXT),
     "present": lb.Out("list", items=_TEXT),
     "shown": lb.Out("list", items=_TEXT),
     "resolved_all": lb.Out("bool"),
