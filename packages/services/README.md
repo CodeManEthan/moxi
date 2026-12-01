@@ -29,7 +29,7 @@ Names are unique across projects.
 ```
 moxi services list [--project KEY] [--kind daemon|timer] [--health] [--json]
 moxi services show ID [--json]
-moxi services add NAME [--timer (--every N | --at HH:MM[,HH:MM...] [--days mon,...])]
+moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                        [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                        [--launches-session] [--doc TEXT] [--enable] -- ARGV...
 moxi services add NAME --unit REF (--enable | --disable) [--timer] [--health "CMD ARGS"]
@@ -46,6 +46,13 @@ on. Adopting a unit takes `--enable` or `--disable`, so the row says what is tru
 neither, `add` tells you what the supervisor reads now. On Windows an adopted task is a
 daemon, judged by whether its process runs, unless you give `--timer`; give it for a
 scheduled task, or for a launcher whose action starts a program and exits.
+
+A timer's `--at` times are times of day in either clock (`--at "9:00 AM, 5:30 PM"` or
+`--at 09:00,17:30`), and a schedule runs in the machine's own time zone. Every time
+services shows (when a daemon started, a timer's runs, a stop by hand, `watch`'s lines, a
+schedule's times, and the page's) follows the core's `time.zone` and `time.clock`
+settings; a schedule's times say `machine time` when `time.zone` names another zone than
+the machine's. `--json` keeps UTC ISO 8601 times.
 
 Turning a timer on is for the person at the keyboard. Run inside an agent's session
 (Claude Code, Codex or OpenCode, as the core's agent test finds it), `moxi services

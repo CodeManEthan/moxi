@@ -98,9 +98,11 @@ export function checkLine(answered: Answered<SendAnswer>, when: (at: number) => 
 }
 
 export function sendLine(answered: Answered<SendAnswer> & { at: number }, when: (at: number) => string,
-                         waiting: number | null, to: string | null = null): Said {
+                         waiting: number | null, to: string | null = null,
+                         { offersTakeBack = true }: { offersTakeBack?: boolean } = {}): Said {
   return answered.status === 200 && answered.answer !== null
-    ? sendWords(answered.answer, answered.at, when, waiting, to) : transportWords("send", answered.status);
+    ? sendWords(answered.answer, answered.at, when, waiting, to, { offersTakeBack })
+    : transportWords("send", answered.status);
 }
 
 export function takeLine(answered: Answered<TakeAnswer>): Said {
@@ -157,6 +159,9 @@ export interface BoxOptions {
   now: () => number;
   /** The cache module is installed: `Deliver` is offered and `held` can be set. */
   hasCache: boolean;
+  /** The page offers `Take back` on the operator's messages (the Comms page's queue does), so
+   * Send's receipt says until when one can be taken back. A placed `send` block offers none. */
+  offersTakeBack: boolean;
 }
 
 /** The box written to one address, set to answer `reply` or none. */
@@ -310,7 +315,7 @@ export class SendBox {
     if (this.lineFrom === "check" && this.checked !== null) line = checkLine(this.checked, when, this.to, working);
     else if (this.lineFrom === "send" && this.sent !== null) {
       const read = queue !== null && queue !== this.queueAtSend ? waitingIn(queue, this.to) : null;
-      line = sendLine(this.sent, when, read, this.to);
+      line = sendLine(this.sent, when, read, this.to, { offersTakeBack: this.#options.offersTakeBack });
     }
     const word = POSTURES.find((one) => one.posture === this.posture)?.word ?? this.posture;
     return {

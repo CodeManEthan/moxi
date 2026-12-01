@@ -12,8 +12,9 @@ gone back from; a value changed behind the page, and a change held while the she
 modules again; ui's Phone group on a gateway-mode shell, with its phones, Activity, a revoke,
 the pairing code a phone redeems, a stale phone, Phone access read-only, and no Gateway
 section left in the modules view; the small install; each width and theme, with no heading
-and colour only on Save and on a change that can hurt; and `<moxi-ui-form>` in submit mode
-with catalog rows."""
+and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
+with catalog rows; and the core's zone and clock, saved here, on the shell's root, a page's
+time, the gateway's document and the offline page."""
 
 from __future__ import annotations
 
@@ -26,7 +27,10 @@ from pathlib import Path
 import pytest
 from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S, wait_for
+from moxi_ui.testing import LANDING_PATH, WAIT_MS
 from moxi_ui.testing.browser import copied, ready_copying
+from moxi_ui.testing.phone import ORIGIN, PhoneBridge, gateway_shell, pair_page
+from moxi_ui.testing.times import no_raw_times
 from playwright.sync_api import expect
 
 import fixture_kit
@@ -158,7 +162,7 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     expect(skills.locator("[data-line=key]")).to_have_text("skills.harnesses")
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
-    expect(more.locator("[data-line=more]")).to_have_text("2 settings: how skills are placed, harness folders")
+    expect(more.locator("[data-line=more]")).to_have_text("2 settings: how skills are placed, harnesses")
     expect(_row(view, "skills.form")).to_have_count(0)
     more.get_by_role("button", name="Show").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings/moxi/more")
@@ -183,7 +187,7 @@ _POLICY = """document.addEventListener("securitypolicyviolation", (event) => {
 
 
 def _side_by_side(row):
-    """The core's harness folders drawn as a table: its column heads on one line, left to right."""
+    """The core's harnesses table: its column heads on one line, left to right."""
     heads = row.get_by_role("table").locator("[role=columnheader]")
     expect(heads).to_have_text(["name", "skills", "agents"])
     boxes = [head.bounding_box() for head in heads.all()]
@@ -207,7 +211,7 @@ def test_a_list_of_tables_is_drawn_as_a_table_wherever_it_is_drawn(ui_shells, ui
     _side_by_side(_row(view, "harnesses"))
     # Found.
     _all_read(view)
-    _find(view, "harness folders")
+    _find(view, "harnesses")
     _side_by_side(_group(view, "moxi").locator(".set[data-key=harnesses]"))
     # In the changed view.
     view = _settings(page, "settings")
@@ -239,7 +243,7 @@ def test_the_page_writes_its_own_address_and_back_leaves_it(ui_shell, ui_page):
     expect(view.locator("[data-part=pane][data-module=fixture]")).to_be_visible()
     # Back from the page leaves it: the address it wrote replaced its entry.
     ui_page.go_back()
-    expect(ui_page).to_have_url(ui_shell.url + "/m/ui/")
+    expect(ui_page).to_have_url(ui_shell.url + LANDING_PATH)
 
 
 def test_an_address_naming_no_listed_module_opens_the_core_and_says_so(ui_page):
@@ -417,7 +421,7 @@ def test_theme_mode_picks_the_colour_set_on_the_root_and_inside_a_shadow_root(
         expect(inside).to_have_css("background-color", colour)
 
     def pick(mode: str) -> None:
-        view.locator(f"[data-control='theme.mode'] [role=radio][data-value={mode}]").click()
+        view.locator(f"[data-control='theme.mode'] [role=radio][value={mode}]").click()
 
     # system follows the browser's scheme, both ways.
     expect(html).to_have_attribute("data-theme", "system")
@@ -486,7 +490,7 @@ def test_theme_palette_switches_the_colours_on_the_root_and_inside_a_shadow_root
     view = _settings(page, "settings/ui")
     name = view.locator("select[data-control='theme.palette']")
     shows(neon["dark"])
-    view.locator("[data-control='theme.mode'] [role=radio][data-value=light]").click()
+    view.locator("[data-control='theme.mode'] [role=radio][value=light]").click()
     _save(view, rf"^Saved {CLOCK}")
     expect(html).to_have_attribute("data-theme", "light")
     expect(html).to_have_attribute("data-theme-name", "midnight-neon")
@@ -502,7 +506,7 @@ def test_theme_palette_switches_the_colours_on_the_root_and_inside_a_shadow_root
 def test_changes_are_kept_across_modules_and_leaving_asks_in_the_save_line(ui_shells, ui_contexts, fixture_site):
     shell = ui_shells(site=[fixture_site])
     page = ui_contexts(shell).pages[0]
-    # Opened from Home inside the one document, so Back stays in it.
+    # Opened from the signed-in page inside the one document, so Back stays in it.
     page.locator("#moxi-settings").click()
     view = _view(page)
     _list(view).and_(page.locator("[data-list=fixture]")).click()
@@ -541,7 +545,7 @@ def test_changes_are_kept_across_modules_and_leaving_asks_in_the_save_line(ui_sh
     expect(view.locator("[data-part=pane][data-module=fixture] [data-part=foot]")).to_be_visible()
     view.locator("input[data-control=workers]").fill("5")
     _list(view).and_(page.locator("[data-list=ui]")).click()
-    view.locator("[data-control='theme.mode'] [role=radio][data-value=dark]").click()
+    view.locator("[data-control='theme.mode'] [role=radio][value=dark]").click()
     view.locator("[data-part=foot]").get_by_role("link", name="Modules").click()
     ask = _save_line(view)
     expect(ask.locator("[data-line=save]")).to_contain_text("Leave Settings with 2 changes not saved?")
@@ -711,7 +715,7 @@ def test_switching_the_pages_to_light_is_found_under_ui_and_applies_now(ui_shell
     expect(choices.and_(page.locator("[aria-checked=true]"))).to_have_text("follow the browser")
     expect(mode.locator("[data-line=default]")).to_have_count(0)
     expect(mode.locator("[data-line=line]")).to_have_count(0)
-    choices.and_(page.locator("[data-value=light]")).click()
+    choices.and_(page.locator("[value=light]")).click()
     line = _group(view, "ui").locator("[data-part=save] [data-line=save]")
     expect(line).to_have_text("1 not saved in ui · Light or dark")
     _group(view, "ui").locator("[data-part=save]").get_by_role("button", name="Save").click()
@@ -1476,9 +1480,9 @@ def test_a_modules_table_is_one_open_block_after_more_and_saves_its_rows(
     expect(foot.locator("[data-line=table-file]")).to_have_text(
         re.compile(rf"^{Table.TITLE} are kept in ~{sep}.+{sep}fixture{sep}defaults\.json$"))
     # Choosing it again is no change; a pick and a Reset save as any key's do.
-    radios.and_(page.locator("[data-value=wild]")).click()
+    radios.and_(page.locator("[value=wild]")).click()
     expect(_held(view, "defaults.mode")).to_have_count(0)
-    radios.and_(page.locator("[data-value=fast]")).click()
+    radios.and_(page.locator("[value=fast]")).click()
     stray.get_by_role("button", name="Reset").click()
     _save(view, "^Saved")
     assert json.loads(_rows_file(shell).read_text()) == {"mode": "fast"}
@@ -1522,3 +1526,111 @@ def test_a_locked_table_locks_every_row(ui_shells, ui_contexts, tabled_site):
     expect(view.locator("input[data-control='defaults.count']")).to_be_disabled()
     expect(_row(view, "defaults.mode").locator("[role=radio]").first).to_be_disabled()
     expect(view.locator("input[data-control=limit]")).to_be_editable()
+
+
+# --- the core's zone and clock --------------------------------------------------------------
+
+#: The moment the fixture's panel shows, by the zone and clock it is drawn in.
+MADE = {("Asia/Kolkata", "12-hour"): "Made 2026-11-08 7:33 PM",
+        ("Asia/Kolkata", "24-hour"): "Made 2026-11-08 19:33",
+        ("UTC", "12-hour"): "Made 2026-11-08 2:03 PM",
+        ("UTC", "24-hour"): "Made 2026-11-08 14:03"}
+#: What the offline page says when the shell is stopped.
+DOWN = "Moxi isn't running or the gateway is off"
+#: Waits until the gateway's worker controls this page.
+CONTROLLED = """async () => {
+  const until = Date.now() + 15000;
+  while (Date.now() < until) {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (reg && reg.active && navigator.serviceWorker.controller) return reg.active.scriptURL;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  return null;
+}"""
+#: Waits until the offline page the worker makes carries the zone and clock given.
+OFFLINE_KEEPS = """async ([zone, clock]) => {
+  const until = Date.now() + 15000;
+  while (Date.now() < until) {
+    try {
+      const text = await (await fetch("/offline")).text();
+      if (text.includes(`data-time-zone="${zone}"`) && text.includes(`data-clock="${clock}"`)) {
+        return true;
+      }
+    } catch {
+      // Asked again below.
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  return false;
+}"""
+
+
+@pytest.mark.timeout(180, method="thread")
+def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_and_offline(
+        ui_browser, ui_contexts, ui_times, tmp_path_factory, fixture_site):
+    other = "24-hour" if ui_times.clock == "12-hour" else "12-hour"
+    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
+    bridge = PhoneBridge(shell.home, shell.gateway_port).start()
+    phone_browser = None
+    try:
+        # It starts in UTC on the other clock, so every change below is one a test can see.
+        for key, value in (("zone", "UTC"), ("clock", other)):
+            done = shell.moxi("config", "set", "moxi", f"time.{key}", value)
+            assert done.returncode == 0, done.stdout + done.stderr
+        page = ui_contexts(shell, **ui_times.context_args).pages[0]
+        html = page.locator("html")
+        expect(html).to_have_attribute("data-time-zone", "UTC")
+        expect(html).to_have_attribute("data-clock", other)
+        page.goto("/m/fixture/")
+        panel = page.locator("#moxi-panel > moxi-fixture-page")
+        expect(panel.get_by_test_id("made")).to_have_text(MADE["UTC", other])
+        no_raw_times(ui_times.text(panel), other)
+        page.evaluate("() => { window.kept = true; }")
+        # Both keys changed in Settings > core and saved: the root takes them at once.
+        page.locator("#moxi-settings").click()
+        view = _view(page)
+        expect(view.locator("[data-part=pane][data-module=moxi] [data-part=foot]")).to_be_visible()
+        view.locator("input[data-control='time.zone']").fill(ui_times.zone)
+        view.locator(f"[data-control='time.clock'] [role=radio][value='{ui_times.clock}']").click()
+        _save(view, "^Saved")
+        expect(html).to_have_attribute("data-time-zone", ui_times.zone)
+        expect(html).to_have_attribute("data-clock", ui_times.clock)
+        assert _file(shell, "moxi")["time"] == {"zone": ui_times.zone, "clock": ui_times.clock}
+        # The panel, placed again in the same document, draws its time in the new form.
+        _list(view).and_(page.locator("[data-list=fixture]")).click()
+        view.locator("[data-part=foot]").get_by_role("link", name="Fixture").click()
+        expect(panel.get_by_test_id("made")).to_have_text(MADE[ui_times.zone, ui_times.clock])
+        ui_times.check(panel)
+        assert page.evaluate("() => window.kept") is True
+        # A document served from now on carries them.
+        page.reload()
+        expect(html).to_have_attribute("data-time-zone", ui_times.zone)
+        expect(html).to_have_attribute("data-clock", ui_times.clock)
+        # The gateway's document carries them beside its own.
+        engine = ui_browser.browser_type.name
+        phone_browser = bridge.launch(ui_browser.browser_type)
+        context = phone_browser.new_context(**PhoneBridge.context_args(engine, **ui_times.context_args))
+        context.set_default_timeout(WAIT_MS)
+        phone = pair_page(context, shell)
+        root = phone.locator("html")
+        expect(root).to_have_attribute("data-gateway", "on")
+        expect(root).to_have_attribute("data-time-zone", ui_times.zone)
+        expect(root).to_have_attribute("data-clock", ui_times.clock)
+        phone.goto("/m/fixture/")
+        phone_panel = phone.locator("#moxi-panel > moxi-fixture-page")
+        expect(phone_panel.get_by_test_id("made")).to_have_text(MADE[ui_times.zone, ui_times.clock])
+        ui_times.check(phone_panel)
+        # The worker keeps them from a document it passes on, for the offline page.
+        assert phone.evaluate(CONTROLLED) == ORIGIN + "/sw.js"
+        phone.goto("/m/ui/")
+        assert phone.evaluate(OFFLINE_KEEPS, [ui_times.zone, ui_times.clock]) is True
+        shell.stop()
+        phone.goto("/m/ui/")
+        expect(phone.locator("main#moxi-offline")).to_contain_text(DOWN)
+        expect(root).to_have_attribute("data-time-zone", ui_times.zone)
+        expect(root).to_have_attribute("data-clock", ui_times.clock)
+    finally:
+        if phone_browser is not None:
+            phone_browser.close()
+        bridge.stop()
+        shell.stop()

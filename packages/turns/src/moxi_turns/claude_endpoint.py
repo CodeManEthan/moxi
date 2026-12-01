@@ -64,18 +64,29 @@ bound, and the gate drops it unless its window is the open one.
 
 Guards: the endpoint loads the guards that are on at its first line and at each `ready`,
 and hands the runner Claude's table, in the first line and in a `guards` line before the
-`ready`'s context answer. The runner matches each tool call against it in its own
-process and asks `/ask/guard` only for calls judge guards cover; the endpoint runs those
+`ready`'s context answer. Each carries `guards_ok`, whether turns' config read, and
+`stand_in`, the facts whose stand-ins the runner applies (`guards.seen.stand_in`). The
+runner matches each tool call against it in its own process and asks `/ask/guard` only
+for calls judge guards cover; the endpoint runs those
 judges (`moxi_turns.guards.run`). A guard on the list that did not load is named once in
 a `ready`'s start context. Each table handed over also writes the record of the last table
-(`moxi_turns.guards.seen`), which the runner reads to refuse what those guards could refuse
-before a table comes; a record that can't be written costs one log line, never the line.
+(`moxi_turns.guards.seen`), the three facts of what is configured on, which the runner
+reads to refuse what those guards could refuse before a table comes; a record that can't
+be written costs one log line, never the line.
+
+Guards only: in a session nobody attends (Claude Code's `isInteractive` false), the runner
+runs the endpoint with `--guards-only` (`GuardsOnly`). It loads the guards that are on
+once, nobody watching (`GuardRunner`'s `watched` false: question mode left out, the three
+guards' entries at `on_error = "deny"`), sends the table on its first line with
+`guards_ok` and `stand_in`, writes the record, and answers `/ask/guard` on its `mod.sock`.
+It does nothing else: no caller socket, so no caller finds the session, no listener event,
+no context, no after-tool rows, no usage, no submit. It ends as the full endpoint does.
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
 follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
 the floors let through on the main loop (every row for an agent's call), and the
-endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path`: the
-`transcript_path` of the last `ready`. It posts `/report/usage` with each
+endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path` (below).
+It posts `/report/usage` with each
 `session.measure` that moved the context or the rate limits and at each main turn's end;
 the endpoint hands the reading to the `usage` rows. A prompt's ask carries its text, its
 origin's kind and `opens` (no main-loop turn was open in the runner), which go on the
@@ -98,8 +109,9 @@ ahead of that turn's end, and the core opens one more turn for it, once
 (`on_steer_held`); that submit carries `note` too, so the runner reads again where the
 note stands.
 
-A fork goes to the runner on a `fork` line, and a fork's further round
-(`fork.continue`) on a `fork.continue` line naming the fork's agent id; neither holds a
+A fork goes to the runner on a `fork` line, a fork's further round (`fork.continue`) on
+a `fork.continue` line, and an ended invocation on a `fork.cancel` line naming the
+fork's agent id; none holds a
 window. It reads `Started`, with
 the fork's agent id, at the runner's `fork.started`; `Ended`, with the answer of the
 fork's task round, at `fork.done`; and `Lost` at `fork.lost`, its reason starting
@@ -116,6 +128,17 @@ every harness). With `stop_shells` the runner stops the session's background she
 Monitors after the command has taken effect, and both settle only at its `command.done`,
 which carries the stop's report: a `clear`'s SessionStart records the new id and marks the
 moment of effect, and settles nothing.
+
+The record path: the file Claude Code writes the session's records to, which the stale
+judgment (`claude_stale`) reads beside and after-tool rows get. Each `ready` names it (the
+hook input's `transcript_path`). A runner loaded again in a running session (a plugin
+reload, which raises no SessionStart) keeps the last ready's path in its session record,
+in its plugin state, and sends it on its `session` report, and the endpoint takes it
+from there. An endpoint that still has none when its agent list holds a `waiting`
+subagent (its runner never kept the path) looks for the session's record by its id once
+per session id: `<Claude Code's folder>/projects/<any>/<session id>.jsonl`, the folder
+`moxi.paths.claude_home` places. It takes the file only when exactly one matches; with
+none or several it logs once, and the list comes back with `judged` False.
 """
 
 from __future__ import annotations
@@ -131,9 +154,12 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
+
+from moxi import paths
 
 from . import claude_leg as leg
 from . import claude_stale
@@ -155,6 +181,11 @@ LIVE_WAIT_S = 1.0
 PARENT_POLL_S = 0.5
 #: How many closed windows the endpoint remembers, to name a late entry's delivery.
 CLOSED_KEPT = 64
+#: How many ordered report answers are replayed when the runner lost an HTTP response.
+REPORT_REPLIES_KEPT = 128
+#: One long context ask waits this many milliseconds per HTTP request. Claude Code caps
+#: one mod HTTP request at 30 seconds, so the runner polls before that cap.
+CONTEXT_WAIT_MS = 20_000
 #: The prompt of the turn a held steer opens. Claude Code sends the held note with the
 #: session's next request, beside this prompt, so the prompt does not repeat its text.
 HELD_PROMPT = ("A note came in as your last turn ended, after its last request, so it "
@@ -182,6 +213,15 @@ class _Window:
     spec: Delivery | None = None
 
 
+@dataclass
+class _ContextTask:
+    """One context ask running once while the runner polls for its answer."""
+
+    done: threading.Event = field(default_factory=threading.Event)
+    context: str | None = None
+    error: Exception | None = None
+
+
 class ClaudeHarness(Harness):
     """The Claude half of an endpoint: the runner's leg under the endpoint core."""
 
@@ -206,16 +246,22 @@ class ClaudeHarness(Harness):
         #: Where each table handed over is recorded; set at `attach` from the endpoint's
         #: environment when None.
         self.seen_path = None if seen_path is None else Path(seen_path)
-        #: The file Claude writes the session's records to, once the runner names it.
+        #: The file Claude writes the session's records to, once the runner names it or
+        #: the lookup by session id finds it (the record path, in the module's doc).
         self.record_path: str | None = None
+        #: The session id the lookup last looked for, so it looks once per id.
+        self._looked_for: str | None = None
         self.mod_version: str | None = None
         self._lines = leg.LineWriter(out, on_broken=on_end)
         self._lock = threading.RLock()
         self._window: _Window | None = None
         self._pending: list[Delivery] = []
         self._last_seq = 0
+        self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._asks = itertools.count(1)
         self._live: dict[int, list] = {}
+        self._context_ids = itertools.count(1)
+        self._context_tasks: dict[int, _ContextTask] = {}
         self._commands: dict[str, CommandRequest] = {}
         self._clear_passed: str | None = None
         #: A `clear` with `stop_shells` past its SessionStart: its request id and the new
@@ -244,6 +290,8 @@ class ClaudeHarness(Harness):
             self.guards = GuardRunner(self.name, env=endpoint.env)
         if self.seen_path is None:
             self.seen_path = guards_seen.record_path(endpoint.env)
+        if self.guards.seen_path is None:
+            self.guards.seen_path = self.seen_path
 
     def serve(self, path: str) -> None:
         """Listen on `mod.sock` at `path`."""
@@ -252,42 +300,28 @@ class ClaudeHarness(Harness):
 
     def first_line(self) -> bool:
         ep = self.endpoint
+        table, health = load_table(self.guards)
         return self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
             "stop_wait_ms": int(ep.stop_wait_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(),
-            "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": self._table(),
+            "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values()})
-
-    def _table(self) -> list[dict[str, Any]]:
-        """Load the table again and record it (`guards.seen`). Returns it in the leg's
-        form. A table made while turns' config didn't read is not recorded: its emptiness
-        says nothing of what the list holds, and the record before it stands. Never raises
-        for the record."""
-        table = self.guards.reload()
-        if not self.guards.config_ok:
-            log.warning("the record of the guard table was not written: turns' config "
-                        "does not read")
-            return table
-        try:
-            guards_seen.write_record(table, path=self.seen_path)
-        except OSError as exc:
-            log.warning("the record of the guard table was not written: %s", exc)
-        return table
+            "floors": ep.floors.values(), **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
-            self.report(body)
-            return {}
-        if path in (leg.PATH_LIVE, leg.PATH_AGENTS):
+            return self.report(body)
+        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
             return {"reason": self.endpoint.on_stop(_stop_facts(body))}
         if path == leg.PATH_CONTEXT:
+            if "wait_ms" in body or "ask" in body:
+                return self._context_answer(body)
             return {"context": self._context(body)}
         if path == leg.PATH_GUARD:
             return self._guard(body)
@@ -344,6 +378,16 @@ class ClaudeHarness(Harness):
         answer = self._ask_runner(leg.LINE_AGENTS, "agents")
         return self._judged(answer.get("entries"))
 
+    def recent_turns(self, count: int) -> tuple:
+        """The session's last `count` turns from the runner's messages, each a
+        `(prompt, answer)` pair, oldest first; none when it gives none."""
+        answer = self._ask_runner(leg.LINE_RECENT, "recent turns", count=int(count))
+        turns = answer.get("turns")
+        if not isinstance(turns, list):
+            return ()
+        return tuple((str(t[0]), str(t[1])) for t in turns
+                     if isinstance(t, (list, tuple)) and len(t) >= 2)
+
     def _busy_agents(self, agents: Any) -> bool:
         """What the gate read of the subagents keeps the session busy: its entries, judged,
         hold one pending, running or waiting, or could not be read whole; an older gate's
@@ -354,14 +398,45 @@ class ClaudeHarness(Harness):
         return isinstance(agents, bool) or not isinstance(agents, int) or agents > 0
 
     def _judged(self, entries: Any) -> Agents:
-        """The runner's or the gate's unmapped entries, mapped and judged."""
-        return claude_stale.judge(agents_from_runner(entries, time.time()), self.record_path)
+        """The runner's or the gate's unmapped entries, mapped and judged. With no record
+        path, the lookup by session id runs first (once per id); with none found, the list
+        comes back `judged` False."""
+        listed = agents_from_runner(entries, time.time())
+        record_path = self.record_path
+        judged = claude_stale.judge(listed, record_path)
+        if judged.judged or record_path is not None:
+            return judged
+        found = self._look_up_record()
+        return judged if found is None else claude_stale.judge(listed, found)
+
+    def _look_up_record(self) -> str | None:
+        """The session's record found by its id under Claude Code's folder, taken as the
+        record path when exactly one file matches; None when the lookup ran for this id
+        already, found none or several, or there is no id yet. Logs what it found once."""
+        session_id = self.endpoint.ledger.session_id
+        with self._lock:
+            if not session_id or self._looked_for == session_id:
+                return None
+            self._looked_for = session_id
+        found = find_record(session_id, self.endpoint.env)
+        if len(found) != 1:
+            log.warning("the runner named no transcript for session %s and %d records "
+                        "under Claude Code's folder match its id; its waiting subagents "
+                        "are not judged", session_id, len(found))
+            return None
+        with self._lock:
+            if self.record_path is None:
+                self.record_path = str(found[0])
+            record_path = self.record_path
+        log.info("the runner named no transcript for session %s; its record was found by "
+                 "its id at %s", session_id, record_path)
+        return record_path
 
     def floors_changed(self, values: dict[str, int]) -> None:
         """The core read a floor that changed: the runner gets the whole map."""
         self._lines.write({"op": leg.LINE_FLOORS, "rows": values})
 
-    def _ask_runner(self, op: str, what: str) -> dict:
+    def _ask_runner(self, op: str, what: str, **extra: Any) -> dict:
         """Send the runner a line that asks for a live read and wait `LIVE_WAIT_S` for its
         answer. Raises when the line is closed, the answer is late or it names an error."""
         ask = next(self._asks)
@@ -369,7 +444,7 @@ class ClaudeHarness(Harness):
         with self._lock:
             self._live[ask] = slot
         try:
-            if not self._lines.write({"op": op, "ask": ask}):
+            if not self._lines.write({"op": op, "ask": ask, **extra}):
                 raise OSError("the runner's line is closed")
             if not slot[0].wait(LIVE_WAIT_S):
                 raise TimeoutError(f"the runner did not answer {what} within {LIVE_WAIT_S} s")
@@ -412,11 +487,30 @@ class ClaudeHarness(Harness):
         else:
             line = {"op": leg.LINE_FORK_CONTINUE, "delivery": delivery.id,
                     "agent_id": delivery.agent_id, "text": delivery.text}
+        if delivery.name:
+            line["name"] = delivery.name
+        if delivery.fresh:
+            line["fresh"] = True
+        if delivery.report is not None:
+            line["drop_notice"] = True
+        if delivery.tools:
+            line["tool_list"] = list(delivery.tools)
+        if delivery.model:
+            line["model"] = delivery.model
         if delivery.round_timeout_s is not None:
             line["round_timeout_ms"] = max(1, round(delivery.round_timeout_s * 1000))
         if not self._lines.write(line):
             with self._lock:
                 self._forks.discard(delivery.id)
+            raise OSError("the runner's line is closed")
+
+    def cancel_fork(self, delivery: Delivery) -> None:
+        """Tell the runner to stop a fork whose invocation ended."""
+        if delivery.agent_id is None:
+            return
+        if not self._lines.write({"op": leg.LINE_FORK_CANCEL,
+                                  "delivery": delivery.id,
+                                  "agent_id": delivery.agent_id}):
             raise OSError("the runner's line is closed")
 
     def command(self, request: CommandRequest) -> None:
@@ -502,7 +596,7 @@ class ClaudeHarness(Harness):
 
     # -- reports ------------------------------------------------------------------------
 
-    def report(self, body: dict[str, Any]) -> None:
+    def report(self, body: dict[str, Any]) -> dict[str, Any]:
         kind = body.get("kind")
         if kind not in leg.REPORTS:
             raise leg.BadRequest(f"unknown report kind {kind!r}")
@@ -510,21 +604,32 @@ class ClaudeHarness(Harness):
         with self._lock:
             if isinstance(seq, int) and not isinstance(seq, bool):
                 if seq <= self._last_seq:
-                    return                      # applied already: a resend
+                    return dict(self._report_replies.get(seq, {}))
                 if seq > self._last_seq + 1 and self._window is not None:
                     log.warning("reports %d to %d from the runner were lost; the open "
                                 "submit window fails", self._last_seq + 1, seq - 1)
                     self._close(leg.END_FAIL, "a report from the runner was lost")
                 self._last_seq = seq
-            self._apply(kind, body)
+            answer = self._apply(kind, body) or {}
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                self._report_replies[seq] = answer
+                self._report_replies.move_to_end(seq)
+                while len(self._report_replies) > REPORT_REPLIES_KEPT:
+                    self._report_replies.popitem(last=False)
         self._hand_next()                       # a report may have closed the window
+        return dict(answer)
 
-    def _apply(self, kind: str, body: dict[str, Any]) -> None:
+    def _apply(self, kind: str, body: dict[str, Any]) -> dict[str, Any] | None:
         ep = self.endpoint
         if kind == leg.R_SESSION:
             version = body.get("mod_version")
             if isinstance(version, str):
                 self.mod_version = version
+            # A runner loaded again in a running session sends the path its last ready
+            # named; one never loaded again, or an older one, sends none.
+            record_path = _opt_str(body, "transcript_path")
+            if record_path is not None:
+                self.record_path = record_path
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id = _opt_str(body, "turn_id")
@@ -574,31 +679,44 @@ class ClaudeHarness(Harness):
                 ep.on_steer_held(delivery)
         elif kind == leg.R_COMMAND_DONE:
             self._command_done(body)
-        elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_LOST):
-            self._fork_report(kind, body)
+        elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_RELEASED,
+                      leg.R_FORK_LOST):
+            return self._fork_report(kind, body)
 
-    def _fork_report(self, kind: str, body: dict[str, Any]) -> None:
+    def _fork_report(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         """Under the lock: a `fork.*` report settles the fork delivery it names."""
         ep, delivery = self.endpoint, body.get("delivery")
+        if kind == leg.R_FORK_RELEASED:
+            if isinstance(delivery, str):
+                ep.fork_released(delivery)
+            return {}
         if not isinstance(delivery, str) or delivery not in self._forks:
+            if kind == leg.R_FORK_LOST:
+                agent_id = body.get("agent_id")
+                if isinstance(agent_id, str) and agent_id:
+                    ep.fork_agent_ended(agent_id)
+                    return {}
             log.info("%s for %r, which is no open fork; it changes nothing", kind, delivery)
-            return
+            return ({"fork": {"delivery": delivery, "decision": "retired"}}
+                    if kind == leg.R_FORK_DONE else {})
         if kind == leg.R_FORK_STARTED:
             agent_id = body.get("agent_id")
             if not isinstance(agent_id, str) or not agent_id:
                 raise leg.BadRequest('fork.started needs "agent_id", a non-empty string')
             ep.fork_started(delivery, agent_id)
-            return
+            return {}
         self._forks.discard(delivery)
         if kind == leg.R_FORK_DONE:
             answer = body.get("answer")
-            ep.fork_ended(delivery, answer if isinstance(answer, str) and answer else None,
-                          outcome=_outcome(body))
-            return
+            decision = ep.fork_ended(
+                delivery, answer if isinstance(answer, str) and answer else None,
+                outcome=_outcome(body), defer_retry=True)
+            return {"fork": {"delivery": delivery, "decision": decision}}
         reason = _opt_str(body, "reason") or "the runner gave no reason"
         if not reason.startswith((LOST_DENIED, LOST_GONE)):
             reason = f"{LOST_GONE}: {reason}"
         ep.lost(delivery, reason)
+        return {}
 
     def _learn(self, session_id: str | None) -> None:
         if not session_id:
@@ -629,7 +747,8 @@ class ClaudeHarness(Harness):
                 self.record_path = record_path
             self._learn(session_id)
             # The new table reaches the runner before the session's first call can.
-            self._lines.write({"op": leg.LINE_GUARDS, "table": self._table()})
+            table, health = load_table(self.guards)
+            self._lines.write({"op": leg.LINE_GUARDS, "table": table, **health})
             if source == "clear":
                 self._clear_ran(session_id)
             context = self.endpoint.ready(source, session_id)
@@ -647,6 +766,71 @@ class ClaudeHarness(Harness):
                                         opens=opens if isinstance(opens, bool) else None)
         raise leg.BadRequest(f"unknown context event {event!r}")
 
+    def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Start one context ask or poll it, without holding one HTTP request too long."""
+        ask = body.get("ask")
+        if "cancel" in body:
+            if body.get("cancel") is not True:
+                raise leg.BadRequest('a context cancellation needs "cancel": true')
+            if isinstance(ask, bool) or not isinstance(ask, int):
+                raise leg.BadRequest('a context cancellation needs "ask", a whole number')
+            with self._lock:
+                cancelled = self._context_tasks.pop(ask, None) is not None
+            return {"cancelled": cancelled}
+        if ask is None:
+            ask = next(self._context_ids)
+            task = _ContextTask()
+            with self._lock:
+                self._context_tasks[ask] = task
+
+            abandon_ms = body.get("abandon_ms")
+            if isinstance(abandon_ms, bool) or (abandon_ms is not None
+                                                and (not isinstance(abandon_ms, int)
+                                                     or abandon_ms < 0)):
+                with self._lock:
+                    self._context_tasks.pop(ask, None)
+                raise leg.BadRequest('a context ask needs "abandon_ms", a non-negative '
+                                     'whole number')
+
+            if abandon_ms is not None:
+                def abandon() -> None:
+                    with self._lock:
+                        if self._context_tasks.get(ask) is task:
+                            self._context_tasks.pop(ask, None)
+
+                timer = threading.Timer(abandon_ms / 1000, abandon)
+                timer.daemon = True
+                timer.start()
+
+            def answer() -> None:
+                try:
+                    task.context = self._context(body)
+                except Exception as exc:  # noqa: BLE001 -- returned on the polling request
+                    task.error = exc
+                finally:
+                    task.done.set()
+
+            threading.Thread(target=answer, daemon=True,
+                             name=f"turns-context-{ask}").start()
+        elif isinstance(ask, bool) or not isinstance(ask, int):
+            raise leg.BadRequest('a context poll needs "ask", a whole number')
+        else:
+            with self._lock:
+                task = self._context_tasks.get(ask)
+            if task is None:
+                raise leg.BadRequest(f"unknown context ask {ask}")
+        wait_ms = body.get("wait_ms", 0)
+        if isinstance(wait_ms, bool) or not isinstance(wait_ms, int) or wait_ms < 0:
+            raise leg.BadRequest('a context ask needs "wait_ms", a non-negative whole number')
+        task.done.wait(min(wait_ms, CONTEXT_WAIT_MS) / 1000)
+        if not task.done.is_set():
+            return {"ask": ask, "pending": True}
+        with self._lock:
+            self._context_tasks.pop(ask, None)
+        if task.error is not None:
+            raise task.error
+        return {"context": task.context}
+
     def _prompt_delivery(self, origin: str | None) -> str | None:
         """The delivery a prompt with `origin` is: the open window's, once the gate
         admitted its prompt, for a prompt with no origin (the runner's own submits reach
@@ -661,35 +845,11 @@ class ClaudeHarness(Harness):
         """`/ask/guard`: judge one tool call, or at `step` `ask` one permission ask, by the
         guards the runner names. Holds this request's thread until the largest named
         deadline at most."""
-        call, ids = body.get("call"), body.get("guards")
-        if not isinstance(call, dict) or not isinstance(call.get("tool"), str) \
-                or not call["tool"]:
-            raise leg.BadRequest('needs "call" with a "tool"')
-        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-            raise leg.BadRequest('needs "guards", a list of guard ids')
-        given = call.get("input")
-        if given is not None and not isinstance(given, dict):
-            raise leg.BadRequest('"input" must be an object')
-        step = body.get("step", "call")
-        if step not in ("call", "ask"):
-            raise leg.BadRequest('"step" must be "call" or "ask"')
         ep = self.endpoint
-        record_path = self.record_path
-        mode = None
-        if step == "ask":
-            record_path = _opt_str(call, "transcript_path") or record_path
-            mode = _opt_str(call, "permission_mode")
-        tc = ToolCall(self.name, ep.ledger.session_id, _opt_str(call, "agentId"),
-                      call["tool"], _opt_str(call, "tool_use_id"), dict(given or {}),
-                      self._call_cwd(call), record_path, ep.env,
-                      prompts_of(call.get("prompts")), mode)
+        tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
+                                  record_path=self.record_path, env=ep.env,
+                                  launch_cwd=self.cwd)
         return self.guards.ask(tc, ids, step).to_leg()
-
-    def _call_cwd(self, call: dict[str, Any]) -> str:
-        """The directory a call runs in: the ask's `cwd` when it is an absolute path, else
-        the launch directory. A shell `cd` moves the first and never the second."""
-        cwd = _opt_str(call, "cwd")
-        return cwd if cwd is not None and os.path.isabs(cwd) else self.cwd
 
     def _after_tool(self, body: dict[str, Any]) -> str | None:
         """`/ask/after-tool`: ask the rows the runner names about one call that ran.
@@ -831,6 +991,45 @@ class ClaudeHarness(Harness):
             ep.command_settled(request.id, Failed(reason))
 
 
+def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Load `guards`' table again and record its facts (`guards.seen`): what is configured
+    on. Returns the table in the leg's form and the fields that ride with it: `guards_ok`,
+    whether turns' config read, and `stand_in`, the facts whose stand-ins apply. A table
+    made while turns' config didn't read is not recorded: nothing says what the list
+    holds, and the record before it stands. Never raises for the record."""
+    table = guards.reload()
+    guards.record_facts()
+    return table, {"guards_ok": guards.config_ok, "stand_in": list(guards.stand_in)}
+
+
+def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
+              env: dict[str, str], launch_cwd: str) -> tuple[ToolCall, list[str], str]:
+    """An `/ask/guard` body as the call to judge, the guard ids named, and the step.
+    The call's `transcript_path` is its record path, else `record_path`. The call runs in
+    its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd` moves the
+    first and never the second. Raises `leg.BadRequest` for a body that is not an ask."""
+    call, ids = body.get("call"), body.get("guards")
+    if not isinstance(call, dict) or not isinstance(call.get("tool"), str) \
+            or not call["tool"]:
+        raise leg.BadRequest('needs "call" with a "tool"')
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise leg.BadRequest('needs "guards", a list of guard ids')
+    given = call.get("input")
+    if given is not None and not isinstance(given, dict):
+        raise leg.BadRequest('"input" must be an object')
+    step = body.get("step", "call")
+    if step not in ("call", "ask"):
+        raise leg.BadRequest('"step" must be "call" or "ask"')
+    record_path = _opt_str(call, "transcript_path") or record_path
+    mode = _opt_str(call, "permission_mode") if step == "ask" else None
+    cwd = _opt_str(call, "cwd")
+    tc = ToolCall(ClaudeHarness.name, session_id, _opt_str(call, "agentId"), call["tool"],
+                  _opt_str(call, "tool_use_id"), dict(given or {}),
+                  cwd if cwd is not None and os.path.isabs(cwd) else launch_cwd,
+                  record_path, env, prompts_of(call.get("prompts")), mode)
+    return tc, ids, step
+
+
 def _drop(reason: str, kind: str | None) -> dict[str, Any]:
     """A `/gate/entry` drop: the reason, and the one line the person sees, which the runner
     reads the reason back from."""
@@ -901,6 +1100,29 @@ def agents_from_runner(entries: Any, at: float) -> Agents:
     return Agents(tuple(out), complete, at)
 
 
+def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[Path]:
+    """Every file `<Claude Code's folder>/projects/<folder>/<session_id>.jsonl`, the folder
+    `moxi.paths.claude_home` places from `env`. Empty when the folder can't be placed or
+    read, or the id could name a path of its own."""
+    name = f"{session_id}.jsonl"
+    if Path(name).name != name or name.startswith("."):
+        return []
+    try:
+        projects_dir = paths.claude_home(env) / "projects"
+        project_dirs = sorted(projects_dir.iterdir())
+    except (LookupError, OSError):
+        return []
+    found: list[Path] = []
+    for project_dir in project_dirs:
+        candidate = project_dir / name
+        try:
+            if candidate.is_file():
+                found.append(candidate)
+        except OSError:
+            continue
+    return found
+
+
 def _opt_str(body: dict[str, Any], key: str) -> str | None:
     value = body.get(key)
     return value if isinstance(value, str) and value else None
@@ -923,6 +1145,95 @@ def _stop_facts(body: dict[str, Any]) -> StopFacts:
         task_types=tuple(t for t in tasks if isinstance(t, str))
         if isinstance(tasks, list) else None,
         crons=crons if isinstance(crons, int) and not isinstance(crons, bool) else None)
+
+
+# -- guards only ------------------------------------------------------------------------
+
+
+class GuardsOnly:
+    """The endpoint of a session nobody attends: the guards' half alone (`--guards-only`).
+
+    It loads the guards that are on once, at its first line, with nobody watching, and
+    answers `/ask/guard` on `mod.sock`. A `/report` is answered and changes nothing but the
+    session id a `session` report names, which the guards' calls carry; every other path
+    but the leg's own `/hook-times` is refused. With no `guards` given it makes its runner
+    with `watched` false."""
+
+    name = ClaudeHarness.name
+
+    def __init__(self, out: BinaryIO, *, env: dict[str, str] | None = None,
+                 cwd: str | None = None, guards: GuardRunner | None = None,
+                 seen_path: str | os.PathLike | None = None, on_end=None):
+        self.env: dict[str, str] = dict(os.environ if env is None else env)
+        self.cwd = os.getcwd() if cwd is None else cwd
+        self.guards = guards if guards is not None \
+            else GuardRunner(self.name, env=self.env, watched=False)
+        if seen_path is not None:
+            self.guards.seen_path = Path(seen_path)
+        elif self.guards.seen_path is None:
+            self.guards.seen_path = guards_seen.record_path(self.env)
+        #: The session's id, once a `session` report names it.
+        self.session_id: str | None = None
+        self.server: leg.LegServer | None = None
+        #: The directory `mod.sock` was made in by `make_dir`, removed at `close`.
+        self.endpoint_dir: Path | None = None
+        self._lines = leg.LineWriter(out, on_broken=on_end)
+
+    def make_dir(self) -> Path:
+        """Make a directory of its own (0700) under version 2's root, named as an
+        endpoint's: it holds no `hello.json`, so no caller finds it."""
+        from moxi.paths import Layout
+
+        from . import config as turns_config
+        from . import protocol
+
+        root = protocol.v2_root(Layout(turns_config.MODULE).runtime_dir(self.env,
+                                                                        create=True))
+        root.mkdir(mode=0o700, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(root, 0o700)
+        endpoint_dir = root / protocol.endpoint_name(self.name, secrets.token_hex(6))
+        endpoint_dir.mkdir(mode=0o700)
+        os.chmod(endpoint_dir, 0o700)
+        self.endpoint_dir = endpoint_dir
+        return endpoint_dir
+
+    def serve(self, path: str) -> None:
+        """Listen on `mod.sock` at `path`."""
+        self.server = leg.LegServer(path, self.handle).start()
+        os.chmod(path, 0o600)
+
+    def first_line(self) -> bool:
+        from .endpoint import package_version
+
+        table, health = load_table(self.guards)
+        return self._lines.write({
+            "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
+            "endpoint_version": package_version(), "pid": os.getpid(), "guards": table,
+            **health})
+
+    def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if path == leg.PATH_GUARD:
+            tc, ids, step = guard_ask(body, session_id=self.session_id, record_path=None,
+                                      env=self.env, launch_cwd=self.cwd)
+            return self.guards.ask(tc, ids, step).to_leg()
+        if path == leg.PATH_REPORT:
+            if body.get("kind") == leg.R_SESSION:
+                self.session_id = _opt_str(body, "session_id") or self.session_id
+            return {}
+        raise leg.BadRequest(f"{path} is not served by a guards-only endpoint")
+
+    def close(self) -> None:
+        self.guards.close()
+        if self.server is not None:
+            with contextlib.suppress(OSError):
+                self.server.close()
+            with contextlib.suppress(OSError):
+                os.unlink(self.server.path)
+        if self.endpoint_dir is not None:
+            from . import protocol
+
+            protocol.remove_endpoint_dir(self.endpoint_dir)
 
 
 # -- the process ------------------------------------------------------------------------
@@ -991,7 +1302,14 @@ def mod_sock_path(ep) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`moxi-turns-endpoint`: spawned by the runner, never typed by a person."""
+    """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
+    `--guards-only` it runs as `GuardsOnly`."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
+    parser.add_argument("--guards-only", action="store_true",
+                        help="serve the guards alone, for a session nobody attends")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -1006,6 +1324,8 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: life.end("SIGTERM: Claude Code ended the "
                                                       "endpoint"))
     ppid = os.getppid()
+    if args.guards_only:
+        return _guards_only(leg_out, life, ppid)
     harness = ClaudeHarness(leg_out, pid=ppid, on_end=life.end)
 
     from moxi.config import ConfigError
@@ -1042,6 +1362,30 @@ def main(argv: list[str] | None = None) -> int:
             life.end(f"cannot open the endpoint socket: {exc}")
     life.wait()
     ep.stop(life.reason or "the endpoint ended")
+    return 0
+
+
+
+def _guards_only(leg_out: BinaryIO, life: Life, ppid: int) -> int:
+    """The guards-only endpoint's life: its first line, `/ask/guard`, then its end."""
+    harness = GuardsOnly(leg_out, on_end=life.end)
+    sock: str | None = None
+    try:
+        from . import protocol
+
+        sock = protocol.endpoint_socket(harness.make_dir(), protocol.MOD_SOCK)
+        harness.serve(sock)
+    except OSError as exc:
+        log.error("cannot listen on %s: %s", sock or "mod.sock", exc)
+        leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
+                                       "error": f"mod.sock: {exc}"})
+        harness.close()
+        return 2
+    life.watch_parent(ppid)
+    harness.first_line()
+    life.wait()
+    harness.close()
+    log.info("guards-only endpoint ended: %s", life.reason or "the endpoint ended")
     return 0
 
 

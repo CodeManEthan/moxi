@@ -27,7 +27,7 @@ def test_the_defaults_put_the_loadout_dir_in_loadouts_data_dir():
     assert machine.backups_keep == 10
     assert machine.project_dirs == {
         "claude": {"skills": ".claude/skills", "agents": ".claude/agents"},
-        "codex": {"skills": ".agents/skills", "agents": ".codex/agents"},
+        "codex": {"skills": ".codex/skills", "agents": ".codex/agents"},
         "opencode": {"skills": ".opencode/skills", "agents": ".opencode/agents"},
     }
 
@@ -45,7 +45,7 @@ def test_project_dirs_change_only_what_the_file_names():
     write_config('[project_folders.codex]\nagents = "codex/agents"\n'
                  '[project_folders.other]\nskills = "other/skills"\n')
     project_dirs = settings.read().project_dirs
-    assert project_dirs["codex"] == {"skills": ".agents/skills", "agents": "codex/agents"}
+    assert project_dirs["codex"] == {"skills": ".codex/skills", "agents": "codex/agents"}
     assert project_dirs["claude"] == settings.default_dirs()["claude"]
     assert project_dirs["other"] == {"skills": "other/skills"}
 

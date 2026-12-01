@@ -3,7 +3,7 @@
 // `/api/terms?by=agent` and `/api/session`, each with the query its row was read with plus
 // the session, so its figures add up to the row; a session the address named is read over
 // no range and under no filter, so its row shows the session's whole figures. The restart
-// point is read for the model of the session's newest request once the requests answer.
+// point is read with them, for the session's main reader over all its requests.
 // A line whose fact no answer carries is not in the model; a read still out puts one
 // `Reading…` in the place of the first line it fills.
 
@@ -12,18 +12,19 @@ import { costWords, countWords, sumRows } from "./cost-model.ts";
 import { dayPart, LOCAL, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
-  AgentRow, Context, Report, RequestRow, RequestsTotal, RestartPoint, SessionRef, SessionRow, TermsRow, TermsTotal,
+  AgentRow, Context, Report, RequestRow, RequestsTotal, RestartPoint, SessionMark, SessionRef, SessionRow, TermsRow,
+  TermsTotal,
 } from "./feed.ts";
 import { stateKeys } from "./filter-model.ts";
 import type { PageState } from "./filter-model.ts";
 import { percentWords } from "./limits-model.ts";
+import { highestPassed, LAST_MARK, markName } from "./marks-model.ts";
 import type { ListDays } from "./sessions-model.ts";
 import { KINDS, kindSum } from "./terms-model.ts";
 import { fmtCost, readout, REQUEST_CLASSES, requestNotes, TERM_CLASSES, tierPrice, UNKNOWN_MODEL } from "./views.ts";
 
 export const OPEN_IN_SESSIONS = "Open in Sessions";
 export const COPY_ID = "Copy id";
-export const PAST_IT = "this session is past it";
 export const LABELS = {
   requests: "Requests", context: "Context", went: "Went to", subagents: "Subagents", session: "Session",
   restart: "Restart point",
@@ -55,9 +56,9 @@ export function openedPaths(id: string, keys: Keys): OpenedPaths {
   };
 }
 
-/** The restart point's read for one model. */
-export function restartPath(model: string): string {
-  return `api/restart-point?${new URLSearchParams([["model", model]]).toString()}`;
+/** The restart point's read for one session's main reader. */
+export function restartPath(harness: string, id: string): string {
+  return `api/restart-point?${new URLSearchParams([["harness", harness], ["session", id]]).toString()}`;
 }
 
 /** The model of the session's newest request, as the index holds it; null with none. */
@@ -212,12 +213,20 @@ export function sessionLine(harness: string, model: string | null, started: numb
   return parts;
 }
 
-/** `101k tokens for opus`, then ` · this session is past it` in the text colour when the
- * last request's context is at or over it; null when the measure gives no point. */
-export function restartLine(point: RestartPoint, model: string, context: number | null): Part[] | null {
-  if (point.tokens === null) return null;
-  const parts = [dim(`${kWords(point.tokens)} tokens for ${model}`)];
-  if (context !== null && context >= point.tokens) parts.push(plain(` · ${PAST_IT}`));
+/** The first mark, which the line gives without its name. */
+const FIRST_MARK = "1x";
+
+/** `115k · 1.5x 220k · 2x 292k for this session`, then, in the text colour, ` · past 1x`,
+ * ` · past 1.5x` or ` · past 2x`, naming the highest mark the last request's context is at
+ * or over; null when the point gives no first mark. */
+export function restartLine(point: RestartPoint, context: number | null): Part[] | null {
+  const marks = point.marks.flatMap((mark) => (mark.tokens === null ? [] : [{ name: mark.mark, tokens: mark.tokens }]));
+  if (marks.length === 0 || marks[0].name !== FIRST_MARK) return null;
+  const words = marks.map((mark, i) => (i === 0 ? kWords(mark.tokens) : `${mark.name} ${kWords(mark.tokens)}`));
+  const parts = [dim(`${words.join(" · ")} for this session`)];
+  const passed = context === null ? [] : marks.filter((mark) => context >= mark.tokens);
+  const top = passed[passed.length - 1];
+  if (top !== undefined) parts.push(plain(` · past ${top.name}`));
   return parts;
 }
 
@@ -269,11 +278,11 @@ export function openedSession(facts: OpenedFacts, clock: Clock = LOCAL): OpenedS
                                 facts.effort ?? null));
   }
   const restart = facts.restart;
-  if (restart !== null && model !== null) {
+  if (restart !== null) {
     if (restart.value === null) {
       if (restart.loading) reading("restart");
     } else {
-      line("restart", restartLine(restart.value, model, lastContext(session, rows)));
+      line("restart", restartLine(restart.value, lastContext(session, rows)));
     }
   }
   const notes = requests === null ? [] : requestNotes(rows, requests.total);
@@ -346,6 +355,7 @@ export function placedRow(report: Report<AgentRow> | null, requests: RequestRow[
     cwd: ref.folder, project: null, models,
     first_ts: firsts.length ? Math.min(...firsts) : null, last_ts: lasts.length ? Math.max(...lasts) : null,
     turns: 0, subagent_share: null, context: report.context ?? null,
+    marks: report.marks ?? [], marks_reason: report.marks_reason ?? null,
   };
 }
 
@@ -358,6 +368,17 @@ export function placedRow(report: Report<AgentRow> | null, requests: RequestRow[
 export const SESSION_CHART = { height: 158, left: 46, right: 58, gap: 6, margin: 2, barTop: 8, barBase: 50,
                                contextTop: 78, contextBase: 136, labels: 152, barWidth: 3 };
 
+/** A chart's sizes, in px: `SESSION_CHART`'s, or a taller set a tab of its own draws. */
+export type ChartShape = typeof SESSION_CHART;
+
+/** The scales two charts share when they are drawn side by side: the seconds the time
+ * axis spans from each one's first request, the tallest bar's value and the most context. */
+export interface ChartScale {
+  seconds: number;
+  top: number;
+  context: number;
+}
+
 /** The band name under the bars' axis. */
 export const BARS_NAME = "a request";
 /** The band name at the window's level. */
@@ -367,6 +388,8 @@ export const WINDOW_NAME = "window";
 export type TextWidth = (text: string) => number;
 
 export interface SessionChart {
+  /** The sizes it is drawn at. */
+  shape: ChartShape;
   width: number;
   /** Where the plot ends; the band names sit `SESSION_CHART.gap` after it. */
   end: number;
@@ -379,11 +402,22 @@ export interface SessionChart {
   /** The window each request ran against, stepping where it changes; the last level and
    * its size at the left. Null when no request knows its window. */
   window: { d: string; y: number; words: string } | null;
+  /** The context band's top value at its left, where no window line stands for it: on a
+   * shared scale whose top is under the window. */
+  ceiling: { y: number; words: string } | null;
   line: string;
   /** The last request's context, its size at the right. */
   dot: { x: number; y: number; words: string } | null;
   /** The start of each turn, with two turns or more. */
   turns: number[];
+  /** The session's own restart marks within the context band, a line each across the
+   * plot: its level, its words at the right (`1× 116k`, `2× mark 279k`) at `labelY`, kept
+   * clear of the other words there, and `warn` for the 2× mark. */
+  marks: { mark: string; y: number; words: string; labelY: number; warn: boolean }[];
+  /** Where the context last went over the highest mark its last request is at or over, and
+   * `passed 2×` naming that mark, its words ending before the point, or after it where
+   * they would pass the chart's left edge; null with none passed. */
+  crossing: { x: number; y: number; words: string; warn: boolean; anchor: "start" | "end"; labelX: number } | null;
   compactions: { x: number; title: string; label: string; anchor: "start" | "end"; labelX: number }[];
   labels: { x: number; text: string; anchor: "start" | "middle" | "end" }[];
 }
@@ -395,44 +429,61 @@ export interface SessionChart {
  * missing. Null with no request. `textWidth` measures the words placed after the plot,
  * so the plot ends where the widest of them still fits, and a compaction's word turns to
  * end at its line where it would pass the plot's end.
+ *
+ * With `scale` the chart is one of two on shared scales: its time axis is hours since its
+ * own first request, `0 h` to the scale's span; its bars are measured against the scale's
+ * top and its context against the scale's context, and the window line is drawn only
+ * where it is under that.
+ *
+ * `marks` are the session's own restart marks: each within the context band is a line
+ * across the plot, and the crossing of the highest one the last request is at or over is
+ * marked `passed 2×` where the context last went over it.
  */
 export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure: "cost" | "tokens", width: number,
-                             textWidth: TextWidth, today: string | null, clock: Clock = LOCAL): SessionChart | null {
+                             textWidth: TextWidth, today: string | null, clock: Clock = LOCAL,
+                             shape: ChartShape = SESSION_CHART, scale: ChartScale | null = null,
+                             marks: readonly SessionMark[] = []): SessionChart | null {
   const rows = report.rows;
   if (rows.length === 0) return null;
-  const S = SESSION_CHART;
+  const S = shape;
   const left = S.left;
   // The context band reaches the window, or the largest context when that is over it.
   const shown = rows.map((row) => (row.context !== null && !row.synthetic ? row.context : null));
-  const levels = rows.map((row) => (row.window !== null && row.window > 0 ? row.window : null));
+  const levels = rows.map((row) => (row.window !== null && row.window > 0
+    && (scale === null || row.window <= scale.context) ? row.window : null));
   const windows = levels.filter((w): w is number => w !== null);
   const windowSize = windows.length ? windows[windows.length - 1] : null;
   let lastShown = -1;
   shown.forEach((c, i) => { if (c !== null) lastShown = i; });
   const lastWords = lastShown < 0 ? null : kWords(shown[lastShown] as number);
-  const after = [BARS_NAME, ...(windowSize === null ? [] : [WINDOW_NAME]), ...(lastWords === null ? [] : [lastWords])];
+  const most = Math.max(...windows, ...shown.map((c) => c ?? 0), scale?.context ?? 0);
+  const within = marks.filter((mark) => mark.tokens > 0 && mark.tokens <= most);
+  const markWords = within.map((mark) => `${markName(mark.mark)}${mark.mark === LAST_MARK ? " mark" : ""} ${kWords(mark.tokens)}`);
+  const after = [BARS_NAME, ...(windowSize === null ? [] : [WINDOW_NAME]), ...(lastWords === null ? [] : [lastWords]),
+                 ...markWords];
   const right = Math.max(S.right, S.gap + Math.max(...after.map(textWidth)) + S.margin);
   const end = Math.max(left + 40, width - right);
   const span = end - left;
   const times = rows.map((row) => row.ts);
   const t0 = Math.min(...times.map((ts) => ts ?? Infinity));
   const t1 = Math.max(...times.map((ts) => ts ?? -Infinity));
-  const timed = times.every((ts) => ts !== null) && t1 > t0;
-  const xs = rows.map((row, i) => (timed ? left + (((row.ts as number) - t0) / (t1 - t0)) * span
+  const timed = times.every((ts) => ts !== null) && (t1 > t0 || (scale !== null && scale.seconds > 0));
+  const across = scale === null ? t1 - t0 : Math.max(scale.seconds, t1 - t0);
+  const xs = rows.map((row, i) => (timed ? left + (((row.ts as number) - t0) / across) * span
     : left + (rows.length === 1 ? span / 2 : (i / (rows.length - 1)) * span)));
   const value = (row: RequestRow): number => (measure === "cost" ? Math.max(0, row.cost ?? 0)
     : REQUEST_CLASSES.reduce((sum, [key]) => sum + Math.max(0, row[key]), 0));
   const values = rows.map(value);
-  const top = Math.max(...values);
+  const own = Math.max(...values);
+  const top = scale === null ? own : Math.max(scale.top, own);
   const barWidth = Math.min(S.barWidth, Math.max(1, (span / rows.length) * 0.8));
-  const dearest = top > 0 ? values.indexOf(top) : -1;
+  const dearest = own > 0 ? values.indexOf(own) : -1;
   const bars = rows.map((row, i) => {
     const height = top > 0 ? (values[i] / top) * (S.barBase - S.barTop) : 0;
     return { n: row.n, x: xs[i] - barWidth / 2, y: S.barBase - height, height, width: barWidth, dearest: i === dearest };
   });
   const gap = rows.length > 1 ? Math.max(4, Math.min(24, span / rows.length)) : 24;
   const hits = rows.map((row, i) => ({ n: row.n, x: xs[i] - gap / 2, width: gap, title: readout(row) }));
-  const most = Math.max(...windows, ...shown.map((c) => c ?? 0));
   const cy = (tokens: number): number => S.contextBase - (most > 0 ? (tokens / most) : 0) * (S.contextBase - S.contextTop);
   let windowLine = "";
   let level: number | null = null;
@@ -459,6 +510,30 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
     drawing = true;
   });
   const dot = lastWords === null ? null : { x: xs[lastShown], y: cy(shown[lastShown] as number), words: lastWords };
+  const taken = [...(windowSize === null ? [] : [round(cy(windowSize))]), ...(dot === null ? [] : [dot.y])];
+  const markLines = within.map((mark, i) => {
+    const y = round(cy(mark.tokens) + 0.5);
+    const labelY = clearOf(y, taken, S.contextTop - 4, S.contextBase + 4);
+    taken.push(labelY);
+    return { mark: mark.mark, y, words: markWords[i], labelY, warn: mark.mark === LAST_MARK };
+  });
+  const passed = lastShown < 0 ? null : highestPassed(marks, shown[lastShown]);
+  let crossing: SessionChart["crossing"] = null;
+  if (passed !== null) {
+    // The run of requests at or over the mark that the last one ends: where it starts.
+    let at = lastShown;
+    for (let i = lastShown - 1; i >= 0; i -= 1) {
+      const c = shown[i];
+      if (c === null) continue;
+      if (c < passed.tokens) break;
+      at = i;
+    }
+    const x = round(xs[at]);
+    const words = `passed ${markName(passed.mark)}`;
+    const fits = x - 6 - textWidth(words) >= 0;
+    crossing = { x, y: round(cy(shown[at] as number)), words, warn: passed.mark === LAST_MARK,
+                 anchor: fits ? "end" : "start", labelX: fits ? x - 6 : x + 6 };
+  }
   const turns = (report.total.turns ?? 0) >= 2
     ? rows.flatMap((row, i) => (row.turn_start && i > 0 ? [round((xs[i - 1] + xs[i]) / 2)] : [])) : [];
   const at = (n: number): number => {
@@ -475,14 +550,43 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
              anchor: fits ? "start" as const : "end" as const, labelX: fits ? x + 3 : x - 3 };
   });
   return {
-    width, end, aria: measure === "cost" ? "Cost of each request, and the context each one sent, over the session"
+    shape, width, end, aria: measure === "cost" ? "Cost of each request, and the context each one sent, over the session"
       : "Tokens of each request, and the context each one sent, over the session",
     top: measure === "cost" ? fmtCost(top) : kWords(top),
     bars, hits,
     window: windowSize === null ? null : { d: windowLine, y: round(cy(windowSize)), words: kWords(windowSize) },
-    line, dot, turns, compactions,
-    labels: timed ? timeLabels(t0, t1, left, end, today, clock) : [],
+    ceiling: scale === null || windowSize !== null || !(most > 0) ? null : { y: round(cy(most)), words: kWords(most) },
+    line, dot, turns, marks: markLines, crossing, compactions,
+    labels: !timed ? [] : scale === null ? timeLabels(t0, t1, left, end, today, clock) : hourLabels(across, left, end),
   };
+}
+
+/** The words' height on the chart, in px: a word's level kept at least this far from another's. */
+const WORD_GAP = 11;
+
+/** The level nearest `y` that is at least `WORD_GAP` from every level of `taken`, within
+ * `low` to `high`; `y` itself when none is. */
+function clearOf(y: number, taken: readonly number[], low: number, high: number): number {
+  const free = (at: number): boolean => taken.every((other) => Math.abs(other - at) >= WORD_GAP);
+  if (free(y)) return y;
+  let best: number | null = null;
+  for (let at = low; at <= high; at += 0.5) {
+    if (free(at) && (best === null || Math.abs(at - y) < Math.abs(best - y))) best = at;
+  }
+  return best === null ? y : round(best);
+}
+
+/** A shared time axis' words: `0 h` at its start, then every hour, or every second hour
+ * past six, up to the span. */
+function hourLabels(seconds: number, left: number, end: number): SessionChart["labels"] {
+  const hours = Math.max(1, Math.ceil(seconds / 3600 - 1e-9));
+  const step = hours <= 6 ? 1 : hours <= 12 ? 2 : Math.ceil(hours / 6);
+  const out: SessionChart["labels"] = [];
+  for (let h = 0; h * 3600 <= seconds + 1e-9; h += step) {
+    out.push({ x: round(left + ((h * 3600) / seconds) * (end - left)), text: `${h} h`,
+               anchor: h === 0 ? "start" : "middle" });
+  }
+  return out;
 }
 
 /** The time axis' words: the first and last request's times at its ends, and whole hours

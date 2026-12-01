@@ -179,7 +179,8 @@ class Slot:
     window. `label` is the last launch's label while its run pane is there. `created`
     is None, and `launchable` False, for a session with no registry row. `crashed` is
     whether the last run was going when its tmux server went down (see `runs.crashed`);
-    it is read, never acted on, by slots.
+    it is read, never acted on, by slots. `home_runs_shell` says the one home pane is
+    running the shell it started with, or has died.
     """
 
     number: int
@@ -198,6 +199,7 @@ class Slot:
     last: Last | None
     created: float | None
     crashed: bool = False
+    home_runs_shell: bool = False
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -265,7 +267,9 @@ class Placed:
     `exec_line` saying why (`failed: cwd: ...`, `not taken`, `trampoline died`, ...);
     `unconfirmed` when the launch was taken but no verdict came within the bound.
     `dead_status` is the run pane's exit status when it had already died at the
-    verdict (a command that ran and ended, or one that failed), else None."""
+    verdict (a command that ran and ended, or one that failed), else None. `made_new` is
+    True when this start added a new slot number to make room for the launch, and False
+    when it took a registered slot (made again when it was missing) or was a respawn."""
 
     slot: int
     pane_id: str
@@ -273,6 +277,7 @@ class Placed:
     exec: str
     exec_line: str
     dead_status: int | None = None
+    made_new: bool = field(default=False, kw_only=True)
 
     def to_json(self) -> dict:
         return asdict(self)

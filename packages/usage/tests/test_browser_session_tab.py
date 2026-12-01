@@ -1,0 +1,172 @@
+"""A session's own tab and Compare on usage's page in a browser, through a real shell that
+starts usage's real page server: the tab's head (name, cost, project, models, span and
+requests), its acts, the chart of its requests and the restart line, what its cost went to,
+its subagents' map with a cell opening that subagent's requests and its rows, and the
+table; then Compare, both sessions side by side with their charts and `On one scale`, the
+larger figure of each row in bold, a side's name opening its own tab.
+
+The shell is `tab_shells`' (see there for what it holds): `fix the tests` has two
+subagents, `tidy the notes` none. No test changes what it holds, so the tests hold under
+pytest-xdist in any order.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+
+import pytest
+from playwright.sync_api import expect
+
+from tab_shells import DEAREST, SECOND, SESSIONS, open_tab, seed_shell, view_of
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="usage's page is checked in a browser on Linux; the "
+                                        "Windows and macOS runs are owed")]
+
+TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
+MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
+SESSION_ROUTE = f"sessions/claude/{DEAREST}"
+COMPARE_ROUTE = f"compare/claude/{DEAREST}/claude/{SECOND}"
+
+
+@pytest.fixture(scope="module")
+def shell(ui_shells, ui_shell_options):
+    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+
+
+@pytest.fixture
+def page(shell, ui_contexts):
+    return ui_contexts(shell).pages[0]
+
+
+def session_tab(page, route: str = SESSION_ROUTE):
+    panel = open_tab(page, route)
+    tab = view_of(panel).locator("[data-part=session-tab]")
+    expect(tab.locator("[data-part=agent-map]")).to_be_visible()
+    return panel, tab
+
+
+def compare(page):
+    panel = open_tab(page, COMPARE_ROUTE)
+    cmp = view_of(panel).locator("[data-part=compare]")
+    expect(cmp.locator("[data-part=one-scale] tbody tr").first).to_be_visible()
+    return panel, cmp
+
+
+# --- a session's tab ---------------------------------------------------------------------------
+
+def test_the_head_names_the_session_its_cost_and_its_span(page):
+    panel, tab = session_tab(page)
+    expect(panel.get_by_role("tab", name="fix the tests")).to_have_attribute("aria-selected", "true")
+    expect(tab).to_have_attribute("data-session", f"claude/{DEAREST}")
+    expect(tab.get_by_role("heading", name="fix the tests")).to_be_visible()
+    expect(tab.locator("[data-part=session-meta]")).to_have_text(re.compile(
+        rf"^proj-a · claude-sonnet-4-5, claude-haiku-4-5 · today {TIME} to {TIME} \(\d+ m\) · "
+        r"10 requests, 6 by the main agent$"))
+    expect(tab.locator("[data-part=session-cost]")).to_have_text(re.compile(rf"^{MONEY}$"))
+    expect(tab.get_by_role("button", name="Compare with…")).to_be_visible()
+    expect(tab.get_by_role("link", name="Open in Sessions")).to_have_attribute(
+        "href", re.compile(r"^/m/sessions/"))
+
+
+def test_the_chart_of_its_requests_and_the_restart_line(page):
+    _panel, tab = session_tab(page)
+    expect(tab.locator(".sh b").first).to_have_text("Each request, and the context it carried")
+    expect(tab.locator("[data-part=restart]")).to_have_text(
+        re.compile(r"^Restart point \d+k · 1\.5x \d+k · 2x \d+k for this session$"))
+
+
+def test_what_the_cost_went_to_by_class(page):
+    _panel, tab = session_tab(page)
+    went = tab.locator("[data-part=went]")
+    expect(went.locator(".sh")).to_have_text("Went to")
+    expect(went.locator("li span:not(.n)")).to_contain_text(["Output", "Cache reads", "Input"])
+    expect(went.locator("li[data-class] .n").first).to_have_text(re.compile(r"^(\$\d+\.\d\d|<\$0\.01)$"))
+
+
+def test_the_subagents_map_opens_a_subagents_requests_and_shows_their_rows(page):
+    _panel, tab = session_tab(page)
+    expect(tab.locator("[data-part=agents-head] b")).to_have_text(re.compile(rf"^2 subagents, {MONEY} of {MONEY}$"))
+    cells = tab.locator("[data-part=agent-map]").get_by_role("button")
+    expect(cells).to_have_count(2)
+    # A cell is named by its model and its start, never by its id.
+    expect(cells.first).to_have_attribute("aria-label", re.compile(rf"^(Haiku|Sonnet) {TIME}: {MONEY}"))
+    cells.first.click()
+    expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{DEAREST}/[\w-]+$"))
+    expect(cells.first).to_have_attribute("aria-pressed", "true")
+    expect(tab.locator("[data-part=opened-agent]")).to_be_visible()
+    cells.first.click()
+    expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{DEAREST}$"))
+    expect(tab.locator("[data-part=opened-agent]")).to_have_count(0)
+    show = tab.locator("[data-part=agents-head]").get_by_role("button", name="Show")
+    show.click()
+    expect(tab.locator("[data-list=agents] moxi-ui-row").first).to_be_visible()
+    tab.locator("[data-part=agents-head]").get_by_role("button", name="Hide").click()
+    expect(tab.locator("[data-list=agents]")).to_have_count(0)
+
+
+def test_the_table_opens_under_the_tab(page):
+    _panel, tab = session_tab(page)
+    act = tab.locator("[data-part=session-acts]").get_by_role("button", name="Table")
+    act.click()
+    expect(act).to_have_attribute("aria-expanded", "true")
+    expect(tab.locator("[data-part=session-table] table tbody tr").first).to_be_visible()
+    act.click()
+    expect(tab.locator("[data-part=session-table]")).to_have_count(0)
+
+
+def test_a_session_with_no_subagent_has_no_map(page):
+    panel = open_tab(page, f"sessions/claude/{SECOND}")
+    tab = view_of(panel).locator("[data-part=session-tab]")
+    expect(tab.get_by_role("heading", name="tidy the notes")).to_be_visible()
+    expect(tab.locator("[data-part=went]")).to_be_visible()
+    expect(tab.locator("[data-part=agents-head]")).to_have_count(0)
+
+
+# --- Compare -----------------------------------------------------------------------------------
+
+def test_compare_puts_both_sessions_side_by_side_with_their_charts(page):
+    panel, cmp = compare(page)
+    expect(panel.get_by_role("tab", name="fix the tests")).to_have_count(1)
+    expect(panel.get_by_role("tab", name="tidy the notes")).to_have_count(1)
+    sides = cmp.locator("[data-side]")
+    expect(sides).to_have_count(2)
+    expect(sides.nth(0).locator("h2")).to_have_text("fix the tests")
+    expect(sides.nth(1).locator("h2")).to_have_text("tidy the notes")
+    for side in (sides.nth(0), sides.nth(1)):
+        expect(side.locator(".meta")).to_have_text(re.compile(rf"^proj-a · today {TIME} to {TIME}$"))
+    # Only the side with subagents has a map, and its cells open nothing here.
+    expect(sides.nth(0).locator("[data-part=agent-map]")).to_be_visible()
+    expect(sides.nth(0).locator("[data-part=agent-map]").get_by_role("button")).to_have_count(0)
+    expect(sides.nth(1).locator(".sh")).to_have_count(0)
+
+
+def test_on_one_scale_gives_each_figure_side_by_side_the_larger_in_bold(page):
+    _panel, cmp = compare(page)
+    scale = cmp.locator("[data-part=one-scale]")
+    expect(scale.locator(".sh b")).to_have_text("On one scale")
+    expect(scale.locator("thead th")).to_have_text(["", "fix the tests", "tidy the notes"])
+    labels = scale.locator("tbody th")
+    expect(labels).to_contain_text(["Cost", "Cost an hour", "Active", "Requests", "Output", "Context at the end",
+                                    "Subagents"])
+    requests = scale.locator('tr[data-row="requests"] td')
+    expect(requests).to_have_text(["10", "3"])
+    expect(requests.nth(0)).to_have_class("larger")
+    expect(requests.nth(1)).not_to_have_class("larger")
+    expect(scale.locator('tr[data-row="subagents"] td')).to_have_text([re.compile(rf"^2, {MONEY}$"), "none"])
+    style = ("el => { const s = getComputedStyle(el); return {weight: Number(s.fontWeight), color: s.color, "
+             "display: s.display, align: s.textAlign, top: el.getBoundingClientRect().top}; }")
+    larger, other = requests.nth(0).evaluate(style), requests.nth(1).evaluate(style)
+    assert larger["weight"] >= 600 > other["weight"]
+    # Bold and nothing else: the same colour as the other side's figure, on the same row.
+    assert (larger["color"], larger["display"], larger["align"], larger["top"]) == (
+        other["color"], other["display"], other["align"], other["top"])
+
+
+def test_a_sides_name_opens_its_own_tab(page):
+    panel, cmp = compare(page)
+    cmp.locator('[data-side="b"]').get_by_role("button", name="tidy the notes").click()
+    expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{SECOND}$"))
+    expect(view_of(panel).locator("[data-part=session-name]")).to_have_text("tidy the notes")

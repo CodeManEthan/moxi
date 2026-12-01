@@ -1,8 +1,14 @@
 """The stable command and terminal pieces of the Codex window."""
 
+import os
 import threading
+import time
 
-from moxi_turns.codex_window import RESTORE_SCREEN, WindowSession, window_argv
+import pytest
+
+from conftest import write_config
+from moxi_turns import doctor
+from moxi_turns.codex_window import RESTORE_SCREEN, WindowSession, ready_wait_s, window_argv
 
 
 def test_window_attaches_to_the_hosts_socket_and_thread():
@@ -10,6 +16,42 @@ def test_window_attaches_to_the_hosts_socket_and_thread():
         "/bin/codex", "-c", "check_for_update_on_startup=false", "resume",
         "thread-1", "--remote", "unix:///run/app.sock",
     ]
+
+
+def test_the_window_passes_the_command_line_only_on_the_direct_spawn(monkeypatch):
+    prepared = ["cmd.exe", "/d", "/s", "/c", '"inner"']
+    monkeypatch.setattr(
+        "moxi_turns.codex_window.window_argv",
+        lambda binary, thread_id, socket_path: list(prepared),
+    )
+    seen = []
+
+    def fake_spawn(argv, **kwargs):
+        seen.append((list(argv), kwargs.get("windows_command")))
+        return type("Proc", (), {"pid": 4})()
+
+    monkeypatch.setattr("moxi_turns.codex_window.moxi_proc.spawn", fake_spawn)
+    monkeypatch.setattr("moxi_turns.codex_window.os.ttyname", lambda fd: "/dev/pts/9")
+    monkeypatch.setattr(
+        "moxi_turns.procs.shutil.which",
+        lambda cmd, mode=os.F_OK, path=None: r"C:\Windows\System32\cmd.exe"
+        if cmd == "cmd.exe" else None,
+    )
+
+    class Generation:
+        thread_id = "thread-1"
+
+    class Host:
+        app_socket = "/run/app.sock"
+
+    direct = WindowSession(Host(), binary="custom.cmd", cwd="/", env={}, fd=0)
+    direct.spawn(Generation())
+    assert seen[0] == (prepared, " ".join(prepared))
+
+    other = WindowSession(Host(), binary="custom.cmd", cwd="/", env={}, fd=7)
+    other.spawn(Generation())
+    assert seen[1][1] is None
+    assert seen[1][0][-len(prepared):] == prepared
 
 
 def test_terminal_restore_leaves_the_alternate_screen_and_shows_the_cursor():
@@ -76,3 +118,45 @@ def test_exited_window_checks_generation_before_calling_it_operator_close():
     session.run()
     assert host.checked[0] is host.generation
     assert host.dropped is host.generation
+
+
+class _NeverReady:
+    generation = None
+
+    @staticmethod
+    def give_up_reason():
+        return "the thread never loaded"
+
+    def window_failed(self, reason):
+        self.failed = reason
+
+
+def _waited(said) -> float:
+    window = WindowSession(_NeverReady(), binary="codex", cwd="/", env=None, fd=99,
+                           say=said.append)
+    started = time.monotonic()
+    assert window._wait_ready() is None
+    assert window.host.failed == "the thread never loaded"
+    return time.monotonic() - started
+
+
+@pytest.mark.parametrize("written", [1, 0])
+def test_codex_ready_wait_s_bounds_the_wait_and_the_line_names_it(turns_env, written):
+    write_config(turns_env, f"[codex]\nready_wait_s = {written}\n")
+    said: list[str] = []
+    took = _waited(said)
+    assert 0.9 <= took < 3
+    assert said == ["waiting for the Codex thread to be ready (up to 1s, "
+                    "codex.ready_wait_s; Ctrl-C stops)"]
+    assert ready_wait_s() == (1, None if written == 1 else 0)
+    rows = [r for r in doctor.check() if r.name == "codex.ready_wait_s"]
+    if written == 1:
+        assert rows == []
+    else:
+        (row,) = rows
+        assert row.state == "warn"
+        assert row.detail == "codex.ready_wait_s is written as 0 and read as 1"
+
+
+def test_codex_ready_wait_s_defaults_to_180(turns_env):
+    assert ready_wait_s() == (180, None)

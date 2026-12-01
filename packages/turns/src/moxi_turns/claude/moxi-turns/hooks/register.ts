@@ -17,13 +17,18 @@
 // endpoint's half, moxi_turns.claude_leg, states it in full; the runner's part:
 //
 // Endpoint to runner: one JSON object per line on the child's stdout, by `op`:
-//   hello    {op, leg: 5, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
-//            endpoint_version, pid, stop_after_clear, guards, after_tool_wait_ms, floors}
+//   hello    {op, leg: 6, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
+//            endpoint_version, pid, stop_after_clear, guards, guards_ok, stand_in,
+//            after_tool_wait_ms, floors}
 //            the first line. Before it the runner sends nothing, and it sends nothing to an
 //            endpoint whose leg it does not speak. `stop_after_clear` false: after a clear
 //            the runner stops no shell (each listed one is left, `not-stopped-after-clear`).
 //            `guards` is the guard table (below); `floors` the after-tool rows (below).
-//   guards   {op, table}   the guard table again, at each ready; it replaces the one held
+//            A headless session's endpoint (`--guards-only`) sends only `op`, `leg`,
+//            `mod_sock`, `endpoint_version`, `pid`, `guards`, `guards_ok` and `stand_in`,
+//            and no other line.
+//   guards   {op, table, guards_ok, stand_in}   the guard table again, at each ready; it
+//            replaces the one held
 //   floors   {op, rows}    every after-tool row's floor, at each change; replaces the map
 //   failed   {op, leg, error}   the endpoint could not start: its only line
 //   submit   {op, delivery, kind, text, nonce, note?}
@@ -40,11 +45,13 @@
 //            fork, below)
 //   fork.continue {op, delivery, agent_id, text}   the fork, which has answered, gets text
 //            as its next round (the fork, below)
+//   fork.cancel {op, delivery, agent_id}           stop a fork whose invocation ended
 //
 // Runner to endpoint: HTTP POST with a JSON body to `mod_sock`, answered with a JSON object.
 //   /report  {seq, kind, ...} through one ordered queue, each sent once the one before it
 //            landed; `seq` counts from 1 per runner load, in the order sent. Kinds:
-//              session        {session_id, mod_version}  first, once the hello came
+//              session        {session_id, mod_version, transcript_path?}  first, once the
+//                             hello came; `transcript_path` from the session record (below)
 //              turn.start     {turn_id}
 //              turn.complete  {turn_id, reason, is_aborted, answer}  answer: the turn's
 //                             final visible text
@@ -65,7 +72,9 @@
 //              fork.started   {delivery, agent_id}  the fork's spawn resolved, or a
 //                             further round's text was delivered
 //              fork.done      {delivery, answer, reason, is_aborted}  its task round's
-//                             turn.complete
+//                             turn.complete; a checked fork waits for the returned
+//                             endpoint decision
+//              fork.released  {delivery}  the checked completion hook returned
 //              fork.lost      {delivery, reason}  reason starts `denied` or `gone`
 //   /ask/context {event: ready|prompt, source, session_id}  -> {context: string | null}
 //                a ready adds `transcript_path` (the hook input's); a prompt adds `text` (the
@@ -157,12 +166,28 @@
 // A turn's abort drops the main loop's calls from the count (their tools are stopped);
 // a call whose hook never returns keeps the mark set, which errs to `complete` false.
 //
+// The session record: what the runner keeps of the session across a reload of this
+// module, in $.state (`session`), which outlives the reload (a reload raises no
+// SessionStart and so no ready). It is one object per session, `{session_id, ...fields}`:
+// each writer replaces only its own fields (`keepInSession`, compare-and-set), and a write
+// for another session id starts the record over, so nothing of an old session carries
+// into a new one. A /clear empties $.state until the clear's own ready writes it again.
+// Its fields:
+//   transcript_path   the last ready's, written at each ready that names one
+// At the first line the runner reads it once (`keptSession`); when its session id is
+// `$.session.id()`, the session report carries its `transcript_path`, so a new endpoint
+// can judge the session's subagents without waiting for a ready. A read that fails, or a
+// record of another session, adds nothing.
+//
 // The non-interactive rule: a session is headless only when Claude Code's own
 // session.start says nobody is at the prompt (`isInteractive` false). The runner decides
 // at its first session.start and keeps that for the module load; until then the session
 // is not headless. A missing or non-boolean `isInteractive` counts as interactive, with one
-// log line naming what it carried. A headless run spawns no endpoint and every hook
-// returns at once.
+// log line naming what it carried. A headless run spawns its endpoint with `--guards-only`
+// after the command, reads the record, and judges tool calls and permission asks by the
+// table as an interactive session does (the guards, below); every other hook returns at
+// once, and it reports nothing but the session line, writes no mod.sock path and takes
+// no ready.
 // A main classic.SessionStart that runs before the decision holds for it, at most 1 s. The
 // hold ends in one step: decided (the decision came first) or ran out (the bound came
 // first, and that step records the SessionStart's source, session id and transcript path
@@ -197,9 +222,11 @@
 // An entry covers a call when a pattern matches the whole tool name (`*` any run of
 // characters, every other character only itself), `who` takes the loop (an absent or empty
 // `agentId` is the main loop), and every `match` regex finds its input field, which must be
-// a string. The regexes compile with no flags but `i`, never `u`. The engines differ on a
-// few points no shared case can hold: JavaScript's `.` also stops at `\r`, U+2028 and
-// U+2029, its `\s` takes Unicode spaces, and its `$` does not match before a final newline.
+// a string. A field named `*` instead finds a matching string at any depth of the input,
+// through object values and array items. The regexes compile with no flags but `i`, never
+// `u`. The engines differ on a few points no shared case can hold: JavaScript's `.` also
+// stops at `\r`, U+2028 and U+2029, its `\s` takes Unicode spaces, and its `$` does not
+// match before a final newline.
 // For each call, in table order:
 //   1. nothing covers it: `next(e)` at once, with no trip;
 //   2. a data-only entry (no judge) covers it: refused with its `deny`, and `next` is
@@ -222,11 +249,13 @@
 // catch makes no trip, since it gets 1 s: it refuses "turns could not check this call"
 // when `next` was not called and a covering entry declared `on_error` deny, else it
 // passes the call on.
-// No table yet: until the endpoint has sent a table (on the hello or a `guards` line) the
-// runner can't ask a guard, so it refuses at once, with no trip, what a guard could have
-// refused:
+// No table yet: until the endpoint has sent a table made from a config that reads (on the
+// hello or a `guards` line; a line with `guards_ok` false brings none, and one with no
+// `guards_ok` counts as true) the runner can't ask a guard, so it refuses at once, with no
+// trip, what a guard could have refused:
 //   - every `AskUserQuestion` call, a subagent's too, with "turns' guards aren't loaded, so
-//     question mode can't check this call; ask in prose", whatever the record says;
+//     question mode can't check this call; ask in prose", whatever the record says, except
+//     in a headless session, where question mode is off;
 //   - a subagent's `Agent` or `Task` call (no-nested-agents), when the record says
 //     `no_nested_agents` or there is no record;
 //   - a `Bash` call whose `command` matches REMOVAL_MATCH, the removal guard's pre-filter,
@@ -234,16 +263,28 @@
 //   - at the ask step, a permission ask in `bypassPermissions` mode, except `ExitPlanMode`
 //     and `EnterPlanMode`, when the record says `ask_step` or there is no record: nobody
 //     is there to answer it.
-// Each refusal's reason says the guard table didn't load and what to do; each is logged,
-// and the catches refuse the same way. Every other call and ask passes with no trip, as
-// with an empty table. A headless session is not refused, and a table that came stays
-// when the endpoint ends.
+// Each refusal's reason says the guard table or the guard didn't load and what to do; each
+// is logged, and the catches refuse the same way. Every other call and ask goes to the
+// table the runner holds, if any, else passes with no trip. In a headless session a call
+// or ask these rules refuse first waits for the endpoint's first line, at most 2 s (none
+// once the endpoint has ended or has no command), and is decided again once it comes. A
+// table that came stays when the endpoint ends; a headless session never holds question
+// mode's entry, even from an endpoint that sends it.
+// The tool-list stand-in: in a session whose launch stamped `MOXI_TURNS_TOOLS` (read once
+// with the record, at the first session.start; a read that throws counts as unset), every
+// tool call is refused with the tool-list refusal while no table has come, while the
+// table holds no `turns.tool-list` entry, and while the line's `stand_in` names
+// `tool_list`, before every other rule: the list fails closed.
+// The stand-ins: while the runner holds a table made from a config that reads, it refuses
+// by the same rules, with the same reasons, the calls of each fact the line's `stand_in`
+// names (`removal`, `no_nested_agents`, `ask_step`: a guard that is on didn't load), before
+// the table decides.
 // The record (`guards-seen.json`, the endpoint's file; the runner writes nothing): the
 // facts of the last table any endpoint handed over, `removal`, `no_nested_agents` and
 // `ask_step`. Its path is `MOXI_TURNS_GUARDS_SEEN` in the session's environment (a read
 // that throws, or an empty value, counts as unset), else `guards_seen` in
-// `endpoint.json`. It is read once per module load, at the first session.start of a
-// session not known to be headless. Until that read ends, and when the record is missing,
+// `endpoint.json`. It is read once per module load, at the first session.start. Until
+// that read ends, and when the record is missing,
 // unreadable, not JSON or lacks one of the three facts as a boolean, there is no record.
 //
 // The ask step: at `classic.PermissionRequest` the runner matches the `ask` entries
@@ -372,10 +413,11 @@
 // third time. A read that fails there reports nothing, as at any turn's end.
 
 import type { EngineInterface, Register } from 'claude-code'
+import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.3'
+const MOD_VERSION = '0.3.9'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -391,7 +433,7 @@ const SEND_RETRY_MS = 100
 const QUEUE_MAX = 1000
 const GATE_DROP = /^moxi-turns-gate: .*\(([a-z-]+)\)$/
 const NONCE_LINE = 'moxi-turns-window: '
-const LEG = 5
+const LEG = 6
 const PLUGIN = 'moxi-turns'
 /** A fork's first round: one word, then its task comes as the first resumed round. */
 export const WARM_UP = 'Answer with only the word READY. Your real task comes in the next message.'
@@ -420,10 +462,25 @@ const REMOVAL_RE = new RegExp(REMOVAL_MATCH, 'i')
 const AGENT_TOOLS = new Set(['Agent', 'Task'])
 /** The asks whose dialogs stay up before a table, in a bypass session too. */
 const PLAN_TOOLS = new Set(['ExitPlanMode', 'EnterPlanMode'])
-/** The refusals before a table, one per guard the runner stands in for. */
-export const NO_TABLE_REMOVAL_DENY = "turns' guard table didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person."
-export const NO_TABLE_NESTED_DENY = "turns' guard table didn't load, so the no-nested-agents guard can't check this call; nothing ran. Finish what you can, then report to your parent agent what else needs doing."
-export const NO_TABLE_ASK_DENY = "turns' guard table didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
+/** The refusals of the three guards' stand-ins, before a table and while a line's
+ *  `stand_in` names their fact: copies of the Python `guards.seen.STAND_IN_REASONS`,
+ *  which a Python test holds equal. */
+export const NO_TABLE_REMOVAL_DENY = "turns' guard table, or its removal guard, didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person."
+export const NO_TABLE_NESTED_DENY = "turns' guard table, or its no-nested-agents guard, didn't load, so the no-nested-agents guard can't check this call; nothing ran. Finish what you can, then report to your parent agent what else needs doing."
+/** The tool-list stand-in's refusal: a copy of the Python `tool_list.NO_GUARD`, which a
+ *  Python test holds equal. */
+export const NO_TOOL_LIST_DENY = "turns' tool-list guard didn't load, so this session's tool list can't be checked; nothing ran"
+/** The tool-list guard's table id. */
+const TOOL_LIST_ID = 'turns.tool-list'
+export const NO_TABLE_ASK_DENY = "turns' guard table, or a guard that checks permission prompts, didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
+/** The argument a headless session's endpoint is spawned with, after its command. */
+export const GUARDS_ONLY = '--guards-only'
+/** Question mode's table id: a headless session drops it from any table that holds it. */
+const QUESTION_MODE_ID = 'turns.question-mode'
+/** Every fact on: what stands in for a record that is missing or can't be used. */
+const ALL_ON: LastTable = { removal: true, noNestedAgents: true, askStep: true }
+/** No fact on: the stand-ins before any line names one. */
+const NONE_ON: LastTable = { removal: false, noNestedAgents: false, askStep: false }
 /** The keys of a `tool.call` envelope that are no argument of the tool. */
 const NOT_INPUT = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'consent'])
 const SHELL_STOP_MS = 10_000
@@ -441,10 +498,11 @@ const HOOK_TIMES_MAX = 1000
 
 const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
+const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
 type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number }
 type Json = Record<string, unknown>
-type Report = { kind: string; fields: Json; seq: number; landed: Promise<void>; land: () => void }
+type Report = { kind: string; fields: Json; seq: number; landed: Promise<Json | undefined>; land: (answer?: Json) => void }
 /** One entry of the guard table, ready to match. */
 export type Guard = {
   id: string
@@ -487,10 +545,19 @@ export type NoteStands = 'held' | 'carried' | 'gone'
 export type Steer = { delivery: string; text: string }
 
 /** A turn.complete of a held fork. */
-type ForkEnd = { reason: unknown; isAborted: boolean; answer: unknown }
+export type ForkDecision = 'accepted' | 'nothing-found' | 'retry' | 'failed' | 'retired'
+export type ForkGate = {
+  decision: Promise<ForkDecision>
+  decide: (decision: ForkDecision) => void
+  released: Promise<void>
+  release: () => void
+}
+type ForkEnd = { reason: unknown; isAborted: boolean; answer: unknown; gate?: ForkGate }
 /** A fork the runner holds: its delivery, the ends it has not taken yet, and its waiter.
- *  `lapsed`: its round's bound ended it, and the fork's own turn.complete lets it go. */
-export type Fork = { delivery: string; ends: ForkEnd[]; wake: (() => void) | null; lapsed?: boolean }
+ *  `lapsed`: its round's bound ended it, and the fork's own turn.complete lets it go.
+ *  `dropNotice`: the engine's notice of its finished round is dropped, so the agent
+ *  reads its answer once, through the endpoint that checked it. */
+export type Fork = { delivery: string; ends: ForkEnd[]; wake: (() => void) | null; lapsed?: boolean; cancelled?: string; dropNotice?: boolean; checking?: boolean; gate?: ForkGate; tools?: string[] }
 
 /** What a SessionStart's ready ask carries from its hook input. */
 type ReadyFacts = { source: unknown; session_id: unknown; transcript_path: unknown }
@@ -541,6 +608,14 @@ let ownCommands = 0
 let guards: Guard[] = []
 /** Set once the endpoint has sent a table, empty or not. */
 let tableSeen = false
+/** Whether turns' config read when the last table was made (its line's `guards_ok`). A
+ *  table made while it didn't counts as no table for the three guards' refusals. */
+let guardsOk = true
+/** The facts whose stand-ins the last table's line named (`stand_in`). */
+let standIn: LastTable = NONE_ON
+/** Whether the last table's line named the tool-list stand-in (`stand_in` holds
+ *  `tool_list`). */
+let toolListStandIn = false
 /** The prompts waiting for a main turn, in the order seen. */
 let waiting: Seen[] = []
 /** The prompts of the main turn now running (or of the last one, until the next starts). */
@@ -555,6 +630,42 @@ let contextTokens: number | null = null
  *  delivery's end, or after a round its bound ended). Nothing else empties it: a /clear,
  *  a compaction or a resume keeps every entry. */
 const held = new Map<string, Fork>()
+/** The agent ids whose engine notice of a finished round the runner drops: a checked
+ *  child fork's, whose answer the endpoint places itself. */
+const dropNoticeAgents = new Set<string>()
+/** Tool-list entries keyed by a held fork's agent id, from its fork line. */
+const forkToolLists = new Map<string, string[]>()
+/** A synthetic tool-list guard entry for one fork agent, or null when it has no list. */
+export function forkToolGuard(agentId: unknown): Guard | null {
+  if (typeof agentId !== 'string' || !forkToolLists.has(agentId)) return null
+  return { id: TOOL_LIST_ID, calls: [/.*/], who: 'any', match: [], judge: true, deny: '', wantsPrompts: false, onError: 'deny', deadlineMs: 1000, step: 'call', bad: null }
+}
+/** The latest checked decision for each child id. A late native notice waits on it and
+ *  is then dropped; settled promises are tombstones after the round leaves `held`. */
+const noticeDecisions = new Map<string, Promise<ForkDecision>>()
+
+/** The exact task id in one engine task notice, or null. Meta notices count. */
+export function checkedForkNoticeId(text: unknown, kind: unknown): string | null {
+  if (kind !== 'task-notification' || typeof text !== 'string') return null
+  const id = /<task-id>\s*([^<]+?)\s*<\/task-id>/.exec(text)?.[1]?.trim()
+  return id === undefined || id === '' ? null : id
+}
+
+/** Whether one prompt is the engine notice for a checked fork. */
+export function checkedForkNotice(text: unknown, kind: unknown,
+  agents: ReadonlySet<string> = dropNoticeAgents): boolean {
+  const id = checkedForkNoticeId(text, kind)
+  return id !== null && agents.has(id)
+}
+
+/** Wait for the checked decision behind an engine notice. True means the caller drops
+ *  the notice; the resolved decision stays as the late-notice tombstone. */
+export async function holdCheckedForkNotice(text: unknown, kind: unknown): Promise<boolean> {
+  const id = checkedForkNoticeId(text, kind)
+  if (id === null || !dropNoticeAgents.has(id)) return false
+  await noticeDecisions.get(id)
+  return true
+}
 
 const log = ($: Dollar, text: string): void => {
   try {
@@ -591,6 +702,50 @@ async function ask($: Dollar, path: string, body: Json, boundMs: number): Promis
   return Promise.race([sent, after<Json>($, boundMs)])
 }
 
+/** A context ask split across requests shorter than the mod HTTP call's 30 s limit. */
+const CONTEXT_POLL_MS = 20_000
+async function contextAsk($: Dollar, body: Json, boundMs: number): Promise<Json | undefined> {
+  let open = true
+  let askId: number | undefined
+  const waitMs = Math.min(CONTEXT_POLL_MS, boundMs)
+  const cancel = (): void => {
+    if (askId === undefined || hello === undefined || ended) return
+    const cancelled = askId
+    askId = undefined
+    void post($, hello.sock, '/ask/context', { ask: cancelled, cancel: true }).catch(err => {
+      log($, `/ask/context cancellation failed: ${String(err)}`)
+    })
+  }
+  const polling = async (): Promise<Json | undefined> => {
+    let request = { ...body, abandon_ms: boundMs }
+    while (open) {
+      const answer = await ask($, '/ask/context', { ...request, wait_ms: waitMs }, waitMs + MARGIN_MS)
+      if (!open) return undefined
+      if (answer === undefined) {
+        cancel()
+        return undefined
+      }
+      if (answer.pending !== true) {
+        askId = undefined
+        return answer
+      }
+      if (typeof answer.ask !== 'number' || !Number.isInteger(answer.ask)) {
+        cancel()
+        return undefined
+      }
+      askId = answer.ask
+      request = { ask: answer.ask }
+    }
+    return undefined
+  }
+  const expired = after<Json>($, boundMs).then(answer => {
+    open = false
+    cancel()
+    return answer
+  })
+  return Promise.race([polling(), expired])
+}
+
 // -- hook times ----------------------------------------------------------------------------
 
 /** Keeps one hook's time and sends the samples a minute after the first of a batch. */
@@ -625,13 +780,13 @@ function timeHook($: Dollar, event: string, w: Watch): void {
 
 // -- the report queue -------------------------------------------------------------------
 
-function report($: Dollar, kind: string, fields: Json): Promise<void> {
-  let land: () => void = () => {}
-  const landed = new Promise<void>(resolve => { land = resolve })
-  if (ended) return Promise.resolve()
+function report($: Dollar, kind: string, fields: Json): Promise<Json | undefined> {
+  let land: (answer?: Json) => void = () => {}
+  const landed = new Promise<Json | undefined>(resolve => { land = resolve })
+  if (ended) return Promise.resolve(undefined)
   if (queue.length >= QUEUE_MAX) {
     log($, `report queue full; ${kind} dropped`)
-    return Promise.resolve()
+    return Promise.resolve(undefined)
   }
   queue.push({ kind, fields, seq: 0, landed, land })
   void pump($)
@@ -657,9 +812,10 @@ async function pump($: Dollar): Promise<void> {
         seq += 1
         item.seq = seq
       }
+      let answer: Json | undefined
       for (;;) {
         try {
-          await post($, hello.sock, '/report', { seq: item.seq, kind: item.kind, ...item.fields })
+          answer = await post($, hello.sock, '/report', { seq: item.seq, kind: item.kind, ...item.fields })
           break
         } catch (err) {
           tries += 1
@@ -672,7 +828,7 @@ async function pump($: Dollar): Promise<void> {
         }
       }
       queue.shift()
-      item.land()
+      item.land(answer)
     }
   } finally {
     sending = false
@@ -681,7 +837,7 @@ async function pump($: Dollar): Promise<void> {
 }
 
 function dropQueue(): void {
-  for (const item of queue) item.land()
+  for (const item of queue) item.land(undefined)
   queue = []
 }
 
@@ -826,6 +982,47 @@ async function live($: Dollar, askId: unknown): Promise<void> {
   await ask($, '/live', { ask: askId, agents, draft, box }, REPORT_WAIT_MS)
 }
 
+/** The text of one message, its text blocks joined. */
+function messageText(m: unknown): string {
+  const { content } = (m ?? {}) as { content?: unknown }
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.filter(b => (b as { type?: unknown } | null)?.type === 'text')
+    .map(b => String((b as { text?: unknown }).text ?? '')).join('')
+}
+
+/** The session's recent turns for a `recent` line: the last `count` (prompt, answer)
+ *  pairs from the messages the next request is built from, oldest first. */
+export function recentFromMessages(messages: unknown, count: number): [string, string][] {
+  if (!Array.isArray(messages) || count <= 0) return []
+  const pairs: [string, string][] = []
+  let prompt: string | null = null
+  let answer = ''
+  for (const m of messages) {
+    const { role } = (m ?? {}) as { role?: unknown }
+    const text = messageText(m)
+    if (role === 'user' && text !== '') {
+      if (prompt !== null && answer !== '') pairs.push([prompt, answer])
+      prompt = text
+      answer = ''
+    } else if (role === 'assistant' && prompt !== null && text !== '') {
+      answer = text
+    }
+  }
+  if (prompt !== null && answer !== '') pairs.push([prompt, answer])
+  return pairs.slice(-count)
+}
+
+async function recentTurns($: Dollar, askId: unknown, count: number): Promise<void> {
+  let turns: [string, string][] = []
+  try {
+    turns = recentFromMessages(await $.session.messages({ as: 'api' }), count)
+  } catch (err) {
+    log($, `the recent turns were not read: ${String(err)}`)
+  }
+  await ask($, '/recent', { ask: askId, turns }, REPORT_WAIT_MS)
+}
+
 async function agentList($: Dollar, askId: unknown): Promise<void> {
   // The list as the engine records it, read on this ask, unmapped: the endpoint maps the
   // states. An unreadable list is sent as null, which the endpoint reads as not complete.
@@ -959,10 +1156,42 @@ async function heldSteers($: Dollar, of: readonly Steer[]): Promise<string[]> {
 
 /** What a fork needs of the engine and the leg; the runner passes `$`'s own calls. */
 export type ForkEngine = {
-  spawn: (args: { subagentType: string; prompt: string; description: string }) => Promise<{ agentId?: string; deny?: string }>
+  spawn: (args: { subagentType: string; prompt: string; description: string; model?: string }) => Promise<{ agentId?: string; deny?: string }>
   send: (args: { to: { agentId: string }; text: string }) => Promise<{ isDelivered: boolean; reason?: string }>
   after: (ms: number, then: () => void) => { cancel: () => void }
-  report: (kind: 'fork.started' | 'fork.done' | 'fork.lost', fields: Json) => void
+  report: (kind: 'fork.started' | 'fork.done' | 'fork.released' | 'fork.lost', fields: Json) => Promise<Json | undefined>
+}
+
+function newForkGate(): ForkGate {
+  let decide: (decision: ForkDecision) => void = () => {}
+  let release: () => void = () => {}
+  return {
+    decision: new Promise(resolve => { decide = resolve }),
+    decide,
+    released: new Promise(resolve => { release = resolve }),
+    release,
+  }
+}
+
+function decisionOf(answer: Json | undefined, delivery: string): ForkDecision | undefined {
+  const fork = answer?.fork
+  if (fork === null || typeof fork !== 'object' || Array.isArray(fork)) return undefined
+  const fields = fork as Json
+  if (fields.delivery !== delivery) return undefined
+  const decision = fields.decision
+  return decision === 'accepted' || decision === 'nothing-found' || decision === 'retry'
+    || decision === 'failed' || decision === 'retired' ? decision : undefined
+}
+
+/** Hold a checked child completion behind its endpoint decision, then mark the engine
+ *  hook released after the hook below has returned. */
+export async function checkedForkTurn<T>(gate: ForkGate, next: () => Promise<T>): Promise<T> {
+  await gate.decision
+  try {
+    return await next()
+  } finally {
+    gate.release()
+  }
 }
 
 /** The fork's next turn.complete, or undefined when none comes within `ms`. */
@@ -981,15 +1210,34 @@ async function forkEnd(engine: ForkEngine, f: Fork, ms: number): Promise<ForkEnd
 
 /** A turn.complete in an agent's loop: a held fork's waiter takes it. One that ends a
  *  round its bound already ended lets the fork's id go, and nothing more. */
-export function noteForkEnd(forks: Map<string, Fork>, agentId: unknown, e: { reason: unknown; isAborted: unknown; answer: unknown }): void {
+export function noteForkEnd(forks: Map<string, Fork>, agentId: unknown, e: { reason: unknown; isAborted: unknown; answer: unknown }): ForkGate | undefined {
   const f = typeof agentId === 'string' ? forks.get(agentId) : undefined
-  if (f === undefined) return
+  if (f === undefined) return undefined
   if (f.lapsed === true) {
     forks.delete(agentId as string)
-    return
+    forkToolLists.delete(agentId as string)
+    return undefined
   }
-  f.ends.push({ reason: e.reason, isAborted: e.isAborted === true, answer: e.answer })
+  const gate = f.dropNotice === true && f.checking === true ? newForkGate() : undefined
+  if (gate !== undefined && typeof agentId === 'string') {
+    f.gate = gate
+    noticeDecisions.set(agentId, gate.decision)
+  }
+  f.ends.push({ reason: e.reason, isAborted: e.isAborted === true, answer: e.answer, ...(gate === undefined ? {} : { gate }) })
   f.wake?.()
+  return gate
+}
+
+/** Stop a fork whose invocation ended, and release the round waiting on its answer. */
+export async function cancelFork($: Dollar, forks: Map<string, Fork>, agentId: string): Promise<void> {
+  const f = forks.get(agentId)
+  if (f === undefined) return
+  f.cancelled = 'the invocation ended'
+  f.gate?.decide('failed')
+  f.wake?.()
+  const deadline = after<undefined>($, SHELL_STOP_MS) as Promise<undefined>
+  const result = await stopOne($, agentId, deadline)
+  if (result !== null && 'left' in result) log($, `the checked child fork ${agentId} was not stopped: ${result.left.why}`)
 }
 
 /** A line's `round_timeout_ms`: the asker's bound on the round, or the default when the
@@ -1001,43 +1249,61 @@ export function roundWaitMs(value: unknown): number {
 /** The `fork` line: spawn with the warm-up, then give the task as the first resumed round,
  *  waiting `roundMs` for its answer. `forks` holds the fork's id from the spawn until its
  *  own turn.complete for the round. */
-export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS): Promise<void> {
+export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[]; model?: string } = {}): Promise<void> {
   const lostBefore = (reason: string) => engine.report('fork.lost', { delivery, reason })
+  const description = opts.name !== undefined && opts.name !== '' ? opts.name : FORK_DESCRIPTION
   let agentId: string | undefined
   try {
-    const r = await engine.spawn({ subagentType: 'fork', prompt: WARM_UP, description: FORK_DESCRIPTION })
+    const r = opts.fresh === true
+      ? await engine.spawn({ subagentType: 'general-purpose', prompt: text, description, ...(opts.model ? { model: opts.model } : {}) })
+      : await engine.spawn({ subagentType: 'fork', prompt: WARM_UP, description })
     if (r.deny !== undefined) return lostBefore(`denied: ${r.deny}`)
     agentId = r.agentId
   } catch (err) {
     return lostBefore(`denied: the spawn failed: ${String(err)}`)
   }
   if (typeof agentId !== 'string' || agentId === '') return lostBefore('denied: the spawn named no agent')
-  const f: Fork = { delivery, ends: [], wake: null }
+  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true, checking: opts.fresh === true, tools: opts.tools }
   forks.set(agentId, f)
-  engine.report('fork.started', { delivery, agent_id: agentId })
+  if (opts.tools !== undefined && opts.tools.length > 0) forkToolLists.set(agentId, opts.tools)
+  if (f.dropNotice === true) dropNoticeAgents.add(agentId)
+  void engine.report('fork.started', { delivery, agent_id: agentId })
+  if (opts.fresh === true) {
+    const end = await forkEnd(engine, f, roundMs)
+    if (end === undefined) {
+      if (f.cancelled !== undefined) return forkLost(engine, forks, agentId, f, f.cancelled)
+      return lapse(engine, f, `the fork did not answer within ${roundMs / 1000} s`)
+    }
+    await finishForkRound(engine, forks, agentId, f, end)
+    return
+  }
   const warm = await forkEnd(engine, f, WARM_UP_WAIT_MS)
   if (warm === undefined) return lapse(engine, f, `the warm-up did not complete within ${WARM_UP_WAIT_MS / 1000} s`)
   if (warm.reason !== 'answer' || warm.isAborted) return forkLost(engine, forks, agentId, f, `the warm-up ended ${warm.isAborted ? 'aborted' : String(warm.reason)}`)
+  f.checking = true
   await round(engine, forks, agentId, f, text, false, roundMs)
 }
 
 /** The `fork.continue` line: a fork that has answered gets `text` as its next round,
  *  waiting `roundMs` for its answer. */
-export async function runRound(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, agentId: string, text: string, roundMs = ROUND_WAIT_MS): Promise<void> {
+export async function runRound(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, agentId: string, text: string, roundMs = ROUND_WAIT_MS, opts: { dropNotice?: boolean; tools?: string[] } = {}): Promise<void> {
   if (forks.has(agentId)) {
-    engine.report('fork.lost', { delivery, reason: 'denied: a round of the fork is still open' })
+    await engine.report('fork.lost', { delivery, reason: 'denied: a round of the fork is still open' })
     return
   }
-  const f: Fork = { delivery, ends: [], wake: null }
+  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true || dropNoticeAgents.has(agentId), checking: true, tools: opts.tools ?? forkToolLists.get(agentId) }
+  if (opts.tools !== undefined && opts.tools.length > 0) forkToolLists.set(agentId, opts.tools)
   forks.set(agentId, f)
+  if (f.dropNotice === true) dropNoticeAgents.add(agentId)
   await round(engine, forks, agentId, f, text, true, roundMs)
 }
 
 /** The fork's delivery settles lost, gone, with no turn of it running: the runner lets go
  *  of its id. */
 function forkLost(engine: ForkEngine, forks: Map<string, Fork>, agentId: string, f: Fork, why: string): void {
+  f.gate?.decide('failed')
   if (forks.get(agentId) === f) forks.delete(agentId)
-  engine.report('fork.lost', { delivery: f.delivery, reason: `gone: ${why}` })
+  void engine.report('fork.lost', { delivery: f.delivery, reason: `gone: ${why}` })
 }
 
 /** A bound ended the fork's turn: its delivery settles lost, gone, at once, but the fork
@@ -1045,7 +1311,8 @@ function forkLost(engine: ForkEngine, forks: Map<string, Fork>, agentId: string,
  *  which reports nothing further. */
 function lapse(engine: ForkEngine, f: Fork, why: string): void {
   f.lapsed = true
-  engine.report('fork.lost', { delivery: f.delivery, reason: `gone: ${why}` })
+  f.gate?.decide('failed')
+  void engine.report('fork.lost', { delivery: f.delivery, reason: `gone: ${why}` })
 }
 
 /** One round of a held fork: send `text`, then its turn.complete within `ms` is the
@@ -1059,11 +1326,33 @@ async function round(engine: ForkEngine, forks: Map<string, Fork>, agentId: stri
     return forkLost(engine, forks, agentId, f, `the task was not sent: ${String(err)}`)
   }
   if (!sent.isDelivered) return forkLost(engine, forks, agentId, f, `the task was not delivered: ${sent.reason ?? 'no reason given'}`)
-  if (started) engine.report('fork.started', { delivery: f.delivery, agent_id: agentId })
+  if (started) void engine.report('fork.started', { delivery: f.delivery, agent_id: agentId })
   const end = await forkEnd(engine, f, ms)
-  if (end === undefined) return lapse(engine, f, `the fork did not answer within ${ms / 1000} s`)
+  if (end === undefined) {
+    if (f.cancelled !== undefined) return forkLost(engine, forks, agentId, f, f.cancelled)
+    return lapse(engine, f, `the fork did not answer within ${ms / 1000} s`)
+  }
+  await finishForkRound(engine, forks, agentId, f, end)
+}
+
+/** Report one completed round. A checked round releases its engine hook only after the
+ *  endpoint's explicit decision, then tells the endpoint that a retry may start. */
+async function finishForkRound(engine: ForkEngine, forks: Map<string, Fork>, agentId: string, f: Fork, end: ForkEnd): Promise<void> {
+  const fields = { delivery: f.delivery, answer: typeof end.answer === 'string' ? end.answer : null, reason: end.reason, is_aborted: end.isAborted }
+  if (f.dropNotice !== true) {
+    if (forks.get(agentId) === f) forks.delete(agentId)
+    await engine.report('fork.done', fields)
+    return
+  }
+  const answer = await engine.report('fork.done', fields)
+  const decision = decisionOf(answer, f.delivery)
+  end.gate?.decide(decision ?? 'failed')
+  if (end.gate !== undefined) await end.gate.released
   if (forks.get(agentId) === f) forks.delete(agentId)
-  engine.report('fork.done', { delivery: f.delivery, answer: typeof end.answer === 'string' ? end.answer : null, reason: end.reason, is_aborted: end.isAborted })
+  await engine.report('fork.released', { delivery: f.delivery })
+  if (decision === undefined) {
+    await engine.report('fork.lost', { delivery: f.delivery, reason: 'gone: the endpoint did not acknowledge the checked answer' })
+  }
 }
 
 /** The runner's own fork engine: `$`'s spawn, send and clock, and the report queue. */
@@ -1072,7 +1361,7 @@ function forkEngine($: Dollar): ForkEngine {
     spawn: args => $.agent.spawn(args),
     send: args => $.session.send(args),
     after: (ms, then) => $.clock.after(ms, then),
-    report: (kind, fields) => void report($, kind, fields),
+    report: (kind, fields) => report($, kind, fields),
   }
 }
 
@@ -1254,21 +1543,26 @@ async function onLine($: Dollar, line: string): Promise<void> {
     } catch {
       sessionId = null
     }
+    const kept = await keptSession($, sessionId)
     // The session report goes first, ahead of anything queued before the line came.
     let land: () => void = () => {}
     const landed = new Promise<void>(resolve => { land = resolve })
-    queue.unshift({ kind: 'session', fields: { session_id: sessionId, mod_version: MOD_VERSION }, seq: 0, landed, land })
+    const fields: Json = { session_id: sessionId, mod_version: MOD_VERSION }
+    if (typeof kept?.transcript_path === 'string' && kept.transcript_path !== '') fields.transcript_path = kept.transcript_path
+    queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
     hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS) }
-    if (m.guards !== undefined) takeTable($, m.guards)
+    if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
     void pump($)
-    void writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
+    // The gate needs the path only for the runner's own prompts, which a headless session
+    // never submits.
+    if (headless !== true) void writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
     return
   }
   if (hello === undefined) return
   if (op === 'guards') {
-    takeTable($, m.table)
+    takeTable($, m.table, m)
     return
   }
   if (op === 'floors') {
@@ -1306,9 +1600,13 @@ async function onLine($: Dollar, line: string): Promise<void> {
   } else if (op === 'agents') {
     await agentList($, m.ask)
   } else if (op === 'fork' && delivery !== undefined) {
-    await runFork(forkEngine($), held, delivery, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms))
+    void runFork(forkEngine($), held, delivery, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { name: str(m.name), fresh: m.fresh === true, dropNotice: m.drop_notice === true, tools: Array.isArray(m.tool_list) ? m.tool_list.filter((t): t is string => typeof t === 'string') : undefined, model: str(m.model) }).catch(err => log($, `fork ${delivery} failed: ${String(err)}`))
   } else if (op === 'fork.continue' && delivery !== undefined && str(m.agent_id) !== undefined && m.agent_id !== '') {
-    await runRound(forkEngine($), held, delivery, m.agent_id as string, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms))
+    void runRound(forkEngine($), held, delivery, m.agent_id as string, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { dropNotice: m.drop_notice === true, tools: Array.isArray(m.tool_list) ? m.tool_list.filter((t): t is string => typeof t === 'string') : undefined }).catch(err => log($, `fork round ${delivery} failed: ${String(err)}`))
+  } else if (op === 'fork.cancel' && str(m.agent_id) !== undefined && m.agent_id !== '') {
+    void cancelFork($, held, m.agent_id as string)
+  } else if (op === 'recent') {
+    await recentTurns($, m.ask, num(m.count, 0))
   } else if (op === 'command' && str(m.request) !== undefined && (m.name === 'clear' || m.name === 'exit' || m.name === 'compact')) {
     await command($, m.request as string, m.name, m.stop_shells === true && m.name !== 'exit')
   } else {
@@ -1320,6 +1618,7 @@ function endpointEnded($: Dollar, why: string): void {
   if (ended) return
   ended = true
   log($, `the endpoint ended: ${why}`)
+  for (const f of held.values()) f.gate?.decide('failed')
   dropQueue()
   if (win !== null) {
     const w = win
@@ -1417,11 +1716,13 @@ async function readLastTable($: Dollar): Promise<LastTable | null> {
 async function spawn($: Dollar): Promise<void> {
   if (spawned) return
   spawned = true
-  const argv = await readArgv($)
-  if (argv === undefined) {
+  const command = await readArgv($)
+  if (command === undefined) {
     endpointEnded($, 'no endpoint command')
     return
   }
+  // A headless session's endpoint serves the guards alone.
+  const argv = headless === true ? [...command, GUARDS_ONLY] : command
   void (async () => {
     let buf = ''
     try {
@@ -1460,7 +1761,7 @@ function takeDecision($: Dollar, isInteractive: unknown): ReadyFacts | null {
     const carried = isInteractive === undefined ? 'nothing' : JSON.stringify(isInteractive)
     log($, `session.start carried no boolean isInteractive (${carried}); the session counts as interactive`)
   }
-  if (headless) log($, 'session.start says the session is not interactive: no endpoint, and every hook passes')
+  if (headless) log($, 'session.start says the session is not interactive: a guards-only endpoint, and every hook but the guards passes')
   return took
 }
 
@@ -1499,10 +1800,53 @@ function hold($: Dollar, facts: ReadyFacts, options: { skip: boolean }): Promise
   })
 }
 
-/** The ready: wait at most 2 s for the first line (not when the endpoint has ended), write
+/** How many times a write to the session record is tried when another write lands
+ *  between its read and its write. */
+const SESSION_TRIES = 3
+
+/** The session record when it is `sessionId`'s, else null (the session record, above). */
+async function keptSession($: Dollar, sessionId: string | null): Promise<MoxiTurnsSession | null> {
+  if (sessionId === null || sessionId === '') return null
+  try {
+    const kept = (await $.state.get(SESSION)).value
+    return kept !== undefined && kept !== null && kept.session_id === sessionId ? kept : null
+  } catch (err) {
+    log($, `the session record was not read: ${String(err)}`)
+    return null
+  }
+}
+
+/** Write `fields` into the session record of `sessionId`: the record's other fields stay
+ *  when it is that session's, and it starts over when it is another's or there is none.
+ *  Compare-and-set, tried again when another write landed first; a write that fails is
+ *  logged, never thrown. */
+export async function keepInSession($: Dollar, sessionId: string, fields: Omit<Partial<MoxiTurnsSession>, 'session_id'>): Promise<void> {
+  try {
+    for (let i = 0; i < SESSION_TRIES; i++) {
+      const held = await $.state.get(SESSION)
+      const base = held.value !== undefined && held.value !== null && held.value.session_id === sessionId ? held.value : { session_id: sessionId }
+      const written = await $.state.set(SESSION, { ...base, ...fields, session_id: sessionId }, { ifVersion: held.version })
+      if (written.isSet) return
+    }
+    log($, `the session record was not written: other writes kept landing first`)
+  } catch (err) {
+    log($, `the session record was not written: ${String(err)}`)
+  }
+}
+
+/** Keep a ready's transcript path in the session record (above). */
+async function keepRecord($: Dollar, facts: ReadyFacts): Promise<void> {
+  const sessionId = str(facts.session_id)
+  const transcriptPath = str(facts.transcript_path)
+  if (!sessionId || !transcriptPath) return
+  await keepInSession($, sessionId, { transcript_path: transcriptPath })
+}
+
+/** The ready: keep its transcript path, wait at most 2 s for the first line (not when the endpoint has ended), write
  *  the mod.sock path again, and ask the listeners. Their answer (undefined when the ask
  *  missed its bound), or null when no ask was made: no first line, or the endpoint ended. */
 async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | null> {
+  await keepRecord($, facts)
   if (hello === undefined && !ended) await Promise.race([helloP, after($, HELLO_WAIT_MS)])
   if (hello === undefined || ended) return null
   // A /clear empties $.state (and a resume or compaction may): the mod.sock path is
@@ -1510,7 +1854,7 @@ async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | n
   await writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
   // A new session's context is not known until its first reading.
   contextTokens = null
-  return ask($, '/ask/context', { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
+  return contextAsk($, { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
 }
 
 /** SessionStart's ready, made at session.start for a SessionStart whose hold ran out. The
@@ -1584,7 +1928,10 @@ export function parseTable(v: unknown): Guard[] | null {
   return out
 }
 
-function takeTable($: Dollar, v: unknown): void {
+/** Take a table and what its line `m` says of it: `guards_ok` (missing: true) and
+ *  `stand_in` (missing: none). In a headless session question mode's entry, which an older
+ *  endpoint may send, is dropped: nobody is at the keyboard. */
+function takeTable($: Dollar, v: unknown, m: Json): void {
   const table = parseTable(v)
   if (table === null) {
     log($, 'the endpoint sent a guard table that is not a list; the last one stays')
@@ -1592,35 +1939,123 @@ function takeTable($: Dollar, v: unknown): void {
   }
   if (Array.isArray(v) && table.length !== v.length) log($, `${v.length - table.length} guard entries were not entries and are left out`)
   for (const g of table) if (g.bad !== null) log($, `guard ${g.id}: ${g.bad}`)
-  guards = table
+  guards = headless === true ? table.filter(g => g.id !== QUESTION_MODE_ID) : table
   tableSeen = true
+  guardsOk = m.guards_ok !== false
+  standIn = parseStandIn(m.stand_in)
+  toolListStandIn = Array.isArray(m.stand_in) && m.stand_in.includes('tool_list')
+  if (!guardsOk) log($, "the endpoint's table was made while turns' config didn't read; the three guards refuse by the record until a table made from a config that reads comes")
+  const named = standInNames(standIn)
+  if (named.length > 0) log($, `the endpoint names stand-ins for ${named.join(', ')}: a guard that is on didn't load`)
 }
 
-/** Is this call refused because no guard table has come? Only an `AskUserQuestion` call,
- *  before the endpoint's first table, in a session not known to be headless: question mode
- *  may be on, and nothing can check the call. */
+/** A line's `stand_in` as the facts it names; anything but a list names none. */
+export function parseStandIn(v: unknown): LastTable {
+  const names = Array.isArray(v) ? v : []
+  return { removal: names.includes('removal'), noNestedAgents: names.includes('no_nested_agents'), askStep: names.includes('ask_step') }
+}
+
+const standInNames = (f: LastTable): string[] => [
+  ...(f.removal ? ['removal'] : []), ...(f.noNestedAgents ? ['no_nested_agents'] : []), ...(f.askStep ? ['ask_step'] : []),
+]
+
+/** Whether the runner holds a table made from a config that reads. */
+const tableGood = (): boolean => tableSeen && guardsOk
+
+/** Is this call refused because no table made from a config that reads has come? Only an
+ *  `AskUserQuestion` call, before such a table, in a session not known to be headless:
+ *  question mode may be on, and nothing can check the call. */
 export function noTableRefuses(tool: unknown, seen: boolean, headlessNow: boolean | undefined): boolean {
   return !seen && headlessNow !== true && tool === QUESTION_TOOL
 }
 
-/** The refusal of a tool call before the endpoint's first table, or null: question mode's
- *  (`noTableRefuses`), then no-nested-agents' and the removal guard's, each when `last`
- *  says that guard was on or there is no record (`last` null). */
+/** The refusal of a tool call before a table made from a config that reads (`seen`
+ *  false), or null: question mode's (`noTableRefuses`, never in a headless session), then
+ *  no-nested-agents' and the removal guard's, each when `last` says that guard was on or
+ *  there is no record (`last` null). */
 export function noTableDeny(tool: unknown, agentId: unknown, input: Json, seen: boolean, headlessNow: boolean | undefined, last: LastTable | null): string | null {
-  if (seen || headlessNow === true) return null
-  if (tool === QUESTION_TOOL) return NO_TABLE_DENY
-  if (typeof tool === 'string' && AGENT_TOOLS.has(tool) && !isMain(agentId) && (last === null || last.noNestedAgents)) return NO_TABLE_NESTED_DENY
-  if (tool === 'Bash' && typeof input.command === 'string' && REMOVAL_RE.test(input.command) && (last === null || last.removal)) return NO_TABLE_REMOVAL_DENY
+  if (seen) return null
+  if (noTableRefuses(tool, seen, headlessNow)) return NO_TABLE_DENY
+  return coverDeny(tool, agentId, input, last ?? ALL_ON)
+}
+
+/** The cover rules of removal and no-nested-agents, for the facts `facts` holds: a
+ *  subagent's `Agent` or `Task` call, and a `Bash` call whose `command` matches
+ *  REMOVAL_MATCH. The refusal, or null. */
+export function coverDeny(tool: unknown, agentId: unknown, input: Json, facts: LastTable): string | null {
+  if (typeof tool === 'string' && AGENT_TOOLS.has(tool) && !isMain(agentId) && facts.noNestedAgents) return NO_TABLE_NESTED_DENY
+  if (tool === 'Bash' && typeof input.command === 'string' && REMOVAL_RE.test(input.command) && facts.removal) return NO_TABLE_REMOVAL_DENY
   return null
 }
 
-/** The refusal of a permission ask before the endpoint's first table, or null: an ask in
- *  `bypassPermissions` mode other than the plan tools', when `last` says an ask-step guard
- *  was on or there is no record. */
+/** The refusal of a permission ask before a table made from a config that reads, or
+ *  null: the ask-step cover rule (`coverAskDeny`) when `last` says an ask-step guard was
+ *  on or there is no record. */
 export function noTableAskDeny(e: Json, seen: boolean, headlessNow: boolean | undefined, last: LastTable | null): string | null {
-  if (seen || headlessNow === true) return null
+  if (seen) return null
+  return coverAskDeny(e, last ?? ALL_ON)
+}
+
+/** The ask step's cover rule: an ask in `bypassPermissions` mode other than the plan
+ *  tools', when `facts` holds `askStep`. The refusal, or null. */
+export function coverAskDeny(e: Json, facts: LastTable): string | null {
   if (e.permission_mode !== 'bypassPermissions' || PLAN_TOOLS.has(String(e.tool_name))) return null
-  return last === null || last.askStep ? NO_TABLE_ASK_DENY : null
+  return facts.askStep ? NO_TABLE_ASK_DENY : null
+}
+
+/** Whether this session's launch stamped a tool list (`MOXI_TURNS_TOOLS`), read once at
+ *  the first session.start; a blank value counts as unset. */
+let toolsStamped = false
+
+/** Whether `value`, the stamp's read, stamps a tool list: text that is not blank. */
+export function toolListStamped(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+/** Read the tool-list stamp. A read that throws counts as unset and is logged: the
+ *  endpoint's own reading of the stamp still names the stand-in. Never throws. */
+async function readToolsStamp($: Dollar): Promise<boolean> {
+  try {
+    return toolListStamped(await $.env.get('MOXI_TURNS_TOOLS'))
+  } catch (err) {
+    log($, `the tool-list stamp could not be read: ${String(err)}`)
+    return false
+  }
+}
+
+/** The tool-list stand-in: in a session stamped with a tool list, every call is refused
+ *  while no table has come, while the table holds no tool-list entry, and while the line
+ *  names its stand-in (`toolListStandIn`). The refusal, or null. */
+export function toolListDeny(stamped: boolean, seen: boolean, table: readonly Guard[], named: boolean): string | null {
+  if (!stamped) return null
+  if (!seen || named || !table.some(g => g.id === TOOL_LIST_ID)) return NO_TOOL_LIST_DENY
+  return null
+}
+
+/** What refuses a call before its table decides, now: the tool-list stand-in, then the
+ *  pre-table rule while no table made from a config that reads is held, else the
+ *  stand-ins the last line named. */
+function earlyDenyNow(tool: unknown, agentId: unknown, input: Json): string | null {
+  const listed = toolListDeny(toolsStamped, tableSeen, guards, toolListStandIn)
+  if (listed !== null) return listed
+  if (!tableGood()) return noTableDeny(tool, agentId, input, false, headless, lastTable)
+  return coverDeny(tool, agentId, input, standIn)
+}
+
+function earlyAskDenyNow(e: Json): string | null {
+  if (!tableGood()) return noTableAskDeny(e, false, headless, lastTable)
+  return coverAskDeny(e, standIn)
+}
+
+/** `early` again once the endpoint's first line has come, when the pre-table rule refused
+ *  in a headless session: such a run's first call often comes at once, so it waits for
+ *  that line at most HELLO_WAIT_MS. No wait once the endpoint has ended, or has sent its
+ *  first line. */
+async function afterHello<T>($: Dollar, early: () => T | null): Promise<T | null> {
+  const d = early()
+  if (d === null || headless !== true || hello !== undefined || ended) return d
+  await Promise.race([helloP, after($, HELLO_WAIT_MS)])
+  return early()
 }
 
 /** What the table says of one call. */
@@ -1648,12 +2083,29 @@ export function decide(table: readonly Guard[], tool: string, agentId: unknown, 
       d.broken.push(g)
       continue
     }
-    if (!g.match.every(([field, re]) => typeof input[field] === 'string' && re.test(input[field] as string))) continue
+    if (!g.match.every(([field, re]) => field === '*' ? anyString(input, re) : typeof input[field] === 'string' && re.test(input[field] as string))) continue
     d.covering.push(g)
     if (!g.judge) d.deny ??= g
     else d.ask.push(g)
   }
   return d
+}
+
+/** Whether `re` finds a string in `value`, through object values and array items. */
+function anyString(value: unknown, re: RegExp): boolean {
+  const pending: unknown[] = [value]
+  const seen = new Set<object>()
+  while (pending.length > 0) {
+    const item = pending.pop()
+    if (typeof item === 'string') {
+      if (re.test(item)) return true
+      continue
+    }
+    if (item === null || typeof item !== 'object' || seen.has(item)) continue
+    seen.add(item)
+    pending.push(...(Array.isArray(item) ? item : Object.values(item as Json)))
+  }
+  return false
 }
 
 /** A call's input: its envelope less the keys that are no argument of the tool. */
@@ -1672,6 +2124,13 @@ export function catchRefuses(table: readonly Guard[], e: Json): boolean {
   } catch {
     return table.some(g => g.step === 'call' && g.onError === 'deny')
   }
+}
+
+/** Would the tool.call catch refuse this call, counting a fork agent's own tool-list
+ *  guard? As `catchRefuses` over the session table plus that agent's synthetic entry. */
+export function catchRefusesFork(table: readonly Guard[], e: Json): boolean {
+  const synth = forkToolGuard(e.agentId)
+  return catchRefuses(synth === null ? table : [...table, synth], e)
 }
 
 /** A permission ask's tool input: the hook input's `tool_input` when it is an object. */
@@ -1898,16 +2357,14 @@ export const register: Register = on => {
     try {
       const first = headless === undefined
       const took = first ? takeDecision($, (e as Json).isInteractive) : null
-      if (headless !== true) {
-        // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
-        const reading = first ? readLastTable($).then(t => { lastTable = t }) : undefined
-        // Spawned before `next`, so the endpoint's start overlaps the session's.
-        await spawn($)
-        await reading
-        // Claude Code awaits the first session.start before the first prompt, so the late
-        // ready lands before turn one.
-        if (took !== null) await lateReady($, took)
-      }
+      // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
+      const reading = first ? Promise.all([readLastTable($).then(t => { lastTable = t }), readToolsStamp($).then(t => { toolsStamped = t })]) : undefined
+      // Spawned before `next`, so the endpoint's start overlaps the session's.
+      await spawn($)
+      await reading
+      // Claude Code awaits the first session.start before the first prompt, so the late
+      // ready lands before turn one. A headless session makes no ready.
+      if (took !== null && headless !== true) await lateReady($, took)
       return behind(hook, performance.now(), await next(e))
     } finally {
       timeHook($, 'session.start', hook)
@@ -1943,7 +2400,7 @@ export const register: Register = on => {
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
       if (w !== null && turnOpen === null) arm($, w, IDLE_FAIL_MS + hello.promptWaitMs + MARGIN_MS)
-      const answer = await ask($, '/ask/context', { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
+      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
       if (w !== null && win === w && turnOpen === null) arm($, w, IDLE_FAIL_MS)
       return withContext(behind(hook, performance.now(), await next(e)), answer?.context)
     } finally {
@@ -1973,8 +2430,16 @@ export const register: Register = on => {
     const hook = watch()
     try {
       if (e.agentId === undefined && e.isAborted) dropMainLoopCalls()
-      if (e.agentId !== undefined) noteForkEnd(held, e.agentId, e)
-      if (e.agentId !== undefined || headless === true || ended) return behind(hook, performance.now(), await next(e))
+      const lapsedFork = e.agentId === undefined ? undefined : held.get(e.agentId)
+      const gate = e.agentId === undefined ? undefined : noteForkEnd(held, e.agentId, e)
+      if (lapsedFork?.lapsed === true && e.agentId !== undefined) {
+        void report($, 'fork.lost', { delivery: lapsedFork.delivery, reason: 'gone: the fork ended after its round was lost', agent_id: e.agentId })
+      }
+      if (e.agentId !== undefined) {
+        if (gate !== undefined) return behind(hook, performance.now(), await checkedForkTurn(gate, () => next(e)))
+        return behind(hook, performance.now(), await next(e))
+      }
+      if (headless === true || ended) return behind(hook, performance.now(), await next(e))
       turnOpen = null
       const mine = steers
       steers = []
@@ -2042,8 +2507,12 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const hook = watch()
     try {
-      if (headless === true || e.isMeta === true) return behind(hook, performance.now(), await next(e))
       const kind = (e.origin as { kind?: unknown } | undefined)?.kind
+      if (await holdCheckedForkNotice(e.text, kind)) {
+        log($, 'the notice of a checked child fork is dropped: its report is placed by the endpoint')
+        return { drop: 'moxi-turns: a checked child fork notice' }
+      }
+      if (headless === true || e.isMeta === true) return behind(hook, performance.now(), await next(e))
       const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true }
       waiting.push(p)
       if (p.turnId !== null && p.turnId === turnOpen) turnPrompts.push(p)
@@ -2080,12 +2549,16 @@ export const register: Register = on => {
       tasksMarked = true
     }
     try {
-      const early = own ? null : noTableDeny(e.tool, e.agentId, inputOf(e as Json), tableSeen, headless, lastTable)
+      const early = own ? null : await afterHello($, () => earlyDenyNow(e.tool, e.agentId, inputOf(e as Json)))
       if (early !== null) {
-        log($, `refused ${e.tool}: no guard table has come from the endpoint`)
+        log($, `refused ${e.tool}: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
         return { deny: early }
       }
-      const d = own || headless === true || guards.length === 0 ? null : decide(guards, e.tool, e.agentId, inputOf(e as Json))
+      const synth = own ? null : forkToolGuard(e.agentId)
+      let d = own ? null : decide(guards, e.tool, e.agentId, inputOf(e as Json))
+      if (d !== null && synth !== null && !d.ask.some(g => g.id === TOOL_LIST_ID)) {
+        d = { ...d, covering: [...d.covering, synth], ask: [...d.ask, synth] }
+      }
       let lines: string[] = []
       if (d !== null && (d.covering.length > 0 || d.broken.length > 0)) {
         const verdict = await judge($, hook, e as Json, d)
@@ -2093,7 +2566,9 @@ export const register: Register = on => {
         lines = verdict.lines
       }
       const r = behind(hook, performance.now(), await next(e))
-      if (own || headless === true) return r
+      if (own) return r
+      // A headless session asks no after-tool row; the guards' lines still go.
+      if (headless === true) return withLines(r, lines)
       return withLines(r, [...lines, ...(forks ? [] : await afterTool($, hook, e as Json, r))])
     } finally {
       if (!own) {
@@ -2106,9 +2581,9 @@ export const register: Register = on => {
     // A grace of 1 s: decide at once, with no trip.
     if (next.called) return next(e)
     const own = ownCall(next.origin.plugin, e.agentId, e.tool, (e as Json).task_id, stopping)
-    const early = own ? null : noTableDeny(e.tool, e.agentId, inputOf(e as Json), tableSeen, headless, lastTable)
+    const early = own ? null : earlyDenyNow(e.tool, e.agentId, inputOf(e as Json))
     if (early !== null) return { deny: early }
-    if (!own && catchRefuses(guards, e as Json)) return { deny: CANNOT_CHECK }
+    if (!own && catchRefusesFork(guards, e as Json)) return { deny: CANNOT_CHECK }
     if (!own) tasksMarked = true
     return next(e)
   })
@@ -2119,12 +2594,12 @@ export const register: Register = on => {
     const hook = watch()
     try {
       const ev = e as unknown as Json
-      const early = noTableAskDeny(ev, tableSeen, headless, lastTable)
+      const early = await afterHello($, () => earlyAskDenyNow(ev))
       if (early !== null) {
-        log($, `refused the ${String(ev.tool_name)} ask: no guard table has come from the endpoint`)
+        log($, `refused the ${String(ev.tool_name)} ask: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
         return { decision: { behavior: 'deny', message: early } }
       }
-      const d = headless === true || guards.length === 0 ? null : decide(guards, String(ev.tool_name), ev.agent_id, askInput(ev), 'ask')
+      const d = guards.length === 0 ? null : decide(guards, String(ev.tool_name), ev.agent_id, askInput(ev), 'ask')
       if (d === null || (d.covering.length === 0 && d.broken.length === 0)) return behind(hook, performance.now(), await next(e))
       const message = await judgeAsk($, hook, ev, d)
       if (message !== null) return { decision: { behavior: 'deny', message } }
@@ -2135,7 +2610,7 @@ export const register: Register = on => {
   }).catch(($, e, next) => {
     // A grace of 1 s: decide at once, with no trip.
     if (next.called) return next(e)
-    const early = noTableAskDeny(e as unknown as Json, tableSeen, headless, lastTable)
+    const early = earlyAskDenyNow(e as unknown as Json)
     if (early !== null) return { decision: { behavior: 'deny', message: early } }
     if (catchRefusesAsk(guards, e as unknown as Json)) return { decision: { behavior: 'deny', message: CANNOT_CHECK } }
     return next(e)

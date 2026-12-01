@@ -115,6 +115,19 @@ def test_the_roots_and_their_sessions_and_the_codex_sessions_turns_never_saw(spa
     assert setup.TIMER_LINE not in said
 
 
+def test_root_lines_name_harnesses_from_the_core_table():
+    from moxi import config
+
+    config.add_item("moxi", "harnesses", {"name": "copilot",
+                                            "display_name": "Copilot CLI"}, by="test")
+    assert setup._harness_name("claude") == "Claude Code"
+    assert setup._harness_name("codex") == "Codex"
+    assert setup._harness_name("opencode") == "OpenCode"
+    assert setup._harness_name("grok") == "Grok Build"
+    assert setup._harness_name("copilot") == "Copilot CLI"
+    assert setup._harness_name("unlisted") == "unlisted"
+
+
 # -- retention ------------------------------------------------------------------------------
 
 def test_the_retention_lines_come_from_sessions(spawned, settings_file):

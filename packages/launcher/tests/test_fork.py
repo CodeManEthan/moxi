@@ -80,12 +80,15 @@ def test_a_fork_copies_the_request_rows_unsets_the_dropped_and_leaves_its_own_ou
               "permission_mode": "plan", "extra_flags": ["--verbose"], "name": "lead",
               "posture": "go", "brief": "b", "identity": "planner", "director": ["lead"],
               "warn_at": "2x", "keep_warm": "on", "remote_control": "x",
-              "native_name": "lead", "target": "slot", "slot": "3", "trust": {"case": "x"}}
+              "native_name": "lead", "target": "slot", "slot": "3", "trust": {"case": "x"},
+              "profile_dir": "/profiles/second", "usage_state_home": "/usage/second"}
     got = catalog.forked("claude", values)
     assert {k: got[k] for k in ("harness", "cwd", "model", "effort", "permission_mode",
-                                "extra_flags", "trust")} == \
+                                "extra_flags", "trust", "profile_dir",
+                                "usage_state_home")} == \
         {k: values[k] for k in ("harness", "cwd", "model", "effort", "permission_mode",
-                                "extra_flags", "trust")}
+                                "extra_flags", "trust", "profile_dir",
+                                "usage_state_home")}
     assert (got["name"], got["posture"], got["brief"], got["identity"], got["director"],
             got["warn_at"], got["keep_warm"], got["remote_control"], got["native_name"]) == \
         ("", "", "", "", [], "", "off", False, "")
@@ -159,6 +162,48 @@ def test_a_fork_of_a_live_session_records_fork_of_and_reads_as_a_fork(work, harn
     assert (new.values["name"], new.values["model"], new.values["add_dir"]) == (
         "", "opus", [str(work)])
     assert api.launch_kind(new_id) == "fork" and api.launch_kind(SID) == "one-off"
+
+
+def test_a_child_fork_takes_its_mark_rows_name_stamps_and_brief(work, harness, no_exec):
+    parent(work)
+    conn = store.connect()
+    try:
+        stored = {**row("r1").values, "children": [{"preset": "sub", "trigger": "x"}]}
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
+                     (json.dumps(stored),))
+        conn.commit()
+    finally:
+        conn.close()
+    mark = api.ChildMark(of=SID, name="sub", lifetime="until-report",
+                         session_name="sub-lead", rows={"effort": "low"},
+                         stamps={"MOXI_TURNS_REPORT": '{"child":"sub"}'})
+    result, forked = fork.start(SID, request_id="r2", child=mark, brief="Find it.")
+    assert result.exit_code == 0 and forked == SID
+    argv, env = no_exec[-1]["argv"], no_exec[-1]["env"]
+    assert "Find it." in " ".join(argv) and "Start the build." not in " ".join(argv)
+    assert argv[argv.index("--effort") + 1] == "low"
+    assert env["MOXI_TURNS_REPORT"] == '{"child":"sub"}'
+    new = row("r2")
+    assert (new.child_of, new.child, new.lifetime, new.fork_of) == (
+        SID, "sub", "until-report", SID)
+    assert new.values["name"] == "sub-lead" and "children" not in new.values
+    assert new.env["MOXI_TURNS_REPORT"] == '{"child":"sub"}'
+    assert fork.child_launch(new) and not fork.child_launch(row("r1"))
+
+
+def test_a_plain_fork_takes_none_of_the_sessions_children(work, harness, no_exec):
+    parent(work)
+    conn = store.connect()
+    try:
+        stored = {**row("r1").values, "children": [{"preset": "sub"}]}
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
+                     (json.dumps(stored),))
+        conn.commit()
+    finally:
+        conn.close()
+    fork.fork(SID, request_id="r2")
+    new = row("r2")
+    assert "children" not in new.values and new.child_of is None
 
 
 def test_a_fork_of_a_row_recorded_with_compact_and_limit_at_composes(work, harness,

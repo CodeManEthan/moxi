@@ -49,6 +49,8 @@ The script's keys, each with its default:
   `last.ended` with `settled` and `crashed` false (`settle: "try-again"` raises
   `TryAgain`).
 - `placed`: the slot a start that names none takes (1).
+- `made_new`: what `start`'s `Placed.made_new` says (false): true as when slots made a new
+  slot number for the launch.
 - `start_wait_s`: the seconds `start` waits before it places anything (0), so a launch's
   row stays `spawning` that long.
 - `exec`: `started`, `failed` or `unconfirmed`, with `exec_line` and `dead_status`
@@ -168,6 +170,7 @@ class Slot:
     last: Last | None
     created: float | None
     crashed: bool = False
+    home_runs_shell: bool = False
 
 
 #: When a fake slot's registry row was made.
@@ -199,6 +202,7 @@ class Placed:
     exec: str
     exec_line: str
     dead_status: int | None = None
+    made_new: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -449,7 +453,7 @@ def start(slot, argv, *, env, cwd, label, meta=None, hold=None, create=False,
     verdict = plan.get("exec", "started")
     return Placed(number, "%7", "@3", verdict,
                   plan.get("exec_line", "exec" if verdict == "started" else "taken"),
-                  plan.get("dead_status"))
+                  plan.get("dead_status"), made_new=bool(plan.get("made_new", False)))
 
 
 def respawn(slot, argv, *, env, cwd, label, meta=None, hold=None,

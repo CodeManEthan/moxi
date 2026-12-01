@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex"]
+values = ["claude", "codex", "grok", "muse", "antigravity"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -35,6 +35,36 @@ fork = "copy"
 group = "config"
 label = "Scratch folder"
 carry = false
+
+[inbox]
+type = "string"
+default = ""
+requires = "notes"
+doc = "Start in notes' inbox folder of this slug, a new one-off, made at launch."
+fork = "copy"
+label = "Inbox folder"
+carry = false
+
+[profile_dir]
+type = "path"
+default = ""
+condition = "profile-dir"
+doc = "The selected harness's private profile directory."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Harness profile folder"
+
+[usage_state_home]
+type = "path"
+default = ""
+requires = "usage"
+condition = "usage-state-home"
+doc = "The state root for usage's index, readings, marks and stop state."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Usage state root"
 
 [identity]
 type = "string"
@@ -122,6 +152,15 @@ group = "seat"
 label = "Handoff file as first turn"
 carry = false
 
+[handoff_to]
+type = "path"
+default = ""
+doc = "The file the session writes its hand-off to before it stops."
+fork = "drop"
+group = "seat"
+label = "Write hand-off to"
+carry = false
+
 [posture]
 type = "string"
 default = ""
@@ -159,6 +198,28 @@ fork = "copy"
 group = "config"
 sub = "Pass-through"
 label = "Extra harness flags"
+
+[tool_limit]
+type = "enum"
+default = "none"
+values = ["none", "read-only", "listed"]
+requires = "turns"
+doc = "What the session may do: none (no limit), read-only (read and search only), or listed (tool_limit_list). On Claude Code it composes the permission mode dontAsk with the allowed tools the list admits, and turns' tool-list guard refuses every call the list does not admit. Not yet on Codex."
+fork = "copy"
+group = "access"
+sub = "Tool limit"
+label = "Tool limit"
+
+[tool_limit_list]
+type = "list"
+default = []
+repeatable = true
+requires = "turns"
+doc = "With tool_limit listed, what the session may do, each entry one of read, search, edit (inside the session's folder) or command:<words> (a command starting with these words)."
+fork = "copy"
+group = "access"
+sub = "Tool limit"
+label = "Tool list"
 
 [name]
 type = "string"
@@ -258,12 +319,22 @@ sub = "Headless"
 label = "Headless exit"
 shown_with = "comms"
 
+[lead_fleet]
+type = "bool"
+default = false
+requires = ["turns", "fleet"]
+doc = "Launch the fleet lead: the session over the other agents, given its role, its task paths and the Moxi modules installed at every start. fleet's start row gives it that text; no other session's start changes."
+fork = "drop"
+group = "seat"
+sub = "Role"
+label = "Fleet lead"
+
 [subconscious]
 type = "enum"
 default = "off"
 values = ["off", "automatic", "on-demand"]
 requires = ["turns", "memory"]
-doc = "memory's subconscious: a second agent that recalls past sessions and notes for the main agent, at each prompt (automatic) or when the agent asks (on-demand). Each recall spends tokens."
+doc = "memory's subconscious: a second agent that recalls past sessions and notes for the main agent, at each prompt (automatic) or when the agent asks (on-demand). Each recall spends tokens. If a launch turns on this row and child.subconscious, both run."
 fork = "drop"
 group = "lifecycle"
 sub = "Memory"
@@ -272,17 +343,11 @@ label = "Subconscious"
 [subconscious_route]
 type = "enum"
 default = "subagent"
-values = ["subagent", "slot"]
+values = ["subagent"]
+retired_values = { slot = "the slot route moved to the subconscious child preset: turn on child.subconscious (--child subconscious) for a fork in a slot" }
 requires = ["turns", "memory"]
-doc = "How the subconscious runs: a fork inside the session (subagent), or a forked session in a slot you can watch (slot). The slot route needs comms and a comms name for the session. On Codex only slot runs a recall, and that fork does not read the session's prompt cache; with subagent the subconscious is off there. Where no route can run, memory's log and doctor say why."
+doc = "How the subconscious runs: a fork inside the session (subagent). On Codex it runs no recall; the subconscious child preset can run there in a slot once tool limits run on Codex. Where no route can run, memory's log and doctor say why."
 fork = "drop"
 group = "lifecycle"
 sub = "Memory"
 label = "Subconscious route"
-
-[subconscious_route.when.slot]
-requires = ["slots", "comms"]
-condition = "slots-here"
-applies_with = "subconscious"
-refused = "the subconscious in a slot needs slots and comms"
-hint = "use --subconscious-route subagent, or launch where tmux slots run"

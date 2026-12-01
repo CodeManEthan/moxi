@@ -16,12 +16,12 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   OpenCode reading Claude's file while loadout's block isn't in its `AGENTS.md`).
 - hooks: each hook's program resolves (`warn` when one doesn't).
 - projects: a section named by key while projects is absent (`warn`); else the link,
-  `off` without projects.
+  `off`, needing projects, without projects.
 - git hook: the link to repo. `off` when the loadout folder is in no git work tree,
-  when the folder is in git and repo is absent ("with repo, a commit reinstalls") or when
-  `reinstall_on_commit` is off; `warn` when a piece is unregistered or disabled while the
-  setting is on; else `ok`. A failed reinstall is a record of its own, which the core's
-  rows show.
+  when the folder is in git and repo is absent ("with repo, a commit reinstalls"; this
+  one alone needs repo) or when `reinstall_on_commit` is off; `warn` when a piece is
+  unregistered or disabled while the setting is on; else `ok`. A failed reinstall is a
+  record of its own, which the core's rows show.
 - push: `moxi loadout push`'s state, read without reaching the remote. `off` without
   repo or secrets (naming the install line) or with the folder in no git work tree;
   `warn` when the last push was refused or failed (its line, with each hit's commit,
@@ -29,7 +29,8 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   how many commits ahead of the remote, or that the remote has every commit.
 - codex: Codex's agents switch, its desktop import, and hooks waiting for trust (`ok`
   with the detail).
-- module <name>: an adopted module skill whose module is gone (`off`).
+- module <name>: an adopted module skill whose module is gone (`off`, needing the module
+  when it is not installed; one that is installed but won't load needs none).
 
 The doctor gives the whole check ten seconds, so the would-commit check's git calls get
 two seconds each and four in all here, not install's thirty; a target the check had no
@@ -295,7 +296,7 @@ def _projects(found, outcome) -> Row:
                        f"sections named by key are refused: {', '.join(keys)}",
                        "moxi install projects, or name each section by path")
         return Row(MODULE, "projects", "off", "projects is not installed: project "
-                   "sections are named by path", "moxi install projects")
+                   "sections are named by path", "moxi install projects", needs="projects")
     if link is None:
         return Row(MODULE, "projects", "warn", why, "moxi doctor")
     refused = [r for r in (outcome.rows if outcome is not None else [])
@@ -382,6 +383,7 @@ def _codex(found) -> Iterator[Row]:
 
 def _modules(found) -> Iterator[Row]:
     from moxi import modules
+    from moxi.names import is_module_name
 
     from moxi_loadout import ledger
     from moxi_loadout.manifest import is_module_skill
@@ -399,12 +401,16 @@ def _modules(found) -> Iterator[Row]:
         if r.get("module"):
             skills.setdefault(r["module"], set()).add(str(r.get("item")))
     for module in sorted(skills):
-        if modules.load(module).ok:
+        loaded = modules.load(module)
+        if loaded.ok:
             continue
+        # Only a module that is absent is an offer; one that is there but broken isn't.
+        absent = is_module_name(module) and (
+            not modules.available(module) or loaded.state == modules.ABSENT)
         yield Row(MODULE, f"module {module}", "off", f"{module} is not installed, so its "
                   f"skill{'s' * (len(skills[module]) != 1)} "
                   f"{', '.join(sorted(skills[module]))} read off",
-                  f"moxi install {module}")
+                  f"moxi install {module}", needs=module if absent else None)
 
 
 __all__ = ["MODULE", "GIT_SECONDS", "GIT_BUDGET", "STATUS_SECONDS", "rows"]
