@@ -18,9 +18,9 @@ A row's keys:
 - `exclude` (list of globs, `[]`): paths under the folder to leave out.
 - `listed` (bool, `true`): whether the row is in the catalogue every export carries.
 
-A row is refused at set when its name is not a lowercase key or is `list` or `land`; its
-folder is empty and no projects key names it; the folder breaks the folder rule
-(`dir_problem`) or is outside the notes root; its clone is inside the notes root, is
+A row is refused at set when its name is not a lowercase key or is `list`, `land` or
+`waiting`; its folder is empty and no projects key names it; the folder breaks the folder
+rule (`dir_problem`) or is outside the notes root; its clone is inside the notes root, is
 another row's clone, or is not a git work tree's top; or `url` is set and is not an
 `https://` URL. `rows()` reads every row and never refuses one: a row that breaks a rule
 carries `problem`, since a projects row's notes folder can change after the row is set.
@@ -36,7 +36,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi.config import ConfigError
@@ -51,7 +51,7 @@ FILE = "exports.toml"
 #: The keys a row may hold.
 KEYS = ("folder", "clone", "url", "include_binaries", "exclude", "listed")
 #: Names no row may take: they are `moxi notes export`'s own words.
-RESERVED = ("list", "land")
+RESERVED = ("list", "land", "waiting")
 _ROW_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 TITLE = "Exports"
@@ -264,6 +264,20 @@ def notes_dir_of(row: Row, places) -> tuple[Path | None, str | None]:
     return found, None
 
 
+def claimed_dir(row: Row, places) -> Path | None:
+    """The notes folder `row` names, absolute, whatever its `problem`, or None when it
+    names none that can be found. A row whose shape is wrong is read for the `folder` it
+    gives. Every other row's export leaves this folder out."""
+    given = row.raw.get("folder") if isinstance(row.raw, dict) else None
+    if row.problem and not row.folder and isinstance(given, str) and given.strip():
+        given = given.strip()
+        if given[:1] in ("/", "\\", "~") or re.match(r"^[A-Za-z]:", given):
+            return Path(os.path.normpath(os.path.expanduser(given)))
+        row = replace(row, folder=_plain_dir(given))
+    row_dir, _ = notes_dir_of(row, places)
+    return row_dir
+
+
 def relative(row_dir, places) -> str | None:
     """`row_dir` relative to the notes root, `/` separated, or None when outside."""
     parts = resolve.below(row_dir, places.root)
@@ -412,4 +426,5 @@ TABLE = Table()
 
 __all__ = ["NAME", "FILE", "KEYS", "RESERVED", "Row", "Table", "TABLE", "path", "rows",
            "find", "binaries_default", "takes_binaries", "name_problem", "dir_problem",
-           "notes_dir_of", "project_notes", "relative", "clone_problem", "row_problem"]
+           "notes_dir_of", "claimed_dir", "project_notes", "relative", "clone_problem",
+           "row_problem"]

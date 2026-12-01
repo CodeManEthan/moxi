@@ -7,7 +7,7 @@ import pytest
 
 from moxi_notes import export, export_state, settings
 
-from export_kit import commit_notes, row, set_row, world
+from export_kit import commit_notes, origin_and_clone, row, set_row, world
 from gate_kit import private_names, sh, token, write
 from notes_kit import git_env, no_projects
 
@@ -88,6 +88,64 @@ def test_a_new_private_name_takes_a_file_out_and_names_the_history(tmp_path):
     assert f"history: 1 files taken out now stay in {origin}'s history" in ran.lines
     assert pushed(origin) == {"notes/a.md", export.MARKER}
     assert export_state.read("api")["history"] == {"remote": str(origin), "files": 1}
+
+
+def test_a_nested_row_with_a_problem_is_never_pushed_by_its_parent(tmp_path):
+    _, origin, _ = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                    "work/api/sub/inner.md": "inner\n"})
+    _, inner_clone = origin_and_clone(tmp_path, "inner")
+    set_row("inner", folder="work/api/sub", clone=str(inner_clone))
+    (inner_clone / ".git").rename(inner_clone / "moved")
+    ran = export.run(row("api"))
+    assert ran.state == "done", ran.reason
+    assert pushed(origin) == {"notes/plan.md", export.MARKER}
+
+
+def test_a_nested_row_added_after_a_push_names_the_history(tmp_path):
+    _, origin, _ = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                    "work/api/sub/inner.md": "inner\n"})
+    export.run(row("api"))
+    _, inner_clone = origin_and_clone(tmp_path, "inner")
+    set_row("inner", folder="work/api/sub", clone=str(inner_clone))
+    ran = export.run(row("api"))
+    assert pushed(origin) == {"notes/plan.md", export.MARKER}
+    assert ran.history == 1
+    assert f"history: 1 files taken out now stay in {origin}'s history" in ran.lines
+    assert export_state.read("api")["history"] == {"remote": str(origin), "files": 1}
+
+
+def test_a_narrowed_dir_names_the_history_of_what_it_no_longer_carries(tmp_path):
+    _, origin, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                        "work/api/sub/inner.md": "inner\n"})
+    export.run(row("api"))
+    set_row("api", folder="work/api/sub", clone=str(clone))
+    ran = export.run(row("api"))
+    assert pushed(origin) == {"notes/inner.md", export.MARKER}
+    assert ran.history == 1
+    assert export_state.read("api")["history"]["files"] == 1
+
+
+def test_a_widened_dir_takes_nothing_out(tmp_path):
+    _, origin, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                        "work/api/sub/inner.md": "inner\n"})
+    set_row("api", folder="work/api/sub", clone=str(clone))
+    export.run(row("api"))
+    set_row("api", folder="work/api", clone=str(clone))
+    ran = export.run(row("api"))
+    assert pushed(origin) == {"notes/plan.md", "notes/sub/inner.md", export.MARKER}
+    assert (ran.state, ran.history) == ("done", 0)
+
+
+def test_an_error_inside_the_pass_is_not_called_a_busy_row(tmp_path, monkeypatch):
+    world(tmp_path)
+
+    def broken(*args, **kw):
+        raise RuntimeError("the writer broke")
+
+    monkeypatch.setattr(export, "write", broken)
+    ran = export.run(row("api"))
+    assert (ran.state, ran.reason) == ("failed", "the writer broke")
+    assert "another export" not in ran.line
 
 
 def test_a_github_remote_gives_repo_once_an_export_is_pushed(tmp_path):

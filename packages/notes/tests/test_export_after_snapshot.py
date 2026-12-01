@@ -54,6 +54,21 @@ def test_a_path_belongs_to_the_deepest_row_whose_dir_holds_it(tmp_path):
     assert names("work/web/other.md", "work/apiary/x.md", "README.md") == []
 
 
+def test_a_nested_row_with_a_problem_still_keeps_its_paths_from_its_parent(tmp_path):
+    nested_world(tmp_path)
+    inner_clone = tmp_path / "exports" / "inner"
+    (inner_clone / ".git").rename(inner_clone / "moved")
+    places = settings.read()
+    rows = exports.rows(places=places)
+    assert {r.name: bool(r.problem) for r in rows} == {"api": False, "inner": True}
+
+    def names(*paths):
+        return [r.name for r in export.touched_rows(paths, rows, places)]
+
+    assert names("work/api/sub/inner.md") == []
+    assert names("work/api/plan.md") == ["api"]
+
+
 def test_the_timer_exports_the_row_its_commit_touched_and_prints_its_line(tmp_path, capsys):
     root, origin, _ = world(tmp_path)
     write(root, "work/api/new.md", "new\n")

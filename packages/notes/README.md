@@ -401,7 +401,7 @@ moxi notes export api
 | `listed` | `true` | whether the row is in the catalogue every export carries |
 
 A row is refused when its name is not a lowercase key (`[a-z0-9][a-z0-9_-]*`) or is
-`list` or `land`; when its folder is empty and no projects key has its name; when the
+`list`, `land` or `waiting`; when its folder is empty and no projects key has its name; when the
 folder is outside the notes root, or is or holds the notes root, the base (the root joined
 with `prefix`), topics or the inbox, each of which holds many projects' notes; when the
 clone is inside the notes root, is another row's clone, or is not a git work tree's top;
@@ -417,7 +417,9 @@ setting: notes reads it from the clone's `origin` each time.
   that is no git repo, has no snapshots, and its export is refused.
 - **Less other projects' notes.** Every folder inside the exported one that is another
   project's notes folder (one projects names, or a topic's) or another row's folder is
-  left out. Without projects, notes can't tell a nested project's folder from a
+  left out, even while that row has a problem. When projects is installed but can't be
+  loaded or read, the export is refused rather than run without its folders. Without
+  projects, notes can't tell a nested project's folder from a
   subfolder: give that project its own row, which takes it out of its parent's export.
 - **Less what is left out, each with a line.** A file a glob in `exclude` names
   (`notes/excluded`), a symbolic link (`notes/symlink`, since it can name a file outside
@@ -506,19 +508,23 @@ allowlists instead.
 An export can live on any host the clone's `origin` reaches. A cloud session gets a
 GitHub export as an attached repo. One on your own server it clones over HTTPS from the
 catalogue's `url`: the row's `url`, or the clone's `origin` when that is HTTPS, with any
-credentials taken out. The session then reads every repo its environment's token for that
-host reads, so give each environment a token that reads only the exports its sessions
-should get, such as a per-repo deploy token where your server offers one.
+credentials taken out. The session can then read and write every repo its environment's
+token for that host can, so give each environment a token that reads and writes only the
+exports its sessions should get, such as a per-repo deploy token with write access where
+your server offers one. A token with wider reach gives every session of that environment
+write access to all of it.
 
 ### What stays in an export's history
 
 A session that has an export can read its whole history, so whatever an export ever
 pushed stays readable until you replace the repo. notes never rewrites that history. An
 export that takes out a file the export already held, for any reason but its deletion in
-the notes folder (a new secret found, the folder narrowed, a nested row added, `exclude`
-grown, binaries turned off, a file now over `max_mib`), prints
+the notes folder (a new secret found, the folder narrowed, a nested row or project added,
+`exclude` grown, binaries turned off, a file now over `max_mib`), prints
 `history: <n> files taken out now stay in <repo>'s history`, and `moxi doctor notes`
-warns on the row until its clone's `origin` is another repo.
+warns on the row until its clone's `origin` is another repo. A file whose content the
+export still carries at another path, as a narrowed folder moves its notes up, isn't
+counted.
 
 To clear it: make a new empty private repo, clone it, point the row's `clone` at the new
 clone, export, then delete the old repo. A file deleted in the notes folder stays in the

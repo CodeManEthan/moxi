@@ -21,12 +21,17 @@ def clone(tmp_path):
     return repo(tmp_path / "exports" / "api-notes")
 
 
+def q(path) -> str:
+    """`path` as a TOML basic string, its backslashes escaped."""
+    return json.dumps(str(path))
+
+
 def set_row(name: str, value: str):
     return moxi_cmd("config", "set", "notes", f"exports.{name}", value)
 
 
 def test_a_row_is_set_listed_and_removed(clone):
-    code, out, err = set_row("api", f'{{ folder = "work/api", clone = "{clone}" }}')
+    code, out, err = set_row("api", f'{{ folder = "work/api", clone = {q(clone)} }}')
     assert code == 0, out + err
     row = exports.find("api")
     assert (row.folder, row.clone, row.problem) == ("work/api", str(clone), None)
@@ -48,9 +53,10 @@ def test_a_clone_spelled_with_a_tilde_is_expanded(tmp_path):
 
 
 @pytest.mark.parametrize("name, why", [("API", "not a row name"), ("list", "a word of"),
-                                       ("land", "a word of"), ("-x", "not a row name")])
+                                       ("land", "a word of"), ("waiting", "a word of"),
+                                       ("-x", "not a row name")])
 def test_a_bad_name_is_refused(clone, name, why):
-    code, _, err = set_row(name, f'{{ folder = "work/api", clone = "{clone}" }}')
+    code, _, err = set_row(name, f'{{ folder = "work/api", clone = {q(clone)} }}')
     assert code != 0 and why in err
 
 
@@ -66,19 +72,19 @@ def test_a_dir_that_breaks_the_rule_is_refused(clone, rel_dir, why, monkeypatch)
         # An empty folder means a projects key's folder; spell the root another way.
         rel_dir = "./"
         why = "no project names it"
-    code, _, err = set_row("api", f'{{ folder = "{rel_dir}", clone = "{clone}" }}')
+    code, _, err = set_row("api", f'{{ folder = "{rel_dir}", clone = {q(clone)} }}')
     assert code != 0 and why in err, err
 
 
 def test_a_dir_holding_the_base_is_refused(clone):
     configure(prefix="work/main")
-    code, _, err = set_row("api", f'{{ folder = "work", clone = "{clone}" }}')
+    code, _, err = set_row("api", f'{{ folder = "work", clone = {q(clone)} }}')
     assert code != 0 and "holds the base" in err
 
 
 def test_a_topic_dir_is_a_dir_a_row_may_take(clone):
     configure(prefix="work")
-    code, out, err = set_row("t", f'{{ folder = "work/topics/t", clone = "{clone}" }}')
+    code, out, err = set_row("t", f'{{ folder = "work/topics/t", clone = {q(clone)} }}')
     assert code == 0, out + err
 
 
@@ -89,17 +95,17 @@ def test_a_clone_that_breaks_a_rule_is_refused(tmp_path, clone):
     for where, why in ((inside, "inside the notes root"), (plain, "not the top of a git"),
                        (tmp_path / "missing", "not a folder"),
                        (clone / "sub", "not a folder")):
-        code, _, err = set_row("api", f'{{ folder = "a", clone = "{where}" }}')
+        code, _, err = set_row("api", f'{{ folder = "a", clone = {q(where)} }}')
         assert code != 0 and why in err, (where, err)
     sub = clone / "sub"
     sub.mkdir()
-    code, _, err = set_row("api", f'{{ folder = "a", clone = "{sub}" }}')
+    code, _, err = set_row("api", f'{{ folder = "a", clone = {q(sub)} }}')
     assert code != 0 and "not the top of a git" in err
 
 
 def test_two_rows_never_share_a_clone(clone):
-    assert set_row("api", f'{{ folder = "a", clone = "{clone}" }}')[0] == 0
-    code, _, err = set_row("web", f'{{ folder = "b", clone = "{clone}" }}')
+    assert set_row("api", f'{{ folder = "a", clone = {q(clone)} }}')[0] == 0
+    code, _, err = set_row("web", f'{{ folder = "b", clone = {q(clone)} }}')
     assert code != 0 and "already row api's clone" in err
 
 
@@ -113,14 +119,14 @@ def test_two_rows_never_share_a_clone(clone):
     ('{ folder = ', "not a TOML inline table"),
 ])
 def test_a_row_of_the_wrong_shape_is_refused(clone, value, why):
-    code, _, err = set_row("api", value.replace('"C"', f'"{clone}"'))
+    code, _, err = set_row("api", value.replace('"C"', q(clone)))
     assert code != 0 and why in err, err
 
 
 def test_an_empty_dir_takes_the_projects_keys_notes_dir(tmp_path, clone):
     code_root = repo(home() / "code" / "api")
     add_project("api", code_root)
-    code, out, err = set_row("api", f'{{ clone = "{clone}" }}')
+    code, out, err = set_row("api", f'{{ clone = {q(clone)} }}')
     assert code == 0, out + err
     row = exports.find("api")
     places = settings.read()
@@ -130,12 +136,12 @@ def test_an_empty_dir_takes_the_projects_keys_notes_dir(tmp_path, clone):
 
 
 def test_an_empty_dir_with_no_such_project_is_refused(clone):
-    code, _, err = set_row("web", f'{{ clone = "{clone}" }}')
+    code, _, err = set_row("web", f'{{ clone = {q(clone)} }}')
     assert code != 0 and "no projects key is 'web'" in err
 
 
 def test_a_row_that_breaks_a_rule_later_is_read_with_its_problem(tmp_path, clone):
-    assert set_row("api", f'{{ folder = "a", clone = "{clone}" }}')[0] == 0
+    assert set_row("api", f'{{ folder = "a", clone = {q(clone)} }}')[0] == 0
     (clone / ".git").rename(clone / "moved")
     row = exports.find("api")
     assert row.problem and "not the top of a git" in row.problem
@@ -145,12 +151,12 @@ def test_a_row_that_breaks_a_rule_later_is_read_with_its_problem(tmp_path, clone
 
 
 def test_the_binaries_default_is_the_module_key(clone):
-    assert set_row("api", f'{{ folder = "a", clone = "{clone}" }}')[0] == 0
+    assert set_row("api", f'{{ folder = "a", clone = {q(clone)} }}')[0] == 0
     row = exports.find("api")
     assert exports.takes_binaries(row) is False
     configure(export__include_binaries=True)
     assert exports.takes_binaries(row) is True
-    assert set_row("api", f'{{ folder = "a", clone = "{clone}", include_binaries = false }}'
+    assert set_row("api", f'{{ folder = "a", clone = {q(clone)}, include_binaries = false }}'
                    )[0] == 0
     assert exports.takes_binaries(exports.find("api")) is False
 

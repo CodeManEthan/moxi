@@ -11,8 +11,10 @@ again and written into the row's clone.
    `origin` has no branch but that one (none before the first push, the export's own
    after it); otherwise the pass is refused with the fix.
 2. It lists the folder's files from the notes repo's `HEAD` tree, less every folder
-   inside it that is another project's notes folder or another row's folder (not counted:
-   they are not this project's notes), and leaves out with a rule: the row's `exclude`
+   inside it that is another project's notes folder or another row's folder, a row with
+   a problem included (not counted: they are not this project's notes; a projects that
+   is installed but can't be loaded or read refuses the pass), and leaves out with a
+   rule: the row's `exclude`
    globs (`notes/excluded`), symbolic links (`notes/symlink`) and submodules
    (`notes/submodule`), files over `max_mib` (`notes/too-large`) and, unless the row
    takes them, binary files (`notes/binary`).
@@ -20,9 +22,10 @@ again and written into the row's clone.
    against the notes repo's two allowlists. A file with a finding is left out with its
    rule, never its text. A file is not judged again while the fingerprint is the same and
    the row's cache holds its path and blob id as judged clean. The fingerprint covers
-   every input the judge reads: notes' and secrets' versions, a digest of the private
-   names list, `max_mib` and a digest of each allowlist file. One that can't be read makes
-   it unknown, and every file is judged again. A set that can't run refuses the pass.
+   every input the judge reads: notes' and secrets' versions, secrets'
+   `names_fingerprint` of the private names list, `max_mib` and a digest of each
+   allowlist file. One that can't be read makes it unknown, and every file is judged
+   again. A set that can't run refuses the pass.
 4. It writes the clone's work tree to equal the result: each new or changed file written
    under `notes/`, every other file removed (`.git` aside). A name this system can't hold
    (one Windows refuses, or one that differs from another only by case on a file system
@@ -50,8 +53,10 @@ step 1 to the end, so two passes of one row never overlap, runs `write`, then:
 7. It gives one `Ran`: its `line` (`exported <name>: <files> files, <n> left out,
    pushed`, or `clean`, `committed, not pushed`; `export <name>: refused: <reason>` or
    `failed: <reason>`), a line per file left out, and the `history:` line when the pass
-   committed taking out files the notes folder still holds. Those counts are kept per
-   remote in the row's state, and the time of each pass that pushed as `made`.
+   committed taking out files the clone's tip held, other than ones deleted in the
+   notes folder the tip was written from (the row's state keeps it as `tip_dir`) and ones
+   whose content the export still carries. Those counts are kept per remote in the row's
+   state, and the time of each pass that pushed as `made`.
 
 `after_snapshot(paths)` runs the pass of each row whose export a snapshot's commit
 touched, when `export.after_snapshot` is on (`moxi_notes.snapshot` calls it).
@@ -108,8 +113,9 @@ class Written:
     """What steps 1 to 5 did for one row. `state` is `written`, `last-pushed`, `refused`
     or `failed`; `rel_dir` is the row's folder relative to the notes root; `left_out`
     holds `(path, rule)` per file left out, paths relative to that folder; `history` the
-    paths the clone's tip held that the pass took out while the notes folder still holds
-    them; `lines` what the pass has to say beyond its files."""
+    paths the clone's tip held that the pass took out while the notes folder the tip was
+    written from still holds them, less any whose content the export still carries;
+    `lines` what the pass has to say beyond its files."""
 
     name: str
     state: str
@@ -195,23 +201,15 @@ def _file_digest(path: str) -> str | None:
         return None
 
 
-def _names_digest() -> str:
-    """A digest of the private names list, never its text. Raises `SetUnavailable`."""
-    import moxi_secrets
-
-    names = moxi_secrets.private_names()
-    parts = [list(getattr(names, slot)) if isinstance(getattr(names, slot), tuple)
-             else getattr(names, slot) for slot in names.__slots__]
-    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
-
-
 def fingerprint(root, common_dir, settings) -> str | None:
     """One digest of every input the judge reads, or None when one can't be read.
     Raises `SetUnavailable` when the private names list won't load."""
+    from moxi_secrets import names_fingerprint
+
     inputs = {
         "notes": _version("moxi-notes"),
         "secrets": _version("moxi-secrets"),
-        "names": _names_digest(),
+        "names": names_fingerprint(),
         "max_mib": settings["max_mib"],
         "public": _file_digest(os.path.join(os.fspath(root), judge.PUBLIC)),
         "private": _file_digest(os.path.join(os.fspath(common_dir), judge.PRIVATE)),
@@ -270,27 +268,30 @@ def glob_regex(pattern: str) -> re.Pattern:
 
 def other_dirs(row, row_dir, places, rows) -> list[str]:
     """The folders inside `row_dir` that are another project's notes folder or another
-    row's folder, each relative to `row_dir`."""
+    row's folder, a row with a problem included, each relative to `row_dir`. Raises
+    `Refusal` when projects is installed but can't be loaded or read."""
     found: list = []
     for other in rows:
-        if other.name == row.name or other.problem:
+        if other.name == row.name:
             continue
-        other_abs, _ = exports.notes_dir_of(other, places)
+        other_abs = exports.claimed_dir(other, places)
         if other_abs is not None:
             found.append(other_abs)
     import moxi.modules
 
     if moxi.modules.available("projects"):
         loaded = moxi.modules.load("projects", interface=1)
-        if loaded.ok:
-            try:
-                for project in loaded.api.list_projects():
-                    notes = exports.project_notes(project)
-                    if notes is not None:
-                        found.append(notes)
-            except loaded.api.Unreadable as exc:
-                raise Refusal("refused", f"projects can't be read, so other projects' "
-                                         f"folders can't be left out: {exc}") from None
+        if not loaded.ok:
+            raise Refusal("refused", f"projects can't be loaded, so other projects' "
+                                     f"folders can't be left out: {loaded.reason}")
+        try:
+            for project in loaded.api.list_projects():
+                notes = exports.project_notes(project)
+                if notes is not None:
+                    found.append(notes)
+        except loaded.api.Unreadable as exc:
+            raise Refusal("refused", f"projects can't be read, so other projects' "
+                                     f"folders can't be left out: {exc}") from None
     out = set()
     for other_abs in found:
         parts = resolve.below(other_abs, row_dir)
@@ -516,13 +517,22 @@ def _modified(clone_run) -> set[str]:
     return {os.fsdecode(x) for x in data.split(b"\0") if x}
 
 
-def _tip_paths(clone_run) -> set[str]:
+def _tip_files(clone_run) -> dict[str, str]:
+    """The clone's tip under `notes/`: path relative to `notes/` -> blob id."""
     if _try(clone_run, "rev-parse", "-q", "--verify", "HEAD^{commit}") is None:
-        return set()
-    data = _out(clone_run, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", NOTES)
+        return {}
     prefix = NOTES + "/"
-    return {os.fsdecode(x)[len(prefix):] for x in data.split(b"\0")
-            if x and os.fsdecode(x).startswith(prefix)}
+    return {e.path[len(prefix):]: e.blob for e in list_tree(clone_run, "HEAD")
+            if e.path.startswith(prefix)}
+
+
+def _history(tip: dict, keep: dict, held: set) -> list[str]:
+    """The paths the clone's tip held that the pass took out while the notes folder they
+    were written from still holds them, less any whose content the export still
+    carries."""
+    kept = set(keep.values())
+    return sorted(p for p, blob in tip.items()
+                  if p not in keep and p in held and blob not in kept)
 
 
 def _write_tree(clone: str, keep: dict, modes: dict, contents: dict, notes_run,
@@ -613,6 +623,7 @@ def write(row, *, rows=None, places=None, inline: bool = False,
 
 
 def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -> None:
+    from . import blobs
     from .setup import where
 
     places = places or _settings.read()
@@ -649,14 +660,12 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
     nested = other_dirs(row, row_dir, places, rows)
     globs = [glob_regex(g) for g in row.exclude]
     cap = judge.max_bytes(settings)
-    every = set()
     left: list = []
     candidates = []
     modes = {}
     for e in entries:
         if _inside(e.path, nested):
             continue
-        every.add(e.path)
         if any(g.fullmatch(e.path) for g in globs):
             left.append((e.path, EXCLUDED))
         elif e.mode == "120000":
@@ -697,8 +706,15 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
     for path in sorted(bad):
         left.append((path, UNWRITABLE))
         del keep[path]
-    tip = _tip_paths(clone_run)
-    written.history = sorted(p for p in tip if p not in keep and p in every)
+    tip_dir = state["tip_dir"] or rel_dir
+    if tip_dir == rel_dir:
+        held = {e.path for e in entries}
+    else:
+        try:
+            held = {e.path for e in list_tree(notes_run, f"{source}:{tip_dir}")}
+        except blobs.GitError:
+            held = set()
+    written.history = _history(_tip_files(clone_run), keep, held)
     changed = _write_tree(row.clone, keep, modes, judged.contents, notes_run, clone_run)
     export_state.update(row.name, fingerprint=fp,
                         clean={f"{rel_dir}/{p}": b for p, b in keep.items()
@@ -821,13 +837,16 @@ def run(row, *, push: bool = True, inline: bool = False, rows=None, places=None,
 
     ran = Ran(name=row.name)
     lock = export_state.lock_file(row.name)
+    held = False
     try:
         lock.parent.mkdir(parents=True, exist_ok=True)
         with files.lock(lock, timeout_s=wait_s):
+            held = True
             _run(row, ran, push=push, inline=inline, rows=rows, places=places,
                  windows=windows, fold_case=fold_case, own_root=own_root)
-    except (files.LockTimeout, RuntimeError):
-        ran.state, ran.reason = "failed", f"another export of {row.name} is running"
+    except (files.LockTimeout, RuntimeError) as exc:
+        ran.state = "failed"
+        ran.reason = str(exc) if held else f"another export of {row.name} is running"
     except ConfigError as exc:
         ran.state, ran.reason = "failed", f"notes' config can't be read: {exc}"
     except OSError as exc:
@@ -878,6 +897,8 @@ def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case,
             ran.files -= 1
     ran.commit = result.sha
     ran.pushed = bool(result.pushed)
+    if result.status in ("committed", "clean"):
+        export_state.update(row.name, tip_dir=written.rel_dir)
     if result.status in ("committed", "clean"):
         if result.push_error:
             ran.state, ran.reason = "failed", f"push: {result.push_error}"
@@ -1072,18 +1093,18 @@ RECORD_PREFIX = "export."
 
 def touched_rows(paths, rows, places) -> list:
     """The rows whose export can hold one of `paths`, notes-repo paths `/` separated: a
-    path under the row's folder and under no other row's folder inside it. A row with a
-    problem is never one."""
+    path under the row's folder and under no other row's folder inside it, a row with a
+    problem included (`exports.claimed_dir`). A row with a problem is never one."""
     row_dirs = []
     for row in rows:
-        if row.problem:
-            continue
-        row_dir, _ = exports.notes_dir_of(row, places)
+        row_dir = exports.claimed_dir(row, places)
         rel_dir = exports.relative(row_dir, places) if row_dir is not None else None
         if rel_dir:
             row_dirs.append((row, rel_dir))
     out = []
     for row, rel_dir in row_dirs:
+        if row.problem:
+            continue
         nested = [other for _, other in row_dirs if other.startswith(rel_dir + "/")]
         if any(_inside(path, [rel_dir]) and not _inside(path, nested) for path in paths):
             out.append(row)

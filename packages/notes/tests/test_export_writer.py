@@ -7,10 +7,10 @@ import sys
 
 import pytest
 
-from moxi_notes import export, export_state
+from moxi_notes import export, export_state, exports, settings
 
-from export_kit import (commit_notes, exported, marker, origin_and_clone, row, set_row,
-                        world)
+from export_kit import (commit_notes, commit_tree_files, exported, marker,
+                        origin_and_clone, row, set_row, world)
 from gate_kit import private_names, sh, token, write
 from notes_kit import configure, git, git_env, no_projects
 
@@ -103,9 +103,9 @@ def test_another_rows_dir_inside_is_left_out_uncounted(tmp_path):
 
 
 def test_names_this_system_cant_hold_are_left_out(tmp_path):
-    _, _, clone = world(tmp_path, {"work/api/plan.md": "p\n", "work/api/con.md": "c\n",
-                                   "work/api/Plan.md": "P\n", "work/api/D/a.md": "a\n",
-                                   "work/api/d/b.md": "b\n"})
+    root, _, clone = world(tmp_path, {"work/api/plan.md": "p\n"})
+    commit_tree_files(root, {"work/api/con.md": "c\n", "work/api/Plan.md": "P\n",
+                             "work/api/D/a.md": "a\n", "work/api/d/b.md": "b\n"})
     done = export.write(row("api"), windows=True, fold_case=True)
     rules = dict(done.left_out)
     assert rules == {"con.md": export.UNWRITABLE, "plan.md": export.UNWRITABLE,
@@ -137,6 +137,65 @@ def test_a_changed_note_is_the_one_file_judged_again(tmp_path):
     again = export.write(row("api"))
     assert again.to_judge == 1
     assert (clone / "notes" / "a.md").read_text() == "a2\n"
+
+
+def test_a_nested_row_with_a_problem_is_still_left_out(tmp_path):
+    _, _, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                   "work/api/sub/inner.md": "inner\n"})
+    _, inner_clone = origin_and_clone(tmp_path, "inner")
+    set_row("inner", folder="work/api/sub", clone=str(inner_clone))
+    (inner_clone / ".git").rename(inner_clone / "moved")
+    assert row("inner").problem
+    done = export.write(row("api"))
+    assert done.state == "written", done.reason
+    assert exported(clone) == {"notes/plan.md", "moxi-notes-export.json"}
+
+
+def test_a_nested_row_of_the_wrong_shape_is_still_left_out(tmp_path):
+    _, _, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                   "work/api/sub/inner.md": "inner\n"})
+    with exports.path().open("a", encoding="utf-8") as fh:
+        fh.write('\n[inner]\nfolder = "work/api/sub"\nclone = "x"\ncolour = "red"\n')
+    assert "not a row key" in row("inner").problem
+    done = export.write(row("api"))
+    assert done.state == "written", done.reason
+    assert exported(clone) == {"notes/plan.md", "moxi-notes-export.json"}
+
+
+def test_a_projects_that_wont_load_refuses_the_pass(tmp_path, monkeypatch):
+    import types
+
+    import moxi.modules
+
+    _, _, clone = world(tmp_path, {"work/api/plan.md": "plan\n"})
+    real, real_available = moxi.modules.load, moxi.modules.available
+    monkeypatch.setattr(moxi.modules, "available",
+                        lambda name: name == "projects" or real_available(name))
+    monkeypatch.setattr(moxi.modules, "load", lambda name, **kw: (
+        types.SimpleNamespace(ok=False, reason="it broke", api=None)
+        if name == "projects" else real(name, **kw)))
+    done = export.write(row("api"))
+    assert done.state == "refused"
+    assert "projects can't be loaded" in done.reason and "it broke" in done.reason
+    assert exported(clone) == set()
+
+
+def test_name_lists_the_scan_reads_alike_give_one_fingerprint(tmp_path):
+    from moxi_notes.setup import where
+
+    root, _, _ = world(tmp_path)
+    places = settings.read()
+    common_dir = where(root).common_dir
+
+    def fp():
+        return export.fingerprint(root, common_dir, places.settings)
+
+    private_names("alpha", "quillon")
+    first = fp()
+    private_names("quillon", "alpha", "quillon ")
+    assert fp() == first
+    private_names("alpha", "quillfeather")
+    assert fp() != first
 
 
 def test_a_new_private_name_judges_every_file_and_names_the_history(tmp_path):

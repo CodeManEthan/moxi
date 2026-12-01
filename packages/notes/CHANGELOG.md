@@ -29,6 +29,8 @@
 - A doctor row, `exports`: `fail` for a row that breaks a rule or whose clone is off
   `origin`'s default branch, `warn` while a row's remote holds files an export took out,
   `off` with no rows.
+- notes needs moxi-secrets 0.1.1 or later: the judge's fingerprint reads secrets'
+  `names_fingerprint()`.
 
 - Shown times follow the core's time settings (`time.zone`, `time.clock`) through
   `moxi.times`: `moxi notes inbox list` shows when each one-off changed (`--json` keeps

@@ -10,7 +10,9 @@ Per row, `exports/<name>.json`:
 - `made`: when the last pass that pushed ended (UTC, ISO 8601 with `Z`), or None;
 - `project`: the GitHub `owner/name` of the code repo the row serves, or None;
 - `history`: `{"remote": url, "files": n}`, the files a pass took out that stay in that
-  remote's history, until the row's remote is another.
+  remote's history, until the row's remote is another;
+- `tip_dir`: the notes-repo folder, relative to the notes root, the clone's tip was last
+  written from (set by a pass that committed or found the clone clean), or None.
 
 `catalogue.json` holds the judged catalogue the last export pass wrote into its marker.
 Nothing here holds a note's text.
@@ -70,7 +72,7 @@ def read(name: str, env=None) -> dict:
                       if isinstance(binary, list) else set())
     if not isinstance(data.get("fingerprint"), str):
         data["fingerprint"] = None
-    for key in ("made", "project"):
+    for key in ("made", "project", "tip_dir"):
         if not isinstance(data.get(key), str):
             data[key] = None
     if not isinstance(data.get("history"), dict):
