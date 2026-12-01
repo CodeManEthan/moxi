@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, fake_site, moxi, seed, stored, written
+from browser_kit import MARKS, fake_site, get, moxi, seed, stored, written
 
 pytestmark = MARKS
 
@@ -43,6 +43,18 @@ def seeded(ui_shell) -> None:
     root.mkdir(parents=True)
     moxi(ui_shell, "projects", "add", "alpha", "--root", str(root))
     seed(ui_shell, written("web"))
+
+
+@pytest.fixture
+def ui_page(seeded, ui_shell, ui_times):
+    """The shell's document in one of the two time arrangements, since the list beside the
+    panel has times in it; after the test, the services page's text holds no time the
+    formatter didn't write under the root's clock."""
+    page = ui_times.context(ui_shell).pages[0]
+    yield page
+    services = page_of(page)
+    if services.count():
+        ui_times.check(services)
 
 
 def page_of(page):
@@ -263,3 +275,26 @@ def test_where_the_system_cant_tell_the_kind_it_is_asked_with_none_chosen_and_re
     assert sent.value.post_data_json == {"name": "backup", "kind": "timer", "unit": "com.example.backup",
                                          "enable": False}
     expect(said(aside)).to_have_text("the stand-in takes no add")
+
+
+def test_a_timers_times_are_asked_and_taken_in_the_shown_clock(seeded, ui_shell, ui_page, ui_times):
+    """The `At` field gives its examples in the root's clock, says `machine time` when the
+    shown zone isn't the machine's, takes a 12-hour time, and sends `HH:MM`."""
+    elsewhere = not get(ui_shell, "/m/services/api/rows")["in_machine_zone"]
+    aside = opened(ui_page)
+    aside.get_by_label("Command", exact=True).fill("/usr/bin/true")
+    aside.get_by_label("Name", exact=True).fill("nightly")
+    aside.get_by_role("radio", name="runs on a schedule").click()
+    aside.get_by_role("radio", name="at times").click()
+    examples = "9:00 AM, 5:30 PM" if ui_times.clock == "12-hour" else "09:00, 17:30"
+    field = aside.get_by_label(f"At, times such as {examples}{', machine time' if elsewhere else ''}",
+                               exact=True)
+    field.fill("noon")
+    aside.get_by_role("button", name="Add service", exact=True).click()
+    expect(said(aside)).to_have_text(f"noon is not a time of day; give times such as {examples}.")
+    field.fill("5:30 PM, 9:00")
+    with ui_page.expect_response("**/m/services/api/add") as added:
+        aside.get_by_role("button", name="Add service", exact=True).click()
+    assert added.value.status == 202, added.value.text()
+    assert added.value.request.post_data_json["at"] == ["17:30", "09:00"]
+    ui_times.check(aside)

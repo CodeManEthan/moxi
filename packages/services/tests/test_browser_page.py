@@ -18,11 +18,12 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, fake_site, get, moxi, seed, slots_said, stored, written
+from browser_kit import MARKS, fake_site, get, moxi, seed, shown_clock, slots_said, stored, written
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 copied, press, ready_copying = _copying.copied, _copying.press, _copying.ready_copying
@@ -147,12 +148,24 @@ def services(n: int) -> str:
     return "1 service" if n == 1 else f"{n} services"
 
 
-def clock(page, at: float) -> re.Pattern:
-    """The fact a time `at` (epoch seconds) of today reads in the browser, as a pattern
-    that also takes it a minute past midnight."""
-    time_words = page.evaluate(
-        "at => new Date(at * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})", at)
-    return re.compile(rf"(yesterday )?{re.escape(time_words)}")
+def clock(at: float, arrangement) -> re.Pattern:
+    """The words a time `at` (epoch seconds) of today reads on the page, in the root's zone
+    and clock of the `ui_times` arrangement, as a pattern that also takes it a minute past
+    midnight."""
+    shown = shown_clock(at, arrangement.zone, arrangement.clock)
+    return re.compile(rf"(yesterday )?{re.escape(shown)}")
+
+
+@pytest.fixture
+def ui_page(seeded, ui_shell, ui_times):
+    """The shell's document in one of the two time arrangements, since every list this
+    module draws has times in it; after the test, the services page's text holds no time
+    the formatter didn't write under the root's clock."""
+    page = ui_times.context(ui_shell).pages[0]
+    yield page
+    panel = page.locator("#moxi-panel > moxi-services-page")
+    if panel.count():
+        ui_times.check(panel)
 
 
 def shown_without_the_topic(page) -> None:
@@ -220,7 +233,7 @@ def test_the_page_draws_no_heading_lede_or_read_again(seeded, ui_page):
     expect(panel.locator('[data-part="list"] h2, [data-part="list"] h3')).to_have_count(0)
 
 
-def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page):
+def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page, ui_times):
     panel = panel_of(ui_page)
     listed = get(ui_shell, "api/rows")["rows"]
     first = panel.locator('section[data-part="first"]')
@@ -258,12 +271,17 @@ def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page
         "lead", "It is not running.")
     # A failed last run is in the text colour, not heavy.
     audit = first.locator('.item[data-id="services/dep-audit"]')
-    expect(audit.locator('[data-line="fact"]')).to_contain_text("last run failed at ")
+    # Its run, 2026-11-08T18:00Z, is 23:30 in the root's zone.
+    ran = "11:30 PM" if ui_times.clock == "12-hour" else "23:30"
+    day = "Nov 8" if datetime.now(ZoneInfo(ui_times.zone)).year == 2026 else "2026-11-08"
+    expect(audit.locator('[data-line="fact"]')).to_have_text(f"last run failed at {day} {ran}")
     expect(audit.locator("moxi-ui-row")).not_to_have_attribute("fact-heavy", "")
     expect(audit.locator("moxi-ui-row")).to_have_attribute("lead", "false exited with code 1.")
     # A row he stopped stays in its group.
     paused = panel.locator('section[data-part="group"] .item[data-id="services/paused"]')
-    expect(paused.locator('[data-line="fact"]')).to_contain_text("stopped by hand at ")
+    expect(paused.locator('[data-line="fact"]')).to_have_text(
+        re.compile(rf"^stopped by hand at {clock(STOPPED.timestamp(), ui_times).pattern}$"))
+    ui_times.check(panel)
 
 
 def test_the_groups_go_by_project_then_no_project_then_moxi(seeded, ui_shell, ui_page):
@@ -307,10 +325,10 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
     assert not [i for i in ids(moxi.locator(".item")) if i.startswith("services/")]
 
 
-def test_a_running_daemon_says_since_when(seeded, ui_page):
+def test_a_running_daemon_says_since_when(seeded, ui_page, ui_times):
     panel = panel_of(ui_page)
     web = row(panel, "services/web").locator("moxi-ui-row")
-    since = clock(ui_page, WEB_SINCE)
+    since = clock(WEB_SINCE, ui_times)
     expect(web).to_have_attribute("fact", re.compile(rf"^running since {since.pattern}$"))
     expect(web).not_to_have_attribute("fact-heavy", "")
 
@@ -330,9 +348,9 @@ def label(part, name: str):
     return part.locator(f'[data-line="{name}"]')
 
 
-def test_a_timer_says_when_it_last_ran_and_opened_lists_its_runs(seeded, ui_page):
+def test_a_timer_says_when_it_last_ran_and_opened_lists_its_runs(seeded, ui_page, ui_times):
     panel = panel_of(ui_page)
-    last = clock(ui_page, BACKUP_RAN[-1])
+    last = clock(BACKUP_RAN[-1], ui_times)
     expect(row(panel, "services/backup").locator("moxi-ui-row")).to_have_attribute(
         "fact", re.compile(rf"^last ran {last.pattern}"))
     part = opened(panel, "services/backup", "backup")
@@ -341,7 +359,7 @@ def test_a_timer_says_when_it_last_ran_and_opened_lists_its_runs(seeded, ui_page
     expect(state.locator('[data-line="more"]').nth(1)).to_have_text(re.compile(r"^\d+ runs? today, none failed$"))
     runs = label(part, "Last runs").locator('[data-line="more"]')
     # Newest first, each `<time> ok · 1.9 s`.
-    expect(runs).to_have_text([re.compile(rf"^{clock(ui_page, at).pattern} ok · 1\.9 s$") for at in reversed(BACKUP_RAN)])
+    expect(runs).to_have_text([re.compile(rf"^{clock(at, ui_times).pattern} ok · 1\.9 s$") for at in reversed(BACKUP_RAN)])
     expect(label(part, "Command").locator('[data-line="mono"]')).to_have_text("/usr/bin/true")
     expect(label(part, "Command").locator('[data-line="dim"]')).to_have_text(" · on a schedule · on")
     expect_path(ui_page, "/m/services/row/backup")

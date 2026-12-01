@@ -217,6 +217,18 @@ def get(shell, path: str) -> Any:
     return data
 
 
+def shown_clock(at: float, zone: str, clock: str) -> str:
+    """The time of day of `at` as the page shows it with the shell's root at `zone` and
+    `clock` (a `ui_times` arrangement's)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    moment = datetime.fromtimestamp(at, ZoneInfo(zone))
+    if clock == "12-hour":
+        return f"{moment.hour % 12 or 12}:{moment.minute:02d} {'AM' if moment.hour < 12 else 'PM'}"
+    return f"{moment.hour:02d}:{moment.minute:02d}"
+
+
 def written(name: str, **fields: Any) -> dict[str, Any]:
     """A written daemon row's fields, with `fields` laid over them."""
     base: dict[str, Any] = dict(name=name, form="written", kind="daemon",

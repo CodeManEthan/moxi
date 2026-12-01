@@ -74,20 +74,27 @@ def gw(tmp_path_factory):
 
 
 @pytest.fixture
-def phone(gw, ui_browser):
-    """A phone paired with the gateway's shell; its browser closed at the test's end.
+def phone(gw, ui_browser, ui_times):
+    """A phone paired with the gateway's shell, in one of the two time arrangements (its
+    rows carry times); its browser closed at the test's end, after a check that the
+    services page's text holds no time the formatter didn't write under the root's clock.
     Chromium is launched per bridge, since its SPKI flag is a launch argument. Its
     service worker is blocked, so the shell's document comes from the network, where
     `acts_on` serves it; `acts_on` fetches it with Playwright's own client, which takes
     no SPKI flag, so the context ignores certificate errors on every engine."""
     shell, bridge, _ = gw
+    ui_times.apply(shell)
     browser = bridge.launch(ui_browser.browser_type)
     try:
         context = browser.new_context(**PhoneBridge.context_args(ui_browser.browser_type.name,
                                                                  ignore_https_errors=True),
-                                      service_workers="block")
+                                      service_workers="block", **ui_times.context_args)
         context.set_default_timeout(WAIT_MS)
-        yield pair_page(context, shell)
+        page = pair_page(context, shell)
+        yield page
+        panel = page.locator("moxi-services-page")
+        if panel.count():
+            ui_times.check(panel)
     finally:
         browser.close()
 
