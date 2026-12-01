@@ -361,11 +361,43 @@ def test_the_proc_reader_confirms_a_missing_real_pid_dir(monkeypatch, kill_exc, 
             raise FileNotFoundError
         return real_open(path, *args, **kwargs)
 
+    from moxi_comms import membership
+
+    monkeypatch.setattr(membership, "_WINDOWS", False)
     monkeypatch.setattr(os, "stat", missing)
     monkeypatch.setattr(os, "kill", check)
     monkeypatch.setattr(builtins, "open", open_stat)
     read = ProcView(root="/proc").read_stat(40)
     assert read.gone is gone
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_the_proc_reader_sends_no_signal_on_windows(monkeypatch, exists):
+    """On Windows signal 0 is Ctrl-C to the whole console group: the /proc reader asks
+    the process table whether a pid runs instead."""
+    import psutil
+
+    from moxi_comms import membership
+
+    sent = []
+    real_open = builtins.open
+
+    def open_stat(path, *args, **kwargs):
+        if str(path) == "/proc/40/stat":
+            raise FileNotFoundError
+        return real_open(path, *args, **kwargs)
+
+    def missing(_path, *args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(membership, "_WINDOWS", True)
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: exists)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(os, "stat", missing)
+    monkeypatch.setattr(builtins, "open", open_stat)
+    read = ProcView(root="/proc").read_stat(40)
+    assert sent == []
+    assert (read.value, read.gone) == (None, not exists)
 
 
 def test_the_proc_reader_keeps_tmp_dir_missing_behavior(tmp_path):

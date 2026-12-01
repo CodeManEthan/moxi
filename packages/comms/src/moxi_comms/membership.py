@@ -25,11 +25,31 @@ time is later than its child's, is the top of the walk.
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 TREE, SELF = "tree", "self"
 REACHES = (TREE, SELF)
+
+_WINDOWS = sys.platform == "win32"
+
+
+def _pid_gone(pid: int) -> bool:
+    """Whether no process `pid` runs. POSIX asks with signal 0. Windows has no such
+    signal: there `os.kill(pid, 0)` sends Ctrl-C (CTRL_C_EVENT is 0) to the console
+    group, so the system's own process table answers instead."""
+    if _WINDOWS:
+        import psutil
+
+        return not psutil.pid_exists(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 @dataclass(frozen=True)
@@ -98,13 +118,7 @@ class ProcView:
                 os.stat(process_dir)
             except FileNotFoundError:
                 if self.root == "/proc":
-                    try:
-                        os.kill(int(pid), 0)
-                    except ProcessLookupError:
-                        return _StatRead(None, gone=True)
-                    except OSError:
-                        pass
-                    return _StatRead(None)
+                    return _StatRead(None, gone=_pid_gone(int(pid)))
                 return _StatRead(None, gone=True)
             except (OSError, ValueError):
                 return _StatRead(None)

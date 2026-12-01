@@ -2,6 +2,11 @@
 
 ## 0.3.2 (unreleased)
 
+- On Windows a `ProcView` read through `/proc` no longer sends Ctrl-C. Where it found
+  no `/proc/<pid>` it asked whether the process runs with `os.kill(pid, 0)`, and on
+  Windows signal 0 is `CTRL_C_EVENT`, which interrupts every process sharing the
+  console. It asks the system's process table there instead. The default view on
+  Windows is psutil's and never reached this read.
 - On Windows a claim file's write is no longer lost while something reads the file. It
   went in by a plain replace, which Windows refuses while another reader holds the file
   open, so an adapter whose daemon connection closed while a sender or a doctor read its
