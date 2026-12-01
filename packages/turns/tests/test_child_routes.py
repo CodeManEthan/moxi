@@ -220,6 +220,48 @@ def test_a_subagent_nothing_found_with_delivery_on_travels(parent):
     assert ep.invocations.state("s2")["end"] == "passed"
 
 
+def test_a_capped_subagent_before_it_starts_is_cancelled_when_it_starts(parent):
+    ep, harness = parent, parent.harness
+    ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
+    d = ep.fork("do it", by="launcher", name="sub", report=dict(SPEC))
+    _wait_forked(harness)
+    ep.invocations.ended("s1", "capped", "the hold ended", by="hold")
+    assert ep.invocations.launched("s1", d.id)["taken"] is False
+    ep.fork_started(d.id, "a1")
+    deadline = time.monotonic() + 5
+    while not harness.cancelled_forks and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert harness.cancelled_forks[0].agent_id == "a1"
+
+
+def test_a_fork_tool_list_is_enforced_by_agent_id(parent):
+    from moxi_turns.guards import ToolCall
+    from moxi_turns.guards.run import GuardRunner
+
+    ep, harness = parent, parent.harness
+    harness.guards = GuardRunner("claude", env={})
+    try:
+        ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
+        d = ep.fork("do it", by="launcher", name="sub", report=dict(SPEC),
+                    tools=("read", "search"))
+        ep.invocations.launched("s1", d.id)
+        _wait_forked(harness)
+        assert harness.forked[0].tools == ("read", "search")
+        ep.fork_started(d.id, "a1")
+        read = ToolCall("claude", "s-1", "a1", "Read", input={"file_path": "/tmp/x"},
+                        cwd="/tmp", env={})
+        assert harness.guards.ask(read, [], step="call").deny is None
+        write = ToolCall("claude", "s-1", "a1", "Write", input={"file_path": "/tmp/x"},
+                         cwd="/tmp", env={})
+        denied = harness.guards.ask(write, [], step="call")
+        assert denied.deny is not None and "Write" in denied.deny
+        main_write = ToolCall("claude", "s-1", None, "Write",
+                              input={"file_path": "/tmp/x"}, cwd="/tmp", env={})
+        assert harness.guards.ask(main_write, [], step="call").deny is None
+    finally:
+        harness.guards.close()
+
+
 def test_a_fresh_subagent_is_named_and_fresh(parent):
     ep, harness = parent, parent.harness
     d = ep.fork("task", by="launcher", name="freshy", fresh=True)

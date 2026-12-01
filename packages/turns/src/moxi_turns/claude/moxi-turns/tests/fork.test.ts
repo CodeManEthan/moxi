@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { world } from './world'
 import type { World } from './world'
-import { WARM_UP, cancelFork, checkedForkNotice, checkedForkTurn, heldFork, holdCheckedForkNotice, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
+import { WARM_UP, cancelFork, checkedForkNotice, checkedForkTurn, forkToolGuard, heldFork, holdCheckedForkNotice, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
 import type { Fork, ForkEngine } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -86,7 +86,7 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     fork(delivery = 'd1', text = 'recall what we said', roundMs?: number): Promise<void> {
       return runFork(engine, s.forks, delivery, text, roundMs)
     },
-    forkOpts(delivery: string, text: string, opts: { name?: string; fresh?: boolean; dropNotice?: boolean }): Promise<void> {
+    forkOpts(delivery: string, text: string, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[] }): Promise<void> {
       return runFork(engine, s.forks, delivery, text, undefined, opts)
     },
     /** The endpoint's `fork.continue` line. */
@@ -519,6 +519,18 @@ describe('a child fork', () => {
     await s.end('f1', 'fresh answer')
     await done
     expect(s.reports.at(-1)).toMatchObject({ kind: 'fork.done', answer: 'fresh answer' })
+  })
+
+  test('a fork with a tool list keys its guard to its agent id', async () => {
+    const s = stand({ spawn: { model: 'm', agentId: 'toolfork1' } })
+    const done = s.forkOpts('d9', 'recall', { name: 'sub', tools: ['read', 'search'] })
+    await s.settle()
+    expect(forkToolGuard('toolfork1')?.id).toBe('turns.tool-list')
+    expect(forkToolGuard('toolfork1')?.onError).toBe('deny')
+    expect(forkToolGuard('someone-else')).toBeNull()
+    await s.end('toolfork1', 'READY')
+    await s.end('toolfork1', 'found: x')
+    await done
   })
 
   test('the recent turns are read from the session messages, oldest first', async () => {

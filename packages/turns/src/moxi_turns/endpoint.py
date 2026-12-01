@@ -1583,7 +1583,8 @@ class Endpoint:
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
              round_timeout_s: float | None = None, name: str | None = None,
-             fresh: bool = False, report: object | None = None) -> Handed:
+             fresh: bool = False, report: object | None = None,
+             tools: tuple[str, ...] = ()) -> Handed:
         """Start a fork of the session's main loop with `text` as its task, or a fresh
         subagent (`fresh`) that starts with no context. The fork runs beside the main
         loop's turns and holds no slot: it is handed on at once, whatever turn runs.
@@ -1598,7 +1599,11 @@ class Endpoint:
         with self._lock:
             d = self._new("fork", text, ref, keep=keep, by=by,
                           round_timeout_s=round_timeout_s, name=name, fresh=fresh,
-                          report=report)
+                          report=report, tools=tuple(tools or ()))
+            if isinstance(report, Mapping):
+                inv_id = str(report.get("invocation") or "")
+                if inv_id and self.invocations.state(inv_id).get("end") is not None:
+                    self._cancelled_forks.add(d.id)
             reason = self._unable("fork")
             if reason is not None:
                 self._refuse(d, reason, early=True)
@@ -1624,7 +1629,8 @@ class Endpoint:
             agent_id = fork.agent if fork is not None else None
             d = self._new("fork", text, ref, keep=keep,
                           by=fork.spec.by if fork is not None else None, agent_id=agent_id,
-                          round_timeout_s=round_timeout_s)
+                          round_timeout_s=round_timeout_s,
+                          tools=fork.spec.tools if fork is not None else ())
             reason = self._unable("fork")
             if reason is not None:
                 self._refuse(d, reason, early=True)
@@ -1665,6 +1671,7 @@ class Endpoint:
                 return
             d.state = _STARTED
             self._settle(d, started=Started(None, agent_id=agent_id))
+            self._register_fork_tools(d, agent_id)
             if delivery_id in self._cancelled_forks:
                 self._hand_fork_cancel(d)
 
@@ -1697,7 +1704,8 @@ class Endpoint:
                 retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
                                   by=d.spec.by, agent_id=agent,
                                   round_timeout_s=d.spec.round_timeout_s,
-                                  name=d.spec.name, fresh=d.spec.fresh, report=spec)
+                                  name=d.spec.name, fresh=d.spec.fresh, report=spec,
+                                  tools=d.spec.tools)
                 retry.state = _FORKING
                 retry.handed_at = time.monotonic()
                 self._fork_chain[retry.id] = delivery_id
@@ -2206,11 +2214,36 @@ class Endpoint:
         with contextlib.suppress(ValueError):
             self._queue.remove(d.id)
 
+    def _register_fork_tools(self, d: Handed, agent_id: str) -> None:
+        """Under the lock: key a fork's tool list to its agent id on the guard runner."""
+        if not d.spec.tools:
+            return
+        guards = getattr(self.harness, "guards", None)
+        setter = getattr(guards, "set_fork_list", None)
+        if setter is None:
+            return
+        from . import tool_list as turns_tool_list
+
+        spec = d.spec.report if isinstance(d.spec.report, Mapping) else {}
+        start_dir = str(spec.get("cwd") or getattr(self.harness, "cwd", "") or "")
+        setter(agent_id, turns_tool_list.stamp(d.spec.tools, start_dir or None))
+
+    def _clear_fork_tools(self, d: Handed) -> None:
+        agent = d.agent
+        if not agent or not d.spec.tools:
+            return
+        guards = getattr(self.harness, "guards", None)
+        clearer = getattr(guards, "clear_fork_list", None)
+        if clearer is not None:
+            clearer(agent)
+
     def _settle(self, d: Handed, *, started=None, ended=None) -> None:
         if started is not None:
             d.started = started
         if ended is not None:
             d.ended = ended
+            if d.spec.kind == "fork":
+                self._clear_fork_tools(d)
         if d.ended is not None and d.state != _DONE:
             d.state = _DONE
             # A kept end stays in the record, out of the settled ones, until acked.
@@ -2410,6 +2443,14 @@ class Endpoint:
         if inv.launch is not None and inv.end not in (
                 "passed", "nothing-found", "failed", "undeliverable"):
             self._cancel_fork(inv.launch)
+        elif inv.end not in ("passed", "nothing-found", "failed", "undeliverable"):
+            with self._lock:
+                by_inv = [d.id for d in self._deliveries.values()
+                          if d.spec.kind == "fork" and d.state != _DONE
+                          and isinstance(d.spec.report, Mapping)
+                          and str(d.spec.report.get("invocation") or "") == inv.id]
+            for delivery_id in by_inv:
+                self._cancel_fork(delivery_id)
         self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
                               end=inv.end, reason=inv.reason))
 

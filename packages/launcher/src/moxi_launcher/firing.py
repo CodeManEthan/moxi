@@ -436,8 +436,13 @@ def launch_subagent(job: Job, brief: str, *, turns: Any) -> Launched:
         fresh = str(settings.get("start") or "fork") == "fresh"
         text = first_turn(job, brief) if fresh else brief
         bound = float(settings.get("hold_cap_s") or settings.get("hold_s") or 120)
+        from . import tool_limit
+
+        entries = tool_limit.entries(children.tool_rows(settings),
+                                     tool_limit.column("claude"))
         delivery = session_obj.fork(text, by=BY, name=job.name, fresh=fresh, report=spec,
-                                    round_timeout_s=bound)
+                                    round_timeout_s=bound,
+                                    tools=tuple(entries) if entries else ())
         try:
             session_obj.launched(job.invocation, delivery.id)
         except Exception:  # noqa: BLE001 -- the fork runs; its end is told by its check

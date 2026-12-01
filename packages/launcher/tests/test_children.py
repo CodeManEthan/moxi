@@ -540,9 +540,14 @@ def test_no_child_route_accepts_codex(values):
 
 
 @pytest.mark.parametrize("values", [
-    {**RUNS, "route": "subagent", "tool_limit": "read-only"},
     {**RUNS, "route": "subagent", "start": "fresh", "model": "haiku"},
 ])
 def test_a_subagent_refuses_child_rows_it_cannot_enforce(values):
     got = refused(values)
     assert got.code == "child-needs" and "subagent" in got.problem
+
+
+def test_a_subagent_accepts_its_tool_limit():
+    got = check({**RUNS, "route": "subagent", "tool_limit": "listed",
+                 "tool_limit_list": ["read", "search"]})
+    assert got.settings["rows"]["tool_limit"] == "listed"

@@ -186,11 +186,16 @@ class Rpc:
         report = params.get("report")
         if report is not None and not isinstance(report, dict):
             raise invalid("report is a child fork's check, an object")
+        tools = params.get("tools")
+        if tools is not None and (not isinstance(tools, list)
+                                  or not all(isinstance(t, str) for t in tools)):
+            raise invalid("tools is a fork's tool list, a list of entries")
         with _kept_ref_invalid():
             d = self.ep.fork(text, ref=ref, by=by, keep=keep,
                              round_timeout_s=round_timeout_s,
                              name=_opt_str(params, "name"),
-                             fresh=_bool(params, "fresh"), report=report)
+                             fresh=_bool(params, "fresh"), report=report,
+                             tools=tuple(tools or ()))
         await self._hook("fork", d)
         return self._handed(d)
 

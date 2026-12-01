@@ -415,7 +415,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.7'
+const MOD_VERSION = '0.3.8'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -555,7 +555,7 @@ type ForkEnd = { reason: unknown; isAborted: boolean; answer: unknown; gate?: Fo
  *  `lapsed`: its round's bound ended it, and the fork's own turn.complete lets it go.
  *  `dropNotice`: the engine's notice of its finished round is dropped, so the agent
  *  reads its answer once, through the endpoint that checked it. */
-export type Fork = { delivery: string; ends: ForkEnd[]; wake: (() => void) | null; lapsed?: boolean; cancelled?: string; dropNotice?: boolean; checking?: boolean; gate?: ForkGate }
+export type Fork = { delivery: string; ends: ForkEnd[]; wake: (() => void) | null; lapsed?: boolean; cancelled?: string; dropNotice?: boolean; checking?: boolean; gate?: ForkGate; tools?: string[] }
 
 /** What a SessionStart's ready ask carries from its hook input. */
 type ReadyFacts = { source: unknown; session_id: unknown; transcript_path: unknown }
@@ -631,6 +631,13 @@ const held = new Map<string, Fork>()
 /** The agent ids whose engine notice of a finished round the runner drops: a checked
  *  child fork's, whose answer the endpoint places itself. */
 const dropNoticeAgents = new Set<string>()
+/** Tool-list entries keyed by a held fork's agent id, from its fork line. */
+const forkToolLists = new Map<string, string[]>()
+/** A synthetic tool-list guard entry for one fork agent, or null when it has no list. */
+export function forkToolGuard(agentId: unknown): Guard | null {
+  if (typeof agentId !== 'string' || !forkToolLists.has(agentId)) return null
+  return { id: TOOL_LIST_ID, calls: [/.*/], who: 'any', match: [], judge: true, deny: '', wantsPrompts: false, onError: 'deny', deadlineMs: 1000, step: 'call', bad: null }
+}
 /** The latest checked decision for each child id. A late native notice waits on it and
  *  is then dropped; settled promises are tombstones after the round leaves `held`. */
 const noticeDecisions = new Map<string, Promise<ForkDecision>>()
@@ -1195,7 +1202,7 @@ export function roundWaitMs(value: unknown): number {
 /** The `fork` line: spawn with the warm-up, then give the task as the first resumed round,
  *  waiting `roundMs` for its answer. `forks` holds the fork's id from the spawn until its
  *  own turn.complete for the round. */
-export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS, opts: { name?: string; fresh?: boolean; dropNotice?: boolean } = {}): Promise<void> {
+export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[] } = {}): Promise<void> {
   const lostBefore = (reason: string) => engine.report('fork.lost', { delivery, reason })
   const description = opts.name !== undefined && opts.name !== '' ? opts.name : FORK_DESCRIPTION
   let agentId: string | undefined
@@ -1209,8 +1216,9 @@ export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, deli
     return lostBefore(`denied: the spawn failed: ${String(err)}`)
   }
   if (typeof agentId !== 'string' || agentId === '') return lostBefore('denied: the spawn named no agent')
-  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true, checking: opts.fresh === true }
+  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true, checking: opts.fresh === true, tools: opts.tools }
   forks.set(agentId, f)
+  if (opts.tools !== undefined && opts.tools.length > 0) forkToolLists.set(agentId, opts.tools)
   if (f.dropNotice === true) dropNoticeAgents.add(agentId)
   void engine.report('fork.started', { delivery, agent_id: agentId })
   if (opts.fresh === true) {
@@ -1231,12 +1239,13 @@ export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, deli
 
 /** The `fork.continue` line: a fork that has answered gets `text` as its next round,
  *  waiting `roundMs` for its answer. */
-export async function runRound(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, agentId: string, text: string, roundMs = ROUND_WAIT_MS, opts: { dropNotice?: boolean } = {}): Promise<void> {
+export async function runRound(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, agentId: string, text: string, roundMs = ROUND_WAIT_MS, opts: { dropNotice?: boolean; tools?: string[] } = {}): Promise<void> {
   if (forks.has(agentId)) {
     await engine.report('fork.lost', { delivery, reason: 'denied: a round of the fork is still open' })
     return
   }
-  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true || dropNoticeAgents.has(agentId), checking: true }
+  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true || dropNoticeAgents.has(agentId), checking: true, tools: opts.tools ?? forkToolLists.get(agentId) }
+  if (opts.tools !== undefined && opts.tools.length > 0) forkToolLists.set(agentId, opts.tools)
   forks.set(agentId, f)
   if (f.dropNotice === true) dropNoticeAgents.add(agentId)
   await round(engine, forks, agentId, f, text, true, roundMs)
@@ -1544,9 +1553,9 @@ async function onLine($: Dollar, line: string): Promise<void> {
   } else if (op === 'agents') {
     await agentList($, m.ask)
   } else if (op === 'fork' && delivery !== undefined) {
-    void runFork(forkEngine($), held, delivery, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { name: str(m.name), fresh: m.fresh === true, dropNotice: m.drop_notice === true }).catch(err => log($, `fork ${delivery} failed: ${String(err)}`))
+    void runFork(forkEngine($), held, delivery, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { name: str(m.name), fresh: m.fresh === true, dropNotice: m.drop_notice === true, tools: Array.isArray(m.tool_list) ? m.tool_list.filter((t): t is string => typeof t === 'string') : undefined }).catch(err => log($, `fork ${delivery} failed: ${String(err)}`))
   } else if (op === 'fork.continue' && delivery !== undefined && str(m.agent_id) !== undefined && m.agent_id !== '') {
-    void runRound(forkEngine($), held, delivery, m.agent_id as string, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { dropNotice: m.drop_notice === true }).catch(err => log($, `fork round ${delivery} failed: ${String(err)}`))
+    void runRound(forkEngine($), held, delivery, m.agent_id as string, str(m.text) ?? '', roundWaitMs(m.round_timeout_ms), { dropNotice: m.drop_notice === true, tools: Array.isArray(m.tool_list) ? m.tool_list.filter((t): t is string => typeof t === 'string') : undefined }).catch(err => log($, `fork round ${delivery} failed: ${String(err)}`))
   } else if (op === 'fork.cancel' && str(m.agent_id) !== undefined && m.agent_id !== '') {
     void cancelFork($, held, m.agent_id as string)
   } else if (op === 'recent') {
@@ -2470,7 +2479,11 @@ export const register: Register = on => {
         log($, `refused ${e.tool}: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
         return { deny: early }
       }
-      const d = own || guards.length === 0 ? null : decide(guards, e.tool, e.agentId, inputOf(e as Json))
+      const synth = own ? null : forkToolGuard(e.agentId)
+      let d = own ? null : decide(guards, e.tool, e.agentId, inputOf(e as Json))
+      if (d !== null && synth !== null && !d.ask.some(g => g.id === TOOL_LIST_ID)) {
+        d = { ...d, covering: [...d.covering, synth], ask: [...d.ask, synth] }
+      }
       let lines: string[] = []
       if (d !== null && (d.covering.length > 0 || d.broken.length > 0)) {
         const verdict = await judge($, hook, e as Json, d)

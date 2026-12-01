@@ -452,14 +452,15 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                            f"{harness} offers no fork request for one",
                            _hint_leave_out(name))
     if settings["route"] == "subagent" and rows:
-        unsupported = sorted(rows)
-        raise ChildRefused(
-            "child-needs",
-            name,
-            f"child.{name} runs as a subagent, which cannot enforce its "
-            f"{', '.join(unsupported)} setting",
-            "drop that setting, or use route = \"session\"",
-        )
+        unsupported = sorted(set(rows) - FORK_ROWS)
+        if unsupported:
+            raise ChildRefused(
+                "child-needs",
+                name,
+                f"child.{name} runs as a subagent, which has no launch of its own "
+                f"to set its {', '.join(unsupported)} setting on",
+                "drop that setting, or use route = \"session\"",
+            )
     if settings["route"] != "subagent" \
             and any(t == "headless" for t in settings["target"][:1]):
         raise ChildRefused("not-yet", name, "target headless is not built yet",

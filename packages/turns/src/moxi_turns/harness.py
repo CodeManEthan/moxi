@@ -273,6 +273,9 @@ class Delivery:
     #: round's answer before it is returned (a mapping with `invocation`, `fields`,
     #: `references`, `tries`, `nothing_found`, `deliver_nothing_found`, `cwd`).
     report: object | None = None
+    #: A fork's tool-list entries (turns' one form), enforced on its agent id by the
+    #: tool-list guard; empty for a fork with no list.
+    tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

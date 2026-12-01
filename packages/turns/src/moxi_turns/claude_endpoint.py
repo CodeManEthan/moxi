@@ -477,6 +477,8 @@ class ClaudeHarness(Harness):
             line["fresh"] = True
         if delivery.report is not None:
             line["drop_notice"] = True
+        if delivery.tools:
+            line["tool_list"] = list(delivery.tools)
         if delivery.round_timeout_s is not None:
             line["round_timeout_ms"] = max(1, round(delivery.round_timeout_s * 1000))
         if not self._lines.write(line):

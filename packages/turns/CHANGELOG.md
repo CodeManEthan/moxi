@@ -7,6 +7,8 @@
   `with-prompt` report goes `at-once`, to the next prompt, or to the log only, by its
   `late_report`. `Fired` carries both, and wire method `invocation.register`
   (`Session.register_invocation`) registers a firing made outside a prompt.
+- A fork request may carry a tool list (`Session.fork(tools=)`), enforced on the
+  fork's agent id by turns' tool-list guard; the Claude runner is 0.3.8.
 - The fork request takes a `name` and a fresh start (`Session.fork(name=, fresh=,
   report=)`): the runner labels the agent with the name and spawns a general
   subagent for a fresh child, drops the engine's notice of a checked child fork's

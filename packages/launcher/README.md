@@ -527,8 +527,10 @@ unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
 grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
 reason, and a grant already made is revoked. A plain fork takes none of the parent's
-children either. Child presets are refused on Codex. A subagent child is also refused
-when it sets catalog rows or a tool limit that the subagent request cannot enforce.
+children either. Child presets are refused on Codex. A subagent child's tool limit
+is enforced on the subagent by turns' tool-list guard, keyed by the fork's agent id;
+a subagent child is refused when it sets another catalog row, which a subagent has
+no launch of its own to set on.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. Each end runs `moxi
