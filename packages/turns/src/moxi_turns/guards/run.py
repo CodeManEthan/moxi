@@ -13,11 +13,12 @@ with `decide`.
 **Matching.** A guard covers a call when one of its patterns matches the tool name (the
 whole name; `*` matches any run of characters, every other character only itself), `who`
 matches (`main`: no agent id, `agents`: an agent id, `any`: both; an empty id is the main
-loop's), and every `match` regex finds its input field, which must be a string. The
-decision for a call: no covering guard lets it run with no trip; else the first covering
-data-only guard, in table order, refuses it with its `deny`; else the covering judge
-guards are asked, in table order. Only the entries of the step at hand are matched: a
-call-step entry at a tool call, an ask-step entry at a permission ask.
+loop's), and every `match` regex finds its input field, which must be a string. A field
+named `*` instead finds a matching string at any depth of the input, through table values
+and list items. The decision for a call: no covering guard lets it run with no trip; else
+the first covering data-only guard, in table order, refuses it with its `deny`; else the
+covering judge guards are asked, in table order. Only the entries of the step at hand are
+matched: a call-step entry at a tool call, an ask-step entry at a permission ask.
 
 **The ask step.** An ask is judged the same way, with the call's `permission_mode`. Only a
 refusal reaches the harness: an `Allow` reads as None (logged once per guard), and
@@ -60,6 +61,9 @@ whose stand-ins apply (`stand_in`), and `record_facts` writes the record when tu
 config read. On Codex and OpenCode the table ends with the stand-ins' entries
 (`guards.seen.stand_ins`), so a guard that is on refuses what it covers even when it, or
 turns' config, didn't load; Claude's runner applies its own copies of those rules instead.
+A session stamped with a tool list whose table lacks the tool-list guard gets its
+stand-in the same way: an entry refusing every call, or on Claude `tool_list` in
+`stand_in`, which the runner applies (`moxi_turns.tool_list`).
 
 Threads here are daemon threads, so a hung judge never holds the endpoint's exit.
 """
@@ -69,6 +73,7 @@ from __future__ import annotations
 import concurrent.futures
 import itertools
 import logging
+import os
 import queue
 import re
 import threading
@@ -137,6 +142,31 @@ def glob_regex(pattern: str) -> re.Pattern:
                               for part in re.split(r"(\*)", pattern) if part), re.DOTALL)
 
 
+def _any_string(value: object, rx: re.Pattern) -> bool:
+    """Whether `rx` finds a string in `value`, through table values and list items."""
+    pending = [value]
+    seen: set[int] = set()
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if rx.search(item) is not None:
+                return True
+            continue
+        if isinstance(item, Mapping):
+            marker = id(item)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            marker = id(item)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            pending.extend(item)
+    return False
+
+
 @dataclass(frozen=True)
 class Entry:
     """One guard's row in a harness's table."""
@@ -196,6 +226,10 @@ class Entry:
         if self.who == "agents" and not agent_id:
             return False
         for name, rx in self._match.items():
+            if name == "*":
+                if not _any_string(tool_input, rx):
+                    return False
+                continue
             value = tool_input.get(name) if isinstance(tool_input, Mapping) else None
             if not isinstance(value, str) or rx.search(value) is None:
                 return False
@@ -446,6 +480,7 @@ class GuardRunner:
             # Claude's runner applies its own copies of the cover rules, by `stand_in`.
             entries.extend(seen.stand_ins(self.facts, known, self.harness,
                                           config_ok=self.config_ok))
+        entries.extend(self._tool_list_stand_in(entries))
         for module, ms in loaded.import_ms.items():
             if ms > IMPORT_WARN_MS:
                 log.warning("guards: module %s's guards took %.1f ms to import (over %.0f)",
@@ -459,6 +494,25 @@ class GuardRunner:
                 self._lanes.setdefault(e.id, _Lane(e.id))
         self._warm_judges([e for e in entries if e.judge and e.found is not None])
         return [e.to_leg() for e in entries]
+
+    def _tool_list_stand_in(self, entries: list[Entry]) -> list[Entry]:
+        """The tool-list stand-in, for a session stamped with a tool list whose table
+        lacks the tool-list guard: on Claude its name in `stand_in`, which the runner
+        applies; elsewhere an entry refusing every call."""
+        from .. import tool_list
+
+        if not tool_list.stamped(self.env if self.env is not None else os.environ):
+            return []
+        if any(e.id == tool_list.GUARD_ID for e in entries):
+            return []
+        self._note(tool_list.GUARD_ID, "it did not load in a session stamped with a tool "
+                   "list, so every call is refused", refused=True)
+        if self.harness == "claude":
+            self.stand_in.append(tool_list.STAND_IN)
+            return []
+        return [Entry.of(seen_prefix() + tool_list.STAND_IN, {
+            "calls": ["*"], "judge": False, "deny": tool_list.NO_GUARD,
+            "on_error": "deny", "deadline_ms": 1, "step": "call"})]
 
     def take_notes(self) -> list[str]:
         """The start-context lines not said yet: a guard on the list that did not load,
@@ -735,6 +789,13 @@ class GuardRunner:
             log.warning("guards: sessions function %s reads off for this session: %s",
                         target, got[1])
         return kept
+
+
+def seen_prefix() -> str:
+    """A stand-in entry's id prefix (`guards.seen.STAND_IN_PREFIX`)."""
+    from .seen import STAND_IN_PREFIX
+
+    return STAND_IN_PREFIX
 
 
 def _off_fix(e: Entry) -> str | None:

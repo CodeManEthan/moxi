@@ -9,6 +9,8 @@ other message is one line of kind and size, and no tool output shows.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from connector_kit import call as call_tool
 
@@ -345,6 +347,20 @@ def test_the_header_names_the_work_dir_s_last_part_and_a_redacted_title(transcri
                       "cut": False, "redactions": 2, "unscanned": 0}
 
 
+def test_render_keeps_the_harness_label_the_answer_was_given(transcript):
+    from moxi import config
+    from moxi_sessions import view
+
+    transcript.user("go", origin="human")
+    result, _ = read(claude_source(transcript))
+    assert result.structured["harness_label"] == "Claude Code"
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude", "display_name": "Renamed Claude"}, {"name": "codex"},
+    ], by="test")
+    assert view.harness_label("claude") == "Renamed Claude"
+    assert reading.render_read_session(result.structured) == result.text
+
+
 @pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
 def test_row_and_around_shown_times_follow_the_time_settings(transcript, clock):
     time_settings("America/St_Johns", clock)
@@ -392,6 +408,13 @@ def test_a_secret_on_the_cut_is_a_placeholder_first(transcript):
 
 # --- the cap -------------------------------------------------------------------------------
 
+def answer_chars(result):
+    """The whole answer's characters: its text and its structured value as the host sends
+    it."""
+    return len(result.text) + len(json.dumps(result.structured, ensure_ascii=False,
+                                             separators=(",", ":")))
+
+
 def big_turns(transcript, n, size=9000):
     for i in range(n):
         transcript.user(f"turn {i} " + "w " * (size // 2), origin="human")
@@ -402,8 +425,8 @@ def test_the_cap_drops_the_oldest_turns_and_keeps_the_last(transcript):
     big_turns(transcript, 10, size=9000)
     result, fields = read(claude_source(transcript), turns=10)
     out = result.structured
-    assert out["cut"] is True and out["earlier"] is True
-    assert len(result.text) <= reading.ANSWER_MAX_CHARS
+    assert out["cut"] is True and out["earlier"] is True and out["later"] is False
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
     assert out["rows"][-1]["text"] == "answer 9"
     assert fields["cut"] is True
 
@@ -416,7 +439,21 @@ def test_the_cap_keeps_the_turn_around_the_time(transcript):
     result, _ = read(source, turns=10, around=str(at))
     texts = [row["text"][:7] for row in rows(result)]
     assert "turn 1 " in texts
-    assert len(result.text) <= reading.ANSWER_MAX_CHARS
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
+
+
+def test_past_the_turn_around_the_time_the_oldest_turns_still_go_first(transcript):
+    big_turns(transcript, 10, size=9000)
+    source = claude_source(transcript)
+    recs = list(claude.read_records(source.path))
+    at = next(r.time for r in recs if r.kind == "message" and r.text.startswith("turn 1 "))
+    result, _ = read(source, turns=10, around=str(at))
+    out = result.structured
+    kept = sorted({row["turn"] for row in out["rows"]})
+    assert kept[0] == 2 and kept[-1] == 10      # the time's turn, and the newest
+    assert 3 not in kept                        # the oldest after it went first
+    assert out["earlier"] is True and out["later"] is True
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
 
 
 def test_one_turn_over_the_cap_keeps_the_row_nearest_the_time(transcript):
@@ -431,19 +468,32 @@ def test_one_turn_over_the_cap_keeps_the_row_nearest_the_time(transcript):
     out = result.structured
     assert any(row["text"].startswith("part 15 ") for row in out["rows"])
     assert out["earlier"] is True and out["later"] is True
-    assert len(result.text) <= reading.ANSWER_MAX_CHARS
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
     last, _ = read(source, turns=1)
     assert last.structured["rows"][-1]["text"].startswith("part 29 ")
     assert last.structured["later"] is False and last.structured["earlier"] is True
 
 
-def test_cap_drops_turns_after_the_anchor_after_the_ones_before():
+def test_cap_drops_the_oldest_turns_on_either_side_of_the_anchor():
     row = reading._Row({"at": None, "at_shown": None, "kind": "message",
                         "writer": "person", "text": "a" * 99, "chars": 99,
                         "cut": False})
-    capped = reading.cap([[row], [row], [row], [row]], 1, 250)
-    assert capped.first == 1 and len(capped.turns) == 2
+    turn = row.cost + 1
+    capped = reading.cap([[row], [row], [row], [row]], 1, 2 * turn)
+    assert [n for n, _ in capped.turns] == [1, 3]
     assert capped.earlier and capped.later and capped.cut
+
+
+def test_a_whole_answer_at_the_cap_counts_both_parts(transcript):
+    big_turns(transcript, 3, size=9000)
+    result, _ = read(claude_source(transcript), turns=3)
+    assert result.structured["cut"] is False
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
+    big_turns(transcript, 2, size=9000)
+    result, _ = read(claude_source(transcript), turns=5)
+    assert result.structured["cut"] is True
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
+    assert answer_chars(result) > reading.ANSWER_MAX_CHARS - 9000
 
 
 # --- subagents -----------------------------------------------------------------------------

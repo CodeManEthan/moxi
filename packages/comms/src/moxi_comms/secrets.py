@@ -24,13 +24,14 @@ THE STEPS, in the order the file declares them:
   2. `keychain` -- the user's keychain through `keyring` (the macOS Keychain, Windows
      Credential Manager, the Secret Service), imported inside the step so no hook path
      pays for it. A box with no usable keychain backend (a headless Linux box without a
-     Secret Service) misses here; it doesn't fail.
+     Secret Service) misses here; it doesn't fail. This step runs only from the account's
+     default comms home. A moved comms home records it as skipped.
   3. `store` -- the token store's declared read, `TokenStore.read_secret(owner,
      secret_id)`, with the `owner` that rides down from the caller. A store hit has no
      note: the store is a flat key/value map.
 
-A write goes to the first step that can be written: the keychain when it has a backend,
-else the store.
+A write goes to the first step that can be written: the keychain when this is the
+account's default comms home and it has a backend, else the store.
 
 A MISS IS NOT A FAILURE AND A FAILURE IS NOT A MISS. A step that does not hold the
 secret falls through to the next one. A step that BREAKS -- a store file the rest of the
@@ -46,6 +47,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import dataclass
+
+if os.name != "nt":
+    import pwd
 
 from .constants import SECRET_PREFIX_ENV
 from .record import RecordError
@@ -75,6 +80,41 @@ def default_chain() -> tuple:
     return DEFAULT_CHAIN
 
 
+def _account_home() -> str | None:
+    """This account's home from the user database, or None without an entry. POSIX
+    only."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir or None
+    except KeyError:
+        return None
+
+
+def is_default_comms_home(env=None) -> bool:
+    """Whether `env` places comms' state in this account's default comms home.
+
+    Root overrides do not belong to the account environment used for comparison. On
+    POSIX, the user database places its `HOME`, so a moved process home compares against
+    the account's own home.
+    """
+    from . import paths
+
+    effective_env = dict(os.environ if env is None else env)
+    root_envs = (*paths.LAYOUT.locators(), "XDG_DATA_HOME", "XDG_STATE_HOME",
+                 "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR",
+                 "WIN_PD_OVERRIDE_APPDATA", "WIN_PD_OVERRIDE_LOCAL_APPDATA")
+    account_env = dict(effective_env)
+    for name in root_envs:
+        account_env.pop(name, None)
+    if os.name != "nt":
+        home = _account_home()
+        if home is None:
+            return not any(name in effective_env for name in (*root_envs, "HOME"))
+        account_env["HOME"] = home
+    current = os.path.realpath(paths.state_dir(effective_env))
+    account = os.path.realpath(paths.state_dir(account_env))
+    return current == account
+
+
 class SecretError(RecordError):
     """A chain refusal. A `RecordError`, so the send verb's exit 5 is unchanged."""
 
@@ -85,6 +125,17 @@ class SecretNotFound(SecretError):
 
 class SecretStepFailed(SecretError):
     """One step BROKE. Named, and never quietly treated as a miss."""
+
+
+@dataclass(frozen=True)
+class SkippedStep:
+    """A configured step omitted from operations, with the reason shown to people."""
+
+    name: str
+    reason: str
+
+    def describe(self) -> str:
+        return f"{self.name} (skipped: {self.reason})"
 
 
 def env_key(secret_id: str) -> str:
@@ -297,15 +348,24 @@ class Chain(Resolver):
 
     name = "chain"
 
-    def __init__(self, steps):
+    def __init__(self, steps, *, configured_names=None, skipped=()):
         self.steps = tuple(steps)
+        self.configured_names = (tuple(configured_names) if configured_names is not None
+                                 else tuple(step.name for step in self.steps))
+        self.skipped = tuple(skipped)
 
     @property
     def names(self) -> tuple[str, ...]:
         return tuple(step.name for step in self.steps)
 
     def __repr__(self) -> str:
-        return f"Chain({', '.join(self.names)})"
+        return f"Chain({self.describe_steps()})"
+
+    def describe_steps(self) -> str:
+        """The configured steps in order, including each omitted step and its reason."""
+        skipped = {step.name: step for step in self.skipped}
+        return ", ".join(skipped[name].describe() if name in skipped else name
+                         for name in self.configured_names)
 
     def get(self, secret_id: str, *, owner=None) -> dict:
         tried = []
@@ -357,26 +417,42 @@ def _not_found(secret_id, owner, tried, has_store) -> str:
 
 # --------------------------------------------------------------------------- building
 
-def build(names=None, *, env=None, store=None, keychain=None) -> Chain:
+def build(names=None, *, env=None, store=None, keychain=None, keychain_home="") -> Chain:
     """A chain from step NAMES. The one constructor; every backend gets its chain here.
 
-    `store` and `keychain` (a keyring backend) are the injection points a test uses. An unknown name raises `SecretError` --
-    `config.load` refuses it first, so this is the second fence.
+    `store` and `keychain` (a keyring backend) are the injection points a test uses.
+    `keychain_home` names the state directory of a moved home allowed to use that
+    backend. An unknown name raises `SecretError`; `config.load` refuses it first, so
+    this is the second fence.
     """
     names = tuple(names) if names is not None else default_chain()
-    steps = []
+    steps, skipped = [], []
     for name in names:
         if name == STEP_ENV:
             steps.append(EnvResolver(env=env))
         elif name == STEP_KEYCHAIN:
-            steps.append(KeychainResolver(keychain))
+            from . import paths
+
+            state_dir = paths.state_dir(env)
+            real_state_dir = os.path.realpath(state_dir)
+            named_home = os.path.realpath(os.path.expanduser(keychain_home)) \
+                if keychain_home else ""
+            if is_default_comms_home(env) or named_home == real_state_dir:
+                steps.append(KeychainResolver(keychain))
+            else:
+                reason = ("this comms home is not the account's default: "
+                          f"{real_state_dir if named_home else state_dir}")
+                if named_home:
+                    reason += f"; keychain_home names another folder: {named_home}"
+                skipped.append(SkippedStep(
+                    name, reason))
         elif name == STEP_STORE:
             steps.append(StoreResolver(store, env=env))
         else:
             raise SecretError(
                 f"unknown secret resolver {name!r}: the chain's steps are "
                 f"{', '.join(STEPS)} (config.toml [credentials] chain).")
-    return Chain(steps)
+    return Chain(steps, configured_names=names, skipped=skipped)
 
 
 def from_config(cfg=None, *, env=None, store=None) -> Chain:
@@ -387,10 +463,13 @@ def from_config(cfg=None, *, env=None, store=None) -> Chain:
         cfg = config.load(env=env)
     if store is None and cfg.credentials.store:
         store = cfg.credentials.store
-    return build(cfg.credentials.chain, env=env, store=store)
+    return build(cfg.credentials.chain, env=env, store=store,
+                 keychain_home=cfg.credentials.keychain_home)
 
 
 __all__ = ["Resolver", "EnvResolver", "KeychainResolver", "StoreResolver", "Chain",
+           "SkippedStep",
            "SecretError", "SecretNotFound", "SecretStepFailed", "env_key", "build",
            "from_config", "SECRET_PREFIX_ENV", "STEPS", "DEFAULT_CHAIN", "default_chain",
-           "STEP_ENV", "STEP_KEYCHAIN", "STEP_STORE", "KEYCHAIN_SERVICE"]
+           "is_default_comms_home", "STEP_ENV", "STEP_KEYCHAIN", "STEP_STORE",
+           "KEYCHAIN_SERVICE"]

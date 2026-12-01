@@ -107,6 +107,39 @@ def test_recipients_are_named_then_live_then_directors_each_once(clock, comms,
                                           ("chief",)]
 
 
+def test_queue_owner_is_first_non_expiring_and_de_duplicated(clock, monkeypatch):
+    calls = []
+
+    def send(module, name, to, text, *, expires, interrupt):
+        calls.append((tuple(to), expires))
+        return SendResult("sent", message_id=f"m{len(calls)}",
+                          recipients=tuple(Recipient(n, "live") for n in to))
+
+    monkeypatch.setattr(teller, "_send_as", send)
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "boss")
+    told = teller.tell(MODULE, "usage", KEY, ["lead", "boss@global"], "hi",
+                       to_queue_owner=True, expires="2h")
+    assert [s.to for s in told.sends] == [("boss",), ("lead",)]
+    assert calls == [(("boss",), "never"), (("lead",), "2h")]
+
+
+@pytest.mark.parametrize("delivery", ["live", "unbound", "held-cold"])
+def test_queue_owner_keeps_each_delivery_state(clock, monkeypatch, delivery):
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "owner")
+    monkeypatch.setattr(teller, "_send_as", lambda *args, **kwargs: SendResult(
+        "sent", message_id="m", recipients=(Recipient("owner", delivery),)))
+    told = teller.tell(MODULE, "usage", KEY, None, "hi", to_queue_owner=True)
+    assert told.sends[0].deliveries == {"owner": delivery}
+
+
+def test_empty_queue_owner_is_nobody_not_an_argument_error(clock, comms, monkeypatch):
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "")
+    told = teller.tell(MODULE, "usage", KEY, None, "hi", to_queue_owner=True,
+                       why_nobody="no queue owner set")
+    assert told.state == "nobody" and told.why == "no queue owner set"
+    assert comms.calls == []
+
+
 def test_no_recipient_is_nobody_and_sends_nothing(clock, comms, monkeypatch):
     monkeypatch.setattr(teller, "_policy_directors", lambda: ())
     told = teller.tell(MODULE, "usage", KEY, None, "hi", to_directors=True,
@@ -150,7 +183,7 @@ def test_cache_unread_is_retried_a_refusal_is_not(clock, comms):
     assert len(comms.calls) == 2
 
 
-def test_unknown_and_an_error_are_final(clock, comms):
+def test_unknown_is_final_but_a_sender_error_is_retried(clock, comms):
     comms.script = ["unknown"]
     told = teller.tell(MODULE, "usage", ("u",), "lead", "hi")
     assert told.sends[0].state == "unknown"
@@ -158,11 +191,12 @@ def test_unknown_and_an_error_are_final(clock, comms):
     def boom():
         raise RuntimeError("the socket broke")
 
-    comms.script = [boom]
+    comms.script = [boom, "sent"]
     told = teller.tell(MODULE, "usage", ("e",), "lead", "hi")
-    assert told.sends[0].state == "error" and "the socket broke" in told.sends[0].why
-    assert teller.retry_told(MODULE) == ()
-    assert len(comms.calls) == 2
+    assert told.sends[0].state == "trying" and "the socket broke" in told.sends[0].why
+    (again,) = teller.retry_told(MODULE)
+    assert again.state == "sent" and len(again.sends[0].tries) == 2
+    assert len(comms.calls) == 3
 
 
 def test_name_reserved_is_retried_in_the_hold_only_when_asked(clock, comms):

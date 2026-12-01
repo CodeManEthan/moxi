@@ -10,10 +10,10 @@ A pointer is one token, with no white space, of one of five shapes:
 - `file:<path>#<anchor>`: a place in a file of the round's folder, the path relative to
   that folder;
 - `page:<page>/<act>@<UTC time>`: one act on a module's page, as in
-  `page:rounds/k3J9xQ2aZf1T@2026-11-21T04:18:05Z`. `<page>` is the module whose page it
-  was (lower-case letters, digits and `-`, from a letter), `<act>` the id the page
-  minted for that one act (8 to 64 letters, digits, `_` and `-`), and the time is UTC
-  to the second. The act id keeps two acts in one second two pointers. A page on this
+  `page:rounds/k3J9xQ2aZf1T@2026-11-21T04:18:05Z`. `<page>` is the module whose page or
+  door the act came through (lower-case letters, digits and `-`, from a letter), `<act>`
+  the id the page minted for that one act (8 to 64 letters, digits, `_` and `-`), and
+  the time is UTC to the second. The act id keeps two acts in one second two pointers. A page on this
   machine has no `https://` address, so its acts point at themselves this way.
 
 Only the shape is checked. Nothing here reads a message, a session, a page or a file, so

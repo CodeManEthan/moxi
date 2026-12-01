@@ -37,6 +37,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from moxi import harnesses as harness_table
+
 from .shape import (ADDED, BAD_STRUCTURE, CLAUDE, NOT_OBJECT, REFUSED, UNDECODABLE, UNKNOWN,
                     Hook, Malformed, Marker, Message, Other, Record, Request, ToolCall,
                     ToolResult, tool_summary)
@@ -286,14 +288,8 @@ def projects_root(env: Mapping[str, str] | None = None) -> Path:
         if configured is not None:
             return configured
         env = os.environ
-    home = env.get("HOME") or str(Path.home())
-    config = env.get("CLAUDE_CONFIG_DIR")
-    if config:
-        if config == "~" or config.startswith("~/"):
-            config = home + config[1:]
-        base = Path(config)
-    else:
-        base = Path(home) / ".claude"
+    base = harness_table.own_dir(CLAUDE, env)
+    assert base is not None
     return base / "projects"
 
 

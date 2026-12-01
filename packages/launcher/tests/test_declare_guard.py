@@ -46,6 +46,8 @@ def decided(command: str, *, comms=COMMS, system: str = LINUX, **kw) -> str | No
     "bash -c 'moxi launcher run --seat planner'",
     "moxi launcher run --declaration",
     "moxi launcher run --declaration=",
+    "moxi launcher queue add --brief-file b.md",
+    "launcher queue add --brief-file b.md",
 ])
 def test_a_launch_with_no_declaration_is_refused(command):
     assert decided(command) == declare_guard.REFUSAL

@@ -97,7 +97,7 @@ const facts = (more = {}) => ({ presets: PRESETS, problems: [], running: [], nam
 const entry = (request_id, more = {}) => ({
   request_id, harness: "claude", session_id: `s-${request_id}`, name: request_id, identity: null, seat: null,
   where: { target: "slot", slot: "3", project_key: null, folder: "w" }, started_at: "2026-03-01T10:00:00Z",
-  cache: null, waits: null, covered: false, coverable: null, activity: null, ...more });
+  cache: null, waits: null, covered: false, activity: null, ...more });
 const at = (target) => ({ target, slot: null, project_key: null, folder: "w" });
 
 test("without projects no project preset names a place, and a seat's project key is none", () => {
@@ -297,6 +297,24 @@ test("the last launch is keyed by the seat applied, else the project on the line
   assert.equal(lastQuery(NO_PRESET, { kind: "scratch" }), null);
   assert.equal(lastQuery(SEAT, { kind: "scratch" }), "seat=reviewer");
   assert.equal(lastQuery(NO_PRESET, null), null);
+});
+
+test("a name address opens the seat whose comms name it is, and only one", async () => {
+  const { seatOfName } = await import("../src/preset-model.ts");
+  const seat = (name, identity) => ({ kind: "seat", name, harness: "claude",
+                                      values: identity === null ? [] : [{ name: "identity", value: identity, items: null }] });
+  const presets = [seat("ops", "ops-lead"), seat("scoped", "planner@atlas"), seat("bare", null),
+                   { kind: "project", name: "atlas", harness: null, values: [{ name: "identity", value: "atlas-lead", items: null }] }];
+  assert.equal(seatOfName(presets, "ops-lead").name, "ops");
+  assert.equal(seatOfName(presets, "planner@atlas").name, "scoped");
+  // A bare name finds the one seat with that name in any scope; a scoped one needs its own.
+  assert.equal(seatOfName(presets, "planner").name, "scoped");
+  assert.equal(seatOfName(presets, "planner@kestrel"), null);
+  assert.equal(seatOfName([...presets, seat("twin", "planner@kestrel")], "planner"), null);
+  // A name that is no seat's, and a project preset's identity, open no seat.
+  assert.equal(seatOfName(presets, "builder-2"), null);
+  assert.equal(seatOfName(presets, "atlas-lead"), null);
+  assert.equal(seatOfName([], "ops-lead"), null);
 });
 
 /** `/api/agent-names`' answer as Home parses it, over `more`: proj-a's names through the next

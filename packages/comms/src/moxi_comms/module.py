@@ -5,9 +5,11 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 """
 
 #: Interface 3 is interface 2 plus scoped senders (`api.send_scoped` and its reads) and
-#: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus the
-#: teller (`api.tell`, `api.retry_told`, `api.told_records`).
-INTERFACES = frozenset({2, 3, 4})
+#: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus
+#: granted senders (`api.grant_sender`) and the teller (`api.tell`, `api.retry_told`,
+#: `api.told_records`); interface 5 adds the queue owner route (`api.queue_owner`,
+#: `api.tell(to_queue_owner=True)`).
+INTERFACES = frozenset({2, 3, 4, 5})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -17,6 +19,13 @@ SUMMARY = 'Messages between coding-agent sessions, delivered into their turns.'
 OPTIONAL = {
     "codex": "Codex sessions as comms agents: moxi-comms-codex launches each one "
              "through turns' Codex host, which needs the websockets package.",
+    "launcher": "Headless turn outcomes and grant revocation: through launcher interface "
+                "4, an adapter records each answer beside the launch's run files until "
+                "the first turn error, so a queued run can distinguish completed work "
+                "from a harness error. Through interface 2, comms revokes a granted "
+                "sender when its launch ends. Without launcher no launch record is "
+                "written, and the grant stays until its claiming process ends or it is "
+                "revoked directly.",
     "cache": "The cold-send hold: mail to an agent whose prompt cache went cold waits for "
              "its next turn, and a cache comms cannot read refuses the send. Without it "
              "every agent reads as having no cache, gets its mail at once, and each "
@@ -74,6 +83,8 @@ SEGMENT = None
 #: comms' whole loader over a config text alone, run by `moxi config set`, `unset` and
 #: `check`, so the verb never writes a file comms would refuse.
 CONFIG_CHECK = "moxi_comms.config:check_text"
+#: The non-expiring expiry notices comms sends to the configured queue owner.
+RESERVED_NAMES = ["comms-notices"]
 #: What comms keeps, for `moxi paths comms`, the doctor's checks and `moxi uninstall
 #: --purge`. comms.db is the one SQLite store; chat-address.json is the connector
 #: identity's chat address, written when a chat first gives `startup` its session id, and

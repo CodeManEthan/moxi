@@ -16,7 +16,8 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: launched session; and `slots_here`, whether tmux slots run on this machine.
 #: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
 #: `continue_headless`, a headless resume with the stored values and stamps; `run_log`, a
-#: launch's run log; `end_headless`, which ends a headless launch's whole process tree;
+#: launch's run log; `turn_result_path`, where its adapter records answers until the
+#: first turn error; `end_headless`, which ends a headless launch's whole process tree;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
 #: get) and `settable_rows` (every row a request may type or leave out).
 INTERFACES = frozenset({1, 2, 3, 4})
@@ -60,9 +61,9 @@ OPTIONAL = {
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
     "memory": "memory's subconscious: the subconscious row turns it on for a launch, "
-              "automatic or on demand, and the subconscious_route row picks where its "
-              "recalls run, a subagent or a slot (on Codex only the slot route runs "
-              "one), each stamped where memory reads it. A recall's slot fork is left "
+              "automatic or on demand, and the subconscious_route row names its route, "
+              "a subagent (Codex runs none), each stamped where memory reads it. A "
+              "recall's slot fork is left "
               "to memory to end: park, crash discovery and restore leave it out. "
               "Without it those rows aren't offered.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
@@ -75,6 +76,9 @@ OPTIONAL = {
     "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
              "the fleet lead, whose start text gives its role, its task paths and the "
              "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
+    "loadout": "Loadout's project placements: the doctor reads project_folders to say "
+               "when that setting still points at a folder a person-only harness reads. "
+               "Without it the doctor still warns about the stale placement but gives no repair.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the
@@ -132,6 +136,11 @@ COMPONENTS = {
                         "and its live state, newest first, older pages in place",
                  "attributes": {"open": {"type": "bool",
                                          "doc": "set by Home while the row is shown opened"}}},
+    "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
+              "place": "block", "home": True,
+              "doc": "Queued agent and command jobs, with their current state",
+              "attributes": {"open": {"type": "bool",
+                                        "doc": "show ended jobs and folders too"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
@@ -149,8 +158,14 @@ COMPONENTS = {
                                               "doc": "the key of the opened project"}}},
 }
 
-# The announcement's version, and the optional names it declares.
-ANNOUNCES = 1
+# The announcement's version, and the optional names it declares. Schema 3 brings a
+# timer's `stop`.
+ANNOUNCES = 3
+#: The run queue's tick, every minute behind its switch. What a tick starts (a run's
+#: waiter and the harness under it) outlives the tick: `stop = "process"`.
+TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
+                    "switch": "queue.enabled", "stop": "process",
+                    "doc": "run the next queued jobs that have room"}}
 #: The launch log, the per-launch run files (prompt files and headless logs) and the
 #: handoff folder used when notes is absent. Each is made at its first write. The run
 #: files' age is the shipped default of the `runs.keep_days` setting; the sweep that
