@@ -2,6 +2,9 @@
 
 ## 0.2.9 (unreleased)
 
+- `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
+  draws a tick for each on the bar's scale, such as the marks a context passes on its way
+  to the window. One number draws one tick, as before.
 - The open band of pages closes on a focus outside the top line and the band only when a
   person's key or press moved that focus. A page that focuses itself as it arrives, such
   as Home's launch box taking the caret, no longer closes a band opened in Home's first
