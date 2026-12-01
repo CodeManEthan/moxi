@@ -14,13 +14,16 @@
 //   operator's names is For you, one by the operator is yours and shows at every level.
 // - Rounds (rounds): each event of a round the name leads or builds in, one item per
 //   event, and the operator's open questions asked in the span, which show at every level.
-// - Background (sessions): a subagent's start, and its end where the harness says it.
+// - Background (sessions): a subagent's start, and its end where the harness says it; a
+//   background shell's start, and its end where one is recorded (`shells.ts`).
 //
 // Every kind covers the span of the records read so far: an item older than the oldest
 // record read is left out until `Earlier` reads back to it. Every string here goes into
 // the page as text.
 
 import type { Entry, Row } from "./feed.ts";
+import { shellKey } from "./shells.ts";
+import type { Shell } from "./shells.ts";
 import type { Span } from "./thread.ts";
 import { fmtBytes } from "./views.ts";
 import type { Item } from "./views.ts";
@@ -415,9 +418,11 @@ export type ThreadItem =
   | { type: "yours"; key: string; at: number; mail: Mail; name: string }
   | { type: "round"; key: string; at: number; kind: "round"; event: RoundEvent; newest: boolean }
   | { type: "question"; key: string; at: number; question: Question; name: string }
-  | { type: "bg"; key: string; at: number; kind: "bg"; agent: Entry; ended: boolean };
+  | { type: "bg"; key: string; at: number; kind: "bg"; agent: Entry; ended: boolean }
+  | { type: "shell"; key: string; at: number; kind: "bg"; shell: Shell; ended: boolean; paired: boolean };
 
-/** An item that always has a time: one from another module's read, or a subagent's. */
+/** An item that always has a time: one from another module's read, a subagent's or a
+ * shell's. */
 type Timed = Extract<ThreadItem, { at: number }>;
 
 /** The kind of an item, or null for one shown at every level. */
@@ -442,6 +447,8 @@ export interface ThreadFacts {
   named: { span: Span; named: Named }[] | null;
   /** sessions' subagents; null when unlisted. */
   subagents: readonly Entry[] | null;
+  /** sessions' shells; null (or left out) when unread. */
+  shells?: readonly Shell[] | null;
 }
 
 /** The time of the oldest record read that has one; null with none. */
@@ -565,6 +572,18 @@ function activityItems(facts: ThreadFacts, from: number): Timed[] {
     const end = agent.ended?.at;
     if (finite(end) && end >= from) {
       out.push({ type: "bg", key: `bg:${agent.agent_id}:end`, at: end, kind: "bg", agent, ended: true });
+    }
+  }
+  // A shell's start, where its start was seen, and its end, where one is recorded. A start
+  // whose end is in the thread too is `paired`: its one line is drawn on the end.
+  for (const shell of facts.shells ?? []) {
+    const key = `shell:${shellKey(shell)}`;
+    const ended = shell.status !== "open" && shell.ended_at !== null && shell.ended_at >= from;
+    if (shell.started_at !== null && shell.noted_at !== null && shell.noted_at >= from) {
+      out.push({ type: "shell", key: `${key}:start`, at: shell.noted_at, kind: "bg", shell, ended: false, paired: ended });
+    }
+    if (ended) {
+      out.push({ type: "shell", key: `${key}:end`, at: shell.ended_at as number, kind: "bg", shell, ended: true, paired: true });
     }
   }
   return out.sort((a, b) => a.at - b.at);
