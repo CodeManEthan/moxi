@@ -7,9 +7,21 @@ export interface Checks {
   /** When the kept run ended; null when none is kept. */
   at: string | null;
   running: boolean;
-  rows: Array<{ module: string; name: string; state: string; detail: string | null; fix: string | null }>;
+  rows: CheckRow[];
   /** Why the run gave no rows. */
   error: string | null;
+}
+
+/** One row of the kept run. */
+export interface CheckRow {
+  module: string;
+  name: string;
+  state: string;
+  detail: string | null;
+  fix: string | null;
+  /** The module the row is about when that module was not installed at the run, on an
+   * `off` row; null or absent otherwise. A page that lists modules leaves such a row out. */
+  needs?: string | null;
 }
 
 /** The row's line, as the `detail` of a `moxi-home-row` event. */
@@ -44,12 +56,13 @@ function count(n: number, one: string, many: string): string {
 }
 
 /** The checks that fail, then those that warn, each group in the doctor's order. A state
- * that is not ok, off or fail reads as a warning. */
+ * that is not ok, off or fail reads as a warning. A row with the `needs` mark is never
+ * one: the core sets it only on an `off` row. */
 export function healthEntries(value: Checks | null): HealthEntry[] {
   const out: HealthEntry[] = [];
   for (const failing of [true, false]) {
     for (const row of value?.rows ?? []) {
-      if (row.state === "ok" || row.state === "off" || (row.state === "fail") !== failing) continue;
+      if (row.state === "ok" || row.state === "off" || isMarked(row) || (row.state === "fail") !== failing) continue;
       out.push({ module: row.module, name: row.name, failing, detail: row.detail || null, fix: row.fix || null });
     }
   }
@@ -62,35 +75,55 @@ export function runFailed(value: Checks | null): boolean {
   return value !== null && value.at !== null && value.rows.length === 0;
 }
 
+/** Whether a kept row carries the `needs` mark: it is about a part that was not
+ * installed at the run. */
+export function isMarked(row: CheckRow): boolean {
+  return row.needs !== null && row.needs !== undefined;
+}
+
 /**
- * The Health row's line. A text the gateway cut is left out together with its ` · `, so
- * the phone reads the counts alone. `desk` is false on the phone, where a run that could
- * not run opens nothing: there is nothing to press.
+ * The words of the kept run's state: the counts of failing and warning checks, or that it
+ * is checking, all pass, or could not run (with its `error` after ` · ` when there is
+ * one). No check's own text and no time.
  */
-export function healthLine(value: Checks | null, desk: boolean): HealthLine {
-  if (value === null || value.at === null) return { parts: [{ text: "Checking…" }] };
-  const stamp = clock(value.at);
-  const time = stamp ? { time: `checked ${stamp}` } : {};
-  const tail = (text: string | null): Array<{ text: string }> => (text ? [{ text: ` · ${text}` }] : []);
+export function healthWords(value: Checks | null): Array<{ text: string; heavy?: boolean }> {
+  if (value === null || value.at === null) return [{ text: "Checking…" }];
   if (runFailed(value)) {
-    return { parts: [{ text: "The checks could not run" }, ...tail(value.error)], ...time, needs: BROKEN,
-             ...(desk ? { opens: true } : {}) };
+    return [{ text: "The checks could not run" }, ...(value.error ? [{ text: ` · ${value.error}` }] : [])];
   }
   const entries = healthEntries(value);
   const fails = entries.filter((entry) => entry.failing).length;
   const warns = entries.length - fails;
-  if (entries.length === 0) return { parts: [{ text: "All checks pass" }], ...time };
+  if (entries.length === 0) return [{ text: "All checks pass" }];
   const warnings = count(warns, "warning", "warnings");
-  if (fails === 0) return { parts: [{ text: warnings }, ...tail(entries[0].detail)], ...time, opens: true };
-  return {
-    parts: [{ text: count(fails, "check failing", "checks failing"), heavy: true },
-            ...(warns ? [{ text: `, ${warnings}` }] : []), ...tail(entries[0].detail)],
-    ...time, needs: BROKEN, opens: true,
-  };
+  if (fails === 0) return [{ text: warnings }];
+  return [{ text: count(fails, "check failing", "checks failing"), heavy: true },
+          ...(warns ? [{ text: `, ${warnings}` }] : [])];
 }
 
-/** What the opened row's foot says of the rest: "" when no other check ran. */
-export function healthRest(value: Checks | null): string {
-  const others = (value?.rows.length ?? 0) - healthEntries(value).length;
+/**
+ * The Health row's line: `healthWords`, then the first entry's detail after ` · ` and the
+ * time. A text the gateway cut is left out together with its ` · `, so the phone reads the
+ * counts alone. `desk` is false on the phone, where a run that could not run opens
+ * nothing: there is nothing to press.
+ */
+export function healthLine(value: Checks | null, desk: boolean): HealthLine {
+  const parts = healthWords(value);
+  if (value === null || value.at === null) return { parts };
+  const stamp = clock(value.at);
+  const time = stamp ? { time: `checked ${stamp}` } : {};
+  if (runFailed(value)) return { parts, ...time, needs: BROKEN, ...(desk ? { opens: true } : {}) };
+  const entries = healthEntries(value);
+  if (entries.length === 0) return { parts, ...time };
+  const detail = entries[0].detail ? [{ text: ` · ${entries[0].detail}` }] : [];
+  const failing = entries.some((entry) => entry.failing);
+  return { parts: [...parts, ...detail], ...time, ...(failing ? { needs: BROKEN } : {}), opens: true };
+}
+
+/** What the opened row's foot says of the rest: "" when no other check ran. With
+ * `leaveOutMarked`, rows with the `needs` mark are not among the others. */
+export function healthRest(value: Checks | null, options: { leaveOutMarked?: boolean } = {}): string {
+  const rows = (value?.rows ?? []).filter((row) => options.leaveOutMarked !== true || !isMarked(row));
+  const others = rows.length - healthEntries(value).length;
   return others > 0 ? "Every other check passes" : "";
 }
