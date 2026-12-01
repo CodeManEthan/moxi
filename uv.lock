@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -885,7 +885,7 @@ requires-dist = [
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["codex", "cache", "launcher", "ui", "connector", "secrets", "services"]
+provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "services"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1047,6 +1047,9 @@ connector = [
 fleet = [
     { name = "moxi-fleet" },
 ]
+loadout = [
+    { name = "moxi-loadout" },
+]
 memory = [
     { name = "moxi-memory" },
 ]
@@ -1091,6 +1094,7 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-fleet", marker = "extra == 'fleet'", editable = "packages/fleet" },
     { name = "moxi-launcher", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/launcher" },
+    { name = "moxi-loadout", marker = "extra == 'loadout'", editable = "packages/loadout" },
     { name = "moxi-memory", marker = "extra == 'memory'", editable = "packages/memory" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
@@ -1103,7 +1107,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory", "connector", "secrets", "fleet"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory", "connector", "secrets", "fleet", "loadout"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1444,7 +1448,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["notes", "turns", "comms", "ui", "repo", "connector", "secrets", "sessions"]
+provides-extras = ["notes", "turns", "comms", "repo", "ui", "connector", "secrets", "sessions"]
 
 [package.metadata.requires-dev]
 dev = [
