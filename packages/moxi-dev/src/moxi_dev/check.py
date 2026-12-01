@@ -2,7 +2,8 @@
 
 Run from the repository's root as
 `uv run --locked moxi-dev check [--full] [--with-dependents] [--base REV]
-[--finding L<n>] [--package NAME... | --leave-out NAME...]`, or as
+[--finding L<n>] [--package NAME... | --leave-out NAME...]
+[--test-file FILE... | --leave-out-test-file FILE...]`, or as
 `uv run --locked moxi-dev check --static` for step 2 alone, or as
 `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]` to print what
 step 3 picks (see the end).
@@ -93,6 +94,16 @@ package name stops it there, before any step runs. Then, in order:
    lock and the whole-tree static steps run whatever the selection; the steps below
    run for the selected packages only, and the summary's `packages:` names them. A
    Windows CI job runs a part of the workspace this way, each inside its own time limit.
+
+   `--test-file FILE` and `--leave-out-test-file FILE` split one package's suite by
+   file, with exactly one `--package`: each FILE is a test file's name in the package's
+   `tests` folder (`test_finish.py`), given once for each file. `--test-file` runs those
+   files alone; `--leave-out-test-file` runs every file of the suite but those, so a
+   test file added later runs there. A FILE that names no test file there stops the
+   check with exit 2 (`--test-file names no test file of <package>: <names>`). Two CI
+   jobs that give one list to each run the whole suite between them, side by side. A
+   run of part of a suite keeps no durations record and reads no delta: its times are
+   not the commit's.
 4. Check the build stamps of every package that has a web page (`moxi-dev stamp`, on the
    working tree), whatever the pick: built files that lag their sources fail here, with
    no Node. Thus a hand-edited stamp still fails when the touched pick picks no package.
@@ -204,7 +215,8 @@ The exit code is 0 only when every step passed, 1 when one failed or the check w
 for memory, and 2 when the check could not start or a step could not be run (not in a
 workspace, a member with no readable `pyproject.toml` or no project name, no merge base, a
 bad `MOXI_TEST_WORKERS`, `MOXI_TEST_MEMORY_HIGH_MIB`, `MOXI_TEST_MEMORY_MAX_MIB`,
-`MOXI_TEST_TEMP`, `--finding`, `--package` or `--leave-out`, a memory scope that could not be made where one was
+`MOXI_TEST_TEMP`, `--finding`, `--package`, `--leave-out`, `--test-file` or
+`--leave-out-test-file`, a memory scope that could not be made where one was
 expected, `uv` not on PATH, a private-names list secrets can't read). The summary line is
 printed in every case but a caller's signal.
 
@@ -226,6 +238,8 @@ on stdout when the workspace or the base can't be read.
 `--package` and `--leave-out` refuse each other, `--static`, `--only` and `--pick` (a
 usage error, exit 2); they combine with `--full`, `--base` and `--finding`. `--package`
 refuses `--with-dependents` too, since it adds no dependent; `--leave-out` takes it.
+`--test-file` and `--leave-out-test-file` refuse each other, and each refuses a check
+without exactly one `--package` (a usage error, exit 2).
 """
 
 from __future__ import annotations
@@ -450,6 +464,27 @@ def chosen_packages(packages: Sequence[Package], names: Sequence[str],
         raise CheckError(f"{option} names no workspace package: {', '.join(unknown)}")
     wanted = {known[name].dist for name in names}
     return [package for package in packages if package.dist in wanted]
+
+
+def test_file_args(package: Package, names: Sequence[str],
+                   left_out: Sequence[str] = ()) -> list[str]:
+    """The pytest arguments that run only the test files `names` of `package`
+    (`--test-file`), or every file of its suite but `left_out` (`--leave-out-test-file`):
+    each a file's name in the package's `tests` folder. None of either gives none. Raises
+    CheckError naming each name that names no test file there."""
+    given = list(dict.fromkeys(names or left_out))
+    if not given:
+        return []
+    option = "--test-file" if names else "--leave-out-test-file"
+    tests_dir = package.path / "tests"
+    unknown = [name for name in given
+               if PurePath(name).name != name or not name.startswith("test_")
+               or not name.endswith(".py") or not (tests_dir / name).is_file()]
+    if unknown:
+        raise CheckError(f"{option} names no test file of {package.dir}: "
+                         f"{', '.join(unknown)}")
+    paths = [os.path.join("tests", name) for name in given]
+    return paths if names else [f"--ignore={path}" for path in paths]
 
 
 
@@ -876,6 +911,7 @@ def _signals_end_the_check() -> Iterator[None]:
 def check(root: Path, *, full: bool = False, base: str | None = None,
           finding: Sequence[str] = (), static: bool = False,
           named: Sequence[str] = (), left_out: Sequence[str] = (),
+          test_files: Sequence[str] = (), left_out_files: Sequence[str] = (),
           with_dependents: bool = False,
           env: Mapping[str, str] | None = None, run: Run | None = None,
           plan: Plan | None = None, probe: Probe | None = None,
@@ -886,7 +922,9 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
     whole-tree static steps (`_Steps.static`), which start no test, so it chooses no temp
     and sweeps nothing. `named` checks exactly those packages (`--package`), `left_out`
     every package it would otherwise take but those (`--leave-out`); give at most one of
-    them."""
+    them. `test_files` runs only those test files of the one package `named` names
+    (`--test-file`), `left_out_files` all of its files but those (`--leave-out-test-file`);
+    give at most one of them."""
     env = os.environ if env is None else env
     run = run or _run
     plan = plan or lint.plan
@@ -909,6 +947,12 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                 result.seconds = time.monotonic() - started
                 return result
             given = chosen_packages(packages, named) if named else None
+            file_args = []
+            if test_files or left_out_files:
+                if given is None or len(given) != 1:
+                    raise CheckError("--test-file and --leave-out-test-file need exactly "
+                                     "one --package")
+                file_args = test_file_args(given[0], test_files, left_out_files)
             dropped = set()
             if left_out:
                 dropped = {package.dist for package
@@ -925,6 +969,7 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
             result.packages = [package.dir for package in chosen]
             steps = _Steps(root, packages, workers, env, run, plan, result,
                            changed=changed, findings=findings, base=base or "main",
+                           file_args=file_args,
                            with_dependents=with_dependents, probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep))
             result.code = 0 if steps.all(chosen) else 1
@@ -960,6 +1005,7 @@ class _Steps:
     changed: Sequence[str] | None = None      # None: --full
     findings: Sequence[str] = ()
     base: str = "main"
+    file_args: Sequence[str] = ()             # --test-file, --leave-out-test-file
     with_dependents: bool = False
     probe: Probe = chromium_probe
     suite_bound_s: float = SUITE_BOUND_S
@@ -1068,7 +1114,8 @@ class _Steps:
             args, extra = browsers.get(package.dir, ((), {}))
             code: int | None
             try:
-                code = run([python, "-m", "pytest", *self.workers, *args], package.path,
+                code = run([python, "-m", "pytest", *self.workers, *args,
+                            *self.file_args], package.path,
                            {**env, **extra, TIMED_ENV: "hold", DURATIONS_ENV: str(where),
                             **self.stacks_env(stacks_dir)},
                            timeout_s=self.suite_bound_s)
@@ -1196,7 +1243,8 @@ class _Steps:
         if records_dir is None:
             return
         clean = not result.commit.endswith("+dirty")
-        if passed and clean and not self.findings:
+        whole = not self.findings and not self.file_args
+        if passed and clean and whole:
             head = _git(self.root, "rev-parse", "HEAD").strip()
             try:
                 result.kept = durations.keep(records_dir, head, passed)
@@ -1205,7 +1253,7 @@ class _Steps:
                 # first, so a disk that refuses the write costs the record, not the run.
                 print(f"moxi-dev check: durations: keeping no record for {head[:12]} "
                       f"({exc})", file=sys.stderr, flush=True)
-        if not self.findings:
+        if whole:
             try:
                 result.delta = durations.against_main(self.root, records_dir, passed,
                                                       self.base)
@@ -1420,6 +1468,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--leave-out", metavar="NAME", action="append", default=[],
                         help="check every package the check would otherwise take but "
                              "this one; give it once for each package")
+    parser.add_argument("--test-file", metavar="FILE", action="append", default=[],
+                        help="with exactly one --package, run only this test file of its "
+                             "suite, by its name in the package's tests folder; give it "
+                             "once for each file")
+    parser.add_argument("--leave-out-test-file", metavar="FILE", action="append",
+                        default=[],
+                        help="with exactly one --package, run every test file of its "
+                             "suite but this one, by its name in the package's tests "
+                             "folder; give it once for each file")
     parser.add_argument("--static", action="store_true",
                         help="run only the tag, comment-reference, naming, Ruff, renames, "
                              "release, pronoun and machine-text steps, over the whole "
@@ -1484,6 +1541,13 @@ def main(argv: list[str]) -> int:
     selecting = "--package" if args.package else "--leave-out" if args.leave_out else None
     if selecting and (args.static or args.only or args.pick):
         _parser().error(f"{selecting} cannot be combined with --static, --only or --pick")
+    if args.test_file and args.leave_out_test_file:
+        _parser().error("--test-file cannot be combined with --leave-out-test-file")
+    splitting = ("--test-file" if args.test_file
+                 else "--leave-out-test-file" if args.leave_out_test_file else None)
+    if splitting and len(args.package) != 1:
+        _parser().error(f"{splitting} needs exactly one --package: it splits that "
+                        "package's suite by file")
     if args.package and args.with_dependents:
         _parser().error("--package cannot be combined with --with-dependents: --package "
                         "checks exactly the packages it names; give a dependent its own "
@@ -1554,7 +1618,8 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     if why is not None:
         result = check(root, full=args.full, base=args.base, finding=args.finding,
                        with_dependents=args.with_dependents, named=args.package,
-                       left_out=args.leave_out, env=env)
+                       left_out=args.leave_out, test_files=args.test_file,
+                       left_out_files=args.leave_out_test_file, env=env)
         result.memory = f"not capped ({why})"
         print(result.line(), flush=True)
         return result.code
@@ -1599,7 +1664,8 @@ def _inner(root: Path, args: argparse.Namespace, unit: str) -> int:
     sampler = scope.Sampler(cgroup_dir).start()
     result = check(root, full=args.full, base=args.base, finding=args.finding,
                    with_dependents=args.with_dependents, named=args.package,
-                   left_out=args.leave_out)
+                   left_out=args.leave_out, test_files=args.test_file,
+                   left_out_files=args.leave_out_test_file)
     held = sampler.stop()
     if cgroup_dir is not None and unit.startswith("moxi-dev-check-"):
         count = scope.end_leftovers(cgroup_dir, keep=os.getpid())

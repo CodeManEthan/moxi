@@ -22,6 +22,12 @@
   what was checked. A name that names no workspace package stops the check with exit 2
   before any step. The two refuse each other, `--static`, `--only` and `--pick`, and
   `--package` refuses `--with-dependents`, which it would otherwise ignore.
+- `moxi-dev check --package NAME --test-file FILE` runs only the named test files of
+  that one package's suite, and `--leave-out-test-file FILE` every file but those, each
+  given once per file by its name in the package's `tests` folder; two runs, one with
+  each list, run the whole suite between them. A name that names no test file there
+  stops the check with exit 2, the two refuse each other, and each needs exactly one
+  `--package`. A run of part of a suite keeps no durations record.
 - `console_script` on Windows writes `name.exe`, a copy of the launcher uv writes for a
   console script, in place of a `.cmd` file. Its source gets the arguments exactly as
   the program that started it passed them (cmd.exe cut one at a newline and read `&`,

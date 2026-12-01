@@ -1749,6 +1749,107 @@ def test_main_reads_each_selection_with_full_base_and_finding(repo, monkeypatch)
     assert (seen[1]["named"], seen[1]["left_out"]) == ([], ["rounds", "cache"])
 
 
+# --- --test-file and --leave-out-test-file: one package's suite split by file -----------
+
+def suite_args(runs):
+    """The arguments after the worker count of the one suite `runs` ran."""
+    [(_, cmd)] = runs.suites()
+    return cmd[cmd.index("-n") + 2:]
+
+
+def more_test_files(repo, package: str, *names: str) -> None:
+    for name in names:
+        (repo / "packages" / package / "tests" / name).write_text(
+            "def test_it():\n    pass\n")
+
+
+def test_test_file_runs_only_the_named_files_of_the_one_package(repo):
+    more_test_files(repo, "cache", "test_two.py", "test_three.py")
+    runs = Runs()
+    result = run_check(repo, runs, full=True, named=["cache"],
+                       test_files=["test_three.py", "test_it.py"])
+    assert result.code == 0 and suite_dirs(runs) == ["cache"]
+    assert suite_args(runs) == [os.path.join("tests", "test_three.py"),
+                                os.path.join("tests", "test_it.py")]
+
+
+def test_leave_out_test_file_runs_every_file_but_the_named(repo):
+    more_test_files(repo, "cache", "test_two.py")
+    runs = Runs()
+    result = run_check(repo, runs, full=True, named=["cache"],
+                       left_out_files=["test_two.py"])
+    assert result.code == 0 and suite_dirs(runs) == ["cache"]
+    assert suite_args(runs) == [f"--ignore={os.path.join('tests', 'test_two.py')}"]
+
+
+def test_the_two_halves_run_the_whole_suite_between_them(repo):
+    """pytest itself: one list's files with --test-file, every other with the leave-out."""
+    more_test_files(repo, "cache", "test_two.py", "test_three.py")
+    package = repo / "packages" / "cache"
+    [cache] = check.chosen_packages(check.load_workspace(repo), ["cache"])
+    first = check.test_file_args(cache, ["test_two.py"])
+    rest = check.test_file_args(cache, [], ["test_two.py"])
+
+    def collected(args):
+        done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q",
+                               "-p", "no:cacheprovider", *args], cwd=package,
+                              capture_output=True, text=True, check=False)
+        return sorted(line.split("::")[0] for line in done.stdout.splitlines()
+                      if "::" in line)
+
+    assert collected(first) == ["tests/test_two.py"]
+    assert collected(rest) == ["tests/test_it.py", "tests/test_three.py"]
+
+
+@pytest.mark.parametrize("option, given", [
+    ("--test-file", ["test_nope.py"]),
+    ("--test-file", ["test_it.py", "tests/test_it.py", "it.py"]),
+    ("--leave-out-test-file", ["conftest.py"])])
+def test_a_file_naming_no_test_file_stops_the_check_before_any_step(repo, monkeypatch,
+                                                                    capsys, option, given):
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.setattr(check.tags, "scan", lambda root: pytest.fail("a step ran"))
+    monkeypatch.chdir(repo)
+    args = [one for name in given for one in (option, name)]
+    assert check.main(["--full", "--package", "cache", *args]) == 2
+    out, err = capsys.readouterr()
+    names = [name for name in given if name != "test_it.py"]
+    assert err.strip() == (f"moxi-dev check: {option} names no test file of cache: "
+                           f"{', '.join(names)}")
+    assert out.splitlines()[-1].endswith("exit 2") and runs.calls == []
+
+
+@pytest.mark.parametrize("args, said", [
+    (["--package", "cache", "--test-file", "test_it.py", "--leave-out-test-file",
+      "test_it.py"], "--test-file cannot be combined with --leave-out-test-file"),
+    (["--test-file", "test_it.py"], "--test-file needs exactly one --package"),
+    (["--package", "cache", "--package", "turns", "--leave-out-test-file", "test_it.py"],
+     "--leave-out-test-file needs exactly one --package"),
+    (["--leave-out", "cache", "--test-file", "test_it.py"],
+     "--test-file needs exactly one --package")])
+def test_a_split_by_file_needs_exactly_one_package_and_one_list(repo, monkeypatch, capsys,
+                                                                args, said):
+    monkeypatch.setattr(check, "check", lambda *a, **kw: pytest.fail("the check ran"))
+    monkeypatch.chdir(repo)
+    with pytest.raises(SystemExit) as stop:
+        check.main(["--full", *args])
+    assert stop.value.code == 2
+    assert said in capsys.readouterr().err
+
+
+def test_main_passes_each_file_list_to_the_check(repo, monkeypatch):
+    seen = []
+    monkeypatch.setattr(check, "check", lambda root, **kw: seen.append(kw) or check.Result())
+    monkeypatch.chdir(repo)
+    check.main(["--full", "--package", "cache", "--test-file", "test_a.py",
+                "--test-file", "test_b.py"])
+    check.main(["--full", "--package", "cache", "--leave-out-test-file", "test_a.py"])
+    assert (seen[0]["test_files"], seen[0]["left_out_files"]) == (
+        ["test_a.py", "test_b.py"], [])
+    assert (seen[1]["test_files"], seen[1]["left_out_files"]) == ([], ["test_a.py"])
+
+
 # --- the summary line -------------------------------------------------------------------
 
 LINE = re.compile(
@@ -1987,6 +2088,21 @@ def test_a_dirty_tree_or_a_finding_keeps_no_record(ignoring):
     git(ignoring, "commit", "-q", "-m", "y")
     result = run_check(ignoring, Timed({"cache": [1.0]}), finding=["L3"])
     assert result.kept is None and not records(ignoring).exists()
+
+
+@pytest.mark.parametrize("split", [{}, {"test_files": ["test_it.py"]},
+                                   {"left_out_files": ["test_it.py"]}],
+                         ids=["whole", "test-file", "leave-out-test-file"])
+def test_part_of_a_suite_keeps_no_record_and_reads_no_delta(ignoring, split):
+    on_main(ignoring, "packages/cache/x.py", {"cache": [1.0]})
+    commit_file(ignoring, "packages/cache/y.py")
+    result = run_check(ignoring, Timed({"cache": [5.0]}), full=True, named=["cache"],
+                       **split)
+    kept = (records(ignoring) / f"{head(ignoring)}.json").exists()
+    if not split:
+        assert kept and result.kept is not None and result.delta is not None
+        return
+    assert result.kept is None and result.delta is None and not kept
 
 
 def on_main(repo, rel, seconds, *, full=True):

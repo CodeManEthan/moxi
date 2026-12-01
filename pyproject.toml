@@ -102,7 +102,8 @@ check-workflow = "ci.yml"
 check-job = "linux"
 full-jobs = [
     "other (windows-latest)",
-    "rounds-windows",
+    "rounds-windows (first)",
+    "rounds-windows (rest)",
     "other (macos-latest)",
     "web (macos-latest)",
     "web (windows-latest)",

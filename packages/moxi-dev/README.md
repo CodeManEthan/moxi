@@ -187,10 +187,21 @@ every package with `--full`. The changed paths still choose the `touches` tests,
 `--full` still runs every tier but `live`. The lock and the whole-tree static steps run
 whatever the selection, and the summary's `packages:` names the packages checked. A
 name that names no workspace package stops the check with exit 2 before any step. The
-two refuse each other, `--static`, `--only` and `--pick`. The repository's `ci.yml`
-splits the Windows check this way, so each of its two jobs finishes inside its limit:
-`rounds-windows` runs `--full --package rounds`, and `other (windows-latest)` runs
-`--full --leave-out rounds`.
+two refuse each other, `--static`, `--only` and `--pick`.
+
+With exactly one `--package`, `--test-file FILE` runs only that test file of its suite
+and `--leave-out-test-file FILE` every file but that one, each given once for each
+file, by its name in the package's `tests` folder (`test_finish.py`). The two refuse
+each other, and a FILE that names no test file there stops the check with exit 2 before
+any step. Two runs that give one list to each run the whole suite between them, and a
+test file added later runs in the leave-out one. A run of part of a suite keeps no
+durations record.
+
+The repository's `ci.yml` splits the Windows check this way, so each of its jobs
+finishes inside its limit, side by side: `other (windows-latest)` runs `--full
+--leave-out rounds`, and `rounds-windows` runs `--full --package rounds` in two legs,
+`rounds-windows (first)` with a list of `--test-file`s and `rounds-windows (rest)`
+with the same list as `--leave-out-test-file`s.
 
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,
