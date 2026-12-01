@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 import { inTurn, turnWord } from "../src/claims.ts";
 import { readReport } from "../src/facts.ts";
 import {
@@ -10,10 +11,7 @@ import {
   removedIndex, removedLine, removeStep, sessionRoute,
 } from "../src/opened-model.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const NOW = at("2026-11-15T19:30:00Z");
 const HOME = "/home/me";

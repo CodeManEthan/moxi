@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { readReport } from "../src/facts.ts";
 import {
   byKey, EARLIER_DAYS, HOLD_MS, keepOpenPlace, listView, LONG_PAST, ordered, orderHeld, projectRow,
   projectsWord,
 } from "../src/list-model.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const NOW = at("2026-11-15T19:30:00Z");
 const HOME = "/home/me";
