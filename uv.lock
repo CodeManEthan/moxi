@@ -885,7 +885,7 @@ requires-dist = [
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["codex", "cache", "launcher", "ui", "connector", "secrets", "services"]
+provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "services"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -912,6 +912,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+secrets = [
+    { name = "moxi-secrets", extra = ["personal-data"] },
+]
 tunnel = [
     { name = "moxi-tunnel" },
 ]
@@ -930,11 +933,12 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.20,<5" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
     { name = "starlette", specifier = ">=1.10,<2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["tunnel"]
+provides-extras = ["tunnel", "secrets"]
 
 [package.metadata.requires-dev]
 dev = [
