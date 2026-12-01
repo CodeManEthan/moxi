@@ -30,8 +30,8 @@ Model facts (`moxi_usage.models`):
 
 Limits (`moxi_usage.limits`):
 
-* `limits(*, harness=None, now=None, pull=True)`: one `Row` per plan window of Claude
-  and Codex, or of one `harness`, at `now` (epoch seconds; None is the clock): its
+* `limits(*, harness=None, now=None, pull=True)`: one `Row` per plan window of Claude,
+  Codex and Grok, or of one `harness`, at `now` (epoch seconds; None is the clock): its
   state (`fresh`, `reset` or `unavailable`, with a reason), percent used, reset time,
   the age of its reading, counted from the last report of those figures, when the window
   is filling, `full_at`, the time it
@@ -89,7 +89,7 @@ Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.win
 * `check_rule(harness, mapping)`: every problem with the rule's shape, and a harness
   with no reader or a main window its reader does not give. It reads no reading.
 * `windows(harness)`: the main windows that harness's reader can give (`5h` and `7d`
-  for Claude and Codex), or none when it has no reader.
+  for Claude and Codex, `7d` for Grok), or none when it has no reader.
 
 Context (`moxi_usage.context`):
 
@@ -97,7 +97,7 @@ Context (`moxi_usage.context`):
   is, or one of its agents', from its newest request, as a `Context`: `tokens` (the
   whole prompt), `window` (the one the harness reported, else the model table's) and
   `percent`, each `UNKNOWN` with a `reason` when it cannot be said; `text()` prints
-  the line with its denominator. `harness` None asks Claude, Codex and OpenCode, and a
+  the line with its denominator. `harness` None asks every session harness, and a
   session more than one holds is not taken: `found` is false, as for a session or agent
   not found, and `reason` names the harnesses. It reads through sessions alone, so it
   works without turns.

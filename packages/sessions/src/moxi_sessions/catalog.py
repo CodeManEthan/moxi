@@ -1,4 +1,4 @@
-"""The catalog: every main session of the three harnesses, newest change first, and the
+"""The catalog: every main session of the supported harnesses, newest change first, and the
 details a list shows of one.
 
 **The entries.** `Catalog.gather()` lists each harness's root without opening a session
@@ -154,11 +154,12 @@ from . import claude, codex
 from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import last_turn_title, typed_title, window
-from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN, Marker, Message, Request
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
+                    UNKNOWN, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
 from .source import (claude_header, claude_named_head, codex_head, codex_header,
-                     root_origin)
+                     file_header, root_origin)
 
 #: How long a gather's result is reused, in seconds.
 REUSE_S = 2.0
@@ -298,6 +299,7 @@ class Head:
     dev: int | None = None
     ino: int | None = None
     size: int | None = None
+    sidecar_stat: tuple[int, int, int, int] | None = None
     settled: bool = True
 
 
@@ -426,17 +428,24 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 header = claude_header(source, fh, end)
                 name, settled = claude_named_head(fh, end)
                 spawn = None
-            else:
+            elif source.harness == CODEX:
                 head = codex_head(fh, end)
                 header = codex_header(source, head, imports)
                 name = None
                 spawn = header.spawn
                 settled = head.meta is not None
+            elif source.harness in (MUSE, GROK, ANTIGRAVITY):
+                header = file_header(source, fh, end)
+                name, spawn, settled = None, None, True
+            else:
+                raise ValueError(f"{source.harness!r} is not a harness sessions reads")
     except OSError:
         return None
     return Head(work_dir=_str(header.cwd), started=_time(header.started),
-                by_program=by_program(header.entrypoint), name=name, spawn=spawn,
-                dev=st.st_dev, ino=st.st_ino, size=end, settled=settled)
+                by_program=(header.by_program if header.by_program is not UNKNOWN
+                            else by_program(header.entrypoint)),
+                name=name, spawn=spawn, dev=st.st_dev, ino=st.st_ino, size=end,
+                sidecar_stat=listed.sidecar_stat, settled=settled)
 
 
 @dataclass(frozen=True)
@@ -775,6 +784,13 @@ _EDGE = re.compile(r"</?task-notification>")
 _SPACE = re.compile(r"\s*")
 _END_BYTES = {CLAUDE: (NOTIFICATION.encode(), b'"toolUseResult"'),
               CODEX: (codex.SPAWN_ITEM_BYTES,)}
+
+#: The catalog entry gatherer and subagent-end reader each harness uses. Catalog methods
+#: own the Codex call because it also returns the count of unopened compressed rollouts.
+GATHERERS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: "opencode", MUSE: "muse",
+             GROK: "grok", ANTIGRAVITY: "antigravity"}
+SUBAGENT_ENDS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: None, MUSE: None,
+                 GROK: None, ANTIGRAVITY: None}
 
 #: What one line tells of one subagent: `(how, at, status, interim, position)`.
 Told = tuple[str, float | None, str | None, bool, int]
@@ -1134,6 +1150,10 @@ def _opencode_entries(listing: Listing) -> list[Entry]:
     return out
 
 
+def _grok_entries(listing: Listing) -> list[Entry]:
+    return [_entry(listed, 0) for listed in listing if listed.kind == "main"]
+
+
 class _Flight:
     """One call in flight: who waits on it, and what it gave."""
 
@@ -1146,7 +1166,7 @@ class _Flight:
 
 
 class Catalog:
-    """The sessions of the three roots and what was read of them (see the module).
+    """The sessions of the harness roots and what was read of them (see the module).
 
     `roots` names a root per harness (a projects root, a sessions root, a database); a
     harness it leaves out takes its configured or default root. A root named here that
@@ -1227,7 +1247,7 @@ class Catalog:
     # -- the entries ----------------------------------------------------------------------
 
     def gather(self) -> Gathered:
-        """Every main session of the three roots, in the list's order. One gather runs at
+        """Every main session of the harness roots, in the list's order. One gather runs at
         a time and its result is reused for the catalog's reuse time."""
         def kept() -> Gathered | None:
             last = self._gathered
@@ -1269,11 +1289,15 @@ class Catalog:
                 entries += _claude_entries(listing)
             elif harness == OPENCODE:
                 entries += _opencode_entries(listing)
-            else:
+            elif harness == CODEX:
                 unreadable = sum(1 for e in listing if e.compressed)
                 found, unopened = self._codex_entries(listing)
                 entries += found
                 parts += unopened
+            elif harness in (MUSE, GROK, ANTIGRAVITY):
+                entries += _grok_entries(listing)
+            else:
+                raise ValueError(f"{harness!r} is not a harness sessions reads")
             if parts:
                 unread.append(Unread(harness, listing.root, None, parts, _lost(listing)))
                 unsure.append(listing.root)
@@ -1322,6 +1346,8 @@ class Catalog:
         under the lock."""
         head = self._heads.get(listed.source.path)
         if head is None or (head.dev, head.ino) != (listed.dev, listed.ino):
+            return None, False
+        if head.sidecar_stat != listed.sidecar_stat:
             return None, False
         size, was = listed.size or 0, head.size or 0
         if size < was:

@@ -21,11 +21,13 @@ No line a builder writes is cut from a real record.
 
 from .claude import ClaudeRequest, ClaudeTranscript, usage
 from .codex import CodexRollout, rate_limits, spawn_meta, token_usage, write_imports
+from .grok import GrokSession, grok_usage
 from .archives import NEVER_ANSWERS, archive_tests, forget_archive_answers
 from .opencode import OpenCodeDb
 from .today import today_at
 
 __all__ = ["ClaudeTranscript", "ClaudeRequest", "usage"]
 __all__ += ["CodexRollout", "token_usage", "rate_limits", "write_imports", "spawn_meta"]
+__all__ += ["GrokSession", "grok_usage"]
 __all__ += ["OpenCodeDb", "today_at"]
 __all__ += ["archive_tests", "forget_archive_answers", "NEVER_ANSWERS"]

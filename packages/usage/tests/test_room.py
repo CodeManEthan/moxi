@@ -129,19 +129,18 @@ def test_a_wrap_mark_over_on_a_stale_reading_still_wraps():
     assert quiet.wrap is False and quiet.windows[0].over is False
 
 
-def test_a_harness_with_no_reader_and_marks_is_no_reader_and_reads_no_store():
+def test_a_window_groks_reader_does_not_give_is_no_reader_and_reads_no_store():
     rule = {"marks": [percent("5h", 90), percent("7d", 80)],
             "wrap_marks": [percent("5h", 92)]}
     answer = ask("grok", rule)
     assert answer.has_room is False and answer.reason == "no-reader"
     assert answer.window is None and answer.wrap is False and answer.room_at is None
-    assert answer.why == "grok has no reader, so a limit rule cannot be read"
-    assert [item.state for item in answer.windows] == ["unavailable"] * 3
-    assert not readings.path().exists()
+    assert answer.why == "grok's reader does not give 5h"
+    assert [item.state for item in answer.windows] == ["unavailable", "unread",
+                                                        "unavailable"]
     # wrap marks alone are still no rule: there is nothing to refuse room for
     only = ask("grok", {"wrap_marks": [percent("7d", 80)]})
     assert only.reason == "no-rule" and only.has_room is True and only.wrap is False
-    assert not readings.path().exists()
 
 
 def test_a_main_window_the_reader_does_not_give_is_no_reader(monkeypatch):

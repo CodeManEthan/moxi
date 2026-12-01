@@ -88,7 +88,7 @@ from .. import index as index_mod
 from .. import limits as limits_mod
 from .. import reports, store
 from .. import settings as settings_mod
-from ..windows import (CLAUDE, CODEX, FIVE_HOUR, FRESH, LABELS, MAIN_LIMIT, RESET,
+from ..windows import (CLAUDE, CODEX, GROK, FIVE_HOUR, FRESH, LABELS, MAIN_LIMIT, RESET,
                        SEVEN_DAY, row_state)
 
 log = logging.getLogger("moxi.usage.connector")
@@ -689,7 +689,8 @@ def sessions_part(env: Mapping[str, str] | None, day: str, *, tz: dt.tzinfo | No
 
 #: Words for a window by its minutes.
 _WINDOW_WORDS = {FIVE_HOUR: "5-hour", SEVEN_DAY: "weekly"}
-_HARNESS_NAMES = {CLAUDE: "Claude", CODEX: "Codex", index_mod.OPENCODE: "OpenCode"}
+_HARNESS_NAMES = {CLAUDE: "Claude", CODEX: "Codex", index_mod.OPENCODE: "OpenCode",
+                  GROK: "Grok"}
 _NOT_COUNTED = "Use since that reading, this chat's included, isn't counted."
 _DOCTOR = "moxi doctor usage may say why"
 #: The index's states other than `ok`, as today's line says them.

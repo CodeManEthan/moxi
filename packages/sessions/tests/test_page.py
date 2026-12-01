@@ -193,8 +193,8 @@ def test_the_page_declares_seven_reads_and_nothing_the_gateways():
     assert set(routes["/api/window"]["query"]) == {"harness", "session", "agent", "turns",
                                                   "before"}
     assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
-    assert routes["/api/window"]["query"]["harness"]["values"] == ["claude", "codex",
-                                                                   "opencode"]
+    assert routes["/api/window"]["query"]["harness"]["values"] == [
+        "claude", "codex", "opencode", "muse", "grok", "antigravity"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
 
 
@@ -241,7 +241,7 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
 
     assert module.PAGE == "moxi_sessions.page:PAGE"
     assert "ui" in module.OPTIONAL
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     probe = ("import sys, moxi_sessions.module, moxi_sessions.cli, moxi_sessions.api\n"
              "print(sorted(m for m in sys.modules if m.startswith(('moxi_ui', "
              "'moxi_sessions.page'))))")
@@ -262,7 +262,9 @@ def test_the_announcement_declares_the_page_the_window_block_and_the_project_fac
     assert block["place"] == "block" and not block.get("home", False)
     attrs = block["attributes"]
     assert set(attrs) == {"harness", "session", "agent"}
-    assert attrs["harness"] == {"type": "enum", "values": ["claude", "codex", "opencode"],
+    assert attrs["harness"] == {"type": "enum",
+                                "values": ["claude", "codex", "opencode", "muse", "grok",
+                                           "antigravity"],
                                 "required": True, "doc": attrs["harness"]["doc"]}
     assert attrs["session"]["type"] == "string" and attrs["session"]["required"] is True
     assert attrs["agent"]["type"] == "string" and not attrs["agent"].get("required", False)
@@ -300,8 +302,9 @@ def test_a_claude_window_sends_each_record_as_its_view_row(roots):
     t.write()
     body = window("claude", SESSION)
     assert body["shape"] == 1 and body["harness"] == "claude"
-    assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
-                                      "opencode": "OpenCode"}
+    assert body["harness_names"] == {
+        "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
+        "muse": "Muse Code", "grok": "Grok Build", "antigravity": "Antigravity"}
     assert body["session"] == SESSION and body["agent"] is None
     assert body["path"] == str(t.path)
     assert body["header"]["cwd"] == "/work/project"

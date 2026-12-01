@@ -375,7 +375,7 @@ def test_usage_offers_interfaces_1_to_6_and_no_other():
     # what interface 6 adds is there to call: the room answer
     assert callable(api.room) and callable(api.rule) and callable(api.check_rule)
     assert api.windows("claude") == ("5h", "7d")
-    assert api.windows("grok") == ()
+    assert api.windows("grok") == ("7d",)
     # what interface 5 adds is there to call: the page's reads of a window and a session
     assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
     assert callable(api.session_resume) and "dollars" in api.Resume.__dataclass_fields__

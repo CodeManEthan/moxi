@@ -197,7 +197,7 @@ No marks is room. The reason is `no-rule`. A harness with no reader, or a main w
 (`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
 such as `7d opus` or `60m` is read from the store, and with no reading the answer says
 the harness has not reported it in the history it keeps. `windows(harness)` names the
-main windows a reader gives. Claude and Codex each give `5h` and `7d`.
+main windows a reader gives. Claude and Codex each give `5h` and `7d`; Grok gives `7d`.
 
 The first match decides. A mark that is over means no room, and `room_at` is when that
 mark stops being over if only the clock moves. Two marks over take the later `room_at`,
@@ -715,7 +715,7 @@ Windows a column picks its window.
 
 **Windows** cuts time at a weekly window: the leading harness's, else the next one read
 whose start is known. Its heading names the cut, `Weekly windows, Saturday to
-Friday, cut at the 11:00 PM reset`. Under it a bar a window, Claude and Codex stacked,
+Friday, cut at the 11:00 PM reset`. Under it a bar a window, the session harnesses stacked,
 with `Bars show` (Cost or Output tokens), the usual window dashed, `62% so far` over the
 open one, and `Table`; a line says how far back the plan percent goes (`Plan percent only
 for this window: readings are kept 8 days.`). The bars are in the palette's full series
@@ -813,7 +813,8 @@ be; while a tab's new reads are out, what it showed stays, faded, until they ans
 only tab: under any limits read it says `Nothing counted yet`, what usage does, and gives
 `moxi usage index` to copy, and offers no pass. With an index that holds no request yet,
 it says `Usage hasn't read any sessions yet`, what it reads, naming the harnesses the index
-lists (`It reads the sessions Claude, Codex and OpenCode keep on this machine.`), when it
+lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build and
+Antigravity keep on this machine.`), when it
 last looked if it has, and `Read sessions now`; once a pass counts a request, the other
 tabs come in. When the index fails (a harness not read, files held back, a pass that
 failed or was refused), the band says so with `Read again`, and the plan limits stay
@@ -1035,7 +1036,7 @@ With its `connector` extra (`moxi install usage --with connector`), usage gives 
 connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
 answers from usage's own records on this machine:
 
-- each plan window of Claude and Codex, as `moxi usage limits --no-pull` shows it: the
+- each plan window of Claude, Codex and Grok, as `moxi usage limits --no-pull` shows it: the
   percent used, when it resets, when it fills at the recent rate if that comes first,
   and when those figures were last reported. A reading over 10 minutes old is marked stale, and a window that
   has reset since its reading says so;

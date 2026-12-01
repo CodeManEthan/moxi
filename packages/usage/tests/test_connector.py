@@ -194,7 +194,7 @@ def rows_of(found):
 
 # --- the limits part ------------------------------------------------------------------
 
-def test_the_example_readings_give_four_whole_rows_with_their_codes_and_ages(env):
+def test_the_example_readings_give_every_whole_row_with_its_code_and_age(env):
     example_readings()
     rows = rows_of(answer.limits_part(env, NOW))
     assert rows[("claude", "plan", "5h")] == {
@@ -214,7 +214,9 @@ def test_the_example_readings_give_four_whole_rows_with_their_codes_and_ages(env
     assert (week["state"], week["used_percent"], week["resets_in_s"], week["stale"]) == (
         "fresh", 22.0, 333600, True)
     assert list(rows) == [("claude", "plan", "5h"), ("claude", "plan", "7d"),
-                          ("codex", "codex", "5h"), ("codex", "codex", "7d")]
+                          ("codex", "codex", "5h"), ("codex", "codex", "7d"),
+                          ("grok", "credits", "7d")]
+    assert rows[("grok", "credits", "7d")]["state"] == "unavailable"
 
 
 def test_a_window_no_longer_reported_has_its_code_and_words(env):
@@ -277,7 +279,8 @@ def test_a_fill_before_the_reset_gives_full_at_and_its_seconds(env):
 def test_an_empty_home_gives_no_reading_rows_and_no_error(env):
     rows = rows_of(answer.limits_part(env, NOW))
     assert set(rows) == {("claude", "plan", "5h"), ("claude", "plan", "7d"),
-                         ("codex", "codex", "5h"), ("codex", "codex", "7d")}
+                         ("codex", "codex", "5h"), ("codex", "codex", "7d"),
+                         ("grok", "credits", "7d")}
     for row in rows.values():
         assert (row["state"], row["why"]) == ("unavailable", "no-reading")
         assert (row["read_at"], row["read_age_s"], row["stale"]) == (None, None, False)
@@ -473,6 +476,7 @@ resets Fri 15 May 11:00, in 2 d 18 h 40 min. Use since that reading, this chat's
 included, isn't counted.
 Codex, read 11 h 10 min ago, so it may be behind: 5-hour has reset since, at 09:40, and \
 hasn't been read since. Weekly 22% used, resets Sat 16 May 13:00, in 3 d 20 h 40 min.
+Grok: no weekly reading in the last 8 days.
 Today, 12 May: about $23.41 at API prices, an estimate. The index was brought up to date \
 just now.
 Dearest sessions today: Claude Code "Fix the login flow", $9.12; Codex "api", $4.80; Claude Code \
@@ -488,7 +492,7 @@ def test_the_example_answer_validates_and_reads_with_its_sessions_and_text(env):
     assert value["now"] == "2026-05-12T14:20:00Z" and value["limits_off"] is None
     assert (value["history_days"], value["own_zone"]) == (8, False)
     assert value["harness_names"]["grok"] == "Grok Build"
-    assert len(value["limits"]) == 4 and found.rows == 4
+    assert len(value["limits"]) == 5 and found.rows == 5
     assert (value["today"]["cost_usd"], value["today"]["requests"]) == (23.41, 1812)
     assert value["sessions_off"] is None and found.sessions == 3
     assert value["sessions"] == [
@@ -516,6 +520,7 @@ def test_an_empty_home_gets_a_plain_answer(env):
         "days.",
         "Codex: no 5-hour reading in the last 8 days. No weekly reading in the last 8 "
         "days.",
+        "Grok: no weekly reading in the last 8 days.",
         "Today, 12 May: usage has no token index yet, so there's no cost figure. moxi "
         "usage index builds it."]
 
@@ -907,7 +912,7 @@ def test_a_call_answers_the_whole_answer_and_logs_its_fields(env):
     assert not result.is_error
     assert result.text == EXAMPLE_TEXT
     jsonschema.validate(result.structured, answer.OUTPUT)
-    assert fields == {"refusal": None, "rows": 4, "index_pass": "not-needed",
+    assert fields == {"refusal": None, "rows": 5, "index_pass": "not-needed",
                       "sessions": 3}
     assert HOST.refused_field(fields) is None
     assert not set(fields) & HOST.HOST_FIELDS
@@ -1478,7 +1483,7 @@ def test_with_no_redaction_the_sessions_are_left_out_and_the_rest_goes_out(env,
     value = result.structured
     jsonschema.validate(value, answer.OUTPUT)
     assert (value["sessions"], value["sessions_off"]) == (None, "redaction-off")
-    assert value["today"]["cost_usd"] == 23.41 and len(value["limits"]) == 4
+    assert value["today"]["cost_usd"] == 23.41 and len(value["limits"]) == 5
     assert fields["sessions"] == 0
     assert result.text.splitlines()[-1] == (
         "Today's dearest sessions aren't named: secrets can't be checked right now. moxi "
@@ -1542,7 +1547,7 @@ def test_a_session_row_that_raises_gives_read_failed_and_the_rest_goes_out(env, 
     jsonschema.validate(found.structured, answer.OUTPUT)
     value = found.structured
     assert (value["sessions"], value["sessions_off"]) == (None, "read-failed")
-    assert len(value["limits"]) == 4 and value["today"]["cost_usd"] == 23.41
+    assert len(value["limits"]) == 5 and value["today"]["cost_usd"] == 23.41
     assert "sessions could not be built" in caplog.text
     assert "/home/you" not in found.text + json.dumps(value)
     assert found.text.splitlines()[-1].startswith("Today's dearest sessions couldn't be read")

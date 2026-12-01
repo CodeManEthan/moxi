@@ -92,11 +92,14 @@ if TYPE_CHECKING:
 CLAUDE = "claude"
 CODEX = "codex"
 OPENCODE = "opencode"
+MUSE = "muse"
+GROK = "grok"
+ANTIGRAVITY = "antigravity"
 ARCHIVE_PREFIX = "archive:"
 
 #: The rank of each live lane; archive lanes take `ARCHIVE_RANK` on, in config order.
-RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2}
-ARCHIVE_RANK = 3
+RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2, MUSE: 3, GROK: 4, ANTIGRAVITY: 5}
+ARCHIVE_RANK = 6
 
 #: The record kinds a read asks sessions for.
 KINDS = frozenset({"request", "limits", "marker"})
@@ -149,9 +152,8 @@ class Lane:
 
 def configured_lanes(*, env: Mapping[str, str] | None = None,
                      settings: Any = None) -> list[Lane]:
-    """Every lane, in the order a pass runs them: claude, codex, opencode, then the
-    archive roots in config order. Raises `moxi.config.ConfigError` on a config usage
-    refuses."""
+    """Every lane, in the session harness order, then archive roots in config order.
+    Raises `moxi.config.ConfigError` on a config usage refuses."""
     from moxi_sessions import api as sessions
 
     from . import settings as usage_settings

@@ -1,18 +1,23 @@
 # moxi-sessions
 
-Moxi's sessions module reads the records Claude Code, Codex and OpenCode keep of their
-own sessions, and turns each into one set of record kinds with one set of field names. It
-only reads: it writes nothing to a record, keeps no state of its own, and leaves what a
-record or a miss means to the caller.
+Moxi's sessions module reads the records Claude Code, Codex, OpenCode and Grok Build keep
+of their own sessions, and turns each into one set of record kinds with one set of field
+names. It only reads: it writes nothing to a record, keeps no state of its own, and leaves
+what a record or a miss means to the caller.
 
-It reads from three roots, one per harness:
+It reads from four roots, one per harness:
 
 - Claude Code's projects root, `${CLAUDE_CONFIG_DIR:-~/.claude}/projects`, where each
   session is a transcript and each subagent a file beside it;
 - Codex's sessions root, `${CODEX_HOME:-~/.codex}/sessions`, where each thread is one or
   more rollout files (a compressed `.jsonl.zst` one is found and marked, but not read);
 - OpenCode's database, `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`, which it
-  opens read only and reads only the session, message and part tables of.
+  opens read only and reads only the session, message and part tables of;
+- Grok Build's sessions root, `${GROK_HOME:-~/.grok}/sessions` (under `%USERPROFILE%`
+  on Windows), where each session folder has `updates.jsonl` and may have
+  `summary.json`. The default was observed on Linux; the macOS and Windows locations
+  follow Grok Build's own documentation. Grok's per-profile daemon stores under
+  `<grok home>/daemon/run/<profile>` are not read.
 
 For Claude Code and Codex it can also read archive folders, older transcripts kept
 outside the harness's root (see [Archive folders](#archive-folders)), only for a caller
@@ -27,7 +32,8 @@ found by its thread id), and OpenCode's child sessions. Claude Code's listing of
 holds every agent of the session, nested ones included. A Codex listing, like OpenCode's,
 holds the direct children only: a nested spawn is listed by calling `subagents()` on the
 child's entry. A spawned Codex thread's header names its parent thread, its depth and its
-task.
+task. Grok Build subagents are reported as unsupported until a stored child has been read
+and its mapping tested.
 
 ## The records
 
@@ -48,7 +54,7 @@ Every harness's lines and rows map into the same nine kinds of record:
   Claude Code's `label` for the run (the event, the event with its matcher such as
   `PostToolUse:Bash`, or a plugin's label; it does not name the hook), its `outcome`
   (`added` or `refused`) and its `text`. Sessions reads hook records from Claude Code
-  only, so Codex and OpenCode sessions give none;
+  only, so Codex, OpenCode and Grok Build sessions give none;
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
@@ -67,8 +73,16 @@ harness wrote the message itself: a Claude Code assistant message whose model is
 `<synthetic>`, a Codex `developer` or `system` message, and an OpenCode `summary`
 message. A message's text never makes it false.
 So a prompt sent through Claude Code's SDK, a command line typed at the prompt, and most
-user messages in Codex and OpenCode read as unknown: the harness does not say who wrote
-them.
+user messages in Codex, OpenCode and Grok Build read as unknown: the harness does not say
+who wrote them.
+
+Grok Build's `updates.jsonl` is an append-only stream of session updates. Sessions maps
+each message or thought chunk to one `message`, a tool start to `tool_call`, a completed
+or failed tool update to `tool_result`, compaction updates to `marker`, and each
+`turn_completed` to a turn-end `marker` carrying the input, cache-read, cache-write,
+output and reasoning token counts Grok wrote. It holds a prompt and any lines after it
+until the next update names the prompt's turn. `summary.json` supplies the session's
+title, folder, start and whether Grok says it was headless.
 
 Nothing is dropped: a line sessions cannot map still comes back, as `malformed` or
 `other`, so a caller never takes a gap for nothing there. Every record says which harness
@@ -91,8 +105,9 @@ it does not know as `other` and skips fields it does not know.
 
 ## Reading a session
 
-Five reads take a source (a file, or a session in OpenCode's database) and return its
-records with the session's header, all from one snapshot of the source:
+Five reads take a source (a file, a Grok Build session folder's `updates.jsonl`, or a
+session in OpenCode's database) and return its records with the session's header, all
+from one snapshot of the source:
 
 - `records` reads every record, oldest first, holding one line at a time.
 - `records_back` reads from the end, newest first, for a question about how a session
@@ -116,7 +131,7 @@ setting that names it was written before the turn the read reached.
 Other Moxi modules use it through `moxi_sessions.api` (cache reads its transcripts this
 way), and it adds four commands:
 
-- `moxi sessions find SESSION [--harness claude|codex|opencode] [--root PATH] [--json]`
+- `moxi sessions find SESSION [--harness claude|codex|opencode|muse|grok|antigravity] [--root PATH] [--json]`
   prints where a session's records are, or every root it looked in and why each held none,
   and exits 1 then. It looks in the live root, then the harness's archive folders, then
   each `--root` (for OpenCode, a database). When no folder holds the session and an
@@ -126,7 +141,7 @@ way), and it adds four commands:
   root came from: a config key, an environment variable, or the harness's default; and
   each archive folder, without testing it.
 - `moxi sessions list [--harness H] [--since TIME] [--folder PATH] [--limit N] [--text]
-  [--json]` prints the main sessions of the three harnesses, newest change first, 30
+  [--json]` prints the main sessions of the six harnesses, newest change first, 30
   unless `--limit` asks for another number. Each line is a session: when it started, when
   it last changed (both in UTC), its harness, the name typed for it in the harness or
   else its folder, and its id. `-` stands for a fact the record did not give. A subagent
@@ -181,7 +196,7 @@ shell command that reads a secret file shows its first 160 characters, redacted.
 
 ## Listing sessions
 
-`sessions_list` (interface 4) answers the main sessions of all three roots as plain data,
+`sessions_list` (interface 4) answers the main sessions of all four roots as plain data,
 for a page or a caller that wants the same list: how many there are before and after its
 filters, how many each harness holds, and the sessions in groups. The main list is the
 sessions started in a terminal. The first group is those that changed in the last hour
@@ -240,13 +255,13 @@ of them.
 submitted as a person's text (the `user.text` item kind), but sessions does not read
 that kind as a typed mark, so it cannot say a Codex message was typed. To give Codex
 rows a `prompt`, sessions would need to read `user.text` as the mark and leave out the
-rollouts of `exec` runs, where a program passes the text. OpenCode rows have no `prompt`
-because OpenCode's record does not say who submitted a message.
+rollouts of `exec` runs, where a program passes the text. OpenCode and Grok Build rows
+have no `prompt` because their records do not say who submitted a message.
 
 A harness that is not on the machine is not a failure. When a harness's root is its
 default one and does not exist, the list holds nothing for that harness: no count and no
-reason. When a root you set (`claude.projects`, `codex.sessions`, `opencode.database`)
-does not exist, or any root exists and cannot be read, the answer names it under `roots`
+reason. When a root you set (`claude.projects`, `codex.sessions`, `opencode.database`,
+`grok.sessions`) does not exist, or any root exists and cannot be read, the answer names it under `roots`
 with the reason, gives no count for that harness, and still lists the others. When a
 root was listed but a folder or a file under it could not be, its sessions are missing
 from every count; the answer names that harness under `roots` with no reason and with
@@ -260,9 +275,9 @@ said in the session). `sessions_more` answers the next rows of a group from the 
 `sessions_newest` the same sessions as one run with no groups (what `moxi sessions list`
 prints), `session_dirs` the folders with how many sessions each holds, and
 `session_opened` one session's row with its last reply, the eight subagents that changed last and the
-harness's command for picking it up again. Claude Code's and OpenCode's commands work
-only in the session's folder, so they come with that folder, and no command is given when
-the folder was not read; Codex's runs anywhere and comes with no folder.
+harness's command for picking it up again. Claude Code's, OpenCode's and Grok Build's
+commands work only in the session's folder, so they come with that folder, and no command
+is given when the folder was not read; Codex's runs anywhere and comes with no folder.
 
 A list opens no transcript to find the sessions: it lists each root. To tell the sessions
 a program started from the others, it then reads the first lines of every session that
@@ -338,14 +353,18 @@ own cleanup. `retention()` (interface 3) reads each harness's setting as it is s
   compresses rollouts to `.jsonl.zst`, which sessions finds but can't read, and an
   archived thread's rollout moves under `archived_sessions/`, which sessions doesn't read.
 - OpenCode: sessions reads no retention setting for it.
+- Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`;
+  unset or zero keeps idle sessions, and a positive value deletes sessions idle for that
+  many days.
 
 sessions' setup prints these lines at install, and `moxi doctor sessions` shows them in its
 `retention` row, which warns when Codex compresses rollouts, a settings file can't be
 read, or `cleanupPeriodDays` is not a whole number of days, 1 or more. Neither changes a setting: to keep Claude Code's transcripts longer, raise
 `cleanupPeriodDays` yourself.
 
-Three settings name a root when it is not the usual one: `claude.projects`,
-`codex.sessions` and `opencode.database`. `moxi config sessions` shows them.
+Four settings name a root when it is not the usual one: `claude.projects`,
+`codex.sessions`, `opencode.database` and `grok.sessions`. `moxi config sessions` shows
+them.
 
 ## Archive folders
 
@@ -1014,7 +1033,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 7. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 8. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1026,8 +1045,10 @@ is interface 5 plus the archive folders: `corpus`, `find`'s `include_archives`,
 module that calls them loads sessions with `interface=6`. Interface 7 is interface 6
 plus who wrote a message and what it opens with: `writer`, `WRITERS`, `OPENING`,
 `opening`, `OUTPUT_WRAPPERS`, `opens_with_output` and `opens_with_tag`, and the local-path
-cut `cut_local`; a module that calls them loads sessions with `interface=7`. Every call of interface 6 behaves as it
-did.
+cut `cut_local`; a module that calls them loads sessions with `interface=7`. Interface 8
+is interface 7 plus Grok Build's `grok` mapper module and `testing.GrokSession`; a module
+that uses either loads sessions with `interface=8`. Every call of interface 7 behaves as
+it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

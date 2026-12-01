@@ -85,7 +85,8 @@ _UNREAD = ("no readings store yet. "
            "claude 5h: not read in the last 8 days; "
            "claude 7d: not read in the last 8 days; "
            "codex 5h: not read in the last 8 days; "
-           "codex 7d: not read in the last 8 days")
+           "codex 7d: not read in the last 8 days; "
+           "grok 7d: not read in the last 8 days")
 
 
 def _keep(*found):
@@ -136,18 +137,20 @@ def test_one_main_window_read_leaves_the_others_named_and_is_ok():
         "claude 5h: read; "
         "claude 7d: not read in the last 8 days; "
         "codex 5h: not read in the last 8 days; "
-        "codex 7d: not read in the last 8 days")
+        "codex 7d: not read in the last 8 days; "
+        "grok 7d: not read in the last 8 days")
 
 
 def test_every_main_window_read_is_ok():
     _keep(_reading("claude", "plan", 300, NOW - 60),
           _reading("claude", "plan", 10080, NOW - 60),
           _reading("codex", "codex", 300, NOW - 60),
-          _reading("codex", "codex", 10080, NOW - 60))
+          _reading("codex", "codex", 10080, NOW - 60),
+          _reading("grok", "credits", 10080, NOW - 60))
     found = row("windows")
     assert found.state == "ok"
     assert found.detail == ("claude 5h: read; claude 7d: read; "
-                            "codex 5h: read; codex 7d: read")
+                            "codex 5h: read; codex 7d: read; grok 7d: read")
 
 
 def test_a_scoped_reading_does_not_count_as_the_main_window():
@@ -343,7 +346,7 @@ def test_an_index_after_a_pass_gives_the_last_pass_and_its_counts():
     found = row("index", now=NOW + 3 * 3600)
     assert found.state == "ok"
     assert found.detail.startswith("last pass 2026-10-30 22:40 UTC (3h ago): ")
-    assert "1 request in 1 file over 3 lanes, 0 copies counted once" in found.detail
+    assert "1 request in 1 file over 6 lanes, 0 copies counted once" in found.detail
 
 
 def test_an_index_older_than_a_week_warns():

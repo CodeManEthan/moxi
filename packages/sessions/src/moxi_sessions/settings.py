@@ -41,8 +41,7 @@ def configured_projects() -> Path | None:
 
 
 def configured(key: str) -> Path | None:
-    """`key` (`claude.projects`, `codex.sessions` or `opencode.database`) when the file or
-    its default sets it, else None."""
+    """A harness root `key` when the file or its default sets it, else None."""
     return current()[key]
 
 

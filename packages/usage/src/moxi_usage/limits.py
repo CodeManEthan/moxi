@@ -90,7 +90,7 @@ from moxi_sessions.api import UNKNOWN
 
 from . import harnesses
 from . import readings as store
-from .readings import CLAUDE, CODEX, FIVE_HOUR, SEVEN_DAY, Reading
+from .readings import CLAUDE, CODEX, FIVE_HOUR, GROK, SEVEN_DAY, Reading
 # The row states, labels and main limits live in `windows`, which the status line segment
 # loads alone; they are imported back here so callers find them where they always have.
 from .windows import (FRESH, LABELS, MAIN_LIMIT, NO_PERCENT, RESET, ROW_STATES,
@@ -221,8 +221,8 @@ class Pull:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Limits:
-    """`limits()`'s answer: the rows at `now`, Claude's then Codex's; the Codex pull
-    when one was wanted; and `notes`, the problems met on the way."""
+    """`limits()`'s answer: the rows at `now`, in the limit harnesses' order; the
+    Codex pull when one was wanted; and `notes`, the problems met on the way."""
 
     now: float
     rows: tuple[Row, ...]
@@ -338,12 +338,12 @@ class Window:
 
 def limits(*, harness: str | None = None, now: float | None = None, pull: bool = True,
            env: Mapping[str, str] | None = None) -> Limits:
-    """The limit rows of `harness` (`claude`, `codex`, or None for both) at `now`.
+    """The limit rows of `harness` (`claude`, `codex`, `grok`, or None for all) at `now`.
 
-    Reads the newest Codex rollout, pulls through turns when `pull` and the newest Codex
-    reading is stale, prunes when due, and picks a row per window (module doc). Raises
-    ValueError for another harness, and `moxi.config.ConfigError` when usage's config
-    cannot be read.
+    Reads the newest Codex rollout and Grok credit report, pulls through turns when
+    `pull` and the newest Codex reading is stale, prunes when due, and picks a row per
+    window (module doc). Raises ValueError for another harness, and
+    `moxi.config.ConfigError` when usage's config cannot be read.
     """
     if harness is not None and harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness with limits; use {' or '.join(HARNESSES)}")
@@ -365,6 +365,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
             if pull:
                 pulled = _maybe_pull(conn, now=now, days=days,
                                      after=float(settings["limits.codex_pull_after_s"]))
+        if GROK in wanted:
+            notes.extend(_read_grok(conn, now=now, days=days, env=env))
         found = _stored(conn, wanted, store.cutoff(now, days))
     finally:
         conn.close()
@@ -585,7 +587,8 @@ def harness_rows(harness: str, found: list[Reading], *, now: float, days: float,
             if row.state == RESET and row.seen_at < newest[row.limit_id] else row
             for row in rows]
     main = MAIN_LIMIT[harness]
-    for minutes in (FIVE_HOUR, SEVEN_DAY):
+    for window_name in windows(harness):
+        minutes = FIVE_HOUR if window_name == "5h" else SEVEN_DAY
         if (harness, main, minutes) not in by_window:
             rows.append(_missing(harness, minutes, _no_reading(harness, days)))
     rows.sort(key=lambda r: (r.limit_id != main, r.limit_id, r.window_minutes is UNKNOWN,
@@ -743,6 +746,39 @@ def opened(found: list[Reading], winner: Reading) -> float | None:
     return start
 
 
+# --- bringing Grok up to date ---------------------------------------------------------
+
+def _read_grok(conn: sqlite3.Connection, *, now: float, days: float,
+               env: Mapping[str, str] | None) -> list[str]:
+    """Store new weekly credit readings from Grok's unified log."""
+    from moxi_sessions import api as sessions
+
+    path = sessions.root(GROK, env).parent / "logs" / "unified.jsonl"
+    if not path.exists():
+        return []
+    newest = conn.execute("SELECT max(observed_at) FROM readings WHERE harness = ? AND "
+                          "source = ?", (GROK, store.GROK_LOG)).fetchone()[0]
+    stop = store.cutoff(now, days) if newest is None else max(store.cutoff(now, days), newest)
+    found: list[Reading] = []
+    try:
+        with sessions.read_back(path, block=65_536, limit=8_388_608) as back:
+            for raw, _ in back:
+                try:
+                    entry = json.loads(raw)
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                reading = store.grok_reading(entry)
+                if reading is None:
+                    continue
+                if reading.observed_at <= stop:
+                    break
+                found.append(reading)
+    except OSError as exc:
+        return [f"Grok credits log could not be read: {_describe(exc)}"]
+    store.store(conn, found, now=now, days=days)
+    return []
+
+
 # --- bringing Codex up to date --------------------------------------------------------
 
 def _read_rollout(conn: sqlite3.Connection, *, now: float, days: float,
@@ -884,7 +920,9 @@ def _missing(harness: str, minutes: int, reason: str) -> Row:
 def _no_reading(harness: str, days: float) -> str:
     if harness == CLAUDE:
         return f"no Claude session has reported this window in the last {days:g} days"
-    return f"no Codex reading of this window in the last {days:g} days"
+    from moxi.harnesses import display_name
+
+    return f"no {display_name(harness)} reading of this window in the last {days:g} days"
 
 
 def _with_note(row: Row, now: float, after: float, why: str | None) -> Row:

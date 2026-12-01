@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 7, the module other Moxi modules import
+"""sessions' interfaces 2 to 8, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -9,7 +9,8 @@ interface 6 is interface 5 plus the archive folders: `corpus`, `find`'s
 `shadowed`, `archive_dirs`, `archive_answers` and `ArchiveAnswer`, and `Retention`'s
 `archive_dirs`; interface 7 is interface 6 plus who wrote a message and what it opens
 with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_output`,
-`opens_with_tag`) and the local-path cut (`cut_local`). Every call of interface 6 behaves
+`opens_with_tag`) and the local-path cut (`cut_local`); interface 8 is interface 7 plus
+Grok Build's reader (`grok`) and `testing.GrokSession`. Every call of interface 7 behaves
 as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
@@ -100,7 +101,8 @@ process has read; a caller in another process pays its own cold reads on its fir
 Writing records for tests:
 
 * `testing`: the builders other modules' tests write harness records with
-  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`), and `archive_tests` and
+  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, and, in interface 8,
+  `GrokSession`), and `archive_tests` and
   `forget_archive_answers`, which hold how sessions tests archive folders for a test's
   block (see `moxi_sessions.testing`). A test reaches them through this module, as it
   reaches every other name sessions offers.
@@ -136,6 +138,7 @@ Each harness's mapping, and the line reads under the records:
   (`MissingSession`, `UnknownSchema`, `QueryFailed`, each an `Unreadable`), the versions
   the mapping was checked against (`CHECKED_VERSIONS`) and the session row's totals
   (`TOTALS`).
+* `grok` (interface 8): Grok Build's JSONL mapper.
 * `read_back(path, *, block, limit, read_head=False)`: a record read backwards, its lines
   newest first with the unterminated flag, line 1 when asked, and how the read ended.
 * `projects_root(environ)`: Claude Code's projects root in an environment; with None, the
@@ -156,7 +159,8 @@ from typing import Any
 #: Each name's home module, under this package. A name whose home is itself a module
 #: (`claude`, `codex`, `opencode`, `testing`) is that module.
 _HOMES: dict[str, str] = {
-    **dict.fromkeys(("claude", "codex", "opencode", "testing"), ""),
+    **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
+                    "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
     **dict.fromkeys(("retention", "Retention"), "retention"),
     **dict.fromkeys(("sessions_list", "sessions_more", "sessions_newest",

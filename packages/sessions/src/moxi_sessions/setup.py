@@ -22,7 +22,7 @@ def setup() -> int:
     for line in lines():
         print(f"sessions: {line}")
     try:
-        named = [(harness, archive_dir) for harness in ARCHIVE_KEYS
+        named = [(harness, archive_dir) for harness, key in ARCHIVE_KEYS.items() if key is not None
                  for archive_dir in archive_dirs(harness)]
         said = archive_answers([archive_dir for _, archive_dir in named]) if named else {}
     except ConfigError as exc:

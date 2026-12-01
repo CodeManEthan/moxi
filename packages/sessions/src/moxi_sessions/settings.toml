@@ -26,6 +26,30 @@ read = "use"
 label = "OpenCode database"
 common = true
 
+[muse.sessions]
+type = "path"
+default = ""
+doc = "Where Muse Code sessions are read when no root is handed in; unset, it is ${XDG_DATA_HOME:-~/.local/share}/muse/sessions in the reading process's environment."
+read = "use"
+label = "Muse Code sessions"
+common = true
+
+[grok.sessions]
+type = "path"
+default = ""
+doc = "Where Grok Build sessions are read when no root is handed in; unset, it is ${GROK_HOME:-~/.grok}/sessions on Linux and macOS, or ${GROK_HOME:-%USERPROFILE%/.grok}/sessions on Windows, in the reading process's environment."
+read = "use"
+label = "Grok Build sessions"
+common = true
+
+[antigravity.sessions]
+type = "path"
+default = ""
+doc = "Where Antigravity sessions are read when no root is handed in; unset, it is ~/.gemini/antigravity-cli in the reading process's environment."
+read = "use"
+label = "Antigravity sessions"
+common = true
+
 [claude.archives]
 type = "list"
 items = "str"

@@ -42,7 +42,7 @@ from pathlib import Path
 from moxi.config import ConfigError
 from moxi.doctor import Row
 
-from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE
 
 from .source import ROOT_KEYS, root_origin
 
@@ -51,7 +51,10 @@ MODULE = "sessions"
 #: Each row's name and what it calls the root.
 NAMES = {CLAUDE: ("claude", "Claude Code projects root"),
          CODEX: ("codex", "Codex sessions root"),
-         OPENCODE: ("opencode", "OpenCode database")}
+         OPENCODE: ("opencode", "OpenCode database"),
+         MUSE: ("muse", "Muse Code sessions root"),
+         GROK: ("grok", "Grok Build sessions root"),
+         ANTIGRAVITY: ("antigravity", "Antigravity sessions root")}
 
 
 def _why(exc: OSError) -> str:
@@ -116,7 +119,10 @@ def _opencode(path: Path, detail: str) -> Row:
 
 def check(harness: str) -> Row:
     """The row for one harness's root."""
-    name, what = NAMES[harness]
+    try:
+        name, what = NAMES[harness]
+    except KeyError:
+        raise ValueError(f"{harness!r} is not a harness sessions reads") from None
     try:
         origin = root_origin(harness)
     except ConfigError as exc:
@@ -130,7 +136,9 @@ def check(harness: str) -> Row:
         return _dir_row(CLAUDE, origin.path, origin.detail)
     if harness == CODEX:
         return _codex(origin.path, origin.detail)
-    return _opencode(origin.path, origin.detail)
+    if harness == OPENCODE:
+        return _opencode(origin.path, origin.detail)
+    return _dir_row(harness, origin.path, origin.detail)
 
 
 #: The fix the `archives` row's warning names.
@@ -143,7 +151,7 @@ def archives_row() -> Row:
     from .archives import ARCHIVE_KEYS, archive_answers, archive_dirs
 
     try:
-        named = [(harness, archive_dir) for harness in ARCHIVE_KEYS
+        named = [(harness, archive_dir) for harness, key in ARCHIVE_KEYS.items() if key is not None
                  for archive_dir in archive_dirs(harness)]
         said = archive_answers([archive_dir for _, archive_dir in named]) if named else {}
     except ConfigError as exc:

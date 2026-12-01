@@ -98,7 +98,8 @@ _KEPT_KINDS = frozenset({CHANNEL, HOOK, TASK, SUMMARY})
 #: The tag Claude Code puts around a command typed in bash mode.
 BASH_INPUT = "<bash-input>"
 #: The harnesses whose subagent listing of a session holds every agent, nested ones too.
-_WHOLE_LISTINGS = frozenset({CLAUDE})
+WHOLE_LISTINGS = {CLAUDE: True, "codex": False, "opencode": False, "muse": False,
+                  "grok": False, "antigravity": False}
 #: The most subagent listings one search for an `agent` reads.
 LISTINGS_MAX = 200
 #: The refusals the provider's `Limit` answers with.
@@ -106,7 +107,8 @@ _LIMIT_REFUSALS = frozenset({"busy", "timeout"})
 
 READ_DESCRIPTION = (
     "Read part of one agent session's transcript on this machine (Claude Code, Codex, "
-    "OpenCode): the last turns, or the turns around a time. What the person typed, the "
+    "OpenCode, Grok Build): the last turns, or the turns around a time. What the person "
+    "typed, the "
     "model's own turns and mail from other agents' sessions show as redacted text; every "
     "other message, tool output included, shows only as its kind and size, and a tool "
     "call as its one-line summary. Rows' writer values are person (typed at the prompt), "
@@ -539,7 +541,7 @@ class Reader:
             for entry in listing:
                 if entry.agent_id == agent:
                     return _Agent(entry=entry)
-                if harness not in _WHOLE_LISTINGS and entry.agent_id not in seen:
+                if not WHOLE_LISTINGS[harness] and entry.agent_id not in seen:
                     seen.add(entry.agent_id)
                     queue.append(entry)
         return _Agent(failed=failed)

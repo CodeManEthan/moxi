@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,8 +24,9 @@ from typing import Any, BinaryIO, NamedTuple
 
 from moxi import harnesses as harness_table
 
-from . import claude, codex
-from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN
+from . import claude, codex, grok
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
+                    UNKNOWN)
 
 #: How far a header looks into a file's head for its facts: the first lines, up to this
 #: many lines and this many bytes. A fact not written there is unknown.
@@ -117,6 +119,7 @@ class Header:
     import_marks: Any = None
     spawn: Any = None
     session_row: Any = None
+    by_program: Any = UNKNOWN
     extra: Mapping[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
@@ -127,7 +130,8 @@ class Header:
         out: dict[str, Any] = {}
         unknown = []
         for name in ("harness", "session_id", "agent_id", "cwd", "title", "version",
-                     "started", "parent", "entrypoint", "labels", "codex_source", "meta"):
+                     "started", "parent", "entrypoint", "labels", "codex_source", "meta",
+                     "by_program"):
             value = getattr(self, name)
             if value is UNKNOWN:
                 unknown.append(name)
@@ -333,19 +337,76 @@ def opencode_header(source: Source, row: Any) -> Header:
                   parent=row.parent_id, session_row=row)
 
 
+def grok_header(source: Source, handle: BinaryIO, end: int) -> Header:
+    """A Grok session's header from `summary.json` beside its updates file."""
+    del handle, end
+    try:
+        summary = json.loads(Path(source.path).with_name("summary.json").read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError):
+        summary = None
+    if not isinstance(summary, dict):
+        return Header(harness=GROK, session_id=source.session_id,
+                      agent_id=source.agent_id)
+    info = summary.get("info") if isinstance(summary.get("info"), dict) else {}
+    title = summary.get("generated_title") or summary.get("session_summary", UNKNOWN)
+    started = claude.parse_timestamp(summary.get("created_at"))
+    extra_keys = ("session_kind", "agent_name", "current_model_id", "reasoning_effort",
+                  "updated_at", "last_active_at")
+    extra = {key: summary[key] for key in extra_keys if key in summary}
+    return Header(harness=GROK, session_id=source.session_id, agent_id=source.agent_id,
+                  cwd=info.get("cwd", UNKNOWN), title=title,
+                  started=started if started is not None else UNKNOWN,
+                  by_program=True if summary.get("session_kind") == "headless" else None,
+                  extra=extra)
+
+
+def simple_header(source: Source, handle: BinaryIO, end: int) -> Header:
+    """A Muse or Antigravity file's identity and first recorded time."""
+    started = None
+    for data in _head_lines(handle, end):
+        try:
+            entry = json.loads(data)
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        key = "recorded_at" if source.harness == MUSE else "created_at"
+        started = claude.parse_timestamp(entry.get(key))
+        if started is not None:
+            break
+    return Header(harness=source.harness, session_id=source.session_id,
+                  agent_id=source.agent_id,
+                  started=started if started is not None else UNKNOWN)
+
+
 def file_header(source: Source, handle: BinaryIO, end: int) -> Header:
     """The header of a Claude or Codex file, read from its head on `handle` up to
     `end`."""
-    if source.harness == CLAUDE:
-        return claude_header(source, handle, end)
+    try:
+        reader = FILE_HEADERS[source.harness]
+    except KeyError:
+        raise ValueError(f"{source.harness!r} is not a harness sessions reads") from None
+    if reader is None:
+        raise ValueError("OpenCode headers come from database rows")
+    return reader(source, handle, end)
+
+
+def _codex_file_header(source: Source, handle: BinaryIO, end: int) -> Header:
     return codex_header(source, codex_head(handle, end))
+
+
+#: The file-header reader for each harness; OpenCode reads a database row instead.
+FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None,
+                MUSE: simple_header, GROK: grok_header, ANTIGRAVITY: simple_header}
 
 
 # --- the roots ------------------------------------------------------------------------------
 
 #: The config key that names each harness's root.
 ROOT_KEYS = {CLAUDE: "claude.projects", CODEX: "codex.sessions",
-             OPENCODE: "opencode.database"}
+             OPENCODE: "opencode.database", MUSE: "muse.sessions",
+             GROK: "grok.sessions", ANTIGRAVITY: "antigravity.sessions"}
 #: The built-in rows' home variables whose presence `root_origin` reports.
 CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
 CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
@@ -391,6 +452,45 @@ def opencode_root(env: Mapping[str, str] | None = None) -> Path:
     return base / "opencode" / "opencode.db"
 
 
+def grok_root(env: Mapping[str, str] | None = None) -> Path:
+    """Grok's sessions root from `GROK_HOME`, else its platform home."""
+    if env is None:
+        configured = _configured(GROK)
+        if configured is not None:
+            return configured
+        env = os.environ
+    home_key = "USERPROFILE" if sys.platform == "win32" else "HOME"
+    home = env.get(home_key) or str(Path.home())
+    base = env.get("GROK_HOME")
+    return (_expand(base, home) if base else Path(home) / ".grok") / "sessions"
+
+
+def muse_root(env: Mapping[str, str] | None = None) -> Path:
+    """Muse's sessions root below the XDG data root."""
+    if env is None:
+        configured = _configured(MUSE)
+        if configured is not None:
+            return configured
+        env = os.environ
+    home = _home(env)
+    data = env.get("XDG_DATA_HOME")
+    base = _expand(data, home) if data else Path(home) / ".local" / "share"
+    return base / "muse" / "sessions"
+
+
+def antigravity_root(env: Mapping[str, str] | None = None) -> Path:
+    """Antigravity's session root below its harness home."""
+    if env is None:
+        configured = _configured(ANTIGRAVITY)
+        if configured is not None:
+            return configured
+        env = os.environ
+    base = harness_table.own_dir(ANTIGRAVITY, env)
+    if base is not None:
+        return base
+    return Path(_home(env)) / ".gemini" / "antigravity-cli"
+
+
 def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
     """The harness's root (see `claude.projects_root`, `codex_root`, `opencode_root`)."""
     if harness == CLAUDE:
@@ -399,6 +499,12 @@ def root(harness: str, env: Mapping[str, str] | None = None) -> Path:
         return codex_root(env)
     if harness == OPENCODE:
         return opencode_root(env)
+    if harness == MUSE:
+        return muse_root(env)
+    if harness == GROK:
+        return grok_root(env)
+    if harness == ANTIGRAVITY:
+        return antigravity_root(env)
     raise ValueError(f"{harness!r} is not a harness sessions reads")
 
 
@@ -447,6 +553,19 @@ def root_origin(harness: str) -> RootOrigin:
             return RootOrigin(harness, path, "environment", f"{CODEX_HOME_ENV}/sessions")
         return RootOrigin(harness, path, "default",
                           f"~/.codex/sessions ({CODEX_HOME_ENV} is unset)")
+    if harness == GROK:
+        if os.environ.get("GROK_HOME"):
+            return RootOrigin(harness, path, "environment", "GROK_HOME/sessions")
+        default = "%USERPROFILE%/.grok/sessions" if sys.platform == "win32" \
+            else "~/.grok/sessions"
+        return RootOrigin(harness, path, "default", f"{default} (GROK_HOME is unset)")
+    if harness == MUSE:
+        if os.environ.get("XDG_DATA_HOME"):
+            return RootOrigin(harness, path, "environment",
+                              "XDG_DATA_HOME/muse/sessions")
+        return RootOrigin(harness, path, "default", "~/.local/share/muse/sessions")
+    if harness == ANTIGRAVITY:
+        return RootOrigin(harness, path, "default", "~/.gemini/antigravity-cli")
     if os.environ.get("XDG_DATA_HOME"):
         return RootOrigin(harness, path, "environment",
                           "XDG_DATA_HOME/opencode/opencode.db")
@@ -457,4 +576,6 @@ def root_origin(harness: str) -> RootOrigin:
 __all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_labels",
            "file_header", "claude_header", "claude_head_name", "claude_named_head",
            "codex_header", "codex_head", "opencode_header",
-           "codex_root", "opencode_root", "root", "root_origin", "RootOrigin", "ROOT_KEYS"]
+           "codex_root", "opencode_root", "muse_root", "grok_root", "antigravity_root",
+           "grok_header", "simple_header", "root",
+           "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS"]

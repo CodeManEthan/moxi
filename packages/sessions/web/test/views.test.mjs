@@ -7,10 +7,11 @@ import {
   AGENT_ONLY_CLAUDE, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
   fmtDuration, fmtTime, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
-  textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView,
+  textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView, HARNESS_LABELS, HARNESSES,
 } from "../src/views.ts";
 
-setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                  muse: "Muse Code", grok: "Grok Build", antigravity: "Antigravity" });
 
 const state = (over) => ({ loading: false, gone: false, failure: null, refused: null, value: null, ...over });
 const at = (offset, line = null) => ({ line, offset });
@@ -39,6 +40,14 @@ test("a route names a session by harness and id, and a Claude subagent under it"
   assert.deepEqual(parseRoute("claude/s1/a1"), { view: "session", target: { harness: "claude", session: "s1", agent: "a1" } });
   assert.deepEqual(parseRoute("opencode/ses_1/"), { view: "session", target: { harness: "opencode", session: "ses_1", agent: null } });
   assert.deepEqual(parseRoute("codex/t%201"), { view: "session", target: { harness: "codex", session: "t 1", agent: null } });
+  assert.deepEqual(parseRoute("grok/g1"), { view: "session", target: { harness: "grok", session: "g1", agent: null } });
+});
+
+test("the added harnesses are named in the page's harness table", () => {
+  assert.deepEqual(HARNESSES.slice(3), ["muse", "grok", "antigravity"]);
+  assert.equal(HARNESS_LABELS.muse, "Muse Code");
+  assert.equal(HARNESS_LABELS.grok, "Grok Build");
+  assert.equal(HARNESS_LABELS.antigravity, "Antigravity");
 });
 
 test("an agent under a harness whose subagents are sessions of their own is refused", () => {

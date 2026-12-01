@@ -2,6 +2,9 @@
 
 ## 0.2.11 (unreleased)
 
+- Muse Code and Antigravity join the session readers alongside Grok Build. Their native
+  request usage feeds the usage index, and Grok's direct credit report supplies its
+  weekly limit.
 - Lines and the page name harnesses from the core harness table, including names added
   or changed in Moxi's settings.
 - Harness folders and their home-variable names come from the core harness table. Session
@@ -53,6 +56,12 @@
   a live one, every session without launcher, and every session on the phone, where Home
   seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
   its label reads `Resume command`.
+## 0.2.11 (2026-11-29)
+
+- Grok Build joins the session readers as `grok`: sessions discovers its
+  `updates.jsonl` stores, maps messages, thoughts, tools, turn completion and token
+  usage, lists and resumes sessions, reads incrementally and backward, and exposes them
+  through the CLI, connector, page, window block and read API interface 8.
 - The connector's `list_sessions` and `read_session` answers now carry every displayed
   fact in their structured values and render their text from those values. They add
   `around`, `around_shown`, `turns`, `heading`, `source`, `unscanned`, `changed_shown`

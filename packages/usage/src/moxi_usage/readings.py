@@ -52,8 +52,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 # The window names and rules live in `windows`, which the status line segment loads alone;
 # they are imported back here so callers find them where they always have.
-from .windows import (CLAUDE, CLAUDE_KINDS, CODEX, CODEX_LIMIT, FIVE_HOUR, PLAN_LIMIT,
-                      SEVEN_DAY, _finite, _SCOPED_WEEK, claude_window, percent)
+from .windows import (CLAUDE, CLAUDE_KINDS, CODEX, CODEX_LIMIT, FIVE_HOUR, GROK,
+                      GROK_LIMIT, PLAN_LIMIT, SEVEN_DAY, _finite, _SCOPED_WEEK,
+                      claude_window, percent)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -66,6 +67,7 @@ FILE = "readings.db"
 ROLLOUT = "rollout"
 APP_SERVER = "app-server"
 SESSION_USAGE = "session-usage"
+GROK_LOG = "grok-log"
 
 #: What `percentUsed` in a `$.session.usage()` result is multiplied by to make 0-100.
 #: turns' one live check found it already on 0-100, so it is read as given.
@@ -407,6 +409,34 @@ def claude_readings(rate_limits: Any, *, observed_at: float,
     return one_per_window(out)
 
 
+def grok_reading(entry: Any) -> Reading | None:
+    """A Grok `billing: fetched credits config` log entry's weekly reading."""
+    if not isinstance(entry, Mapping) or entry.get("msg") != "billing: fetched credits config":
+        return None
+    ctx = entry.get("ctx")
+    config = ctx.get("config") if isinstance(ctx, Mapping) else None
+    period = config.get("currentPeriod") if isinstance(config, Mapping) else None
+    if not isinstance(period, Mapping) or period.get("type") != "USAGE_PERIOD_TYPE_WEEKLY":
+        return None
+    observed_at = epoch(entry.get("ts"))
+    resets_at = epoch(period.get("end"))
+    started_at = epoch(period.get("start"))
+    used_percent = percent(config.get("creditUsagePercent"))
+    if observed_at is None or resets_at is None or used_percent is None:
+        return None
+    minutes = (resets_at - started_at) / 60 if started_at is not None else SEVEN_DAY
+    window_minutes = _minutes(minutes)
+    if window_minutes is None:
+        return None
+    plan_type = ctx.get("subscriptionTier") if isinstance(ctx, Mapping) else None
+    extra = {"period_type": period["type"]}
+    return Reading(harness=GROK, limit_id=GROK_LIMIT, window_minutes=window_minutes,
+                   slot="weekly", used_percent=used_percent, resets_at=resets_at,
+                   observed_at=observed_at, source=GROK_LOG,
+                   plan_type=plan_type if isinstance(plan_type, str) else None,
+                   extra=_extra(extra))
+
+
 def one_per_window(found: list[Reading]) -> list[Reading]:
     """Readings of one report with one per window: of two with the same window, the one
     with the higher percent (a known percent above an unknown one), else the first."""
@@ -466,4 +496,5 @@ def _extra(values: Mapping[str, Any]) -> str | None:
 
 
 __all__ = ["Reading", "add_codex", "add_claude", "prune", "codex_readings",
-           "claude_readings", "claude_window", "path", "open_store", "STEPS"]
+           "claude_readings", "grok_reading", "claude_window", "path", "open_store",
+           "STEPS"]
