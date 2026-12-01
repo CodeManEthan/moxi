@@ -6,7 +6,9 @@ carries a pointer:
 - `widen(round, id, blocks, by=...)` makes the question hold up more: every stage, or
   a longer list. The result must hold up every stage the old value did. Anything that
   would let a stage go is a narrowing, which only the operator rules.
-- `reopen(round, id, by=...)` makes a parked question open again.
+- `reopen(holder, id, by=...)` makes a parked question open again, or takes back the
+  mark that the operator answered an open one (`answering`), when the answer missed it:
+  a round's question, or a project's when it is that mark that is taken back.
 
 Each appends one `question.changed` event through the write path and returns the
 question as the log then has it.
@@ -83,21 +85,30 @@ def widen(target: str, question_id: str, blocks: str, *, by: str, settings=None,
 
 def reopen(target: str, question_id: str, *, by: str, settings=None,
            wait_s: float = write.WAIT_S, at: str | None = None) -> Marked:
-    """Make the parked question `question_id` of the round `target` open again.
+    """Make the parked question `question_id` of `target` open again, or take back the
+    mark that it was answered. `target` is a round, or a project's key for a question of
+    its list marked answered.
 
-    Raises as `widen` does for a round that can't be found, and `Refused` when the round
-    has no such question or the question is not parked: one that already reads as open,
-    because what it waited for has come, is not.
+    Raises as `widen` does for a round that can't be found, and `Refused` when the log
+    has no such question or the question is neither parked nor marked answered: one
+    that already reads as open, because what it waited for has come, is not.
     """
     def gates(name):
         def is_parked(view):
-            question = questions.find(view.state, question_id)
+            question = questions.find(_held(view, name), question_id)
             if question is None:
                 return None
+            if question.answered is not None and question.state == questions.OPEN:
+                return None
+            if "/" not in name:
+                return Unmet(f"{question_id} of {name} is not marked answered; on a "
+                             "project's list only that mark is taken back",
+                             f"moxi rounds list {name} --questions")
             if question.state != questions.PARKED:
                 return Unmet(f"{question_id} is {question.state}, and only a parked "
-                             "question is reopened", f"moxi rounds show {name}")
-            if questions.reached(question, view.state):
+                             "question, or one marked answered, is reopened",
+                             f"moxi rounds show {name}")
+            if questions.reached(question, _held(view, name)):
                 return Unmet(f"{question_id} reads as open already: it was parked until "
                              f"{question.until}, and that has come",
                              f"moxi rounds show {name}")
@@ -106,40 +117,55 @@ def reopen(target: str, question_id: str, *, by: str, settings=None,
         return [is_parked]
 
     return _mark(target, question_id, {"state": questions.OPEN}, gates, by=by,
-                 settings=settings, wait_s=wait_s, at=at)
+                 settings=settings, wait_s=wait_s, at=at, list_too=True)
+
+
+def _held(view, name: str):
+    """The state of the log that holds the question: the round's, or the project's for
+    a question of its list."""
+    return view.state if "/" in name else view.project_state
 
 
 def _mark(target: str, question_id: str, change: dict, gates, *, by: str, settings,
-          wait_s: float, at: str | None) -> Marked:
-    """Append one change to a question of a round. `gates(name)` gives the form's own
-    gates, which run after the one that the question exists."""
-    if not isinstance(target, str) or "/" not in target:
+          wait_s: float, at: str | None, list_too: bool = False) -> Marked:
+    """Append one change to a question of a round, or with `list_too` of a project's
+    list. `gates(name)` gives the form's own gates, which run after the one that the
+    question exists."""
+    if not isinstance(target, str) or not target.strip():
+        raise BadArgument("nothing says where the question is",
+                          "name the round the question is in, as <project>/<slug>")
+    if "/" not in target and not (list_too and questions.PROJECT_ID.fullmatch(
+            question_id or "")):
         raise BadArgument(f"{target!r} is not a round",
                           "name the round the question is in, as <project>/<slug>")
-    project, slug = folders.split(target)
-    if not questions.ROUND_ID.fullmatch(question_id or ""):
+    project, slug = folders.split(target) if "/" in target else (target, None)
+    if slug is not None and not questions.ROUND_ID.fullmatch(question_id or ""):
         raise BadArgument(f"{question_id!r} is not the id of a round's question",
                           "name the question as Q<n>")
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
-    name = f"{home.project}/{slug}"
+    name = home.project if slug is None else f"{home.project}/{slug}"
+    show = (f"moxi rounds show {name}" if slug is not None
+            else f"moxi rounds list {name} --questions")
 
     def exists(view):
-        if questions.find(view.state, question_id) is not None:
+        if questions.find(_held(view, name), question_id) is not None:
             return None
-        return Unmet(f"{name} has no question {question_id}", f"moxi rounds show {name}")
+        return Unmet(f"{name} has no question {question_id}", show)
 
     def changed(view, result):
-        return write.Entry("question.changed", {"id": question_id, **change})
+        return write.Entry("question.changed", {"id": question_id, **change},
+                           log=write.ROUND if slug is not None else write.PROJECT)
 
+    first = [] if slug is None else [ending.takes_new_work(name, "a mark")]
     try:
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
-                               gates=[ending.takes_new_work(name, "a mark"), exists,
-                                      *gates(name)], event=changed,
+                               gates=[*first, exists, *gates(name)], event=changed,
                                wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
-    after = questions.find(state.fold(written.round_events), question_id)
+    after = questions.find(state.fold(written.round_events if slug is not None
+                                      else written.project_events), question_id)
     return Marked(name=name, question=after, event=written.events[0],
                   failed=written.failed)
 

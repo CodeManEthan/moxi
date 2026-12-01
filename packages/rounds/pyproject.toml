@@ -41,11 +41,12 @@ comms = ["moxi-comms>=0.3,<0.4"]
 repo = ["moxi-repo>=0.1.3,<0.2"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.9,<0.3"]
-# connector: with it, the connector's startup tool shows a new chat in the Claude apps
-# what waits on the user's answer, from rounds' provider `moxi_rounds.connector`, which
-# only the host loads, at the host's interface 2; python-stdnum is the personal-data
-# set's, which the chat redaction needs. It brings rounds' own `secrets` and `sessions`
-# extras, so `--with connector` alone gives a section that redacts and cuts paths.
+# connector: with it, rounds serves `open_questions`, and the connector's startup tool
+# shows a new chat in the Claude apps what waits on the user's answer, from rounds'
+# provider `moxi_rounds.connector`, which only the host loads, at the host's interface 2;
+# python-stdnum is the personal-data set's, which the chat redaction needs. It brings
+# rounds' own `secrets` and `sessions` extras, so `--with connector` alone gives a tool
+# and section that redact and cut paths.
 # rounds reaches the host only through moxi.modules.load("connector", interface=2).
 connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2",
              "moxi-rounds[secrets,sessions]"]
@@ -73,6 +74,11 @@ rounds = "moxi_rounds.projects_link"
 # The sweep at a session's start, called by turns in a session's endpoint process.
 [project.entry-points."moxi.turns.listeners"]
 rounds = "moxi_rounds.listeners"
+
+# comms hands this the questions a send names, and a person's reply, before and after
+# the post; rounds records them. comms never imports rounds.
+[project.entry-points."moxi.comms.asks"]
+rounds = "moxi_rounds.asks:PROVIDER"
 
 # The watched-paths guard, run by turns before a covered write while its switch is on.
 [project.entry-points."moxi.turns.guards"]

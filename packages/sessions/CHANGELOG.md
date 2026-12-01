@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.11 (unreleased)
+
+- Harness folders and their home-variable names come from the core harness table. Session
+  roots and retention files now follow `USERPROFILE` when a Windows environment has no
+  `HOME`; Codex paths also expand a quoted `CODEX_HOME="~/x"`, an edge where Codex itself
+  does not expand the tilde.
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A session's address opens its own page. Its head names the session by the name comms

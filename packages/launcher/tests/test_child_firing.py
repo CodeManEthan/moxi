@@ -11,8 +11,10 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from moxi_launcher import (children, firing, first, fork, listen_children, listeners, live,
-                           store)
+from launcher_fake_harness import Harness
+from moxi_launcher import (api, children, firing, first, fork, listen_children, listeners,
+                           live, presets, slots, store, targets)
+from moxi_launcher.api import LaunchRequest
 
 turns = first.turns_api(quiet=True)
 if turns is None:
@@ -154,6 +156,33 @@ def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
         == ("p1", "fix the bug", "sub", None)
     second = listen_children.prompt(prompt())
     assert second[0].invocation != fired.invocation
+
+
+def test_an_own_prompt_fires_a_child_recorded_by_a_real_launch(
+        conn, started, tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    Harness.on_path(tmp_path, monkeypatch)
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        '[child.probe]\ntarget = ["slot"]\ntrigger = "prompt-submit"\n'
+        'lifetime = "until-report"\nbrief = "look"\n', encoding="utf-8")
+    monkeypatch.setattr(slots, "links", lambda name: name in {"slots", "turns"})
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: None)
+    monkeypatch.setattr(targets, "_execve", lambda command, argv, env: None)
+    here = os.getcwd()
+    try:
+        api.launch(LaunchRequest(cwd=str(work), request_id="p1", session_id=PARENT_SID,
+                                 actor="ann", children=("probe",)))
+    finally:
+        os.chdir(here)
+    recorded = store.get(conn, "p1")
+    assert recorded is not None and recorded.values["children"][0]["preset"] == "probe"
+    out = listen_children.prompt(prompt())
+    assert len(out) == 1 and out[0].child == "probe"
+    [job] = started["jobs"]
+    assert job.child == recorded.values["children"][0]
 
 
 def test_a_prompt_not_the_persons_fires_only_own_and_deliveries(conn, started):

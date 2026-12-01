@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.5 (unreleased)
+
+- Harness homes, home-variable names and user agent folders come from the core harness
+  table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no
+  `HOME`; configured `~` paths follow the launch environment rather than the process.
+  Codex sites also expand a quoted `CODEX_HOME="~/x"`, an edge where Codex itself does
+  not expand the tilde.
+- The doctor warns when a launcher catalog has no harness-table row with a program or
+  tool mark, and the shipped catalogs are checked against the core's built-in rows.
+
 ## 0.1.4 (unreleased)
 
 - Every queue terminal, failure, hold, stall and chain notice now goes to comms'
