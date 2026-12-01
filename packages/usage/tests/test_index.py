@@ -35,7 +35,8 @@ class Readings:
         self.added: list = []
         self.pruned: list[float] = []
 
-    def add_codex(self, records, *, now, env=None):
+    def add_codex(self, records, *, now, env=None, source_root=None,
+                  usage_account_id=None):
         records = list(records)
         self.added.extend(records)
         return len(records)
@@ -160,6 +161,24 @@ def test_a_claude_session_its_subagent_and_workflow_agent_are_indexed(readings, 
     assert by_kind["subagent"]["parent_session"] == SESSION_A
     assert sorted(r["output"] for r in won()) == [5, 6, 11, 22]
     assert readings.pruned == [NOW]
+
+
+def test_a_configured_account_lane_stamps_its_source_root_and_owner(readings, tmp_path):
+    home = tmp_path / "alternate"
+    root = home / "projects"
+    write_config(f'[[usage_account]]\nid = "max"\nname = "Max"\n'
+                 f'harness = "claude"\nhome = "{home}"\ndefault = true\n')
+    transcript(root, SESSION_A).write()
+    run(readings, lanes=["account:max"])
+    [row] = files("account:max")
+    assert row["source_root"] == str(root) and row["usage_account_id"] == "max"
+    conn = store.connect()
+    try:
+        inherited = conn.execute(
+            "SELECT DISTINCT source_root, usage_account_id FROM claimed").fetchall()
+        assert [tuple(item) for item in inherited] == [(str(root), "max")]
+    finally:
+        conn.close()
 
 
 def test_an_unchanged_file_is_reused_and_a_grown_one_is_read_from_its_cursor(readings,
@@ -794,7 +813,8 @@ def test_a_cancelled_pass_keeps_what_it_read(readings, roots):
 
 def test_a_readings_store_that_fails_does_not_stop_the_index(roots):
     class Broken(Readings):
-        def add_codex(self, records, *, now, env=None):
+        def add_codex(self, records, *, now, env=None, source_root=None,
+                      usage_account_id=None):
             raise OSError("disk full")
 
     rollout(roots["codex"], THREAD_A)
@@ -1247,12 +1267,30 @@ def test_a_held_archive_file_keeps_0_and_its_marks_are_not_known(readings, tmp_p
 
 def to_version_2():
     """Take the index back to version 2, before it kept prompts."""
+    to_version_3()
     conn = store.connect()
     try:
         conn.execute("DROP TABLE prompts")
         conn.execute("ALTER TABLE files DROP COLUMN prompts_read")
         conn.execute("UPDATE meta SET value = '2' WHERE key = 'index_version'")
         conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def to_version_3():
+    """Take the index back to version 3, before source-root ownership."""
+    conn = store.connect()
+    try:
+        conn.execute("DROP VIEW claimed")
+        conn.execute("DROP INDEX files_source_root")
+        conn.execute("DROP INDEX files_usage_account")
+        conn.execute("ALTER TABLE files DROP COLUMN source_root")
+        conn.execute("ALTER TABLE files DROP COLUMN usage_account_id")
+        conn.executescript(store.SCHEMA_1[store.SCHEMA_1.index("CREATE VIEW claimed"):])
+        conn.execute("UPDATE meta SET value = '3' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 3")
         conn.commit()
     finally:
         conn.close()
@@ -1319,7 +1357,7 @@ def test_a_version_2_index_migrates_and_reads_each_claude_file_once_more(reading
     monkeypatch.setattr(sessions, "records_since", lambda source, cursor, **kw: (
         reads.append((harness_of(source), cursor)), real(source, cursor, **kw))[1])
     result = run(readings)
-    assert result.migrated == (2, 3) and not result.rebuild
+    assert result.migrated == (2, store.INDEX_VERSION) and not result.rebuild
     # the transcript from no cursor; the rollouts reused, the database from its cursor
     assert sorted((harness, cursor is None) for harness, cursor in reads) == [
         ("claude", True), ("opencode", False)]

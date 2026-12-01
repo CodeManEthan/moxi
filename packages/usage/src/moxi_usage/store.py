@@ -157,6 +157,26 @@ CREATE TABLE prompts (
 UPDATE files SET prompts_read = 1 WHERE excluded IS NOT NULL OR harness != 'claude';
 """
 
+#: Version 4: source-root ownership. Existing rows stay NULL because a lane or store is
+#: not proof of account ownership; a later read records the root it actually listed.
+SCHEMA_4 = """
+ALTER TABLE files ADD COLUMN source_root TEXT;
+ALTER TABLE files ADD COLUMN usage_account_id TEXT;
+CREATE INDEX files_source_root ON files(harness, source_root);
+CREATE INDEX files_usage_account ON files(usage_account_id, harness, session_id);
+DROP VIEW claimed;
+CREATE VIEW claimed AS
+SELECT * FROM (
+  SELECT r.*, f.harness, f.lane, f.kind, f.session_id, f.cwd, f.origin, f.project,
+         f.source_root, f.usage_account_id,
+         ROW_NUMBER() OVER (PARTITION BY r.key
+                            ORDER BY f.first_ts, f.size DESC, f.rank, f.path, f.part, f.id)
+           AS claim_n
+  FROM requests r JOIN files f ON f.id = r.file_id
+  WHERE f.excluded IS NULL)
+WHERE claim_n = 1;
+"""
+
 
 @dataclass(frozen=True)
 class Step:
@@ -169,7 +189,7 @@ class Step:
 
 
 #: The schema steps, in order; the store's version is how many have run.
-STEPS: tuple[Step, ...] = (Step(SCHEMA_1), Step(SCHEMA_2), Step(SCHEMA_3))
+STEPS: tuple[Step, ...] = (Step(SCHEMA_1), Step(SCHEMA_2), Step(SCHEMA_3), Step(SCHEMA_4))
 INDEX_VERSION = len(STEPS)
 
 
@@ -318,7 +338,8 @@ def all_meta(conn: sqlite3.Connection) -> dict[str, str]:
 FILE_COLUMNS = ("lane", "harness", "path", "part", "rank", "kind", "session_id", "agent_id",
                 "parent_session", "cwd", "title", "origin", "originator", "project", "size",
                 "mtime_ns", "dev", "ino", "cursor", "first_ts", "last_ts", "excluded",
-                "held", "read_at", "marks_read", "prompts_read")
+                "held", "read_at", "marks_read", "prompts_read", "source_root",
+                "usage_account_id")
 #: The columns that place a file in the claim's order or take it out of the claim.
 ORDER_COLUMNS = frozenset({"first_ts", "size", "rank", "path", "part", "excluded"})
 

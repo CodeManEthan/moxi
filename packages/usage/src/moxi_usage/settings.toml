@@ -10,6 +10,15 @@ label = "More Claude Code folders to read"
 line = "Such as a backup of an older computer's ~/.claude."
 common = true
 
+[usage_account]
+type = "list"
+default = []
+doc = "Usage accounts, each a [[usage_account]] row with a stable id, display name, harness, home (default or a harness home), optional default, and optional plan table. Source roots for one harness may not overlap."
+read = "use"
+label = "Usage accounts"
+line = "A source root, not the process or store, decides which account owns usage."
+common = true
+
 [model]  # noqa: MX4 -- the table of model rows; memory's subconscious.chat.model is the one model a chat recall runs on
 type = "list"
 default = []

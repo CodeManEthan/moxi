@@ -29,11 +29,13 @@ A row must give at least one fact. A row that gives any price or tier replaces e
 and tier the table has for the model, so such a row must give `input` and `output` too; a
 row that gives only `window`, `max_output` or `provider` changes only those.
 
-The other keys the schema checks only as lists are `claude.archive_roots`, more Claude Code
+The other keys the schema checks only as lists are `usage_account`, the stable account id,
+display name, harness, home and optional plan rows checked by `accounts.configured`;
+`claude.archive_roots`, more Claude Code
 trees for the token index to read: each a `[[claude.archive_roots]]` row with `path`, a
 directory holding a `projects/` tree, and `id`, which names its lane (`archive:<id>`).
 `archive_roots(settings)` reads them in config order; and `notice`, the limit notices the
-timer reads. `notices(settings)` checks and fills those rows. `check` runs both readers.
+timer reads. `notices(settings)` checks and fills those rows. `check` runs every reader.
 
 `bounds(settings)`, which `check` runs first, refuses the whole-number values that would
 destroy state or switch a feature off without a word: the day and minute keys below 1,
@@ -60,6 +62,7 @@ MODULE = "usage"
 SCHEMA_RESOURCE = "settings.toml"
 KEY = "model"
 NOTICE_KEY = "notice"
+USAGE_ACCOUNT_KEY = "usage_account"
 
 MARK_TEXT = "{harness} {window} usage is at {percent}% (resets {reset})."
 RESET_TEXT = "{harness} {window} window has reset."
@@ -144,6 +147,9 @@ def check(text: str) -> None:
     bounds(settings)
     overrides(settings)
     archive_roots(settings)
+    from .accounts import configured
+
+    configured(settings)
     notices(settings)
     from .ceiling import rules_of
 

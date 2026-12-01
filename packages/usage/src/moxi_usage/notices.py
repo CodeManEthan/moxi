@@ -220,7 +220,7 @@ def _reset_candidate(row: Notice, *, minutes: int, limit_id: str, now: float,
     loaded = limits._window_readings(row.harness, limit_id, minutes, now=now, env=env)
     if loaded is None:
         return None
-    found, _current = loaded
+    found, _current, _account = loaded
     passed = [reading for reading in found
               if _finite(reading.resets_at) and float(reading.resets_at) <= now]
     if not passed:

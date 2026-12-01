@@ -30,7 +30,7 @@ Model facts (`moxi_usage.models`):
 
 Limits (`moxi_usage.limits`):
 
-* `limits(*, harness=None, now=None, pull=True)`: one `Row` per plan window of Claude,
+* `limits(*, harness=None, usage_account=None, now=None, pull=True)`: one `Row` per plan window of Claude,
   Codex and Grok, or of one `harness`, at `now` (epoch seconds; None is the clock): its
   state (`fresh`, `reset` or `unavailable`, with a reason), percent used, reset time,
   the age of its reading, counted from the last report of those figures, when the window
@@ -75,7 +75,7 @@ Spend against a window (`moxi_usage.spend`):
 
 Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.windows`):
 
-* `room(harness, rule=None, *, now=None, pull=True)`: whether `harness` has room under
+* `room(harness, rule=None, *, usage_account=None, now=None, pull=True)`: whether `harness` has room under
   a limit rule, as a `Room`. No rule, meaning no marks and no wrap marks, is room,
   reason `no-rule`. A percent mark is over when the used percent is at or past its
   percent, and a pace mark when the used percent is strictly above its line, a reset

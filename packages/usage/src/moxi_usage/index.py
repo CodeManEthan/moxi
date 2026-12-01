@@ -144,6 +144,8 @@ class Lane:
     harness: str
     rank: int
     root: str
+    source_root: str
+    usage_account_id: str | None = None
 
     @property
     def archive(self) -> bool:
@@ -158,12 +160,21 @@ def configured_lanes(*, env: Mapping[str, str] | None = None,
 
     from . import settings as usage_settings
 
+    from . import accounts
+
     current = settings if settings is not None else usage_settings.current(env)
-    out = [Lane(name, name, rank, str(sessions.root(name, env)))
-           for name, rank in RANKS.items()]
+    explicit = accounts.configured(current, env=env)
+    explicit_ids = {account.id for account in explicit}
+    out = []
+    for account in accounts.all_accounts(current, env=env):
+        lane_id = (f"account:{account.id}" if account.id in explicit_ids
+                   else account.harness)
+        out.append(Lane(lane_id, account.harness, RANKS[account.harness],
+                        account.source_root, account.source_root, account.id))
     for n, root in enumerate(usage_settings.archive_roots(current)):
         out.append(Lane(root.lane, CLAUDE, ARCHIVE_RANK + n,
-                        str(Path(root.path) / "projects")))
+                        str(Path(root.path) / "projects"),
+                        str(Path(root.path) / "projects"), None))
     return out
 
 
@@ -548,8 +559,9 @@ def _live_mains(run: _Pass, listing: Any) -> set[str]:
     failed or came back empty, or the file sits where it could not be read) still
     counts."""
     mains = {row[0] for row in run.conn.execute(
-        "SELECT DISTINCT session_id FROM files WHERE lane = ? AND kind = 'main' "
-        "AND session_id IS NOT NULL", (CLAUDE,))}
+        "SELECT DISTINCT session_id FROM files WHERE harness = ? AND lane NOT LIKE ? "
+        "AND kind = 'main' AND session_id IS NOT NULL",
+        (CLAUDE, ARCHIVE_PREFIX + "%"))}
     if listing is not None and listing.ok:
         mains.update(e.source.session_id for e in listing if e.kind == "main")
     return mains
@@ -558,6 +570,7 @@ def _live_mains(run: _Pass, listing: Any) -> set[str]:
 def _lane_state(lane: Lane, listing: Any, now: float) -> dict[str, Any]:
     state: dict[str, Any] = {
         "harness": lane.harness, "rank": lane.rank, "root": lane.root,
+        "source_root": lane.source_root, "usage_account_id": lane.usage_account_id,
         "state": ONLINE if listing.ok else OFFLINE,
         "reason": None if listing.ok else listing.reason, "listed": len(listing),
         "held": 0, "compressed": 0, "checked_at": now,
@@ -660,7 +673,9 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
         if row is not None and _reusable(lane, row, entry, excluded) and not run.rebuild:
             change = {name: value for name, value in (
                 ("rank", lane.rank), ("excluded", excluded), ("held", None),
-                ("dev", entry.dev), ("ino", entry.ino)) if row[name] != value}
+                ("dev", entry.dev), ("ino", entry.ino),
+                ("source_root", lane.source_root),
+                ("usage_account_id", lane.usage_account_id)) if row[name] != value}
             if change:
                 updates.append((row["id"], change))
             result.reused += 1
@@ -721,7 +736,8 @@ def _entry_fields(lane: Lane, entry: Any) -> dict[str, Any]:
     return {"harness": lane.harness, "rank": lane.rank, "kind": _kind(entry),
             "session_id": source.session_id, "agent_id": source.agent_id,
             "size": entry.size, "mtime_ns": entry.mtime_ns, "dev": entry.dev,
-            "ino": entry.ino}
+            "ino": entry.ino, "source_root": lane.source_root,
+            "usage_account_id": lane.usage_account_id}
 
 
 def _write_excluded(run: _Pass, lane: Lane, entry: Any, row: dict | None,
@@ -869,7 +885,7 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     store.upsert_marks(conn, file_id, got.marks.values())
     store.add_prompts(conn, file_id, got.prompts)
     _settle_times(conn, [file_id], touched)
-    _send_limits(run, got.limits)
+    _send_limits(run, got.limits, lane)
 
 
 def _settle_times(conn: sqlite3.Connection, file_ids: Iterable[int],
@@ -881,14 +897,15 @@ def _settle_times(conn: sqlite3.Connection, file_ids: Iterable[int],
         store.update_file(conn, file_id, touched=touched, first_ts=first, last_ts=last)
 
 
-def _send_limits(run: _Pass, records: list) -> None:
+def _send_limits(run: _Pass, records: list, lane: Lane) -> None:
     """Limits records to the readings store, which ignores a repeat. A failure there is
     noted in the result and never stops the index."""
     if not records:
         return
     try:
-        run.result.readings_added += int(run.readings.add_codex(records, now=run.now,
-                                                                env=run.env))
+        run.result.readings_added += int(run.readings.add_codex(
+            records, now=run.now, env=run.env, source_root=lane.source_root,
+            usage_account_id=lane.usage_account_id))
     except Exception as exc:
         run.result.readings_error = f"add_codex: {exc}"
 
@@ -964,7 +981,9 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
                 ids[part] = (rows[part]["id"] if part in rows else store.upsert_file(
                     conn, lane=lane.id, path=db, part=part, touched=touched,
                     harness=OPENCODE, rank=lane.rank, kind="main", session_id=part,
-                    read_at=run.now, marks_read=1, prompts_read=1))
+                    read_at=run.now, marks_read=1, prompts_read=1,
+                    source_root=lane.source_root,
+                    usage_account_id=lane.usage_account_id))
         if whole:
             held = [row["id"] for row in rows.values()]
             store.delete_requests(conn, held, touched=touched)
@@ -1033,6 +1052,7 @@ def _session_fields(lane: Lane, entry: Any) -> dict[str, Any]:
         "harness": OPENCODE, "rank": lane.rank, "kind": _kind(entry),
         "session_id": source.session_id, "agent_id": source.agent_id, "held": None,
         "parent_session": None, "cwd": None, "title": None,
+        "source_root": lane.source_root, "usage_account_id": lane.usage_account_id,
     }
     if header is not None:
         fields["cwd"] = _text(header.cwd)

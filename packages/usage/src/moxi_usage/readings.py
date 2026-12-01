@@ -7,7 +7,7 @@ listener's write never waits on a pass.
 
 A reading is one window of one harness's report, one row:
 
-* `harness`: `claude` or `codex`.
+* `harness`: `claude`, `codex` or `grok`.
 * `limit_id`: Codex's limit id (`codex` when the reading names none); for Claude `plan`,
   or the scope of a per-model weekly cap.
 * `window_minutes`: the window's duration. NULL only for a Claude limit of a kind whose
@@ -20,10 +20,14 @@ A reading is one window of one harness's report, one row:
   as `observed_at`.
 * `source`: `rollout`, `app-server` or `session-usage`.
 * `session_id`, `plan_type`, and `extra` (JSON text of whatever else the reading said).
+* `source_root` and `usage_account_id`: the normalized root actually read and the exact
+  configured-root match, or NULL for legacy or unresolved evidence. `plan_epoch_id`
+  identifies the effective account plan at that observation.
 
-The rule: a window is `(harness, limit_id, window_minutes)`, whatever slot the harness
-put it in. Codex moves its weekly window between slots, so a slot name never identifies
-one. When one reading names two slots with the same duration, they are one window and the
+The rule: an attributed window is
+`(usage_account_id, harness, limit_id, window_minutes)`, whatever slot the harness put
+it in. Codex moves its weekly window between slots, so a slot name never identifies one.
+When one reading names two slots with the same duration, they are one window and the
 higher percent is kept.
 
 The write path:
@@ -105,10 +109,44 @@ STEPS: Sequence[str] = (
     CREATE TABLE meta (key TEXT PRIMARY KEY, value REAL);
     """,
     "ALTER TABLE readings ADD COLUMN seen_at REAL",
+    """
+    ALTER TABLE readings ADD COLUMN source_root TEXT;
+    ALTER TABLE readings ADD COLUMN usage_account_id TEXT;
+    ALTER TABLE readings ADD COLUMN plan_epoch_id INTEGER;
+    DROP INDEX readings_window;
+    DROP INDEX readings_once;
+    CREATE INDEX readings_window
+      ON readings(usage_account_id, harness, limit_id, window_minutes, observed_at);
+    CREATE UNIQUE INDEX readings_once
+      ON readings(coalesce(usage_account_id, ''), harness, limit_id,
+                  coalesce(window_minutes, -1), observed_at, source,
+                  coalesce(session_id, ''));
+    CREATE TABLE account_plan_epochs (
+      id INTEGER PRIMARY KEY,
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      tier TEXT,
+      provider_plan_id TEXT,
+      windows TEXT NOT NULL,
+      source TEXT NOT NULL,
+      observed_at REAL,
+      started_at REAL NOT NULL,
+      ended_at REAL,
+      close_reason TEXT,
+      configured TEXT,
+      detected TEXT,
+      mismatch INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX account_plan_epochs_account
+      ON account_plan_epochs(usage_account_id, started_at, ended_at);
+    CREATE UNIQUE INDEX account_plan_epochs_active
+      ON account_plan_epochs(usage_account_id) WHERE ended_at IS NULL;
+    """,
 )
 
 _COLUMNS = ("harness", "limit_id", "window_minutes", "slot", "used_percent", "resets_at",
-            "observed_at", "source", "session_id", "plan_type", "extra", "seen_at")
+            "observed_at", "source", "session_id", "plan_type", "extra", "seen_at",
+            "source_root", "usage_account_id", "plan_epoch_id")
 _INSERT = (f"INSERT OR IGNORE INTO readings ({', '.join(_COLUMNS)}) "
            f"VALUES ({', '.join('?' * len(_COLUMNS))})")
 
@@ -128,11 +166,19 @@ class Reading(NamedTuple):
     plan_type: str | None = None
     extra: str | None = None
     seen_at: float | None = None
+    source_root: str | None = None
+    usage_account_id: str | None = None
+    plan_epoch_id: int | None = None
 
     @property
     def window(self) -> tuple[str, str, int | None]:
         """The window this reading is of: `(harness, limit_id, window_minutes)`."""
         return (self.harness, self.limit_id, self.window_minutes)
+
+    @property
+    def account_window(self) -> tuple[str | None, str, str, int | None]:
+        """The account-aware identity of this window."""
+        return (self.usage_account_id, self.harness, self.limit_id, self.window_minutes)
 
 
 # --- the store ------------------------------------------------------------------------
@@ -173,7 +219,8 @@ def cutoff(now: float, days: float) -> float:
 # --- the write path -------------------------------------------------------------------
 
 def add_codex(records: Iterable[Limits], *, now: float,
-              env: Mapping[str, str] | None = None) -> int:
+              env: Mapping[str, str] | None = None, source_root: str | None = None,
+              usage_account_id: str | None = None) -> int:
     """Store sessions' Codex limits records, one row per window with a known
     `window_minutes`, and return how many rows are new.
 
@@ -183,18 +230,23 @@ def add_codex(records: Iterable[Limits], *, now: float,
     not a `limits` record is skipped.
     """
     found = [reading for record in records for reading in codex_readings(record)]
+    root, account_id = _ownership(CODEX, source_root, usage_account_id, env)
+    found = [reading._replace(source_root=root, usage_account_id=account_id)
+             for reading in found]
     if not found:
         return 0
     days = history_days(env)
     conn = open_store(env)
     try:
-        return store(conn, found, now=now, days=days)
+        return store(conn, found, now=now, days=days, env=env)
     finally:
         conn.close()
 
 
 def add_claude(rate_limits: Any, *, observed_at: float, session_id: str | None,
-               now: float, env: Mapping[str, str] | None = None) -> int:
+               now: float, env: Mapping[str, str] | None = None,
+               source_root: str | None = None,
+               usage_account_id: str | None = None) -> int:
     """Store one `$.session.usage()` result's `rateLimits` list, as read at `observed_at`
     by session `session_id`, and return how many rows are new.
 
@@ -204,6 +256,9 @@ def add_claude(rate_limits: Any, *, observed_at: float, session_id: str | None,
     `observed_at`.
     """
     found = claude_readings(rate_limits, observed_at=observed_at, session_id=session_id)
+    root, account_id = _ownership(CLAUDE, source_root, usage_account_id, env)
+    found = [reading._replace(source_root=root, usage_account_id=account_id)
+             for reading in found]
     if not found:
         return 0
     days = history_days(env)
@@ -215,8 +270,9 @@ def add_claude(rate_limits: Any, *, observed_at: float, session_id: str | None,
     try:
         with transaction(conn):
             if _same_as_before(conn, found, session_id):
-                _note_seen(conn, session_id, observed_at)
+                _note_seen(conn, session_id, observed_at, found[0].usage_account_id)
                 return 0
+            found = _stamp_plan_epochs(conn, found, env=env)
             return _insert(conn, found)
     finally:
         conn.close()
@@ -234,7 +290,7 @@ def prune(*, now: float, env: Mapping[str, str] | None = None) -> int:
 
 
 def store(conn: sqlite3.Connection, found: Iterable[Reading], *, now: float,
-          days: float) -> int:
+          days: float, env: Mapping[str, str] | None = None) -> int:
     """Store `found` through an open store, in one transaction, under the history cap.
     Returns the count of new rows."""
     from moxi.store import transaction
@@ -244,8 +300,31 @@ def store(conn: sqlite3.Connection, found: Iterable[Reading], *, now: float,
     if not kept:
         return 0
     with transaction(conn):
+        kept = _stamp_plan_epochs(conn, kept, env=env)
         kept = [_fill_reset(conn, reading) for reading in kept]
         return _insert(conn, kept)
+
+
+def _stamp_plan_epochs(conn: sqlite3.Connection, found: list[Reading], *,
+                       env: Mapping[str, str] | None) -> list[Reading]:
+    from . import accounts
+
+    epochs: dict[str, int | None] = {}
+    by_account: dict[str, list[Reading]] = {}
+    for reading in found:
+        if reading.usage_account_id is not None:
+            by_account.setdefault(reading.usage_account_id, []).append(reading)
+    for account_id, rows in by_account.items():
+        try:
+            account = accounts.by_id(account_id, env=env)
+        except ValueError:
+            continue
+        observed_at = max(row.observed_at for row in rows)
+        detected = accounts.detected_plan(rows, observed_at=observed_at)
+        epoch_id, _ = sync_plan_epoch(conn, account, detected, observed_at=observed_at)
+        epochs[account_id] = epoch_id
+    return [reading._replace(plan_epoch_id=epochs.get(reading.usage_account_id))
+            if reading.usage_account_id in epochs else reading for reading in found]
 
 
 def prune_store(conn: sqlite3.Connection, *, now: float, days: float) -> int:
@@ -286,6 +365,51 @@ def last_prune(conn: sqlite3.Connection) -> float | None:
     return None if row is None else row[0]
 
 
+def sync_plan_epoch(conn: sqlite3.Connection, account: Any, detected: Any = None, *,
+                    observed_at: float) -> tuple[int | None, bool]:
+    """Record ``account``'s effective plan and return its epoch id and mismatch state.
+
+    Re-observing the same effective facts updates evidence on the open epoch. A changed
+    fingerprint closes it and starts another. An incomplete account with no detected
+    plan has no epoch.
+    """
+    from .accounts import effective_plan
+
+    effective, mismatch = effective_plan(getattr(account, "plan", None), detected)
+    if effective is None:
+        return None, mismatch
+    active = conn.execute(
+        "SELECT id, fingerprint FROM account_plan_epochs "
+        "WHERE usage_account_id = ? AND ended_at IS NULL", (account.id,)).fetchone()
+    configured = getattr(account, "plan", None)
+    configured_json = None if configured is None else json.dumps(configured.as_dict(),
+                                                                  sort_keys=True)
+    detected_json = None if detected is None else json.dumps(detected.as_dict(),
+                                                              sort_keys=True)
+    windows = json.dumps([window.effective() for window in effective.windows],
+                         sort_keys=True, separators=(",", ":"))
+    if active is not None and active[1] == effective.fingerprint:
+        conn.execute(
+            "UPDATE account_plan_epochs SET observed_at = ?, source = ?, configured = ?, "
+            "detected = ?, mismatch = ? WHERE id = ?",
+            (observed_at, effective.source, configured_json, detected_json,
+             int(mismatch), active[0]))
+        return int(active[0]), mismatch
+    if active is not None:
+        conn.execute(
+            "UPDATE account_plan_epochs SET ended_at = ?, close_reason = ? WHERE id = ?",
+            (observed_at, "plan changed", active[0]))
+    cursor = conn.execute(
+        "INSERT INTO account_plan_epochs "
+        "(usage_account_id, harness, fingerprint, tier, provider_plan_id, windows, "
+        "source, observed_at, started_at, configured, detected, mismatch) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (account.id, account.harness, effective.fingerprint, effective.tier,
+         effective.provider_plan_id, windows, effective.source, observed_at, observed_at,
+         configured_json, detected_json, int(mismatch)))
+    return int(cursor.lastrowid), mismatch
+
+
 def _insert(conn: sqlite3.Connection, found: Iterable[Reading]) -> int:
     added = 0
     for reading in found:
@@ -304,15 +428,17 @@ def _fill_reset(conn: sqlite3.Connection, reading: Reading) -> Reading:
     if reading.source != APP_SERVER or reading.resets_at is not None:
         return reading
     row = conn.execute(
-        "SELECT resets_at FROM readings WHERE harness = ? AND limit_id = ? "
+        "SELECT resets_at FROM readings WHERE usage_account_id IS ? AND harness = ? "
+        "AND limit_id = ? "
         "AND window_minutes IS ? AND observed_at <= ? AND resets_at > ? "
         "ORDER BY observed_at DESC LIMIT 1",
-        (reading.harness, reading.limit_id, reading.window_minutes, reading.observed_at,
-         reading.observed_at)).fetchone()
+        (reading.usage_account_id, reading.harness, reading.limit_id,
+         reading.window_minutes, reading.observed_at, reading.observed_at)).fetchone()
     return reading if row is None else reading._replace(resets_at=row[0])
 
 
-def _note_seen(conn: sqlite3.Connection, session_id: str | None, observed_at: float) -> None:
+def _note_seen(conn: sqlite3.Connection, session_id: str | None, observed_at: float,
+               usage_account_id: str | None) -> None:
     """Move the session's newest Claude rows' last-report time up to `observed_at`.
 
     An earlier repeat leaves `seen_at` where it is. A row that has never been reported
@@ -320,9 +446,11 @@ def _note_seen(conn: sqlite3.Connection, session_id: str | None, observed_at: fl
     """
     conn.execute(
         "UPDATE readings SET seen_at = max(coalesce(seen_at, observed_at), ?) "
-        "WHERE harness = ? AND session_id IS ? AND observed_at = ("
-        "SELECT max(observed_at) FROM readings WHERE harness = ? AND session_id IS ?)",
-        (observed_at, CLAUDE, session_id, CLAUDE, session_id))
+        "WHERE usage_account_id IS ? AND harness = ? AND session_id IS ? AND observed_at = ("
+        "SELECT max(observed_at) FROM readings WHERE usage_account_id IS ? "
+        "AND harness = ? AND session_id IS ?)",
+        (observed_at, usage_account_id, CLAUDE, session_id,
+         usage_account_id, CLAUDE, session_id))
 
 
 def _same_as_before(conn: sqlite3.Connection, found: list[Reading],
@@ -330,15 +458,33 @@ def _same_as_before(conn: sqlite3.Connection, found: list[Reading],
     """True when the session's newest stored Claude result says exactly what `found`
     says, time aside."""
     previous = conn.execute(
-        "SELECT limit_id, window_minutes, slot, used_percent, resets_at, plan_type, extra "
-        "FROM readings WHERE harness = ? AND session_id IS ? AND observed_at = "
-        "(SELECT max(observed_at) FROM readings WHERE harness = ? AND session_id IS ?)",
-        (CLAUDE, session_id, CLAUDE, session_id)).fetchall()
+        "SELECT limit_id, window_minutes, slot, used_percent, resets_at, plan_type, extra, "
+        "source_root, usage_account_id "
+        "FROM readings WHERE usage_account_id IS ? AND harness = ? AND session_id IS ? "
+        "AND observed_at = (SELECT max(observed_at) FROM readings "
+        "WHERE usage_account_id IS ? AND harness = ? AND session_id IS ?)",
+        (found[0].usage_account_id, CLAUDE, session_id,
+         found[0].usage_account_id, CLAUDE, session_id)).fetchall()
     if not previous:
         return False
     now = {(r.limit_id, r.window_minutes, r.slot, r.used_percent, r.resets_at, r.plan_type,
-            r.extra) for r in found}
+            r.extra, r.source_root, r.usage_account_id) for r in found}
     return now == set(previous)
+
+
+def _ownership(harness: str, source_root: str | None, usage_account_id: str | None,
+               env: Mapping[str, str] | None) -> tuple[str | None, str | None]:
+    """Normalize a supplied root and resolve it. A claimed id never overrides the root."""
+    from moxi_sessions import api as sessions
+
+    from . import accounts
+
+    root = accounts.normalize(source_root if source_root is not None
+                              else sessions.root(harness, env), env)
+    matched = accounts.resolve(harness, root, env=env)
+    if matched is None or (usage_account_id is not None and usage_account_id != matched.id):
+        return root, None
+    return root, matched.id
 
 
 # --- mapping reports to readings ------------------------------------------------------

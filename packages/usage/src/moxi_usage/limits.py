@@ -1,6 +1,6 @@
 """Limits: how much of each plan window is used, when it resets, and when it fills.
 
-`limits(*, harness=None, now=None, pull=True)` answers from the readings store
+`limits(*, harness=None, usage_account=None, now=None, pull=True)` answers from the readings store
 (`moxi_usage.readings`), after bringing it up to date:
 
 * **Codex, between passes**: the newest rollout by mtime is read backward for the
@@ -173,10 +173,20 @@ class Row:
     opened: float | None = None
     note: str | None = None
     extra: Mapping[str, Any] = field(default_factory=dict)
+    usage_account_id: str | None = None
+    usage_account_name: str | None = None
+    source_root: str | None = None
+    plan_epoch_id: int | None = None
 
     @property
     def window(self) -> tuple[str, str, Any]:
         return (self.harness, self.limit_id, self.window_minutes)
+
+    @property
+    def account_window(self) -> tuple[str | None, str, str, Any]:
+        """The account-aware window identity."""
+        return (self.usage_account_id, self.harness, self.limit_id,
+                self.window_minutes)
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready: times as ISO 8601 UTC, and an `UNKNOWN` value left out and named
@@ -193,6 +203,10 @@ class Row:
             "projection": self.projection, "fit": self.fit, "opened": iso(self.opened),
             "note": self.note,
             "extra": dict(self.extra),
+            "usage_account_id": self.usage_account_id,
+            "usage_account_name": self.usage_account_name,
+            "source_root": self.source_root,
+            "plan_epoch_id": self.plan_epoch_id,
         }
         unknown = [name for name, value in out.items() if value is UNKNOWN]
         for name in unknown:
@@ -337,8 +351,13 @@ class Window:
 # --- the entry points -----------------------------------------------------------------
 
 def limits(*, harness: str | None = None, now: float | None = None, pull: bool = True,
-           env: Mapping[str, str] | None = None) -> Limits:
+           env: Mapping[str, str] | None = None,
+           usage_account: str | None = None) -> Limits:
     """The limit rows of `harness` (`claude`, `codex`, `grok`, or None for all) at `now`.
+
+    ``usage_account`` selects one stable id before windows are picked. With a harness
+    and no id, its sole or configured default account is the compatibility account;
+    several accounts without a default are ambiguous.
 
     Reads the newest Codex rollout and Grok credit report, pulls through turns when
     `pull` and the newest Codex reading is stale, prunes when due, and picks a row per
@@ -352,7 +371,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     now = time.time() if now is None else float(now)
     settings = current(env)
     days = float(settings["limits.history_days"])
-    wanted = HARNESSES if harness is None else (harness,)
+    targets = _account_targets(harness, usage_account, settings, env)
+    wanted = tuple(dict.fromkeys(account.harness for account in targets))
     notes: list[str] = []
     pulled: Pull | None = None
     conn = store.open_store(env)
@@ -360,26 +380,45 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
         done = store.last_prune(conn)
         if done is None or now - done >= PRUNE_EVERY:
             store.prune_store(conn, now=now, days=days)
-        if CODEX in wanted:
-            notes.extend(_read_rollout(conn, now=now, days=days, env=env))
-            if pull:
-                pulled = _maybe_pull(conn, now=now, days=days,
-                                     after=float(settings["limits.codex_pull_after_s"]))
-        if GROK in wanted:
-            notes.extend(_read_grok(conn, now=now, days=days, env=env))
-        found = _stored(conn, wanted, store.cutoff(now, days))
+        for account in targets:
+            if account.harness == CODEX:
+                notes.extend(_read_rollout(conn, now=now, days=days, env=env,
+                                           source_root=account.source_root,
+                                           usage_account_id=account.id,
+                                           include_legacy=not account.configured))
+                if pull and _is_process_root(account, env):
+                    pulled = _maybe_pull(
+                        conn, now=now, days=days,
+                        after=float(settings["limits.codex_pull_after_s"]),
+                        source_root=account.source_root, usage_account_id=account.id,
+                        env=env, include_legacy=not account.configured)
+            if account.harness == GROK:
+                notes.extend(_read_grok(conn, now=now, days=days, env=env,
+                                        source_root=account.source_root,
+                                        usage_account_id=account.id,
+                                        include_legacy=not account.configured))
+        found = _stored(conn, targets, store.cutoff(now, days))
     finally:
         conn.close()
     turns = _turns_available()
     rows: list[Row] = []
-    for name in wanted:
+    for account in targets:
+        name = account.harness
         if name == CLAUDE and not turns:
-            rows.extend(_missing(CLAUDE, minutes, NO_TURNS)
+            rows.extend(replace(
+                _missing(CLAUDE, minutes, NO_TURNS,
+                         usage_account_id=account.id, source_root=account.source_root),
+                usage_account_name=account.name)
                         for minutes in (FIVE_HOUR, SEVEN_DAY))
             continue
-        rows.extend(harness_rows(name, found.get(name, []), now=now, days=days,
-                                 projection_minutes=float(
-                                     settings["limits.projection_minutes"])))
+        account_rows = harness_rows(
+            name, found.get(account.id, []), now=now, days=days,
+            usage_account_id=account.id, source_root=account.source_root,
+            projection_minutes=float(settings["limits.projection_minutes"]))
+        rows.extend(replace(row, usage_account_id=account.id,
+                            usage_account_name=account.name,
+                            source_root=row.source_root or account.source_root)
+                    for row in account_rows)
     if pulled is not None and not pulled.ok:
         after = float(settings["limits.codex_pull_after_s"])
         rows = [_with_note(row, now, after, pulled.reason) for row in rows]
@@ -387,7 +426,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
 
 
 def window(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
-           env: Mapping[str, str] | None = None) -> Window | None:
+           env: Mapping[str, str] | None = None,
+           usage_account: str | None = None) -> Window | None:
     """One window, `(harness, limit_id, minutes)`, at `now`, from the readings store as
     it is: the row `limits()` would pick for it and the readings of the row's period.
 
@@ -399,12 +439,16 @@ def window(harness: str, limit_id: str, minutes: int, *, now: float | None = Non
     `moxi.config.ConfigError` when usage's config cannot be read.
     """
     now = time.time() if now is None else float(now)
-    loaded = _window_readings(harness, limit_id, minutes, now=now, env=env)
+    loaded = _window_readings(harness, limit_id, minutes, now=now, env=env,
+                              usage_account=usage_account)
     if loaded is None:
         return None
-    found, settings = loaded
-    row = window_row(harness, found, now=now,
-                     projection_minutes=float(settings["limits.projection_minutes"]))
+    found, settings, account = loaded
+    row = replace(window_row(
+        harness, found, now=now,
+        projection_minutes=float(settings["limits.projection_minutes"])),
+        usage_account_id=account.id, usage_account_name=account.name,
+        source_root=found[0].source_root or account.source_root)
     winner = pick(harness, found, now)
     readings = period(found, winner)
     first = readings[0] if readings and readings[0] != winner else None
@@ -412,8 +456,8 @@ def window(harness: str, limit_id: str, minutes: int, *, now: float | None = Non
 
 
 def _window_readings(harness: str, limit_id: str, minutes: int, *, now: float,
-                     env: Mapping[str, str] | None,
-                     ) -> tuple[list[Reading], Mapping[str, Any]] | None:
+                     env: Mapping[str, str] | None, usage_account: str | None = None,
+                     ) -> tuple[list[Reading], Mapping[str, Any], Any] | None:
     """The stored readings of one window under the history cap, with usage's settings;
     None where `window()` answers None. Opens the store only when it exists and writes
     nothing."""
@@ -424,6 +468,7 @@ def _window_readings(harness: str, limit_id: str, minutes: int, *, now: float,
     from .settings import current
 
     settings = current(env)
+    account = _account_targets(harness, usage_account, settings, env)[0]
     if harness == CLAUDE and not _turns_available():
         return None
     path = store.path(env)
@@ -441,28 +486,36 @@ def _window_readings(harness: str, limit_id: str, minutes: int, *, now: float,
             raise StoreTooNew(str(path), version, len(store.STEPS))
         if version != len(store.STEPS):
             return None
+        ownership = ("(usage_account_id = ? OR usage_account_id IS NULL)"
+                     if not account.configured else "usage_account_id = ?")
         found = [Reading(*row) for row in conn.execute(
-            f"SELECT {', '.join(Reading._fields)} FROM readings WHERE harness = ? AND "
-            "limit_id = ? AND window_minutes = ? AND observed_at >= ?",
-            (harness, limit_id, minutes,
+            f"SELECT {', '.join(Reading._fields)} FROM readings WHERE {ownership} "
+            "AND harness = ? AND limit_id = ? AND window_minutes = ? "
+            "AND observed_at >= ?",
+            (account.id, harness, limit_id, minutes,
              store.cutoff(now, float(settings["limits.history_days"]))))]
     finally:
         conn.close()
-    return (found, settings) if found else None
+    return (found, settings, account) if found else None
 
 
 def current(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
-            env: Mapping[str, str] | None = None) -> Current | None:
+            env: Mapping[str, str] | None = None,
+            usage_account: str | None = None) -> Current | None:
     """One window's `fresh` row at `now` and the readings it is read from, as `window()`
     reads them; None where `window()` answers None and when the row is not `fresh`.
     Raises as `window()` does."""
     now = time.time() if now is None else float(now)
-    loaded = _window_readings(harness, limit_id, minutes, now=now, env=env)
+    loaded = _window_readings(harness, limit_id, minutes, now=now, env=env,
+                              usage_account=usage_account)
     if loaded is None:
         return None
-    found, settings = loaded
+    found, settings, account = loaded
     recent_minutes = int(settings["limits.projection_minutes"])
-    row = window_row(harness, found, now=now, projection_minutes=recent_minutes)
+    row = replace(window_row(harness, found, now=now,
+                             projection_minutes=recent_minutes),
+                  usage_account_id=account.id, usage_account_name=account.name,
+                  source_root=found[0].source_root or account.source_root)
     if row.state != FRESH:
         return None
     winner = pick(harness, found, now)
@@ -472,13 +525,15 @@ def current(harness: str, limit_id: str, minutes: int, *, now: float | None = No
 
 
 def readings(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
-             env: Mapping[str, str] | None = None) -> Readings | None:
+             env: Mapping[str, str] | None = None,
+             usage_account: str | None = None) -> Readings | None:
     """One window's current period at `now`, read as `window()` reads it, with its
     readings, the recent, day and window paces and the rate the rest of it needs
     (module doc). None where `window()` answers None and when the window's row is not
     `fresh`: a window whose reset has passed, or whose reading gave no percent, has no
     current period to read. Raises as `window()` does."""
-    found = current(harness, limit_id, minutes, now=now, env=env)
+    found = current(harness, limit_id, minutes, now=now, env=env,
+                    usage_account=usage_account)
     if found is None:
         return None
     now, row, winner, held = found.now, found.row, found.last, found.held
@@ -571,7 +626,8 @@ def _line(basis: str, start: float, start_percent: float, winner: Reading, *,
 
 
 def harness_rows(harness: str, found: list[Reading], *, now: float, days: float,
-                 projection_minutes: float) -> list[Row]:
+                 projection_minutes: float, usage_account_id: str | None = None,
+                 source_root: str | None = None) -> list[Row]:
     """One harness's rows from its stored readings: one per window, the main limit's 5h
     and 7d always among them, ordered by limit (the main one first) then duration."""
     by_window: dict[tuple, list[Reading]] = {}
@@ -590,7 +646,9 @@ def harness_rows(harness: str, found: list[Reading], *, now: float, days: float,
     for window_name in windows(harness):
         minutes = FIVE_HOUR if window_name == "5h" else SEVEN_DAY
         if (harness, main, minutes) not in by_window:
-            rows.append(_missing(harness, minutes, _no_reading(harness, days)))
+            rows.append(_missing(harness, minutes, _no_reading(harness, days),
+                                 usage_account_id=usage_account_id,
+                                 source_root=source_root))
     rows.sort(key=lambda r: (r.limit_id != main, r.limit_id, r.window_minutes is UNKNOWN,
                              0 if r.window_minutes is UNKNOWN else r.window_minutes))
     return rows
@@ -616,7 +674,9 @@ def window_row(harness: str, found: list[Reading], *, now: float,
                observed_at=winner.observed_at, seen_at=reported, age_s=now - reported,
                source=winner.source, session_id=_said(winner.session_id),
                plan_type=_said(winner.plan_type), full_at=full_at, projection=projection,
-               fit=fit, opened=opened(found, winner), extra=_load_extra(winner.extra))
+               fit=fit, opened=opened(found, winner), extra=_load_extra(winner.extra),
+               usage_account_id=winner.usage_account_id,
+               source_root=winner.source_root, plan_epoch_id=winner.plan_epoch_id)
 
 
 def _reported_at(reading: Reading) -> float:
@@ -749,15 +809,23 @@ def opened(found: list[Reading], winner: Reading) -> float | None:
 # --- bringing Grok up to date ---------------------------------------------------------
 
 def _read_grok(conn: sqlite3.Connection, *, now: float, days: float,
-               env: Mapping[str, str] | None) -> list[str]:
+               env: Mapping[str, str] | None, source_root: str,
+               usage_account_id: str, include_legacy: bool = False) -> list[str]:
     """Store new weekly credit readings from Grok's unified log."""
     from moxi_sessions import api as sessions
 
-    path = sessions.root(GROK, env).parent / "logs" / "unified.jsonl"
+    path = os.path.join(os.path.dirname(source_root), "logs", "unified.jsonl")
+    from pathlib import Path
+
+    path = Path(path)
     if not path.exists():
         return []
-    newest = conn.execute("SELECT max(observed_at) FROM readings WHERE harness = ? AND "
-                          "source = ?", (GROK, store.GROK_LOG)).fetchone()[0]
+    ownership = ("(usage_account_id = ? OR usage_account_id IS NULL)"
+                 if include_legacy else "usage_account_id = ?")
+    newest = conn.execute(
+        f"SELECT max(observed_at) FROM readings WHERE {ownership} "
+        "AND harness = ? AND source = ?",
+        (usage_account_id, GROK, store.GROK_LOG)).fetchone()[0]
     stop = store.cutoff(now, days) if newest is None else max(store.cutoff(now, days), newest)
     found: list[Reading] = []
     try:
@@ -772,28 +840,34 @@ def _read_grok(conn: sqlite3.Connection, *, now: float, days: float,
                     continue
                 if reading.observed_at <= stop:
                     break
-                found.append(reading)
+                found.append(reading._replace(source_root=source_root,
+                                              usage_account_id=usage_account_id))
     except OSError as exc:
         return [f"Grok credits log could not be read: {_describe(exc)}"]
-    store.store(conn, found, now=now, days=days)
+    store.store(conn, found, now=now, days=days, env=env)
     return []
 
 
 # --- bringing Codex up to date --------------------------------------------------------
 
 def _read_rollout(conn: sqlite3.Connection, *, now: float, days: float,
-                  env: Mapping[str, str] | None) -> list[str]:
+                  env: Mapping[str, str] | None, source_root: str,
+                  usage_account_id: str, include_legacy: bool = False) -> list[str]:
     """Store the readings of the newest rollout by mtime written since the store's newest
     reading from it. Returns the problems met, in words."""
     from moxi_sessions import api as sessions
 
     oldest = store.cutoff(now, days)
-    newest = conn.execute("SELECT max(observed_at) FROM readings WHERE harness = ? AND "
-                          "source = ?", (CODEX, store.ROLLOUT)).fetchone()[0]
+    ownership = ("(usage_account_id = ? OR usage_account_id IS NULL)"
+                 if include_legacy else "usage_account_id = ?")
+    newest = conn.execute(
+        f"SELECT max(observed_at) FROM readings WHERE {ownership} "
+        "AND harness = ? AND source = ?",
+        (usage_account_id, CODEX, store.ROLLOUT)).fetchone()[0]
     since = oldest if newest is None else max(oldest, newest - _MTIME_SLACK)
-    root = None if env is None else sessions.root(CODEX, env)
     try:
-        listing = sessions.sources(CODEX, root=root, modified_since=since, heads=False)
+        listing = sessions.sources(CODEX, root=source_root, modified_since=since,
+                                   heads=False)
     except Exception as exc:  # noqa: BLE001 - a listing problem is a note, not a failure
         return [f"Codex rollouts not listed: {exc}"]
     if not listing.ok:
@@ -804,9 +878,11 @@ def _read_rollout(conn: sqlite3.Connection, *, now: float, days: float,
     if not entries:
         return []
     entry = max(entries, key=lambda e: (e.mtime_ns or 0, e.rel_path or ""))
-    held = conn.execute("SELECT max(observed_at) FROM readings WHERE harness = ? AND "
-                        "source = ? AND session_id = ?",
-                        (CODEX, store.ROLLOUT, entry.source.session_id)).fetchone()[0]
+    held = conn.execute(
+        f"SELECT max(observed_at) FROM readings WHERE {ownership} "
+        "AND harness = ? AND source = ? AND session_id = ?",
+        (usage_account_id, CODEX, store.ROLLOUT,
+         entry.source.session_id)).fetchone()[0]
     stop = oldest if held is None else max(oldest, held)
     found: list[Reading] = []
     try:
@@ -815,21 +891,28 @@ def _read_rollout(conn: sqlite3.Connection, *, now: float, days: float,
                 got = store.codex_readings(record)
                 if got and got[0].observed_at <= stop:
                     break
-                found.extend(got)
+                found.extend(reading._replace(source_root=source_root,
+                                              usage_account_id=usage_account_id)
+                             for reading in got)
     except sessions.Unreadable as exc:
         return [f"the newest Codex rollout could not be read: {exc.reason}"]
-    store.store(conn, found, now=now, days=days)
+    store.store(conn, found, now=now, days=days, env=env)
     return []
 
 
 def _maybe_pull(conn: sqlite3.Connection, *, now: float, days: float,
-                after: float) -> Pull | None:
+                after: float, source_root: str, usage_account_id: str,
+                env: Mapping[str, str] | None,
+                include_legacy: bool = False) -> Pull | None:
     """Pull a Codex reading through turns when the newest stored one is older than
     `after` seconds, or there is none. None when no pull was wanted. A pull that was
     tried and brought no reading is remembered, and the next waits `after` seconds from
     it, so a call never waits out a pull that just failed."""
-    newest = conn.execute("SELECT max(observed_at) FROM readings WHERE harness = ?",
-                          (CODEX,)).fetchone()[0]
+    ownership = ("(usage_account_id = ? OR usage_account_id IS NULL)"
+                 if include_legacy else "usage_account_id = ?")
+    newest = conn.execute(
+        f"SELECT max(observed_at) FROM readings WHERE {ownership} AND harness = ?",
+        (usage_account_id, CODEX)).fetchone()[0]
     if newest is not None and now - newest < after:
         return None
     failed = store.last_failed_pull(conn)
@@ -837,7 +920,8 @@ def _maybe_pull(conn: sqlite3.Connection, *, now: float, days: float,
         return Pull(tried=False, ok=False,
                     reason=f"the last pull, {_ago(now - failed)} ago, brought no reading; "
                            "the next waits for limits.codex_pull_after_s")
-    pulled = _pull(conn, now=now, days=days)
+    pulled = _pull(conn, now=now, days=days, source_root=source_root,
+                   usage_account_id=usage_account_id, env=env)
     if pulled.tried:
         store.note_pull(conn, now=now, failed=not pulled.ok)
     return pulled
@@ -848,7 +932,8 @@ def _ago(seconds: float) -> str:
     return f"{seconds} s" if seconds < 120 else f"{seconds // 60} min"
 
 
-def _pull(conn: sqlite3.Connection, *, now: float, days: float) -> Pull:
+def _pull(conn: sqlite3.Connection, *, now: float, days: float, source_root: str,
+          usage_account_id: str, env: Mapping[str, str] | None) -> Pull:
     fn, why = _puller()
     if fn is None:
         return Pull(tried=False, ok=False, reason=why)
@@ -868,11 +953,12 @@ def _pull(conn: sqlite3.Connection, *, now: float, days: float) -> Pull:
     except (AttributeError, TypeError, ValueError) as exc:
         return Pull(tried=True, ok=False, via=via,
                     reason=f"the pulled reading could not be read: {_describe(exc)}")
-    found = [r for record in records for r in store.codex_readings(record)]
+    found = [r._replace(source_root=source_root, usage_account_id=usage_account_id)
+             for record in records for r in store.codex_readings(record)]
     if not found:
         return Pull(tried=True, ok=False, via=via,
                     reason="the pulled reading held no window with a duration")
-    added = store.store(conn, found, now=now, days=days)
+    added = store.store(conn, found, now=now, days=days, env=env)
     return Pull(tried=True, ok=True, via=via, added=added)
 
 
@@ -899,22 +985,54 @@ def _turns_available() -> bool:
 
 # --- small pieces ---------------------------------------------------------------------
 
-def _stored(conn: sqlite3.Connection, wanted: tuple[str, ...],
+def _account_targets(harness: str | None, usage_account: str | None,
+                     settings: Any, env: Mapping[str, str] | None) -> list[Any]:
+    from . import accounts
+
+    if usage_account is not None:
+        account = accounts.by_id(usage_account, settings, env=env)
+        if harness is not None and account.harness != harness:
+            raise ValueError(
+                f"usage account {usage_account!r} belongs to {account.harness}, not {harness}")
+        if account.harness not in HARNESSES:
+            raise ValueError(f"usage account {usage_account!r} has no limits reader")
+        return [account]
+    if harness is not None:
+        return [accounts.compatibility(harness, settings, env=env)]
+    return [account for account in accounts.all_accounts(settings, env=env)
+            if account.harness in HARNESSES]
+
+
+def _is_process_root(account: Any, env: Mapping[str, str] | None) -> bool:
+    from moxi_sessions import api as sessions
+
+    from .accounts import normalize
+
+    return normalize(sessions.root(account.harness, env), env) == account.source_root
+
+
+def _stored(conn: sqlite3.Connection, wanted: list[Any],
             oldest: float) -> dict[str, list[Reading]]:
-    marks = ", ".join("?" * len(wanted))
     out: dict[str, list[Reading]] = {}
-    for row in conn.execute(
-            f"SELECT {', '.join(Reading._fields)} FROM readings "
-            f"WHERE harness IN ({marks}) AND observed_at >= ?", (*wanted, oldest)):
-        reading = Reading(*row)
-        out.setdefault(reading.harness, []).append(reading)
+    for account in wanted:
+        ownership = ("(usage_account_id = ? OR usage_account_id IS NULL)"
+                     if not account.configured else "usage_account_id = ?")
+        for row in conn.execute(
+                f"SELECT {', '.join(Reading._fields)} FROM readings "
+                f"WHERE {ownership} AND harness = ? AND observed_at >= ?",
+                (account.id, account.harness, oldest)):
+            reading = Reading(*row)
+            out.setdefault(account.id, []).append(reading)
     return out
 
 
-def _missing(harness: str, minutes: int, reason: str) -> Row:
+def _missing(harness: str, minutes: int, reason: str, *,
+             usage_account_id: str | None = None,
+             source_root: str | None = None) -> Row:
     limit_id = MAIN_LIMIT[harness]
     return Row(harness=harness, limit_id=limit_id, window_minutes=minutes,
-               label=label(minutes, limit_id), state=UNAVAILABLE, reason=reason)
+               label=label(minutes, limit_id), state=UNAVAILABLE, reason=reason,
+               usage_account_id=usage_account_id, source_root=source_root)
 
 
 def _no_reading(harness: str, days: float) -> str:
@@ -1274,6 +1392,7 @@ class Room:
     windows: tuple[WindowRoom, ...]
     now: float
     why: str
+    usage_account_id: str | None = None
     window: str | None = None
     used_percent: Any = UNKNOWN
     resets_at: Any = UNKNOWN
@@ -1290,6 +1409,7 @@ class Room:
             "room_at": iso(self.room_at), "wrap": self.wrap,
             "windows": [item.as_dict() for item in self.windows],
             "now": iso(self.now), "why": self.why,
+            "usage_account_id": self.usage_account_id,
         }
         unknown = [name for name, value in out.items() if value is UNKNOWN]
         for name in unknown:
@@ -1301,7 +1421,8 @@ class Room:
 
 def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
          now: float | None = None, pull: bool = True,
-         env: Mapping[str, str] | None = None) -> Room:
+         env: Mapping[str, str] | None = None,
+         usage_account: str | None = None) -> Room:
     """Whether `harness` has room under `rule` at `now`.
 
     `rule` is a limit-rule mapping or a `Rule`. None, or a rule with no marks and no
@@ -1325,26 +1446,54 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     parsed = _as_rule(rule)
     now = time.time() if now is None else float(now)
     if not parsed.marks and not parsed.wrap_marks:
+        from moxi.config import ConfigError
+
+        try:
+            account = _room_account(harness, usage_account, env)
+        except ConfigError:
+            if usage_account is not None:
+                raise
+            return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
+                                wrap=False, built=[], now=now, why=_no_rule_why(harness))
         return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
-                            wrap=False, built=[], now=now, why=_no_rule_why(harness))
+                            wrap=False, built=[], now=now, why=_no_rule_why(harness),
+                            usage_account_id=account.id)
+    account = _room_account(harness, usage_account, env)
     max_age, days = _limit_settings(env)
     built = _build_rooms(parsed, harness=harness, now=now, pull=pull, env=env,
-                         max_age=max_age)
+                         max_age=max_age, usage_account_id=account.id)
     wrap = any(item.over for item in built if item.kind == "wrap")
     if not parsed.marks:
         return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
                             wrap=wrap, built=built, now=now,
-                            why=_no_rule_why(harness, wrap=wrap))
+                            why=_no_rule_why(harness, wrap=wrap),
+                            usage_account_id=account.id)
     gap = _reader_gap(harness, parsed)
     if gap is not None:
         return _room_answer(harness, has_room=False, reason="no-reader", deciding=None,
-                            wrap=wrap, built=built, now=now, why=gap)
+                            wrap=wrap, built=built, now=now, why=gap,
+                            usage_account_id=account.id)
     marks = [item for item in built if item.kind == "mark"]
     has_room, reason, deciding = _decide(marks, when_unknown=parsed.when_unknown)
     return _room_answer(harness, has_room=has_room, reason=reason, deciding=deciding,
                         wrap=wrap, built=built, now=now,
                         why=_why(harness, deciding, reason=reason, has_room=has_room,
-                                 days=days, now=now))
+                                 days=days, now=now), usage_account_id=account.id)
+
+
+def _room_account(harness: str, usage_account: str | None,
+                  env: Mapping[str, str] | None) -> Any:
+    from . import accounts
+    from .settings import current
+
+    settings = current(env)
+    if usage_account is None:
+        return accounts.compatibility(harness, settings, env=env)
+    account = accounts.by_id(usage_account, settings, env=env)
+    if account.harness != harness:
+        raise ValueError(
+            f"usage account {usage_account!r} belongs to {account.harness}, not {harness}")
+    return account
 
 
 def _no_rule_why(harness: str, *, wrap: bool = False) -> str:
@@ -1415,12 +1564,14 @@ def _reader_gap(harness: str, parsed: Rule) -> str | None:
 
 
 def _build_rooms(parsed: Rule, *, harness: str, now: float, pull: bool,
-                 env: Mapping[str, str] | None, max_age: float) -> list[WindowRoom]:
+                 env: Mapping[str, str] | None, max_age: float,
+                 usage_account_id: str) -> list[WindowRoom]:
     given = windows(harness)
     rows: list[Row] = []
     turns_down = False
     if given and harness in HARNESSES:
-        rows = list(limits(harness=harness, now=now, pull=pull, env=env).rows)
+        rows = list(limits(harness=harness, now=now, pull=pull, env=env,
+                           usage_account=usage_account_id).rows)
         turns_down = harness == CLAUDE and not _turns_available()
     built: list[WindowRoom] = []
     for kind, mark in _listed(parsed):
@@ -1647,7 +1798,7 @@ def _points(value: float) -> str:
 
 def _room_answer(harness: str, *, has_room: bool, reason: str,
                  deciding: WindowRoom | None, wrap: bool, built: list[WindowRoom],
-                 now: float, why: str) -> Room:
+                 now: float, why: str, usage_account_id: str | None = None) -> Room:
     if deciding is None:
         window, used, resets, age, room_at = None, UNKNOWN, UNKNOWN, UNKNOWN, None
     else:
@@ -1656,7 +1807,8 @@ def _room_answer(harness: str, *, has_room: bool, reason: str,
         room_at = deciding.room_at if reason in ("at-mark", "pace") else None
     return Room(harness=harness, has_room=has_room, reason=reason, window=window,
                 used_percent=used, resets_at=resets, age_s=age, room_at=room_at,
-                wrap=wrap, windows=tuple(built), now=now, why=why)
+                wrap=wrap, windows=tuple(built), now=now, why=why,
+                usage_account_id=usage_account_id)
 
 
 __all__ = ["limits", "window", "readings", "current", "Limits", "Window", "Readings", "Pace",

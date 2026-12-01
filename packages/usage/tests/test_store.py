@@ -125,8 +125,9 @@ def test_version_3_keeps_every_row_and_settles_all_but_the_claude_files_read(tmp
                 conn.execute("INSERT INTO requests (file_id, key, seq, sidechain, synthetic,"
                              " won) VALUES (?, ?, 1, 0, 0, 1)", (file_id, file_id))
         result = store.migrate(conn, offline=["archive:old"])
-        assert (result.before, result.after) == (2, 3) and result.dropped == ()
-        assert store.get_meta(conn, store.META_INDEX_VERSION) == "3"
+        assert (result.before, result.after) == (2, store.INDEX_VERSION)
+        assert result.dropped == ()
+        assert store.get_meta(conn, store.META_INDEX_VERSION) == str(store.INDEX_VERSION)
         flags = {f["path"]: (f["marks_read"], f["prompts_read"]) for f in store.files(conn)}
         assert flags == {"/p/read.jsonl": (1, 0), "/a/read.jsonl": (1, 0),
                          "/c/kept.jsonl": (1, 1), "/c/skipped.jsonl": (1, 1)}

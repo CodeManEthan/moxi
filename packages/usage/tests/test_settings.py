@@ -11,6 +11,7 @@ from moxi_usage import settings
 #: Every key the schema declares, with its default.
 DEFAULTS = {
     "claude.archive_roots": [],
+    "usage_account": [],
     "model": [],
     "prices.url": "https://raw.githubusercontent.com/BerriAI/litellm/main/"
                   "model_prices_and_context_window.json",
@@ -182,7 +183,7 @@ def test_a_pass_may_wait_part_of_a_second():
 # -- page fields: how the settings page shows each key --------------------------------------
 
 #: The keys the settings page shows before More, in schema order.
-COMMON = ["claude.archive_roots", "prices.max_age_days", "ceiling.enabled",
+COMMON = ["claude.archive_roots", "usage_account", "prices.max_age_days", "ceiling.enabled",
           "ceiling.warn_tokens", "ceiling.hard_tokens"]
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
