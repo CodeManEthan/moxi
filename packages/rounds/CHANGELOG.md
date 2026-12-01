@@ -22,7 +22,9 @@
   there kills a thread of its own when a handle doesn't answer, which could hang the
   command for good, in that read or at its next thread start, and it walked the whole
   table again for each process, about 25 s on a loaded machine. A read the child
-  doesn't finish counts as nothing, as an unreadable field always did.
+  doesn't finish counts as nothing, as an unreadable field always did. A handle whose
+  name doesn't answer within half a second, as a folder a watcher such as watchdog
+  watches doesn't, counts as nothing too, and the child reads every other handle.
 - On Windows a sweep or drop removes a build's folders again. The removal's walk read each
   entry's device from its folder listing, which on Windows holds none, so every folder
   read as holding another device and was kept. A scratch folder's trash entry, which the

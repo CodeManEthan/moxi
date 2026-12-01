@@ -328,6 +328,80 @@ def test_an_open_files_read_apart_that_outlasts_its_time_counts_as_nothing(
     assert time.monotonic() - began < 30
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="the child reads Windows' handle table, not psutil's open files")
+def test_a_process_whose_open_files_do_not_answer_costs_the_read_only_that_process(
+        file_holder, monkeypatch):
+    place, own_pid = file_holder
+    stuck = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        never = ("import psutil, threading\n"
+                 "real = psutil.Process.open_files\n"
+                 "def open_files(self):\n"
+                 f"    if self.pid == {stuck.pid}:\n"
+                 "        threading.Event().wait()\n"
+                 "    return real(self)\n"
+                 "psutil.Process.open_files = open_files\n")
+        monkeypatch.setattr(sweeping, "_OPEN_FILES_APART", True)
+        monkeypatch.setattr(sweeping, "_OPEN_FILES_READ", never + sweeping._OPEN_FILES_READ)
+        monkeypatch.setattr(sweeping, "OPEN_FILES_TIMEOUT_S", 20.0)
+        began = time.monotonic()
+
+        users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+
+        assert time.monotonic() - began < 20
+        assert [one.split(" (")[0] for one in users] == [f"pid {own_pid}"]
+    finally:
+        stuck.kill()
+        stuck.communicate(timeout=30)
+
+
+# A folder watched as a watcher such as watchdog watches it on Windows: a synchronous
+# ReadDirectoryChangesW waits on the folder's handle, and the holder says it is up once a
+# name asked of that handle doesn't answer, so the watch is pending.
+WATCHER = r"""import ctypes, os, sys, threading
+from ctypes import wintypes as w
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.CreateFileW.restype = w.HANDLE
+handle = kernel.CreateFileW(sys.argv[1], 1, 7, None, 3, 0x02000000, None)
+buffer = ctypes.create_string_buffer(4096)
+got = w.DWORD()
+threading.Thread(target=lambda: kernel.ReadDirectoryChangesW(
+    w.HANDLE(handle), buffer, 4096, True, 1, ctypes.byref(got), None, None),
+    daemon=True).start()
+name = ctypes.create_unicode_buffer(32768)
+while True:
+    asked = threading.Thread(target=lambda: kernel.GetFinalPathNameByHandleW(
+        w.HANDLE(handle), name, 32768, 0), daemon=True)
+    asked.start()
+    asked.join(0.2)
+    if asked.is_alive():
+        break
+print("up", os.getpid(), flush=True)
+threading.Event().wait()
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a synchronous folder watch is Windows'")
+def test_a_watched_place_s_handle_costs_the_read_only_that_handle(file_holder):
+    place, own_pid = file_holder
+    (place / "watched").mkdir()
+    watcher = subprocess.Popen([sys.executable, "-c", WATCHER, str(place / "watched")],
+                               stdout=subprocess.PIPE, text=True)
+    try:
+        said, _watcher_pid = watcher.stdout.readline().split()
+        assert said == "up"
+        began = time.monotonic()
+
+        users = sweeping._Processes(reads=(sweeping._open_files,)).using([place])
+
+        assert time.monotonic() - began < sweeping.OPEN_FILES_TIMEOUT_S / 3
+        assert f"pid {own_pid}" in [one.split(" (")[0] for one in users]
+    finally:
+        watcher.kill()
+        watcher.communicate(timeout=30)
+
+
 def test_a_file_changed_within_the_grace_keeps_the_dir(ended):
     _path, _tree, event = ended
     written = placed(event, "scratch") / "out.log"

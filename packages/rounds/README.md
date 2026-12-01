@@ -1520,7 +1520,9 @@ since it runs later and unattended: no log of any round is unreadable, as one mi
 record an open build at the place; no process of yours has its working folder, an open
 file, a mapped file, an argument or an environment value in it (read through psutil;
 on Windows a child process reads the open files from the system's handle table, and a
-read that takes more than 30 s counts as nothing, as a field that can't be read does);
+read that takes more than 30 s counts as nothing, as a field that can't be read does,
+as does a handle whose name doesn't answer within half a second, such as a folder
+another process watches, while the child reads the rest);
 and its marker was written, and nothing in it changed, more than `sweep.grace_hours`
 (2) ago. A worktree that a finish with no merge kept stays until its branch's tip is on
 the target. It prints each folder with whether it would go or the check that keeps it,
