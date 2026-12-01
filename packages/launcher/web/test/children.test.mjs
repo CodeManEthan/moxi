@@ -90,6 +90,19 @@ test("the catalog's child block reads as the definition, attachment, report and 
   assert.equal(CATALOG.harnesses[2].child, null);
 });
 
+test("a child's problem keeps the child it names; another problem has none", () => {
+  const read = parsePresets({
+    state: "up", detail: null, presets: [], children: [], default_children: [],
+    problems: [
+      { where: "child.later", key: null, problem: "lifetime = 'with-parent' is not built yet", hint: "h",
+        code: "not-yet", level: "error", child: "later" },
+      { where: "seat.planner", key: "model", problem: "p", hint: "h", code: "bad-value", level: "error" },
+    ],
+  });
+  assert.equal(read.problems[0].child, "later");
+  assert.equal("child" in read.problems[1], false);
+});
+
 test("a harness only the person may start offers no child form, by its catalog's mark", () => {
   assert.equal(childOffered(CATALOG, "claude"), true);
   assert.equal(childOffered(CATALOG, "antigravity"), false);

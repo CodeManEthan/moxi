@@ -529,18 +529,23 @@ def _was(body: Mapping[str, Any]) -> dict[str, Any] | None:
     return was
 
 
-def _child_map(rows: object) -> dict[str, Mapping[str, object]]:
-    if isinstance(rows, str):
-        parsed = json.loads(rows)
-        if not isinstance(parsed, dict):
-            raise ValueError("children is not a JSON object")
-        return {str(name): _structured_child_values(values)
-                for name, values in parsed.items()
-                if isinstance(values, Mapping)}
-    if not isinstance(rows, list):
+def _child_map(body: Mapping[str, Any], key: str) -> dict[str, Mapping[str, object]]:
+    """`body[key]`, a JSON object of child name to table sent as text, with each table
+    typed; empty when `body` has no `key`. Text that is not such an object is the
+    request's fault, so it is the server's 400 naming `key`, not a refusal."""
+    text = body.get(key)
+    if text is None:
         return {}
-    return {str(row["name"]): _structured_child_values(row.get("values") or {})
-            for row in rows if isinstance(row, Mapping) and row.get("name")}
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        raise lb.BadRequest(key, "not JSON") from None
+    if not isinstance(parsed, dict):
+        raise lb.BadRequest(key, "not a JSON object")
+    for name, values in parsed.items():
+        if not isinstance(values, dict):
+            raise lb.BadRequest(f"{key}.{name}", "not a table")
+    return {str(name): _structured_child_values(values) for name, values in parsed.items()}
 
 
 def _structured_child_values(values: Mapping[str, object]) -> dict[str, object]:
@@ -571,9 +576,9 @@ def saved_preset(body: Mapping[str, Any]) -> dict[str, Any]:
                              body.get("values") or {}, body.get("cleared") or [], was,
                              create=was is None, old_name=body.get("old_name") or None,
                              start_from=body.get("start_from") or None,
-                             child_values=_child_map(body.get("children")),
+                             child_values=_child_map(body, "children"),
                              detached_children=body.get("detached_children") or (),
-                             was_children=(_child_map(body.get("was_children"))
+                             was_children=(_child_map(body, "was_children")
                                            if "was_children" in body else None),
                              available=_available())
     except presets.Unsaved as exc:
@@ -591,6 +596,8 @@ def save_preset(call: Any) -> dict[str, Any]:
     with call.busy("preset"):
         try:
             return saved_preset(call.body)
+        except lb.BadRequest:
+            raise
         except Exception as exc:
             return _saved(refused=_unexpected(exc, "a preset save from the page failed"))
 

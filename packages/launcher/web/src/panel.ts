@@ -186,6 +186,8 @@ export interface PresetProblem {
   hint: string;
   code: string;
   level: string;
+  /** The child preset at fault, on a child's problem only. */
+  child?: string | null;
 }
 
 /** The value of `/api/presets`. */
@@ -241,7 +243,8 @@ export function parsePresets(data: unknown): Presets | null {
   const found = (Array.isArray(problems) ? problems : [])
     .filter((row): row is Fields => isTable(row) && typeof row.problem === "string")
     .map((row) => ({ where: text(row.where) ?? "", key: text(row.key), problem: row.problem as string,
-                     hint: text(row.hint) ?? "", code: text(row.code) ?? "", level: text(row.level) ?? "error" }));
+                     hint: text(row.hint) ?? "", code: text(row.code) ?? "", level: text(row.level) ?? "error",
+                     ...(text(row.child) !== null ? { child: text(row.child) } : {}) }));
   return { state: "up", detail: null, presets: kept, problems: found,
            children: summariesOf(read.fields.children), defaultChildren: attachmentsOf(read.fields.default_children) };
 }

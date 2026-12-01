@@ -184,9 +184,10 @@ CHILD_PRESET = _table(
     values=Out("list", items=PRESET_VALUE), copy=Out("list", items=PRESET_VALUE),
     edit=Out("list", items=PRESET_VALUE),
 )
-#: One thing wrong with a preset, or with the file (`where` is `file`).
+#: One thing wrong with a preset, or with the file (`where` is `file`); `child`, present
+#: only on a child's problem, names the child preset at fault.
 PROBLEM = _table(where=_text(), key=_text(nullable=True), problem=_text(), hint=_text(),
-                 code=_text(), level=_text())
+                 code=_text(), level=_text(), child=_text(nullable=True))
 PRESETS = {**STANDING, "presets": Out("list", items=PRESET),
            "children": Out("list", items=CHILD_PRESET),
            "default_children": Out("list", items=CHILD_ATTACHMENT),
