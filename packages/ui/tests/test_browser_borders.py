@@ -20,6 +20,7 @@ import pytest
 from moxi import modules
 from moxi_ui.checks import CHECKS_FILE
 from moxi_ui.gateway.access import web_file
+from moxi_ui.settings import descriptor
 from moxi_ui.testing.shell import TestShell
 from playwright.sync_api import expect
 
@@ -665,58 +666,52 @@ def test_modules_and_servers_borders(ui_only_shell, ui_contexts, theme, mode, co
 # --- 4. Settings page and Phones ---------------------------------------------------------
 
 def _fake_settings_sections() -> dict[str, dict]:
-    ui_keys = [
+    ui_items = [
         {"name": "plain.one", "label": "Plain one", "type": "string", "common": True,
-         "value": "hello", "default": "hello", "json": '"hello"', "default_json": '"hello"', "changed": False},
+         "value": "hello", "default": "hello"},
         {"name": "plain.two", "label": "Plain two", "type": "enum", "pick": True, "common": True,
-         "values": ["north", "south"], "value": "north", "default": "north",
-         "json": '"north"', "default_json": '"north"', "changed": False},
+         "values": ["north", "south"], "value": "north", "default": "north"},
         {"name": "plain.three", "label": "Plain three", "type": "bool", "common": True,
          "hurts": {"when": "on", "says": "Restarts things.", "confirm": "Turn on", "stays": False},
-         "value": False, "default": False, "json": "false", "default_json": "false", "changed": False},
+         "value": False, "default": False},
         {"name": "tags.list", "label": "Tags", "type": "list", "items": "string", "common": True,
-         "value": ["alpha", "beta"], "default": [], "json": '["alpha","beta"]', "default_json": "[]", "changed": True},
-        {"name": "long.text", "label": "Long text", "type": "string", "long": True, "common": True,
-         "value": "first line\nsecond line", "default": "", "json": '"first line\\nsecond line"',
-         "default_json": '""', "changed": True},
-        {"name": "lines.list", "label": "Lines list", "type": "list", "items": "string", "lines": True, "common": True,
-         "value": ["line 1", "line 2", "line 3"], "default": [], "json": '["line 1","line 2","line 3"]',
-         "default_json": "[]", "changed": True},
+         "value": ["alpha", "beta"], "default": []},
+        {"name": "long.text", "label": "Long text", "type": "string", "common": True,
+         "value": "first line\nsecond line", "default": ""},
+        {"name": "lines.list", "label": "Lines list", "type": "list", "items": "string", "common": True,
+         "value": ["line 1", "line 2", "line 3"], "default": []},
         {"name": "map.flags", "label": "Switch map", "type": "table", "switch_table": True, "common": True,
          "entries": [
-             {"key": "map.flags.a", "name": "a", "label": "Entry A", "value": False, "default": False},
-             {"key": "map.flags.b", "name": "b", "label": "Entry B", "value": False, "default": False},
-             {"key": "map.flags.c", "name": "c", "label": "Entry C", "value": False, "default": False},
+             {"key": "map.flags.a", "name": "a", "value": False, "source": "default"},
+             {"key": "map.flags.b", "name": "b", "value": False, "source": "default"},
+             {"key": "map.flags.c", "name": "c", "value": False, "source": "default"},
          ]},
-        {"name": "grid.rows", "label": "Grid rows", "type": "list", "columns": ["Name", "Command"], "common": True,
+        {"name": "grid.rows", "label": "Grid rows", "type": "list", "common": True,
          "value": [
              {"Name": "one", "Command": "cmd 1"},
              {"Name": "two", "Command": "cmd 2"},
              {"Name": "three", "Command": "cmd 3"},
          ],
-         "default": [],
-         "json": json.dumps([
-             {"Name": "one", "Command": "cmd 1"},
-             {"Name": "two", "Command": "cmd 2"},
-             {"Name": "three", "Command": "cmd 3"},
-         ]),
-         "default_json": "[]", "changed": True},
+         "default": []},
         {"name": "extra.hidden", "label": "Extra setting", "type": "string", "group": "Extra",
-         "value": "x", "default": "x", "json": '"x"', "default_json": '"x"', "changed": False},
+         "value": "x", "default": "x"},
         {"name": "defaults.mode", "label": "Default mode", "type": "string",
          "table_title": "Custom table", "table_line": "Stored apart.", "table_file": "~/.config/moxi/custom.toml",
-         "value": "fast", "default": "fast", "json": '"fast"', "default_json": '"fast"', "changed": False},
-        {"name": "gateway.enabled", "label": "Phone access", "type": "bool", "terminal": "moxi ui gateway enable",
-         "value": True, "default": False, "json": "true", "default_json": "false", "changed": True},
+         "value": "fast", "default": "fast"},
+        {"name": "gateway.enabled", "label": "Phone access", "type": "bool",
+         "terminal": {"on": "moxi ui gateway enable", "off": "moxi ui gateway disable"},
+         "value": True, "default": False},
         {"name": "gateway.port", "label": "Phone port", "type": "int",
-         "value": 8461, "default": 8461, "json": "8461", "default_json": "8461", "changed": False},
+         "value": 8461, "default": 8461},
     ]
-    moxi_keys = [
+    moxi_items = [
         {"name": "core.one", "label": "Plain core", "type": "string", "common": True,
-         "value": "a", "default": "a", "json": '"a"', "default_json": '"a"', "changed": False},
+         "value": "a", "default": "a"},
         {"name": "core.else", "label": "Plain elsewhere", "type": "string", "elsewhere": "Edit this on its page.",
-         "value": "b", "default": "b", "json": '"b"', "default_json": '"b"', "changed": False},
+         "value": "b", "default": "b"},
     ]
+    ui_keys = [descriptor("ui", item) for item in ui_items]
+    moxi_keys = [descriptor("moxi", item) for item in moxi_items]
     return {
         "ui": {"module": "ui", "file": "~/.config/moxi/ui.toml", "readonly": False, "error": None,
                "count": 5, "keys": ui_keys},
@@ -739,11 +734,11 @@ _FAKE_GATEWAY_STATE = {
 _FAKE_DEVICES = {
     "devices": [
         {"id": "d1", "name": "Phone One", "created": 1793527200, "used": 1796032800,
-         "passkey": True, "stale": False, "host": "moxi.tail.ts.net", "provider": "tailscale"},
+         "passkey": True, "host": "moxi.tail.ts.net", "provider": "tailscale"},
         {"id": "d2", "name": "Phone Two", "created": 1793613600, "used": 1796036400,
-         "passkey": True, "stale": False, "host": "moxi.tail.ts.net", "provider": "tailscale"},
+         "passkey": True, "host": "moxi.tail.ts.net", "provider": "tailscale"},
         {"id": "d3", "name": "Phone Three", "created": 1793700000, "used": 1796040000,
-         "passkey": False, "stale": False, "host": "moxi.tail.ts.net", "provider": "tailscale"},
+         "passkey": False, "host": "moxi.tail.ts.net", "provider": "tailscale"},
     ],
 }
 
@@ -887,7 +882,7 @@ def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
     # change (`.btn.wn`), and search to cover `.cols.res .ln` and `.aside`.
     settings.locator(".set[data-key='long.text'] [data-act=edit]").click()
     expect(settings.locator(".set[data-key='long.text'] textarea.fld")).to_be_visible()
-    settings.locator("input[data-control='plain.one']").fill("changed")
+    settings.locator("input[data-control='plain.one']").fill("updated")
     settings.locator("button.sw[data-control='plain.three']").click()
     for width in WIDTHS:
         _set_view(ui_page, theme, mode, width)
