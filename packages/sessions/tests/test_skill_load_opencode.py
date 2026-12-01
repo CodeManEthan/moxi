@@ -70,7 +70,7 @@ def test_an_error_is_failed_and_a_running_part_is_unfinished_then_replaced(tmp_p
         (first.records[0].id, True, True, SKILL_DIR)]
 
 
-def test_directory_fallbacks_and_relative_directories(tmp_path):
+def test_dir_fallbacks_and_relative_dirs(tmp_path):
     db = OpenCodeDb(tmp_path)
     output_session, _, _ = skill(
         db, metadata={}, output=f"Base directory for this skill: {SKILL_DIR}\n\n# Review")

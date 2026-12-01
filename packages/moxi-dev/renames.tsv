@@ -7731,6 +7731,8 @@ sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folder
 sessions	packages/sessions/tests/test_page_list.py	("not yet", "refused")]	keep	refused	refused
 sessions	packages/sessions/tests/test_page_projects.py	listed = read("/api/folders", "project=moxi")["folders"]	keep	folders	folders
 sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/opencode.py	skill_dir = _absolute_dir(metadata.get("directory"))	keep	directory	directory
+sessions	packages/sessions/src/moxi_sessions/opencode.py	skill_dir = _absolute_dir(state.get("directory"))	keep	directory	directory
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	for one in value.get("closed", ()):	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"record", "name", "events"]	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/by_name.py	return {"round": name, "stage": stage if stage is not None else event.get("stage"),	keep	round	round
