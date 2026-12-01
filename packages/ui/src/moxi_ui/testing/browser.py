@@ -307,7 +307,7 @@ def check_component(page: Any, module: str, name: str,
             raise AssertionError(f"place() refused {module}'s {name}: {placed['error']}")
         if not placed["placed"]:
             raise AssertionError(f"the shell did not place {module}'s {name}: it is not "
-                                 "installed, not declared, refused (see the modules view), "
+                                 "installed, not declared, refused (see the Modules page), "
                                  "or its script did not load or define its element")
         try:
             page.wait_for_function(_JS_RENDERED, arg=mark, timeout=RENDER_MS)

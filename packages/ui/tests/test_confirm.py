@@ -1,4 +1,4 @@
-"""Confirmed acts through the shell, with no browser: the modules view names them, the
+"""Confirmed acts through the shell, with no browser: the Modules page's value names them, the
 shell's allowlist passes `Idempotency-Key` and the page server's act gets it, and the
 module's answers come back as it sent them. That no other browser header reaches a page
 server is shown at the proxy (test_proxy.py), against a stand-in that records them all.

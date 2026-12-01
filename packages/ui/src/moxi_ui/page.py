@@ -2,7 +2,7 @@
 
     GET  /m/ui/api/servers   the page servers' rows, sampled now, and the shell's own
     POST /m/ui/api/stop      stop the shell
-    GET  /m/ui/api/modules   the modules view's value (also the topic `ui.modules`)
+    GET  /m/ui/api/modules   the Modules page's value (also the topic `ui.modules`)
     GET  /m/ui/api/catalogue  the local catalogue's modules, each with its state here
     GET  /m/ui/api/doctor    `moxi doctor [module] --json`'s rows, run in a fresh process
     GET  /m/ui/api/checks    the kept doctor run (also the topic `ui.checks`); it starts
@@ -60,7 +60,7 @@ __all__ = [
     "serving",
 ]
 
-#: Seconds `moxi doctor --json` may run for the modules view's check.
+#: Seconds `moxi doctor --json` may run for the Modules page's `Check <name>`.
 DOCTOR_TIMEOUT = 60.0
 #: `moxi doctor` runs the doctor route runs at once; a Check past them waits its turn.
 DOCTOR_AT_ONCE = 2
@@ -148,7 +148,7 @@ _MODULE = Out("table", items={
     "has_settings": Out("bool"),
 })
 
-#: The modules view's value: `/m/ui/api/modules` and the topic `ui.modules`.
+#: The Modules page's value: `/m/ui/api/modules` and the topic `ui.modules`.
 MODULES_SHAPE = {"at": _STRING, "error": Out("string", nullable=True, mark="redact"), "contracts": Out("list", items=Out("int")),
                  "core": Out("table", nullable=True, items={"version": Out("string")}),
                  "modules": Out("list", items=_MODULE)}
@@ -223,7 +223,7 @@ async def stop(call: Any) -> dict[str, Any]:
 
 
 async def modules(call: Any) -> dict[str, Any]:
-    """The modules view's value, after the first snapshot (waited for, briefly)."""
+    """The Modules page's value, after the first snapshot (waited for, briefly)."""
     from .snapshot import modules_value
 
     shell = current()

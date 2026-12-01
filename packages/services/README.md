@@ -129,10 +129,11 @@ KEY` files a row under a project, and a project isn't removed while a service na
 ## The page
 
 With the `ui` extra (`moxi-ui`, the browser UI shell), services has a page in the shell,
-at `/m/services/`, and a block on the shell's modules view that counts the rows that are
-`ok`, `warn`, `fail` and `off`, each verdict as `moxi services list` gives it, and links
-to the page. Each act on the page runs the same code as the `moxi services` command you
-would run in a terminal, and refuses where that command refuses.
+at `/m/services/`, and a block under its Components on the shell's Modules page that
+counts the rows that are `ok`, `warn`, `fail` and `off`, each verdict as `moxi services
+list` gives it, and links to the page. Each act on the page runs the same code as the
+`moxi services` command you would run in a terminal, and refuses where that command
+refuses.
 
 With projects' page in the shell too, each project's row there shows the services filed
 under it that is down or failed (`docs down`, `web failed`), one you stopped by hand
@@ -148,7 +149,7 @@ first while one fails, and its `Services` link opens this page filtered to the p
   timer last ran, that its runs spend usage. Open a row to see its state,
   command, unit, folder, schedule, health check, last runs and the supervisor's own
   words. With no row of your own the page says what a service is and offers `Add a
-  service`. The page, the modules view's block and the Projects page's project facts
+  service`. The page, the Modules page's block and the Projects page's project facts
   follow the rows as they change: while any of them is open, services' page server
   reads the supervisor every 5 seconds and runs the health checks every 30, at most
   eight at a time, and it keeps doing so for a while after the last one closes, until

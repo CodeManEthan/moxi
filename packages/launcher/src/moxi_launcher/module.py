@@ -114,9 +114,9 @@ SEGMENT = None
 PAGE = "moxi_launcher.page:PAGE"
 #: What the launcher offers the browser UI shell: its panel, the piece for Home's main spot
 #: that starts a session, Home's Sessions row with the launches running now, Home's
-#: Launches row, last of Home's rows, with the launch log, a block for
-#: the modules view with each launched session's state, one session's state that any host
-#: may place, and its facts for the Projects page.
+#: Launches row, last of Home's rows, with the launch log, a block for the Modules page,
+#: under the launcher's Components, with each launched session's state, one session's
+#: state that any host may place, and its facts for the Projects page.
 #: Each script is a file the page's web build writes beside the page's assets.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Launcher", "contract": 1, "place": "page",

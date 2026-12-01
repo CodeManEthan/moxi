@@ -211,7 +211,7 @@ class Shell:
     `page` is the shell's own page, `moxi_ui.page.PAGE` unless given; its export is
     mounted at `/m/ui`. `modules` and `mounts` are the table before any snapshot. With
     `snapshot` True (or a `ModuleSnapshot`), the shell reads its module snapshot when
-    `run()` starts and takes each refresh's table, versions, exports and modules view;
+    `run()` starts and takes each refresh's table, versions, exports and Modules page value;
     `leave_out` names installed modules, and as `<module>[<extra>]` extras, it leaves out
     (test shells only; see `ModuleSnapshot`).
 
@@ -370,7 +370,7 @@ class Shell:
     def take_view(self, view: View) -> None:
         """Take a snapshot refresh: its table from the next request on, its versions (a
         running server of another version is drained), its exports for the push, and
-        its modules view as `ui.modules`."""
+        its Modules page value as `ui.modules`."""
         mounts = {**view.exports.mounts, MODULE: self.own_export}
         try:
             table = shell_table(view.pages, mounts)

@@ -1605,8 +1605,9 @@ queue's events, newest first.
 With the UI shell installed (`moxi install launcher --with ui`), the launcher has a page
 in the shell and six pieces other pages can show: the box on the shell's home that
 starts a session, the Sessions row under it, the Launches row last of Home's rows, a
-launched session's state, red when it needs a look, a block on the modules view listing
-each running launched session with its state, and its facts on the Projects page.
+launched session's state, red when it needs a look, a block under the launcher's
+Components on the Modules page listing each running launched session with its state, and
+its facts on the Projects page.
 
 The page has four parts.
 

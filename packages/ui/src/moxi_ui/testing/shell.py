@@ -69,7 +69,7 @@ STOP_TIMEOUT = 15.0
 #: Lines of the shell process's stderr kept for a failure's message.
 STDERR_LINES = 200
 #: The route `TestShell.session` reads to see that its kept sign-in is still honoured:
-#: the shell's own modules view, which reaches no page server.
+#: the Modules page's value, the shell's own, which reaches no page server.
 SESSION_CHECK = "/m/ui/api/modules"
 
 #: The variables passed on from this process, when set. `MOXI_ANCHOR_HOME` is the test
@@ -274,7 +274,7 @@ class TestShell:
         # wait here, so no test's first page pays for it.
         status, _ = self.session(timeout=self.start_timeout).get("/m/ui/api/modules")
         if status != 200:
-            raise ShellError(f"the test shell's modules view answered {status}"
+            raise ShellError(f"the test shell's modules route answered {status}"
                              + self._stderr_text())
         return self
 
@@ -411,7 +411,7 @@ class TestShell:
 
     def sign_in(self, page: Any) -> Any:
         """Sign the Playwright `page`'s browser context in, and leave the page on the
-        shell's document at `/m/ui/` with the modules view placed. Returns the page."""
+        shell's document at `/m/ui/` with ui's page placed. Returns the page."""
         page.goto(self.signin_url())
         page.wait_for_url(self.url + "/m/ui/")
         page.locator("#moxi-panel > moxi-ui-page").wait_for(state="attached")

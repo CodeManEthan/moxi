@@ -2,6 +2,32 @@
 
 ## 0.2.9 (unreleased)
 
+- The Modules page, at `/m/ui/modules`, replaces the modules view. Health leads: the
+  failing checks and then the warnings, each with its module and its fix to copy, under
+  Home's Health line, `checked <time>` and `Check again`. Then one row per installed
+  module and the core, with its verdict from the kept run, failing modules first; opened,
+  a row shows its checks with `Check <name>`, the checks not in use, ui's page servers,
+  what it requires and what uses it, its page and settings, and its Components, whose
+  `Show` places the blocks the modules view showed. Could add, folded and only when there
+  is something, lists the catalogue's modules and the extras that aren't installed, each
+  with its install line to copy. `modules/<name>`, `modules/<name>/checks`,
+  `modules/<name>/components`, `modules/ui/servers` and `modules/add` open each piece, and
+  the band holds Modules current on them. A check row a module marks with `needs` shows
+  nowhere on the page. On the phone the page reads only, with no fix, `Copy`, links or
+  Could add.
+- `GET /m/ui/api/modules` and `ui.modules` carry the core's version as `core`, and each
+  module's `requires`, `optional` (`{extra, sentence, installed}`) and `has_settings`.
+- `GET /m/ui/api/catalogue`, not a gateway route: the local catalogue's modules, each
+  with its summary, install line and state here. The shell reads it with `moxi modules
+  --available --json` beside each read of the listing, never with `--refresh`; a failed
+  read keeps the last good rows and is tried again as a failed listing is.
+- `<moxi-ui-row>` takes `fact-strong`: the fact in the text colour at normal weight.
+- For module authors: `TestShell(kept=…)`, and `kept` in `ui_shell_options`, writes a
+  doctor run to ui's `checks.json` before the shell starts. `leave_out` also takes
+  `<module>[<extra>]`, an extra that then reads not installed, and a module left out is
+  left out of each module's `requires` and reads `absent` in the catalogue. A module's
+  blocks are read on the Modules page at `modules/<module>/components`, under
+  `moxi-ui-modules .blocks`, each in a `section[data-block=<module>.<name>]`.
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.

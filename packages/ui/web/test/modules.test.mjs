@@ -221,7 +221,7 @@ test("Check <name>: its rows, less marked ones, in place of the kept run's in th
   assert.deepEqual([failed.passing, failed.notInUse, failed.problems], [[], [], []]);
 });
 
-test("the doctor's failure words, as the modules view said them", () => {
+test("the words for a `Check <name>` the doctor route refused or failed", () => {
   assert.equal(doctorFailure(403, {}), "This browser is signed out.");
   assert.equal(doctorFailure(409, { conflict: "A run is going." }), "A run is going.");
   assert.equal(doctorFailure(500, null), "The shell answered 500 for the doctor.");

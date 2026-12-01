@@ -45,11 +45,11 @@ HEALTH = {"shell": "moxi_ui.health:check"}
 DOCTOR = "moxi_ui.doctor:rows"
 #: The shell's own page, which it serves in process; no page server runs for it.
 PAGE = "moxi_ui.page:PAGE"
-#: The ui panel (Home, the modules view and the settings), the modules view's block, and
-#: Home's Health row, which the shell shows last among the rows that need nothing.
+#: The ui panel (Home, the Modules page and the settings), the page servers' block, shown
+#: under ui's Components on the Modules page, and Home's Health row, which the shell shows last among the rows that need nothing.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Modules",
-             "doc": "Every installed module, its page server and its settings",
+             "doc": "Every installed module, its checks, and the modules you could add",
              "contract": 1, "place": "page"},
     "servers": {"script": "servers.js", "title": "Page servers",
                 "doc": "Each module's page server and its state",

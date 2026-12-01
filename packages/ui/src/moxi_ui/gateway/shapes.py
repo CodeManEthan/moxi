@@ -11,7 +11,7 @@ may ask for. A confirmed act is reached only through the gateway's prepare and c
 
 **The export checks.** A route the gateway reaches that is an act must be a confirmed act,
 and its status route must be one the gateway reaches. A module whose export breaks either
-gets no gateway mount, and the modules view names the route. The checks are the same
+gets no gateway mount, and the Modules page names the route. The checks are the same
 whether the phone's acts are mounted or not.
 
 **Redaction.** On the gateway, each 2xx JSON body from a route, each stream event and each

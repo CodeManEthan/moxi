@@ -23,10 +23,11 @@ COMPONENTS = {
 - `home_as: "main"` is a piece for the main spot. Home has one spot, and shows the main
   piece with the lowest `order` among the installed modules (ties go to the module whose
   name sorts first).
-- Without `home_as`, a block with `home: True` is shown on the modules view, as before.
+- Without `home_as`, a block with `home: True` is shown on the Modules page, under its
+  module's Components, at `/m/ui/modules/<module>/components`.
 
 `home_as` needs `home: True` and `place: "block"`. With anything else, or with another
-word, the component is refused and the modules view says why. `order` is a whole number
+word, the component is refused and the Modules page says why. `order` is a whole number
 from 0 to 999; a missing or wrong one reads as 500.
 
 The `order` scale for a main piece: under 100 for a piece that is the reason most people
@@ -132,8 +133,8 @@ What Home does with it:
   a `null` report still takes it away. `bare` without `open` is read as absent.
 - **Late reports.** Home listens for as long as it is open and has no cut-off, so a row
   shows from its first report however late that comes.
-- **A script that does not load** shows nothing on Home. The modules view still lists the
-  component.
+- **A script that does not load** shows nothing on Home. The Modules page still lists the
+  component under its module's Components.
 
 Declare `open` among the component's `attributes` (`{"open": {"type": "bool"}}`) when it
 opens.
@@ -162,7 +163,7 @@ gateway serves, with paths and free text marked. Leave out an act the phone cann
 The shell's own row. It reads the doctor run the shell keeps (`GET /m/ui/api/checks`, the
 topic `ui.checks`) and says `All checks pass`, how many checks warn, or how many fail; a
 failing check gives it `needs: 30`. Opened, it lists only the checks that fail or warn,
-each with its fix to copy, the way to the full list on the modules view, and `Check
+each with its fix to copy, the way to the full list on the Modules page, and `Check
 again`. On the phone it shows the counts and each check's module and name, and no text
 of the check's own. Each path in the name that starts a word, or follows `:` or `=`, with
 `/` or `~` is cut to its last folder name; a path in another form is sent as it is.

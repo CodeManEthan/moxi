@@ -70,7 +70,7 @@ SETUP = None
 SEGMENT = "moxi_usage.segment"
 #: usage's page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_usage.page:PAGE"
-#: What usage offers the browser UI shell: its panel, two blocks for the modules view, and
+#: What usage offers the browser UI shell: its panel, two blocks for the Modules page, and
 #: its row on Home, which reads `/api/summary`.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Usage", "contract": 1, "place": "page",

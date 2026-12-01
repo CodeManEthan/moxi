@@ -937,9 +937,9 @@ the harness made up, as a session's name; a decimal on a percent; a line for a h
 whose folder was never on the machine; and the `daily`, `terms` and `session/<id>`
 addresses of the page before it.
 
-Two blocks go on the shell's modules view: the limits, one meter per window, and the cost
-of today and the last 7 days, with how old the index behind it is, flagged once its last
-pass is over 10 minutes old. Without the extra, nothing of usage changes.
+Two blocks go under usage's Components on the shell's Modules page: the limits, one
+meter per window, and the cost of today and the last 7 days, with how old the index
+behind it is, flagged once its last pass is over 10 minutes old. Without the extra, nothing of usage changes.
 
 **On the Projects page.** With projects' page in the shell too, usage places a
 `project-facts` component on the Projects page. A project's closed row says what it cost

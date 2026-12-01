@@ -12,7 +12,7 @@ an upgraded module is read as it now is:
 
 From the first two the shell builds a new route table, gives the starters each module's
 version (a running server of another version is drained), gives the push each module's
-topics, and publishes the modules view's value as `ui.modules`. The table is used from the
+topics, and publishes the Modules page's value as `ui.modules`. The table is used from the
 next request on. The catalogue's rows are kept for `/m/ui/api/catalogue`; a failed run
 keeps the last good rows with its reason.
 
@@ -27,7 +27,7 @@ run again on such a look, after 2 s and then twice as long each time, up to 60 s
 one succeeds.
 
 A module's components (`COMPONENTS`) are checked here, every rule of the contract. A bad
-one is not placed; the modules view lists it with the reason. A module whose export
+one is not placed; the Modules page lists it with the reason. A module whose export
 fails is listed with the reason and gets no mount.
 """
 
@@ -257,7 +257,7 @@ def check_components(module: str, components: object, *, has_page: bool,
     return placed, refused
 
 
-# --- the modules view's value -----------------------------------------------------------
+# --- the Modules page's value ----------------------------------------------------------
 
 
 def _text(value: object) -> str:
@@ -319,7 +319,7 @@ def _core(version: object) -> dict[str, str] | None:
 def modules_value(listing: Sequence[Mapping[str, Any]], mounts: Mapping[str, Mapping[str, Any]],
                   errors: Mapping[str, str], *, at: str | None = None,
                   error: str | None = None, core: str | None = None) -> dict[str, Any]:
-    """The modules view's value, `ui.modules` and `/m/ui/api/modules`: every module of
+    """The Modules page's value, `ui.modules` and `/m/ui/api/modules`: every module of
     `listing` (`moxi modules --json`'s), what its page export gave (`mounts`, `errors`)
     and its components as checked. Built key by key to the route's declared shape.
 
@@ -476,7 +476,7 @@ class View:
     `listing` is every module `moxi modules --json` gave, less those left out; `pages`
     the present modules with `PAGE` other than the shell's own, each with a door in the
     table; `exports` their exports and export errors; `versions` module to version, for
-    the starters; `value` the modules view's value; `error` why `moxi modules` failed, in
+    the starters; `value` the Modules page's value; `error` why `moxi modules` failed, in
     which case the rest is the previous view's.
 
     `catalogue` is the catalogue's rows and `catalogue_at` when they were read, None
@@ -516,7 +516,7 @@ class ModuleSnapshot:
     environment they run in (the children's, a callable read at each refresh, or None for
     this process's). `own` is the shell's own page export, used to check its own
     components. `leave_out` names installed modules, and as `<module>[<extra>]` extras,
-    the snapshot leaves out (test shells only), from every read the modules view and the
+    the snapshot leaves out (test shells only), from every read the Modules page and the
     catalogue join: a left-out module is out of the listing and of each module's
     `requires`, and reads `absent` in the catalogue; an extra named in the set, or named
     for a left-out module, reads not installed in its module's `optional`.

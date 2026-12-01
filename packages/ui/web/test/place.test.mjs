@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { placeOnceMore } from "../src/place-model.ts";
 
-// A home block's load as the modules view makes it: `place` for the block, `check` a
+// A home block's load as the Modules page makes it under Components: `place` for the block, `check` a
 // fetch of the block's own script.
 
 /** A `place` that gives each answer in turn, counting its calls. */
