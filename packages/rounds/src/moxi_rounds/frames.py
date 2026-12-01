@@ -19,8 +19,9 @@ import json
 import threading
 from collections.abc import Callable
 
-#: The version of the request a near side sends and a far side speaks.
+#: The version of ordinary run and probe requests, and the version of polling requests.
 VERSION = 1
+POLL_VERSION = 2
 #: The longest header line a frame may have, in bytes, its newline included.
 HEADER_MAX_BYTES = 64
 #: How much of a payload is read or copied at a time, in bytes.
@@ -37,6 +38,8 @@ FILE = "file"
 FILES_END = "files-end"
 #: The probe's payload, which the far side hashes as it read it.
 PROBE = "probe"
+#: Ask a polling session to try its locks once.
+TRY = "try"
 
 # Far side to near side.
 #: A line the far side says while it waits for its lock.
@@ -61,7 +64,7 @@ RESULT = "result"
 PROBED = "probed"
 
 #: Every kind, each a word of ASCII letters and hyphens.
-KINDS = (REQUEST, BUNDLE, FILE, FILES_END, PROBE, WAIT, PLACED, BUSY, REFUSED, REFS,
+KINDS = (REQUEST, BUNDLE, FILE, FILES_END, PROBE, TRY, WAIT, PLACED, BUSY, REFUSED, REFS,
          NOT_READY, STARTED, OUT, RESULT, PROBED)
 
 
@@ -173,7 +176,7 @@ def read_file_payload(payload: bytes) -> tuple[dict, bytes]:
     return meta, data
 
 
-__all__ = ["VERSION", "HEADER_MAX_BYTES", "CHUNK_BYTES", "REQUEST", "BUNDLE", "FILE",
-           "FILES_END", "PROBE", "WAIT", "PLACED", "BUSY", "REFUSED", "REFS", "NOT_READY",
+__all__ = ["VERSION", "POLL_VERSION", "HEADER_MAX_BYTES", "CHUNK_BYTES", "REQUEST", "BUNDLE", "FILE",
+           "FILES_END", "PROBE", "TRY", "WAIT", "PLACED", "BUSY", "REFUSED", "REFS", "NOT_READY",
            "STARTED", "OUT", "RESULT", "PROBED", "KINDS", "FrameError", "Reader", "Writer",
            "as_json", "file_payload", "read_file_payload"]
