@@ -558,7 +558,7 @@ def test_a_claude_code_that_reports_no_lifecycle_fails_the_host(host):
     assert hosted.run_ended(1)
 
 
-# -- Q1 (d): one live run takes the mail -----------------------------------------------------
+# -- one live run takes the mail -----------------------------------------------------------
 
 @needs_endpoint
 def test_mail_after_the_answer_goes_into_the_run_a_subagent_holds(host):
@@ -1066,16 +1066,22 @@ def test_ending_a_held_run_closes_the_lifeline_not_stdin(stream, monkeypatch):
 
 #: Runs the host with its guard check passed: this branch's runner may predate the
 #: guards-only mode, which the check would refuse.
-_HOST = ("import sys\n"
+_HOST = ("import sys, time\n"
          "from moxi_turns import claude_host\n"
          "claude_host.runner_guards_only = lambda: True\n"
+         "start = claude_host.ClaudeHostHarness.start\n"
+         "def held_start(self):\n"
+         "    time.sleep({start_hold_s})\n"
+         "    start(self)\n"
+         "claude_host.ClaudeHostHarness.start = held_start\n"
          "sys.exit(claude_host.main(sys.argv[1:]))\n")
 
 
 @pytest.fixture
 def proc_host(short_runtime, tmp_path, monkeypatch):
-    """`proc_host(lifeline="fd")` spawns the host as a process; returns it with `.out`,
-    the log path, and `.records`."""
+    """`proc_host(lifeline="fd", start_hold_s=0.0)` spawns the host as a process, its
+    harness's `start` held back `start_hold_s`; returns it with `.out`, the log path,
+    and `.records`."""
     from moxi import proc as moxi_proc
 
     records = tmp_path / "records"
@@ -1090,10 +1096,11 @@ def proc_host(short_runtime, tmp_path, monkeypatch):
                 "FAKE_STREAM_DIR": str(records), "FAKE_CLAUDE_VERSION": "2.1.332"})
     made = []
 
-    def spawn(*, lifeline="fd"):
+    def spawn(*, lifeline="fd", start_hold_s=0.0):
         out_path = tmp_path / f"host-{len(made)}.log"
+        script = _HOST.format(start_hold_s=start_hold_s)
         with open(out_path, "wb") as out_fh:
-            proc = moxi_proc.spawn([sys.executable, "-c", _HOST, "--cwd", str(work),
+            proc = moxi_proc.spawn([sys.executable, "-c", script, "--cwd", str(work),
                                     "--session-id", SID], lifeline=lifeline, env=env,
                                    stdout=out_fh, stderr=out_fh)
         proc.out = out_path
@@ -1138,6 +1145,20 @@ def _exit_code(proc) -> int:
         return proc.wait(timeout=WAIT_S)
     except subprocess.TimeoutExpired:
         pytest.fail(f"the host did not end: {proc.out.read_text()}")
+
+
+@needs_endpoint
+def test_a_delivery_the_moment_the_host_is_found_runs_with_its_settings(proc_host):
+    host = proc_host(start_hold_s=1.5)
+    session = _session(host)
+    assert session is not None, host.out.read_text()
+    try:
+        delivery = session.deliver("[[sleep 0.1]]")
+        assert isinstance(delivery.wait_ended(WAIT_S), Ended), host.out.read_text()
+    finally:
+        session.close()
+    host.send_signal(signal.SIGTERM)
+    assert _exit_code(host) == 0
 
 
 @needs_endpoint

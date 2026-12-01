@@ -1296,8 +1296,12 @@ def main(argv: list[str] | None = None) -> int:
         harness = ClaudeHostHarness(plan, extra_words=extra,
                                     on_fatal=lambda why: life.ask(why),
                                     on_exit=lambda: life.ask("turns' exit command"))
-        endpoint = Endpoint(harness, env=harness.env, session_id=plan.session_id).open()
+        endpoint = Endpoint(harness, env=harness.env, session_id=plan.session_id)
+        # The runs' settings file and the hook server come before `open()` writes
+        # hello.json: a delivery taken the moment a finder sees the host starts a run.
+        endpoint.prepare()
         harness.start()
+        endpoint.open()
         log.info("hosting Claude session %s", plan.session_id)
         while not endpoint.wait_closed(0.5):
             pass
