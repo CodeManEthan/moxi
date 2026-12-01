@@ -120,13 +120,7 @@ FORK_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value.
 NOT_YET: Mapping[str, frozenset] = MappingProxyType({
-    "start": frozenset({"fresh"}),
-    "route": frozenset({"subagent"}),
-    "hold": frozenset({"timed"}),
-    "delivery": frozenset({"while-running"}),
-    "late_report": frozenset({"next-prompt", "log"}),
     "lifetime": frozenset({"with-parent"}),
-    "context": frozenset({"prompt", "recent-turns"}),
 })
 #: A child's name, as comms' sender form takes a word: lower-case letters and digits,
 #: starting with a letter.
@@ -402,13 +396,22 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
     registered under `name` (`registered`, when None); `has_reference_kind(name)` whether
     turns or an installed module provides a report reference kind
     (`registered_reference_kinds`, when None);
-    `hook_bounds()` turns' flight bound and Codex's hook limit, in seconds
-    (`codex_hook_bounds`, when None). Raises `ChildRefused`."""
+    `hook_bounds()` is retained for callers of the former Codex child check, though Codex
+    children are now refused before that check. Raises `ChildRefused`."""
     from . import catalog
 
     settings = _check_keys(name, values, harness)
     rows = settings["rows"]
     report = settings["report"]
+    child_harness = str(rows.get("harness") or harness)
+    if harness == "codex" or child_harness == "codex":
+        raise ChildRefused(
+            "child-needs",
+            name,
+            f"child.{name} cannot run on Codex because child presets are available "
+            "only on Claude Code",
+            _hint_leave_out(name),
+        )
     ways = [k for k in ("brief", "brief_file", "brief_from") if settings[k]]
     if len(ways) > 1:
         raise ChildRefused("child-key", name, f"the brief is set two ways "
@@ -454,15 +457,27 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
         if settings[key] in values_not_yet:
             raise ChildRefused("not-yet", name, f"{key} = {settings[key]!r} is not built "
                                "yet", _hint_leave_out(name))
-    if any(t == "headless" for t in settings["target"][:1]):
+    if settings["route"] == "subagent" and harness != "claude":
+        raise ChildRefused("child-needs", name, f"child.{name} runs as a subagent, and "
+                           f"{harness} offers no fork request for one",
+                           _hint_leave_out(name))
+    if settings["route"] == "subagent" and rows:
+        runnable = set(FORK_ROWS)
+        if settings["start"] == "fresh":
+            runnable.add("model")
+        unsupported = sorted(set(rows) - runnable)
+        if unsupported:
+            raise ChildRefused(
+                "child-needs",
+                name,
+                f"child.{name} runs as a subagent, which has no launch of its own "
+                f"to set its {', '.join(unsupported)} setting on",
+                "drop that setting, or use route = \"session\"",
+            )
+    if settings["route"] != "subagent" \
+            and any(t == "headless" for t in settings["target"][:1]):
         raise ChildRefused("not-yet", name, "target headless is not built yet",
                            "put slot first in target, " + _hint_leave_out(name))
-    if settings["hold"] == "none" and to != "none":
-        raise ChildRefused("not-yet", name, "a report with hold = \"none\" is not built "
-                           "yet", "set hold = \"until-report\", " + _hint_leave_out(name))
-    if report["deliver_nothing_found"]:
-        raise ChildRefused("not-yet", name, "report.deliver_nothing_found = true is not "
-                           "built yet", _hint_leave_out(name))
     if settings["run_limit_s"] or settings["run_limit_calls"]:
         raise ChildRefused("not-yet", name, "run limits are not built yet",
                            _hint_leave_out(name))
@@ -483,7 +498,8 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                            "installed module provides that reference kind",
                            "install the module that provides it, or remove it from "
                            "report.references")
-    if settings["target"][0] == "slot" and not conditions("slots-here"):
+    if settings["route"] != "subagent" and settings["target"][0] == "slot" \
+            and not conditions("slots-here"):
         raise ChildRefused("child-needs", name, f"child.{name} runs in a slot, and slots "
                            "don't run here", _hint_leave_out(name))
     brief_from = str(settings["brief_from"])
@@ -492,8 +508,6 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                            f"{brief_from!r}", f"upgrade the module {brief_from.split('.')[0]}, "
                            "or set brief or brief_file")
     _check_tools(name, harness, settings)
-    if harness == "codex":
-        _check_hook_limit(name, settings, hook_bounds or codex_hook_bounds)
     return Child(name, MappingProxyType(settings), origin)
 
 
@@ -582,7 +596,10 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
         out.append(("turns", "turns holds the prompt"))
     if (settings.get("rows") or {}).get("tool_limit") in ("read-only", "listed"):
         out.append(("turns", "turns' guard enforces its tool limit"))
-    if (settings.get("target") or [None])[0] == "slot":
+    if settings.get("route") == "subagent":
+        out.append(("turns", "turns' runner runs it as a subagent"))
+    if settings.get("route") != "subagent" \
+            and (settings.get("target") or [None])[0] == "slot":
         out.append(("slots", "it runs in a slot"))
     found = _BRIEF_FROM.fullmatch(str(settings.get("brief_from") or ""))
     if found:

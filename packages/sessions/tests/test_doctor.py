@@ -27,9 +27,10 @@ def home(tmp_path, monkeypatch):
 
 def by_name() -> dict[str, doctor.Row]:
     """The root rows by name, without the `archives` row (see `test_archives.py`), the
-    `retention` row (see `test_retention.py`) and the `guard` row (see `test_guard.py`)."""
+    `retention` row (see `test_retention.py`), the shell tails and the `guard` row (see
+    `test_guard.py`)."""
     return {row.name: row for row in doctor.rows()
-            if row.name not in ("archives", "retention", "guard")}
+            if row.name not in ("archives", "retention", "shell tails", "guard")}
 
 
 def test_the_rows_are_the_cores_doctor_rows():
@@ -45,6 +46,7 @@ def test_one_row_per_harness_off_when_no_root_is_there(home):
         ("sessions", "claude", "off"), ("sessions", "codex", "off"),
         ("sessions", "opencode", "off"), ("sessions", "archives", "off"),
         ("sessions", "retention", "ok"),
+        ("sessions", "shell tails", "off"),
         ("sessions", "guard", "off")]
     assert str(home / ".claude" / "projects") in rows[0].detail
 
@@ -122,6 +124,18 @@ def test_a_file_that_is_not_a_database_warns(home):
     path.parent.mkdir(parents=True)
     path.write_bytes(b"this is not a database at all" * 100)
     assert doctor.check("opencode").state == "warn"
+
+
+def test_shell_tails_reports_both_generations(home, monkeypatch, tmp_path):
+    state = tmp_path / "state"
+    monkeypatch.setenv("MOXI_SESSIONS_STATE_HOME", str(state))
+    store = state / "sessions" / "shell-tails.jsonl"
+    store.parent.mkdir(parents=True)
+    store.write_bytes(b"x" * 1200)
+    store.with_name(store.name + ".1").write_bytes(b"y" * 2300)
+    row = doctor.shell_tails_row()
+    assert (row.module, row.name, row.state) == ("sessions", "shell tails", "ok")
+    assert row.detail == "3,500 bytes in shell-tails.jsonl and its older generation"
 
 
 def test_a_config_file_that_cannot_be_read_warns_on_every_row(home, own_config):

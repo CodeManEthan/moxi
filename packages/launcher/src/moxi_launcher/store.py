@@ -100,7 +100,7 @@ ROW_ONLY_HARNESSES = ("command",)
 TARGETS = ("terminal", "headless", "slot")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
-KINDS = ("fork", "scratch", "seat", "project", "one-off")
+KINDS = ("fork", "child", "scratch", "seat", "project", "one-off")
 #: The event a claim that moved to a new endpoint records.
 RECLAIMED = "reclaimed"
 #: The event a launch made from the page records, under its request id, when it is refused
@@ -547,12 +547,15 @@ class LaunchRow:
     def kind(self) -> str:
         """The launch's kind, the first of `KINDS` that holds: `fork` for a launch that
         forked another session (`fork_of` set), since it copies that session's whole
-        transcript; `scratch` when it works in a scratch folder, whatever its preset;
+        transcript; `child` for a fresh child launch (`child_of` set and no `fork_of`);
+        `scratch` when it works in a scratch folder, whatever its preset;
         `seat` for a seat preset; `project` when it names a project, by a project preset
         or a project key; else `one-off`. Scratch comes before the presets so that a seat
         launched in a scratch folder, as a test tool does, reads as scratch."""
         if self.fork_of:
             return "fork"
+        if self.child_of:
+            return "child"
         if self.values.get("scratch"):
             return "scratch"
         if self.preset_kind == "seat":

@@ -209,10 +209,10 @@ def test_a_child_s_bad_tool_list_is_refused(values, code):
     assert caught.value.code == code and caught.value.row == "child.probe"
 
 
-def test_a_limited_child_on_codex_is_refused_not_yet():
+def test_a_limited_child_on_codex_is_refused_child_needs():
     with pytest.raises(children.ChildRefused) as caught:
         child({**RUNS, "tool_limit": "read-only"}, harness="codex")
-    assert caught.value.code == "not-yet"
+    assert caught.value.code == "child-needs"
 
 
 def test_a_limited_child_needs_turns():

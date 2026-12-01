@@ -246,7 +246,7 @@ def test_a_run_under_its_bound_and_a_launch_with_none_are_not_touched(tmp_path, 
 def test_the_bound_goes_in_a_fresh_launchs_values_and_never_a_replays():
     from types import SimpleNamespace
 
-    resolved = SimpleNamespace(sources={}, model_pin=None)
+    resolved = SimpleNamespace(sources={}, model_pin=None, children=())
     fresh = api._recorded(LaunchRequest(wall_clock_s=900), resolved, {"cwd": "x"})
     assert fresh[waiter.BOUND] == 900
     assert waiter.BOUND not in api._recorded(LaunchRequest(), resolved, {"cwd": "x"})

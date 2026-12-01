@@ -13,6 +13,19 @@
 
 ## 0.1.4 (unreleased)
 
+- On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
+  row's kind reads `child`), on the harness its preset names or its parent's, whose context
+  (`none`, the firing `prompt`, or the parent's `recent-turns`) goes ahead of its brief
+  under `Context from the session that started you:`. A child may run on the
+  `subagent` route through turns' fork request, hold `timed` or not at all with a
+  report, deliver `while-running`, place a late report as its `late_report` says, and
+  deliver a nothing-found answer. Library: `api.LaunchRequest.child`,
+  `firing.launch_subagent`, `firing.fire_one`.
+- A subagent child's tool limit is enforced on the subagent by turns' tool-list
+  guard, keyed by the fork's agent id; a fresh subagent may set `model`, which its
+  spawn runs on. Another catalog row on that route is refused, as a subagent has
+  no launch of its own to set it on. Child presets are refused on Codex.
+- `moxi launcher child NAME` fires one of this session's children by name.
 - The launcher can start Antigravity as bare `agy` in a terminal or slot, only from the
   person's own typed `moxi launcher run --harness antigravity` command or the page's
   Launch button, with nothing sent into the session. Its catalog offers `model`, `effort`,
@@ -74,7 +87,8 @@
   session launches, and a module can ship them in the `moxi.launcher.presets` entry point
   group. A seat, project or `[defaults]` turns one on with a nested
   `[<preset>.child.NAME]` table, a launch with `--child NAME`, and `--leave-out
-  child.NAME` takes one out. A child on is checked with the launch (`unknown-child`,
+  child.NAME` takes one out. Every Codex child preset is refused; a child on for Claude
+  Code is checked with the launch (`unknown-child`,
   `child-conflict`, `child-key`, `child-fork-row`, `child-needs`, `child-no-parent`,
   `child-no-caller`, `not-yet`) and recorded under `children` in the launch row's values.
   `presets` lists them with where each came from, `presets show child.NAME` shows one

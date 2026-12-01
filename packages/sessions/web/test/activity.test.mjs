@@ -84,6 +84,20 @@ test("at the session's start its start hooks are one item first, in place of the
   assert.equal(startHooksOf({ start_hooks: null }), null);
 });
 
+test("start hooks that carry the first turn's id are still only the start item, and a later hook with the same text is its own item", () => {
+  const hooks = [{ time: 90, event: null, label: null, outcome: "added", text: "ctx", text_bytes: 3, truncated: false }];
+  const rows = [
+    row("marker", { marker: "turn_start", time: 89, turn_id: "t1" }),
+    row("hook", { outcome: "added", text: "ctx", text_bytes: 3, time: 90, turn_id: "t1" }),
+    say("person", "user", "go", 100, { turn_id: "t1" }),
+    say("model", "assistant", "done", 101, { turn_id: "t1" }),
+    row("hook", { outcome: "added", text: "ctx", text_bytes: 3, time: 200, turn_id: "t2" }),
+  ];
+  const thread = threadOf(facts(rows, { atStart: true, startHooks: hooks }));
+  assert.deepEqual(thread.map((item) => item.type), ["start", "tools", "record", "record", "hook"]);
+  assert.equal(thread[4].row.time, 200);
+});
+
 test("mail is drawn by time among the records, only inside its span and the records' span", () => {
   const rows = [say("person", "user", "a", 100, { turn_id: "p1" }), say("model", "assistant", "b", 200), say("person", "user", "c", 300)];
   const messages = [

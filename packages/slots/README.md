@@ -3,7 +3,8 @@
 Moxi's slots module keeps numbered tmux sessions, called slots, on one tmux server of its
 own. You attach a terminal to a slot once, and sessions come and go in it while your
 attachment stays. Other code, Moxi's launcher above all, starts a command in a free slot
-and gets back whether it started. slots is a module of
+whose home pane runs its starting shell or has died, and gets back whether it started.
+slots is a module of
 [Moxi](https://github.com/CodeManEthan/moxi), a harness for running many AI coding-agent
 sessions as one system.
 
@@ -61,10 +62,16 @@ The first line installs `moxi`, the core. The repository lists the other modules
 ## Slots
 
 A slot is tmux session `slot-<n>`, n from 1 to 999, with an optional name. Its first
-window is a shell of its own; a launch runs in one run window. A window you open yourself
-is yours, and slots ignores it. A slot is `free` (no run window), `occupied` (the run
-pane is live), `ended` (the run pane is dead and its last screen stays), or `missing`
+window is a shell of its own; a launch runs in one run window, and when that run ends
+the slot switches to its shell window instead of showing the dead run pane. A window
+you open yourself is yours, and slots ignores it. A slot is `free` (no run window),
+`occupied` (the run pane is live), `ended` (the run pane is dead and its last screen
+stays), or `missing`
 (registered, but the session is gone, as after a reboot).
+
+`moxi slots list --json` and `moxi slots show --json` include `home_runs_shell`: whether
+the slot's one home pane runs its starting shell or has died. An unnamed start skips a
+free or ended slot whose home pane runs another program; a named start is unchanged.
 
 A **hold** reserves a slot for a holder, a word you choose, for up to a day or until the
 holder releases it. A held slot takes a launch only from its holder, and a start by the
@@ -84,7 +91,7 @@ A **job** is a command that outlives its caller. It runs in its own window of se
 
 | command | what it does |
 |---|---|
-| `moxi slots list [--json]` | every slot: state, hold, label, attached clients, last launch, and drift between the registry and tmux |
+| `moxi slots list [--json]` | every slot: state, `home_runs_shell`, hold, label, attached clients, last launch, and drift between the registry and tmux |
 | `moxi slots show N\|NAME [--json]` | one slot, with its run pane, its command and its exit status |
 | `moxi slots create [N ...] [--count K] [--name NAME]` | makes the slots named, or the K lowest free numbers |
 | `moxi slots remove N\|NAME ... [--force] [--holder H]` | kills idle slots. `--force` takes a slot that isn't idle, never an occupied or held one |
