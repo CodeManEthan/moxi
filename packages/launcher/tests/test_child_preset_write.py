@@ -226,6 +226,14 @@ def test_attaching_a_second_child_with_the_same_missing_from_is_refused():
     assert text() == original
 
 
+def test_changing_a_seats_harness_beside_a_broken_defaults_child_is_accepted():
+    write('[child.a]\nbogus = 1\n\n[defaults.child.a]\n\n'
+          '[seat.planner]\nharness = "claude"\n')
+    saved = presets.save("seat", "planner", {"harness": "codex"}, available=every)
+    assert saved.preset.values["harness"] == "codex"
+    assert 'harness = "codex"' in text()
+
+
 def test_new_errors_counts_a_duplicate_error_as_new():
     problem = presets.Problem("seat.planner", None, "no child preset is named "
                               "'missing'", "moxi launcher presets list shows them",

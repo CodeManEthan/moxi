@@ -482,7 +482,9 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     harness. Those contexts also reach a definition named by one level of `from`; an
     unattached definition is checked for the defaults harness. Each effective attachment
     is then resolved with defaults below the preset, exactly as a launch resolves it.
-    An attachment may not contain `from`, including one written by hand."""
+    An attachment may not contain `from`, including one written by hand. In per-where
+    form a refusal is kept once per where, child, code and problem, however many
+    harness contexts reach the definition that holds it."""
     from . import children
 
     if not (found.children or found.default_children
@@ -494,6 +496,10 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
 
     def add(where: str, exc: children.ChildRefused) -> None:
         if per_where:
+            mark = (where, exc.child, exc.code, exc.problem)
+            if mark in seen:
+                return
+            seen.add(mark)
             out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code,
                                child=exc.child))
             return
