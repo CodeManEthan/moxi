@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Every setting carries page fields, which `moxi config tunnel show --json` prints
   and the settings page draws: a plain label, and a line where the label can't carry
   it. `cloudflare.enabled` names the commands that turn it on and off, `moxi tunnel

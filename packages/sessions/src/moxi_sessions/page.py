@@ -52,10 +52,18 @@ empty text; a time is epoch seconds; each answer starts with `shape`.
 The filters, each optional, are the same on `/api/list` and `/api/more`: `harness`;
 `since` (changed at or after it) and `until` (changed before it), epoch seconds as a
 number; `folder`, an absolute path a session's own record names (compared as written,
-but for the slashes at its end); `find`, text of 2 characters or more that a session's id
-starts with or the last segment of its folder contains, without regard to case. `/api/folders` takes them all but `folder`. `folder`,
-`find` and `/api/folders` read the head of every session not read yet, once for the
-server's life; so does `/api/projects`, and no other request.
+but for the slashes at its end); `find`, text of 2 characters or more that a session's
+id starts with, or that the last segment of its folder or the row's `name` (the name
+typed for it in the harness) contains, without regard to case; not what was said in
+it; `project`, a project's key, for the sessions whose folder that project holds, as
+`/api/projects` folds them (one `for_paths` call to projects over the distinct folders).
+`/api/folders` takes them all but `folder`. `project` is refused with the reason when
+projects is not installed or offers no interface 2 (the sentence `/api/projects` gives
+for `off`), and when projects can't answer (its `error` sentence). `folder`,
+`find`, `project` and `/api/folders` read the head of every session not read yet, once for the
+server's life; so does `/api/projects`, and no other request. `find` also reads the last
+turn of each Claude Code session it has not matched by id or folder, for its name, and
+again only once the file has changed.
 
 *A row* (`LIST_ROW`): `harness`, `session`, `path`, `changed` (the last change, null for
 an OpenCode row without one), `size` (bytes, null for OpenCode), `subagents` (how many;
@@ -68,10 +76,13 @@ said it, `who` being `you`, `agent` or null, `text` cut at 300 bytes; or null), 
 (`{at, text, truncated}`: the newest message of the whole session that its record marks
 as typed by a person, `text` cut at `TEXT_MAX` bytes; null where the session holds no
 such message, and for every Codex and OpenCode session, whose records carry no mark
-sessions reads; a reply, an injected message or one with no mark is never in it) and
+sessions reads; a reply, an injected message or one with no mark is never in it),
 `recent` (true for a
 session not started by a program that changed within the setting `list.recent_s` of
-`now`).
+`now`) and `project` (the key of the project that holds the row's folder, as
+`/api/projects` folds it, from one `for_paths` call per answer; null where the folder
+was not read or no project holds it, and on every row when projects is not installed,
+offers no interface 2 or can't answer, which does not refuse the read).
 
 *`/api/list`*: `now` (the time the answer was cut at), `today` (the server's local date,
 `YYYY-MM-DD`), `home` (the home folder of the account the page server runs as, so the
@@ -136,15 +147,29 @@ follows it, `text` cut at `TEXT_MAX` bytes; else null), `subagents` (the 8 that 
 last, newest first, each `{description, agent_type, started, last_at, last}`, `last`
 being its newest message cut at 300 bytes; null when they could not be listed), `more`
 (how many were not listed; null with `subagents`, and when some of them could not be
-listed) and `resume` (`{command, folder}`: the harness's command for picking the session
+listed), `resume` (`{command, folder}`: the harness's command for picking the session
 up again and the folder to run it in, null where it runs anywhere; `resume` itself is
 null for a harness with no command, and for one whose command must be run in the
-session's folder when that folder was not read), and `today` and `home`, as the list's. It says nothing of whether the session
+session's folder when that folder was not read), `prompts` (how many messages of the
+whole session have `writer` `person`, as a window's rows give it; null wherever the
+row's `prompt` is not read, so for every Codex and OpenCode session and a session a
+program started), `start_hooks` (the `hook` records before the session's first turn,
+oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+unknown}` as a window's hook row; `text` is marked `redact` and cut at `TEXT_MAX`; null
+for Codex and OpenCode, since hook records are read from Claude Code only, and when the
+transcript could not be read), and `today` and `home`, as the list's. The count and the start hooks are kept
+with the length of the transcript they were read to, so a read of an unchanged
+transcript reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
 is working. An id that is not a main session's (a subagent's, a spawned Codex thread's,
 an unknown one) is refused.
 
 *`/api/folders`*: `folders` (`{folder, count, changed}`, newest change first, at most 200,
-`count` of both kinds) and `more`, how many folders were left off.
+`count` of both kinds) and `more`, how many folders were left off; `projects`
+(`{key, count, changed}` for every project that holds one of those folders, as
+`/api/projects` folds them, `count` and `changed` over its folders, newest change first)
+and `projects_detail`. `projects` is null when projects is not installed or offers no
+interface 2, and when it can't answer; `projects_detail` is then the sentence
+`/api/projects` gives for `off` or for `error`, else null. Neither refuses the read.
 
 *`/api/projects`* takes nothing and answers `now`, `today` and `home` as the list does,
 `recently_s` (the setting `list.recent_s` it was cut with), `state` and `detail`,
@@ -246,10 +271,13 @@ LIMIT_WINDOW = lb.Out("table", items={
     "unknown": _WORDS,
 })
 
-#: One record of a window. Every row has `kind`, `raw_kind`, `at` and `unknown`; the other
-#: keys are those of its kind, and a key the record has no value for is absent.
+#: One record of a window. Every row has `kind`, `raw_kind`, `at`, `writer` and `unknown`;
+#: the other keys are those of its kind, and a key the record has no value for is absent.
 #:
-#: * every kind: `time` (epoch seconds), `turn_id`, `agent_id`.
+#: * every kind: `time` (epoch seconds), `turn_id`, `agent_id`, and `writer`, who the
+#:   harness says wrote a message or a tool call (`moxi_sessions.writer`: `person`,
+#:   `model`, `peer`, `coordinator`, `unknown`, `channel`, `hook`, `task`, `harness` or
+#:   `summary`), null for a record that is neither.
 #: * `message`: `role`, `text` (cut at `TEXT_MAX` bytes), `text_bytes` (the whole text's
 #:   size), `truncated`, `reasoning`, `flags` (the names of the harness's own flags that
 #:   are true, such as `isMeta`), `model`, `synthetic`.
@@ -261,6 +289,11 @@ LIMIT_WINDOW = lb.Out("table", items={
 #: * `request`: `request_id`, `model`, `response_model`, `provider`, `service_tier`, the
 #:   token counts, `cost_usd`, `context_window`, `sidechain`, `synthetic`, `final`.
 #: * `limits`: `limit_id`, `limit_name`, `plan_type`, `windows`.
+#: * `hook` (Claude Code only): `event` (the hook event), `label` (the harness's name for
+#:   the hook run: the event, the event and its matcher such as `PostToolUse:Bash`, or a
+#:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`
+#:   (what the hook added, or the refusal; cut at `TEXT_MAX` bytes), `text_bytes`,
+#:   `truncated`.
 #: * `malformed`: `why`, `unterminated`.
 #: * `other`: `recognised`.
 RECORD = lb.Out("table", items={
@@ -270,6 +303,7 @@ RECORD = lb.Out("table", items={
     "time": _MAYBE_FLOAT,
     "turn_id": _MAYBE,
     "agent_id": _MAYBE,
+    "writer": _MAYBE,
     # message
     "role": _MAYBE,
     "text": _SAYS,
@@ -312,6 +346,10 @@ RECORD = lb.Out("table", items={
     "limit_name": _MAYBE,
     "plan_type": _MAYBE,
     "windows": lb.Out("list", items=LIMIT_WINDOW),
+    # hook
+    "event": _MAYBE,
+    "label": _MAYBE,
+    "outcome": _TEXT,
     # malformed and other
     "why": _TEXT,
     "unterminated": _BOOL,
@@ -337,6 +375,7 @@ HEADER = lb.Out("table", items={
 #: read ended: `start`, `limit` or null) and the records, oldest first.
 WINDOW = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "harness": _TEXT,
     "session": _TEXT,
     "agent": _MAYBE,
@@ -354,7 +393,19 @@ WINDOW = {
 #: `window` block's attributes), and `route` the page's route for it:
 #: `claude/<session>/<agent>` for a Claude Code subagent, `<harness>/<its own id>` for an
 #: OpenCode child session or a Codex subagent thread. A label the harness did not say is
-#: absent and named in `unknown`.
+#: absent and named in `unknown`. `started` is the time the subagent's record starts
+#: at, `last_at` the time of the newest record of its last turn, each null where it was
+#: not read. `ended` is `{at, status}`, where the harness says the subagent stopped, else
+#: null: for Claude Code the newest task notification naming its starting call, or its
+#: agent id as the task id, whichever line carries it (null when it says the agent stopped
+#: with background work of its own still running, or its status is `running`), a stop
+#: of it (status `killed`), null again once a message resumes the agent until a newer
+#: notification or stop, or, with none, the call's tool result, never a background
+#: launch's acknowledgement; where that leaves it running and no resume came last, its
+#: sidecar's `finished` ends it at `last_at` with a null status; for
+#: Codex the parent rollout's newest spawn item naming the child, when it is `completed`
+#: or `interrupted`; OpenCode records no end. Each is read for every subagent, kept per
+#: file, and a spawning transcript that grew is read on from where it was read to.
 SUBAGENT = lb.Out("table", items={
     "agent_id": _TEXT,
     "session": _TEXT,
@@ -368,6 +419,10 @@ SUBAGENT = lb.Out("table", items={
     "spawn_depth": _MAYBE_INT,
     "parent_agent_id": _MAYBE,
     "workflow_id": _MAYBE,
+    "started": _MAYBE_FLOAT,
+    "last_at": _MAYBE_FLOAT,
+    "ended": lb.Out("table", nullable=True,
+                    items={"at": _MAYBE_FLOAT, "status": _MAYBE}),
     "unknown": _WORDS,
 })
 
@@ -411,6 +466,7 @@ _ROW = {
     "activity": SAID,
     "prompt": MESSAGE,
     "recent": _BOOL,
+    "project": _MAYBE,
 }
 
 #: One session of a list (see the module's "A row").
@@ -432,6 +488,7 @@ _GROUPS = lb.Out("list", items=GROUP)
 #: `/api/list` (see the module).
 LIST = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "now": lb.Out("float"),
     "today": _TEXT,
     "home": _MAYBE_PATH,
@@ -467,10 +524,24 @@ SESSION_SUBAGENT = lb.Out("table", items={
     "last": _MAYBE_SAYS,
 })
 
+#: A hook record before an opened session's first turn, as a window's hook row has it.
+START_HOOK = lb.Out("table", items={
+    "time": _MAYBE_FLOAT,
+    "event": _MAYBE,
+    "label": _MAYBE,
+    "outcome": _TEXT,
+    "text": _SAYS,
+    "text_bytes": _INT,
+    "truncated": _BOOL,
+    "unknown": _WORDS,
+})
+
 #: `/api/session`: a row, and what an opened session shows under it.
 SESSION = {
     "shape": _INT,
     **_ROW,
+    "prompts": _MAYBE_INT,
+    "start_hooks": lb.Out("list", items=START_HOOK, nullable=True),
     "reply": MESSAGE,
     "subagents": lb.Out("list", items=SESSION_SUBAGENT, nullable=True),
     "more": _MAYBE_INT,
@@ -486,6 +557,9 @@ WORK_DIRS = {
     "folders": lb.Out("list", items=lb.Out("table", items={
         "folder": _PATH, "count": _INT, "changed": _MAYBE_FLOAT})),
     "more": _INT,
+    "projects": lb.Out("list", nullable=True, items=lb.Out("table", items={
+        "key": _TEXT, "count": _INT, "changed": _MAYBE_FLOAT})),
+    "projects_detail": _MAYBE,
 }
 
 #: `/api/projects` (see the module).
@@ -527,6 +601,7 @@ _FILTERS = {
     "since": _SECONDS,
     "until": _SECONDS,
     "find": lb.Field("string", required=False, max=FIND_MAX),
+    "project": lb.Field("string", required=False, max=ID_MAX),
 }
 LIST_QUERY = {**_FILTERS, "folder": lb.Field("string", required=False, max=WORK_DIR_MAX)}
 MORE_QUERY = {
@@ -581,6 +656,6 @@ __all__ = ["AT", "BUDGET", "FIND_MAX", "WORK_DIRS", "WORK_DIRS_QUERY", "WORK_DIR
            "GROUP_MAX", "HEADER", "ID_MAX", "LIMIT_WINDOW", "LIST", "LIST_QUERY",
            "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "PAGE", "PLACE_MAX",
            "PROJECT_FACTS", "RECORD",
-           "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT",
+           "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "START_HOOK",
            "SUBAGENT", "SUBAGENTS", "SUBAGENTS_QUERY", "TEXT_MAX", "TURNS_DEFAULT",
            "TURNS_MAX", "UNREADABLE_PART", "WINDOW", "WINDOW_QUERY"]

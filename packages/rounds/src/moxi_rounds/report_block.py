@@ -47,7 +47,8 @@ A key that belongs to another kind is refused, and names the kind it belongs to.
 that an id is used once among the findings, the waiting items and the decisions (a
 majors report's decisions once for each stage), that a decision which forecloses
 something is major, that a `publishable` verdict lists no open blocker or major
-finding, and that each decision of a majors report is of a stage the report covers.
+finding, that a publishable build report lists no open note, and that each decision of
+a majors report is of a stage the report covers.
 
 **What is not** is all that needs the round's record: whether the version, the stage
 or the head is one the round has, whether an id was used by an earlier report, whether
@@ -343,6 +344,14 @@ def _between(found: Found, kind: str) -> list[Problem]:
                     f"an open {finding['severity']}: the two contradict each other",
                     f'give verdict = "{FOLD_FIRST}", or the finding the state it has '
                     "at what the pass read"))
+            elif (kind == BUILD and finding["state"] == OPEN
+                  and finding["severity"] == NOTE):
+                problems.append(Problem(
+                    found.line_of("finding", number),
+                    f"the publishable build report leaves the note {finding['id']} "
+                    "open",
+                    "have the checker mark it no-action and give the reason in the "
+                    "report, mark it fixed, or raise its severity"))
     return problems
 
 

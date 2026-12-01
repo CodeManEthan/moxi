@@ -12,14 +12,24 @@ process's own.
 
 **The filters.** `harness`, `since` (changed at or after it) and `until` (changed before
 it) are tested on a catalog entry and open no file. `folder` (a session whose own head
-names that folder) and `find` (the session's id starts with the text, or the last segment
-of its folder contains it, without regard to case) need every session's head: asking for
-either reads each head not read yet, once for the catalog's life. Nothing else reads
-every head. Every count an answer gives is exact for the sessions it stands for; where a
-part of a root could not be listed, the answer's `roots` says so.
+names that folder) and `find` (the session's id starts with the text, or the last
+segment of its folder or the name typed for it in the harness contains it, without
+regard to case) need every session's head: asking for either reads each head not read
+yet, once for the catalog's life. For its names, `find` also asks the catalog for the
+name of each Claude Code session its id and folder did not match, which reads that
+session's last turn once while the file stands (`Catalog.facts`); a Codex or an OpenCode
+session has no name. Nothing else reads every head. Every count an answer gives is exact
+for the sessions it stands for; where a part of a root could not be listed, the answer's
+`roots` says so.
 
 A folder is compared as written but for the slashes at its end, so `/work/proj-a/` asks
 for `/work/proj-a`; nothing else is folded, and no link is followed.
+
+`project`, a project's key, keeps the sessions whose folder the project holds. Which
+project holds a folder is projects' to say: the caller hands in `for_paths` (projects'
+read API's), which the filter calls once with the distinct folders of the sessions under
+the other filters, as `fold_projects` does. It reads every head, as `folder` does. A
+session whose head names no folder is in no project.
 
 **The groups.** A list with no `find` is cut into:
 
@@ -68,7 +78,10 @@ its hour) leaves `recent` for its day between two calls; the next list places it
 **Projects.** `fold_projects` folds the sessions into projects by the folder each ran
 in, through a `for_paths` its caller hands in (projects' read API, which the page server
 loads), and lists the folders of this week's sessions that no project holds. It reads
-every session's head, as `list_work_dirs` does.
+every session's head, as `list_work_dirs` does. `list_projects` answers the projects the
+sessions under the filters ran in, with how many and when the newest changed, as
+`list_work_dirs` answers folders; `projects_of` says which project holds each of rows a
+caller already holds. Each calls `for_paths` once.
 
 **Names by key.** `name_sessions` answers, for `(harness, session)` pairs a caller
 already holds, what names each one: its name, its folder and its start, by the code a
@@ -92,7 +105,7 @@ from .errors import Unreadable
 from .find import LISTED, NONE, subagents
 from .read import window
 from .resume import resume
-from .shape import HARNESSES, OPENCODE, Message
+from .shape import CLAUDE, HARNESSES, OPENCODE, Message
 
 #: How many rows a list carries for `recent`, for a day, and for `found`.
 RECENT_ROWS = 30
@@ -152,6 +165,8 @@ class _Filters:
     until: float | None = None
     work_dir: str | None = None
     find: str | None = None
+    project: str | None = None
+    for_paths: Any = None
 
 
 def _number(name: str, value: Any) -> float | None:
@@ -163,7 +178,8 @@ def _number(name: str, value: Any) -> float | None:
 
 
 def _filters(harness: Any = None, since: Any = None, until: Any = None,
-             work_dir: Any = None, find: Any = None) -> _Filters:
+             work_dir: Any = None, find: Any = None, project: Any = None,
+             for_paths: Any = None) -> _Filters:
     if harness is not None and harness not in HARNESSES:
         raise ValueError(f"harness is one of {', '.join(HARNESSES)}, not {harness!r}")
     if work_dir is not None and not (isinstance(work_dir, str) and work_dir.startswith("/")):
@@ -173,8 +189,14 @@ def _filters(harness: Any = None, since: Any = None, until: Any = None,
             raise ValueError(f"find is text of {FIND_MIN} characters or more, "
                              f"not {find!r}")
         find = find.strip().lower()
+    if project is not None:
+        if not isinstance(project, str) or not project:
+            raise ValueError(f"project is a project's key, not {project!r}")
+        if for_paths is None:
+            raise ValueError("the project filter needs projects' read API to say which "
+                             "project holds each folder")
     return _Filters(harness, _number("since", since), _number("until", until),
-                    _work_dir(work_dir), find)
+                    _work_dir(work_dir), find, project, for_paths)
 
 
 def _work_dir(path: str | None) -> str | None:
@@ -195,12 +217,19 @@ def _in_time(entry: Entry, f: _Filters) -> bool:
             and (f.until is None or changed < f.until))
 
 
-def _found(entry: Entry, work_dir: str | None, needle: str) -> bool:
+def _found(cat: Catalog, entry: Entry, work_dir: str | None, needle: str) -> bool:
+    """Whether `find`'s text, `needle`, finds the entry: its id starts with it, or the last
+    segment of its folder or the name typed for it in the harness (a row's `name`)
+    contains it, without regard to case. The name is asked for last, and only of a
+    Claude Code session, the one harness whose sessions have one."""
     if entry.session.lower().startswith(needle):
         return True
-    if not work_dir:
+    if work_dir and needle in work_dir.rstrip("/").rsplit("/", 1)[-1].lower():
+        return True
+    if entry.harness != CLAUDE:
         return False
-    return needle in work_dir.rstrip("/").rsplit("/", 1)[-1].lower()
+    name = cat.facts(entry).name
+    return name is not None and needle in name.lower()
 
 
 def _pool(cat: Catalog, gathered: Gathered, f: _Filters, *,
@@ -209,16 +238,25 @@ def _pool(cat: Catalog, gathered: Gathered, f: _Filters, *,
     folder), in the list's order."""
     pool = [e for e in gathered.entries if _in_time(e, f)]
     by_work_dir = f.work_dir if work_dir else None
-    if by_work_dir is None and f.find is None:
+    if by_work_dir is None and f.find is None and f.project is None:
         return pool
     cat.read_heads()
-    out = []
+    wheres = []
     for entry in pool:
         head = cat.kept_head(entry)
-        where = _work_dir(head.work_dir) if head is not None else None
+        wheres.append(_work_dir(head.work_dir) if head is not None else None)
+    keys: Any = {}
+    if f.project is not None:
+        # One call, over the distinct folders, as `fold_projects` asks.
+        work_dirs = sorted({where for where in wheres if where})
+        keys = f.for_paths(work_dirs) if work_dirs else {}
+    out = []
+    for entry, where in zip(pool, wheres):
         if by_work_dir is not None and where != by_work_dir:
             continue
-        if f.find is not None and not _found(entry, where, f.find):
+        if f.find is not None and not _found(cat, entry, where, f.find):
+            continue
+        if f.project is not None and (not where or keys.get(where) != f.project):
             continue
         out.append(entry)
     return out
@@ -331,8 +369,10 @@ def _said(said: Said | None, *, prompt: bool) -> dict[str, Any] | None:
     return {"at": said.at, "who": said.who, "text": said.text}
 
 
-def _row(cat: Catalog, entry: Entry, cutoff: int) -> dict[str, Any]:
-    details: Details = cat.details(entry)
+def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
+         ) -> dict[str, Any]:
+    if details is None:
+        details = cat.details(entry)
     return {
         "harness": entry.harness, "session": entry.session, "path": entry.path,
         "changed": entry.changed, "size": entry.size, "subagents": entry.subagents,
@@ -392,7 +432,8 @@ def _counted(cat: Catalog, f: _Filters, now: float
 def list_sessions(cat: Catalog | None = None, *, recent_s: float,
                   now: float | None = None, harness: str | None = None,
                   since: float | None = None, until: float | None = None,
-                  work_dir: str | None = None, find: str | None = None) -> dict[str, Any]:
+                  work_dir: str | None = None, find: str | None = None,
+                  project: str | None = None, for_paths: Any = None) -> dict[str, Any]:
     """The list: its counts and its groups, with the first rows of each (see the module).
 
     `cat` is the catalog to read through (the process's own when None); `now` is the time
@@ -434,7 +475,7 @@ def list_sessions(cat: Catalog | None = None, *, recent_s: float,
 
     Raises ValueError for a filter that is not one."""
     cat = _catalog(cat)
-    f = _filters(harness, since, until, work_dir, find)
+    f = _filters(harness, since, until, work_dir, find, project, for_paths)
     now = _now(now)
     cutoff = _cutoff(now, recent_s)
     answer, entries = _counted(cat, f, now)
@@ -491,7 +532,8 @@ def more_sessions(cat: Catalog | None = None, *, group: str, recent_s: float,
                   kind: str | None = None, before: str | None = None,
                   now: float | None = None, harness: str | None = None,
                   since: float | None = None, until: float | None = None,
-                  work_dir: str | None = None, find: str | None = None) -> dict[str, Any]:
+                  work_dir: str | None = None, find: str | None = None,
+                  project: str | None = None, for_paths: Any = None) -> dict[str, Any]:
     """The next rows of a group of the list, under the same filters.
 
     `group` is `recent`, `found`, a day's key (`YYYY-MM-DD`, or `undated`) or `earlier`.
@@ -510,7 +552,7 @@ def more_sessions(cat: Catalog | None = None, *, group: str, recent_s: float,
     Raises ValueError for a `before` that does not parse, a group or kind that is not
     one, `found` without `find`, and any other group with it."""
     cat = _catalog(cat)
-    f = _filters(harness, since, until, work_dir, find)
+    f = _filters(harness, since, until, work_dir, find, project, for_paths)
     if before is not None:
         parse_position(before)
     if kind is not None and kind not in (MAIN, PROGRAM):
@@ -556,7 +598,8 @@ def more_sessions(cat: Catalog | None = None, *, group: str, recent_s: float,
 
 def list_work_dirs(cat: Catalog | None = None, *, harness: str | None = None,
                  since: float | None = None, until: float | None = None,
-                 find: str | None = None, limit: int = WORK_DIRS_MAX) -> dict[str, Any]:
+                 find: str | None = None, limit: int = WORK_DIRS_MAX,
+                 project: str | None = None, for_paths: Any = None) -> dict[str, Any]:
     """The folders the sessions under the filters ran in: `{folders, more}`.
 
     `folders` is `{folder, count, changed}` per folder, `count` its sessions of both
@@ -567,7 +610,20 @@ def list_work_dirs(cat: Catalog | None = None, *, harness: str | None = None,
 
     Raises ValueError for a filter that is not one."""
     cat = _catalog(cat)
-    f = _filters(harness, since, until, None, find)
+    f = _filters(harness, since, until, None, find, project, for_paths)
+    counts, newest = _work_dir_counts(cat, f)
+    order = sorted(counts, key=lambda where: (-newest.get(where, -1), where))
+    return {"folders": [{"folder": where, "count": counts[where],
+                         "changed": (newest[where] / 1_000_000_000
+                                     if where in newest else None)}
+                        for where in order[:limit]],
+            "more": max(0, len(order) - limit)}
+
+
+def _work_dir_counts(cat: Catalog, f: _Filters) -> tuple[Counter[str], dict[str, int]]:
+    """How many sessions under the filters (all but the folder) ran in each folder, and
+    the newest change among them in nanoseconds, by folder. A session whose head names
+    no folder is in neither."""
     gathered = cat.gather()
     cat.read_heads()
     entries = _of(_pool(cat, gathered, f, work_dir=False), f.harness)
@@ -581,12 +637,57 @@ def list_work_dirs(cat: Catalog | None = None, *, harness: str | None = None,
         counts[where] += 1
         if entry.changed_ns is not None and entry.changed_ns > newest.get(where, -1):
             newest[where] = entry.changed_ns
-    order = sorted(counts, key=lambda where: (-newest.get(where, -1), where))
-    return {"folders": [{"folder": where, "count": counts[where],
-                         "changed": (newest[where] / 1_000_000_000
-                                     if where in newest else None)}
-                        for where in order[:limit]],
-            "more": max(0, len(order) - limit)}
+    return counts, newest
+
+
+def list_projects(cat: Catalog | None = None, *, for_paths: Any,
+                  harness: str | None = None, since: float | None = None,
+                  until: float | None = None, find: str | None = None,
+                  project: str | None = None) -> list[dict[str, Any]]:
+    """The projects the sessions under the filters ran in: `{key, count, changed}` for
+    each project that holds the folder of one of them, `count` its sessions of both
+    kinds and `changed` the newest change among them (None when none has one), newest
+    first, then by key. Every such project is listed.
+
+    `for_paths` is projects' read API's, as `fold_projects` takes it: this module never
+    decides which project holds a folder. It is called once over the distinct folders,
+    and once more for the `project` filter. A session whose head names no folder is in
+    no project. Reads every session's head not read yet.
+
+    Raises ValueError for a filter that is not one, and whatever `for_paths` raises."""
+    cat = _catalog(cat)
+    f = _filters(harness, since, until, None, find, project,
+                 for_paths if project is not None else None)
+    counts, newest = _work_dir_counts(cat, f)
+    keys = for_paths(sorted(counts)) if counts else {}
+    held: Counter[str] = Counter()
+    held_newest: dict[str, int] = {}
+    for where, n in counts.items():
+        key = keys.get(where)
+        if key is None:
+            continue
+        held[key] += n
+        if where in newest and newest[where] > held_newest.get(key, -1):
+            held_newest[key] = newest[where]
+    order = sorted(held, key=lambda key: (-held_newest.get(key, -1), key))
+    return [{"key": key, "count": held[key],
+             "changed": (held_newest[key] / 1_000_000_000
+                         if key in held_newest else None)}
+            for key in order]
+
+
+def projects_of(rows: Sequence[dict[str, Any]], for_paths: Any) -> list[str | None]:
+    """For each of `rows` (a list's rows, each with its `folder`), the key of the project
+    that holds its folder, in the rows' order: None for a row whose folder was not read
+    and for one no project holds. A folder is asked for without the slashes at its end,
+    as the `folder` filter compares it. `for_paths` (projects' read API's) is called once
+    over the distinct folders, and not at all when no row has one.
+
+    Raises whatever `for_paths` raises."""
+    wheres = [_work_dir(row.get("folder")) for row in rows]
+    asked = sorted({where for where in wheres if where})
+    keys = for_paths(asked) if asked else {}
+    return [keys.get(where) if where else None for where in wheres]
 
 
 def claim(entry: Entry) -> str:
@@ -813,6 +914,17 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
       again and the folder to run it in; `folder` is None where the command runs
       anywhere. None for a harness with no command, and for one whose command must be
       run in the session's folder when that folder was not read.
+    * `prompts`: how many messages of the whole session its record says a person wrote
+      (`writer` gives `person`). It is read with the row's `prompt`, so it is None where
+      `prompt` is not read: every Codex and OpenCode session, whose records carry no
+      such mark, and a session a program started; and where the read failed. The
+      catalog keeps the count with the offset it was counted to, and reads a grown file
+      on from there (`catalog`, "The prompt's read").
+    * `start_hooks`: the hook records before the session's first turn, oldest first,
+      each `{time, event, label, outcome, text, text_bytes, truncated, unknown}` as a
+      window's hook row has them (`Catalog.start_hooks`). None for a Codex or an
+      OpenCode session, since hook records are read from Claude Code only, and when
+      the read failed.
 
     None when the catalog holds no such main session."""
     cat = _catalog(cat)
@@ -821,7 +933,10 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
                   if e.harness == harness and e.session == session), None)
     if entry is None:
         return None
-    row = _row(cat, entry, cutoff)
+    details = cat.details(entry)
+    row = _row(cat, entry, cutoff, details)
+    row["prompts"] = details.prompts
+    row["start_hooks"] = cat.start_hooks(entry)
     row["reply"] = _reply(entry)
     listing = subagents(entry.listed)
     if listing.state in (LISTED, NONE):
@@ -985,6 +1100,7 @@ __all__ = ["RECENT_ROWS", "DAY_ROWS", "FOUND_ROWS", "MORE_ROWS", "EARLIER_SESSIO
            "SUBAGENTS_MAX", "FACTS_MAX", "FIND_MIN", "claim", "fold_projects",
            "RECENT", "FOUND", "EARLIER", "UNDATED", "MAIN", "PROGRAM", "position",
            "parse_position", "local_day", "list_sessions", "newest_sessions",
-           "more_sessions", "list_work_dirs", "open_session", "name_sessions",
+           "more_sessions", "list_work_dirs", "list_projects", "projects_of",
+           "open_session", "name_sessions",
            "sessions_list", "sessions_more", "sessions_newest", "session_dirs",
            "session_opened", "session_facts"]

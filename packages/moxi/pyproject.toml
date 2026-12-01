@@ -1,6 +1,6 @@
 [project]
 name = "moxi"
-version = "0.1.11"
+version = "0.1.13"
 description = "Moxi's core: the names, paths, config and module discovery every Moxi module shares, and the moxi command"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,8 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
@@ -19,7 +21,9 @@ classifiers = [
 ]
 # The core declares no extras. psutil reads a process's start time, imported only inside
 # the function that needs it. The Windows folders come from the shell through ctypes.
-dependencies = ["psutil>=5.9"]
+# tzdata is the zone database on Windows, which has none of its own for Python; it is a
+# dependency, not vendored, so a new IANA release reaches a machine without a new core.
+dependencies = ["psutil>=5.9", "tzdata>=2024.1; sys_platform == 'win32'"]
 
 # Only the core declares this script, and no other: `uv tool install moxi` puts the
 # umbrella on PATH, and `moxi install <module>` adds modules beside it.

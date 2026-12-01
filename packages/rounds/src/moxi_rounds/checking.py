@@ -15,7 +15,8 @@ do not count. A run of one step is never read for another.
 
 **A queue project's check** (`land = "queue"`) is the repo's `check.scoped` command,
 `{base}` filled in with the merge-base of `T` and the target's head: the check of the
-packages the build touched and their dependents. It pushes nothing and reads no CI.
+packages the build touched; the candidate's CI run adds every package that depends on
+them. It pushes nothing and reads no CI.
 `--full` runs the repo's `check.command` there instead, as in any other project, and
 records it; `land` is neither read for it nor changed. The step is met at `T` by the
 newest run passing with either argv as the settings give it now (`steps.Seen.check`,
@@ -27,18 +28,23 @@ forward, so the record stays good while the build waits in the queue.
 **The command line** is split as a shell would split it and run with no shell; a step of
 the user's own gives its words as a list. Each word may hold the placeholders `{round}`, `{stage}`, `{repo}`, `{root}`, `{branch}`, `{tip}`
 and `{into}`, filled in for the build (`fill`); any other text in braces is left as it is.
+The repo's check and `ci.local` may also hold `{memory_mib}`, filled in as their words are
+read with their own table's `memory_mib` (`settings.fill_memory`), and left as written
+where that table declares none.
 
 **The run** (`check`), through the write path, with the round's lock held only to read
 and to append:
 
 1. Under the lock: the build of the stage is open; its repo declares a check, or the
-   round's flow has the command step named; its worktree was made on this machine and is there, has the build's branch checked out
+   round's flow has the command step named; the build has no open finding; its
+   worktree was made on this machine and is there, has the build's branch checked out
    and holds nothing uncommitted; its scratch folder is there; the build has work (it
    reads `building` or `merged`); no commit from the tip not on the target's head holds
    a private file of the repo (finish's gate 11, `private_files.held`). The tip `T` is
    read then, with the merge-base of `T`
    and the target's head. Any of these that does not hold refuses the verb, having run
-   nothing.
+   nothing. With repo's optional interface 2 available, a repo that registers commit
+   proof must also prove every commit from the target's head through `T`.
 2. With the round's lock released, the machine's check lock is taken (below), and the
    argv runs in the worktree, stdin closed, with the caller's environment less every
    `GIT_` variable, its stdout and stderr written straight to `check-<n>.log` in the
@@ -46,35 +52,63 @@ and to append:
    when given, else the check's or the step's own `timeout_s`, else
    `DEFAULT_TIMEOUT_S`, the run's whole process group gets SIGINT, the signal test
    runners stop cleanly on, and `GRACE_S` later SIGKILL (on Windows the tree is ended
-   at once). The limit counts the run only, never the wait for the lock.
+   at once). A check-lock wait refuses after `check_line.STALL_S` seconds without line
+   progress and names what it waited for. Each removed ticket and each holder or run
+   change restarts that clock, so a moving line has no total wait limit.
 3. Under the lock again: the tip must still be `T` and the worktree still clean, so the
    commit recorded is what ran. If either changed, nothing is recorded and the verb says
    so. Otherwise `check.ran` is appended with the stage, the step, `T`, the merge-base,
    the argv as it ran, the exit code (None for a run ended at its time limit), the
    duration in seconds and the output file, each path under the home folder written
-   as `places.contract_home` gives it.
+   as `places.contract_home` gives it, and `first_commit_at`, when the build's first
+   commit past its base was committed (`first_commit_at`), where git gives it.
 
 A run the caller interrupts records nothing: the interrupt ends the run's tree and the
 verb before its append.
 
-**The check lock.** One run at a time on this machine, across every repo and round, so
-builds of parallel rounds don't run whole test suites side by side: each run, the
-local part of a check by CI and a command step's included, holds an exclusive lock on
-`check.lock` in rounds' folder of lock files (`lock_file`) from just before its command
-starts until it ends, however it ends. The lock is the process's, so the system frees
-it when the verb dies, and the command does not inherit it. Runs take it in the order
-they asked for it: each takes a ticket in the lock's line and tries the lock only once
-no live ticket is ahead of it (`check_line`), and the run that holds it keeps a holder
-record naming its round, stage, step, repo and output file, which the doctor's check
-lock row reads. A run that must wait says once who holds the lock and how many are
-ahead of it, then says how long it waited; with `wait=False` (`--no-wait`) it takes the
-lock only when it is free and no ticket waits, and is refused at once otherwise, naming
-the holder and the number waiting, with nothing run or recorded. A wait that a tip
+**The check lock.** At most `check_lock.at_once` runs at a time on this machine (one by
+default), across every repo and round, so builds of parallel rounds don't run whole test
+suites side by side past what memory holds: each run, the local part of a check by CI and
+a command step's included, holds a place of the machine's check lock (`check_line.slot`)
+from just before its command starts until everything the command started has ended,
+however it ends; a check's or a command step's run holds it until its `check.ran` is
+appended, or refused, too. The place's lock is the process's, so the system frees it when the verb
+dies, and the command does not inherit it. Runs take places in the order they asked for
+them: each takes a ticket in the lock's line and tries only once no live ticket is ahead
+of it. A run starts beside others only when its command's table (the check, or
+`ci.local`) and every holder declare `memory_mib` and the free memory covers the need;
+a command step of the user's own declares none, so it runs only alone. The run that holds
+a place keeps a holder record naming its round, stage, step, repo, output file, the
+place, its `memory_mib` and its command's tag and first process, which the doctor's
+check lock row reads. The command runs with that tag (`moxi.proc.run`'s `tag`,
+`on_start` and `end_leftovers`): its process group and every process carrying the tag
+are ended before the place is let go, so a place whose rounds process died stays taken
+while its command still runs. A run that must wait says once why, and again when the
+reason changes, then where it got in; with `wait=False` (`--no-wait`) it takes a place
+only when no ticket waits and one can be taken now, and is refused at once otherwise,
+naming the holders, the number waiting and, when memory is short, the reading and the
+need, with nothing run or recorded. The record of a run names its place (`check_lock`)
+and, for one started beside others, the reading and the need it met. A wait that a tip
 moved during is caught by step 3.
+
+**Lanes.** A project may send its check to lanes, other machines its
+`[projects.<key>.lanes.<name>]` tables name (`sending`). Only a run of the repo's check
+as this machine would run it may go: the scoped check and `--full` in a queue project,
+`--full` in a project with CI, the declared check in any other; a check by CI and a
+command step of the user's own run here. Such a run chooses where it runs before it
+takes any place here (`_choose`): here when a place is free now, else the first lane, in
+the project's order, that takes it now, else here, waiting in line. `urgent` asks no
+lane; `lane` sends it to that lane, waiting in that machine's line. A run on a lane runs
+the lane's words (`lane_words`), holds no place here, and is recorded with `lane`,
+`lane_host` and `lane_check_lock` in place of `check_lock`, its argv filled with this
+machine's root. The gate compares it with the words that lane's table gives now, picked
+by the newest run's `lane` (`run_lane`, `argv_now`): a run on a lane the project no
+longer names counts for nothing.
 """
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shlex
@@ -85,10 +119,10 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import files, proc
+from moxi import proc
 
-from . import (builds, check_line, findings, flows, folders, gitreads, open_builds,
-               paths, places, write)
+from . import (builds, check_line, findings, flows, folders, gitreads, log, open_builds,
+               paths, places, proof_gate, report_block, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -98,7 +132,9 @@ from .gitreads import Git, GitError
 CHECK = "check"
 #: The record of a run.
 RAN = "check.ran"
-#: What a command line's words may hold, each filled in for the build.
+#: What a command line's words may hold, each filled in for the build. `{base}` is not
+#: one: the lander fills it separately for `ci.local`; a build's own `ci.local` run
+#: through `fill` leaves it as written.
 PLACEHOLDERS = ("round", "stage", "repo", "root", "branch", "tip", "into")
 #: The states of a build that has work: what a check runs on.
 WITH_WORK = (builds.BUILDING, builds.MERGED)
@@ -129,13 +165,42 @@ def fill(words: Sequence[str], values: Mapping[str, str]) -> list[str]:
     return [_PLACEHOLDER.sub(one, str(word)) for word in words]
 
 
-def declared(settings, repo: str) -> list[str] | None:
+def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
     """The words of the repo's declared check, split as a shell would, with their
-    placeholders as written; None when the repo declares no check."""
+    placeholders as written but `{memory_mib}`, filled from the check's own
+    `memory_mib` where it declares one; None when the repo declares no check. With
+    `lane`, the words that lane runs (`lane_words`), None when the project names no
+    such lane."""
     found = own.build_setting(settings, repo, "check")
     if not isinstance(found, Mapping) or not isinstance(found.get("command"), str):
         return None
-    return shlex.split(found["command"])
+    if lane is not None:
+        return lane_words(settings, repo, lane, "command")
+    return own.fill_memory(shlex.split(found["command"]), found)
+
+
+def lane_words(settings, repo: str, lane: str, key: str) -> list[str] | None:
+    """The words the check's `key` (`command` or `scoped`) runs on the lane `lane`: the
+    project's lane table's own, else the project's, split as a shell would, with
+    `{memory_mib}` filled from the lane table's `memory_mib`, else the check's own, else
+    kept as written. None when the project names no such lane or has no such words."""
+    check = own.build_setting(settings, repo, "check")
+    used = own.project_lanes(settings, repo).get(lane)
+    if used is None or not isinstance(check, Mapping):
+        return None
+    text = used.get(key) if isinstance(used.get(key), str) else check.get(key)
+    if not isinstance(text, str):
+        return None
+    return own.fill_memory(own.fill_memory(shlex.split(text), used), check)
+
+
+def lane_memory_mib(settings, repo: str, lane: str) -> int | None:
+    """What one run of the check on the lane `lane` holds at most: the project's lane
+    table's `memory_mib`, else the check's own; None when neither declares one."""
+    used = own.project_lanes(settings, repo).get(lane)
+    found = own.memory_mib(used)
+    return found if found is not None else own.memory_mib(
+        own.build_setting(settings, repo, "check"))
 
 
 def values(name: str, build: builds.Build, *, root: str | os.PathLike,
@@ -151,14 +216,18 @@ def queued(settings, repo: str) -> bool:
     return own.build_setting(settings, repo, "land") == own.LAND_QUEUE
 
 
-def scoped(settings, repo: str) -> list[str] | None:
+def scoped(settings, repo: str, lane: str | None = None) -> list[str] | None:
     """The words of a queue project's `check.scoped`, placeholders and `{base}` as
-    written; None when the repo is no queue project or names no scoped command."""
+    written but `{memory_mib}`, filled as `declared` fills it; None when the repo is no
+    queue project or names no scoped command. With `lane`, the words that lane runs
+    (`lane_words`)."""
     found = own.build_setting(settings, repo, "check")
     if not queued(settings, repo) or not isinstance(found, Mapping) or not isinstance(
             found.get("scoped"), str):
         return None
-    return shlex.split(found["scoped"])
+    if lane is not None:
+        return lane_words(settings, repo, lane, "scoped")
+    return own.fill_memory(shlex.split(found["scoped"]), found)
 
 
 def fill_base(words: Sequence[str], base: str | None) -> list[str]:
@@ -173,10 +242,14 @@ def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLik
     """The argv the repo's check gives now for the build at `tip`, placeholders filled;
     None when the repo declares no check. In a queue project it is the scoped command,
     `{base}` filled in with the newest run's own merge-base when that run is at `tip`
-    and `state` is given, else with the merge-base git reads now."""
-    words = scoped(settings, build.repo) or declared(settings, build.repo)
+    and `state` is given, else with the merge-base git reads now. With `state`, the
+    words are picked by the newest run's `lane` (`run_lane`): that lane's words when the
+    project still names it, and an empty argv, which no run passes, when it names a lane
+    the project no longer names."""
+    lane = run_lane(state, build.stage)
+    words = scoped(settings, build.repo, lane) or declared(settings, build.repo, lane)
     if words is None:
-        return None
+        return None if lane is None or declared(settings, build.repo) is None else []
     filled = fill(words, values(name, build, root=root, tip=tip))
     if not queued(settings, build.repo):
         return filled
@@ -186,6 +259,14 @@ def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLik
     target_head = Git(root).branch(build.target)
     bases = () if target_head is None else Git(root).merge_bases(tip, target_head)
     return fill_base(filled, bases[0] if len(bases) == 1 else None)
+
+
+def run_lane(state: states.State | None, stage: str) -> str | None:
+    """The lane the newest run of the stage's check ran on; None when it ran on this
+    machine, or with no run or no `state`."""
+    run = None if state is None else newest(state, stage, CHECK)
+    lane = None if run is None else run.get("lane")
+    return lane if isinstance(lane, str) else None
 
 
 def runs(state: states.State, stage: str, step: str) -> list[dict]:
@@ -219,9 +300,14 @@ def why_not(state: states.State, stage: str, step: str, *, tip: str,
         code = run.get("exit_code")
         how = "was ended at its time limit" if code is None else f"exited {code}"
         return f"the newest run of {step} for {stage}, at {tip[:12]}, {how}"
+    lane = run.get("lane")
+    on = f" on lane {lane}" if lane else ""
+    if lane and not argv:
+        return (f"the newest run of {step} for {stage} passed at {tip[:12]} on lane "
+                f"{lane}, which the project no longer sends checks to")
     if _words(run.get("argv") or ()) != _words(argv):
-        return (f"the newest run of {step} for {stage} passed at {tip[:12]}, but ran "
-                f"{shlex.join(run.get('argv') or ())}, and the command is now "
+        return (f"the newest run of {step} for {stage} passed at {tip[:12]}{on}, but ran "
+                f"{shlex.join(run.get('argv') or ())}, and the command{on} is now "
                 f"{shlex.join(argv)}")
     return None
 
@@ -242,6 +328,24 @@ def passes(state: states.State, stage: str, step: str, *, tip: str,
            argv: Sequence[str]) -> bool:
     """Whether the newest run of `step` for the stage passed at `tip` with `argv`."""
     return why_not(state, stage, step, tip=tip, argv=argv) is None
+
+
+def finding_waits(state: states.State, build: builds.Build, *, name: str
+                  ) -> tuple[Unmet, ...]:
+    """What an open finding of `build` makes its check wait for."""
+    found = []
+    for finding in findings.of_build(state, build):
+        if not finding.open:
+            continue
+        if finding.severity in (report_block.MINOR, report_block.NOTE):
+            fix = (f"if a commit fixed it: moxi rounds mark {name} {finding.key} "
+                   "--fixed --commit SHA --no-behaviour-change")
+        else:
+            fix = ("have a checker re-check it and record the report: "
+                   f"moxi rounds verdict {name} <your report>")
+        found.append(Unmet(
+            f"finding {finding.key}: {finding.severity}, open: {finding.text}", fix))
+    return tuple(found)
 
 
 # -- what is read of a build -------------------------------------------------------------
@@ -268,6 +372,46 @@ def report_steps(state: states.State) -> tuple[str, ...]:
     in the flow's order."""
     return tuple(str(entry.get("step")) for entry in state.steps
                  if flows.is_user_step(entry) and entry.get("does") == flows.REPORT)
+
+
+def first_commit_at(git: Git, base: str | None, head: str | None) -> str | None:
+    """When the first commit of a build cut at `base` was committed, as the log writes
+    a time: the committer date of the oldest commit on the first-parent line from
+    `head` past `base` (`Git.oldest_past`). None with no such commit, or where git can't
+    read it."""
+    if not base or not head:
+        return None
+    try:
+        first = git.oldest_past(base, head)
+        return None if first is None else log.stamp(git.committed_at(first))
+    except GitError:
+        return None
+
+
+def committed_stamp(git: Git, commit: str | None) -> str | None:
+    """When `commit` was committed, as the log writes a time; None where git can't
+    read it."""
+    if not gitreads.is_id(commit):
+        return None
+    try:
+        return log.stamp(git.committed_at(commit))
+    except GitError:
+        return None
+
+
+def check_from_at(state: states.State, build: builds.Build, git: Git,
+                  head: str | None) -> str | None:
+    """When the first commit after the newest check run at an older tip was made.
+    None with no such run or where git cannot name that commit."""
+    from . import ci
+
+    recorded = [event for step in (CHECK, ci.LOCAL)
+                for event in runs(state, build.stage, step)
+                if event.get("commit") != head]
+    if not recorded:
+        return None
+    recorded.sort(key=lambda event: event.get("n", 0))
+    return first_commit_at(git, recorded[-1].get("commit"), head)
 
 
 def commission_of(state: states.State, build: builds.Build) -> dict:
@@ -356,6 +500,9 @@ def seen_of(state: states.State, name: str, *, settings,
                                              head=head, settings=settings, step=step)
                         for step in report_steps(state)}
             private = _private_held(settings, build, commissioned, Git(root), head)
+            first_at = first_commit_at(Git(root), build.base, head)
+            head_at = committed_stamp(Git(root), head)
+            check_at = check_from_at(state, build, Git(root), head)
         except RoundsError as exc:
             found[build.stage] = steps.Seen(problem=Unmet(
                 f"{build.stage} can't be read from git: {exc.reason}",
@@ -370,26 +517,33 @@ def seen_of(state: states.State, name: str, *, settings,
             check=None if argv is None and declared(settings, build.repo) is None
             else tuple(argv or ()),
             values=None if head is None else values(name, build, root=root, tip=head),
-            full_check=_full_check(settings, name, build, root=root, tip=head),
+            full_check=_full_check(settings, name, build, root=root, tip=head,
+                                   state=state),
             ci=(None if queued(settings, build.repo)
                 else _ci_now(settings, build, name=name, root=root, tip=head)),
             head=head, since=since, drift=moved, reported=reported,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
+            has_generated_files=own.generated_files(settings, build.repo) is not None,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
-            shares=tuple(now.shares), ratify=ratify, private=private)
+            shares=tuple(now.shares), ratify=ratify, private=private,
+            first_commit_at=first_at, head_at=head_at, check_from_at=check_at)
     return found
 
 
 def _full_check(settings, name: str, build: builds.Build, *, root,
-                tip: str | None) -> tuple[str, ...] | None:
+                tip: str | None, state: states.State | None = None
+                ) -> tuple[str, ...] | None:
     """In a queue project, the argv the repo's `check.command` gives now at `tip`, which
-    meets the check step as the scoped argv does; None elsewhere, or with no tip or no
-    such command."""
-    words = declared(settings, build.repo)
-    if tip is None or words is None or not queued(settings, build.repo):
+    meets the check step as the scoped argv does, picked by the newest run's lane as
+    `argv_now` picks it; None elsewhere, or with no tip or no such command."""
+    if tip is None or declared(settings, build.repo) is None or not queued(
+            settings, build.repo):
         return None
+    words = declared(settings, build.repo, run_lane(state, build.stage))
+    if words is None:
+        return ()
     return tuple(fill(words, values(name, build, root=root, tip=tip)))
 
 
@@ -455,7 +609,8 @@ class Ran:
     as, the `commit` (the tip), its `merge_base` with the target's head, the `argv`,
     the `exit_code` (None when the run was ended at its time limit), the run's
     `duration_s`, the `output` file, the `event` written and the after-append
-    callbacks that `failed`."""
+    callbacks that `failed`; for a run on a lane, the `lane`'s name and the name its
+    machine gave (`lane_host`)."""
 
     name: str
     stage: str
@@ -468,6 +623,8 @@ class Ran:
     output: Path
     event: dict
     failed: tuple = ()
+    lane: str | None = None
+    lane_host: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -488,17 +645,63 @@ class _Look:
     ci: object = None
     local_argv: list[str] | None = None
     local_due: bool = False
+    first_commit_at: str | None = None
+    memory_mib: int | None = None
+    full: bool = False
+    given_timeout_s: float | None = None
+    own_timeout_s: float | None = None
+    into_head: str | None = None
+    brought: object = None
+    lanes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _OnLane:
+    """Where a run on a lane held its place: the `lane`'s name, the far machine's name
+    (`host`) and the place of its check lock (`check_lock`); and the `argv` the run's
+    record holds, the lane's words filled with this machine's root."""
+
+    lane: str
+    host: str
+    check_lock: int | None
+    argv: tuple[str, ...]
+
+    def fields(self) -> dict:
+        return {"lane": self.lane, "lane_host": self.host,
+                "lane_check_lock": self.check_lock}
 
 
 def lock_file(env=None) -> Path:
-    """The machine's check lock, STATE/rounds/locks/check.lock."""
+    """The machine's check lock's first place, STATE/rounds/locks/check.lock; the k-th is
+    `check-<k>.lock` beside it (`check_line.slot_path`)."""
     return paths.locks_dir(env) / LOCK_FILE
+
+
+def lock_setting(settings, key: str) -> int:
+    """The machine's `check_lock.<key>` as the settings give it: `at_once` or
+    `need_mib`, their defaults where the settings hold no such key."""
+    try:
+        return int(settings[f"check_lock.{key}"])
+    except (KeyError, TypeError):
+        return 1 if key == "at_once" else 0
+
+
+def lock_fields(taken: check_line.Taken) -> dict:
+    """What a run's record says of the check lock's place it held: `check_lock`, and for
+    a run started beside others the `available_mib` and `need_mib` read when it took
+    it."""
+    found: dict = {"check_lock": taken.k}
+    if taken.beside:
+        found.update(available_mib=taken.decision.available_mib,
+                     need_mib=taken.decision.need_mib)
+    return found
 
 
 def check(name: str, stage: str, *, by: str, step: str | None = None,
           full: bool = False, timeout_s: float | None = None, settings=None,
           wait_s: float = write.WAIT_S, at: str | None = None,
-          env=None, wait: bool = True, say=None) -> Ran | CiChecked:
+          env=None, wait: bool = True, say=None, urgent: bool = False,
+          lane: str | None = None) -> Ran | CiChecked:
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
     and record the run; with `step`, run that command step of the user's own instead,
     and record the run under its name. In a repo that declares `ci`, with neither
@@ -509,8 +712,18 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     whether to wait for the machine's check lock while another run holds it; `say`
     gets the lines that say who holds it and how long the wait was.
 
+    A run of the repo's check that may go to a lane (`_lanes_look`), in a project that names
+    lanes, chooses where it runs before it takes any place here: here when a place is
+    free now; else the first of the project's lanes, in its order, that takes the run
+    now (`sending.send`, not waiting), each lane that is busy, can't be reached or isn't
+    ready said to `say` and passed over; else here, waiting in line as with no lane, or
+    refused with `wait` false. `urgent` keeps it here and asks no lane; `lane` sends it to
+    that lane, waiting in its line unless `wait` is false, and refuses it, with nothing
+    recorded, when that lane gives no result. A run on a lane holds no place here.
+
     Raises `BadArgument` for no stage, a time limit that is not above 0, `step` with
-    `full`, and a `step` whose name no step of the user's own can have; what
+    `full`, `urgent` with `lane`, `step` with `lane`, and a `step` whose name no step of
+    the user's own can have; what
     `folders.home` raises for a round that can't be found; and `Refused` with every
     condition that does not hold before the run, with a refused push, with what
     changed during the run, with the check lock held and `wait` false, or with a
@@ -526,6 +739,13 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     if full and step is not None:
         raise BadArgument("--full runs the repo's check, and --step a step of your own",
                           "give one of them")
+    if urgent and lane is not None:
+        raise BadArgument("--urgent keeps the check on this machine, and --lane sends it "
+                          "to another", "give one of them")
+    if step is not None and lane is not None:
+        raise BadArgument("a command step of your own runs here: its words come from the "
+                          "round's flow and may read this machine's state",
+                          "leave --lane out")
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -536,12 +756,17 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     def look(view) -> _Look:
         if id(view) not in looked:
-            looked[id(view)] = _look(view, name=name, stage=stage, step=step,
-                                     settings=settings, again=again, timeout_s=timeout_s,
-                                     by_ci=step is None and not full, full=full)
+            found = _look(view, name=name, stage=stage, step=step,
+                          settings=settings, again=again, timeout_s=timeout_s,
+                          by_ci=step is None and not full, full=full)
+            if step is None:
+                _lanes_look(found, settings, lane=lane, urgent=urgent, again=again)
+            looked[id(view)] = found
         return looked[id(view)]
 
-    held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as)
+    held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
+                 at_once=lock_setting(settings, "at_once"),
+                 need_mib=lock_setting(settings, "need_mib"))
 
     def act(view):
         found = look(view)
@@ -549,10 +774,15 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             return _by_ci(found, again=again, held=held)
         where = ("the check's command in the settings" if step is None
                  else f"the argv of the step {step} in the round's flow")
-        return _run(found, found.argv, found.timeout_s, f"fix {where}, then {again}",
-                    held=held)
+        fix = f"fix {where}, then {again}"
+        if found.lanes:
+            return _choose(found, fix, held=held, keep=keep, settings=settings,
+                           lane=lane)
+        return _run(found, found.argv, found.timeout_s, fix,
+                    held=held, memory_mib=found.memory_mib, keep=keep)
 
     first: list[_Look] = []
+    ran_argv: list = []
 
     def event(view, result):
         before = first[0]
@@ -561,12 +791,17 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             raise Refused(moved)
         if before.ci is not None:
             return _ci_entries(before, result, stage=stage, name=name)
-        code, duration_s, output = result
+        code, duration_s, output, taken = result
+        on_lane = isinstance(taken, _OnLane)
+        argv = taken.argv if on_lane else before.argv
+        ran_argv.append(argv)
         return write.Entry(RAN, {
             "stage": stage, "step": run_as, "commit": before.tip,
-            "merge_base": before.merge_base, "argv": recorded_argv(before.argv),
+            "merge_base": before.merge_base, "argv": recorded_argv(argv),
             "exit_code": code, "duration_s": duration_s,
-            "output": places.contract_home(output)})
+            "output": places.contract_home(output),
+            **(taken.fields() if on_lane else lock_fields(taken)),
+            **_first_at(before)})
 
     def gate_and_keep(view):
         found = look(view)
@@ -574,26 +809,30 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             first.append(found)
         return found.unmet
 
-    written = write.record(
-        write.Where(home.project, home.rounds_dir, slug), by=by,
-        gates=[gate_and_keep],
-        act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
+    # The place a run takes is let go only once its record is appended or refused.
+    with ExitStack() as keep:
+        written = write.record(
+            write.Where(home.project, home.rounds_dir, slug), by=by,
+            gates=[gate_and_keep],
+            act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
     if first[0].ci is not None:
         return _ci_checked(first[0], written, name=name, stage=stage)
     one = written.events[-1]
     return Ran(name=name, stage=stage, step=run_as, commit=one["commit"],
-               merge_base=one["merge_base"], argv=tuple(first[0].argv),
+               merge_base=one["merge_base"], argv=tuple(ran_argv[-1]),
                exit_code=one["exit_code"], duration_s=one["duration_s"],
                output=Path(places.expand_home(one["output"])), event=one,
-               failed=written.failed)
+               failed=written.failed, lane=one.get("lane"), lane_host=one.get("lane_host"))
 
 
 @dataclass(frozen=True)
 class _Held:
     """How a run takes the machine's check lock: whether it `wait`s, the `say` that
     gets the waiting lines, the command that runs the check `again`, the `env` the lock
-    file's place is read from, and the round (`name`) and `step` its ticket and holder
-    record name."""
+    file's place is read from, the round (`name`) and `step` its ticket and holder
+    record name, how many runs may hold it `at_once` and the free memory a run beside
+    others needs (`need_mib`, 0 for the sum), and the free-memory reader (`available`,
+    `check_line.available_mib` when None)."""
 
     wait: bool = True
     say: object = None
@@ -601,97 +840,160 @@ class _Held:
     env: object = None
     name: str = ""
     step: str = ""
+    at_once: int = 1
+    need_mib: int = 0
+    available: object = None
 
 
 @contextmanager
-def _check_lock(held: _Held, found: _Look) -> Iterator[Path]:
-    """Hold the machine's check lock for the block, taken in the order the runs asked
-    for it (`check_line`), or refused at once where `held.wait` is false and the lock
-    is held or a run waits for it. The block gets the lock file's path, to name its
-    output in the holder record (`check_line.update_holder`)."""
+def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
+                now: bool = False) -> Iterator[check_line.Taken]:
+    """Hold a place of the machine's check lock for the block, taken in the order the
+    runs asked for it (`check_line.slot`), or refused at once where `held.wait` is false
+    and no place can be taken now. `memory_mib` is what the run declares it holds at
+    most. With `now`, it takes a place only when one can be taken now, and raises
+    `check_line.NotFree` otherwise, having taken nothing. The block gets the place
+    taken, to name its output and its command in the holder record
+    (`check_line.update_holder`, `check_line.name_first`)."""
     path = lock_file(held.env)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    say = held.say or (lambda _line: None)
     build = found.build
     fields = {**check_line.me(), "round": held.name,
               "stage": None if build is None else build.stage, "step": held.step,
               "repo": None if build is None else build.repo}
-    with ExitStack() as stack:
-        if not held.wait:
-            waiting = check_line.remove_dead(path)
-            taken = False
-            if not waiting:
-                try:
-                    stack.enter_context(files.lock(path, timeout_s=0))
-                    taken = True
-                except files.LockTimeout:
-                    pass
-            if not taken:
-                who = check_line.held_by(check_line.holder(path),
-                                         check_line.lock_pid(path))
-                raise Refused([Unmet(
-                    f"another check holds or waits for the machine's check lock {path}: "
-                    f"held by {who}; {len(waiting)} waiting",
-                    f"run it again once those are done: {held.again}, or leave "
-                    "--no-wait out to wait in line")])
-        else:
-            _wait_in_line(stack, path, fields, say)
-        check_line.write_holder(path, fields)
-        try:
-            yield path
-        finally:
-            check_line.remove_holder(path)
-
-
-def _wait_in_line(stack: ExitStack, path: Path, fields: Mapping, say) -> None:
-    """Take a ticket in the check lock's line and wait until it is first and the lock
-    is free, then take the lock into `stack`. The ticket is removed however the wait
-    ends; one a killed waiter leaves is removed by the next poll of another."""
-    ticket = check_line.take(path, fields)
-    started = time.monotonic()
-    said = False
+    if now:
+        with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
+                             need_mib=held.need_mib, wait=False, say=held.say,
+                             available=held.available or check_line.available_mib) as taken:
+            yield taken
+        return
     try:
-        while True:
-            ahead = check_line.remove_dead(path, own=ticket)
-            if not ahead:
-                try:
-                    stack.enter_context(files.lock(path, timeout_s=0))
-                    break
-                except files.LockTimeout:
-                    pass
-            if not said:
-                who = check_line.held_by(check_line.holder(path),
-                                         check_line.lock_pid(path))
-                say(f"waiting for the machine's check lock, held by {who}; "
-                    f"{len(ahead)} ahead of you")
-                said = True
-            time.sleep(check_line.LINE_POLL_S)
-    finally:
-        check_line.leave(path, ticket)
-    if said:
-        say(f"got the check lock after {time.monotonic() - started:.1f} s")
+        with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
+                             need_mib=held.need_mib, wait=held.wait, say=held.say,
+                             available=held.available or check_line.available_mib) as taken:
+            yield taken
+    except check_line.NotFree as exc:
+        fix = (f"run the check again: {held.again}" if exc.timed_out else
+               f"run it again once those are done: {held.again}, or leave --no-wait out "
+               "to wait in line")
+        raise Refused([Unmet(exc.words, fix)]) from None
 
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
-         fix: str, *, held: _Held) -> tuple[int | None, float, Path]:
-    """Run `argv` in the build's worktree, holding the machine's check lock, its
-    output to a new file in the scratch folder: its exit code (None when ended at
-    `timeout_s`), duration and output file. The duration counts the run only."""
-    with _check_lock(held, found) as lock_path:
+         fix: str, *, held: _Held, memory_mib: int | None = None,
+         keep: ExitStack | None = None) -> tuple:
+    """Run `argv` in the build's worktree, holding a place of the machine's check lock,
+    its output to a new file in the scratch folder: its exit code (None when ended at
+    `timeout_s`), duration, output file and the place it held (`check_line.Taken`). The
+    place is taken (`_check_lock`) and the run made under it (`run_held`), with no time
+    between them. With `keep`, the place is held in that stack, let go when the caller
+    closes it, not when the run ends."""
+    with ExitStack() as own_stack:
+        taken = (own_stack if keep is None else keep).enter_context(
+            _check_lock(held, found, memory_mib=memory_mib))
         output = _output_file(found.scratch)
-        check_line.update_holder(lock_path, output=str(output))
-        started = time.monotonic()
+        code, duration_s = run_held(taken, argv, cwd=found.worktree, output=output,
+                                    timeout_s=timeout_s, fix=fix)
+        return code, duration_s, output, taken
+
+
+def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
+            lane: str | None) -> tuple:
+    """Where the run goes, and its run: on `lane` when one is named; else here when a
+    place is free now, else the first of `found.lanes` that takes it now, else here,
+    waiting in line (refused at once where `held.wait` is false). What `_run` gives,
+    with an `_OnLane` in place of the place held for a run on a lane."""
+    from . import sending
+
+    say = held.say or (lambda _line: None)
+    if lane is not None:
         try:
-            done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
-                            cwd=found.worktree, output=output, first_signal="SIGINT",
-                            grace_s=GRACE_S)
-            code: int | None = done.returncode
-        except subprocess.TimeoutExpired:
-            code = None
-        except OSError as exc:
-            raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
-                              f"{found.worktree}: {exc}", fix) from None
-        return code, round(time.monotonic() - started, 3), output
+            return _on_lane(found, lane, settings=settings, wait=held.wait, say=say,
+                            name=held.name)
+        except sending.LaneError as exc:
+            raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
+    try:
+        taken = keep.enter_context(_check_lock(held, found, memory_mib=found.memory_mib,
+                                               now=True))
+    except check_line.NotFree as exc:
+        why = [exc.words]
+    else:
+        output = _output_file(found.scratch)
+        code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
+                                    timeout_s=found.timeout_s, fix=fix)
+        return code, duration_s, output, taken
+    for one in found.lanes:
+        try:
+            return _on_lane(found, one, settings=settings, wait=False, say=say,
+                            name=held.name)
+        except sending.Lost as exc:
+            raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
+        except sending.LaneError as exc:
+            say(f"{exc.reason}; so it is not used for this check")
+            why.append(exc.reason)
+    if not held.wait:
+        raise Refused([Unmet("; ".join(why), f"run it again once those are done: "
+                             f"{held.again}, or leave --no-wait out to wait in line")])
+    return _run(found, found.argv, found.timeout_s, fix, held=held,
+                memory_mib=found.memory_mib, keep=keep)
+
+
+def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -> tuple:
+    """Run the check on `lane` (`sending.send`): the lane's words, filled here but for
+    `{root}`, which the far side fills; its time limit (the call's, else the project's
+    lane table's, else the check's, else `DEFAULT_TIMEOUT_S`); its `memory_mib`
+    (`lane_memory_mib`), its preflight and its machine's shared lock. Gives what `_run`
+    gives, with an `_OnLane`. Raises what `sending.send` raises."""
+    from . import sending
+
+    build = found.build
+    used = own.project_lanes(settings, build.repo)[lane]
+    machine = own.lane(settings, lane)
+    words = (None if found.full else scoped(settings, build.repo, lane)) or declared(
+        settings, build.repo, lane)
+    far = fill(words, {key: value for key, value in found.values.items() if key != "root"})
+    here = fill(words, found.values)
+    if not found.full and queued(settings, build.repo):
+        far, here = fill_base(far, found.merge_base), fill_base(here, found.merge_base)
+    limit = next((one for one in (found.given_timeout_s, used.get("timeout_s"),
+                                  found.own_timeout_s) if one is not None),
+                 DEFAULT_TIMEOUT_S)
+    request = sending.request_of(
+        name=name, stage=build.stage, step=CHECK, repo=build.repo, branch=build.branch,
+        tip=found.tip, into=build.target, into_head=found.into_head, argv=far,
+        timeout_s=limit, memory_mib=lane_memory_mib(settings, build.repo, lane),
+        preflight=used.get("preflight") or (), wait=wait,
+        shared_lock=machine["shared_lock"])
+    output = _output_file(found.scratch)
+    ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
+                       brought=found.brought, say=say)
+    return (ran.exit_code, ran.duration_s, output,
+            _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+
+
+def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output: Path,
+             timeout_s: float | None, fix: str = "") -> tuple[int | None, float]:
+    """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
+    its exit code (None when ended at `timeout_s`) and duration, which counts the run
+    only. The place's holder record names the output file, and the command's first
+    process once it starts; the command runs with the place's tag, with the caller's
+    environment less every `GIT_` variable, and everything it started is ended before
+    this returns, however it ends: SIGINT first, then SIGKILL `GRACE_S` later (read at
+    the call). Raises `RoundsError` with `fix` when the command can't be started."""
+    check_line.update_holder(taken.path, output=str(output))
+    started = time.monotonic()
+    try:
+        done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
+                        cwd=cwd, output=output, first_signal="SIGINT",
+                        grace_s=GRACE_S, tag=taken.tag,
+                        on_start=functools.partial(check_line.name_first, taken.path),
+                        end_leftovers=True)
+        code: int | None = done.returncode
+    except subprocess.TimeoutExpired:
+        code = None
+    except OSError as exc:
+        raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
+                          f"{cwd}: {exc}", fix) from None
+    return code, round(time.monotonic() - started, 3)
 
 
 # -- by CI -------------------------------------------------------------------------------
@@ -829,7 +1131,8 @@ def _by_ci(found: _Look, *, again: str, held: _Held) -> _ByCi:
     local = None
     if found.local_due:
         local = _run(found, found.local_argv, found.timeout_s,
-                     f"fix ci.local in the settings, then {again}", held=held)
+                     f"fix ci.local in the settings, then {again}", held=held,
+                     memory_mib=found.ci.local_memory_mib)
         if local[0] != 0:
             # A failed local run stops the check there: CI is not read.
             return _ByCi(pushed, local, ref=ref, already=already)
@@ -856,13 +1159,13 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
     pushed = ({} if result.ref is None
               else {"pushed": {"remote": result.pushed, "ref": result.ref}})
     if result.local is not None:
-        code, duration_s, output = result.local
+        code, duration_s, output, taken = result.local
         entries.append(write.Entry(RAN, {
             "stage": stage, "step": ci.LOCAL, "commit": before.tip,
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
-            "output": places.contract_home(output),
-            **pushed}))
+            "output": places.contract_home(output), **lock_fields(taken),
+            **pushed, **_first_at(before)}))
     if result.reading is not None:
         found = result.reading
         jobs = {} if not found.jobs_argvs else {
@@ -876,6 +1179,12 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
     if not entries and result.failed is not None:
         raise Refused([_read_failed(name, stage, result.failed)])
     return entries
+
+
+def _first_at(before: _Look) -> dict:
+    """A run's `first_commit_at` field, where git gave it."""
+    return ({} if before.first_commit_at is None
+            else {"first_commit_at": before.first_commit_at})
 
 
 def _ci_checked(before: _Look, written, *, name: str, stage: str) -> CiChecked:
@@ -985,6 +1294,9 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
                                  show))
         return found
     found.build = build
+    found.unmet.extend(finding_waits(state, build, name=name))
+    if found.unmet:
+        return found
     words, own_timeout_s, missing = _command(state, build, step, name=name,
                                              settings=settings, full=full)
     if missing is not None:
@@ -1024,6 +1336,10 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
         found.values = values(name, build, root=root, tip=found.tip)
         found.argv = fill(words, found.values)
     found.timeout_s = _limit(timeout_s, own_timeout_s)
+    found.given_timeout_s, found.own_timeout_s, found.full = timeout_s, own_timeout_s, full
+    found.brought = commissioned.get("brought")
+    if step is None:
+        found.memory_mib = own.memory_mib(own.build_setting(settings, build.repo, "check"))
     if step is None and queued(settings, build.repo):
         _queue_look(found, full=full, name=name, stage=stage)
         return found
@@ -1126,12 +1442,51 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
         unmet.append(Unmet(reason, fix))
     bases = () if target_head is None else git.merge_bases(tip, target_head)
     found.tip = tip
+    found.into_head = target_head
     found.merge_base = bases[0] if len(bases) == 1 else None
+    found.first_commit_at = first_commit_at(git, build.base, tip)
+    unmet.extend(proof_gate.unmet(worktree, target_head, tip))
     return unmet
 
 
+def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
+                again: str) -> None:
+    """The lanes a run of the repo's check asks (`found.lanes`), in the order the
+    project's table names them: the one `lane` names, or with none named every lane the
+    project names, unless `urgent`. Only a run that may go asks any: one by CI runs
+    here, and with `lane` named is refused, as is a lane the project names no table
+    for."""
+    build = found.build
+    if build is None or found.unmet or found.argv is None:
+        return
+    if found.ci is not None:
+        if lane is not None:
+            found.unmet.append(Unmet(
+                "a check by CI runs here: its local part reads this machine's CI state; "
+                "--full can go to a lane", f"{again} --full --lane {lane}"))
+        return
+    named = list(own.project_lanes(settings, build.repo))
+    if lane is None:
+        found.lanes = () if urgent else tuple(
+            one for one in named if own.lane(settings, one) is not None)
+        return
+    if lane not in named or own.lane(settings, lane) is None:
+        listed = ", ".join(named) if named else "none"
+        found.unmet.append(Unmet(
+            f"{build.repo} sends no check to a lane {lane}: its lanes are {listed}",
+            f"name one of them, or add [lanes.{lane}] and [projects.{build.repo}.lanes."
+            f"{lane}] to {paths.LAYOUT.config_file()}"))
+        return
+    found.lanes = (lane,)
+
+
 __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
-           "GRACE_S", "LOCK_FILE", "lock_file", "fill", "declared",
-           "values", "queued", "scoped", "fill_base", "argv_now", "runs", "newest", "why_not", "passes", "recorded_argv",
-           "step_entry", "report_steps", "commission_of",
+           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_fields", "fill",
+           "declared",
+           "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",
+           "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
+           "finding_waits", "recorded_argv",
+           "step_entry", "report_steps", "first_commit_at", "committed_stamp",
+           "check_from_at",
+           "commission_of", "run_held",
            "Tip", "read_tip", "seen_of", "Ran", "CiChecked", "PUSH_TIMEOUT_S", "check"]

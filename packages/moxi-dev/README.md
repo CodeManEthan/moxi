@@ -6,22 +6,32 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 - `moxi-dev check` runs the checks a change must pass before it merges: the lock, the
   tag, comment-reference, naming and Ruff checks, the renames step (about 45 s here; see
   below), the release step (see below), the contract's import rules (import-linter and
-  deptry) and the tests of the packages the change reaches, each package's run
-  ending at a bound (see "The bound on each package's run" below). A test in the `slow`,
-  `browser` or `build` tier runs when a path its `touches` mark names changed; `--full`
-  runs every package and every tier but `live`; `--finding L<n>` runs only the tests
-  marked with that finding (see "The tag check" below); `--static` runs only the
+  deptry) and the tests of the packages the change touches, each package's run ending
+  at a bound (see "The bound on each package's run" below). A root file touches the
+  packages whose tests read it, and one no table lists touches every package; no
+  dependent is added. `--with-dependents` picks as CI does: the touched packages, every
+  package that depends on one, and every package when the lock or another root file
+  changes. Outside `--full`, the lock and the static steps run first, and a failed static
+  step stops the check before the packages' steps; a failed import rule stops it before
+  any test runs. A test in the `slow`, `browser` or `build` tier runs when a path its
+  `touches` mark names changed; `--full` runs every package and every tier but `live`,
+  and stops at no static or lint failure; `--finding L<n>` runs only the tests marked
+  with that finding (see "The tag check" below); `--static` runs only the
   whole-tree static steps (see "The code checks" below); `--pick` prints the packages
   the change picks and runs nothing (see below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
   share of them and the change against the newest record on `main` (one record per
-  commit, kept under git's own directory).
+  commit, kept under git's own directory). On Linux it runs in a memory-capped scope of
+  its own (see "The memory cap" below), and its last line says what memory it held.
+- `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
+  scope.
 - `moxi_dev.testing` is the test kit every package loads from its root `conftest.py`:
-  the fence around each test, the tier markers, the durations each run writes, where a
-  run keeps its temp files (see below) and the helpers tests share (`Seam` for a seam
-  with two implementations among them).
+  the fence around each test, the run-level clear (see "A test run inside an agent's
+  session" below), the tier markers, the durations each run writes, where a run keeps
+  its temp files (see below) and the helpers tests share (`Seam` for a seam with two
+  implementations among them).
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
@@ -157,13 +167,15 @@ stamps, web compare, sync, lint or tests, and nothing that needs the network. It
 about 80 to 140 s on this repository, the renames step about 60 s of it, so it suits a
 gate run before a push.
 
-`moxi-dev check --pick [--base REV]` reads the workspace and the changed paths as the
-check does, picks the packages the same way, prints one line, the JSON object
+`moxi-dev check --pick [--with-dependents] [--base REV]` reads the workspace and the
+changed paths as the check does, picks the packages the same way the check with the same
+flags does (the touched packages, or with `--with-dependents` those and their
+dependents), prints one line, the JSON object
 `{"packages": [...]}` with the picked packages' folders under `packages/` in the
 workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
-`queue.yml` workflow reads it to check a merge queue's candidate: its browser jobs run
-only for the picked packages.
+`queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
+candidate: its browser jobs run only for the picked packages.
 
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,
@@ -195,6 +207,8 @@ Before editing, the script classifies each row as `to apply`, `applied`, `not he
 deleted or renamed, or one that is vendored, is not a Python file under `packages/`, or
 does not parse. A dead `name` or `kwonly` row has no definition to rename, and its old
 name is no leftover anywhere; a dead `use` or `keep` row has no line to change or cover.
+A `name` or `kwonly` row whose scope its file no longer has is not dead, but its old name
+is no leftover either.
 Every dead row is listed with its table row, file, kind and names and which of those
 reasons holds, so a branch can drop it or point it at the file's new path; it does not
 change the exit code. The removed-scope `keep` form names no file and is never dead.
@@ -210,14 +224,26 @@ or read in the scope it edits, a nested function, lambda or comprehension with i
 binding of the old name, or a module-level name that is also a function's local. A
 local that another row of the same scope renames away is no collision. A call resolved
 to the standard library or a dependency is outside the repository, so its keyword is
-left alone and is not a leftover. A callee that cannot be resolved is a leftover. For a
-`kwonly` row on `Class.__init__`, resolved `Class(...)` calls reach the constructor and
-the parameter position excludes `self`; an unresolved call named `Class` that passes
-that position is a leftover.
+left alone and is not a leftover. For a `kwonly` row on `Class.__init__`, resolved
+`Class(...)` calls reach the constructor and the parameter position excludes `self`.
 
-The final list also includes unresolved old calls, attributes and keywords, string
-lookups, old citations the script did not rewrite (a parameter's only in its own file),
-and ambiguous moved scopes.
+A row looks for leftovers only where a use could reach what it renamed: the files of its
+own package (`packages/<p>/`, tests included) and the files that import its module. A
+file imports a module when an import statement anywhere in it names the module (each
+dotted prefix of `import a.b.c` counts, as do a from-import's module and its
+`module.name`, relative ones resolved), when one of its names resolves into the module,
+or when it imports a package `__init__` whose own names resolve into the module. In
+reach, an unresolved call by the row's function name that passes the old keyword is a
+leftover, and so is one that passes a `kwonly` row's position (an unresolved `Class(...)`
+for `Class.__init__`); a keyword on any other call is not. An unresolved call or
+attribute, or a string, that uses an old name other than a parameter's or a local's is a
+leftover. A
+bare call to a Python builtin the file never binds is the builtin and no leftover,
+except in the row's own file or a file with a star import.
+
+The final list holds those leftovers in reach, old citations the script did not rewrite
+(a parameter's only in its own file, any other name's in reach), and ambiguous moved
+scopes.
 The command exits 1 while any remains. Settle a real unresolved use with a `use` row and
 an unrelated token with a `keep` row. If several modules have the same qualified scope,
 add a normal row at the definition's real path; that row clears the moved row. Use the
@@ -261,9 +287,12 @@ the text is. A line lets that exact text through in that one file and nowhere el
 A finding is one reported issue: a bug, say, given a name of the form `L<n>`, an L and a
 number. A test that covers it carries the mark `@pytest.mark.finding("L<n>")` with that
 name, and `moxi-dev check --finding L<n>` runs only the tests carrying it in the
-packages the check picks (every package with `--full`), so a fix can be checked against
-just the tests written for it. A finding's name is let through inside the mark's
-arguments and refused everywhere else, like any other id.
+packages the check picks (the touched packages, those and their dependents with
+`--with-dependents`, every package with `--full`), so a fix can be checked against just
+the tests written for it. When no picked package holds such a test, its line says so and
+names `--with-dependents`, since a test in a dependent package may carry it. A
+finding's name is let through inside the mark's arguments and refused everywhere else,
+like any other id.
 
 ## The release step
 
@@ -276,10 +305,15 @@ publishing needs on every package, whatever the change touched:
 - every requirement one package places on another, in its dependencies or any extra,
   admits the other's version as it stands in the tree;
 - each package declares `readme`, `license`, `requires-python`, `keywords`,
-  `classifiers` and `[project.urls]`, has a `CHANGELOG.md` whose first version heading
-  is its version and which its source distribution's `only-include`, when it sets one,
-  lists, and its README links to nothing by a relative path (PyPI shows the README,
-  where such a link leads nowhere; a link to a heading of the same page is fine);
+  `classifiers` and `[project.urls]`. A package that does not support Linux, macOS and
+  Windows keeps only its supported operating-system classifiers and declares
+  `[tool.moxi-dev.operating-system-classifier-exception]` with a one-line `reason` and
+  a `pointer` to the URL, round or issue that ends the exception. `unowned` records a
+  pointer that still needs routing. The check prints every package with an exception.
+  Each package also has a `CHANGELOG.md` whose first version heading is its version and
+  which its source distribution's `only-include`, when it sets one, lists, and its
+  README links to nothing by a relative path (PyPI shows the README, where such a link
+  leads nowhere; a link to a heading of the same page is fine);
 - a README link to a file in the repository, `<Repository URL>/blob/<ref>/<path>`,
   names the package's own release tag at its current version as the ref
   (`moxi-comms-v0.3.0`), so the page the index shows for a version links to that
@@ -293,8 +327,10 @@ the catalogue line is the one thing left to add by hand.
 
 A module with a web page commits the files `npm run build` makes beside its sources, with
 `build-stamp.txt`, a hash of the build's inputs. `moxi-dev stamp` recomputes that hash in
-Python, with no Node, and fails a page whose sources changed without a rebuild; `moxi-dev
-check` runs it on the packages a change picks, then, where Node and the root's
+Python, with no Node, and fails a page whose sources changed without a rebuild. A page's
+`build-stamp.txt` picks no package in the touched pick; with `--with-dependents` it picks
+that page's package, and `--full` picks every package. `moxi-dev check` checks every page's
+stamp, whatever the pick, then, where Node and the root's
 `node_modules` are present, `npm run check`, which compares the built files byte for byte
 with a fresh build, so a hand-edited built file fails too. As a pre-commit hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never
@@ -304,6 +340,50 @@ stopped by one. To install it, put this in `.git/hooks/pre-commit` and make it e
 #!/bin/sh
 exec uv run --locked moxi-dev stamp --staged
 ```
+
+## A test run inside an agent's session
+
+A test run started in an agent's session sees what a run in CI sees, in two parts.
+
+**The run-level clear.** The fence empties each test's environment, but a fixture of
+wider scope, collection and the processes they start see the run's own. So when a run
+starts, before collection, any fixture or any xdist worker, the test kit removes from its
+own environment what a harness or a Moxi module stamps into an agent's session: every
+name starting `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_` or `MUSE_`, Claude Code's names
+outside those prefixes, and every `MOXI_` name but the kit's own `MOXI_TEST_` names, the
+start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or
+`MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. If the environment has a non-empty
+`GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID`, the clear also
+removes the generic names Grok and Muse set outside their prefixes. Without one of those
+markers, it leaves the generic names alone. A run's input is a
+name the command starting the run sets for a pytest plugin of the run: the plugin lists
+it in a module-level tuple, `RUN_INPUT_ENV`, and the kit keeps every name a plugin loaded
+by then lists. The contract check refuses a `MOXI_` read in a module's plugin file
+(a `src/` file that defines a top-level `pytest_*` function) that its `RUN_INPUT_ENV`
+doesn't name. On Windows names match without case. A variable a test or fixture sets
+later is left alone.
+
+The names outside the prefixes:
+
+| harness | sets | clear rule |
+|---|---|---|
+| Claude Code | `AI_AGENT`; on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`, `NoDefaultCurrentDirectoryInExePath` | every run (`AGENT_ENV_NAMES`) |
+| Grok | on its shell commands `PAGER`, `GIT_PAGER`, `GH_PAGER`, `MANPAGER`, `SYSTEMD_PAGER`, `AWS_PAGER`, `GIT_EDITOR`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `GIT_TERMINAL_PROMPT`, `GIT_SEQUENCE_EDITOR`, `CARGO_TERM_PROGRESS_WHEN`, `CARGO_TERM_PROGRESS_WIDTH`, `NPM_CONFIG_PROGRESS`, `PIP_PROGRESS_BAR` | `GIT_EDITOR` on every run; the rest when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+| Muse | on its shell commands `TRACEPARENT`, `TRACESTATE` | when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+
+Grok also sets `TERM`, `GPG_TTY`, `GRADLE_OPTS` and `MAVEN_OPTS` on its shell commands.
+The clear leaves those four alone: the first two describe the terminal, and the build
+options may hold your own settings and credentials.
+
+**The run's name.** The core's agent test (`moxi.terminal.agent`) also walks up the
+process tree for a harness. So right after the clear, the run's controlling process sets
+`MOXI_TEST_RUN_PID` to its own pid (an xdist worker keeps its controller's), and the
+fence passes it to each test. The agent test stops at the pytest run that variable names
+and nowhere else: every process of the run that carries it, the children that inherit or
+copy the environment included, answers as in CI, where no harness runs above the suite.
+A child whose environment a test builds from nothing lacks it and answers as it would
+outside a test; pass `MOXI_TEST_RUN_PID` on to it. A pytest run that doesn't load the
+kit, and a process merely called `pytest`, answer as they would anywhere else.
 
 ## Where tests keep their temp files
 
@@ -550,6 +630,49 @@ uv run --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-tim
 
 The host needs uv with its Python 3.12, git on its PATH (some timed tests build temporary
 repositories), and linger, so its timer fires while no one is logged in.
+
+## The memory cap
+
+`moxi-dev check` (any form but `--only`) runs its steps in a `systemd-run --user --scope`
+of its own, with MemoryHigh, MemoryMax and no swap, so a check that runs away is
+throttled and then ended alone, and the rest of the machine goes on. The `moxi-dev` you
+started stays outside the scope and watches it once a second.
+
+- **The figures.** By default MemoryHigh is 4928 MiB plus 384 MiB per worker and
+  MemoryMax is 1536 MiB above it: 8000 and 9536 MiB at 8 workers, 11072 and 12608 at 16.
+  Lowering `MOXI_TEST_WORKERS` lowers both. `MOXI_TEST_MEMORY_HIGH_MIB` and
+  `MOXI_TEST_MEMORY_MAX_MIB` (whole MiB, 64 or more, the high below the max) replace
+  them; `MOXI_TEST_MEMORY_MAX_MIB=none` runs the check with no scope. A max set below
+  the default max but above the default high (9536 and 8000 MiB at 8 workers) prints a
+  warning and runs anyway. A max set at or below the default high, with no
+  `MOXI_TEST_MEMORY_HIGH_MIB`, exits 2 before anything runs: MemoryHigh must sit below
+  MemoryMax, and the default high would not. To go that low, set both, the high below
+  the max (`MOXI_TEST_MEMORY_HIGH_MIB=5000 MOXI_TEST_MEMORY_MAX_MIB=6000`).
+- **What counts.** The memory a check can't give back: anonymous, shared and kernel
+  memory, less the slab the kernel can reclaim. Page cache doesn't count.
+- **The end.** The line is 95 % of MemoryHigh. A check that holds at or above its line
+  for 5 s while pressed against MemoryHigh is ended, exit 1, with a line naming the unit
+  and its figures; one that reaches MemoryMax first is killed by the kernel and named the
+  same way. A check that stays under its line is never ended by the cap, however slow.
+- **The last line** gains a memory field: `memory peak 5.7G, held 5.0G, line 7.4G, high
+  7.8G, max 9.3G, stalled 0.4s`. A check that held 90 % of its line, or waited on memory
+  for 10 s or more, prints a warning before it.
+- **No scope** is made off Linux, where `CI` is set, or where there is no systemd user
+  manager with the memory controller; the memory field says `not capped (<why>)`. Where
+  one is expected and can't be made, the check exits 2.
+- **Signals.** Ctrl-C, SIGTERM or SIGHUP prints the scope's memory state at once, stops
+  the scope, and ends the check by the same signal. A process a test left running is
+  ended before the summary.
+
+Once the scope's unit is gone, however the check ended, the `moxi-dev` you started
+sweeps what test runs left (`moxi_dev.temp.sweep`); a unit still there 5 s after the
+end leaves its temp to the next run's own sweep.
+
+`moxi-dev cap -- CMD ...` runs any command the same way and ends with
+`moxi-dev cap: memory ...`; a `moxi-dev check` inside it uses the cap's scope. Its
+command is a check too: its tests keep their temp on disk (`MOXI_TEST_TEMP=ram` reaches
+it as `disk`, with a line saying so), and once the command has ended the cap sweeps,
+with or without a scope.
 
 ## The bound on each package's run
 

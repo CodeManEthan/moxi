@@ -4,10 +4,19 @@
                         server's `now`
     GET  /api/window    one plan window opened (`harness=&limit_id=&minutes=`): when it
                         started, its period's readings, and the sessions it was used by
+    GET  /api/readings  one plan window's current period (`harness=&limit_id=&minutes=`):
+                        its readings and its recent, day and window paces
+    GET  /api/per-percent  what a point of a plan window cost on this machine
+                        (`harness=&limit_id=&minutes=`): the typical rate, the range its
+                        climbs ran at, and what the points left buy
+    GET  /api/periods   the last `count` periods of a plan window (`harness=&limit_id=&
+                        minutes=&count=`), each harness's spend in each, whole and up to
+                        the current period's elapsed point
     GET  /api/daily     tokens and cost by day or month and model (`by=day|month`)
     GET  /api/sessions  tokens and cost by session, dearest first or by `sort` and
-                        `order`: the `top` after `skip`, how many there are and how many
-                        come after, each with its context and what names it
+                        `order`, those `q` finds when it is given: the `top` after
+                        `skip`, how many there are and how many come after, each with its
+                        context and what names it
     GET  /api/session   one session by agent and model (`session=ID`), with its context
                         and what names it
     GET  /api/projects  tokens and cost by project, or by `cwd` where there is none; by
@@ -18,8 +27,9 @@
     GET  /api/requests  one row per request of a session's agent (`session=ID&agent=ID`)
     GET  /api/prices    the model table's rates: some models (`models=`) or a search (`q=`)
     GET  /api/status    the index: its lanes, held rows and last pass
-    GET  /api/restart-point  the context size past which carrying on with a session of
-                        one model costs more than restarting it (`model=`), from the measure
+    GET  /api/restart-point  one session's restart point, or one of its agents'
+                        (`harness=&session=`, `agent=`): its 1x, 1.5x and 2x marks,
+                        worked out live from its own calls in the index
     GET  /api/cost      today and the six days before it, by day and model
     GET  /api/summary   Home's Usage row: the main plan windows of the harness read last,
                         and today's cost; the one route the gateway reaches
@@ -31,10 +41,11 @@ pass, so none waits on the index's lock, and `/api/prices` reads no index at all
 `/api/limits` makes no Codex pull, so no read waits on another module: the stream's
 poller pulls and publishes the `limits` topic. `/api/window` reads the readings store
 only when it exists, and creates, prunes and pulls nothing. `/api/restart-point` reads
-the measure's file and the model table and writes nothing. The one act starts a pass.
+the index and the model table and writes nothing. The one act starts a pass.
 
-A report route takes the filters `since` and `until` (`YYYY-MM-DD`, both days included),
-`harness`, `project`, `folder` (a folder's whole path: the files
+A report route takes the filters `since` and `until`, each a date (`YYYY-MM-DD`, both days
+included) or a time (ISO 8601 with its offset, `since` included and `until` excluded, so
+`since=<opened>&until=<resets_at>` is one window's period), `harness`, `project`, `folder` (a folder's whole path: the files
 whose `cwd` it is, whatever project key they carry), `model` and `utc`; `project` and
 `folder` each take one key or several, one to a line, and keep the files any of them
 matches. Days are cut in
@@ -71,25 +82,33 @@ from __future__ import annotations
 
 from moxi import modules
 
+from . import harnesses
+
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
     raise ImportError(f"usage's page needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The harnesses a report can be cut to.
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = harnesses.SESSIONS
 #: The harnesses that have plan windows.
-LIMIT_HARNESSES = ("claude", "codex")
+LIMIT_HARNESSES = harnesses.LIMITS
+#: The most periods `/api/periods` answers; it answers 13 unless asked.
+PERIODS_MAX = 53
 #: The most sessions `/api/window` lists under a window's total.
 USED_MAX = 10
 #: The most rows `/api/sessions` sends, and how many it sends unless asked.
 TOP_MAX = 500
 TOP_DEFAULT = 200
 #: What `/api/sessions` sorts by: a sum of the row, `started` (its first request), `active`
-#: (its first request to its last), `turns`, `subagent_share` or `project` (its project
-#: key, else its `cwd`).
+#: (its first request to its last), `turns`, `subagent_share`, `project` (its project
+#: key, else its `cwd`) or `context` (the whole prompt of its newest request).
 SESSION_SORTS = ("cost", "tokens", "requests", "fresh_input", "cache_write", "cache_read",
-                 "output", "started", "active", "turns", "subagent_share", "project")
+                 "output", "started", "active", "turns", "subagent_share", "project",
+                 "context")
+#: The shortest and the longest text `/api/sessions` finds sessions by (`q`).
+FIND_MIN_CHARS = 2
+FIND_MAX_CHARS = 200
 
 _TEXT = lb.Out("string")
 _MAYBE = lb.Out("string", nullable=True)
@@ -112,14 +131,15 @@ def _named(value: lb.Out) -> lb.Out:
 
 # --- query keys --------------------------------------------------------------------------
 
-_DATE = lb.Field("string", required=False, max=10)
+#: A date (`YYYY-MM-DD`) or a time (ISO 8601 with its offset).
+_BOUND = lb.Field("string", required=False, max=40)
 _ANY = lb.Field("string", required=False, max=4096)
 #: Several project keys or folders, one to a line.
 _PLACES = lb.Field("string", required=False, max=16384)
 #: The filters of every report route but `status` and `cost`.
 FILTERS = {
-    "since": _DATE,
-    "until": _DATE,
+    "since": _BOUND,
+    "until": _BOUND,
     "harness": lb.Field("enum", required=False, values=HARNESSES),
     "project": _PLACES,
     "folder": _PLACES,
@@ -181,11 +201,20 @@ PERIOD_ROW = {"period": _MAYBE, "model": _MAYBE, **ROW_SUMS}
 DAILY = _report(PERIOD_ROW, by=_TEXT)
 COST = _report(PERIOD_ROW)
 
+#: What a cold resume of a session would pay to write its context to the cache again:
+#: `dollars` is the context's tokens at the cache-write price of `model`, the model of the
+#: session's newest request, at that request's time; `write` is `1h` when the 1-hour part
+#: of the main file's cache writes is more than half of them, else `5m`, and names the
+#: price used. `dollars` is null when that price is unknown, and `reason` says why.
+RESUME = lb.Out("table", items={"dollars": _MAYBE_FLOAT, "write": _TEXT, "model": _MAYBE,
+                                "reason": _MAYBE})
 #: How full a session's context was at its newest request: `tokens` is the whole prompt
 #: of the newest claimed request of the session's main file, `window` the one it ran
-#: against (the harness's own, else the model table's, else null). The whole value is
-#: null when the session has no such request or its prompt size is unknown.
-CONTEXT = lb.Out("table", nullable=True, items={"tokens": _INT, "window": _MAYBE_INT})
+#: against (the harness's own, else the model table's, else null), and `resume` what
+#: resuming it cold would pay. The whole value is null when the session has no such
+#: request or its prompt size is unknown.
+CONTEXT = lb.Out("table", nullable=True, items={"tokens": _INT, "window": _MAYBE_INT,
+                                                "resume": RESUME})
 
 #: What names one session, wherever an answer names one. `harness` and `session_id` are
 #: the index's, for the page's addresses and requests; a session is shown by `name`,
@@ -229,8 +258,8 @@ SESSION_ROW = {
     "context": CONTEXT,
     **ROW_SUMS,
 }
-#: `rows` is `[skip, skip + top)` of the sessions in order; `count` is all of them and
-#: `more` those after the rows sent.
+#: `rows` is `[skip, skip + top)` of the sessions in order; `count` is all of them (all
+#: `q` finds, when it is given) and `more` those after the rows sent.
 SESSIONS = _report(SESSION_ROW, top=_INT, skip=_INT, count=_INT, more=_INT)
 
 #: One agent and model of a session: `agent` is `main` for the main file, else the
@@ -427,6 +456,8 @@ LANE = lb.Out("table", items={
 _FILE = {"lane": _TEXT, "path": lb.Out("string", mark="path"), "part": _TEXT}
 STATUS = {
     "today": _TEXT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in (
+        "claude", "codex", "opencode", "grok", "muse", "antigravity")}),
     "lanes": lb.Out("list", items=LANE),
     "total": lb.Out("table", items={
         "files": _INT,
@@ -452,8 +483,9 @@ STATUS = {
 }
 
 #: One plan window. Times are ISO 8601 UTC; `dollars` holds the dollar figures the
-#: reading gave beside the window. The age of a reading is `now - observed_at`. `opened`
-#: is when the window started, null when the readings cannot say.
+#: reading gave beside the window. The age of a reading is `now` minus `seen_at`, the
+#: last report of those figures, or `observed_at` when the reading was not reported
+#: again. `opened` is when the window started, null when the readings cannot say.
 WINDOW = lb.Out("table", items={
     "harness": _TEXT,
     "limit_id": _TEXT,
@@ -465,6 +497,7 @@ WINDOW = lb.Out("table", items={
     "used_percent": _WHEN,
     "resets_at": _MAYBE,
     "observed_at": _MAYBE,
+    "seen_at": _MAYBE,
     "source": _MAYBE,
     "session_id": _MAYBE,
     "plan_type": _MAYBE,
@@ -523,9 +556,116 @@ OPENED_WINDOW = {
             **SESSION_REF, "requests": _INT, "cost": _WHEN}))}),
 }
 
+#: One basis of a window's pace: `basis` is `recent`, `day` or `window`; `from` says
+#: where its projection runs from, `now` (recent) or `newest` (the newest reading);
+#: `since` is where its line starts, `per_hour` its rate in percent an hour, `at_reset`
+#: the percent it lands on at the reset (at most 100), `full_at` when it reaches 100 if
+#: before the reset, `readings` how many readings it rests on, and `reason` why a figure
+#: is null.
+PACE = lb.Out("table", items={
+    "basis": _TEXT,
+    "from": _TEXT,
+    "since": _MAYBE,
+    "per_hour": _MAYBE_FLOAT,
+    "at_reset": _MAYBE_FLOAT,
+    "full_at": _MAYBE,
+    "readings": _INT,
+    "reason": _MAYBE,
+})
+#: One window's current period, `moxi_usage.api.readings`'s answer: the newest reading's
+#: percent and time (`at`), the period's readings, the oldest first, when the window
+#: reached the newest percent (`level_since`), the setting the recent pace fits over
+#: (`recent_minutes`), the recent, day and window paces, and the percent an hour that
+#: would use what is left by the reset, from the newest reading (`needed_per_hour`).
+#: Times are ISO 8601 UTC, as a limits row's are, but `now`.
+READINGS = {
+    "now": _FLOAT,
+    "harness": _TEXT,
+    "limit_id": _TEXT,
+    "window_minutes": _INT,
+    "opened": _MAYBE,
+    "resets_at": _TEXT,
+    "used_percent": _FLOAT,
+    "at": _TEXT,
+    "readings": lb.Out("list", items=lb.Out("table", items=_READING)),
+    "level_since": _TEXT,
+    "recent_minutes": _INT,
+    "paces": lb.Out("list", items=PACE),
+    "needed_per_hour": _MAYBE_FLOAT,
+}
+
+#: What spent: output tokens, dollars (null when none of it could be priced), and
+#: `complete`, false when any of it was unpriced or a count unreported.
+_SPENT = {"output": _INT, "cost": _WHEN, "complete": _BOOL}
+#: A rate a point, or what the points left buy at it: output tokens and dollars, each
+#: null where it cannot be said, and `complete`, false when a sum it rests on is.
+_RATE = lb.Out("table", items={"output": _MAYBE_FLOAT, "cost": _MAYBE_FLOAT,
+                               "complete": _BOOL})
+#: What a point of one window cost on this machine, `moxi_usage.api.per_percent`'s
+#: answer. `spent` is the harness's requests from the window's start to the newest
+#: reading, null when spend is not summed against this window (a limit that is not the
+#: harness's main one) or there is no index; `typical` is that over the newest percent,
+#: with `typical_reason` when it is null. A climb runs from a reading to the next at least
+#: 3 points higher; `low` and `high` are the rates a point of the climbs that ran at the
+#: lowest and the highest output a point, each one climb's output and cost, null with
+#: `range_reason` under two climbs, and `climb_count` how many there were. `buys` is
+#: what the points `left` buy at each rate. `note` says what the figures measure. Times
+#: are ISO 8601 UTC but `now`.
+PER_PERCENT = {
+    "now": _FLOAT,
+    "harness": _TEXT,
+    "limit_id": _TEXT,
+    "window_minutes": _INT,
+    "opened": _MAYBE,
+    "used_percent": _FLOAT,
+    "at": _TEXT,
+    "spent": lb.Out("table", nullable=True, items=_SPENT),
+    "typical": _RATE,
+    "typical_reason": _MAYBE,
+    "low": _RATE,
+    "high": _RATE,
+    "range_reason": _MAYBE,
+    "climb_count": _INT,
+    "climbs": lb.Out("list", items=lb.Out("table", items={
+        "from": _TEXT, "to": _TEXT, "points": _FLOAT, **_SPENT})),
+    "left": _FLOAT,
+    "buys": lb.Out("table", items={"typical": _RATE, "low": _RATE, "high": _RATE}),
+    "note": _TEXT,
+}
+
+#: One harness's sums over a span: dollars (null when none of it could be priced),
+#: output tokens, requests, and `complete`.
+_HARNESS_SUMS = lb.Out("list", nullable=True, items=lb.Out("table", items={
+    "harness": _TEXT, "cost": _WHEN, "output": _INT, "requests": _INT, "complete": _BOOL}))
+#: The last periods of one window, `moxi_usage.api.periods`'s answer, the current one
+#: first, cut at its start and stepped back by the window's duration. Each period carries
+#: every harness's sums over all of it (`by_harness`) and up to the same elapsed point as
+#: the current one (`to_elapsed`, `elapsed_s` into it), both null where spend is not
+#: summed (`reason` says why), and the last percent the store holds of it, null for one
+#: the store no longer keeps. `usual` is each harness's median over the closed periods,
+#: null with fewer than three; `projected` is true when a period ended before the
+#: window's oldest stored reading. Times are ISO 8601 UTC but `now`.
+PERIODS = {
+    "now": _FLOAT,
+    "harness": _TEXT,
+    "limit_id": _TEXT,
+    "window_minutes": _INT,
+    "elapsed_s": _FLOAT,
+    "periods": lb.Out("list", items=lb.Out("table", items={
+        "opened": _TEXT, "resets_at": _TEXT, "open": _BOOL, "by_harness": _HARNESS_SUMS,
+        "to_elapsed": _HARNESS_SUMS, "used_percent": _MAYBE_FLOAT})),
+    "usual": lb.Out("list", nullable=True, items=lb.Out("table", items={
+        "harness": _TEXT, "cost": _MAYBE_FLOAT, "output": _MAYBE_FLOAT,
+        "cost_to_elapsed": _MAYBE_FLOAT, "output_to_elapsed": _MAYBE_FLOAT})),
+    "reason": _MAYBE,
+    "history_days": _FLOAT,
+    "projected": _BOOL,
+}
+
 #: Home's Usage row. `limits` is the harness whose main 5-hour and 7-day windows were
-#: read last, with the newest of those readings' times, and each such window that is
-#: `fresh`: `window` is `5h` or `7d`, from its duration; null when no harness has one.
+#: reported last. `seen_at` is that report's time and `observed_at` is the first read of
+#: the winning window, and each such window that is `fresh`: `window` is `5h` or `7d`,
+#: from its duration; null when no harness has one.
 #: `cost` is today's dollars summed over its models, `complete` false when one of them
 #: is unpriced; null when there is no request today or no index. Times are ISO 8601 UTC,
 #: as a limits row's are, but `now`.
@@ -534,6 +674,7 @@ SUMMARY = {
     "limits": lb.Out("table", nullable=True, items={
         "harness": _TEXT,
         "observed_at": _TEXT,
+        "seen_at": _TEXT,
         "windows": lb.Out("list", items=lb.Out("table", items={
             "window": _TEXT, "used_percent": _FLOAT, "resets_at": _TEXT,
             "full_at": _MAYBE}))}),
@@ -541,28 +682,40 @@ SUMMARY = {
         "day": _TEXT, "dollars": _FLOAT, "complete": _BOOL}),
 }
 
-#: The restart point of one model's main sessions: `model` is the id the measure keys
-#: its row by (the one asked for with a bracket or date suffix taken off; the one asked
-#: for when it names no model), `tokens` the context size past which carrying on costs
-#: more than restarting, and `reason` why there is none: no measure, no row for the
-#: model, or a price the model table lacks. Exactly one of `tokens` and `reason` is null.
-#: `borrowed_from` names the model whose measured row `tokens` was worked out from when
-#: the model borrows one (`thresholds.BORROWED_ROW`), else null.
-RESTART_POINT = {"model": _TEXT, "tokens": _MAYBE_INT, "borrowed_from": _MAYBE,
+#: One reader's restart point, worked out live from its own calls: the `harness` and
+#: `session` asked for, `model` the reader's newest named model as it is priced (a bracket
+#: or date suffix taken off; null when none is known), `marks` its 1x, 1.5x and 2x marks
+#: in that order, and `reason` why there is no point (no index, no such reader, or its
+#: calls or the model table give none), else null. A mark is `{mark, tokens, reason}`:
+#: `tokens` the context size it sits at, or `reason` why there is none; exactly one of
+#: the two is null.
+RESTART_POINT = {"harness": _TEXT, "session": _TEXT, "model": _MAYBE,
+                 "marks": lb.Out("list", items=lb.Out("table", items={
+                     "mark": _TEXT, "tokens": _MAYBE_INT, "reason": _MAYBE_SAYS})),
                  "reason": _MAYBE_SAYS}
 
 #: The index topic: whether a pass started here runs now, the last pass, and its note.
 INDEX_TOPIC = {"running": _BOOL, "last_pass": _WHEN, "note": _MAYBE_SAYS}
+
+#: The keys that name one plan window.
+_WINDOW_QUERY = {"harness": lb.Field("enum", values=LIMIT_HARNESSES),
+                 "limit_id": lb.Field("string", max=512),
+                 "minutes": lb.Field("int")}
 
 PAGE = lb.Page(
     routes=(
         lb.Route("/api/limits", "read", "moxi_usage.pagehandlers:limits",
                  returns={"now": _FLOAT, **LIMITS}),
         lb.Route("/api/window", "read", "moxi_usage.pagehandlers:window",
-                 query={"harness": lb.Field("enum", values=LIMIT_HARNESSES),
-                        "limit_id": lb.Field("string", max=512),
-                        "minutes": lb.Field("int")},
-                 returns=OPENED_WINDOW),
+                 query=_WINDOW_QUERY, returns=OPENED_WINDOW),
+        lb.Route("/api/readings", "read", "moxi_usage.pagehandlers:readings",
+                 query=_WINDOW_QUERY, returns=READINGS),
+        lb.Route("/api/per-percent", "read", "moxi_usage.pagehandlers:per_percent",
+                 query=_WINDOW_QUERY, returns=PER_PERCENT),
+        lb.Route("/api/periods", "read", "moxi_usage.pagehandlers:periods",
+                 query={**_WINDOW_QUERY,
+                        "count": lb.Field("int", required=False, max=PERIODS_MAX)},
+                 returns=PERIODS),
         lb.Route("/api/daily", "read", "moxi_usage.pagehandlers:daily",
                  query={"by": lb.Field("enum", required=False, values=("day", "month")),
                         **FILTERS},
@@ -572,6 +725,7 @@ PAGE = lb.Page(
                         "skip": lb.Field("int", required=False),
                         "sort": lb.Field("enum", required=False, values=SESSION_SORTS),
                         "order": lb.Field("enum", required=False, values=("asc", "desc")),
+                        "q": lb.Field("string", required=False, max=FIND_MAX_CHARS),
                         **FILTERS},
                  returns=SESSIONS),
         lb.Route("/api/session", "read", "moxi_usage.pagehandlers:session",
@@ -599,7 +753,10 @@ PAGE = lb.Page(
                  returns=PRICES),
         lb.Route("/api/status", "read", "moxi_usage.pagehandlers:status", returns=STATUS),
         lb.Route("/api/restart-point", "read", "moxi_usage.pagehandlers:restart_point",
-                 query={"model": lb.Field("string", max=512)}, returns=RESTART_POINT),
+                 query={"harness": lb.Field("enum", values=HARNESSES),
+                        "session": lb.Field("string", max=512),
+                        "agent": lb.Field("string", required=False, max=512)},
+                 returns=RESTART_POINT),
         lb.Route("/api/cost", "read", "moxi_usage.pagehandlers:cost", returns=COST),
         lb.Route("/api/summary", "read", "moxi_usage.pagehandlers:summary",
                  returns=SUMMARY, gateway=True),
@@ -612,11 +769,13 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "GROUP", "HARNESSES", "INDEX",
+__all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
+           "FIND_MIN_CHARS", "GROUP", "HARNESSES", "INDEX",
            "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MODELS", "MODEL_ROW",
-           "OPENED_WINDOW", "OVERRIDE", "PAGE",
+           "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "PERIODS", "PERIODS_MAX",
+           "PER_PERCENT", "READINGS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",
-           "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
+           "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "RESUME", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
            "SESSION_REF", "SESSION_ROW", "SESSION_SORTS",
            "SPLIT", "SUMMARY", "STATUS", "SUMS", "TERM", "TERMS", "TERMS_ROW", "TOP_DEFAULT", "TOP_MAX",
            "USED_MAX", "WINDOW"]

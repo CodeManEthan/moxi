@@ -44,24 +44,18 @@
 - retention: each harness's transcript retention, from sessions. `warn` where sessions
   warns.
 - subconscious: for each live session whose launch turned the subconscious on, whether a
-  recall route can run in it now, checked as a recall's own try checks it (a Codex
-  session runs only the slot route, and only where its launch picks it; a Claude Code
-  session whose turns offers no `fork` falls back to the slot route; a route that
-  answers by comms is off while the session has no comms name or its recall sender
-  can't send, and the reason names that sender, in conflict among them), naming the
+  recall route can run in it now, checked as a recall's own try checks it, naming the
   reason only while it holds; while memory's config file is in error, each recall it
   stopped (its line `lost` with the reason `config`) and the error; each recall line
   left at the late wait's last limit with its fork's round still open, with its fork
-  and age; each recall line still open, sending or kept whose child and taker are gone,
-  with its age, until a taker settles it; each recall line still `sending`, an answer
-  comms has not taken yet, with how long it has waited and comms' last refusal; each
-  slot fork memory did not exit that the launcher still runs (its exit given up, held
-  past the exit's wait or answered with anything but `exited`, or its owner gone with
-  no exit asked and nothing left for a taker), with its session, its slot where the
-  launcher can say, how its exit came out and its age, which memory leaves running; and
-  the recalls whose child never ran or whose fork's id never came. `warn` for each of
-  those. With the subconscious on in a live session it also says that a recall fork's
-  permission asks are refused.
+  and age; each recall line still open or kept whose child and taker are gone,
+  with its age, until a taker settles it; each stored line from the retired comms route
+  still `sending`, with how long it waited and comms' last refusal; the recalls whose
+  child never ran or whose fork's id never came. `warn` for each of those. With the
+  subconscious on in a live session it also says that a recall fork's permission asks
+  are refused. Last, the chat recall: off, or on with the reason none can start (`warn`)
+  and the fence record's outcome for the `claude` the launcher would start, a failed
+  part named (`warn`).
 
 No row writes anything: the index is opened to read, and the state store only when it
 is there.
@@ -101,7 +95,7 @@ def rows() -> Iterator[Row]:
               ("sessions", _sessions, ()), ("links", _links, ()),
               ("retention", _retention, (harnesses,)),
               ("subconscious",
-               partial(_subconscious, config_in_error=config is None), ()))
+               partial(_subconscious, config_in_error=config is None, config=config), ()))
     for name, check, args in checks:
         try:
             yield check(*args)
@@ -525,7 +519,7 @@ SUBCONSCIOUS_SHOWN = 5
 UNTAKEN_GRACE_S = 30.0
 SUBCONSCIOUS_LIST = "moxi memory subconscious list"
 SUBCONSCIOUS_DISCARD = "moxi memory subconscious discard RECALL_ID"
-EXIT_SESSION = "moxi launcher exit-session SESSION_ID"
+CHAT_ON = "moxi config set memory subconscious.chat.enabled true"
 
 
 def _age(seconds: float) -> str:
@@ -613,61 +607,6 @@ def _never_ran(lines: list[dict], *, now: float) -> str | None:
     return "; ".join(said) or None
 
 
-def running_slots() -> tuple[dict[str, str | None] | None, str | None]:
-    """The launcher's running launches as `{session id: slot}`, read through its
-    interface 3, and None with the reason when the launcher can't say."""
-    from . import links
-
-    link = links.launcher_forks()
-    if not link.ready:
-        return None, link.reason or "the launcher can't be asked"
-    try:
-        launches = link.api.running(live_only=True)
-    except Exception as exc:  # noqa: BLE001 - a launch log that can't be read says nothing
-        return None, f"the launcher's launch log can't be read ({exc})"
-    return {str(x.session_id): x.slot for x in launches if x.session_id}, None
-
-
-def _left_forks(lines: list[dict], *, now: float) -> str | None:
-    """The slot forks memory did not exit: each slot line with a fork whose `fork_exit`
-    is anything but `exited` (held past the exit's wait, `not-exited`, `unknown`, a
-    refusal), or that has none while its owner is gone and nothing is left for a taker
-    (`recall_take.needs_taking`), as when the child died between its last settle and its
-    exit. Each is named with its recall, session, slot, how its exit came out and its
-    age since its line was last written. A fork the launcher no longer runs is left
-    out; where the launcher can't say, every such fork is listed with no slot. memory
-    ends none of them. None when there are none."""
-    from . import recall_route, recall_start, recall_take
-
-    def left(line: dict) -> bool:
-        if line.get("route") != recall_start.SLOT or not line.get("fork"):
-            return False
-        outcome = line.get("fork_exit")
-        if outcome:
-            return outcome != recall_route.EXITED
-        return recall_take.owner_gone(line) and not recall_take.needs_taking(line)
-
-    found = [line for line in lines if left(line)]
-    if not found:
-        return None
-    slots, why = running_slots()
-    if slots is not None:
-        found = [line for line in found if str(line.get("fork")) in slots]
-        if not found:
-            return None
-    named = []
-    for line in found[::-1]:
-        fork = str(line.get("fork"))
-        where = f", slot {slots[fork]}" if slots is not None and slots[fork] else ""
-        how = line.get("fork_exit") or "owner gone before its exit"
-        age = _age(now - float(line.get("updated") or line.get("at") or now))
-        named.append(f"{line.get('recall')} (session {fork}{where}, {how}, {age} old)")
-    unsure = f" (the launcher can't say which are still running: {why})" if why else ""
-    return (f"{_plural(len(found), 'slot fork')} memory did not exit, holding its "
-            f"slot{unsure}: {_shown(named)}; memory leaves it running, and "
-            f"{EXIT_SESSION} ends it once it is quiet")
-
-
 def _config_losses(lines: list[dict]) -> list[dict]:
     """The lines lost with reason `config` since memory's config last read cleanly for a
     recall: those opened after the newest line whose child got past its config read (its
@@ -684,7 +623,33 @@ def _config_losses(lines: list[dict]) -> list[dict]:
     return out
 
 
-def _subconscious(*, config_in_error: bool, now: float | None = None) -> Row:
+def _chat(config) -> tuple[str, bool]:
+    """The chat recall's part of the subconscious row, and whether it warns: off, or on
+    with the reason none can start (its start checks, as the connector's `recall` tool
+    asks them) and the fence record's outcome for the `claude` the launcher would start."""
+    from . import recall_chat
+
+    if not config["subconscious.chat.enabled"]:
+        return (f"the chat recall is off ({CHAT_ON} turns it on)", False)
+    skip, ctx = recall_chat.checked(config)
+    if skip is not None and skip.reason != recall_chat.FENCE:
+        return (f"the chat recall is on, but none can start: {skip.reason}"
+                f"{f' ({skip.detail})' if skip.detail else ''}", True)
+    verdict = ctx.verdict
+    outcome = verdict.outcome if verdict is not None else None
+    if outcome is None:
+        fence = ("the fence isn't probed yet for the claude the launcher would start; the "
+                 "first chat recall probes it")
+    elif outcome.passed:
+        fence = f"the fence passed for claude {outcome.version or '(no version)'}"
+    else:
+        return (f"the chat recall is on, but none can start: the fence failed for claude "
+                f"{outcome.version or '(no version)'}, part {outcome.part}: "
+                f"{outcome.detail}; it stands until claude changes", True)
+    return (f"the chat recall is on; {fence}", False)
+
+
+def _subconscious(*, config_in_error: bool, config=None, now: float | None = None) -> Row:
     import time
 
     from . import recall_take, recalls
@@ -726,7 +691,7 @@ def _subconscious(*, config_in_error: bool, now: float | None = None) -> Row:
                  for line in at_limit[::-1]]
         parts.append(f"{_plural(len(at_limit), 'recall line')} left at the late wait's "
                      f"last limit, its fork's round still open: {_shown(named)}; the "
-                     "first taker after that round ends settles it and ends the fork")
+                     "first taker after that round ends settles it")
     if untaken:
         warn = True
         named = [f"{line.get('recall')} ({line.get('state')}, "
@@ -741,21 +706,21 @@ def _subconscious(*, config_in_error: bool, now: float | None = None) -> Row:
 
         named = [f"{line.get('recall')} ({sending_text(line, now=now)})"
                  for line in sending[::-1]]
-        parts.append(f"{_plural(len(sending), 'recall')} still sending, waiting for comms "
-                     f"to take its answer: {_shown(named)}; one comms will never take "
-                     f"ends with {SUBCONSCIOUS_DISCARD}")
-    left = _left_forks(lines, now=now)
-    if left:
-        warn = True
-        parts.append(left)
+        parts.append(f"{_plural(len(sending), 'stored recall')} from the retired comms "
+                     f"route still sending: {_shown(named)}; end it with "
+                     f"{SUBCONSCIOUS_DISCARD}")
     never_ran = _never_ran(lines, now=now)
     if never_ran:
         warn = True
         parts.append(never_ran)
     if not parts:
         parts.append("on in no live session")
+    if config is not None:
+        chat, chat_warn = _chat(config)
+        parts.append(chat)
+        warn = warn or chat_warn
     fix = CONFIG if config_in_error and warn else (SUBCONSCIOUS_LIST if warn else None)
     return Row(MODULE, "subconscious", "warn" if warn else "ok", "; ".join(parts), fix)
 
 
-__all__ = ["rows", "live_subconscious", "running_slots"]
+__all__ = ["rows", "live_subconscious"]

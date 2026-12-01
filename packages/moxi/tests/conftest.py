@@ -198,6 +198,7 @@ def default_home(_no_real_core_roots, monkeypatch) -> None:
     monkeypatch.delenv(moxi.paths.HOME_ENV, raising=False)
     for name in list(os.environ):
         if (name.startswith("MOXI_")
+                and name != moxi.paths.ANCHOR_HOME_ENV
                 and name.endswith(tuple(f"_{suffix}" for suffix in moxi.paths.LOCATORS))):
             monkeypatch.delenv(name)
 

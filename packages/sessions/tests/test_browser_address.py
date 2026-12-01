@@ -9,7 +9,9 @@ launcher installed, a reload's scroll that lands only once launcher's running la
 have answered.
 
 Each test runs twice: on a small install, the core with ui and sessions alone, and on
-the full one. Both are over the same roots: a hundred sessions active recently in one
+the full one but projects, so both filter lines show `Folder` (with projects, `Project`
+stands in its place, and `test_browser_project_filter.py` checks its address). Both are
+over the same roots: a hundred sessions active recently in one
 folder, and in `atlas` a day two days back with 45 sessions started in a terminal (more
 than a day's first eight and one `Show` of thirty) and three started by a program, two
 older sessions, and a Codex session four days back.
@@ -39,7 +41,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
 
 LIST = "#moxi-panel > moxi-sessions-page moxi-sessions-list"
 PAGE = "#moxi-panel > moxi-sessions-page"
-#: The modules a small install holds; the full one leaves out none.
+#: The modules a small install holds; the full one leaves out projects alone.
 SMALL = ("sessions", "ui")
 #: The sessions active recently, and the atlas day's sessions started in a terminal.
 RECENT = 100
@@ -48,6 +50,8 @@ ALL = RECENT + DAY + 3 + 2 + 1
 #: The module's one today, read when the first shell is seeded: the seed's days and the
 #: day keys the tests look for both come from it, so they agree across midnight.
 DAYS = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days()
+#: Where a signed-in page lands before a test opens anything.
+LANDING_PATH = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").LANDING_PATH
 #: The atlas day is `DAYS.key(2)`; its newest session, and one 35 rows down, which has a
 #: subagent.
 TOP = sid(300 + DAY - 1)
@@ -96,7 +100,8 @@ def seed(env: dict[str, str]) -> None:
 @pytest.fixture(scope="module", params=["small", "full"])
 def shell(request, ui_shells, tmp_path_factory):
     """A shell over the seeded roots: the small install, then the full one."""
-    leave_out = [found.name for found in modules.scan() if found.name not in SMALL] if request.param == "small" else []
+    leave_out = ([found.name for found in modules.scan() if found.name not in SMALL] if request.param == "small"
+                 else ["projects"])
     made = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp(request.param)))
     seed(made.env)
     return made
@@ -331,7 +336,7 @@ def test_typing_and_picking_add_no_history_entry_and_one_back_leaves_the_list(fr
     at(page, "?harness=claude&when=7d&find=0190b000")
     assert page.evaluate("history.length") == length
     page.go_back()
-    expect(page).to_have_url(re.compile(r"/m/ui/$"))
+    expect(page).to_have_url(re.compile(re.escape(LANDING_PATH) + "$"))
 
 
 def test_the_plain_address_has_no_query_and_clear_and_an_empty_find_give_it_back(fresh):

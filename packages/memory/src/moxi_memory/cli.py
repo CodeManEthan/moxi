@@ -12,13 +12,14 @@
     moxi memory subconscious discard RECALL_ID
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
-and under them one `moxi sessions read` command that opens the first hit's session
-around its time. A search that ran exits 0, also with no hit ("no match in N rows"), and
-adds one line for each state it can see that leaves its answer incomplete: the first
-full read still filling, a rebuild running, or archive folders no walk has listed whole
-yet. A folder a walk read before that doesn't answer now isn't named on every search;
-`status` and the doctor name it. A missing or unreadable index exits 1
-with what to run; so does a state store that can't be read, naming the store.
+the hits holding every word first and, where hits holding only some of the words fill the
+list, one line before the first of those. Under them is one `moxi sessions read` command
+that opens the first hit's session around its time. A search that ran exits 0, also with
+no hit ("no match in N rows"), and adds one line for each state it can see that leaves its
+answer incomplete: the first full read still filling, a rebuild running, or archive
+folders no walk has listed whole yet. A folder a walk read before that doesn't answer now
+isn't named on every search; `status` and the doctor name it. A missing or unreadable
+index exits 1 with what to run; so does a state store that can't be read, naming the store.
 
 `ingest` and `reindex` only start the detached ingest child and exit 0 at once, with the
 `moxi memory status` line to watch it by; no rebuild ever runs inside this command.
@@ -64,6 +65,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from moxi import exit as codes
+from moxi import times
 
 from . import search as searching
 from .clock import show
@@ -96,7 +98,8 @@ def parse_since(text: str, *, now: float | None = None) -> float:
         if value.replace(".", "", 1).isdigit():
             return float(value)
         moment = datetime.fromisoformat(value)
-        return (moment if moment.tzinfo else moment.astimezone()).timestamp()
+        return (moment.timestamp() if moment.tzinfo is not None
+                else times.read_local(value, now=now))
     except (ValueError, OverflowError, OSError):
         raise ValueError(f"{text!r} is not a time: give an age (7d, 12h), ISO 8601 "
                          "(2026-11-06 or 2026-11-06T14:03:22Z) or epoch seconds") from None
@@ -195,7 +198,9 @@ def _search(args, out, prog: str) -> int:
                       "project": h.project, "kind": h.kind, "writer": h.writer,
                       "tier": h.tier,
                       "failed": h.failed, "snippet": h.snippet, "score": h.score,
+                      "every_word": h.every_word,
                       "read_command": read_line(h)} for h in result.hits],
+            "widened": result.widened,
             "filling": (None if result.filling is None else
                         {"sources_read": result.filling.read,
                          "listed": result.filling.listed}),
@@ -207,6 +212,9 @@ def _search(args, out, prog: str) -> int:
     if not result.hits:
         print(f"no match in {result.rows} rows", file=out)
     for n, hit in enumerate(result.hits, 1):
+        if n > 1 and not hit.every_word and result.hits[n - 2].every_word:
+            print(f"fewer than {args.limit} hits had every word; the rest have any word",
+                  file=out)
         print(f"{n}. {hit.harness}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)
         print(f"   {hit.snippet}", file=out)
@@ -455,7 +463,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     p = verbs.add_parser(
         "search", help="search past sessions",
-        description="Search past sessions for any of WORDS, best match first. Each word "
+        description="Search past sessions for WORDS: hits holding every word first, then "
+                    "hits holding any of them, best match first within each. Each word "
                     "is searched as written, stemmed (running finds runs); punctuation "
                     "only separates words.")
     p.add_argument("words", metavar="WORDS", help="what to search for")

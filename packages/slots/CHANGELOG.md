@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2 (unreleased)
+
+- The package metadata records why its operating-system support remains Linux-only.
+- A new setting, `max_slots` (1 to 999, default 999), caps how many slots there may be.
+  Under the module lock, a start with `create=True` that finds no slot to take,
+  `create`, and `attach_argv` for a number that isn't a slot refuse `no-free-slot` when
+  a new number would put more slots in the registry than it allows, naming the setting
+  and the value that would let it in. A missing slot made again adds no number and is
+  never stopped. Lowering it removes no slot. A value outside 1 to 999 is read as the
+  nearest end, not as unset, and `moxi doctor` gives a `max_slots` warning row naming
+  the value written and the value used.
+
+- `Placed` gains `made_new`, a keyword-only bool: true when the start added a new slot
+  number for the launch, false when it took a registered slot (made again when it was
+  missing) and for every `respawn`. `to_json()` carries it.
+
 ## 0.1.1 (unreleased)
 
 - The registry moves to version 2 at the first change this version makes (a hold, a
@@ -16,8 +32,9 @@
   and with no server answering nothing is. `moxi slots list` and `show` print it in the
   state, as `missing, crashed`. slots itself never acts on it. `settle(slot, why)` ends
   a slot's crashed reading by recording why in place of an end, and refuses an occupied
-  slot. The reading needs Linux's boot id (`/proc/sys/kernel/random/boot_id`): on macOS
-  no slot reads crashed.
+  slot. The reading needs the boot's id: `/proc/sys/kernel/random/boot_id` on Linux,
+  `sysctl kern.bootsessionuuid` on macOS, where with no journal of an earlier boot's end
+  only a run with no end recorded reads crashed.
 
 - Each run records how it ended. Every `start` and `respawn` writes a fresh run token
   (`Last.run`) and the tmux server's id (`Last.server`, `<boot id>:<tmux pid>`) into the

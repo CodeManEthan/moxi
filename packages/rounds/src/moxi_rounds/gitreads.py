@@ -4,7 +4,8 @@
 the top of the work tree `root` is in, which branch is checked out at the root, whether
 its work tree holds anything not committed, whether a name is one git takes for a branch,
 which commit a branch or a commit's short id is, which of some commits git still has, a
-commit's tree, parents and commit date, whether one commit is an ancestor of another,
+commit's tree, parents and commit date, the oldest commit of a branch's own line past a
+base, whether one commit is an ancestor of another,
 the merge bases of two, the one commit of several that has the others as ancestors, the
 merge that brought a commit onto a branch's first-parent line, the commits of a range,
 whether a range holds a commit that is not a merge, and the paths two commits differ
@@ -162,6 +163,15 @@ class Git:
                     return int(stamp[0])
                 break
         raise GitError(argv, "gave a commit with no committer date git could read")
+
+    def oldest_past(self, base: str, head: str) -> str | None:
+        """The oldest commit on the first-parent line from `head` that `base` does not
+        reach: the first commit made on a branch cut at `base`. None when there is none,
+        or when `base` or `head` is a commit git does not have."""
+        if set(self.present([base, head])) != {base, head}:
+            return None
+        found = self._lines("rev-list", "--first-parent", f"{base}..{head}")
+        return found[-1] if found else None
 
     def parents(self, commit: str) -> tuple[str, ...]:
         """The parents of `commit`, the first first."""

@@ -20,8 +20,7 @@ OPTIONAL = {
     "launcher": "Each session's launch kind, so scratch and fork launches stay out of "
                 "default search and out of the start lists; the launcher's "
                 "subconscious rows, which turn the subconscious on for a launch and "
-                "pick its route; and the slot route's fork of the session into a slot, "
-                "ended with the recall, where the launcher says tmux slots run.",
+                "pick its route; and the headless launches used by chat recalls.",
     "connector": "search_memory in the Claude apps, through the connector's MCP host, "
                  "each hit redacted for a chat.",
     "notes": "The notes a recall of the subconscious reads beside past sessions: the "
@@ -38,13 +37,13 @@ SESSION_ENV = {"MOXI_MEMORY_SUBCONSCIOUS": "the session's subconscious mode, aut
                                           "subconscious row",
                "MOXI_MEMORY_SUBCONSCIOUS_ROUTE": "the route a session's recalls run on; "
                                                 "subagent when it is not set",
-               "MOXI_MEMORY_SUBCONSCIOUS_FORK": "the recall a slot fork serves, its id; "
-                                               "set on the fork by memory"}
+               "MOXI_MEMORY_SUBCONSCIOUS_FORK": "the recall a recall fork serves, its "
+                                               "id; set on the fork by memory"}
 INTERNAL_ENV = {"MOXI_MEMORY_SUBCONSCIOUS": "set by the launcher for one launch; read from "
                                             "the session's environment",
                 "MOXI_MEMORY_SUBCONSCIOUS_ROUTE": "set by the launcher for one launch; read "
                                                   "from the session's environment",
-                "MOXI_MEMORY_SUBCONSCIOUS_FORK": "set by memory on a recall's slot fork; "
+                "MOXI_MEMORY_SUBCONSCIOUS_FORK": "set by memory on a recall's fork; "
                                                  "read from the session's environment"}
 #: The config schema; every key is read at its use.
 SETTINGS = "settings.toml"

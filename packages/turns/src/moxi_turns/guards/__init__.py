@@ -62,8 +62,9 @@ a judge that asks where a call writes need not parse a Codex patch itself.
 judge (`read_shell`, `command_word_index`, `shell_scripts`), so a judge that asks what a
 command runs need not split shell text itself.
 
-It also holds turns' own `GUARDS`, the three it ships (removal, no-nested-agents and
-question mode, each off by default), and `LISTENERS`, question mode's prompt reminder and
+It also holds turns' own `GUARDS`, the four it ships (removal, no-nested-agents and
+question mode, each off by default, and the tool-list guard, on only in a session whose
+launch stamped a tool list, `moxi_turns.tool_list`), and `LISTENERS`, question mode's prompt reminder and
 the session id start line (`moxi_turns.startline`).
 Their judges live in `removal` and `question` beside it, imported only when asked.
 """
@@ -241,11 +242,12 @@ class Guard:
 #: Codex patch, an update with `*** Move to:` giving two.
 TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 
-#: Each write tool's path field and text field, per harness.
-_WRITE_FIELDS = {("claude", "Write"): ("file_path", "content"),
-                 ("claude", "Edit"): ("file_path", "new_string"),
-                 ("opencode", "write"): ("filePath", "content"),
-                 ("opencode", "edit"): ("filePath", "newString")}
+#: Each write tool's path fields, the first its input holds counting, and its text field,
+#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`.
+_WRITE_FIELDS = {("claude", "Write"): (("file_path",), "content"),
+                 ("claude", "Edit"): (("file_path",), "new_string"),
+                 ("opencode", "write"): (("filePath", "path"), "content"),
+                 ("opencode", "edit"): (("filePath", "path"), "newString")}
 _PATCH_SECTION = re.compile(r"\*\*\* (Add File|Update File|Delete File|Move to): (.*)")
 _PATCH_KINDS = {"Add File": "add", "Update File": "update", "Delete File": "delete"}
 
@@ -266,7 +268,8 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
     """The files `call` (a `ToolCall`) touches, in the call's order.
 
     Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one `write`
-    entry. A Codex `apply_patch` gives one entry per section of its `command`: `add`,
+    entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`. A Codex
+    `apply_patch` gives one entry per section of its `command`: `add`,
     `update` or `delete`, and an update with `*** Move to:` gives `moved-from` for its old
     path and `moved-to` for the target, each with the section's added lines. A line of a
     patch it does not place is skipped. A tool it does not know, or input of the wrong
@@ -281,7 +284,9 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
         fields = _WRITE_FIELDS.get((harness, tool))
         if fields is None:
             return ()
-        path, text = tool_input.get(fields[0]), tool_input.get(fields[1])
+        path_fields, text_field = fields
+        path = next((tool_input[f] for f in path_fields if f in tool_input), None)
+        text = tool_input.get(text_field)
         if not isinstance(path, str) or not path or not isinstance(text, str):
             return ()
         return (TouchedFile(path, "write", text),)
@@ -898,16 +903,28 @@ NO_NESTED_AGENTS_DENY = (
     "whether to start another worker."
 )
 
-#: turns' shipped guards, each off until its switch or `guards.run` turns it on. The group
-#: entry `turns = "moxi_turns.guards"` names this module.
+#: turns' shipped guards, each off until its switch or `guards.run` turns it on, but the
+#: tool-list guard, which its `sessions` function turns on in a stamped session. The group
+#: entry `turns = "moxi_turns.guards"` names this module. Codex 0.153.0's hook names a
+#: subagent spawn `collaborationspawn_agent` (its namespace and name joined), and its own
+#: alias table names the spawn tool `spawn_agent`; no-nested-agents names both, and judges
+#: by the call's `agent_id` (none on the main loop). On OpenCode a subagent runs in a child
+#: session, whose id is the call's agent id. OpenCode 1 names the shell call `bash` and a
+#: spawn `task`, OpenCode 2 `shell` and `subagent`; the names don't collide, so each guard
+#: names both.
 GUARDS = (
-    Guard(name="removal", calls={"claude": ("Bash",)}, match={"command": REMOVAL_MATCH},
-          match_flags="i", judge="moxi_turns.guards.removal:judge", on_error="allow",
-          switch="guards.removal",
+    Guard(name="removal",
+          calls={"claude": ("Bash",), "codex": ("Bash",),
+                 "opencode": ("bash", "shell")},
+          match={"command": REMOVAL_MATCH}, match_flags="i",
+          judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
           doc="Refuse a shell command with a cd, an rm and a *, which Claude Code would stop "
-              "for the user's approval even in bypass mode."),
+              "for the user's approval even in bypass mode, and which with nobody watching "
+              "can delete files in a folder nobody checked."),
     Guard(name="no-nested-agents",
-          calls={"claude": ("Agent", "Task"), "codex": ("spawn_agent",)}, who="agents",
+          calls={"claude": ("Agent", "Task"),
+                 "codex": ("spawn_agent", "collaborationspawn_agent"),
+                 "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
     Guard(name="question-mode", calls={"claude": ("AskUserQuestion",)},
@@ -915,6 +932,13 @@ GUARDS = (
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "
               "about a question."),
+    # Claude Code only: a Codex tool list is refused at launch until its column is live,
+    # and a Codex pattern here would put every Codex call through the user-level hook.
+    Guard(name="tool-list", calls={"claude": ("*",)},
+          judge="moxi_turns.tool_list:judge", on_error="deny", deadline_ms=1000,
+          sessions="moxi_turns.tool_list:stamped",
+          doc="Refuse every call a session's tool list does not admit, in a session whose "
+              "launch stamped one."),
 )
 
 #: turns' listener rows (the group `moxi.turns.listeners`): question mode's reminder at
