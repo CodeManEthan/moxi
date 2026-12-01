@@ -409,6 +409,9 @@ export class SessionThread extends SessionView {
   #shells: Kept<Shells> = null;
   #tails: Kept<Map<string, LiveTail>> = null;
   #shellReads = 0;
+  #shellReading = 0;
+  #shellsLanded = 0;
+  #tailsLanded = 0;
   /** The keys of the shells that read running, as last drawn. */
   #runningShells = new Set<string>();
   /** The shell ids turns listed for the session at its last read. */
@@ -490,6 +493,8 @@ export class SessionThread extends SessionView {
     this.#turn = null;
     this.#shells = this.#tails = null;
     this.#shellReads += 1;
+    this.#shellReading = 0;
+    this.#shellsLanded = this.#tailsLanded = this.#shellReads;
     this.#runningShells = new Set();
     this.#listedShells = "";
     this.#bumped = new Map();
@@ -562,28 +567,39 @@ export class SessionThread extends SessionView {
 
   /** Reads sessions' shells for a Claude Code or Codex session, then, for a Codex session
    * with a shell that reads running, turns' live tails. A read that fails drops what it
-   * gave. */
+   * gave; a slow read still lands unless a newer read has already landed. */
   async #readShells(): Promise<void> {
     const target = this.target;
     const read = ++this.#shellReads;
     if (target === null || target.agent !== null || !SHELL_HARNESSES.includes(target.harness)) {
       this.#shells = this.#tails = null;
+      this.#shellsLanded = this.#tailsLanded = read;
       return;
     }
     const still = this.#still();
-    const answer = await api("sessions", shellsPath(target.harness, target.session));
-    if (!still() || this.#shellReads !== read) return;
-    this.#shells = answer.status === 200 ? parseShells(answer.data) : null;
-    this.requestUpdate();
-    const running = runningKeys(this.#shells?.entries ?? [], this.#live, target.harness);
-    if (target.harness !== "codex" || !readsTurns() || running.size === 0) {
-      this.#tails = null;
-      return;
+    this.#shellReading = read;
+    try {
+      const answer = await api("sessions", shellsPath(target.harness, target.session));
+      if (!still() || read <= this.#shellsLanded) return;
+      this.#shellsLanded = read;
+      this.#shells = answer.status === 200 ? parseShells(answer.data) : null;
+      this.requestUpdate();
+      const running = runningKeys(this.#shells?.entries ?? [], this.#live, target.harness);
+      if (target.harness !== "codex" || !readsTurns() || running.size === 0) {
+        if (read > this.#tailsLanded) {
+          this.#tailsLanded = read;
+          this.#tails = null;
+        }
+        return;
+      }
+      const live = await api("turns", shellsPath(target.harness, target.session));
+      if (!still() || read <= this.#tailsLanded) return;
+      this.#tailsLanded = read;
+      this.#tails = live.status === 200 ? parseLiveTails(live.data) : null;
+      this.requestUpdate();
+    } finally {
+      if (this.#shellReading === read) this.#shellReading = 0;
     }
-    const live = await api("turns", shellsPath(target.harness, target.session));
-    if (!still() || this.#shellReads !== read) return;
-    this.#tails = live.status === 200 ? parseLiveTails(live.data) : null;
-    this.requestUpdate();
   }
 
   /** Reads the names comms bound to the session, then everything that hangs on them. */
@@ -941,13 +957,13 @@ export class SessionThread extends SessionView {
   }
 
   /** Reads the shells every 2 s while the pane is open on a running shell and the tab is
-   * shown; stops otherwise. */
+   * shown, skipping a tick while a read is already in flight; stops otherwise. */
   #syncShellReads(): void {
     const pane = this.#pane;
     const want = pane !== null && pane.kind === "shell" && this.#runningShells.has(pane.key);
     if (want && this.#shellTimer === undefined) {
       this.#shellTimer = setInterval(() => {
-        if (document.visibilityState === "visible") void this.#readShells();
+        if (document.visibilityState === "visible" && this.#shellReading === 0) void this.#readShells();
       }, SHELL_EVERY_MS);
     } else if (!want && this.#shellTimer !== undefined) {
       clearInterval(this.#shellTimer);

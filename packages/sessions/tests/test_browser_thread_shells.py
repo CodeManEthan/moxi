@@ -327,6 +327,59 @@ def test_a_running_codex_shell_shows_turns_newer_tail_read_every_2_s(full_shell,
             pass
 
 
+@pytest.mark.skipif(not has("turns"), reason="turns is not installed")
+def test_a_slow_shells_read_still_lands_in_the_open_pane(full_shell, ui_contexts, ui_width_check):
+    page = ui_contexts(full_shell).pages[0]
+    stubs = Shells(page)
+    stubs.live = [codex_session(names=[PROCESS])]
+    stubs.tails = [{"id": PROCESS, "tail": "initial output\n", "tail_cut": False,
+                    "tail_at": time.time()}]
+    open_thread(page, route=CODEX)
+    dock_shells(page).first.click()
+    view = pane(page)
+    tail = view.locator('[data-part="tail"]')
+    expect(tail).to_have_text("initial output\n")
+
+    # A sessions-plus-turns round trip slower than the 2 s read interval still lands.
+    held_sessions: list[Any] = []
+    held_turns: list[Any] = []
+    holding = [True]
+
+    def slow_sessions(route: Any) -> None:
+        if holding[0]:
+            held_sessions.append(route)
+        else:
+            route.fallback()
+
+    def slow_turns(route: Any) -> None:
+        if holding[0]:
+            held_turns.append(route)
+        else:
+            route.fallback()
+
+    page.route("**/m/sessions/api/shells?*", slow_sessions)
+    page.route("**/m/turns/api/shells?*", slow_turns)
+    try:
+        with page.expect_request(lambda request: "/m/sessions/api/shells?" in request.url, timeout=5_000):
+            pass
+        page.wait_for_timeout(1_300)
+        with page.expect_request(lambda request: "/m/turns/api/shells?" in request.url, timeout=5_000):
+            held_sessions[0].fallback()
+        page.wait_for_timeout(1_300)
+        updated = {"id": PROCESS, "tail": "after slow read\n", "tail_cut": False, "tail_at": time.time() + 10}
+        stubs.tails = [updated]
+        held_turns[0].fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"entries": [updated], "complete": True}))
+        expect(tail).to_have_text("after slow read\n", timeout=1_500)
+        assert len(held_sessions) == 1
+        assert len(held_turns) == 1
+    finally:
+        holding[0] = False
+        for extra in held_sessions[1:] + held_turns[1:]:
+            extra.fallback()
+    ui_width_check(page, width=PHONE)
+
+
 def test_without_turns_no_shell_runs_and_turns_is_not_read(no_turns_shell, ui_contexts, ui_width_check):
     page = ui_contexts(no_turns_shell).pages[0]
     asked: list[str] = []
