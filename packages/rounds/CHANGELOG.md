@@ -7,6 +7,10 @@
   `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary
   `--lane` runs and probes remain compatible with older Moxi versions, and no bundle or
   output file is made before final admission.
+- rounds now uses the core's pytest-run detector and re-exports the core's
+  `moxi.paths.UnfencedTest`. An imported pytest module alone is no longer a run, while a
+  live pytest process named by `MOXI_TEST_RUN_PID` is; the CLI prints either core or
+  rounds refusal and exits 1.
 - `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` marks a waiting item from
   an ended build as agents' work while leaving it open and holding the close. The
   verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts

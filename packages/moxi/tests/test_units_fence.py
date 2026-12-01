@@ -145,11 +145,55 @@ def test_the_real_runner_is_built_on_an_install_without_moxi_dev():
             "from moxi.units import _fence; "
             "print(callable(_fence.default_runner()), 'moxi_dev.testing' in sys.modules)")
     env = {key: value for key, value in os.environ.items()
-           if key not in ("PYTEST_CURRENT_TEST", testing.REAL_SUPERVISOR_ENV)}
+           if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION", testing.RUN_PID_ENV,
+                          testing.REAL_SUPERVISOR_ENV)}
     done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
                           text=True, timeout=60, check=False)
     assert (done.returncode, done.stdout, done.stderr) == (0, "True False\n", "")
     assert _fence.REAL_SUPERVISOR_ENV == testing.REAL_SUPERVISOR_ENV
+
+
+#: A child that asks for the real runner and says whether it was refused.
+RUNNER_PROBE = """\
+import sys
+{imports}
+from moxi.units import _fence
+try:
+    _fence.default_runner()
+except _fence.SupervisorRefused:
+    print("refused")
+else:
+    print("runs", "pytest" in sys.modules)
+"""
+
+
+def runner_probe(*, imports: str = "", **names: str) -> str:
+    """What the real runner does in a child with no pytest variable, no run name and no
+    opt-in, but for `names`."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("PYTEST_")
+           and key not in (testing.RUN_PID_ENV, testing.REAL_SUPERVISOR_ENV)}
+    env.update(names)
+    done = subprocess.run([sys.executable, "-c", RUNNER_PROBE.format(imports=imports)],
+                          env=env, capture_output=True, text=True, timeout=60,
+                          check=False)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def test_the_real_runner_is_refused_where_pytest_is_imported_with_no_pytest_variable():
+    # The ui test shell's shape: it imports pytest through its kit and carries no PYTEST_*.
+    assert runner_probe(imports="import pytest") == "refused"
+    assert runner_probe(imports="import pytest",
+                        **{testing.REAL_SUPERVISOR_ENV: "1"}) == "runs True"
+
+
+def test_the_real_runner_is_refused_in_a_child_the_run_names():
+    run = os.environ[testing.RUN_PID_ENV]          # the controller: a pytest command line
+    assert runner_probe(**{testing.RUN_PID_ENV: run}) == "refused"
+    assert runner_probe(**{testing.RUN_PID_ENV: run,
+                           testing.REAL_SUPERVISOR_ENV: "1"}) == "runs False"
+    assert runner_probe() == "runs False"
 
 
 # -- backend() -----------------------------------------------------------------------------

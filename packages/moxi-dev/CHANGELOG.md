@@ -2,6 +2,15 @@
 
 ## 0.1.2 (unreleased)
 
+- Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
+  run is fenced even without a package conftest. Explicit package plugin declarations
+  remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture
+  arms before other function fixtures and keeps its own environment patcher; the public
+  `fence` fixture only returns its value. The fence and run-level clear preserve the
+  core's `MOXI_REAL_PLACES` for children.
+- The test fence reads which audit events write, and where, through the core's
+  `moxi.writes`; its policy is unchanged. The contract check counts `writes` among the
+  core modules another module may import.
 - `moxi-dev timed show` names a machine's newest tick and each result's run in the
   core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
   and `--json` keep their UTC stamps.

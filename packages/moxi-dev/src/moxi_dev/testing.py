@@ -1,18 +1,19 @@
 """Moxi's test kit: a pytest plugin that fences every test in, and the helpers tests share.
 
-A package loads it from its root `conftest.py`:
+Installing moxi-dev makes pytest load the kit and arm the fence automatically. A package
+also names it from its root `conftest.py`, so the fence still loads when plugin autoload
+is disabled:
 
     pytest_plugins = ["moxi_dev.testing"]
 
-Installing moxi-dev arms nothing by itself (there is no `pytest11` entry point); only a
-package that names the plugin is fenced.
-
-The fence, around every test (the autouse fixture `fence`):
+The fence, around every test (the autouse fixture `_moxi_dev_fence`; the plain `fence`
+fixture returns its value):
 
 - The environment. Emptied to `PATH`, the locale (`LANG`, `LANGUAGE`, `LC_*`), the
   variables pytest and xdist set for themselves (`PYTEST_CURRENT_TEST`, `PYTEST_VERSION`,
   `PYTEST_XDIST_WORKER`, `PYTEST_XDIST_WORKER_COUNT`, `PYTEST_XDIST_TESTRUNUID`),
-  `MOXI_TEST_RUN_PID`, the run's name (The run's name, below), and
+  `MOXI_TEST_RUN_PID`, the run's name (The run's name, below), `MOXI_REAL_PLACES`, the
+  real-place set the core's write guard hands to children, and
   `MOXI_TEST_REAL_SUPERVISOR`, which opts a run into the system's real supervisor: a
   test sees it at call time as pytest started with it, and doesn't when it was unset. Then
   every harness home a package reads is pointed into the test's tmp: `HOME` and the XDG
@@ -65,8 +66,8 @@ The fence, around every test (the autouse fixture `fence`):
   device. On Windows a long-form path (`\\\\?\\C:\\...`, which pytest uses to remove its
   temp directories) is judged as the plain path it names, so it is let through where
   that path is; one that names no plain path (a `..` past the prefix) is refused.
-  A write is: `open` for writing or
-  creating, `os.mkdir`, `os.rename`/`os.replace` (both ends), `os.remove`, `os.rmdir`,
+  A write is every event the core's `moxi.writes` reads as one, at each path
+  it names there: `open` for writing or creating, `os.mkdir`, `os.rename`/`os.replace` (both ends), `os.remove`, `os.rmdir`,
   `os.symlink` and `os.link` (the new name), `os.truncate`, `os.chmod`, `os.chown`,
   `os.utime`, `os.setxattr`, `os.removexattr`, `shutil.rmtree`, `shutil.copyfile`,
   `shutil.copytree`, `shutil.move` (the destination), `sqlite3.connect` to a file
@@ -81,17 +82,21 @@ The fence, around every test (the autouse fixture `fence`):
   `/tmp`). A `live` test lifts the network part, both the address check and the
   `AF_UNIX` connect check; its writes, a `bind` included, stay fenced.
 
-The hook can't be removed, so it checks a flag the fixture raises for the test's setup,
+The hook can't be removed, so it checks a flag the arming fixture raises for the test's setup,
 call and teardown and lowers after. The fixture is function-scoped, so a fixture of any
-wider scope (class, module, package or session) runs unfenced: it sees the real
-environment and may write anywhere. A pytest run inside a test, in process
+wider scope (class, module, package or session) runs outside the fence: it sees the real
+environment, while the core's write guard still refuses writes into real Moxi places. A
+pytest run inside a test, in process
 (`pytester.runpytest()`), fences its own tests and puts the outer test's fence back
 when it ends. A refusal
 raises `FenceError` (a `PermissionError`) where the write or connect was tried and is
-also recorded, so a test that catches the error still fails. The hook sees this process
-only: a subprocess gets the fenced environment but not the hook. Paths are judged after
+also recorded, so a test that catches the error still fails. The arming fixture keeps its
+own `pytest.MonkeyPatch`, so a test's undo or environment patch restores the fenced values,
+not the operator's. The hook sees this process only: a subprocess gets the fenced
+environment but not the hook. Paths are judged after
 symlinks resolve (a link inside tmp to a place outside is outside); a name relative to a
-`dir_fd` is resolved through `/proc/self/fd` and let through where that can't be read.
+`dir_fd` is resolved from the descriptor on Linux, macOS and Windows and let through
+where the descriptor can't be read.
 
 The run-level clear. The fence above empties each test's environment, but a fixture of
 wider scope, collection and the processes they start see the run's own. So at its
@@ -348,12 +353,12 @@ from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Se
 from enum import Enum
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from moxi import _harness_rows
+from moxi import _harness_rows, writes
 from moxi.files import LOCK_FD_ENV
-from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
+from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
+                        publish_real_places, register_fence)
 from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
 from moxi.terminal import STARTED_BY_ENV
 
@@ -466,7 +471,7 @@ RUN_PID_ENV = "MOXI_TEST_RUN_PID"
 #: Variables carried into the fence unchanged, when set.
 KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
             "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID",
-            REAL_SUPERVISOR_ENV, RUN_PID_ENV)
+            REAL_SUPERVISOR_ENV, RUN_PID_ENV, REAL_PLACES_ENV)
 
 #: Whether this is Windows, where the fence also moves the user's folders and keeps the
 #: system's variables, and the run-level clear matches names without case; tests replace
@@ -518,7 +523,8 @@ TEST_PREFIX_ENV = "MOXI_TEST_"
 #: too, the one home for every module's roots, and what the core sets for a child it
 #: starts: the tag that names a run so its every process can be ended, the lifeline's
 #: descriptor and the core lock's descriptor.
-KEPT_MOXI_ENV = (STARTED_BY_ENV, HOME_ENV, RUN_TAG_ENV, LIFELINE_ENV, LOCK_FD_ENV)
+KEPT_MOXI_ENV = (STARTED_BY_ENV, HOME_ENV, RUN_TAG_ENV, LIFELINE_ENV, LOCK_FD_ENV,
+                 REAL_PLACES_ENV)
 #: The locators the clear keeps besides `MOXI_HOME`: a module's root, `MOXI_<NAME>_HOME`
 #: (`MOXI_ANCHOR_HOME` among them), or its runtime directory.
 KEPT_LOCATOR = re.compile(r"MOXI_[A-Z0-9_]+_(?:HOME|RUNTIME_DIR)")
@@ -563,7 +569,6 @@ _UV_NO_DOWNLOADS = {"UV_PYTHON_DOWNLOADS": "never"}
 _KEPT_PREFIXES = ("LC_",)
 _GROUP = "moxi.modules"
 _MODULE_NAME = re.compile(r"[a-z0-9]+")
-_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _REAL_FSYNC = os.fsync
 _REAL_FDATASYNC = getattr(os, "fdatasync", None)
 
@@ -632,36 +637,6 @@ _INSTALLED = False
 _SHORT_DIRS: set[str] = set()
 
 
-def _fd_path(dir_fd: object) -> str | None:
-    if dir_fd is None or dir_fd == -1:
-        return os.getcwd()
-    try:
-        return os.readlink(f"/proc/self/fd/{int(dir_fd)}")  # type: ignore[call-overload]
-    except (OSError, ValueError, TypeError):
-        return None
-
-
-def _resolve(path: object, dir_fd: object = None, *, follow: bool = True) -> str | None:
-    """The real path a write to `path` lands on, or None when it can't be told."""
-    if path is None or isinstance(path, int):
-        return None
-    try:
-        text = os.fsdecode(path)  # type: ignore[arg-type]
-    except TypeError:
-        return None
-    if not text:
-        return None
-    if not os.path.isabs(text):
-        base = _fd_path(dir_fd)
-        if base is None:
-            return None
-        text = os.path.join(base, text)
-    if follow:
-        return os.path.realpath(text)
-    head, tail = os.path.split(os.path.normpath(text))
-    return os.path.join(os.path.realpath(head), tail)
-
-
 def _null_device(real: str) -> bool:
     """Whether a resolved path is the null device (module doc, Writes)."""
     if not WINDOWS:
@@ -675,32 +650,13 @@ def _null_device(real: str) -> bool:
     return ntpath.isabs(path) and ntpath.basename(path) == "nul"
 
 
-def _plain(real: str) -> str:
-    """On Windows, a long-form path (`\\\\?\\C:\\...`, `\\\\?\\UNC\\server\\share\\...`) as
-    the plain path it names; any other path as it is.
-
-    Past the prefix Windows takes each name literally, so a long form whose plain path
-    normalizes to something else (a `..`, a `.`, a `/`, a trailing separator) names no
-    plain path and is kept long, which no root matches."""
-    if not WINDOWS or not real.startswith("\\\\?\\"):
-        return real
-    rest = real[4:]
-    if rest[:4].upper() == "UNC\\":
-        plain = "\\\\" + rest[4:]
-    elif rest[:1].isalpha() and rest[1:3] == ":\\":
-        plain = rest
-    else:
-        return real
-    return plain if ntpath.normpath(plain) == plain else real
-
-
 def _under(real: str, roots: Iterable[str]) -> bool:
     """Whether a resolved path is one of `roots` or inside one, each judged as the plain
-    path it names (`_plain`)."""
-    real = _plain(real)
+    path it names (`moxi.writes.plain`)."""
+    real = writes.plain(real)
     sep = ntpath.sep if WINDOWS else os.sep
     return any(real == root or real.startswith(root + sep)
-               for root in map(_plain, roots))
+               for root in map(writes.plain, roots))
 
 
 def _allowed(real: str) -> bool:
@@ -709,37 +665,16 @@ def _allowed(real: str) -> bool:
     return _under(real, (*_GUARD.roots, *_SHORT_DIRS))
 
 
-def _write(event: str, path: object, dir_fd: object = None, *,
-           follow: bool = True) -> str | None:
-    real = _resolve(path, dir_fd, follow=follow)
-    if real is None or _allowed(real):
+def _on_write(event: str, args: tuple) -> str | None:
+    """The fence's refusal of a write event (`moxi.writes`) that lands outside the
+    test's tmp, or None."""
+    found = writes.from_event(event, args)
+    if found is None:
         return None
-    return f"{event} {real}: outside the test's tmp"
-
-
-def _on_open(args: tuple) -> str | None:
-    path, mode, flags = (tuple(args) + (None, None, None))[:3]
-    writes = ((isinstance(mode, str) and any(c in mode for c in "wax+"))
-              or (isinstance(flags, int) and bool(flags & _WRITE_FLAGS)))
-    return _write("open", path) if writes else None
-
-
-def _on_sqlite(args: tuple) -> str | None:
-    database = args[0] if args else None
-    if isinstance(database, bytes):
-        database = os.fsdecode(database)
-    if isinstance(database, PurePath):
-        database = str(database)
-    if not isinstance(database, str) or database in ("", ":memory:"):
-        return None
-    if database.startswith("file:"):
-        parts = urlsplit(database)
-        if parse_qs(parts.query).get("mode", [""])[-1] in ("ro", "memory"):
-            return None
-        database = parts.path
-        if not database:
-            return None
-    return _write("sqlite3.connect", database)
+    for real in found.paths:
+        if not _allowed(real):
+            return f"{found.call} {real}: outside the test's tmp"
+    return None
 
 
 def _loopback(host: object) -> bool:
@@ -760,89 +695,44 @@ def _loopback(host: object) -> bool:
     return bool(mapped and mapped.is_loopback)
 
 
-def _unix_path(address: object) -> object:
-    """A filesystem AF_UNIX address, or None (abstract or unnamed)."""
-    if isinstance(address, (str, bytes)) and address and address[:1] not in ("\0", b"\0"):
-        return address
+def _on_reach(event: str, args: tuple) -> str | None:
+    """The fence's refusal of a connect or send: off this machine, or to a filesystem
+    `AF_UNIX` socket outside the test's tmp; None while the network part is lifted."""
+    if not _GUARD.network:
+        return None
+    sock, address = (tuple(args) + (None, None))[:2]
+    family = getattr(sock, "family", None)
+    if family == getattr(socket, "AF_UNIX", object()):
+        if not isinstance(address, (str, bytes)) or not address \
+                or address[:1] in ("\0", b"\0"):
+            return None                         # abstract or unnamed
+        real = writes.plain(os.path.realpath(os.fsdecode(address)))
+        return None if _allowed(real) else f"{event} {real}: outside the test's tmp"
+    if family in (socket.AF_INET, socket.AF_INET6):
+        if isinstance(address, tuple) and address and not _loopback(address[0]):
+            return f"{event} {address[0]}:{address[1] if len(address) > 1 else ''}: " \
+                   "not a loopback address"
     return None
 
 
-def _on_reach(event: str) -> Callable[[tuple], str | None]:
-    def check(args: tuple) -> str | None:
-        sock, address = (tuple(args) + (None, None))[:2]
-        family = getattr(sock, "family", None)
-        if family == getattr(socket, "AF_UNIX", object()):
-            path = _unix_path(address)
-            return None if path is None or not _GUARD.network else _write(event, path)
-        if family in (socket.AF_INET, socket.AF_INET6) and _GUARD.network:
-            if isinstance(address, tuple) and address and not _loopback(address[0]):
-                return f"{event} {address[0]}:{address[1] if len(address) > 1 else ''}: " \
-                       "not a loopback address"
-        return None
-    return check
-
-
-def _on_bind(args: tuple) -> str | None:
-    sock, address = (tuple(args) + (None, None))[:2]
-    if getattr(sock, "family", None) != getattr(socket, "AF_UNIX", object()):
-        return None
-    path = _unix_path(address)
-    return None if path is None else _write("socket.bind", path, follow=False)
-
-
-def _arg(index: int, event: str, *, dir_fd: int | None = None,
-         follow: bool = True) -> Callable[[tuple], str | None]:
-    def check(args: tuple) -> str | None:
-        if len(args) <= index:
-            return None
-        fd = args[dir_fd] if dir_fd is not None and len(args) > dir_fd else None
-        return _write(event, args[index], fd, follow=follow)
-    return check
-
-
-def _both(event: str) -> Callable[[tuple], str | None]:
-    first = _arg(0, event, dir_fd=2, follow=False)
-    second = _arg(1, event, dir_fd=3, follow=False)
-    return lambda args: first(args) or second(args)
-
-
-_HANDLERS: dict[str, Callable[[tuple], str | None]] = {
-    "open": _on_open,
-    "os.mkdir": _arg(0, "os.mkdir", dir_fd=2, follow=False),
-    "os.rename": _both("os.rename"),
-    "os.remove": _arg(0, "os.remove", dir_fd=1, follow=False),
-    "os.rmdir": _arg(0, "os.rmdir", dir_fd=1, follow=False),
-    "os.symlink": _arg(1, "os.symlink", dir_fd=2, follow=False),
-    "os.link": _arg(1, "os.link", dir_fd=3, follow=False),
-    "os.truncate": _arg(0, "os.truncate"),
-    "os.chmod": _arg(0, "os.chmod", dir_fd=2),
-    "os.chown": _arg(0, "os.chown", dir_fd=3),
-    "os.utime": _arg(0, "os.utime", dir_fd=3),
-    "os.setxattr": _arg(0, "os.setxattr"),
-    "os.removexattr": _arg(0, "os.removexattr"),
-    "shutil.rmtree": _arg(0, "shutil.rmtree", dir_fd=1, follow=False),
-    "shutil.copyfile": _arg(1, "shutil.copyfile"),
-    "shutil.copytree": _arg(1, "shutil.copytree"),
-    "shutil.move": _arg(1, "shutil.move", follow=False),
-    "sqlite3.connect": _on_sqlite,
-    "tempfile.mkstemp": _arg(0, "tempfile.mkstemp"),
-    "tempfile.mkdtemp": _arg(0, "tempfile.mkdtemp"),
-    "socket.bind": _on_bind,
-    "socket.connect": _on_reach("socket.connect"),
-    "socket.sendto": _on_reach("socket.sendto"),
-    "socket.sendmsg": _on_reach("socket.sendmsg"),
-}
+#: The events the fence reads besides `moxi.writes.EVENTS`: those that reach a socket.
+_REACH_EVENTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
 
 
 def _audit(event: str, args: tuple) -> None:
     if not _GUARD.active:
         return
-    handler = _HANDLERS.get(event)
-    if handler is None or getattr(_LOCAL, "busy", False):
+    if event in writes.EVENTS:
+        handler = _on_write
+    elif event in _REACH_EVENTS:
+        handler = _on_reach
+    else:
+        return
+    if getattr(_LOCAL, "busy", False):
         return
     _LOCAL.busy = True
     try:
-        refusal = handler(args)
+        refusal = handler(event, args)
     finally:
         _LOCAL.busy = False
     if refusal:
@@ -854,6 +744,7 @@ def _install() -> None:
     global _INSTALLED
     if not _INSTALLED:
         sys.addaudithook(_audit)
+        register_fence(lambda: _GUARD.active)
         _INSTALLED = True
 
 
@@ -1073,8 +964,12 @@ def name_run() -> str:
 
 def pytest_configure(config: pytest.Config) -> None:
     # First, before anything reads the environment, and before xdist starts a worker:
-    # every fixture, worker and child this run starts inherits the cleared environment,
-    # and the run's name. A worker keeps its controller's.
+    # publish the run's real places, so every fixture, worker and child this run
+    # starts inherits them through any environment copy. A run whose start already
+    # published them keeps that set; a worker retains its controller's.
+    publish_real_places()
+    # Then every fixture, worker and child this run starts inherits the cleared
+    # environment, and the run's name. A worker keeps its controller's.
     clear_run_env(config)
     if not hasattr(config, "workerinput"):
         name_run()
@@ -1366,10 +1261,49 @@ def touches_match(glob: str, path: str) -> bool:
     return any(regex.fullmatch("/".join(parts[:end])) for end in range(len(parts), 0, -1))
 
 
+_ARMING_FIXTURE = "_moxi_dev_fence"
+
+
+def _fixture_dependencies(item: pytest.Item, name: str) -> set[str]:
+    """Every fixture `name` needs, directly or through another fixture."""
+    definitions = getattr(item, "_fixtureinfo").name2fixturedefs
+    found: set[str] = set()
+    pending = [name]
+    while pending:
+        current = pending.pop()
+        fixturedefs = definitions.get(current) or ()
+        if not fixturedefs:
+            continue
+        for dependency in fixturedefs[-1].argnames:
+            if dependency not in found:
+                found.add(dependency)
+                pending.append(dependency)
+    return found
+
+
+def _order_arming_fixture(item: pytest.Item) -> None:
+    """Put the arming fixture before each function fixture it does not depend on."""
+    names = item.fixturenames
+    if _ARMING_FIXTURE not in names:
+        return
+    dependencies = _fixture_dependencies(item, _ARMING_FIXTURE)
+    names.remove(_ARMING_FIXTURE)
+    definitions = getattr(item, "_fixtureinfo").name2fixturedefs
+    position = len(names)
+    for at, name in enumerate(names):
+        fixturedefs = definitions.get(name) or ()
+        if name not in dependencies and fixturedefs and fixturedefs[-1].scope == "function":
+            position = at
+            break
+    names.insert(position, _ARMING_FIXTURE)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Keep only a finding's tests when one is asked for, and put back the tier tests the
     run asks for, before pytest's own `-m` deselects (module doc, Selection)."""
+    for item in items:
+        _order_arming_fixture(item)
     chosen = config.stash.get(_SELECTION, None)
     if chosen is None:
         return
@@ -2076,9 +2010,8 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def fence(request: pytest.FixtureRequest, tmp_path: Path,
-          tmp_path_factory: pytest.TempPathFactory,
-          monkeypatch: pytest.MonkeyPatch) -> Iterator[Fence]:
+def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
+                    tmp_path_factory: pytest.TempPathFactory) -> Iterator[Fence]:
     """Fence the test in: its environment, its writes and its connects (module doc)."""
     _install()
     # A fence set up inside a fenced test (pytester's in-process run) puts the outer
@@ -2094,34 +2027,36 @@ def fence(request: pytest.FixtureRequest, tmp_path: Path,
     env = _fenced_env(os.environ, home, runtime, short,
                       _SESSION.get("modules") or _modules())
     env["TMPDIR"] = env[FENCED_ENV] = str(short)
-    for key in [k for k in os.environ if k not in env]:
-        monkeypatch.delenv(key)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setattr(tempfile, "tempdir", str(short))
-    monkeypatch.setattr(sys, "dont_write_bytecode", True)
-    if not request.node.get_closest_marker("honest_fsync"):
-        monkeypatch.setattr(os, "fsync", _quiet_fsync)
-        if _REAL_FDATASYNC is not None:
-            monkeypatch.setattr(os, "fdatasync", _quiet_fsync)
-    if not (request.node.get_closest_marker("honest_ports")
-            or request.node.get_closest_marker("live")):
-        _quiet_ports(monkeypatch)
+    patcher = pytest.MonkeyPatch()
     roots: list[str] = []
-    for root in (basetemp, short):
-        real = os.path.realpath(root)
-        if real not in roots:
-            roots.append(real)
-    _GUARD.roots = tuple(roots)
-    _GUARD.short = os.path.realpath(short)
-    _GUARD.network = not request.node.get_closest_marker("live")
-    _GUARD.reported = len(_GUARD.breaches)
-    _GUARD.active = True
     try:
+        for key in [k for k in os.environ if k not in env]:
+            patcher.delenv(key)
+        for key, value in env.items():
+            patcher.setenv(key, value)
+        patcher.setattr(tempfile, "tempdir", str(short))
+        patcher.setattr(sys, "dont_write_bytecode", True)
+        if not request.node.get_closest_marker("honest_fsync"):
+            patcher.setattr(os, "fsync", _quiet_fsync)
+            if _REAL_FDATASYNC is not None:
+                patcher.setattr(os, "fdatasync", _quiet_fsync)
+        if not (request.node.get_closest_marker("honest_ports")
+                or request.node.get_closest_marker("live")):
+            _quiet_ports(patcher)
+        for root in (basetemp, short):
+            real = os.path.realpath(root)
+            if real not in roots:
+                roots.append(real)
+        _GUARD.roots = tuple(roots)
+        _GUARD.short = os.path.realpath(short)
+        _GUARD.network = not request.node.get_closest_marker("live")
+        _GUARD.reported = len(_GUARD.breaches)
+        _GUARD.active = True
         yield Fence(home=home, runtime=runtime, short=short, env=dict(env),
                     roots=tuple(Path(r) for r in roots), anchor_home=Path(env[ANCHOR_HOME_ENV]))
     finally:
         late = _GUARD.breaches[_GUARD.reported:]
+        patcher.undo()
         _GUARD.restore(outer)
         shutil.rmtree(short, ignore_errors=True)
     if late:
@@ -2130,7 +2065,13 @@ def fence(request: pytest.FixtureRequest, tmp_path: Path,
 
 
 @pytest.fixture
-def uv_env(fence: Fence) -> dict[str, str]:
+def fence(_moxi_dev_fence: Fence) -> Fence:
+    """What the fence set up for this test."""
+    return _moxi_dev_fence
+
+
+@pytest.fixture
+def uv_env(_moxi_dev_fence: Fence) -> dict[str, str]:
     """An environment for a child process that runs uv (module doc): the fenced one, with
     uv's real cache and installed Pythons and no Python downloads. Pass it as the child's
     `env`; this process's own environment is left as the fence made it."""
@@ -2144,7 +2085,7 @@ RECORD_FORMAT = 1
 
 
 @pytest.fixture
-def terminal_record(fence: Fence) -> Callable[..., Path]:
+def terminal_record(_moxi_dev_fence: Fence) -> Callable[..., Path]:
     """A writer of the core's record of the terminal's environment, under the test's
     anchor (`MOXI_ANCHOR_HOME`), for a test whose code reads it, such as a page that
     checks before it writes.

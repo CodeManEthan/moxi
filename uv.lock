@@ -969,6 +969,8 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "moxi-launcher" },
+    { name = "moxi-memory" },
     { name = "pytest" },
 ]
 
@@ -988,7 +990,11 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest" }]
+dev = [
+    { name = "moxi-launcher", editable = "packages/launcher" },
+    { name = "moxi-memory", editable = "packages/memory" },
+    { name = "pytest" },
+]
 
 [[package]]
 name = "moxi-fleet"
