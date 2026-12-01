@@ -474,9 +474,9 @@ def test_the_doctor_names_each_place_of_two_and_their_holders(holder, write_conf
 
     assert row.state == "ok", row
     assert row.detail == (
-        f"check lock 1 of 2: held by pid {first.pid} (proj-a/one B1, repo proj-a) for "
+        f"check lock 1 of 2: held by pid {first.own_pid} (proj-a/one B1, repo proj-a) for "
         "0 min; its output is not there yet; check lock 2 of 2: held by pid "
-        f"{second.pid} (proj-a/two B1, repo proj-a) for 0 min; its output is not there "
+        f"{second.own_pid} (proj-a/two B1, repo proj-a) for 0 min; its output is not there "
         "yet; 0 waiting")
 
 

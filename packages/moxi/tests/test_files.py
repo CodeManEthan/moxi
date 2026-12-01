@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -181,6 +182,10 @@ def test_a_killed_holder_frees_the_lock_at_once(tmp_path, holder):
     path = tmp_path / "x.lock"
     proc = holder(path)
     proc.kill()
+    try:
+        os.kill(proc.own_pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
     proc.wait()
     with files.lock(path, timeout_s=0):
         pass
