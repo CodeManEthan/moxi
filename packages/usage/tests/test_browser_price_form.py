@@ -112,11 +112,11 @@ def test_a_refused_price_shows_the_servers_words_under_its_box(page, shell):
     before = config_text(shell)
     form = open_form(panel, tab)
     first, *_rest, last = boxes(form)
-    first.fill("-1")
-    last.fill("2")
+    for box, value in zip(boxes(form), ["-1", "0.1", "1", "2", "2"]):
+        box.fill(value)
     form.get_by_role("button", name="Save the price").click()
     field = form.locator('moxi-ui-form .field[data-name="Input"]')
-    expect(field.get_by_role("status")).to_have_text("input must be a number of 0 or more")
+    expect(field.get_by_role("status")).to_have_text("Input must be a number of 0 or more")
     expect(first).to_have_attribute("aria-invalid", "true")
     expect(form).to_be_visible()
     expect(first).to_have_value("-1")
@@ -136,6 +136,35 @@ def test_a_config_changed_since_it_was_read_shows_its_words_under_the_form(page,
     expect(form.get_by_role("alert")).to_have_text("the config changed; try again")
     expect(boxes(form)[0]).to_have_value("3")
     assert config_text(shell) == before
+
+
+def test_a_save_with_a_box_left_empty_is_refused_under_the_form(page, shell):
+    panel, tab = prices(page)
+    before = config_text(shell)
+    form = open_form(panel, tab)
+    form_boxes = boxes(form)
+    form_boxes[0].fill("1.5")
+    form_boxes[-1].fill("7")
+    form.get_by_role("button", name="Save the price").click()
+    expect(form.locator("[data-part=price-line]")).to_have_text(
+        "Every box needs a number. Use 0 for a class the model never bills.")
+    expect(form).to_be_visible()
+    assert config_text(shell) == before
+
+
+def test_the_price_form_opens_at_a_phone_width(shell, ui_contexts, ui_width_check):
+    phone = ui_contexts(shell, viewport={"width": 390, "height": 844}).pages[0]
+    panel, tab = prices(phone)
+    form = open_form(panel, tab)
+    expect(form).to_be_visible()
+    for box in boxes(form):
+        expect(box).to_be_visible()
+    expect(form.get_by_role("button", name=f"Fill with {SONNET}'s prices")).to_be_visible()
+    expect(form.get_by_role("combobox", name="Fill with another model's prices")).to_be_visible()
+    expect(form.get_by_role("button", name="Save the price")).to_be_visible()
+    drawn = form.bounding_box()
+    assert drawn is not None and drawn["x"] >= -0.5 and drawn["x"] + drawn["width"] <= 390.5, drawn
+    ui_width_check(phone, width=390, height=844)
 
 
 def test_price_it_on_overview_opens_prices_with_the_form(page):

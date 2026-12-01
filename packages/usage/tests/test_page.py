@@ -2314,18 +2314,43 @@ def test_a_first_model_price_is_written_as_a_table():
     assert usage_api.model_facts("new-model-1").output == 6.5
 
 
-def test_a_model_that_already_has_a_user_row_is_refused_without_a_write():
+def test_a_model_that_already_has_a_user_row_has_its_prices_replaced():
     path = write_config("""
         [[model]]
         id = "new-model-1"
         input = 2.0
         output = 8.0
     """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+    assert path.read_text(encoding="utf-8").count('id = "new-model-1"') == 1
+
+
+def test_a_save_with_only_input_and_output_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
     before = path.read_bytes()
 
-    status, body = save_price()
+    status, body = asyncio.run(ask(
+        served(), "/api/model-price", method="POST",
+        body={"id": "new-model-1", "input": "1.25", "output": "6.5"}))
 
-    assert status == 422 and "already has one of your model rows" in body["refused"]
+    assert status == 422
+    assert body == {"refused": "Every box needs a number. Use 0 for a class the model never bills."}
+    assert path.read_bytes() == before
+
+
+def test_a_save_with_an_empty_cache_box_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(cache_read="")
+
+    assert status == 422
+    assert body == {"refused": "Every box needs a number. Use 0 for a class the model never bills."}
     assert path.read_bytes() == before
 
 
@@ -2335,7 +2360,7 @@ def test_a_negative_model_price_is_refused_without_a_write():
 
     status, body = save_price(input="-0.01")
 
-    assert status == 422 and body == {"refused": "input must be a number of 0 or more"}
+    assert status == 422 and body == {"refused": "Input must be a number of 0 or more"}
     assert path.read_bytes() == before
 
 
@@ -2346,7 +2371,18 @@ def test_a_non_number_model_price_is_refused_without_a_write():
     status, body = save_price(cache_read="nothing")
 
     assert status == 422
-    assert body == {"refused": "cache_read must be a number of 0 or more"}
+    assert body == {"refused": "Cache read must be a number of 0 or more"}
+    assert path.read_bytes() == before
+
+
+def test_a_non_number_cache_write_price_names_its_box():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(cache_write_5m="nothing")
+
+    assert status == 422
+    assert body == {"refused": "Cache write, 5 min must be a number of 0 or more"}
     assert path.read_bytes() == before
 
 

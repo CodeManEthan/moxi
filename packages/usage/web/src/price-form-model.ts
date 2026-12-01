@@ -4,14 +4,14 @@
 // `POST /api/model-price` is sent, and what its answer comes to.
 //
 // The form saves one exact row of your own in usage's config, prices in dollars per
-// million tokens. Input and output are needed; a cache price left empty is not sent.
+// million tokens. Every box needs a number; use 0 for a class the model never bills.
 // Filling saves nothing: it puts a priced model's prices in the boxes, to change or save.
 
 import type { FieldDescriptor, FormValue } from "/m/ui/client.js";
 
 import { failureWhy } from "./feed.ts";
 import type { ModelRow, PriceSet, Prices, Report } from "./feed.ts";
-import { UNKNOWN_MODEL } from "./views.ts";
+import { NO_MODEL, UNKNOWN_MODEL } from "./views.ts";
 
 export const PRICE_IT = "Price it";
 export const SAVE_PRICE = "Save the price";
@@ -35,7 +35,7 @@ export function fillLabel(model: string): string {
 /** Whether a model can be given a price: every one but the model of requests that named
  * none. */
 export function priceable(model: string | null): model is string {
-  return model !== null && model !== UNKNOWN_MODEL && model.trim() !== "";
+  return model !== null && model !== UNKNOWN_MODEL && model !== NO_MODEL && model.trim() !== "";
 }
 
 // --- the acts that open it ----------------------------------------------------------------
@@ -60,12 +60,12 @@ export function addActs(unpriced: readonly string[]): AddAct[] {
 // --- the fields ---------------------------------------------------------------------------
 
 /** The prices the form asks for, in the order it asks: its field's name and the key it is
- * sent under. Input and output are needed. */
+ * sent under. Every box is needed. */
 export const PRICE_BOXES = [
   { name: "Input", key: "input", needed: true },
-  { name: "Cache read", key: "cache_read", needed: false },
-  { name: "Cache write, 5 min", key: "cache_write_5m", needed: false },
-  { name: "Cache write, 1 h", key: "cache_write_1h", needed: false },
+  { name: "Cache read", key: "cache_read", needed: true },
+  { name: "Cache write, 5 min", key: "cache_write_5m", needed: true },
+  { name: "Cache write, 1 h", key: "cache_write_1h", needed: true },
   { name: "Output", key: "output", needed: true },
 ] as const satisfies readonly { name: string; key: keyof PriceSet; needed: boolean }[];
 
@@ -142,9 +142,8 @@ export function fillFailed(model: string): string {
 
 // --- saving -------------------------------------------------------------------------------
 
-/** The body `POST /api/model-price` is sent: the model, input and output as typed (empty
- * when left empty, which the server refuses in its own words), and each cache price that
- * was given. */
+/** The body `POST /api/model-price` is sent: the model and every price as typed (empty
+ * when left empty, which the server refuses in its own words). */
 export function priceBody(model: string, values: Record<string, FormValue>): Record<string, string> {
   const body: Record<string, string> = { id: model };
   for (const box of PRICE_BOXES) {
@@ -168,7 +167,7 @@ export function savedOutcome(answer: { status: number; data: unknown }): Saved {
   if (answer.status === 200 && data?.saved === true) return { saved: true };
   if (answer.status === 422 && typeof data?.refused === "string") {
     const words = data.refused;
-    const box = PRICE_BOXES.find((one) => words.startsWith(`${one.key} `));
+    const box = PRICE_BOXES.find((one) => words.startsWith(`${one.name} `));
     return { saved: false, field: box?.name ?? null, words };
   }
   if (answer.status === 409 && typeof data?.conflict === "string") return { saved: false, field: null, words: data.conflict };

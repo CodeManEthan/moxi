@@ -37,8 +37,9 @@ when it ends: `{running, last_pass, note}`, where `note` is the report's note or
 stopped the pass.
 
 **A model price.** `POST /api/model-price` reads the user's model rows from a config
-draft, appends one exact row, drafts that change against the same file stamp, and writes
-it with that stamp. A concurrent edit is a 409 and every refusal writes nothing.
+draft, writes one exact row (replacing the prices of a row for the same model), drafts
+that change against the same file stamp, and writes it with that stamp. Every price box
+needs a number. A concurrent edit is a 409 and every refusal writes nothing.
 
 **The stream.** One stream route carries two topics, `limits` (`/api/limits`'s value
 without `now`, gathered with the Codex pull that route leaves out) and `index`. The
@@ -1228,6 +1229,13 @@ async def start_pass(call: Any) -> dict[str, Any]:
     return {"started": True, "running": True}
 
 
+PRICE_LABELS = {"input": "Input", "cache_read": "Cache read",
+                "cache_write_5m": "Cache write, 5 min", "cache_write_1h": "Cache write, 1 h",
+                "output": "Output"}
+PRICE_ORDER = ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
+EVERY_BOX = "Every box needs a number. Use 0 for a class the model never bills."
+
+
 def _price(name: str, text: str) -> float:
     """A form price as a finite number of 0 or more, or a readable refusal."""
     try:
@@ -1235,25 +1243,30 @@ def _price(name: str, text: str) -> float:
     except ValueError:
         value = math.nan
     if not math.isfinite(value) or value < 0:
-        raise lb.Refused(f"{name} must be a number of 0 or more")
+        raise lb.Refused(f"{PRICE_LABELS[name]} must be a number of 0 or more")
     return value
 
 
 def _write_model_price(body: Mapping[str, Any]) -> dict[str, Any]:
-    """Check and append one model row against one version of usage's config."""
+    """Check and write one model row against one version of usage's config."""
     model = body["id"].strip()
     if not model:
         raise lb.Refused("the model id cannot be empty")
+    if any(name not in body or not isinstance(body[name], str) or not body[name].strip()
+           for name in PRICE_ORDER):
+        raise lb.Refused(EVERY_BOX)
     row = {"id": model,
-           **{name: _price(name, body[name]) for name in settings.PRICE_FIELDS
-              if name in body}}
+           **{name: _price(name, body[name]) for name in settings.PRICE_FIELDS}}
     try:
         source, source_stamp = moxi.config.draft_text(settings.MODULE, [])
         current = moxi.config.check_text(settings.MODULE, settings.schema(), source)
         rows = [dict(item) for item in current[settings.KEY]]
-        if any(item["id"].strip() == model for item in rows):
-            raise lb.Refused(f"{model} already has one of your model rows")
-        rows.append(row)
+        for index, item in enumerate(rows):
+            if item["id"].strip() == model:
+                rows[index] = {**item, **row}
+                break
+        else:
+            rows.append(row)
         _, stamp = moxi.config.draft_text(
             settings.MODULE, [(settings.KEY, rows)], base=source_stamp)
         moxi.config.set_many(settings.MODULE, [(settings.KEY, rows)], by="ui", base=stamp)

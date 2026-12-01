@@ -28,6 +28,7 @@ test("the form's words name the model it prices", () => {
 test("every model can take a price but the one of requests that named none", () => {
   assert.equal(priceable("m-x"), true);
   assert.equal(priceable("unknown model"), false);
+  assert.equal(priceable("(no model)"), false);
   assert.equal(priceable(null), false);
   assert.equal(priceable("  "), false);
 });
@@ -39,13 +40,15 @@ test("the unpriced line's act says `it` for one model alone, and names each mode
   // The line names the unknown model too, so `it` would not say which.
   assert.deepEqual(addActs(["unknown model", "m-x"]), [{ model: "m-x", label: "Add a price for m-x" }]);
   assert.deepEqual(addActs(["unknown model"]), []);
+  assert.deepEqual(addActs(["(no model)", "m-x"]), [{ model: "m-x", label: "Add a price for m-x" }]);
+  assert.deepEqual(addActs(["(no model)"]), []);
   assert.deepEqual(addActs([]), []);
 });
 
-test("the form asks for five prices, input and output needed, as numbers holding the values given", () => {
+test("the form asks for five prices, every one needed, as numbers holding the values given", () => {
   assert.deepEqual(PRICE_BOXES.map((box) => [box.name, box.key, box.needed]), [
-    ["Input", "input", true], ["Cache read", "cache_read", false], ["Cache write, 5 min", "cache_write_5m", false],
-    ["Cache write, 1 h", "cache_write_1h", false], ["Output", "output", true]]);
+    ["Input", "input", true], ["Cache read", "cache_read", true], ["Cache write, 5 min", "cache_write_5m", true],
+    ["Cache write, 1 h", "cache_write_1h", true], ["Output", "output", true]]);
   assert.deepEqual(priceFields(EMPTY).map((field) => [field.name, field.type, field.value]), [
     ["Input", "float", ""], ["Cache read", "float", ""], ["Cache write, 5 min", "float", ""],
     ["Cache write, 1 h", "float", ""], ["Output", "float", ""]]);
@@ -94,23 +97,25 @@ test("a model the answer doesn't price fills nothing", () => {
   assert.equal(filledValues(prices([rate("big", { input: 1 })]), "big"), null);
 });
 
-test("the body sends input and output as typed and only the cache prices given", () => {
+test("the body sends every price as typed, empty where a box was left empty", () => {
   const values = { "Input": " 1.25 ", "Cache read": null, "Cache write, 5 min": "1.5625", "Cache write, 1 h": "",
                    "Output": "6.5" };
   assert.deepEqual(priceBody("m-x", values),
-                   { id: "m-x", input: "1.25", cache_write_5m: "1.5625", output: "6.5" });
-  // Input and output left empty still go, empty, so the server says what is missing.
-  assert.deepEqual(priceBody("m-x", { "Input": null, "Output": null }), { id: "m-x", input: "", output: "" });
+                   { id: "m-x", input: "1.25", cache_read: "", cache_write_5m: "1.5625", cache_write_1h: "", output: "6.5" });
+  assert.deepEqual(priceBody("m-x", { "Input": null, "Output": null }),
+                   { id: "m-x", input: "", cache_read: "", cache_write_5m: "", cache_write_1h: "", output: "" });
 });
 
 test("a save lands, or comes back with the server's words under the box they name or under the form", () => {
   assert.deepEqual(savedOutcome({ status: 200, data: { model: "m-x", saved: true } }), { saved: true });
-  assert.deepEqual(savedOutcome({ status: 422, data: { refused: "input must be a number of 0 or more" } }),
-                   { saved: false, field: "Input", words: "input must be a number of 0 or more" });
-  assert.deepEqual(savedOutcome({ status: 422, data: { refused: "cache_write_1h must be a number of 0 or more" } }),
-                   { saved: false, field: "Cache write, 1 h", words: "cache_write_1h must be a number of 0 or more" });
-  assert.deepEqual(savedOutcome({ status: 422, data: { refused: "m-x already has one of your model rows" } }),
-                   { saved: false, field: null, words: "m-x already has one of your model rows" });
+  assert.deepEqual(savedOutcome({ status: 422, data: { refused: "Input must be a number of 0 or more" } }),
+                   { saved: false, field: "Input", words: "Input must be a number of 0 or more" });
+  assert.deepEqual(savedOutcome({ status: 422, data: { refused: "Cache write, 1 h must be a number of 0 or more" } }),
+                   { saved: false, field: "Cache write, 1 h", words: "Cache write, 1 h must be a number of 0 or more" });
+  assert.deepEqual(savedOutcome({ status: 422, data: { refused: "Cache write, 5 min must be a number of 0 or more" } }),
+                   { saved: false, field: "Cache write, 5 min", words: "Cache write, 5 min must be a number of 0 or more" });
+  assert.deepEqual(savedOutcome({ status: 422, data: { refused: "Every box needs a number. Use 0 for a class the model never bills." } }),
+                   { saved: false, field: null, words: "Every box needs a number. Use 0 for a class the model never bills." });
   assert.deepEqual(savedOutcome({ status: 409, data: { conflict: "the config changed; try again" } }),
                    { saved: false, field: null, words: "the config changed; try again" });
 });

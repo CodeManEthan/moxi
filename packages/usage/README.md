@@ -781,15 +781,15 @@ and any rows skipped. The strip's `Prices ●` keeps to the last 30 days whateve
 several) opens the price form: a box for each price in dollars per million tokens (Input,
 Cache read, Cache write 5 min, Cache write 1 h, Output), and `Save the price`, which adds
 one exact `[[model]]` row of your own to usage's config, kept apart from the shipped table
-and the snapshot so a price update never overwrites it. Input and output are needed; a
-cache price left empty is not written, and the model's tokens of that class stay without
-a price. `Fill with <model>'s prices` puts in the prices of the priced model with the most
-tokens in the last 30 days, and a select beside it those of another priced model of the
-range; filling saves nothing. A refused save shows the page server's words under the box
-they name, or under the form: a price that is not a number of 0 or more, a model that
-already has a row of yours, a config that can't be read, or `the config changed; try
-again` when the file changed between the read and the write. Once a price is saved the
-page reads its figures again, so the model shows priced by `your row`.
+and the snapshot so a price update never overwrites it. Every box needs a number; use
+0 for a class the model never bills. Saving again for a model that already has a row of
+yours replaces that row's prices. `Fill with <model>'s prices` puts in the prices of
+the priced model with the most tokens in the last 30 days, and a select beside it those
+of another priced model of the range; filling saves nothing. A refused save shows the
+page server's words under the box they name, or under the form: a box left empty, a
+price that is not a number of 0 or more, a config that can't be read, or `the config
+changed; try again` when the file changed between the read and the write. Once a price
+is saved the page reads its figures again, so the model shows priced by `your row`.
 
 **A session's tab** names the session, its cost, and a line with its folder (where the
 name doesn't carry it), its models, the effort a launch set, its span and its requests
@@ -965,7 +965,7 @@ The page server's reads and acts, each a route under `/api`:
 | `terms` | `by` (`model`, `day`, `month`, `agent`), `session`, filters | every term of each cost, and `saving` on the total |
 | `requests` | `session`, `agent`, filters | one row per request of a session's agent |
 | `prices` | `models`, `providers`, `q` | the model table's rates, for some models or a search; it reads no index |
-| `model-price` | POST body: `id`, `input`, `output`, and optional `cache_read`, `cache_write_5m`, `cache_write_1h`, each price a string | `{model, saved}`: adds one exact `[[model]]` row to your usage config, prices in dollars per million tokens; a 422 `{refused}` with the reason for a price that is not a number of 0 or more, a model that already has a row of yours or a config that can't be read, and a 409 `{conflict}` when the config changed between its read and its write; a refusal writes nothing |
+| `model-price` | POST body: `id` and every price (`input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output`), each a string | `{model, saved}`: writes one exact `[[model]]` row to your usage config (replacing the prices of a row for the same model), prices in dollars per million tokens; a 422 `{refused}` with the reason for a box left empty, a price that is not a number of 0 or more or a config that can't be read, and a 409 `{conflict}` when the config changed between its read and its write; a refusal writes nothing |
 | `restart-point` | `harness`, `session`, `agent` | `{harness, session, model, marks, reason}`: the session's restart point (or its agent's), worked out from its own requests in the index, each of `marks` a `{mark, tokens, reason}` for `1x`, `1.5x` and `2x`, with `reason` when there is none |
 | `status` | none | the index: its lanes, held rows and last pass |
 | `cost` | none | today and the six days before it, by day and model |
