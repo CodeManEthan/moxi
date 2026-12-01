@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -79,13 +80,46 @@ LEFT_OUT = re.compile(r"\$|re-read|keep warm|kept warm|keep-alive|\bslot\b|\bpro
 #: The Sessions page's rule for a row's name, in that page's own source.
 RULE = Path(__file__).resolve().parents[2] / "sessions" / "web" / "src" / "list.ts"
 HARNESS_NAMES = RULE.with_name("harness-names.ts")
+#: ui's shared formatter, which words the times in a name in the shell's time setting.
+TIMES = Path(__file__).resolve().parents[2] / "ui" / "web" / "src" / "times.ts"
 _RUN_RULE = """
 const { rowName } = await import(process.argv[1]);
 const { setHarnessNames } = await import(process.argv[2]);
-const [rows, today, harnessNames] = JSON.parse(process.argv[3]);
+const { timesFor } = await import(process.argv[3]);
+const [rows, today, harnessNames, settings] = JSON.parse(process.argv[4]);
 setHarnessNames(harnessNames);
-process.stdout.write(JSON.stringify(rows.map((row) => rowName(row, today))));
+const shown = timesFor(settings);
+const times = { ...shown, start: () => NaN };
+process.stdout.write(JSON.stringify(rows.map((row) => rowName(row, today, times))));
 """
+
+
+def run_rule(rule: Path, rows: list[dict], today: str, harness_names: dict,
+             settings: dict) -> list[dict]:
+    """Run a Sessions naming rule with ui's formatter."""
+    out = subprocess.run([
+        "node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE,
+        str(rule), str(HARNESS_NAMES), str(TIMES),
+        json.dumps([rows, today, harness_names, settings]),
+    ], capture_output=True, text=True, timeout=60, check=True).stdout
+    return json.loads(out)
+
+
+def test_sessions_name_fixture_supplies_the_whole_formatter(tmp_path):
+    rule = tmp_path / "future-list.mjs"
+    rule.write_text("""
+export function rowName(row, today, times) {
+  const now = Date.parse(`${today}T12:00:00Z`) / 1000;
+  return {
+    name: `${row.folder} · started ${times.near(row.started, { now, sayToday: true, words: true })}`,
+    where: null,
+  };
+}
+""")
+    rows = [{"folder": "atlas", "started": 1_794_079_980}]
+    assert run_rule(rule, rows, "2026-11-07", {}, {"zone": "UTC", "clock": "12-hour"}) == [
+        {"name": "atlas · started today 7:33 PM", "where": None},
+    ]
 
 #: What the page shows, top to bottom: each run of text, each control, each element with a
 #: name of its own, and each row with the facts it was given.
@@ -265,7 +299,8 @@ def shown(page) -> list[str]:
 
 def named_as(shell, *sessions: str) -> dict[str, tuple[str, str | None]]:
     """What the Sessions page's rule names each of `sessions`, from the facts the page's
-    names read gives it, or from none for a session it does not hold: `(name, where)`."""
+    names read gives it, or from none for a session it does not hold, with its times in
+    the shell's time setting: `(name, where)`."""
     status, answer = page_kit.session(shell).get("/m/cache/api/names")
     assert status == 200 and answer["state"] == "up", answer
     clocks_status, clocks = page_kit.session(shell).get(page_kit.CLOCKS)
@@ -273,11 +308,10 @@ def named_as(shell, *sessions: str) -> dict[str, tuple[str, str | None]]:
     by = {item["session"]: item for item in answer["sessions"]}
     none = {"harness": "claude", "name": None, "folder": None, "started": None}
     facts = [{key: by.get(one, none)[key] for key in none} for one in sessions]
-    out = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE,
-                          str(RULE), str(HARNESS_NAMES),
-                          json.dumps([facts, answer["today"], clocks["harness_names"]])],
-                         capture_output=True, text=True, timeout=60, check=True).stdout
-    return {one: (said["name"], said["where"]) for one, said in zip(sessions, json.loads(out))}
+    config = shell.config_file("moxi")
+    settings = tomllib.loads(config.read_text()).get("time", {}) if config.exists() else {}
+    said = run_rule(RULE, facts, answer["today"], clocks["harness_names"], settings)
+    return {one: (name["name"], name["where"]) for one, name in zip(sessions, said)}
 
 
 def named_by_rule(panel, names: dict[str, tuple[str, str | None]]) -> None:
