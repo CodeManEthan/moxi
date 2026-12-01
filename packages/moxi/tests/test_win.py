@@ -106,6 +106,48 @@ def test_files_private_dir_goes_through_the_access_list(tmp_path):
     assert _win._only_user(made, user())
 
 
+# -- is_private's access-list reading (the judge runs anywhere) -------------------------
+
+_ALLOWED, _DENIED, _UNKNOWN = 0, 1, 2
+_INHERITED, _INHERIT_ONLY = 0x10, 0x08
+
+
+@pytest.mark.parametrize("owner_ours, entries, expected", [
+    (True, [(_ALLOWED, 0, 0x1F, True)], True),
+    (True, [(_ALLOWED, _INHERITED, 0x1F, True)], True),
+    (True, [(_ALLOWED, _INHERITED, 0x1F, False)], False),
+    (True, [(_ALLOWED, _INHERIT_ONLY, 0x1F, False)], True),
+    (True, [(_DENIED, 0, 0x1F, False)], True),
+    (True, [(_ALLOWED, 0, 0, False)], True),
+    (True, [], True),
+    (True, None, False),
+    (True, [(_UNKNOWN, 0, 0x1F, True)], False),
+    (False, [(_ALLOWED, 0, 0x1F, True)], False),
+    (True, [(_ALLOWED, 0, 0x1F, True), (_DENIED, 0, 0x1F, False)], True),
+])
+def test_is_private_judges_the_owner_and_each_granting_entry(owner_ours, entries, expected):
+    assert _win._grants_only_user(owner_ours, entries) is expected
+
+
+@WINDOWS
+def test_is_private_reads_a_private_dir_and_a_file_inside_it(tmp_path):
+    target = tmp_path / "p"
+    _win.private_dir(target)
+    (target / "f.txt").write_text("x")
+    assert _win.is_private(target)
+    assert _win.is_private(target / "f.txt")
+    assert files.is_private(target)
+
+
+@WINDOWS
+def test_is_private_refuses_a_list_widened_to_everyone(tmp_path):
+    target = tmp_path / "p"
+    _win.private_dir(target)
+    subprocess.run(["icacls", str(target), "/grant", "*S-1-1-0:F"],
+                   capture_output=True, text=True, check=True)
+    assert not _win.is_private(target)
+
+
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
 
 

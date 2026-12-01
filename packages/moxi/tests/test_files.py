@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import files
+from moxi import _win, files
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
@@ -1211,6 +1211,47 @@ def test_making_dirs_refuses_a_file_in_the_way(tmp_path):
     (tmp_path / "a").write_text("")
     with pytest.raises(FileExistsError):
         files._make_dirs(tmp_path / "a")
+
+
+@POSIX
+def test_is_private_reads_an_owned_path_with_no_group_or_other_bits(tmp_path):
+    target = tmp_path / "f"
+    target.write_text("x")
+    os.chmod(target, 0o600)
+    assert files.is_private(target)
+    folder = tmp_path / "d"
+    folder.mkdir()
+    os.chmod(folder, 0o700)
+    assert files.is_private(folder)
+
+
+@POSIX
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o620, 0o601, 0o777])
+def test_is_private_refuses_a_group_or_other_bit(tmp_path, mode):
+    target = tmp_path / "f"
+    target.write_text("x")
+    os.chmod(target, mode)
+    assert not files.is_private(target)
+
+
+@POSIX
+def test_is_private_refuses_a_path_owned_by_another_user(tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    target.write_text("x")
+    os.chmod(target, 0o600)
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(target).st_uid + 1)
+    assert not files.is_private(target)
+
+
+def test_is_private_refuses_a_missing_path(tmp_path):
+    assert not files.is_private(tmp_path / "missing")
+
+
+def test_is_private_on_windows_reads_the_access_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(_win, "is_private", lambda path: Path(path).name == "f")
+    assert files.is_private(tmp_path / "f")
+    assert not files.is_private(tmp_path / "g")
 
 
 @WINDOWS

@@ -2,6 +2,12 @@
 
 ## 0.1.13 (unreleased)
 
+- New `moxi.files.is_private(path)`: whether a path is owned by this user and grants
+  access to no one else. On POSIX the owner must be this process's user and no group
+  or other permission bit may be set; on Windows the owner must be this user's SID
+  or this token's default owner and every granting entry of the effective access
+  list must name this user, inherited entries counted.
+
 - One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
   variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
   Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in

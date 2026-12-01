@@ -6,6 +6,8 @@ calls it needs when first called, so importing this module costs nothing anywher
 
 - `private_dir(path)` makes a directory whose access list grants only the current user,
   and checks it by reading the list back.
+- `is_private(path)` reads back whether a path is owned by this user (or this token's
+  default owner) and its effective access list grants access to no one else.
 - `make_private_dir(path)` creates one such directory and leaves an existing one alone;
   `private_file(path)` creates a new file whose access list grants only the current user.
 - `user_sid()` is the current user's SID as text, `S-1-5-21-...`.
@@ -43,6 +45,7 @@ _TOKEN_USER = 1
 _TOKEN_OWNER = 4
 _ACCESS_ALLOWED_ACE_TYPE = 0
 _ACCESS_DENIED_ACE_TYPE = 1
+_INHERIT_ONLY_ACE = 0x08
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -491,6 +494,59 @@ def _read(path: Path, what: int) -> _Read:
     if code:
         raise _error(f"reading the security of {path}", code)
     return _Read(api, owner, dacl, descriptor)
+
+
+def _grants_only_user(owner_ours: bool, entries) -> bool:
+    """Whether an owner and an effective access list grant access to no one else.
+
+    `entries` is None when the path has no access list, else a list of
+    `(ace_type, ace_flags, access_mask, is_user)` for each entry. Inherit-only
+    entries and deny entries grant nothing and are skipped; an entry of any
+    other type than allowed or denied fails, as a missing list does.
+    """
+    if not owner_ours or entries is None:
+        return False
+    for ace_type, ace_flags, mask, is_user in entries:
+        if ace_flags & _INHERIT_ONLY_ACE:
+            continue
+        if ace_type == _ACCESS_DENIED_ACE_TYPE:
+            continue
+        if ace_type != _ACCESS_ALLOWED_ACE_TYPE:
+            return False
+        if mask and not is_user:
+            return False
+    return True
+
+
+def is_private(path: str | os.PathLike) -> bool:
+    """Whether `path` is owned by this user (or this token's default owner) and its
+    effective access list grants access to no one else. Inherited entries count."""
+    api = _bind()
+    ctypes = api.ctypes
+    user = _token_sid(_TOKEN_USER)
+    default = _token_sid(_TOKEN_OWNER)
+    read = _read(Path(path), _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION)
+    try:
+        if not read.owner:
+            return False
+        owner_ours = bool(api.EqualSid(read.owner, user.pointer)
+                          or api.EqualSid(read.owner, default.pointer))
+        if not read.dacl:
+            return _grants_only_user(owner_ours, None)
+        count = ctypes.cast(read.dacl, ctypes.POINTER(api.ACL)).contents.AceCount
+        entries = []
+        for index in range(count):
+            ace = ctypes.c_void_p()
+            if not api.GetAce(read.dacl, index, ctypes.byref(ace)):
+                raise _error("GetAce")
+            header = ctypes.cast(ace, ctypes.POINTER(api.ACE_HEADER)).contents
+            mask = ctypes.c_uint32.from_address(ace.value + 4).value
+            is_user = (header.AceType == _ACCESS_ALLOWED_ACE_TYPE
+                       and bool(api.EqualSid(ace.value + 8, user.pointer)))
+            entries.append((header.AceType, header.AceFlags, mask, is_user))
+        return _grants_only_user(owner_ours, entries)
+    finally:
+        read.free()
 
 
 def _only_user(path: Path, user: _Sid) -> bool:
