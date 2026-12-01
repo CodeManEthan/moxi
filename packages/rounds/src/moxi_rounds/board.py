@@ -76,8 +76,8 @@ from typing import Any
 
 from . import (answering, builds, checking, ci, closing, corrections, decisions, drift,
                findings, finish_actions, flows, holds, leads, next_step, pointers, questions,
-               report_block, showing, skips, stages, steps, timing, versions, waits,
-               workers)
+               report_block, showing, skips, stages, step_workers, steps, timing, versions,
+               waits, workers)
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -375,11 +375,11 @@ def by_of(step: steps.Step) -> str | None:
 
 def _who(part_: Part, step: steps.Step) -> str | None:
     """The name rounds knows for who does the step: the builder of the stage's build,
-    from its commission."""
+    from its commission or latest `step.worker` mark (None when queued)."""
     build = _build(part_, step.stage)
     if build is None or step.step in BY:
         return None
-    return checking.commission_of(part_.state, build).get("builder")
+    return step_workers.build_worker(part_.state, build).builder
 
 
 def _cell(state_word: str, *, word=None, count=None, step=None, by=None, who=None,

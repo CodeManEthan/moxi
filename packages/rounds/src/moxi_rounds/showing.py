@@ -66,8 +66,8 @@ from moxi import store
 from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
                findings, finish_actions, folders,
                index, leads, log, numbers,
-               open_builds, places, questions, sizing, skips, steps, tracing,
-               versions, waits, workers)
+               open_builds, places, questions, sizing, skips, step_workers, steps,
+               tracing, versions, waits, workers)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, Unmet,
@@ -334,6 +334,16 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
     if event.get("type") == sizing.SIZED:
         piece = sizing.piece_of(event.get("slice"), event.get("verify"))
         of = f"{event.get('stage')} {piece}, {event.get('brief')}"
+    if event.get("type") == step_workers.EVENT:
+        prefix = (f"{event['stage']} {event.get('step')}" if event.get("stage")
+                  else str(event.get("step")))
+        if event.get("queued"):
+            harness = f", harness {event['harness']}" if event.get("harness") else ""
+            of = f"{prefix}: queued, brief {event.get('brief')}{harness}"
+        elif event.get("worker"):
+            of = f"{prefix}: worker {event['worker']}"
+        else:
+            of = f"{prefix}: none"
     if event.get("type") == "verdict.recorded" and event.get("design") is not None:
         of = f"{event.get('verdict')} for v{event.get('design')}"
     if event.get("type") == "verdict.recorded" and event.get("stage") is not None:
@@ -485,10 +495,14 @@ def _builds(found: Shown) -> list:
     listed = []
     for one in every:
         event = events.get(one.n, {})
+        bw = step_workers.build_worker(found.state, one)
         row = {"stage": one.stage, "repo": one.repo, "branch": one.branch,
                "base": one.base, "target": one.target, "n": one.n,
-               **{key: event.get(key) for key in ("builder", "record", "worktree",
+               **{key: event.get(key) for key in ("record", "worktree",
                                                   "scratch", "host", "build", "at")},
+               "builder": bw.builder, "queued": bw.queued,
+               **({"brief": bw.brief, "brief_sha256": bw.brief_sha256,
+                   "harness": bw.harness} if bw.queued else {}),
                "ended": one.ended, "state": one.ended, "by": None, "why": None,
                "head": None, "idle": False, "shares": [], "problem": None,
                "drop_by": None, "drop": None, "credit": None,
@@ -680,10 +694,11 @@ def check_line(run: dict) -> str:
 def build_line(one: dict) -> str:
     """A build in a line: `B1: proj-a on work, base 81c7f5b, target main, builder
     coder; building, idle, inside proj-a/b-round B2 (finishes first)`, each build it
-    shares commits with worded by its relation (`builds.share_words`)."""
+    shares commits with worded by its relation (`builds.share_words`). A build marked
+    for the queue says `queued` in place of `builder NAME`."""
+    who = "queued" if one.get("queued") else f"builder {one['builder']}"
     line = (f"{one['stage']}: {one['repo']} on {one['branch']}, base "
-            f"{(one['base'] or '')[:7]}, target {one['target']}, builder "
-            f"{one['builder']}; ")
+            f"{(one['base'] or '')[:7]}, target {one['target']}, {who}; ")
     if one["problem"] is not None:
         return line + f"not read: {one['problem']['reason']}"
     line += str(one["state"])
@@ -697,10 +712,28 @@ def build_line(one: dict) -> str:
     return line
 
 
+def queued_line(one: Mapping) -> str:
+    """A queued build's brief and optional harness list in words."""
+    harness = f", harness {one['harness']}" if one.get("harness") else ""
+    return f"queued: brief {one.get('brief')}{harness}"
+
+
+def step_worker_line(one: Mapping) -> str:
+    """A non-build step's worker record in words."""
+    prefix = (f"{one['stage']} {one['step']}" if one.get("stage")
+              else str(one["step"]))
+    if one.get("queued"):
+        harness = f", harness {one['harness']}" if one.get("harness") else ""
+        return f"{prefix}: queued, brief {one.get('brief')}{harness}"
+    return f"{prefix}: {one.get('worker')}"
+
+
 def _build_lines(listed: list) -> list[str]:
     lines = [f"builds: {len(listed)}"]
     for one in listed:
         lines.append(f"  {build_line(one)}")
+        if one.get("queued"):
+            lines.append(f"    {queued_line(one)}")
         lines += [f"    {key}: {one[key]}" for key in ("worktree", "scratch")
                   if one[key] is not None]
         for run in [one.get("check"), *one.get("step_runs", ())]:
@@ -922,6 +955,7 @@ def _head(found: Shown) -> dict:
                           state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "skips": _skips(state), "stages": _stages(state),
+            "step_workers": [one.data() for one in step_workers.of_round(state)],
             "versions": _versions(state), "standing": str(versions.standing(state)),
             "trace": tracing.shown(state, found.register),
             "threads": _threads(state),
@@ -1171,6 +1205,8 @@ def as_text(found: Shown) -> str:
     lines += version_lines(shown_as["versions"], shown_as["standing"],
                            shown_as["threads"], shown_as["trace"])
     lines += [f"stage {stage_line(one)}" for one in shown_as["stages"]]
+    lines += [f"step worker {step_worker_line(one)}"
+              for one in shown_as["step_workers"]]
     if shown_as["parent"] is not None:
         lines.append(f"parent: {shown_as['parent']}")
     if shown_as["inherits"]:
@@ -1196,7 +1232,7 @@ def as_text(found: Shown) -> str:
 
 
 __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
-           "ended_line", "lead_line", "agent_words", "worker_lines", "skip_line", "marks_line", "stage_line", "build_line", "build_verdict_line",
+           "ended_line", "lead_line", "agent_words", "worker_lines", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",

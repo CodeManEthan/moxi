@@ -851,10 +851,12 @@ def _declare_mark(verbs) -> None:
                              "of the design's verification, thread:NAME, the name "
                              "in letters, digits and . _ -; with --resync, a stage, "
                              "B<n>; with --brief, the stage the brief is of, B<n>; "
+                             "with --step, the stage B<n> for a stage's step and left "
+                             "out for a round's own step; "
                              "with --reread, a recorded report's file; left "
                              "out with --flow, --lead and --restamp, which mark the "
                              "round")
-    form = parser.add_mutually_exclusive_group(required=True)
+    form = parser.add_mutually_exclusive_group(required=False)
     form.add_argument("--blocks", metavar="LIST|all",
                       help="the stages the question holds up from now on, as B2,B3, "
                            "or all; it must hold up every stage it did before, since "
@@ -874,13 +876,10 @@ def _declare_mark(verbs) -> None:
                            "be a stage of the round, and none may wait for B<n>; "
                            "only the operator takes one off (rule "
                            "unafter:B<n>=B<m>)")
-    form.add_argument("--brief", metavar="FILE",
-                      help="size a worker's brief for the stage B<n> before the "
-                           "worker gets it: its data block names the stage and one "
-                           "slice the stage declares, within the slice_minutes "
-                           "setting, or one verification (verify = build, design "
-                           "or retro), or neither for a stage that declares no "
-                           "slices; a pass is recorded with the brief's SHA-256")
+    form.add_argument("--step", metavar="STEP",
+                      help="set or clear who works a step of the round or of an open "
+                           "build, with --worker NAME|none or --queued --brief FILE "
+                           "[--harness H[,H...]]")
     form.add_argument("--fixed", action="store_true",
                       help="the lead's mark that a minor or note finding of a build "
                            "is fixed, with no re-check; needs every commit of the fix "
@@ -942,6 +941,19 @@ def _declare_mark(verbs) -> None:
                            "the digest recorded at its freeze, record the copy's "
                            "digest as the version's; needs --record; changes no "
                            "standing, and an ended round takes it")
+    parser.add_argument("--brief", metavar="FILE",
+                        help="size a worker's brief for the stage B<n> before the "
+                             "worker gets it, or with --step ... --queued the brief "
+                             "file the queue runs for the step")
+    parser.add_argument("--worker", metavar="NAME|none",
+                        help="with --step, the worker named for the step, or none to "
+                             "withdraw a non-build step's worker record")
+    parser.add_argument("--queued", action="store_true",
+                        help="with --step, mark the step for the run queue; requires "
+                             "--brief FILE and takes an optional --harness H[,H...]")
+    parser.add_argument("--harness", metavar="H[,H...]",
+                        help="with --step ... --queued, the harness or comma-separated "
+                             "harness list kept as given for the queue")
     parser.add_argument("--commit", metavar="SHA", action="append", default=[],
                         help="with --fixed, a commit of the fix, on the build's "
                              "branch; once for each")
@@ -971,6 +983,22 @@ def _declare_mark(verbs) -> None:
 def _mark(args, out) -> int:
     from . import marking, questions
 
+    if args.step is not None:
+        return _mark_step(args, out)
+    if args.worker is not None or args.queued or args.harness is not None:
+        raise BadArgument("--worker, --queued and --harness go with --step",
+                          f"{args.prog} mark ROUND [B<n>] --step STEP "
+                          "(--worker NAME|none | --queued --brief FILE)")
+    other = any((args.blocks is not None, args.reopen, args.put, args.after is not None,
+                 args.fixed, args.done, args.misfiled, args.accept, args.reject,
+                 args.major, args.flow is not None, args.lead is not None, args.close,
+                 args.accept_risk, args.resync, args.reread, args.restamp))
+    if not other and args.brief is None:
+        raise BadArgument("nothing says what mark to make",
+                          f"{args.prog} mark --help")
+    if other and args.brief is not None:
+        raise BadArgument("--brief is its own mark, or goes with --step ... --queued",
+                          f"{args.prog} mark ROUND B<n> --brief FILE")
     if args.flow is not None:
         return _mark_flow(args, out)
     if args.lead is not None:
@@ -1016,6 +1044,33 @@ def _mark(args, out) -> int:
     print(f"{found.id}: {found.state}   blocks: {questions.said(found.blocks)}",
           file=out)
     _warn_of(marked.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_step(args, out) -> int:
+    """`mark ROUND [B<n>] --step STEP (--worker NAME|none | --queued --brief FILE
+    [--harness H[,H...]])`: record who works a step."""
+    from . import step_workers
+
+    if args.commit or args.no_behaviour_change:
+        raise BadArgument("--commit and --no-behaviour-change go with --fixed, the "
+                          "lead's mark of a finding", "leave them out")
+    if args.record is not None:
+        raise BadArgument("a step's worker is a lead's record and carries no pointer",
+                          "leave --record out")
+    done = step_workers.mark(
+        args.target, args.step, stage=args.id, worker=args.worker,
+        queued=args.queued, brief=args.brief, harness=args.harness, by=_actor(args))
+    where = f"{done.name} {done.stage}" if done.stage else done.name
+    if done.queued:
+        harness = f"   harness: {done.harness}" if done.harness else ""
+        print(f"{where}   step {done.step}: queued   brief: {done.brief}   "
+              f"sha256: {str(done.brief_sha256)[:12]}{harness}", file=out)
+    elif done.worker is not None:
+        print(f"{where}   step {done.step}: worker {done.worker}", file=out)
+    else:
+        print(f"{where}   step {done.step}: none", file=out)
+    _warn_of(done.failed, args.prog, args.verb)
     return codes.OK
 
 
