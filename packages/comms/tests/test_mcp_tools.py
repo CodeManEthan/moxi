@@ -27,6 +27,17 @@ CLAIM = "tools-planner-1"
 
 # --------------------------------------------------------------------------- the rig
 
+def _same_lines(text: str, out: str) -> bool:
+    """The MCP text and the verb's lines, apart from the stamp: the MCP rows keep
+    ISO UTC while the verb shows the settings' form."""
+    def drop(line: str) -> str:
+        fields = line.split("  ", 2)
+        return (f"{fields[0]}  <stamp>  {fields[2]}"
+                if len(fields) == 3 and fields[0].isdigit() else line)
+
+    return [drop(l) for l in text.splitlines()] == [drop(l) for l in out.splitlines()]
+
+
 @pytest.fixture
 def planner(rig, bind_answered):
     """planner@proj-a bound under claim `CLAIM`, its tool token registered."""
@@ -484,7 +495,7 @@ def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):
     got = call(tools, "history", identity="reviewer", limit=20)
     code, out = rig.cli(["history", "reviewer", "--limit", "20"])
     assert code == 0
-    assert text_of(got).splitlines() == out.splitlines()
+    assert _same_lines(text_of(got), out)
 
 
 def test_history_refuses_a_limit_outside_its_bounds(rig, planner, tools):

@@ -240,8 +240,10 @@ def test_the_read_answers_no_more_than_history_already_shows(rig):
     assert set(answer["author"]) == {"name", "tier", "attribution"}
     code, out = rig.cli(["history", R], **REVIEWER)
     assert code == 0
-    assert (f"{msg.id}  {answer['timestamp']}  to   {P} (chosen, verified)  "
-            f"-> reviewer@proj-a") in out
+    from moxi import times
+
+    assert (f"{msg.id}  {times.near(answer['timestamp'], show_seconds=True)}  "
+            f"to   {P} (chosen, verified)  -> reviewer@proj-a") in out
 
 
 def test_the_module_function_closes_its_connection(rig, monkeypatch):

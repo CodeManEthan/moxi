@@ -35,6 +35,17 @@ RETIRED_SEND = ("ghost@proj-old is retired: comms keeps a project suffix only to
                 "had no such twin. Send to ghost instead. Nothing was sent.")
 
 
+def _same_lines(text: str, out: str) -> bool:
+    """The MCP text and the verb's lines, apart from the stamp: the MCP rows keep
+    ISO UTC while the verb shows the settings' form."""
+    def drop(line: str) -> str:
+        fields = line.split("  ", 2)
+        return (f"{fields[0]}  <stamp>  {fields[2]}"
+                if len(fields) == 3 and fields[0].isdigit() else line)
+
+    return [drop(l) for l in text.splitlines()] == [drop(l) for l in out.splitlines()]
+
+
 @pytest.fixture
 def backend():
     """The archive is the local store's: comms.db's counter moves past its ids."""
@@ -170,7 +181,7 @@ def test_the_history_tool_reads_the_same_record_as_the_verb(older, rig):
     assert newest["text"] == "a new one" and newest["state"] != "archived"
     code, out = rig.cli(["history", "planner@proj-a", "--limit", "20"])
     assert code == 0, out
-    assert got.content[0].text.splitlines() == out.splitlines()
+    assert _same_lines(got.content[0].text, out)
 
 
 def test_the_history_tool_pages_back_to_the_older_record_with_skip(older, rig):
