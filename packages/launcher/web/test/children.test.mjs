@@ -11,8 +11,8 @@ import {
   applyChildAnswer, attachChild, attachChoices, attachmentFields, attachmentProblems, attachmentRows, attachmentSave,
   canSaveChild, childLines, childNeedsIdentity, childProblemLines, childRemove, childRows, childSave, childStart,
   childTable, childTitle, clearAttachment, clearChild, detachChild, editAttachment, editChild, editChildName, editField,
-  identityLine, identityNote, identitySupplied, LAUNCH_REFUSES, IDENTITY_SET, openChild, openNewChild, openSheet,
-  parseSaved, pickChild, presetSave, sheetHarness, toggleAttachment,
+  identityLine, identityNote, identitySupplied, LAUNCH_REFUSES, IDENTITY_SET, namesPath, openChild, openNewChild, openSheet,
+  parseSaved, parseSheetNames, pickChild, presetSave, sheetHarness, toggleAttachment,
 } from "../src/sheet-model.ts";
 
 // The child block `/api/catalog` sends for a harness, as the page server generates it.
@@ -339,6 +339,23 @@ test("the seat's identity row is drawn beside a child that needs it, the same va
   assert.equal(identitySupplied(sheet), true);
   assert.equal(identityNote(sheet, row), IDENTITY_SET);
   assert.equal(identityLine({ ...sheet, kind: "project" }), null);
+});
+
+test("a project preset's name sequence supplies the identity a child needs", () => {
+  const sheet = attachChild({ ...openSheet(PRESETS.presets[1]), fields: FIELDS, form: { rows: [] } }, "subconscious");
+  const row = attachmentRows(sheet, [], SUMMARIES, child).find((item) => item.name === "subconscious");
+  const path = namesPath(sheet);
+  const named = parseSheetNames(path, { asked: { project: "app", names: [
+    { name: "app-1", state: "taken", source: "pattern" }, { name: "app-2", state: "next", source: "pattern" }] } });
+  assert.equal(identitySupplied(sheet, named), true);
+  assert.equal(identityNote(sheet, row, named), IDENTITY_SET);
+  assert.equal(identityNote(sheet, row, null), LAUNCH_REFUSES);
+  const stale = parseSheetNames("api/agent-names?name=other", { asked: { project: null, names: [
+    { name: "other-1", state: "next", source: "pattern" }] } });
+  assert.equal(identityNote(sheet, row, stale), LAUNCH_REFUSES);
+  const none = parseSheetNames(path, { asked: { project: "app", names: [
+    { name: "app-1", state: "taken", source: "pattern" }] } });
+  assert.equal(identityNote(sheet, row, none), LAUNCH_REFUSES);
 });
 
 test("one seat save carries its identity and its attachments together", () => {

@@ -1366,17 +1366,23 @@ export function identityLine(sheet: Sheet): SheetLine | null {
   return leadLines(sheet).find((line) => line.name === "identity") ?? null;
 }
 
-/** Whether the parent as the sheet has it now gives the launch a comms identity. */
-export function identitySupplied(sheet: Sheet): boolean {
+/** Whether the parent as the sheet has it now gives the launch a comms identity: a seat's
+ * Identity row, or a project preset's name sequence, which names the launch with its next
+ * name. `names` is the names read the sheet holds (`sheetNames`), taken only while it
+ * answers the sheet as it is now. */
+export function identitySupplied(sheet: Sheet, names: SheetNames | null = null): boolean {
+  if (sheet.kind === "project") {
+    return sheetNames(sheet, names)?.names.some((entry) => entry.state === "next") ?? false;
+  }
   const field = sheet.fields.find((item) => item.name === "identity");
   return field !== undefined && isSet(fieldValue(sheet, field));
 }
 
 /** What a row that needs an identity says: null for a row that needs none, `identity set`
  * where the parent has one, else that the launch will refuse. */
-export function identityNote(sheet: Sheet, row: AttachmentRow): string | null {
+export function identityNote(sheet: Sheet, row: AttachmentRow, names: SheetNames | null = null): string | null {
   if (!row.needsIdentity) return null;
-  return identitySupplied(sheet) ? IDENTITY_SET : LAUNCH_REFUSES;
+  return identitySupplied(sheet, names) ? IDENTITY_SET : LAUNCH_REFUSES;
 }
 
 /** The problems a refused save met that no row of the sheet draws, each in the page

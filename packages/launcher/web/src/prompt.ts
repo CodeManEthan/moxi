@@ -3019,7 +3019,7 @@ export class LauncherPrompt extends LitElement {
    * to its parent through comms, the callout with the seat's own Identity row. */
   #attachmentRow(sheet: Sheet, row: AttachmentRow, child: ChildFields) {
     const layer = row.layer === "defaults" ? INHERITED : row.overridden ? OVERRIDES_INHERITED : "";
-    const note = identityNote(sheet, row);
+    const note = identityNote(sheet, row, this.sheetNamesRead);
     const identity = row.needsIdentity ? identityLine(sheet) : null;
     const edit = (change: (now: Sheet) => Sheet) => () => { if (this.sheet !== null) this.sheet = change(this.sheet); };
     const acts = row.layer === "local"
