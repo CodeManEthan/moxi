@@ -34,9 +34,8 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from moxi_ui.testing.times import ZONE, TimeArrangement
-from test_browser_list import (DAYS, claude, clock_words, day_key, day_words, env_of, group, noon, open_list, row, sid,
-                               tid)
+from test_browser_list import (DAYS, ZONE, claude, clock_words, day_key, day_words, env_of, group, in_zone, noon,
+                               open_list, row, sid, tid)
 from test_browser_running import SMALL, LauncherStub, labels, launch, launched_row, seed, small_shell  # noqa: F401
 from test_browser_running import full_shell  # noqa: F401
 
@@ -226,7 +225,7 @@ def days_shell(ui_shells, tmp_path_factory):
     """A shell with one session of the last hour and two from two days back."""
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("days")))
     # The days are cut in the zone the shell's time setting names, the one `noon` is in.
-    TimeArrangement("24-hour").apply(shell)
+    in_zone(shell)
     root = Path(shell.env["CLAUDE_CONFIG_DIR"]) / "projects"
     claude(root, 1, time.time() - 600, typed="Make the build smaller.")
     claude(root, 10, noon(2).timestamp(), typed="Rotate the certificates.")

@@ -32,8 +32,6 @@ import pytest
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
-from moxi_ui.testing.days import Days
-from moxi_ui.testing.times import ZONE, TimeArrangement
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -55,8 +53,12 @@ def tid(n: int) -> str:
     return f"0190c000-0000-7000-8000-{n:012x}"
 
 
-#: Today and the days before it in the zone the shell's time setting names.
-DAYS = Days(zone=ZONE)
+_days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed")
+_times = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed")
+#: The zone every shell's time setting names here, the one ui's time arrangements set.
+ZONE = _times.ZONE
+#: Today and the days before it in that zone.
+DAYS = _days.Days(zone=ZONE)
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
@@ -184,10 +186,15 @@ def ui_shell_options(tmp_path_factory) -> dict:
     return {**env_of(tmp_path_factory.mktemp("harnesses")), "leave_out": ["projects"]}
 
 
+def in_zone(shell) -> None:
+    """Set `shell`'s time setting to `ZONE`, so its page server cuts days and shows times
+    there: the days `DAYS` gives are the page's."""
+    _times.TimeArrangement("24-hour").apply(shell)
+
+
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> None:
-    # The days are cut in the zone the shell's time setting names, the one `DAYS` is in.
-    TimeArrangement("24-hour").apply(ui_shell)
+    in_zone(ui_shell)
     seed(ui_shell.env)
 
 

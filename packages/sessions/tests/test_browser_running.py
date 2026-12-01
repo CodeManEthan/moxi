@@ -31,9 +31,8 @@ from moxi import modules
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import CodexRollout
-from moxi_ui.testing.times import TimeArrangement
-from test_browser_list import (changed_at, claude, clock_pattern, count_line, env_of, filter_button, group, keys,
-                               open_list, sid, tid)
+from test_browser_list import (changed_at, claude, clock_pattern, count_line, env_of, filter_button, group, in_zone,
+                               keys, open_list, sid, tid)
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -135,7 +134,7 @@ def full_shell(ui_shells, tmp_path_factory):
     """A shell with every installed module, over the sessions `seed` writes."""
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("full")))
     # Times are shown in the zone the shell's time setting names.
-    TimeArrangement("24-hour").apply(shell)
+    in_zone(shell)
     seed(shell.env)
     return shell
 

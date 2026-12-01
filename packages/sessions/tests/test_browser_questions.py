@@ -46,9 +46,8 @@ from moxi import modules
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, today_at
-from moxi_ui.testing.times import ZONE, TimeArrangement
-from test_browser_list import (changed_at, count_line, date_words, day_key, day_label, day_words, env_of, filter_button,
-                               group, keys, noon, open_list, row, sid, tid)
+from test_browser_list import (ZONE, changed_at, count_line, date_words, day_key, day_label, day_words, env_of,
+                               filter_button, group, in_zone, keys, noon, open_list, row, sid, tid)
 from test_browser_opened import open_row, opened
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -286,7 +285,7 @@ def installs(ui_shells, tmp_path_factory, moment) -> dict:
     for name, leave_out in (("small", others()), ("full", ["projects"])):
         shell = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp(name)))
         # The days are cut in the zone the shell's time setting names, the one `noon` is in.
-        TimeArrangement("24-hour").apply(shell)
+        in_zone(shell)
         shell.opencode = seed(shell.env, moment)
         made[name] = shell
     assert made["small"].opencode == made["full"].opencode

@@ -22,9 +22,8 @@ import pytest
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
-from moxi_ui.testing.times import TimeArrangement
-from test_browser_list import (changed_at, clock_words, count_line, day_words, env_of, noon, open_list, row, sid,
-                               tid, times_page)
+from test_browser_list import (changed_at, clock_words, count_line, day_words, env_of, in_zone, noon, open_list, row,
+                               sid, tid, times_page)
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -106,7 +105,7 @@ def ui_shell_options(tmp_path_factory) -> dict:
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> None:
     # The days are cut in the zone the shell's time setting names, the one `noon` is in.
-    TimeArrangement("24-hour").apply(ui_shell)
+    in_zone(ui_shell)
     seed(ui_shell.env)
 
 

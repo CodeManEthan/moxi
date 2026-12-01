@@ -27,8 +27,7 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from moxi_ui.testing.times import TimeArrangement
-from test_browser_list import clock_pattern, env_of, sid
+from test_browser_list import clock_pattern, env_of, in_zone, sid
 from test_browser_running import running_topic
 from test_browser_transcript import named
 
@@ -109,7 +108,7 @@ def seed(env: dict[str, str]) -> None:
 def full_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("full")))
     # Times are shown in the zone the shell's time setting names.
-    TimeArrangement("24-hour").apply(shell)
+    in_zone(shell)
     seed(shell.env)
     return shell
 

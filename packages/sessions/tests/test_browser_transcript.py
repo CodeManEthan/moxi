@@ -28,8 +28,7 @@ import pytest
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
-from moxi_ui.testing.times import TimeArrangement
-from test_browser_list import changed_at, count_line, env_of, near_words, sid, tid, times_page
+from test_browser_list import changed_at, count_line, env_of, in_zone, near_words, sid, tid, times_page
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -101,7 +100,7 @@ def ui_shell_options(tmp_path_factory) -> dict:
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> float:
     # Times are shown in the zone the shell's time setting names.
-    TimeArrangement("24-hour").apply(ui_shell)
+    in_zone(ui_shell)
     return seed(ui_shell.env)
 
 
