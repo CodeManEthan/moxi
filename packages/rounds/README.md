@@ -2255,19 +2255,30 @@ green for done, amber for waiting on the operator, red for failed or sent back. 
 lists them all, and every where-it-is code with its words. A marker opens its step's record in place: a build's CI, the checks run
 and their output files, verdicts and their open findings, finish gates, what the step
 waits on and the command that clears it, and the newest events. A marker that waits on
-the operator opens the question, decision or job, with the answers it takes. A round's
-name opens its card, which counts what the finishes of its builds left behind (`left at
-finish`) when they left anything; `moxi rounds show` lists each one.
+the operator opens the question, decision or job, with the answers it takes. A round
+line's where-it-is codes open its card, which counts what the finishes of its builds left
+behind (`left at finish`) when they left anything; `moxi rounds show` lists each one.
 Whatever is open is in the page's address, so a link reopens it and Back closes it. An
 address that names something no longer open says so at the foot.
 
-At 720 px wide and under the page is a column of rounds; a round opens a sheet with its
-steps as one vertical rail and its questions as text, to be answered at a desk. Nothing
-acts at that width.
+With turns installed, an owed build step is marked moving while its current recorded
+worker is busy, or stalled once that worker has ended or gone idle. An absent worker is
+stalled only after turns has given a complete agent list; an incomplete or unreadable
+list leaves the motion unknown. Only the worker in the role the step is owed by counts.
+The board, recent-build strip and phone read motion the same way.
 
-With turns installed, a builder's name in a build's record links to its row on Live
-sessions when exactly one live session runs in the build's worktree. The page needs only
-ui, rounds and projects.
+With sessions installed, a stage heading links to the newest worker record that was not
+superseded or yielded. A round name links to its live lead from comms, or otherwise to
+the session that started its newest build. A step record lists `Started in` and `Worked
+on in`, with links for the recorded harness, session and agent. These links use the
+recorded worker identity, not a worktree match. Where it is remains a separate button
+that opens the round card.
+
+At 720 px wide and under the page is a column of boxed rounds. Tapping a linked round
+opens its lead or build-start session; `Open round details` opens the sheet with its
+steps as one vertical rail and its questions as text, to be answered at a desk. Without
+sessions installed the round is plain text and the details button still opens the
+sheet. Nothing acts at that width. The page needs only ui, rounds and projects.
 
 **Each step's times.** Every cell of the board carries `from_at`, when its step last
 became due, and `done_at`, when it last became settled, each a UTC time as the log

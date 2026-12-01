@@ -15,12 +15,13 @@ from typing import Any
 
 import pytest
 
-from browser_kit import MARKS, fake_site, python, seed, written
+from browser_kit import MARKS, fake_site, forget, python, seed, shown_clock, written
 
 pytestmark = MARKS
 
 #: How long a test waits for the component to report, in seconds: the ui kit's bound.
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
+no_raw_times = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").no_raw_times
 #: How long past the rows poller's period a test waits to see that nothing came.
 QUIET_S = 7.0
 #: When `preview` was stopped by hand: now, so the stop is after the last boot and holds.
@@ -42,7 +43,6 @@ GIVEN = [{"key": "atlas-api", "root": "/home/me/code/atlas-api", "lead": None, "
 SECTION_LINK = {"text": "Services", "module": "services", "route": "project/atlas-api"}
 DOCS = {"text": "docs down", "heavy": True, "rank": 30}
 #: The browser's own words for STOPPED's time of day, as the component's clock gives them.
-_STOP_TIME = """at => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })"""
 
 # Places services' component in a hidden host on the shell's document, through the client
 # as the Projects page places it, and keeps every report it sends in `window.__reports`.
@@ -86,6 +86,17 @@ def seeded(ui_shell) -> None:
          written("other", project="gone"))
 
 
+#: The rows the test adds, deleted after each arrangement so the next starts from `seeded`.
+ADDED = ("api", "late")
+
+
+@pytest.fixture
+def added(seeded, ui_shell):
+    """`seeded`, and after the test no row of `ADDED`: the shell lasts the module, and
+    the test runs in each time arrangement."""
+    yield
+    forget(ui_shell, *ADDED)
+
 def _store_version(shell, version: int | None) -> int:
     """Services' store's schema version; with `version`, set to it first."""
     code = ("import sqlite3, sys\n"
@@ -128,12 +139,15 @@ def _atlas_section(report: dict) -> dict:
 
 
 def test_it_reports_services_verdicts_for_the_given_projects_and_follows_the_topic(
-        seeded, ui_shell, ui_page):
-    page = ui_page
+        added, ui_browser, ui_shell, ui_times):
+    # ui_browser starts the session's browser before the test's home is fenced.
+    page = ui_times.context(ui_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     assert page.evaluate(_PLACE, [GIVEN, None]) == "moxi-services-project-facts"
-    stopped = f"preview stopped by hand at {page.evaluate(_STOP_TIME, STOPPED.timestamp())}"
+    # In the root's zone and clock, not the browser's.
+    stopped = (f"preview stopped by hand at "
+               f"{shown_clock(STOPPED.timestamp(), ui_times.zone, ui_times.clock)}")
     preview = {"text": stopped, "warn": True}
 
     # Closed: each given project with a row; failed rows first, then the warning.
@@ -152,6 +166,9 @@ def test_it_reports_services_verdicts_for_the_given_projects_and_follows_the_top
     assert lines[:3] == [["docs down"], ["not running"], [stopped]], lines
     assert len(lines) == 4 and sorted(lines[3])[0] == "spare off", lines
     assert sorted(lines[3])[1].startswith("web running"), lines
+    for line in lines:
+        for text in line:
+            no_raw_times(text, ui_times.clock)
     assert "sections" not in report["projects"]["kestrel-web"]
 
     # Its first read, then one more for the subscription's first value, the one the server
