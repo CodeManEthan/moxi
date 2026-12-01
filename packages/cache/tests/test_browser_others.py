@@ -367,7 +367,8 @@ def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_ke
 
 def clock_of(ui_times, at: str) -> str:
     """The launcher time `at` in the root's zone and clock."""
-    return page_kit.shown_clock(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp(), ui_times.clock)
+    return page_kit.shown_clock(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp(),
+                                ui_times.zone, ui_times.clock)
 
 
 def read_again(page, stub: LauncherStub, sessions: list[dict] | None = None, status: int | None = None) -> None:

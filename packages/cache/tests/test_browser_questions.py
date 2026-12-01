@@ -42,7 +42,6 @@ from pathlib import Path
 import pytest
 from moxi import modules
 from moxi_sessions.api import testing
-from moxi_ui.testing.days import Days
 from playwright.sync_api import expect
 
 import page_kit
@@ -74,6 +73,9 @@ EMPTY = "No Claude Code session has a cache yet."
 CACHE_LINE = re.compile(r"^A session shows here from its first request")
 NAMES_FAILED = "Moxi couldn't read these sessions' names"
 READ_TAIL = "not rewritten since; this reading may be old"
+
+#: The zone each `ui_times` arrangement sets on the shells' root (`on_both` holds it so).
+SHOWN_ZONE = "Asia/Kolkata"
 
 #: Words of pieces no fact these walks write carries: a cost, and what keeps a session warm.
 LEFT_OUT = re.compile(r"\$|re-read|keep warm|kept warm|keep-alive|\bslot\b|\bproject\b", re.I)
@@ -162,9 +164,10 @@ def others() -> list[str]:
 
 
 def hhmm(at: float, *, seconds: bool = False) -> str:
-    """A pattern for the time of day of `at`, to the minute, as the page shows it in the
-    shell's zone: in either clock, since `on_both` holds each walk's text to its own."""
-    shown = (re.escape(page_kit.shown_clock(at, clock, seconds=seconds)) for clock in ("24-hour", "12-hour"))
+    """A pattern for the time of day of `at`, to the minute, as the page shows it in
+    `SHOWN_ZONE`: in either clock, since `on_both` holds each walk's text to its own."""
+    shown = (re.escape(page_kit.shown_clock(at, SHOWN_ZONE, clock, seconds=seconds))
+             for clock in ("24-hour", "12-hour"))
     return f"(?:{'|'.join(shown)})"
 
 
@@ -300,7 +303,7 @@ def named_by_rule(panel, names: dict[str, tuple[str, str | None]]) -> None:
 
 
 @pytest.fixture
-def on_both(installs, ui_contexts, moment, ui_times):
+def on_both(installs, ui_contexts, moment, ui_days, ui_times):
     """`on_both(walk, *, still=True, **context_args)` runs `walk(page, shell)` on the
     small install and on the full one, each in a context of its own. Unless `still` is
     false, the context's browser clock stands still at `moment` (its timers still run),
@@ -312,7 +315,10 @@ def on_both(installs, ui_contexts, moment, ui_times):
     that is not cache's page or the row, no session's id and no word of a cost or of
     keeping a session warm. Returns what was shown."""
     def run(walk, *, still: bool = True, **context_args) -> list:
-        Days(zone=ui_times.zone).wait_out_midnight()
+        assert ui_times.zone == SHOWN_ZONE, ui_times
+        # The page server's today is the shell's: midnight is waited out in its zone, by
+        # ui's own kit (the `ui_days` fixture's class).
+        type(ui_days)(zone=ui_times.zone).wait_out_midnight()
         seen = {}
         for name, shell in installs.items():
             context = ui_times.context(shell, **context_args)

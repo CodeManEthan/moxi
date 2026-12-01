@@ -18,17 +18,15 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from moxi_ui.testing.times import ZONE
-
 CLOCKS = "/m/cache/api/clocks"
 #: The shell's push channel carrying cache's topic.
 PUSH = "/m/ui/api/push?topics=cache.clocks"
 
 
-def shown_clock(at: float, clock: str, *, seconds: bool = False) -> str:
-    """The time of day of `at` as the page shows it under the `ui_times` arrangement whose
-    root clock is `clock`: in that arrangement's zone, to the minute or the second."""
-    moment = datetime.fromtimestamp(at, ZoneInfo(ZONE))
+def shown_clock(at: float, zone: str, clock: str, *, seconds: bool = False) -> str:
+    """The time of day of `at` as the page shows it with the shell's root at `zone` and
+    `clock` (a `ui_times` arrangement's), to the minute or the second."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(zone))
     tail = f":{moment.second:02d}" if seconds else ""
     if clock == "12-hour":
         return f"{moment.hour % 12 or 12}:{moment.minute:02d}{tail} {'AM' if moment.hour < 12 else 'PM'}"

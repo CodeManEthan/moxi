@@ -81,7 +81,7 @@ def test_the_page_draws_its_groups_rows_and_foot_and_no_id(shell, ui_contexts, u
     expect(group(panel, "cold").get_by_text("1 cold", exact=True)).to_be_visible()
     expect(rows(panel)).to_have_count(2)
     # The time it goes cold in the root's zone and clock, a day word before it past midnight.
-    cold_at = page_kit.shown_clock(warm["last_request"] + warm["ttl"], ui_times.clock)
+    cold_at = page_kit.shown_clock(warm["last_request"] + warm["ttl"], ui_times.zone, ui_times.clock)
     expect(group(panel, "warm").locator("moxi-ui-row")).to_have_attribute(
         "fact", re.compile(rf"^warm until (?:tomorrow )?{re.escape(cold_at)}$"))
     expect(group(panel, "cold").locator("moxi-ui-row")).to_have_attribute("fact", re.compile(r"^cold since "))
@@ -163,7 +163,7 @@ def test_an_opened_row_has_its_times_to_the_second_and_copies_its_id(shell, ui_c
     # In the root's zone and clock, to the second; near midnight a time falls on the day
     # before or after and carries its word.
     last = opened_record["last_request"]
-    last_at, cold_at = (re.escape(page_kit.shown_clock(at, ui_times.clock, seconds=True))
+    last_at, cold_at = (re.escape(page_kit.shown_clock(at, ui_times.zone, ui_times.clock, seconds=True))
                         for at in (last, last + opened_record["ttl"]))
     expect(det.locator('[data-line="Last request"]')).to_have_text(
         re.compile(rf"^Last request\s*(?:(?:yesterday|tomorrow) )?{last_at}$"))
