@@ -5,8 +5,9 @@
 // the page as text.
 
 import type { Read } from "./frame-model.ts";
-import { LOCAL, namesWords } from "./mail-model.ts";
-import type { Clock } from "./mail-model.ts";
+import type { Times } from "/m/ui/client.js";
+
+import { namesWords } from "./mail-model.ts";
 import { byHim, parseMessages } from "./messages-model.ts";
 import type { Message } from "./messages-model.ts";
 import { dayWord, fullDayWord, nameOf, readWords } from "./words.ts";
@@ -150,8 +151,8 @@ export function messageRow(message: Message, readers: Readers, when: (at: number
 }
 
 /** A day's label as a group: `Yesterday`, else its weekday and date. */
-export function dayLabel(day: string, today: string | null): string {
-  return today !== null && dayWord(day, today) === "yesterday" ? "Yesterday" : fullDayWord(day);
+export function dayLabel(day: string, today: string | null, clock: Times): string {
+  return today !== null && dayWord(day, today, clock) === "yesterday" ? "Yesterday" : fullDayWord(day, clock);
 }
 
 /** A day the page has read, with the cursor below its oldest message. */
@@ -181,7 +182,7 @@ export function joined(held: readonly Message[], page: readonly Message[]): Mess
  * with no message today; `Before today` stays while there is anything before.
  */
 export function messagesView(today: ReadDay | null, days: readonly ReadDay[], readers: Readers,
-                             when: (at: number) => string, todayDay: string | null, clock: Clock = LOCAL)
+                             when: (at: number) => string, todayDay: string | null, clock: Times)
   : MessagesView {
   const groups: DayGroup[] = [];
   const group = (key: string, label: string, read: ReadDay, day: string | null): void => {
@@ -192,16 +193,16 @@ export function messagesView(today: ReadDay | null, days: readonly ReadDay[], re
                   show: read.more > 0 ? { day, before: oldest } : null });
   };
   if (today !== null) group("today", TODAY, today, null);
-  for (const read of days) group(`day:${read.day}`, dayLabel(read.day, todayDay), read, read.day);
+  for (const read of days) group(`day:${read.day}`, dayLabel(read.day, todayDay, clock), read, read.day);
   const last = days.length > 0 ? days[days.length - 1] : today;
   const earlier = last?.earlier ?? null;
   const lastDay = days.length > 0 ? days[days.length - 1].day : null;
   const label = lastDay === null ? BEFORE_TODAY
-    : `Before ${dayLabel(lastDay, todayDay) === "Yesterday" ? "yesterday" : fullDayWord(lastDay)}`;
+    : `Before ${dayLabel(lastDay, todayDay, clock) === "Yesterday" ? "yesterday" : fullDayWord(lastDay, clock)}`;
   return {
     groups,
     before: earlier === null ? null
-      : { label, text: `${countWords(earlier.count)}, back to ${fullDayWord(clock.day(earlier.first_at))}`, earlier },
+      : { label, text: `${countWords(earlier.count)}, back to ${fullDayWord(clock.day(earlier.first_at), clock)}`, earlier },
   };
 }
 

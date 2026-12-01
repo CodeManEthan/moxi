@@ -13,8 +13,9 @@ import type { Address } from "./address-model.ts";
 import { agentsOf, noteText, operatorAddresses } from "./agents-model.ts";
 import type { AgentRow, Launched, MailState, OtherName, Owed, PageRoster } from "./agents-model.ts";
 import type { Failure } from "./feed.ts";
-import { LOCAL, namesWords } from "./mail-model.ts";
-import type { Clock } from "./mail-model.ts";
+import type { Times } from "/m/ui/client.js";
+
+import { namesWords } from "./mail-model.ts";
 import { whenWords } from "./words.ts";
 
 export const READING = "Reading…";
@@ -238,7 +239,7 @@ function dimmed(row: AgentRow): AgentRow {
 }
 
 /** The frame at `facts.now`. */
-export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
+export function frameModel(facts: FrameFacts, clock: Times): Frame {
   const { roster, kept, mail, today } = facts;
   const when = (at: number): string => whenWords(at, today, clock);
   const blank: Frame = { state: "loading", reading: null, down: null, lastRead: null, stale: false, label: null,

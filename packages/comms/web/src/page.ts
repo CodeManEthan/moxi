@@ -71,7 +71,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { addressWrite, NOTHING_OPEN, parseAddress, sameAddress, threadAddress } from "./address-model.ts";
 import type { Address } from "./address-model.ts";
@@ -646,7 +646,7 @@ export class CommsPage extends LitElement {
       keep: this.#box !== null && this.#box.lineFrom === "send" ? this.#box.to : null,
       messagesRead: this.#messages !== null && !this.#messages.loading,
       authorOf: (id) => authorIn([this.#todayRead, ...this.#days], id),
-    });
+    }, times);
     this.#placed = frame.placed;
     return frame;
   }
@@ -736,7 +736,7 @@ export class CommsPage extends LitElement {
     const view = messagesView(this.#todayRead, this.#days, {
       bound: (qualified) => rows.some((row) => row.qualified === qualified && row.live), hasCache: installed("cache"),
       him: (tag) => him.has(tag),
-    }, this.#when, this.#today);
+    }, this.#when, this.#today, times);
     if (view.groups.length === 0 && view.before === null && thread === null) return nothing;
     const show = (key: string, read: () => Promise<void>) => html`<button type="button" data-action=${key}
       ?disabled=${stale || this.#showing !== null} @click=${() => void this.#show(key, read)}>${SHOW}</button>`;
@@ -940,8 +940,8 @@ export class CommsPage extends LitElement {
       || (drawn !== null && !this.#sessionsAnswered.has(keyOf(drawn)));
     const view = openedAgent({
       row: item.row, to, roster, asks: this.#mail?.value?.asks ?? [], queue, now,
-      when: (at) => whenWords(at, this.#today), hasCache: installed("cache"), hasSessions: installed("sessions"),
-      session: installed("sessions") ? sessionLine(headerOf(this.#sessionReads, live), this.#today) : null,
+      when: (at) => whenWords(at, this.#today, times), hasCache: installed("cache"), hasSessions: installed("sessions"),
+      session: installed("sessions") ? sessionLine(headerOf(this.#sessionReads, live), this.#today, times) : null,
       sessionOut, showsDetails: this.#details,
     });
     const sessionId = view.sessionId;
@@ -985,11 +985,11 @@ export class CommsPage extends LitElement {
       @click=${() => void box.takeBack(item.message_id)}>${TAKE_BACK}</button>`;
   }
 
-  #when = (at: number): string => whenWords(at, this.#today);
+  #when = (at: number): string => whenWords(at, this.#today, times);
 
   /** sessions' where for a row's lead, where launcher gives none: null without sessions. */
   #sessionWhere(lead: RosterRow | null): string | null {
-    return installed("sessions") ? sessionWhere(headerOf(this.#sessionReads, lead), this.#today) : null;
+    return installed("sessions") ? sessionWhere(headerOf(this.#sessionReads, lead), this.#today, times) : null;
   }
 
   /** The send box of an opened row, written to `to`, and the line under it: comms' `send`

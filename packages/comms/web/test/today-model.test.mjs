@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { timesFor } from "../../../ui/web/src/times.ts";
 import test from "node:test";
 
 import {
@@ -6,9 +7,8 @@ import {
   todayOf,
 } from "../src/today-model.ts";
 
-const CLOCK = { time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-                day: (at) => new Date(at * 1000).toISOString().slice(0, 10) };
-const when = CLOCK.time;
+const CLOCK = timesFor({ zone: "UTC", clock: "24-hour" });
+const when = CLOCK.clock;
 const at = (hhmm, day = "2026-11-12") => Date.parse(`${day}T${hhmm}:00Z`) / 1000;
 const TODAY = "2026-11-12";
 

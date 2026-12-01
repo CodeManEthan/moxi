@@ -5,13 +5,12 @@
 // one catch-all line. No DOM here; the clock is passed in, so the Node tests read the same
 // words in any zone and locale. Every string here goes into the page as text.
 
-import type { Clock } from "./mail-model.ts";
-import { LOCAL, namesWords } from "./mail-model.ts";
+import type { Times } from "/m/ui/client.js";
+
+import { namesWords } from "./mail-model.ts";
 
 // --- days and times -------------------------------------------------------------------------
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAY_MS = 86_400_000;
 
 /** A day (`YYYY-MM-DD`) as milliseconds at its UTC midnight; NaN when it is not one. */
@@ -19,44 +18,31 @@ function stamp(day: string): number {
   return /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
 }
 
-/** How many days `day` is after `from`; negative when it is before. */
-function daysFrom(from: string, day: string): number {
-  return Math.round((stamp(day) - stamp(from)) / DAY_MS);
-}
-
 /** A date alone: `Oct 12`; the day as given when it is not one. */
-export function dateWord(day: string): string {
-  const at = stamp(day);
-  if (Number.isNaN(at)) return day;
-  const d = new Date(at);
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+export function dateWord(day: string, clock: Times): string {
+  return clock.date(day);
 }
 
 /** A day with its weekday, as `back to` names one: `Mon Oct 12`. */
-export function fullDayWord(day: string): string {
+export function fullDayWord(day: string, clock: Times): string {
   const at = stamp(day);
-  return Number.isNaN(at) ? day : `${WEEKDAYS[new Date(at).getUTCDay()]} ${dateWord(day)}`;
+  if (Number.isNaN(at)) return day;
+  const weekday = clock.date(day, { now: at / 1000 - 3 * 86_400, words: true });
+  return `${weekday} ${dateWord(day, clock)}`;
 }
 
 /** A day against `today`, as the Usage page words it: `today`, `yesterday`, `tomorrow`, the
  * weekday within six days either side (`Wed`), else the date (`Nov 3`). */
-export function dayWord(day: string, today: string): string {
-  const off = daysFrom(today, day);
-  if (Number.isNaN(off)) return dateWord(day);
-  if (off === 0) return "today";
-  if (off === -1) return "yesterday";
-  if (off === 1) return "tomorrow";
-  if (Math.abs(off) <= 6) return WEEKDAYS[new Date(stamp(day)).getUTCDay()];
-  return dateWord(day);
+export function dayWord(day: string, today: string, clock: Times): string {
+  if (Number.isNaN(stamp(today))) return dateWord(day, clock);
+  return clock.date(day, { now: `${today}T12:00:00Z`, words: true });
 }
 
 /** A moment: the time alone on `today`'s date, else its day and the time (`yesterday 21:15`,
  * `Wed 23:58`, `Nov 3 08:52`). With no `today` held the time stands alone. */
-export function whenWords(at: number, today: string | null, clock: Clock = LOCAL): string {
-  const time = clock.time(at);
-  if (today === null) return time;
-  const day = clock.day(at);
-  return day === today ? time : `${dayWord(day, today)} ${time}`;
+export function whenWords(at: number, today: string | null, clock: Times): string {
+  if (today === null) return clock.clock(at);
+  return clock.near(at, { now: `${today}T12:00:00Z`, words: true });
 }
 
 /** The newer of two days the page holds; a value that is not a day is passed over. */

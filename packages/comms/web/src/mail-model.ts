@@ -26,38 +26,12 @@ export interface MailLine {
   needs?: number;
 }
 
-/** How the row reads a moment (epoch seconds): its time of day as shown, and its day. */
-export interface Clock {
-  /** The hour and minute, as ui shows a time. */
-  time(at: number): string;
-  /** The day, `YYYY-MM-DD`. */
-  day(at: number): string;
-}
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-/** This browser's zone and its own way of writing a time. */
-export const LOCAL: Clock = {
-  time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-  day: (at) => {
-    const d = new Date(at * 1000);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  },
-};
+import type { Times } from "/m/ui/client.js";
 
 /** On Home's needs scale: something waits for the user. */
 export const WAITS = 20;
 /** The most names the row spells out; past it, the first two and how many more. */
 export const NAMED = 3;
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_MS = 86_400_000;
-
-/** A day (`YYYY-MM-DD`) as milliseconds at its UTC midnight; NaN when it is not one. */
-function stamp(day: string): number {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
-}
 
 const isName = (data: any): data is MailName =>
   typeof data === "object" && data !== null && typeof data.qualified === "string"
@@ -81,15 +55,9 @@ export function namesWords(names: string[]): string {
 }
 
 /** When the oldest message came, against the day of `now`: `14:02` today, its weekday
- * within the six days before (`Wed 14:02`), else its date (`Nov 3 14:02`). */
-export function sinceWords(at: number, now: number, clock: Clock = LOCAL): string {
-  const day = clock.day(at);
-  const time = clock.time(at);
-  const back = Math.round((stamp(clock.day(now)) - stamp(day)) / DAY_MS);
-  if (back === 0 || Number.isNaN(back)) return time;
-  const d = new Date(stamp(day));
-  if (back > 0 && back <= 6) return `${WEEKDAYS[d.getUTCDay()]} ${time}`;
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${time}`;
+ * within six days either side (`Wed 14:02`, `yesterday 14:02`), else its date. */
+export function sinceWords(at: number, now: number, clock: Times): string {
+  return clock.near(at, { now, words: true });
 }
 
 /**
@@ -99,7 +67,7 @@ export function sinceWords(at: number, now: number, clock: Clock = LOCAL): strin
  * `3 messages waiting` (heavy) then ` · curator and scout aren't running`, with `since
  * 14:02`, the oldest message's time, at the right; the row needs the user (20).
  */
-export function mailLine(value: Mail | null, now: number, clock: Clock = LOCAL): MailLine | null {
+export function mailLine(value: Mail | null, now: number, clock: Times): MailLine | null {
   if (value === null || value.state !== "up" || value.waiting.length === 0) return null;
   const count = value.waiting.reduce((sum, name) => sum + name.count, 0);
   const names = value.waiting.map((name) => name.name);
