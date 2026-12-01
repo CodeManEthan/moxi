@@ -792,6 +792,8 @@ def _lock_with_token(fd: int) -> str:
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
     except OSError:
         raise TickError("another timed run is measuring in this clone") from None
+    if hasattr(msvcrt, "setmode"):
+        msvcrt.setmode(fd, getattr(os, "O_BINARY", 0))
     token = secrets.token_hex(16)
     line = f"{token}\n".encode("ascii")
     os.lseek(fd, 1, os.SEEK_SET)

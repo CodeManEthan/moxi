@@ -206,11 +206,28 @@ def default_runner() -> Runner:
     return run
 
 
+def _fallback_encoding() -> str:
+    """The encoding a supervisor's pipe bytes use when they are not UTF-8: the OEM
+    code page on Windows (`schtasks` writes it through a pipe, whatever its XML
+    declaration names), UTF-8 elsewhere."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
+        except (AttributeError, OSError, ValueError):
+            return "oem"
+    return "utf-8"
+
+
 def _text(value) -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return value.decode(_fallback_encoding(), errors="replace")
     return str(value)
 
 

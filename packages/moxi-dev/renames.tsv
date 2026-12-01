@@ -8429,3 +8429,4 @@ comms	packages/comms/tests/test_page_notices.py	("104", "delta", None, None, "20
 comms	packages/comms/tests/test_page_notices.py	("105", "resolved", None, None, "2027-01-19T08:00:00Z", "delivered",	keep	delivered	delivered
 comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	refused	refused
 comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	delivered	delivered
+moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME

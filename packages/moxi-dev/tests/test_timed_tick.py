@@ -821,6 +821,9 @@ class Msvcrt:
         if mode == self.LK_NBLCK and self.held:
             raise PermissionError(13, "Permission denied")
 
+    def setmode(self, fd, mode):
+        self.calls.append(("setmode", mode))
+
 
 @pytest.fixture
 def windows_lock(monkeypatch):
@@ -852,7 +855,8 @@ def test_on_windows_the_tick_locks_byte_0_and_writes_its_token_before_the_tree(
     assert run["fd"] is None
     assert take["kind"] == "take" and take["token"] is None and take["fd"] is None
     # Byte 0 is locked without waiting, and let go of before the tick closes the file.
-    assert windows_lock.calls == [(Msvcrt.LK_NBLCK, 1, 0), (Msvcrt.LK_UNLCK, 1, 0)]
+    assert windows_lock.calls == [(Msvcrt.LK_NBLCK, 1, 0), ("setmode", 0),
+                                  (Msvcrt.LK_UNLCK, 1, 0)]
     assert clone_run.only_tick()[1]["steps"]["lock"] == "ok"
 
 
@@ -1230,7 +1234,7 @@ def test_the_win_py_rule_lets_private_dir_import_from_moxi():
 
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (3, "f0c60d7c7e507463935ed428c2490f1fa638c442ef2c14f3533d83ccc227b3c5")
+TICK_DIGEST = (3, "51dbe4129b55f396b9648583c8dc2df4e8f7b1756886669d17d3e07228b097bf")
 
 
 def test_tick_py_is_pinned_beside_its_version():

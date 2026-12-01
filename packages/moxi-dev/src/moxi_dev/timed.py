@@ -201,9 +201,10 @@ def _unlock(fd: int) -> None:
 
 
 def _holder_line(fd: int) -> str:
-    """The run lock's holder line, read from offset 1, without its line break."""
+    """The run lock's holder line, read from offset 1, without its line break (a
+    carriage return a text-mode write left is not part of the token)."""
     os.lseek(fd, 1, os.SEEK_SET)
-    return os.read(fd, 64).decode("ascii", "replace").partition("\n")[0]
+    return os.read(fd, 64).decode("ascii", "replace").partition("\n")[0].rstrip("\r")
 
 
 def _held_by_tick(lock_path: Path, token: str) -> None:

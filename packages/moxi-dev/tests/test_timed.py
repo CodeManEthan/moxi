@@ -368,6 +368,12 @@ def test_a_token_naming_the_held_lock_s_holder_runs_without_a_lock_of_its_own(re
                for _, _, env in stand.sessions())
 
 
+def test_a_token_naming_a_holder_line_with_a_carriage_return_runs(repo, tick_lock):
+    tick_lock(TOKEN, line=f"{TOKEN}\r")
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 0
+
+
 def test_a_token_with_the_lock_free_exits_2_and_leaves_it_free(repo, tick_lock, capsys):
     tick_lock(None)
     stand = Stand(PLAN)

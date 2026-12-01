@@ -256,3 +256,25 @@ def test_the_fake_backend_acts_and_reads_marked_and_foreign_units(tmp_path):
     missing = UnitRef("demo", "gone", "daemon", ("moxi-demo-gone.service",))
     [state] = fake.status([missing], fence)
     assert (state.state, state.enabled, state.log) == ("missing", None, None)
+
+
+def test_pipe_bytes_that_are_not_utf8_read_in_the_oem_code_page(monkeypatch):
+    monkeypatch.setattr(_fence, "_fallback_encoding", lambda: "cp437")
+    seen = {}
+
+    def runner(cmd, *, env, timeout):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, "café-ründir".encode("cp437"), b"")
+
+    ran = Fence("schtasks", runner).run("/query", "\\moxi-dev-timed-S-1-5-21-1", "/xml")
+    assert ran.ok and ran.stdout == "café-ründir"
+
+
+def test_utf8_pipe_bytes_still_read_as_utf8(monkeypatch):
+    monkeypatch.setattr(_fence, "_fallback_encoding", lambda: "cp437")
+
+    def runner(cmd, *, env, timeout):
+        return subprocess.CompletedProcess(cmd, 0, "café".encode("utf-8"), b"")
+
+    ran = Fence("schtasks", runner).run("/query", "\\moxi-dev-timed-S-1-5-21-1", "/xml")
+    assert ran.stdout == "café"
