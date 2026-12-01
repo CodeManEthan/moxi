@@ -16,8 +16,10 @@ from moxi_turns.invocations import ENDED
 from moxi_turns.listeners import Listener, Registry
 from moxi_turns.results import Fired
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="moxi.ipc's named pipe client comes later")
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="these endpoint tests require the Unix-domain fake harness transport",
+)
 
 FIRED = []
 RECENT = []
@@ -118,6 +120,7 @@ def _fork(ep, harness, spec=SPEC):
     ep.register_child(str(spec["invocation"]), "sub", delivery="while-running",
                       launch_s=30)
     d = ep.fork("do it", by="launcher", name="sub", report=dict(spec))
+    ep.invocations.launched(str(spec["invocation"]), d.id)
     _wait_forked(harness)
     return d
 
@@ -144,6 +147,60 @@ def test_a_refused_subagent_answer_goes_back_as_the_next_round(parent):
     ep.fork_ended(harness.forked[1].id, "found: fixed")
     assert ep.wait(d.id, "ended", 5).answer == "found: fixed"
     assert ep.invocations.state("s1")["end"] == "passed"
+
+
+def test_a_superseded_subagent_answer_goes_nowhere(parent):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.register_child("newer", "sub", delivery="while-running", launch_s=30)
+    assert ep.invocations.state("s1")["end"] == "superseded"
+    ep.fork_started(d.id, "a1")
+    deadline = time.monotonic() + 5
+    while not harness.cancelled_forks and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert harness.cancelled_forks[0].agent_id == "a1"
+    ep.fork_ended(d.id, "found: stale")
+    assert ep.wait(d.id, "ended", 5).answer is None
+    assert not harness.submitted and not harness.appended
+
+
+def test_a_capped_subagent_is_cancelled(parent):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.fork_started(d.id, "a1")
+    ep.invocations.ended("s1", "capped", "the hold ended", by="hold")
+    deadline = time.monotonic() + 5
+    while not harness.cancelled_forks and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert harness.cancelled_forks[0].id == d.id
+
+
+def test_an_unknown_subagent_answer_goes_nowhere(parent):
+    ep, harness = parent, parent.harness
+    spec = {**SPEC, "invocation": "never-registered"}
+    d = ep.fork("do it", by="launcher", name="sub", report=spec)
+    _wait_forked(harness)
+    ep.fork_started(d.id, "a1")
+    ep.fork_ended(d.id, "found: unasked")
+    assert ep.wait(d.id, "ended", 5).answer is None
+    assert not harness.submitted and not harness.appended
+
+
+@pytest.mark.parametrize("terminal", ["lost", "refused"])
+def test_a_terminal_report_retry_settles_the_original_and_invocation(parent, terminal):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.fork_started(d.id, "a1")
+    ep.fork_ended(d.id, "no field here")
+    _wait_forked(harness, 2)
+    retry = harness.forked[1]
+    if terminal == "lost":
+        ep.lost(retry.id, "gone: retry disappeared")
+    else:
+        ep.on_refused(retry.id, "unsupported")
+    ended = ep.wait(d.id, "ended", 5)
+    assert type(ended).__name__ in {"Lost", "Refused"}
+    assert ep.invocations.state("s1")["end"] == "failed"
 
 
 def test_a_subagent_nothing_found_with_delivery_off_is_only_logged(parent):

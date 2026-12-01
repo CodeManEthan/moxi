@@ -109,8 +109,9 @@ ahead of that turn's end, and the core opens one more turn for it, once
 (`on_steer_held`); that submit carries `note` too, so the runner reads again where the
 note stands.
 
-A fork goes to the runner on a `fork` line, and a fork's further round
-(`fork.continue`) on a `fork.continue` line naming the fork's agent id; neither holds a
+A fork goes to the runner on a `fork` line, a fork's further round (`fork.continue`) on
+a `fork.continue` line, and an ended invocation on a `fork.cancel` line naming the
+fork's agent id; none holds a
 window. It reads `Started`, with
 the fork's agent id, at the runner's `fork.started`; `Ended`, with the answer of the
 fork's task round, at `fork.done`; and `Lost` at `fork.lost`, its reason starting
@@ -479,6 +480,15 @@ class ClaudeHarness(Harness):
         if not self._lines.write(line):
             with self._lock:
                 self._forks.discard(delivery.id)
+            raise OSError("the runner's line is closed")
+
+    def cancel_fork(self, delivery: Delivery) -> None:
+        """Tell the runner to stop a fork whose invocation ended."""
+        if delivery.agent_id is None:
+            return
+        if not self._lines.write({"op": leg.LINE_FORK_CANCEL,
+                                  "delivery": delivery.id,
+                                  "agent_id": delivery.agent_id}):
             raise OSError("the runner's line is closed")
 
     def command(self, request: CommandRequest) -> None:

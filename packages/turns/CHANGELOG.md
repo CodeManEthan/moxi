@@ -201,7 +201,7 @@
 - The endpoint's first line and each `guards` line carry `guards_ok`, whether turns'
   config read, and `stand_in`, the facts whose stand-ins the runner applies. An
   `/ask/guard` call may carry `transcript_path` at either step.
-- The Claude Code runner (0.3.4) guards headless runs (`claude -p`, scheduled jobs, SDK
+- The Claude Code runner (0.3.6) guards headless runs (`claude -p`, scheduled jobs, SDK
   runs): it spawns the endpoint with `--guards-only`, reads the record, and judges tool
   calls and permission asks by the table as in an interactive session; turn reports,
   Stop, ready, after-tool and usage still pass with no trip. A call the pre-table rule

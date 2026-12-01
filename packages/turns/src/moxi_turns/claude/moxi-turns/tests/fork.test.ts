@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { world } from './world'
 import type { World } from './world'
-import { WARM_UP, heldFork, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
+import { WARM_UP, cancelFork, checkedForkNotice, heldFork, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
 import type { Fork, ForkEngine } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -27,6 +27,7 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     spawns: [] as Json[],
     sends: [] as { to: unknown; text: string }[],
     reports: [] as Json[],
+    acceptReports: Promise.resolve() as Promise<void>,
     spawnAnswer: options.spawn ?? { model: 'm', agentId: 'f1' } as Json | 'throw',
     sendAnswer: options.send ?? { isDelivered: true } as Json | 'throw',
     /** Lets every pending step run. */
@@ -68,8 +69,9 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
       timers.push(t)
       return { cancel: () => { t.off = true } }
     },
-    report(kind, fields) {
+    async report(kind, fields) {
       s.reports.push({ kind, ...fields })
+      await s.acceptReports
     },
   }
   return Object.assign(s, {
@@ -522,6 +524,16 @@ describe('a child fork', () => {
     expect(recentFromMessages(messages, 1)).toEqual([['q2', 'a2']])
     expect(recentFromMessages(messages, 5)).toEqual([['q1', 'a1'], ['q2', 'a2']])
   })
+
+  test('a tool round stays inside its prompt and final answer', async () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'question' }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'result' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'final answer' }] },
+    ]
+    expect(recentFromMessages(messages, 1)).toEqual([['question', 'final answer']])
+  })
 })
 
 describe('a checked child fork notice', () => {
@@ -533,5 +545,43 @@ describe('a checked child fork notice', () => {
     await s.end('f1', 'READY')
     await s.end('f1', 'answer')
     await done
+  })
+
+  test('the engine notice matches even when the engine marks it meta', () => {
+    const text = '<task-notification><task-id>f1</task-id><result>answer</result></task-notification>'
+    expect(checkedForkNotice(text, 'task-notification', new Set(['f1']))).toBe(true)
+  })
+
+  test('the runner waits for the endpoint to accept the answer', async () => {
+    let accept = () => {}
+    const accepted = new Promise<void>(resolve => { accept = resolve })
+    const s = stand()
+    s.acceptReports = accepted
+    const done = s.forkOpts('d4', 'fresh task', { fresh: true, dropNotice: true })
+    await s.settle()
+    await s.end('f1', 'answer')
+    let returned = false
+    void done.then(() => { returned = true })
+    await s.settle()
+    expect(returned).toBe(false)
+    accept()
+    await done
+    expect(returned).toBe(true)
+  })
+
+  test('an ended invocation stops its running fork and releases its waiter', async () => {
+    const calls: string[] = []
+    let woke = false
+    const $ = {
+      clock: { after: () => ({ cancel() {} }) },
+      tool: { call: async (e: Json) => { calls.push(String(e.task_id)); return { isError: false } } },
+    } as E
+    const forks = new Map<string, Fork>([[
+      'f1', { delivery: 'd1', ends: [], wake: () => { woke = true } },
+    ]])
+    await cancelFork($, forks, 'f1')
+    expect(calls).toEqual(['f1'])
+    expect(woke).toBe(true)
+    expect(forks.get('f1')?.cancelled).toBe('the invocation ended')
   })
 })

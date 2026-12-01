@@ -527,4 +527,22 @@ def test_the_built_child_values_are_accepted():
 
 def test_a_subagent_on_a_harness_with_no_fork_request_is_refused():
     got = refused({**RUNS, "route": "subagent"}, harness="codex")
-    assert got.code == "child-needs" and "codex" in got.problem
+    assert got.code == "child-needs" and "codex" in got.problem.lower()
+
+
+@pytest.mark.parametrize("values", [
+    {**RUNS, "start": "fresh"},
+    {**RUNS, "start": "fresh", "harness": "codex"},
+])
+def test_no_child_route_accepts_codex(values):
+    got = refused(values, harness="codex" if "harness" not in values else "claude")
+    assert got.code == "child-needs" and "Codex" in got.problem
+
+
+@pytest.mark.parametrize("values", [
+    {**RUNS, "route": "subagent", "tool_limit": "read-only"},
+    {**RUNS, "route": "subagent", "start": "fresh", "model": "haiku"},
+])
+def test_a_subagent_refuses_child_rows_it_cannot_enforce(values):
+    got = refused(values)
+    assert got.code == "child-needs" and "subagent" in got.problem

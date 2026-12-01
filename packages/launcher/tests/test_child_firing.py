@@ -596,14 +596,12 @@ def _check(harness, **over):
                                 hook_bounds=lambda: (10.0, 600.0))
 
 
-def test_a_codex_hold_reaching_the_hook_limit_is_refused(monkeypatch):
+def test_a_codex_child_is_refused_before_its_hold_limit_matters(monkeypatch):
     monkeypatch.setattr(children, "_check_tools", lambda *a: None)
-    assert _check("codex", hold_cap_s=588).settings["hold_cap_s"] == 588
     with pytest.raises(children.ChildRefused) as caught:
-        _check("codex", hold_cap_s=589)
-    assert caught.value.code == "child-key"
-    assert "Codex's limit on a hook of 600 s" in caught.value.problem
-    assert "588 or less" in caught.value.hint
+        _check("codex", hold_cap_s=588)
+    assert caught.value.code == "child-needs"
+    assert "Codex" in caught.value.problem
     assert _check("claude", hold_cap_s=3000).settings["hold_cap_s"] == 3000
 
 
@@ -626,6 +624,13 @@ def test_a_fresh_childs_context_goes_ahead_of_its_brief():
     the_job = job(child=fresh_recent, recent_turns=(("q1", "a1"), ("q2", "a2")))
     assert firing.context_text(the_job) == (
         "Person: q1\n\nAgent: a1\n\nPerson: q2\n\nAgent: a2\n\nPerson: fix the bug")
+
+
+def test_a_fresh_child_gets_only_its_own_recent_turn_count():
+    fresh = child("sub", start="fresh", context="recent-turns", context_turns=1)
+    the_job = job(child=fresh, recent_turns=(("q1", "a1"), ("q2", "a2")))
+    assert firing.context_text(the_job) == (
+        "Person: q2\n\nAgent: a2\n\nPerson: fix the bug")
 
 
 def test_a_fresh_child_launches_as_a_launch_of_its_own(conn):
@@ -688,6 +693,32 @@ def test_a_subagent_child_runs_through_turns_fork(conn):
     assert seen["name"] == "sub" and seen["fresh"] is False
     assert seen["report"]["invocation"] == "inv-9"
     assert seen["launched"] == ("inv-9", "d1")
+
+
+def test_a_subagent_wait_that_expires_fails_the_launch(conn):
+    class Delivery:
+        id = "d1"
+
+        def wait_ended(self, timeout):
+            return None
+
+    class Session:
+        def fork(self, text, **kw):
+            return Delivery()
+
+        def launched(self, invocation, launch):
+            return {"state": "open", "end": None}
+
+        def close(self):
+            pass
+
+    class Turns:
+        def find(self, *, session_id):
+            return Session()
+
+    sub = child("sub", route="subagent", report={"to": "parent"})
+    with pytest.raises(firing.LaunchFailed, match="did not end"):
+        firing.launch_child(job(child=sub), "look", turns=Turns())
 
 
 def test_the_child_verb_names_its_child():

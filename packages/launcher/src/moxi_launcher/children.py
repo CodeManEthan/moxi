@@ -393,13 +393,22 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
     caller launched it; `briefs(name)` whether a brief builder is registered under `name`
     (`registered`, when None); `has_reference_kind(name)` whether turns or an installed
     module provides a report reference kind (`registered_reference_kinds`, when None);
-    `hook_bounds()` turns' flight bound and Codex's hook limit, in seconds
-    (`codex_hook_bounds`, when None). Raises `ChildRefused`."""
+    `hook_bounds()` is retained for callers of the former Codex child check, though Codex
+    children are now refused before that check. Raises `ChildRefused`."""
     from . import catalog
 
     settings = _check_keys(name, values, harness)
     rows = settings["rows"]
     report = settings["report"]
+    child_harness = str(rows.get("harness") or harness)
+    if harness == "codex" or child_harness == "codex":
+        raise ChildRefused(
+            "child-needs",
+            name,
+            f"child.{name} cannot run on Codex because child presets are available "
+            "only on Claude Code",
+            _hint_leave_out(name),
+        )
     ways = [k for k in ("brief", "brief_file", "brief_from") if settings[k]]
     if len(ways) > 1:
         raise ChildRefused("child-key", name, f"the brief is set two ways "
@@ -442,6 +451,15 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
         raise ChildRefused("child-needs", name, f"child.{name} runs as a subagent, and "
                            f"{harness} offers no fork request for one",
                            _hint_leave_out(name))
+    if settings["route"] == "subagent" and rows:
+        unsupported = sorted(rows)
+        raise ChildRefused(
+            "child-needs",
+            name,
+            f"child.{name} runs as a subagent, which cannot enforce its "
+            f"{', '.join(unsupported)} setting",
+            "drop that setting, or use route = \"session\"",
+        )
     if settings["route"] != "subagent" \
             and any(t == "headless" for t in settings["target"][:1]):
         raise ChildRefused("not-yet", name, "target headless is not built yet",
@@ -476,8 +494,6 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                            f"{brief_from!r}", f"upgrade the module {brief_from.split('.')[0]}, "
                            "or set brief or brief_file")
     _check_tools(name, harness, settings)
-    if harness == "codex":
-        _check_hook_limit(name, settings, hook_bounds or codex_hook_bounds)
     return Child(name, MappingProxyType(settings), origin)
 
 

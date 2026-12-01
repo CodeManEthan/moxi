@@ -163,6 +163,10 @@ Then, in any order:
         `round_timeout_ms` as on a `fork` line, `fork.done`; none in that time reports
         `fork.lost` `gone: …`.
 
+    {"op": "fork.cancel", "delivery": id, "agent_id": "…"}
+        Stop the fork because the invocation that asked for it ended. The runner calls
+        `TaskStop` for the agent id and releases the wait for its answer.
+
         The runner holds a fork's agent id from its spawn, and from a further round's
         line, until the fork's own `turn.complete` for that round; a /clear, a
         compaction or a resume lets go of nothing, and only the end of the process that
@@ -175,8 +179,9 @@ Then, in any order:
         the call step and the ask step, and the runner makes no after-tool ask for it. A call
         counts as the runner's own, judged by no guard, only when it carries no
         `agentId` at all; a call with an id the runner does not hold is judged and asked
-        after as any other. The runner leaves the engine's notice of a finished round as
-        the engine sends it.
+        after as any other. For a checked child fork, the runner waits for `fork.done` to
+        land at the endpoint before its line completes and drops the engine's matching
+        task notice, so the endpoint places the accepted answer once.
 
 Requests (runner and gate to endpoint, `POST` on `mod.sock`)
 ------------------------------------------------------------
@@ -361,7 +366,7 @@ NOT_STOPPED_AFTER_CLEAR = "not-stopped-after-clear"
 LINE_HELLO, LINE_FAILED = "hello", "failed"
 LINE_SUBMIT, LINE_APPEND, LINE_COMMAND, LINE_LIVE = "submit", "append", "command", "live"
 LINE_AGENTS, LINE_GUARDS, LINE_FLOORS = "agents", "guards", "floors"
-LINE_FORK, LINE_FORK_CONTINUE = "fork", "fork.continue"
+LINE_FORK, LINE_FORK_CONTINUE, LINE_FORK_CANCEL = "fork", "fork.continue", "fork.cancel"
 LINE_RECENT = "recent"
 
 #: The request paths on `mod.sock`.
@@ -558,7 +563,7 @@ def _handler_for(handle):
 
 
 __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "LINE_FAILED", "LINE_SUBMIT", "LINE_APPEND", "LINE_COMMAND",
-           "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "LINE_RECENT", "PATH_REPORT",
+           "LINE_LIVE", "LINE_AGENTS", "LINE_GUARDS", "LINE_FLOORS", "LINE_FORK", "LINE_FORK_CONTINUE", "LINE_FORK_CANCEL", "LINE_RECENT", "PATH_REPORT",
            "PATH_LIVE", "PATH_AGENTS", "PATH_RECENT", "PATH_STOP", "PATH_CONTEXT", "PATH_GUARD",
            "PATH_AFTER_TOOL", "PATH_USAGE",
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATHS", "R_SESSION",

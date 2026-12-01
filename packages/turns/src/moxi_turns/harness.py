@@ -356,6 +356,10 @@ class Harness:
     def fork(self, delivery: Delivery) -> None:
         raise NotImplementedError
 
+    def cancel_fork(self, delivery: Delivery) -> None:
+        """End the fork `delivery.agent_id` names because its invocation ended."""
+        raise NotImplementedError
+
     def command(self, request: CommandRequest) -> None:
         raise NotImplementedError
 

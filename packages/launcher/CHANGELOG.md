@@ -2,8 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
-- A child preset may start `fresh`: a launch of its own into a slot (its row's kind
-  reads `child`), on the harness its preset names or its parent's, whose context
+- On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
+  row's kind reads `child`), on the harness its preset names or its parent's, whose context
   (`none`, the firing `prompt`, or the parent's `recent-turns`) goes ahead of its brief
   under `Context from the session that started you:`. A child may run on the
   `subagent` route through turns' fork request, hold `timed` or not at all with a
@@ -60,7 +60,8 @@
   session launches, and a module can ship them in the `moxi.launcher.presets` entry point
   group. A seat, project or `[defaults]` turns one on with a nested
   `[<preset>.child.NAME]` table, a launch with `--child NAME`, and `--leave-out
-  child.NAME` takes one out. A child on is checked with the launch (`unknown-child`,
+  child.NAME` takes one out. Every Codex child preset is refused; a child on for Claude
+  Code is checked with the launch (`unknown-child`,
   `child-conflict`, `child-key`, `child-fork-row`, `child-needs`, `child-no-parent`,
   `child-no-caller`, `not-yet`) and recorded under `children` in the launch row's values.
   `presets` lists them with where each came from, `presets show child.NAME` shows one

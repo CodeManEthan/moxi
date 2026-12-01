@@ -519,18 +519,16 @@ subagent when it starts fresh; where the harness offers no fork request it is re
 at check. An agent may fire one of its session's children itself with
 `moxi launcher child NAME`.
 
-The child itself, on the session route, is a fork of its parent's session into a slot,
-named as above, whose first turn is the brief. It takes its child preset's rows over
-the rows a fork copies, and none of the parent's children. A child that reports to its
-parent is first granted
+On the session route, a fork child runs from its parent's session and a fresh child runs
+as a separate child launch. Both run in a slot in this release, and neither takes the
+parent's children. A child that reports to its parent is first granted
 its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
 unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
 grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
 reason, and a grant already made is revoked. A plain fork takes none of the parent's
-children either. On Codex, a hold whose cap plus turns' flight bound plus 1 s reaches
-Codex's own limit on a hook (600 s) is refused at check (`child-key`), since Codex would
-cut the held prompt.
+children either. Child presets are refused on Codex. A subagent child is also refused
+when it sets catalog rows or a tool limit that the subagent request cannot enforce.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. Each end runs `moxi

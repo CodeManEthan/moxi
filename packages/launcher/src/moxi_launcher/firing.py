@@ -379,7 +379,7 @@ def context_text(job: Job) -> str:
         return job.prompt
     if kind == "recent-turns":
         parts: list[str] = []
-        for turn in job.recent_turns or ():
+        for turn in recent_turns(job):
             if isinstance(turn, Mapping):
                 prompt, answer = turn.get("prompt"), turn.get("answer")
             elif isinstance(turn, (list, tuple)) and len(turn) >= 2:
@@ -394,6 +394,14 @@ def context_text(job: Job) -> str:
             parts.append(f"Person: {job.prompt}")
         return "\n\n".join(parts)
     return ""
+
+
+def recent_turns(job: Job) -> tuple:
+    """The recent turns this child requested, sliced from the shared session read."""
+    if str(job.child.get("context") or "none") != "recent-turns":
+        return ()
+    count = int(job.child.get("context_turns") or 3)
+    return tuple(job.recent_turns or ())[-count:]
 
 
 def first_turn(job: Job, brief: str) -> str:
@@ -435,6 +443,9 @@ def launch_subagent(job: Job, brief: str, *, turns: Any) -> Launched:
         except Exception:  # noqa: BLE001 -- the fork runs; its end is told by its check
             log.info("firing.subagent-launched-tell-failed invocation=%s", job.invocation)
         ended = delivery.wait_ended(bound + job.launch_s)
+        if ended is None:
+            raise LaunchFailed(
+                f"the subagent did not end within {bound + job.launch_s:g} s")
         outcome = type(ended).__name__
         if outcome == "Lost":
             raise LaunchFailed(str(getattr(ended, "reason", None) or "the subagent was lost"))
@@ -575,7 +586,7 @@ def fire(invocation: str, *, turns: Any = None,
                            str(job.child.get("origin") or children.USER))
     facts = children.BriefFacts(prompt=job.prompt, session=job.parent, harness=job.harness,
                                 cwd=job.cwd, child=job.name,
-                                recent_turns=tuple(job.recent_turns or ()))
+                                recent_turns=recent_turns(job))
     brief = children.build_brief(child, facts)
     if brief.outcome == children.DECLINED:
         _end_word(turns, job, DECLINED, None, deadline=deadline, clock=clock, sleep=sleep)

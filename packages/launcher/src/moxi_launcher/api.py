@@ -687,6 +687,8 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
         else:
             kept.pop("model", None)
         return kept
+    if resolved.children:
+        values = {**values, "children": [child.as_json() for child in resolved.children]}
     sources = dict(resolved.sources)
     for name in getattr(request, "left_out", None) or ():
         if not str(name).startswith(presets.CHILD_PREFIX):
