@@ -177,8 +177,11 @@ def _marks(shape: dict, at: str = "") -> dict[str, str]:
     if shape["type"] == "list":
         found.update(_marks(items, at + "[]"))
     elif shape["type"] == "table":
-        for key, sub in items.items():
-            found.update(_marks(sub, f"{at}.{key}"))
+        if isinstance(items.get("type"), str):
+            found.update(_marks(items, f"{at}.*"))
+        else:
+            for key, sub in items.items():
+                found.update(_marks(sub, f"{at}.{key}"))
     return found
 
 
@@ -219,7 +222,8 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
                  "/api/job outcome.kept[].id", "/api/job outcome.kept[].back",
                  "/api/replace-preview problem", "/api/replace-preview diff"):
         assert marks[said] == "redact", said
-    plain = {"/api/view harnesses[]", "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
+    plain = {"/api/view harnesses[]", "/api/view harness_names.*",
+             "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
              "/api/view items[].kind", "/api/view items[].name", "/api/view items[].harnesses[]",
              "/api/view items[].disabled[]", "/api/view rows[].kind",
              "/api/view rows[].harness", "/api/view rows[].state",
@@ -371,9 +375,13 @@ def test_drift_counts_the_items_not_ok_and_notes_a_difference_without_counting_i
 
 def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
                                                      terminal_record):
-    from moxi import paths, place
+    from moxi import config, paths, place
 
     terminal_record()
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude"}, {"name": "codex"}, {"name": "opencode"},
+        {"name": "grok"}, {"name": "copilot", "display_name": "Copilot CLI"},
+    ], by="test")
     proj = tmp_path / "proj"
     proj.mkdir()
     (lo / "global.md").write_text("Be kind.\n")
@@ -389,6 +397,9 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
 
     monkeypatch.setattr(install, "_plan", counted)
     body = read("/api/view")
+    assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
+                                      "opencode": "OpenCode", "grok": "Grok Build",
+                                      "copilot": "Copilot CLI"}
     assert len(built) == 1
     assert body["problem"] is None
     status = read("/api/status")
@@ -896,10 +907,13 @@ def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, m
     assert install.install().code == 0
     assert read("/api/drift")["count"] == 0
     # Something of loadout's stands in codex's skills folder: codex is drawn and counted.
+    # That folder is inside Codex's home, so placing there makes the home, and codex now
+    # reads as present too.
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     assert install.install().code == 0
     body = read("/api/view")
-    assert "codex" not in body["present"]
+    assert (tmp_path / "no-codex" / "skills" / "review").is_symlink()
+    assert "codex" in body["present"]
     assert "codex" in body["shown"]
 
 

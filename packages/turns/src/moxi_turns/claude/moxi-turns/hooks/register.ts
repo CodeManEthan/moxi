@@ -49,7 +49,8 @@
 // Runner to endpoint: HTTP POST with a JSON body to `mod_sock`, answered with a JSON object.
 //   /report  {seq, kind, ...} through one ordered queue, each sent once the one before it
 //            landed; `seq` counts from 1 per runner load, in the order sent. Kinds:
-//              session        {session_id, mod_version}  first, once the hello came
+//              session        {session_id, mod_version, transcript_path?}  first, once the
+//                             hello came; `transcript_path` from the session record (below)
 //              turn.start     {turn_id}
 //              turn.complete  {turn_id, reason, is_aborted, answer}  answer: the turn's
 //                             final visible text
@@ -162,6 +163,19 @@
 // A turn's abort drops the main loop's calls from the count (their tools are stopped);
 // a call whose hook never returns keeps the mark set, which errs to `complete` false.
 //
+// The session record: what the runner keeps of the session across a reload of this
+// module, in $.state (`session`), which outlives the reload (a reload raises no
+// SessionStart and so no ready). It is one object per session, `{session_id, ...fields}`:
+// each writer replaces only its own fields (`keepInSession`, compare-and-set), and a write
+// for another session id starts the record over, so nothing of an old session carries
+// into a new one. A /clear empties $.state until the clear's own ready writes it again.
+// Its fields:
+//   transcript_path   the last ready's, written at each ready that names one
+// At the first line the runner reads it once (`keptSession`); when its session id is
+// `$.session.id()`, the session report carries its `transcript_path`, so a new endpoint
+// can judge the session's subagents without waiting for a ready. A read that fails, or a
+// record of another session, adds nothing.
+//
 // The non-interactive rule: a session is headless only when Claude Code's own
 // session.start says nobody is at the prompt (`isInteractive` false). The runner decides
 // at its first session.start and keeps that for the module load; until then the session
@@ -251,6 +265,11 @@
 // once the endpoint has ended or has no command), and is decided again once it comes. A
 // table that came stays when the endpoint ends; a headless session never holds question
 // mode's entry, even from an endpoint that sends it.
+// The tool-list stand-in: in a session whose launch stamped `MOXI_TURNS_TOOLS` (read once
+// with the record, at the first session.start; a read that throws counts as unset), every
+// tool call is refused with the tool-list refusal while no table has come, while the
+// table holds no `turns.tool-list` entry, and while the line's `stand_in` names
+// `tool_list`, before every other rule: the list fails closed.
 // The stand-ins: while the runner holds a table made from a config that reads, it refuses
 // by the same rules, with the same reasons, the calls of each fact the line's `stand_in`
 // names (`removal`, `no_nested_agents`, `ask_step`: a guard that is on didn't load), before
@@ -389,6 +408,7 @@
 // third time. A read that fails there reports nothing, as at any turn's end.
 
 import type { EngineInterface, Register } from 'claude-code'
+import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
@@ -442,6 +462,11 @@ const PLAN_TOOLS = new Set(['ExitPlanMode', 'EnterPlanMode'])
  *  which a Python test holds equal. */
 export const NO_TABLE_REMOVAL_DENY = "turns' guard table, or its removal guard, didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person."
 export const NO_TABLE_NESTED_DENY = "turns' guard table, or its no-nested-agents guard, didn't load, so the no-nested-agents guard can't check this call; nothing ran. Finish what you can, then report to your parent agent what else needs doing."
+/** The tool-list stand-in's refusal: a copy of the Python `tool_list.NO_GUARD`, which a
+ *  Python test holds equal. */
+export const NO_TOOL_LIST_DENY = "turns' tool-list guard didn't load, so this session's tool list can't be checked; nothing ran"
+/** The tool-list guard's table id. */
+const TOOL_LIST_ID = 'turns.tool-list'
 export const NO_TABLE_ASK_DENY = "turns' guard table, or a guard that checks permission prompts, didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
 /** The argument a headless session's endpoint is spawned with, after its command. */
 export const GUARDS_ONLY = '--guards-only'
@@ -468,6 +493,7 @@ const HOOK_TIMES_MAX = 1000
 
 const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
+const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
 type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number }
 type Json = Record<string, unknown>
@@ -573,6 +599,9 @@ let tableSeen = false
 let guardsOk = true
 /** The facts whose stand-ins the last table's line named (`stand_in`). */
 let standIn: LastTable = NONE_ON
+/** Whether the last table's line named the tool-list stand-in (`stand_in` holds
+ *  `tool_list`). */
+let toolListStandIn = false
 /** The prompts waiting for a main turn, in the order seen. */
 let waiting: Seen[] = []
 /** The prompts of the main turn now running (or of the last one, until the next starts). */
@@ -1286,10 +1315,13 @@ async function onLine($: Dollar, line: string): Promise<void> {
     } catch {
       sessionId = null
     }
+    const kept = await keptSession($, sessionId)
     // The session report goes first, ahead of anything queued before the line came.
     let land: () => void = () => {}
     const landed = new Promise<void>(resolve => { land = resolve })
-    queue.unshift({ kind: 'session', fields: { session_id: sessionId, mod_version: MOD_VERSION }, seq: 0, landed, land })
+    const fields: Json = { session_id: sessionId, mod_version: MOD_VERSION }
+    if (typeof kept?.transcript_path === 'string' && kept.transcript_path !== '') fields.transcript_path = kept.transcript_path
+    queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
     hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS) }
     if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
@@ -1535,10 +1567,53 @@ function hold($: Dollar, facts: ReadyFacts, options: { skip: boolean }): Promise
   })
 }
 
-/** The ready: wait at most 2 s for the first line (not when the endpoint has ended), write
+/** How many times a write to the session record is tried when another write lands
+ *  between its read and its write. */
+const SESSION_TRIES = 3
+
+/** The session record when it is `sessionId`'s, else null (the session record, above). */
+async function keptSession($: Dollar, sessionId: string | null): Promise<MoxiTurnsSession | null> {
+  if (sessionId === null || sessionId === '') return null
+  try {
+    const kept = (await $.state.get(SESSION)).value
+    return kept !== undefined && kept !== null && kept.session_id === sessionId ? kept : null
+  } catch (err) {
+    log($, `the session record was not read: ${String(err)}`)
+    return null
+  }
+}
+
+/** Write `fields` into the session record of `sessionId`: the record's other fields stay
+ *  when it is that session's, and it starts over when it is another's or there is none.
+ *  Compare-and-set, tried again when another write landed first; a write that fails is
+ *  logged, never thrown. */
+export async function keepInSession($: Dollar, sessionId: string, fields: Omit<Partial<MoxiTurnsSession>, 'session_id'>): Promise<void> {
+  try {
+    for (let i = 0; i < SESSION_TRIES; i++) {
+      const held = await $.state.get(SESSION)
+      const base = held.value !== undefined && held.value !== null && held.value.session_id === sessionId ? held.value : { session_id: sessionId }
+      const written = await $.state.set(SESSION, { ...base, ...fields, session_id: sessionId }, { ifVersion: held.version })
+      if (written.isSet) return
+    }
+    log($, `the session record was not written: other writes kept landing first`)
+  } catch (err) {
+    log($, `the session record was not written: ${String(err)}`)
+  }
+}
+
+/** Keep a ready's transcript path in the session record (above). */
+async function keepRecord($: Dollar, facts: ReadyFacts): Promise<void> {
+  const sessionId = str(facts.session_id)
+  const transcriptPath = str(facts.transcript_path)
+  if (!sessionId || !transcriptPath) return
+  await keepInSession($, sessionId, { transcript_path: transcriptPath })
+}
+
+/** The ready: keep its transcript path, wait at most 2 s for the first line (not when the endpoint has ended), write
  *  the mod.sock path again, and ask the listeners. Their answer (undefined when the ask
  *  missed its bound), or null when no ask was made: no first line, or the endpoint ended. */
 async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | null> {
+  await keepRecord($, facts)
   if (hello === undefined && !ended) await Promise.race([helloP, after($, HELLO_WAIT_MS)])
   if (hello === undefined || ended) return null
   // A /clear empties $.state (and a resume or compaction may): the mod.sock path is
@@ -1635,6 +1710,7 @@ function takeTable($: Dollar, v: unknown, m: Json): void {
   tableSeen = true
   guardsOk = m.guards_ok !== false
   standIn = parseStandIn(m.stand_in)
+  toolListStandIn = Array.isArray(m.stand_in) && m.stand_in.includes('tool_list')
   if (!guardsOk) log($, "the endpoint's table was made while turns' config didn't read; the three guards refuse by the record until a table made from a config that reads comes")
   const named = standInNames(standIn)
   if (named.length > 0) log($, `the endpoint names stand-ins for ${named.join(', ')}: a guard that is on didn't load`)
@@ -1694,9 +1770,41 @@ export function coverAskDeny(e: Json, facts: LastTable): string | null {
   return facts.askStep ? NO_TABLE_ASK_DENY : null
 }
 
-/** What refuses a call before its table decides, now: the pre-table rule while no table
- *  made from a config that reads is held, else the stand-ins the last line named. */
+/** Whether this session's launch stamped a tool list (`MOXI_TURNS_TOOLS`), read once at
+ *  the first session.start; a blank value counts as unset. */
+let toolsStamped = false
+
+/** Whether `value`, the stamp's read, stamps a tool list: text that is not blank. */
+export function toolListStamped(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+/** Read the tool-list stamp. A read that throws counts as unset and is logged: the
+ *  endpoint's own reading of the stamp still names the stand-in. Never throws. */
+async function readToolsStamp($: Dollar): Promise<boolean> {
+  try {
+    return toolListStamped(await $.env.get('MOXI_TURNS_TOOLS'))
+  } catch (err) {
+    log($, `the tool-list stamp could not be read: ${String(err)}`)
+    return false
+  }
+}
+
+/** The tool-list stand-in: in a session stamped with a tool list, every call is refused
+ *  while no table has come, while the table holds no tool-list entry, and while the line
+ *  names its stand-in (`toolListStandIn`). The refusal, or null. */
+export function toolListDeny(stamped: boolean, seen: boolean, table: readonly Guard[], named: boolean): string | null {
+  if (!stamped) return null
+  if (!seen || named || !table.some(g => g.id === TOOL_LIST_ID)) return NO_TOOL_LIST_DENY
+  return null
+}
+
+/** What refuses a call before its table decides, now: the tool-list stand-in, then the
+ *  pre-table rule while no table made from a config that reads is held, else the
+ *  stand-ins the last line named. */
 function earlyDenyNow(tool: unknown, agentId: unknown, input: Json): string | null {
+  const listed = toolListDeny(toolsStamped, tableSeen, guards, toolListStandIn)
+  if (listed !== null) return listed
   if (!tableGood()) return noTableDeny(tool, agentId, input, false, headless, lastTable)
   return coverDeny(tool, agentId, input, standIn)
 }
@@ -1993,7 +2101,7 @@ export const register: Register = on => {
       const first = headless === undefined
       const took = first ? takeDecision($, (e as Json).isInteractive) : null
       // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
-      const reading = first ? readLastTable($).then(t => { lastTable = t }) : undefined
+      const reading = first ? Promise.all([readLastTable($).then(t => { lastTable = t }), readToolsStamp($).then(t => { toolsStamped = t })]) : undefined
       // Spawned before `next`, so the endpoint's start overlaps the session's.
       await spawn($)
       await reading

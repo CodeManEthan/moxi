@@ -30,6 +30,7 @@ pytestmark = pytest.mark.usefixtures("default_home")
      ["systemctl", "--user", "show", "--property=Id,Triggers", "--", "a.timer"]),
     ("systemd", "show", ("--property=Version",),
      ["systemctl", "--user", "show", "--property=Version"]),
+    ("systemd", "show-environment", (), ["systemctl", "--user", "show-environment"]),
     ("systemd", "linger", ("ana",), ["loginctl", "show-user", "ana", "-p", "Linger"]),
     ("launchd", "bootstrap", ("gui/501", "/Users/ana/Library/LaunchAgents/moxi.a.b.plist"),
      ["launchctl", "bootstrap", "gui/501", "/Users/ana/Library/LaunchAgents/moxi.a.b.plist"]),
@@ -66,6 +67,7 @@ def test_the_fence_builds_each_allowed_command(backend, verb, args, expect):
     ("systemd", "show", ("--property=Id",)),
     ("systemd", "show", ("--property=Version,Id",)),
     ("systemd", "enable", ("--now",)),
+    ("systemd", "show-environment", ("PATH",)),
     ("launchd", "bootout", ("system/moxi.a.b",)),
     ("launchd", "bootstrap", ("gui/501", "relative.plist")),
     ("schtasks", "/change", ("\\Moxi\\a", "/delete")),
@@ -81,6 +83,12 @@ def test_the_fence_builds_each_allowed_command(backend, verb, args, expect):
 def test_the_fence_refuses_anything_else(backend, verb, args):
     with pytest.raises(FenceError):
         argv(backend, verb, *args)
+
+
+def test_show_environment_is_the_only_new_systemd_verb():  # noqa: MX3 -- pinned test name
+    old = {"daemon-reload", "enable", "disable", "start", "stop", "restart", "show",
+           "linger"}
+    assert set(_fence._BUILDERS["systemd"]) == old | {"show-environment"}
 
 
 def test_the_task_read_carries_refs_only_in_its_env():

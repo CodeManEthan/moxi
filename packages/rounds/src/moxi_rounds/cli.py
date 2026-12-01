@@ -8,9 +8,11 @@
     moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
                            [--as NAME]
+    moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
+    moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
                     [--option K=TEXT]... [--as NAME]
     moxi rounds ask ROUND TEXT --build B<n> [--blocks LIST|none] [--option K=TEXT]...
@@ -19,11 +21,13 @@
     moxi rounds ask ROUND|PROJECT ID --prepared FILE [--as NAME]
     moxi rounds ask ROUND --adopt P<n> [--blocks LIST [--record PTR]] [--as NAME]
     moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR] [--as NAME]
-    moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--chose K]
-                     [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
+    moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--said SAID]
+                     [--chose K] [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
                      [--until WHAT] [--supersedes C<n>|S<n>] [--as NAME]
-    moxi rounds rule PROJECT readback=TIME --record PTR [--as NAME]
+    moxi rounds rule ROUND|PROJECT Q<n>|P<n> --answered-by REF [--as NAME]
     moxi rounds mark ROUND Q<n> --blocks LIST|all | --reopen [--as NAME]
+    moxi rounds mark PROJECT P<n> --reopen [--as NAME]
+    moxi rounds mark ROUND|PROJECT Q<n>|P<n> --put --record PTR [--as NAME]
     moxi rounds mark ROUND --flow NAME [--as NAME]
     moxi rounds mark ROUND --lead NAME [--as NAME]
     moxi rounds mark ROUND B<n> --after LIST [--as NAME]
@@ -31,25 +35,25 @@
     moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA [--commit SHA]...
                      --no-behaviour-change [--as NAME]
     moxi rounds mark ROUND B<n>.W<k>|B<n>.M<k> --done --record PTR [--as NAME]
+    moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR [--as NAME]
     moxi rounds mark ROUND B<n>.M<k> --accept|--reject|--major --record PTR [--as NAME]
     moxi rounds mark ROUND thread:NAME --close|--accept-risk --record PTR [--as NAME]
-    moxi rounds mark ROUND C<n>[,C<n>...] --shown --record PTR [--as NAME]
     moxi rounds mark ROUND B<n> --resync [--as NAME]
     moxi rounds mark ROUND REPORT.md --reread [--as NAME]
     moxi rounds mark ROUND --restamp --record PTR [--as NAME]
-    moxi rounds mark PROJECT S<n>[,S<n>...] --shown --record PTR [--as NAME]
     moxi rounds drop ROUND --by lead|operator --record PTR [--withdraw-questions]
                      [--as NAME]
     moxi rounds drop ROUND B<n> --by lead|operator --record PTR [--as NAME]
     moxi rounds drop --leftovers [--refs] [--remove] [--json]
     moxi rounds next [ROUND] [--json]
-    moxi rounds queue [--repo KEY] [--resume] [--as NAME]
+    moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
+    moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds land --repo KEY
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
     moxi rounds show ROUND [--json]
     moxi rounds list [PROJECT] [--closed] [--json]
-    moxi rounds list [PROJECT] --waiting [--json]
+    moxi rounds list [PROJECT] --waiting [--summary] [--json]
     moxi rounds list [PROJECT] --numbers [--json]
     moxi rounds list ROUND --questions [--view docket|ratify] [--json] [--out DIR]
     moxi rounds list PROJECT --questions [--json] [--out DIR]
@@ -79,12 +83,7 @@ recorded with the brief's SHA-256.
 A ruling is corrected by a later one: `--supersedes` names the earlier ruling of the
 same thing that this one replaces, and the item `revoke:C<n>` (`revoke:S<n>` on a
 project) takes a ruling back with nothing in its place.
-`rule` prints each ruling as it was recorded, for whoever recorded it to show the
-operator, and `mark --shown` records that the operator saw it, with a pointer to the
-message, session or page that showed it; a ruling is named by the round or project that
-holds it and its id. On a project, the item `readback=TIME` is the operator's own word
-of having read the list of rulings not yet shown through `TIME`, the time that list was
-headed with.
+`rule` prints each ruling as it was recorded.
 `fold` freezes the round's design: it copies `design.md` in the round's folder to
 `versions/design-v<N>.md` and records that version with what the design's data block
 declares. A question, a stage, a stage another waits for and a wider hold are added to
@@ -122,7 +121,12 @@ the operator, is an open waiting item of the round, `B<n>.W<k>`, from the moment
 report is recorded. It holds the round's close and is listed by `list --waiting` until
 `mark ROUND B<n>.W<k> --done --record PTR` names what shows it done, PTR a pointer
 or the id of a commit the build's repo holds. A later report of the same build may list
-the item again with the same sentence; it is the same item. Each
+the item again with the same sentence; it is the same item. A waiting item is work only
+the operator can do; an agent's own work is a finding, and `verdict` says so under any
+report that lists a waiting item. Once the build whose report filed agents' work as a
+waiting item has ended, the lead repairs it with `mark ROUND B<n>.W<k> --misfiled
+--record PTR`: it stays open and holds the close until `--done`, and is listed as agents'
+work, never among the operator's. Each
 `[[decision]]`, an as-built choice the operator would notice, is a record of the round,
 `B<n>.M<k>`, with the options `accept` and `reject`. One the close waits for the
 operator to rule (the flow has an unskipped `ratify` step, the project's `ratify`
@@ -167,9 +171,9 @@ stopped run, and refuses any other folder at either place, naming it. It prints 
 commission block, which goes first in the builder's brief: the build's folders, the
 commands the builder runs, who finishes and after what, what the build step reads, the
 rulings the design cites for the stage as they stand now, the slices, the operator's
-skips and the repo's `brief` lines. Then it tells the lead which of those rulings the
-operator has not been shown, with the `mark --shown` line, and which standing rulings
-name the repo in their scope and are cited by no row. `next` prints, with a stage whose
+skips, and the brief lines: `defaults.brief`'s, then the repo's own `brief`. Then it
+tells the lead which standing rulings name the repo in their scope and are cited by no
+row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
@@ -220,8 +224,8 @@ that holds none of the operator's acts. Its open and parked questions go to the
 project's list, where they hold up nothing, and `open` of a later round of the project
 prints them, to be adopted by the round that takes the work up. A round that was dropped
 or closed takes no new question, no change to a question and no new ruling; a
-correction of one of its rulings is still recorded, and `mark --shown` still marks
-its rulings. The builds still open end with it, each branch's tip recorded.
+correction of one of its rulings is still recorded. The builds still open end with it,
+each branch's tip recorded.
 `drop ROUND B<n>` drops the open build of one stage: the lead's only when git reads
 it `gone`, or `empty` with no commit of its own, sharing with no other build; any
 other is the operator's. The stage stays owed. A drop deletes no branch; it removes
@@ -243,9 +247,8 @@ operator's pointer goes with a move that ends what the question holds up, and wi
 list of stages for a question that came from a round; a move or an adoption with
 the operator's pointer is a ruling, and is printed as `rule` prints one. `list
 --questions` writes out the questions that wait on the operator, of one round or of one
-project with its open rounds, and after them the rulings not yet shown to the operator:
-as markdown, with `--json` as
-data, and with `--out DIR` as both, in the files `questions.md` and `questions.json`.
+project with its open rounds: as markdown, with `--json` as data, and with `--out DIR`
+as both, in the files `questions.md` and `questions.json`.
 A round's questions have two views, both with no `--view`: the docket, its open and
 parked questions; and the ratification, the decisions not yet ruled of its finished
 builds, which it names, as the project's `ratify` setting picks them (`majors`, or
@@ -266,14 +269,16 @@ build's worktree, `next` finds the open build on the branch checked out there an
 prints its round's next step. `next` records nothing.
 `show` shows one round: what it is for, its flow, the step it is at, what its close
 waits for, its stages and builds with their checks, verdicts, findings, waiting items
-and decisions, its questions by state, its rulings and whether each was shown to the
-operator, its history and, once it has ended, its numbers. `list` with no flag lists the open
+and decisions, its questions by state, its rulings, its history and, once it has ended,
+its numbers. `list` with no flag lists the open
 rounds, each with its flow, its step and its counts, and with `--closed` the rounds
-that have ended; `list --waiting` lists what waits on the operator: the open and the
-parked questions, the open waiting items, the unruled major decisions and the minor ones
-that are the operator's, the builds to look at and the rulings not yet shown to the
-operator; `list --numbers` sums the numbers of the closed rounds. Each is of every
-project, or of the one named, and `--json` gives it as data. `show` and `list` record
+that have ended; `list --waiting` lists what waits on the operator, the operator's own
+items first (open questions, decisions put to the operator and jobs) and then agents'
+work (questions marked answered, owed fixes, misfiled waiting items, decisions not put
+to the operator, parked questions and builds to look at), and with `--summary` counts
+the operator's items in one line; `list --numbers` sums the numbers of the closed
+rounds. Each is of every project, or of the one named, and `--json` gives it as data.
+`show` and `list` record
 nothing. A verb that writes takes `--as NAME`, who is doing it; without it that is the
 user the command runs as.
 
@@ -298,7 +303,6 @@ from moxi import exit as codes
 from moxi.config import ConfigError
 
 from .errors import BadArgument, Refused, RoundsError, UnfencedTest, Unmet
-
 
 # -- what every writing verb shares ------------------------------------------------------
 
@@ -468,7 +472,9 @@ def _left(opened) -> list[str]:
 
 def _declare_rule(verbs) -> None:
     said = ("Record a ruling of the operator's: one plain sentence, with a pointer to "
-            "where the operator said it. On a round it is the round's own; with --standing, or on "
+            "where the operator said it and, in --said, the operator's own words and "
+            "the ask they answered; a sentence given with --text is refused without "
+            "them. On a round it is the round's own; with --standing, or on "
             "a project, it goes in the project's register and outlasts the round. With "
             "an ITEM it rules a question: answers it, parks it, narrows what it holds "
             "up, or withdraws it. A later ruling corrects an earlier one: with "
@@ -481,9 +487,9 @@ def _declare_rule(verbs) -> None:
             "unafter:B<n>=B<m> takes one stage off what another waits for. "
             "B<n>.M<k>=accept or B<n>.M<k>=reject rules a decision a build's report "
             "declared; a rejected one is a waiting item until its fix is marked done. "
-            "The ruling is printed as it was recorded, to show the operator. On a "
-            "project, the ITEM readback=TIME records that the operator read the list "
-            "of rulings not yet shown to the operator through TIME.")
+            "The ruling is printed as it was recorded, to show the operator. With "
+            "--answered-by, a question is closed by an earlier ruling that answers it. "
+            "A question's asker is told when it is ruled by someone else.")
     parser = verbs.add_parser("rule", help=said, description=said)
     parser.add_argument("target", metavar="ROUND|PROJECT",
                         help="the round the ruling is on, <project>/<slug>, or a "
@@ -506,10 +512,7 @@ def _declare_rule(verbs) -> None:
                              "was fast-forwarded with no reading; "
                              "unstage:B<n>, a stage with no open or finished build "
                              "that leaves the plan for good; unafter:B<n>=B<m>, a "
-                             "stage B<n> that waits for B<m> no longer; or, on a "
-                             "project, "
-                             "readback=TIME, the time the list of rulings the operator read "
-                             "was shown through, as 2026-01-02T03:04:05Z")
+                             "stage B<n> that waits for B<m> no longer")
     parser.add_argument("--record", metavar="PTR",
                         help="a pointer to where the operator said it, one token: "
                              "comms:<digits>, <session>@<UTC time>, an https:// URL, "
@@ -518,6 +521,11 @@ def _declare_rule(verbs) -> None:
                              "page; a ruling without one is refused")
     parser.add_argument("--text", metavar="TEXT",
                         help="the ruling, in a sentence or a few that read on their own")
+    parser.add_argument("--said", metavar="SAID", help=(
+        "the operator's words, and the ask they answered where no question on record holds "
+        "it, copied unchanged as whoever heard them wrote them, as "
+        "'Asked: \"...\" Said: \"...\"'; up to 2,000 characters, a quote and not a "
+        "transcript; any ruling takes it, and one given with --text is refused without it"))
     parser.add_argument("--chose", metavar="K",
                         help="with Q<n>, the key of the option the operator chose, one the "
                              "question offers now; with no --text the option's line "
@@ -541,6 +549,13 @@ def _declare_rule(verbs) -> None:
                              "replaces: C<n> of the round, S<n> of the project's "
                              "register; a second ruling of a thing is refused "
                              "without it")
+    parser.add_argument("--answered-by", dest="answered_by", metavar="REF",
+                        help="with Q<n> or P<n>, the earlier ruling that answers it: C<n> "
+                             "of the same round, S<n> of the project's register, or "
+                             "<project>/<slug>:C<n> of another round; the answer "
+                             "recorded is that ruling's sentence, with its pointer, so "
+                             "--text, --chose and --record are left out; refused when "
+                             "that ruling was replaced or taken back")
     _writes(parser)
 
 
@@ -551,9 +566,11 @@ def _rule(args, out) -> int:
                         text=args.text, reason=args.reason, standing=args.standing,
                         scope=args.scope, stages=args.stages, item=args.item,
                         until=args.until, chose=args.chose,
-                        supersedes=args.supersedes)
+                        supersedes=args.supersedes, said=args.said,
+                        answered_by=args.answered_by)
     for line in _recorded(ruled):
         print(line, file=out)
+    _tell_asker(ruled, _actor(args), out)
     if ruled.long:
         print(f"{args.prog} {args.verb}: note: {ruled.id} is {len(ruled.text)} "
               f"characters long and is recorded as given; a ruling is meant to be "
@@ -566,22 +583,30 @@ def _rule(args, out) -> int:
     return codes.OK
 
 
+def _tell_asker(ruled, by: str, out) -> None:
+    """Tell the asker of the question a ruling answers that it is ruled, when the asker
+    is a comms name other than the one recording, and say so in a line."""
+    from . import answering, telling
+
+    if ruled.answers is None or not ruled.asked_by or ruled.asked_by == by:
+        return
+    told = answering.tell_asker(ruled, by=by, comms=telling.comms_api())
+    if told is not None:
+        print(f"told {told}, who asked {ruled.answers['id']}, that it is ruled", file=out)
+
+
 def _recorded(ruled) -> list[str]:
     """What is printed for a ruling just recorded: its id and its sentence, exactly as
-    the log now holds it, or what it rules when it has no sentence; the sentence of
-    the question it answers; and what whoever recorded it does next, which is to show
-    the operator the sentence and then mark the ruling as shown. A read-back is the
-    operator's own word and is not shown to the operator."""
-    from . import stages
+    the log now holds it, or what it rules when it has no sentence; the operator's
+    words kept with it, a line break in them indented under its label; the sentence
+    of the question or decision it answers, and the option it chose; and what else the
+    ruling changed."""
+    from . import answering, stages
 
     lines = [f"Recorded as {ruled.id}: "
              f"{ruled.event['rules'] if ruled.text is None else ruled.text}"]
-    if ruled.read_back is not None:
-        return [*lines, f"it covers every ruling of {ruled.holder} recorded at or "
-                        f"before {ruled.read_back}; a read-back is the operator's own "
-                        "word, and is not itself shown to the operator"]
-    if ruled.answers is not None:
-        lines.append(f"in answer to {ruled.answers[0]}: {ruled.answers[1]}")
+    lines += [line.replace("\n", "\n  ")
+               for line in answering.lines(ruled.said, ruled.answers)]
     if "covers" in ruled.event:
         stage = ruled.event["rules"].rpartition(":")[2]
         past = ", ".join(ruled.event["covers"]) or "no question, since none holds it"
@@ -601,10 +626,7 @@ def _recorded(ruled) -> list[str]:
         stage, _equals, waited = rules[len(stages.UNAFTER):].partition("=")
         lines.append(f"{stage} waits for {waited} no longer; anyone adds the wait "
                      f"again: moxi rounds mark {ruled.name} {stage} --after {waited}")
-    return [*lines,
-            'show the operator this under "Recorded as" in your next message, then:',
-            f"  moxi rounds mark {ruled.holder} {ruled.id} --shown --record "
-            "<pointer to that message>"]
+    return lines
 
 
 # -- ask ---------------------------------------------------------------------------------
@@ -803,32 +825,31 @@ def _carry(args, out) -> int:
 
 def _declare_mark(verbs) -> None:
     said = ("Change a record in a way that is not the operator's ruling: make a "
-            "question of a round hold up more stages, reopen a parked one, make a "
+            "question of a round hold up more stages, reopen a parked one or one "
+            "marked answered, make a "
             "stage wait for more stages, mark a minor finding of a build fixed, mark "
-            "a waiting item done, settle a minor decision that is not the operator's "
-            "or make a decision major, move a round up to a heavier flow, decide a "
+            "a waiting item done or misfiled, settle a minor decision that is not the "
+            "operator's or make a decision major, move a round up to a heavier flow, decide a "
             "thread of the design's "
-            "verification, size a worker's brief, say that rulings were shown to the "
-            "operator as recorded, with a pointer to where, or repair a record: "
+            "verification, size a worker's brief, record that a message put a question, "
+            "or repair a record: "
             "read a build's base again from git, a recorded report again, or the "
             "frozen copy of the design's current version for its digest.")
     parser = verbs.add_parser("mark", help=said, description=said)
     parser.add_argument("target", metavar="ROUND|PROJECT",
-                        help="the round, <project>/<slug>; with --shown, the round "
-                             "that holds the rulings, or the project's key for "
-                             "rulings of its register")
+                        help="the round, <project>/<slug>")
     parser.add_argument("id", metavar="ID", nargs="?",
                         help="what is marked: a question, Q<n>; with --after, a "
                              "stage, B<n>; with --fixed, a build's finding, "
                              "B<n>.L<k>; with --done, a waiting item, "
                              "B<n>.W<k>, or a rejected decision's fix, "
-                             "B<n>.M<k>; with --accept, --reject or --major, a "
+                             "B<n>.M<k>; with --misfiled, a waiting item, "
+                             "B<n>.W<k>; with --put, a question, Q<n> or P<n>; "
+                             "with --accept, --reject or --major, a "
                              "decision, B<n>.M<k>; with --close or --accept-risk, a "
                              "thread "
                              "of the design's verification, thread:NAME, the name "
-                             "in letters, digits and . _ -; with --shown, the "
-                             "rulings, C<n> of a round or S<n> of a project, "
-                             "several separated by commas; with --resync, a stage, "
+                             "in letters, digits and . _ -; with --resync, a stage, "
                              "B<n>; with --brief, the stage the brief is of, B<n>; "
                              "with --reread, a recorded report's file; left "
                              "out with --flow, --lead and --restamp, which mark the "
@@ -839,7 +860,14 @@ def _declare_mark(verbs) -> None:
                            "or all; it must hold up every stage it did before, since "
                            "only the operator narrows it (rule narrow:Q<n>=LIST)")
     form.add_argument("--reopen", action="store_true",
-                      help="make a parked question open again")
+                      help="make a parked question open again, or take back the mark "
+                           "that the operator answered a question (Q<n>, or P<n> on a "
+                           "project) when the answer missed it")
+    form.add_argument("--put", action="store_true",
+                      help="record that the message named by --record put this "
+                           "question to the operator, after a send that posted and "
+                           "could not write that; Q<n> in a round, or P<n> on a "
+                           "project")
     form.add_argument("--after", metavar="LIST",
                       help="the stages the stage B<n> waits for from now on, as "
                            "B1,B3, beside the ones it waits for already; each must "
@@ -861,6 +889,12 @@ def _declare_mark(verbs) -> None:
                       help="a waiting item is done: the work a build's report said "
                            "waits on the operator; needs --record, a pointer or "
                            "the id of a commit the build's repo holds")
+    form.add_argument("--misfiled", action="store_true",
+                      help="the lead's repair of a waiting item, B<n>.W<k>, that is "
+                           "agents' work filed as the operator's: it stays open and "
+                           "holds the close until --done, and is listed as agents' "
+                           "work; only once the build whose report declared it has "
+                           "ended; needs --record")
     form.add_argument("--accept", action="store_true",
                       help="the lead's settlement of a minor decision that is not the "
                            "operator's to rule: accepted as built; needs --record")
@@ -890,9 +924,6 @@ def _declare_mark(verbs) -> None:
     form.add_argument("--accept-risk", action="store_true",
                       help="the lead's decision that what is left of the thread "
                            "thread:NAME is a risk taken; as --close otherwise")
-    form.add_argument("--shown", action="store_true",
-                      help="the rulings were put in front of the operator as "
-                           "recorded; needs --record")
     form.add_argument("--resync", action="store_true",
                       help="read git again for the base of the open build of the "
                            "stage B<n>: when the target's history was rewritten so "
@@ -922,6 +953,7 @@ def _declare_mark(verbs) -> None:
     parser.add_argument("--record", metavar="PTR",
                         help="with --done, a pointer to the report, commit or "
                              "message that shows the waiting item done; "
+                             "with --misfiled, a pointer to where the lead wrote why; "
                              "with --close or --accept-risk, a pointer to where the "
                              "lead wrote why, one token: comms:<digits>, "
                              "<session>@<UTC time>, an https:// URL, file:<path "
@@ -931,13 +963,8 @@ def _declare_mark(verbs) -> None:
                              "where the lead wrote why, of those shapes; "
                              "with --restamp, a pointer to where the lead named what "
                              "edited the design, of those shapes; "
-                             "with --shown, a pointer to where the operator was shown them, one "
-                             "token: comms:<digits> for the message, <session>@<UTC "
-                             "time>, the https:// URL of a page that listed them, or "
-                             "page:<page>/<act id>@<UTC time> for the operator's act on a page "
-                             "that showed them; never a file, the pointer of one of "
-                             "the rulings, a message from before one of them was "
-                             "said, or a page's act from before one was recorded")
+                             "with --put, a pointer to the message that put the "
+                             "question, of those shapes")
     _writes(parser)
 
 
@@ -954,7 +981,7 @@ def _mark(args, out) -> int:
         raise BadArgument("nothing says what is marked",
                           "name the question, Q<n>, with --after the stage, B<n>, "
                           "with --fixed the finding, B<n>.L<k>, with --done the "
-                          "waiting item, B<n>.W<k>, or with --shown the rulings")
+                          "waiting item, B<n>.W<k>")
     if not args.fixed and (args.commit or args.no_behaviour_change):
         raise BadArgument("--commit and --no-behaviour-change go with --fixed, the "
                           "lead's mark of a finding", "leave them out, or mark the "
@@ -967,17 +994,19 @@ def _mark(args, out) -> int:
         return _mark_fixed(args, out)
     if args.done:
         return _mark_done(args, out)
-    if args.shown:
-        return _mark_shown(args, out)
+    if args.misfiled:
+        return _mark_misfiled(args, out)
     if args.close or args.accept_risk:
         return _mark_thread(args, out)
     if args.after is not None:
         return _mark_after(args, out)
     if args.brief is not None:
         return _mark_brief(args, out)
+    if args.put:
+        return _mark_put(args, out)
     if args.record is not None:
-        raise BadArgument("--record is the pointer to where rulings were shown, and "
-                          "a change to a question that anyone may make carries none",
+        raise BadArgument("--record is not used for a change to a question that "
+                          "anyone may make",
                           "leave --record out")
     if args.reopen:
         marked = marking.reopen(args.target, args.id, by=_actor(args))
@@ -987,6 +1016,31 @@ def _mark(args, out) -> int:
     print(f"{found.id}: {found.state}   blocks: {questions.said(found.blocks)}",
           file=out)
     _warn_of(marked.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_put(args, out) -> int:
+    """`mark Q<n>|P<n> --put --record PTR`: the message that put the question, written
+    after a send that posted and could not record it."""
+    from . import answering, asks, pointers, questions
+
+    on_a_list = "/" not in args.target
+    kind = questions.PROJECT_ID if on_a_list else questions.ROUND_ID
+    which = "P<n> on a project" if on_a_list else "Q<n> in a round"
+    if not isinstance(args.id, str) or kind.fullmatch(args.id) is None:
+        raise BadArgument(f"{args.id!r} is not a question",
+                          f"name the question as {which}")
+    fix = f"moxi rounds mark {args.target} {args.id} --put --record PTR"
+    why = pointers.unmet(args.record, fix, names="the message that put the question")
+    if why is not None:
+        raise BadArgument(why.reason, why.fix)
+    name, held, _lead = answering.read(args.target, None)
+    if questions.find(held, args.id) is None:
+        show = (f"moxi rounds list {name} --questions" if on_a_list
+                else f"moxi rounds show {name}")
+        raise BadArgument(f"{name} has no question {args.id}", show)
+    asks.put(name, args.id, record=args.record, by=_actor(args))
+    print(f"{args.id} put by {args.record}", file=out)
     return codes.OK
 
 
@@ -1070,6 +1124,22 @@ def _mark_done(args, out) -> int:
                if done.found else "")
     print(f"{done.name} {one.key}: {one.state}   record: {one.record}{already}",
           file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_misfiled(args, out) -> int:
+    """`mark B<n>.W<k> --misfiled`: the lead's repair of a waiting item that is
+    agents' work."""
+    from . import waits
+
+    done = waits.misfile(args.target, args.id, record=args.record, by=_actor(args))
+    one = done.wait
+    already = (f"   (misfiled already, {one.misfiled_at} by {one.misfiled_by}: nothing "
+               "was written)" if done.found else "")
+    print(f"{done.name} {one.key}: {one.state}, {waits.AGENTS_WORK}   record: "
+          f"{one.misfiled}{already}", file=out)
+    print(f"it still holds the close: {waits.mark_line(done.name, one.key)}", file=out)
     _warn_of(done.failed, args.prog, args.verb)
     return codes.OK
 
@@ -1165,21 +1235,6 @@ def _mark_lead(args, out) -> int:
     else:
         print(f"{led.name}   lead: {led.lead}   was: {led.was or 'none'}", file=out)
     _warn_of(led.failed, args.prog, args.verb)
-    return codes.OK
-
-
-def _mark_shown(args, out) -> int:
-    """`mark --shown`: say that rulings were shown to the operator, and where."""
-    from . import shown
-
-    marked = shown.mark(args.target, args.id, by=_actor(args), record=args.record)
-    if marked.marked:
-        print(f"{marked.name} {', '.join(marked.marked)}: shown   record: "
-              f"{marked.record}", file=out)
-    if marked.already:
-        print(f"{marked.name} {', '.join(marked.already)}: shown already; nothing is "
-              f"written{' for it' if marked.marked else ''}", file=out)
-    _warn_of(marked.failed, args.prog, args.verb)
     return codes.OK
 
 
@@ -1337,6 +1392,8 @@ def _verdict(args, out) -> int:
             print(f"waiting item {wait.key}, open: {wait.text}", file=out)
             print(f"  waits on the operator; once done: "
                   f"{waits.mark_line(done.name, wait.key)}", file=out)
+        if done.event.get("waits"):
+            print(waits.NOTE, file=out)
         if done.waits:
             print(f"finish of {one.stage} waits for:", file=out)
             for line in done.waits:
@@ -1425,6 +1482,50 @@ def _commission(args, out) -> int:
     for one in made.oversized:
         print(sizing.oversized_line(one, made.slice_minutes), file=out)
     _warn_of(made.failed, args.prog, args.verb)
+    if made.act_line is not None:
+        print(made.act_line, file=out, flush=True)
+    return codes.OK
+
+
+# -- claim -------------------------------------------------------------------------------
+
+def _declare_claim(verbs) -> None:
+    said = ("Record that you work on a build, in a role: run it first, from the build's "
+            "worktree. It records the session turns finds above the command and prints "
+            "the act's line last; with no session found it still records the claim, "
+            "and the build shows no session for it.")
+    parser = verbs.add_parser("claim", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose open build you work on, B<n>; given "
+                             "with ROUND")
+    parser.add_argument("--role", metavar="ROLE",
+                        help="the role you work in, one the round's flow gives a "
+                             "stage's step from build on (default: builder)")
+    _writes(parser)
+
+
+def _claim(args, out) -> int:
+    from . import acts, claiming
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="claim")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a claim is of one build",
+                          f"moxi rounds claim {name} B<n>, or moxi rounds claim in the "
+                          "build's worktree")
+    claimed = claiming.claim(name, stage, by=_actor(args), role=args.role)
+    _warn_of(claimed.failed, args.prog, args.verb)
+    if not claimed.caller.has_session:
+        print(acts.no_session_line("claim"), file=out)
+    print(claimed.line, file=out, flush=True)
     return codes.OK
 
 
@@ -1506,6 +1607,84 @@ def _check(args, out) -> int:
     print(f"output: {ran.output}", file=out)
     _warn_of(ran.failed, args.prog, args.verb)
     return codes.OK if ran.passed else codes.ERROR
+
+
+# -- merge-target ------------------------------------------------------------------------
+
+def _declare_merge_target(verbs) -> None:
+    said = ("Merge a build's target into its branch, in the build's worktree, rebuilding "
+            "the generated files the merge left conflicted, in a repo that names "
+            "generated_files. A conflict on generated files alone is rebuilt by the "
+            "repo's commands and committed as the merge. A conflict on a source is left "
+            "under way for you: resolve and stage the sources, then run it again, and it "
+            "rebuilds the generated files and commits the merge. A rebuild that fails "
+            "commits nothing and puts the generated files back as git's merge left them. "
+            "Records nothing; exits 0 when the branch holds the target, 1 when a conflict "
+            "or a failed rebuild is left or the target moved on past the commit merged, "
+            "3 when refused.")
+    parser = verbs.add_parser("merge-target", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose build's branch takes the target, B<n>; "
+                             "given with ROUND")
+    _writes(parser)
+
+
+def _merge_target(args, out) -> int:
+    from . import merging
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="merge-target")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a merge is into one "
+                          "build's branch",
+                          f"moxi rounds merge-target {name} B<n>, or moxi rounds "
+                          "merge-target in the build's worktree")
+    _actor(args)
+    done = merging.merge_target(name, stage)
+    at = f"{done.target} at {(done.merged_commit or done.head)[:12]}"
+    if done.outcome == merging.ALREADY:
+        print(f"the branch already holds {at}; nothing to merge", file=out)
+    elif done.outcome == merging.MERGED:
+        print(f"merged {at}: {str(done.commit)[:12]}", file=out)
+    elif done.outcome == merging.REBUILT:
+        print(f"merged {at}, rebuilding the generated files: {str(done.commit)[:12]}",
+              file=out)
+        print(f"rebuilt: {', '.join(done.rebuilt) or 'nothing changed'}", file=out)
+        if done.no_line is not None:
+            print(f"no Commit-Check line: {done.no_line}", file=out)
+    elif done.outcome == merging.CONFLICT:
+        print(f"merging {at} conflicts on sources; the merge is left under way in "
+              f"{done.worktree}", file=out)
+        print(f"unmerged sources: {', '.join(done.sources)}", file=out)
+        print(f"unmerged generated files: {', '.join(done.generated_paths) or 'none'}", file=out)
+        print("next: resolve the sources and git add them, then run moxi rounds "
+              "merge-target again", file=out)
+    elif done.outcome == merging.FAILED:
+        if done.output:
+            print(done.output, file=out)
+        print(f"the rebuild of the generated files failed: {done.failure}", file=out)
+        print("nothing was committed: the merge is under way as before, your staged "
+              "resolution kept and the generated files as git's merge left them",
+              file=out)
+        print("next: fix the sources and run moxi rounds merge-target again, or git "
+              "merge --abort", file=out)
+    else:
+        if done.output:
+            print(done.output, file=out)
+        print(f"merging {at} stopped with nothing unmerged and was aborted: "
+              f"{done.failure}", file=out)
+    if done.target_moved:
+        print(f"{done.target} has moved on to {done.head[:12]} since that merge began; "
+              "next: run moxi rounds merge-target again to merge it", file=out)
+    return codes.OK if done.holds_target else codes.ERROR
 
 
 # -- finish ------------------------------------------------------------------------------
@@ -1702,8 +1881,8 @@ def _declare_drop(verbs) -> None:
             "own, as git reads it now, with a pointer to why. A round's open and "
             "parked questions go to the project's list as they are, where they hold "
             "up nothing, or with --withdraw-questions are withdrawn. A dropped round "
-            "takes no new work; a correction of one of its rulings is still recorded, "
-            "and its rulings are still marked as shown. A dropped build's stage stays "
+            "takes no new work; a correction of one of its rulings is still recorded. "
+            "A dropped build's stage stays "
             "owed. No branch is deleted; the ended builds' folders are removed where "
             "the removal rule proves they may go. With --leftovers: the sweep of the "
             "folders ended builds left on this machine, a dry run until sweep.armed is "
@@ -1976,7 +2155,7 @@ def _start_landers(found: dict) -> list[str]:
 
 def _declare_queue(verbs) -> None:
     said = ("Show each queue project's queue: whether its lander runs, a pause and its "
-            "reason, the running batch and its CI reading, the members still in the "
+            "reason, its running batches, stack cap and CI readings, the members in the "
             "queue in the order they are taken, and the target's last full run. Where a "
             "member waits and no lander runs, start one and say so. With --resume, lift "
             "a pause.")
@@ -1986,13 +2165,21 @@ def _declare_queue(verbs) -> None:
                              "queue")
     parser.add_argument("--resume", action="store_true",
                         help="lift the repo's pause, once what paused it is dealt with")
+    parser.add_argument("--drop-undelivered", action="store_true",
+                        help="record stale undelivered notices as dropped, without deleting "
+                             "the queue log")
     _writes(parser)
 
 
 def _queue(args, out) -> int:
-    from . import lander, queue_file, queue_view
+    from . import lander, queue_file, queue_view, telling
+    from . import settings as own
 
-    repos = [args.repo] if args.repo else lander.queue_repos()
+    settings = own.load()
+    repos = [args.repo] if args.repo else lander.queue_repos(settings)
+    if args.resume and args.drop_undelivered:
+        raise BadArgument("--resume and --drop-undelivered each change the queue",
+                          "give one of them")
     if args.resume:
         if len(repos) != 1:
             raise BadArgument("--resume lifts one repo's pause, and none is named",
@@ -2008,12 +2195,56 @@ def _queue(args, out) -> int:
         print("no project lands through a queue: set land = \"queue\" in its table",
               file=out)
     for repo in repos:
+        if args.drop_undelivered:
+            actor = _actor(args)
+            queue = queue_file.read(repo)
+            old = telling.stale(queue)
+            for one in old:
+                queue_file.append(repo, {
+                    "event": queue_file.TOLD, "key": one.get("key"), "to": one.get("to"),
+                    "about": one.get("about"), "text": one.get("text"),
+                    "delivery": telling.DROPPED, "by": actor,
+                })
+            if old:
+                print(f"dropped {len(old)} undelivered notice(s) from {repo}", file=out)
         started = lander.ensure(repo)
         queue = queue_file.read(repo)
         for line in queue_view.lines(queue, lander_runs=started is not None
                                      or lander.held(repo),
-                                     started=None if started is None else started.how):
+                                     started=None if started is None else started.how,
+                                     batches_at_once=own.build_setting(
+                                         settings, repo, "batches_at_once")):
             print(line, file=out)
+    return codes.OK
+
+
+def _declare_line(verbs) -> None:
+    from . import write
+
+    said = ("Raise a waiting check ticket above its peers in the machine's check line. "
+            "A running check is not changed.")
+    parser = verbs.add_parser("line", help=said, description=said)
+    parser.add_argument("--first", action="store_true",
+                        help="raise the ticket's priority above the other waiting checks")
+    parser.add_argument(write.ROUND, metavar="ROUND", help="the round naming the ticket")
+    parser.add_argument("stage", metavar="STAGE", help="the stage naming the ticket")
+    _writes(parser)
+
+
+def _line(args, out) -> int:
+    from . import check_line, checking, write
+
+    if not args.first:
+        raise BadArgument("name the line action with --first",
+                          "moxi rounds line --first ROUND STAGE")
+    actor = _actor(args)
+    round_name = getattr(args, write.ROUND)
+    try:
+        ticket = check_line.prioritize(checking.lock_file(), round_name, args.stage, by=actor)
+    except ValueError as exc:
+        raise BadArgument(str(exc), "wait until that check has a live ticket") from None
+    print(f"prioritized {round_name} {args.stage} in the check line at priority "
+          f"{ticket.fields['priority']} (by {actor})", file=out)
     return codes.OK
 
 
@@ -2064,8 +2295,8 @@ def _declare_show(verbs) -> None:
     said = ("Show one round: what it is for, its status, its flow and the steps "
             "recorded for it, the step it is at and what its close waits for, its "
             "design, its stages and builds with their checks, verdicts, findings, "
-            "waiting items and decisions, its questions by state, its rulings with "
-            "whether each was shown to the operator, its history and, once it has "
+            "waiting items and decisions, its questions by state, its rulings, its "
+            "history and, once it has "
             "ended, its numbers. Nothing is recorded. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
@@ -2087,16 +2318,18 @@ def _show(args, out) -> int:
 def _declare_list(verbs) -> None:
     said = ("List rounds, or what waits on the operator. With no option: the open "
             "rounds of every project, or of the one named, each with its flow, the "
-            "step it is at, how many questions it has open and parked and how many of "
-            "its rulings were not yet shown to the operator; with --closed, the rounds that "
-            "have ended. With --waiting: every open question, every parked one, the "
-            "open waiting items, the unruled major decisions and the minor ones "
-            "that are the operator's, the builds to look at "
-            "and the rulings not yet shown to the operator. With --numbers: the numbers of the "
+            "step it is at and how many questions it has open and parked; with "
+            "--closed, the rounds that have ended. With --waiting: what waits on you "
+            "first, the open questions with the rulings made since each was asked, the "
+            "decisions put to you and the jobs; then agents' work, the questions you "
+            "answered that are to be worded, the owed fixes, the misfiled waiting "
+            "items, the decisions not put to you, the parked questions and the builds "
+            "to look at; with --summary, one line that counts what waits on you. "
+            "With --numbers: the numbers of the "
             "closed rounds, summed. With --questions: the questions of one round or "
-            "one project written out, the open ones, then the parked ones, then the "
-            "rulings not yet shown; a round's in two views, its docket and its "
-            "ratification. Nothing is recorded.")
+            "one project written out, the open ones and then the parked ones; a "
+            "round's in two views, its docket and its ratification. Nothing is "
+            "recorded.")
     parser = verbs.add_parser("list", help=said, description=said)
     parser.add_argument("name", metavar="ROUND|PROJECT", nargs="?",
                         help="a project's key, to keep the listing to that project; "
@@ -2104,6 +2337,9 @@ def _declare_list(verbs) -> None:
                              "<project>/<slug>, whose questions are listed")
     parser.add_argument("--waiting", action="store_true",
                         help="list what waits on the operator")
+    parser.add_argument("--summary", action="store_true",
+                        help="with --waiting, print one line that counts what waits on "
+                             "you, by kind and by project, and nothing else")
     parser.add_argument("--closed", action="store_true",
                         help="list the rounds that have ended, not the open ones")
     parser.add_argument("--numbers", action="store_true",
@@ -2134,13 +2370,20 @@ def _list(args, out) -> int:
     if len(kinds) > 1:
         raise BadArgument(f"{' and '.join(kinds)} are each a listing of their own",
                           "give one of them")
+    if args.summary and not args.waiting:
+        raise BadArgument("--summary counts what waits on you",
+                          "add --waiting, or leave --summary out")
     if args.questions:
         return _list_questions(args, out)
     for flag, given in (("--view", args.view), ("--out", args.out)):
         if given is not None:
             raise BadArgument(f"{flag} is for the questions of one round or one "
                               "project", f"add --questions, or leave {flag} out")
-    if args.waiting:
+    if args.summary:
+        # Counts only: no build is listed, so git is not read.
+        found = listing.summary(listing.waiting(args.name, read_git=False))
+        as_text = listing.summary_as_text
+    elif args.waiting:
         found = listing.waiting(args.name)
         as_text = listing.waiting_as_text
     elif args.numbers:
@@ -2170,21 +2413,23 @@ def _list_questions(args, out) -> int:
 
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
-                                  _declare_commission, _declare_check, _declare_finish,
-                                  _declare_ask,
+                                  _declare_commission, _declare_claim, _declare_check,
+                                  _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
-                                  _declare_queue, _declare_land, _declare_serve,
+                                  _declare_queue, _declare_line, _declare_land, _declare_serve,
                                   _declare_show,
                                   _declare_list)
 
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
-                               "commission": _commission, "check": _check,
-                               "finish": _finish,
+                               "commission": _commission, "claim": _claim,
+                               "check": _check,
+                               "finish": _finish, "merge-target": _merge_target,
                                "ask": _ask, "rule": _rule,
                                "mark": _mark, "drop": _drop, "next": _next,
                                "queue": _queue, "land": _land,
+                               "line": _line,
                                "serve": _serve, "show": _show,
                                "list": _list}
 

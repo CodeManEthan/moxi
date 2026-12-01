@@ -24,6 +24,45 @@ def mode_of(path: Path) -> int:
     return stat.S_IMODE(os.stat(path).st_mode)
 
 
+# -- checked reads -------------------------------------------------------------------------
+
+def test_read_checked_returns_one_regular_file_snapshot(tmp_path):
+    target = tmp_path / "a"
+    target.write_bytes(b"alpha")
+    data, st = files.read_checked(target, cap_bytes=5)
+    assert data == b"alpha"
+    assert (st.st_dev, st.st_ino) == (target.stat().st_dev, target.stat().st_ino)
+
+
+def test_read_checked_refuses_an_overflow_and_the_wrong_file(tmp_path):
+    target = tmp_path / "a"
+    other = tmp_path / "b"
+    target.write_bytes(b"alpha")
+    other.write_bytes(b"beta")
+    with pytest.raises(files.ReadError, match="too-large"):
+        files.read_checked(target, cap_bytes=4)
+    with pytest.raises(files.ReadError, match="changed"):
+        files.read_checked(target, cap_bytes=5, expected=other.stat())
+
+
+def test_read_checked_can_require_one_link(tmp_path):
+    target = tmp_path / "a"
+    target.write_bytes(b"alpha")
+    os.link(target, tmp_path / "alias")
+    with pytest.raises(files.ReadError, match="changed"):
+        files.read_checked(target, cap_bytes=5, link_count=1)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_read_checked_refuses_a_fifo_without_waiting(tmp_path):
+    target = tmp_path / "pipe"
+    os.mkfifo(target)
+    started = time.monotonic()
+    with pytest.raises(files.ReadError, match="not-regular"):
+        files.read_checked(target, cap_bytes=5)
+    assert time.monotonic() - started < 1
+
+
 # -- atomic_write ------------------------------------------------------------------------
 
 def test_atomic_write_writes_bytes_and_text(work):

@@ -71,9 +71,14 @@ commands:
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
   <module> <key> <value>` changes one, keeping the file's comments, and `moxi config unset`
-  removes one. `moxi config <module> path` prints the file's path, `check` exits non-zero
-  when the file can't be read or the module refuses it, and `init` writes the file with
-  every key commented out at its default. `moxi config moxi` is the core's own.
+  removes one. A list of tables is written as `[[key]]` tables, and one the file already
+  holds that way is changed row by row: a row that stays keeps its comments, and so does
+  a row changed where it stands unless a row beside it changed, came in or went too
+  (then it is written as a new table); a removed row's comments go with it, but for
+  those above the first row's header, which are the array's and stay. One written inline
+  stays inline. `moxi config <module> path` prints the file's path, `check` exits
+  non-zero when the file can't be read or the module refuses it, and `init` writes the
+  file with every key commented out at its default. `moxi config moxi` is the core's own.
   `moxi config <module> show --json` prints every key as JSON, with the page fields its
   schema gives (how a settings page shows the key: its label, its one line, whether it
   shows first, its group, unit, words for an enum's values, and whether a change can hurt
@@ -105,12 +110,66 @@ commands:
 - `moxi version` prints the versions of `moxi` and the modules it sees.
 
 A module that keeps an act for the person at the keyboard asks `moxi.terminal.agent()`,
-which names the agent (`claude`, `codex` or `opencode`) whose session started the run, or
-None. It reads the process tree and the marks a harness sets, on Windows, macOS and Linux.
-It is a fence, not a lock: a process that clears its environment and runs outside the
-agent's process tree is not caught. Inside a pytest run that a test kit names, by its pid,
-in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in an agent's session
-answers as one in CI; a process merely called `pytest` passes nothing.
+which names the harness whose session started the run (a row's name in the harness table
+below), or None. It reads the process tree and the tool marks a harness sets, on Windows,
+macOS and Linux. It is a fence, not a lock: a process that clears its environment and
+runs outside the agent's process tree is not caught. Inside a pytest run that a test kit
+names, by its pid, in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in
+an agent's session answers as one in CI; a process merely called `pytest` passes nothing.
+
+## The harness table
+
+Moxi knows each harness by one row of facts (`moxi.harnesses`):
+
+| key | what it is |
+|---|---|
+| `name` | its name in Moxi, a lower-case word: what `agent()` answers |
+| `display_name` | the name a person knows it by, for lines and pages |
+| `programs` | the bare process names the agent test reads; a name followed by `-` and more counts too, and on Windows a name is matched without `.exe` and case |
+| `own_dir_env` | the variable that moves its own folder |
+| `own_dir` | its own folder when that variable is unset or empty, `~`-relative or absolute |
+| `tool_marks` | variables it sets in the environment of every command its tools run |
+
+Moxi ships these rows:
+
+| name | display_name | programs | own_dir_env | own_dir | tool_marks |
+|---|---|---|---|---|---|
+| `claude` | Claude Code | `claude` | `CLAUDE_CONFIG_DIR` | `~/.claude` | `CLAUDECODE` |
+| `codex` | Codex | `codex` | `CODEX_HOME` | `~/.codex` | `CODEX_CI`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID` |
+| `opencode` | OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` | | `OPENCODE`, `OPENCODE_PID` |
+| `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `GROK_AGENT`, `GROK_SESSION_ID` |
+| `muse` | Muse Code | `muse` | | | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
+| `antigravity` | Antigravity | `agy` | | | |
+
+An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
+files in the system's standard user folders with no variable to move them. Antigravity's row means the agy
+CLI; its folder and tool marks are not known, since no Moxi build runs it.
+
+The core setting `harnesses` (`moxi config moxi`, labelled Harnesses) holds rows of your
+own, beside each row's `skills` and `agents` folders. A row whose name Moxi ships may set
+`display_name` and add `programs` and `tool_marks`, which join the shipped ones; it can't
+remove them, and its `own_dir_env` and `own_dir` are not read. A program or tool mark
+another shipped harness has is not read from any row. So no row makes the agent test name
+fewer harnesses, or name another harness's process. To add a harness Moxi doesn't ship,
+give it a row with every key it has:
+
+    moxi config set moxi harnesses --add '{name = "copilot", display_name = "Copilot CLI", programs = ["copilot"], own_dir_env = "COPILOT_HOME", own_dir = "~/.copilot"}'
+
+From then on the agent test names a command its tools run `copilot`, the terminal record
+doesn't record from its shell, lines and pages call it Copilot CLI, and
+`moxi.harnesses.own_dir("copilot")` finds its folder. No module has an adapter for it:
+launching it, reading its sessions and messaging it come from each module's own code.
+Its `own_dir_env` is not in the terminal record.
+
+A harness also needs its row beside a launcher catalog: a catalog whose harness has no
+row giving a program or a tool mark passes every agent test, so its shells can't be told
+from yours. A harness Moxi ships has its row in `moxi/_harness_rows.py`; one of yours has
+a row in `harnesses`.
+
+`moxi doctor` lists the harnesses the table knows in one `ok` row, and warns of a row or
+key it skips, a row of yours with no program and no tool mark, and a program or mark of
+yours that this terminal's process tree or environment holds, since then every command
+run here reads as that harness's.
 
 ## What it does outside its own folders
 
@@ -120,16 +179,23 @@ behalf, and `moxi uninstall` removes what it wrote:
 
 - Skills and agent files a module ships, placed where each agent reads them: Claude Code's
   `~/.claude/skills` and `~/.claude/agents` (under `$CLAUDE_CONFIG_DIR` when that is
-  set), and Codex's `~/.agents/skills`, and `~/.codex/agents` (`$CODEX_HOME/agents` when
+  set), and Codex's `~/.codex/skills` and `~/.codex/agents` (under `$CODEX_HOME` when
   that is set). `moxi install` asks before it places a module's skills; `--skills` and
   `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
   `skills.harnesses` and `harnesses` choose the agents and folders.
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
+  On Windows a task runs with your user and system PATH, read at each start. On Linux and
+  macOS a unit runs with the PATH your terminal last recorded, written into each unit and
+  refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets
+  PATH, Moxi writes none and your units use that. `moxi doctor` says when a program is
+  missing from a unit's PATH.
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
-  `--replace` moves it aside. A skill or agent file in the way is first compared with the
-  module's: equal, it is replaced; different, `moxi install` asks at a terminal, refuses
+  `--replace` moves it aside. A link already pointing at the module's own skill (one you
+  moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file
+  in the way is first compared with the module's: equal, it is replaced; different,
+  `moxi install` asks at a terminal, refuses
   without one, and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
@@ -171,6 +237,20 @@ tool's environment, so run one by its path there, for example comms' daemon:
 On Windows a module's script is `Scripts\<script>.exe` in the same tool directory; in
 PowerShell, `& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
 
+## Times
+
+Moxi shows every time in one zone and one clock, set as two core settings:
+
+    moxi config set moxi time.zone America/Chicago   # an IANA name, or machine
+    moxi config set moxi time.clock 12-hour          # 12-hour, 24-hour, or machine
+
+Both start at `machine`: this computer's own zone and locale, read from its settings
+(`/etc/localtime` and the locale files on Linux, the system preferences on macOS, the
+registry on Windows), not from a shell's `TZ` or `LANG`, so a daemon and a terminal agree.
+`moxi config unset moxi time.zone` goes back to the machine's. `TZ=UTC moxi ...` shows one
+command's times in another zone. `moxi doctor moxi` names the zone and clock in use and
+where each came from. Stored times (files, `--json`, logs) stay in UTC.
+
 ## Troubleshooting
 
 **`moxi: command not found` after installing a module.** Only the core provides the
@@ -197,4 +277,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.12/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.13/packages/moxi/LICENSE).

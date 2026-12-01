@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -349,6 +350,8 @@ def test_a_refusing_pre_commit_piece_gives_refused_and_a_clean_index(demo):
     write(repo, "notes/a.md")
     result = moxi_repo.commit(spec(repo))
     assert result.status == "refused" and result.exit_code == 3
+    assert result.detail == "pre-commit refused by demo/gate: gate says no"
+    assert result.line().count("repo:") == 1
     assert any("gate says no" in x for x in result.hook_lines)
     assert "gate says no" in result.line()
     assert staged(repo) == [] and "notes/a.md" not in in_head(repo)
@@ -843,7 +846,7 @@ def test_git_keeps_the_users_own_ssh_and_else_runs_ssh_in_batch_mode(demo, tmp_p
     mine = tmp_path / "mine-ran"
     user_ssh = _ssh_script(tmp_path / "user-ssh", mine)
     if how == "core.sshCommand":
-        git(repo, "config", "core.sshCommand", str(user_ssh))
+        git(repo, "config", "core.sshCommand", shlex.quote(str(user_ssh)))
     elif how == "GIT_SSH":
         monkeypatch.setenv("GIT_SSH", str(user_ssh))
     moxi_repo.git(repo, "ls-remote", "ssh://example.invalid/x.git")

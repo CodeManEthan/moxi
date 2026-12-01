@@ -3,13 +3,16 @@
 **Reads.** Each read is a plain `def`, run on one of the page server's worker threads,
 and thin over `moxi_usage.api`: it calls `limits()` or `report()`, takes `as_dict()`, and
 cuts the answer to its route's declared shape. It runs no SQL of its own; a session's
-context comes from `moxi_usage.reports.session_contexts`, one read per session sent, and
+context and what resuming it would cost come from `moxi_usage.reports.session_contexts`,
+one read per session sent (per session of the range when `/api/sessions` sorts by
+context), and
 one opened window from `moxi_usage.limits.window`, which writes nothing. The restart
-point is `threshold()`'s first mark for a model's main sessions.
+point is worked out live from one reader's calls as the index holds them.
 
 **Names.** An answer that names sessions asks the sessions module what names them, once,
-for the sessions it sends: `session_facts` of sessions' interface 5, over the roots this
-process lists. A session it holds takes its name, folder and start from there. One whose
+for the sessions it sends (for every session of the range when `/api/sessions` finds by
+`q`): `session_facts` of sessions' interface 5, in chunks of `FACTS_MAX`, over the roots
+this process lists. A session it holds takes its name, folder and start from there. One whose
 record is gone keeps its figures and takes the folder and the first request's time the
 index holds. When the sessions module cannot be asked, or the call raises, the failure
 is logged once per class, every session of that answer has a null name, start and
@@ -40,7 +43,8 @@ started by the first call to the stream route and run for the page server's life
 stops an idle server once nothing is open, and a Codex pull stays bounded by
 `limits.codex_pull_after_s`. It gathers at once and then every `PERIOD` seconds, and its
 `Snapshot` publishes only when the windows changed; a window's age is left to the page,
-worked out from `observed_at`, so time passing alone changes nothing. The poller survives
+worked out from `seen_at` (or `observed_at` when the reading was not reported again),
+so time passing alone changes nothing. The poller survives
 every exception: a failed gather is logged once per class and the next period gathers
 again.
 
@@ -66,7 +70,7 @@ from moxi import aio, modules
 from . import api, reports, store
 from . import limits as plan
 from .limits import dollars
-from .page import HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
+from .page import FIND_MIN_CHARS, HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
@@ -78,6 +82,8 @@ PERIOD = 60.0
 TOPICS = ("limits", "index")
 #: The days `/api/cost` covers: today and the six before it.
 COST_DAYS = 7
+#: The most `(harness, session)` pairs one call of sessions' `session_facts` takes.
+FACTS_MAX = 200
 
 log = logging.getLogger("moxi.usage.page")
 
@@ -187,14 +193,27 @@ def _places(value: Any) -> list[str] | None:
     return [key for key in value.split("\n") if key] or None
 
 
-def _day(value: Any) -> str | None:
-    # A day the page sends; an empty one leaves that end open.
-    return value or None
+def _bound(value: Any) -> str | None:
+    """A `since` or `until` the page sends: a date, which the report cuts in its zone, or
+    a time, which names its own offset; an empty one leaves that end open. A time with no
+    offset is refused: the zone it would be read in is the page server's, which the page
+    cannot see."""
+    if not value or len(value) <= 10:
+        return value or None
+    try:
+        moment = dt.datetime.fromisoformat(value)
+    except ValueError:
+        raise lb.Refused(f"{value!r} is not a date (YYYY-MM-DD) or a time (ISO 8601 with "
+                         "its offset)") from None
+    if moment.tzinfo is None:
+        raise lb.Refused(f"{value!r} is a time with no offset; give one, as in "
+                         "2026-10-01T09:00:00+02:00")
+    return value
 
 
 def _read(kind: str, query: Mapping[str, Any], **given: Any) -> dict[str, Any]:
     """`report(kind)` over the index as it is, with the route's filters, as a dict."""
-    args = {"since": _day(query.get("since")), "until": _day(query.get("until")),
+    args = {"since": _bound(query.get("since")), "until": _bound(query.get("until")),
             "harness": query.get("harness"), "project": _places(query.get("project")),
             "work_dir": _places(query.get("folder")), "model": query.get("model"),
             "tz": "UTC" if query.get("utc") else None}
@@ -237,8 +256,38 @@ def _origins(keys: list[tuple[str | None, str]]) -> dict[Any, dict[str, Any] | N
         raise lb.Refused(str(exc)) from None
 
 
+_Named = tuple[dict[_Key, Mapping[str, Any]], set[str]]
+
+
+def _names(keys: list[_Key]) -> _Named:
+    """What the sessions module says of `keys`, asked in chunks of `FACTS_MAX`: the item
+    of each pair it holds, and the harnesses whose roots it listed whole. Nothing is asked
+    for no keys. When a call raises, which is logged once per class, nothing is answered
+    for any pair and no harness was listed whole."""
+    items: dict[_Key, Mapping[str, Any]] = {}
+    unlisted: set[str] = set()
+    if not keys:
+        return items, set()
+    try:
+        for n in range(0, len(keys), FACTS_MAX):
+            answer = _session_facts(keys[n:n + FACTS_MAX])
+            unlisted |= {root["harness"] for root in answer["roots"]}
+            for item in answer["sessions"]:
+                items.setdefault((item["harness"], item["session"]), item)
+    except Exception as exc:
+        _log_once(exc, "the sessions of an answer could not be named")
+        return {}, set()
+    return items, set(HARNESSES) - unlisted
+
+
+def _name_keys(pairs: Iterable[_Key]) -> list[_Key]:
+    """The pairs the sessions module can be asked of, each once, in order."""
+    return list(dict.fromkeys((harness, sid) for harness, sid in pairs
+                              if sid is not None and harness in HARNESSES))
+
+
 def _refs(pairs: Iterable[_Key], *, work_dirs: Iterable[_Key] = (),
-          ) -> Callable[..., dict[str, Any]]:
+          named: _Named | None = None) -> Callable[..., dict[str, Any]]:
     """What names the sessions of one answer: a function giving the reference of one
     `(harness, session id)` of `pairs`, with the `cwd` the index gave its row.
 
@@ -250,21 +299,11 @@ def _refs(pairs: Iterable[_Key], *, work_dirs: Iterable[_Key] = (),
     name and start: one of a harness whose root was not listed whole, one with no
     session id, and every pair when the call raises, which is logged once per class.
     A folder the sessions module did not give is the row's `cwd`; `work_dirs` names the
-    pairs that come with no `cwd`, whose folder the index is asked for."""
-    keys = list(dict.fromkeys((harness, sid) for harness, sid in pairs
-                              if sid is not None and harness in HARNESSES))
-    items: dict[_Key, Mapping[str, Any]] = {}
-    looked: set[str] = set()
-    if keys:
-        try:
-            answer = _session_facts(keys)
-            unlisted = {root["harness"] for root in answer["roots"]}
-            for item in answer["sessions"]:
-                items.setdefault((item["harness"], item["session"]), item)
-            looked = set(HARNESSES) - unlisted
-        except Exception as exc:
-            _log_once(exc, "the sessions of an answer could not be named")
-            items, looked = {}, set()
+    pairs that come with no `cwd`, whose folder the index is asked for. `named` is what
+    the sessions module already said of these pairs and maybe more (`_names`), so it is
+    not asked again."""
+    keys = _name_keys(pairs)
+    items, looked = _names(keys) if named is None else named
     gone = {key for key in keys if key not in items and key[0] in looked}
     origins = _origins(sorted(gone | (set(work_dirs) & set(keys))))
 
@@ -330,6 +369,8 @@ def _sort_value(row: Mapping[str, Any], sort: str) -> Any:
         return None if first is None or last is None else last - first
     if sort == "project":
         return row["project"] or row["cwd"]
+    if sort == "context":
+        return None if row["context"] is None else row["context"]["tokens"]
     return row[sort]
 
 
@@ -343,30 +384,79 @@ def _sorted(rows: list[dict[str, Any]], sort: str, order: str) -> list[dict[str,
     return have + [row for row in rows if _sort_value(row, sort) is None]
 
 
+def _resume(found: Any) -> dict[str, Any]:
+    out = found.as_dict()
+    return {"dollars": _num(out["dollars"]), "write": str(out["write"]),
+            "model": _str(out["model"]), "reason": _str(out["reason"])}
+
+
 def _context(found: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if found is None or _int(found.get("tokens")) is None:
         return None
-    return {"tokens": _int(found["tokens"]), "window": _int(found.get("window"))}
+    return {"tokens": _int(found["tokens"]), "window": _int(found.get("window")),
+            "resume": _resume(found["resume"])}
 
 
 def _contexts(keys: list[tuple[str | None, str]]) -> dict[tuple[str | None, str], Any]:
     try:
-        return reports.session_contexts(keys)
+        return reports.session_contexts(keys, resume=True)
     except _OWN_WORDS as exc:
         raise lb.Refused(str(exc)) from None
+
+
+def _put_contexts(rows: list[dict[str, Any]]) -> None:
+    """Sets each row's `context`, read in one index connection, one read per row with a
+    session id."""
+    found = _contexts([(row["harness"], row["session_id"]) for row in rows
+                       if row["session_id"] is not None])
+    for row in rows:
+        row["context"] = _context(found.get((row["harness"], row["session_id"])))
+
+
+def _finds(row: Mapping[str, Any], needle: str, items: Mapping[_Key, Any]) -> bool:
+    """Whether the session's typed name, its folder or its project key holds `needle`
+    (already casefolded), whatever the case. The folder is the one the row shows, the
+    sessions module's when it gives one, and the index's `cwd` too; the key is the
+    index's."""
+    item = items.get((row["harness"], row["session_id"])) or {}
+    name, work_dir = item.get("name"), item.get("folder")
+    texts = (row["cwd"], row["project"], name if isinstance(name, str) else None,
+             work_dir if isinstance(work_dir, str) else None)
+    return any(needle in text.casefold() for text in texts if text)
+
+
+def _total(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The sums of some sessions' rows, as a report sums its total: the cost of what
+    could be priced, null when none of it could; complete when every row is."""
+    out: dict[str, Any] = {name: sum(row[name] for row in rows) for name in _SUM_NAMES}
+    costs = [row["cost"] for row in rows if row["cost"] is not None]
+    out["cost"] = sum(costs) if costs or not out["unpriced_tokens"] else None
+    out["complete"] = all(row["complete"] for row in rows)
+    paid = [row["harness_cost"] for row in rows if row["harness_cost"] is not None]
+    out["harness_cost"] = sum(paid) if paid else None
+    out["unknown"] = [] if out["cost"] is not None else ["cost"]
+    return out
 
 
 def sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the sessions by cost, the dearest first, or, with `sort`
     (`SESSION_SORTS`), by that value, the most first unless `order` is `asc`; a row with
-    no value (an unpriced cost) last either way, and rows of one value by session id,
-    then harness, either way. `rows` is `top` of them (200 unless asked, at most 500)
-    after the first `skip` (none unless asked); `count` is how many there are and `more`
-    how many come after the rows sent. `skip` is a place in the order as the index stood
-    at this call, so a pass between two calls can move a row. Each row sent carries its
-    session's `context`, read once per row, and what names the session, asked of the
-    sessions module once for all the rows sent; a row with no session id has no context
-    and is named by its folder alone."""
+    no value (an unpriced cost, no context) last either way, and rows of one value by
+    session id, then harness, either way. `rows` is `top` of them (200 unless asked, at
+    most 500) after the first `skip` (none unless asked); `count` is how many there are
+    and `more` how many come after the rows sent. `skip` is a place in the order as the
+    index stood at this call, so a pass between two calls can move a row. Each row sent
+    carries its session's `context` and what names the session, asked of the sessions
+    module for all the rows sent at once; a row with no session id has no context and is
+    named by its folder alone.
+
+    `q` (2 to 200 characters) keeps the sessions whose typed name, folder or project key
+    holds it, whatever the case; the total, the unpriced models and the rules are then
+    those of the sessions it keeps, and `filters` names it. It and the `context` sort
+    need every session of the range, not only the rows sent, so each reads them once per
+    answer: `q` asks the sessions module for every session's name, in chunks of
+    `FACTS_MAX`, and the rows sent are named from that answer; the `context` sort reads
+    every session's context in one index connection, and the rows sent keep it."""
     top, skip = call.query.get("top"), call.query.get("skip")
     top = TOP_DEFAULT if top is None else top
     skip = 0 if skip is None else skip
@@ -374,17 +464,35 @@ def sessions(call: Any) -> dict[str, Any]:
         raise lb.Refused("top is a number of sessions, 1 or more")
     if skip < 0:
         raise lb.Refused("skip is a number of sessions, 0 or more")
+    find = call.query.get("q")
+    if find is not None:
+        find = find.strip()
+        if len(find) < FIND_MIN_CHARS:
+            raise lb.Refused(f"find sessions with {FIND_MIN_CHARS} characters or more")
     answer = _read("sessions", call.query)
-    rows = _sorted([_session_row(row) for row in answer["rows"]],
-                   call.query.get("sort") or "cost", call.query.get("order") or "desc")
+    rows = [_session_row(row) for row in answer["rows"]]
+    named = None
+    if find is not None:
+        named = _names(_name_keys((row["harness"], row["session_id"]) for row in rows))
+        needle = find.casefold()
+        rows = [row for row in rows if _finds(row, needle, named[0])]
+    sort = call.query.get("sort") or "cost"
+    if sort == "context":
+        _put_contexts(rows)
+    rows = _sorted(rows, sort, call.query.get("order") or "desc")
     sent = rows[skip:skip + top]
-    found = _contexts([(row["harness"], row["session_id"]) for row in sent
-                       if row["session_id"] is not None])
-    ref = _refs((row["harness"], row["session_id"]) for row in sent)
+    if sort != "context":
+        _put_contexts(sent)
+    ref = _refs(((row["harness"], row["session_id"]) for row in sent), named=named)
     for row in sent:
-        row["context"] = _context(found.get((row["harness"], row["session_id"])))
         row.update(ref(row["harness"], row["session_id"], row["cwd"]))
-    return {**_report(answer, sent), "top": top, "skip": skip, "count": len(rows),
+    out = _report(answer, sent)
+    if find is not None:
+        out["total"] = _total(rows)
+        out["filters"].append({"name": "q", "value": find})
+        out["unpriced_models"] = sorted({name for row in rows for name in row["unpriced_models"]})
+        out["rules"] = sorted({name for row in rows for name in row["rules"]})
+    return {**out, "top": top, "skip": skip, "count": len(rows),
             "more": max(0, len(rows) - skip - len(sent))}
 
 
@@ -722,7 +830,11 @@ def _status_now() -> dict[str, Any]:
 
 def status(call: Any) -> dict[str, Any]:
     """`GET /api/status`: the index's lanes, held rows, last pass and note."""
-    return _status(_status_now())
+    from moxi.harnesses import display_name
+
+    names = ("claude", "codex", "opencode", "grok", "muse", "antigravity")
+    return {**_status(_status_now()),
+            "harness_names": {name: display_name(name) for name in names}}
 
 
 # --- limits --------------------------------------------------------------------------------
@@ -738,6 +850,7 @@ def _window(row: Mapping[str, Any]) -> dict[str, Any]:
         "state": str(row.get("state")), "reason": _str(row.get("reason")),
         "slot": _str(row.get("slot")), "used_percent": _num(row.get("used_percent")),
         "resets_at": _str(row.get("resets_at")), "observed_at": _str(row.get("observed_at")),
+        "seen_at": _str(row.get("seen_at")),
         "source": _str(row.get("source")), "session_id": _str(row.get("session_id")),
         "plan_type": _str(row.get("plan_type")), "full_at": _str(row.get("full_at")),
         "projection": _str(row.get("projection")), "fit": _int(row.get("fit")) or 0,
@@ -802,20 +915,33 @@ def _moment(text: str) -> dt.datetime:
     return dt.datetime.fromisoformat(text)
 
 
+def _reported(row: Mapping[str, Any]) -> str:
+    """When the row's figures were last reported: `seen_at`, else the first read."""
+    seen = row.get("seen_at")
+    if isinstance(seen, str) and seen:
+        return seen
+    return row["observed_at"]
+
+
 def _summary_limits(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The main windows of the harness whose taken rows hold the newest reading; None
-    when no harness has a taken row."""
+    """The main windows of the harness whose taken rows were reported last.
+
+    `observed_at` is when the winning window's figures were first read; `seen_at` is
+    when they were last reported. None when no harness has a taken row.
+    """
     by: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         if _taken(row):
             by.setdefault(row["harness"], []).append(row)
     if not by:
         return None
-    newest = {harness: max(found, key=lambda row: _moment(row["observed_at"]))
+    newest = {harness: max(found, key=lambda row: _moment(_reported(row)))
               for harness, found in by.items()}
-    harness = max(newest, key=lambda name: _moment(newest[name]["observed_at"]))
+    harness = max(newest, key=lambda name: _moment(_reported(newest[name])))
+    winner = newest[harness]
     found = sorted(by[harness], key=lambda row: row["window_minutes"])
-    return {"harness": harness, "observed_at": newest[harness]["observed_at"],
+    return {"harness": harness, "observed_at": winner["observed_at"],
+            "seen_at": _reported(winner),
             "windows": [{"window": _SUMMARY_WINDOWS[row["window_minutes"]],
                          "used_percent": row["used_percent"],
                          "resets_at": row["resets_at"], "full_at": row["full_at"]}
@@ -878,10 +1004,7 @@ def window(call: Any) -> dict[str, Any]:
     the sessions of the harness since the window opened, for the harness's main limit
     with a known `opened`, else null. The sessions module is asked once, for the
     reading's session and the sessions listed."""
-    harness, limit_id = call.query["harness"], call.query["limit_id"]
-    minutes = call.query["minutes"]
-    if minutes < 1:
-        raise lb.Refused("minutes is a window's duration, 1 or more")
+    harness, limit_id, minutes = _window_asked(call)
     try:
         found = plan.window(harness, limit_id, minutes)
     except _OWN_WORDS as exc:
@@ -914,25 +1037,99 @@ def window(call: Any) -> dict[str, Any]:
     }
 
 
+def _window_asked(call: Any) -> tuple[str, str, int]:
+    """The window a route names: `harness`, `limit_id` and `minutes`, refused unless
+    `minutes` is 1 or more."""
+    minutes = call.query["minutes"]
+    if minutes < 1:
+        raise lb.Refused("minutes is a window's duration, 1 or more")
+    return call.query["harness"], call.query["limit_id"], minutes
+
+
+def readings(call: Any) -> dict[str, Any]:
+    """`GET /api/readings?harness=&limit_id=&minutes=`: one window's current period, its
+    readings and paces, as `api.readings` answers it. The window is picked as
+    `/api/window` picks it, and one with no `fresh` row is refused (422) as there."""
+    try:
+        found = api.readings(*_window_asked(call))
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+    if found is None:
+        raise lb.Refused("there is no fresh reading of this window")
+    return found.as_dict()
+
+
+def per_percent(call: Any) -> dict[str, Any]:
+    """`GET /api/per-percent?harness=&limit_id=&minutes=`: what a point of one window
+    cost on this machine, as `api.per_percent` answers it, refused (422) as
+    `/api/readings` is."""
+    try:
+        found = api.per_percent(*_window_asked(call))
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+    if found is None:
+        raise lb.Refused("there is no fresh reading of this window")
+    return found.as_dict()
+
+
+def periods(call: Any) -> dict[str, Any]:
+    """`GET /api/periods?harness=&limit_id=&minutes=&count=`: the last `count` periods of
+    one window (13 unless asked, 1 to 53), as `api.periods` answers them. Refused (422)
+    as `/api/readings` is, and for a window whose start is unknown."""
+    count = call.query.get("count")
+    count = 13 if count is None else count
+    if count < 1:
+        raise lb.Refused("count is a number of periods, 1 or more")
+    try:
+        found = api.periods(*_window_asked(call), count=count)
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+    if found is None:
+        raise lb.Refused("there is no fresh reading of this window, or when it opened is "
+                         "unknown")
+    return found.as_dict()
+
+
 # --- the restart point -----------------------------------------------------------------------
 
 def restart_point(call: Any) -> dict[str, Any]:
-    """`GET /api/restart-point?model=`: the context size, in tokens, past which carrying
-    on with a main session of `model` costs more than restarting it: the first mark of
-    the measure `moxi usage restart-point --measure` writes. `tokens` is null with the
-    `reason` when it cannot be worked out: there is no measure, the measure has no row
-    for the model, or the model table lacks a price it needs. `borrowed_from` names the
-    model whose measured row the mark was worked out from when the model borrows one,
-    else null. It reads the measure's file and the model table and writes nothing."""
-    asked = call.query["model"]
+    """`GET /api/restart-point?harness=&session=[&agent=]`: one reader's restart point,
+    worked out live (`moxi_usage.thresholds.point`) from its own calls as the index holds
+    them (`reports.reader_calls`): the session's main reader, or its agent `agent` (an
+    agent id the session answer gives; `main` or none is the main reader). `model` is
+    the reader's newest named model as it is priced, null when none is known; `marks`
+    lists the 1x, 1.5x and 2x marks, each `{mark, tokens, reason}` with exactly one of
+    `tokens` and `reason` null;
+    `reason` says why there is no restart point (no index, no such reader, or the
+    calls or the model table give none), else null. It reads the index and the model
+    table and writes nothing."""
+    from . import thresholds
+
+    harness, session_id = call.query["harness"], call.query["session"]
+    agent = call.query.get("agent") or "main"
     try:
-        found = api.threshold(asked, "1x", "main")
+        calls = reports.reader_calls(harness, session_id, agent=agent)
+        found = None if calls is None else thresholds.point(thresholds.fold(calls))
     except _OWN_WORDS as exc:
         raise lb.Refused(str(exc)) from None
-    tokens = _int(found.tokens)
-    reason = None if tokens is not None else _str(found.reason) or "no restart point"
-    return {"model": found.model or asked, "tokens": tokens,
-            "borrowed_from": _str(found.borrowed_from), "reason": reason}
+    if found is None:
+        reason: str | None = NO_READER
+        model, marks = None, {}
+    else:
+        reason, model, marks = found.reason, found.model, found.marks
+    out = []
+    for name in thresholds.MARKS:
+        each = marks.get(name)
+        tokens = None if each is None else _int(each.tokens)
+        why = (None if tokens is not None
+               else _str(getattr(each, "reason", None)) or reason or "no restart point")
+        out.append({"mark": name, "tokens": tokens, "reason": why})
+    return {"harness": harness, "session": session_id, "model": _str(model),
+            "marks": out, "reason": _str(reason)}
+
+
+#: Why `/api/restart-point` has no point for a reader the index does not hold.
+NO_READER = "the index holds no requests of this session"
 
 
 # --- the pass, the topics and the poller ---------------------------------------------------
@@ -1035,7 +1232,7 @@ async def events(call: Any) -> Any:
     return call.stream(feed.topics)
 
 
-__all__ = ["COST_DAYS", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost", "daily",
-           "events", "gather_limits", "limits", "models", "prices", "projects", "requests",
-           "restart_point", "session", "sessions", "start_pass", "status", "terms",
-           "window"]
+__all__ = ["COST_DAYS", "FACTS_MAX", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost",
+           "daily", "events", "gather_limits", "limits", "models", "per_percent", "periods",
+           "prices", "projects", "readings", "requests", "restart_point", "session", "sessions",
+           "start_pass", "status", "terms", "window"]

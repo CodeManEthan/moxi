@@ -93,6 +93,7 @@ from .attribution import Author
 from .machine_line import COLD_AT_LIVE, POSTURE_ONCE, parse as parse_machine_line
 from .record import AUTHOR_IDENTITY, AUTHOR_OPERATOR, Message
 from . import kinds as kinds_mod
+from . import grants as grants_mod
 from . import reserved as reserved_mod
 from . import scoped as scoped_mod
 from .paths import comms_db, daemon_socket
@@ -153,6 +154,8 @@ ASK_INDEX_SLACK = constants.RESCAN_LIMIT // 10
 TRIM_INTERVAL = 24 * 3600
 #: How often the trim loop wakes to check `TRIM_INTERVAL`.
 TRIM_TICK = 5.0
+#: How long durable pending expiry notices wait between owner-send attempts.
+EXPIRY_NOTICE_RETRY_S = 60.0
 
 # `moxi comms explain`'s four cases, classified on demand
 CASE_HANDLED = "handled"
@@ -282,6 +285,10 @@ class Binding:
     replay_hwm: str = "0"     # the record's high-water mark when this binding was made
     delivered: set = field(default_factory=set)
     history_id: int | None = None   # the custody interval to close at deregistration
+    #: The open session span of `session_id` under this binding (`spans.py`), to end
+    #: when the session id changes or the binding is released; None while there is none
+    #: or it went unrecorded.
+    span_id: int | None = None
     #: The live Claude session behind this binding, as its own adapter last reported it,
     #: and when. Written only from the connection that holds this binding: an
     #: `activity` frame's identity is not authenticated, and a forged id would point
@@ -320,6 +327,11 @@ class Binding:
     #: holds the mail until it finds one.
     endpoint: bool | None = None
     endpoint_since: float | None = None
+    #: The folder the binding's session was launched in, an absolute path, as its
+    #: adapter named it (`folder`) on the register that made this binding, and only
+    #: there. None when it named none. comms' tools hand it to a module that keeps
+    #: questions as the sender's own folder; it never leaves the daemon otherwise.
+    work_dir: str | None = None
     #: How many releases have begun for this binding, counted under the lock before a
     #: release reads the queue. A send's gate read notes it as the read begins: a send
     #: that would queue a row after a release that began since reads once more
@@ -543,6 +555,9 @@ class Daemon:
         self.expires: dict[str, int] = {}
         self._swept_at = 0.0
         self._expiry_cond = threading.Condition()
+        self._expiry_notice_dispatch = threading.Lock()
+        self._expiry_notice_requested = threading.Event()
+        self._expiry_notices_ready = False
         #: The LAST DIGEST TEXT each live identity was shown.
         #: Carried on the `injected` ping and readable back out with
         #: `query kind="injected"`, so the explainer can show the input and not only
@@ -663,7 +678,8 @@ class Daemon:
             self.mcp_tokens.load()
         # boot: the reserved names, brought in line with what the installed modules
         # declare, which catches a module installed before comms and a store restored
-        # from a backup. A failure is logged; the names stay as they were.
+        # from a backup, and revokes a granted sender whose claim has ended. A failure
+        # is logged; the names stay as they were.
         self._reconcile_reserved()
         # boot: an older comms' record named in `[archive] record` keeps its own message
         # ids: the counter moves past them once, so an id there is the archive's
@@ -698,6 +714,8 @@ class Daemon:
         # it, and `mcp_endpoint` never answers from a half-started one.
         self._settle_endpoint()
         self.host.open()
+        self._expiry_notices_ready = True
+        self._request_expiry_notice_dispatch()
 
         self._sub = self.record.subscribe()
         self._spawn(self._event_loop)
@@ -834,6 +852,13 @@ class Daemon:
                         and b.claim_key == claim_key and b.token_hash):
                     return b.qualified, b.token_hash.hex()
         return None
+
+    def binding_work_dir(self, qualified: str) -> str | None:
+        """The folder the live binding of `qualified` registered from (`Binding.work_dir`),
+        or None: no live binding, or its register named none."""
+        with self._lock:
+            b = self.bindings.get(qualified)
+            return b.work_dir if b is not None else None
 
     def _mcp_endpoint_query(self, frame: dict) -> dict:
         """`mcp_endpoint`: whether this daemon serves comms' tools, at which URL, and
@@ -1020,6 +1045,8 @@ class Daemon:
                 if not rows:
                     self.queue.pop(b.qualified, None)
         self._window_take(b, lambda mid: mid in asked)
+        if any(gone["reason"] == books_mod.EXPIRED for gone in opened.dropped):
+            self._request_expiry_notice_dispatch()
         return {"digest": opened.digest, "ids": opened.ids, "dropped": opened.dropped}
 
     def _injected(self, conn, params: dict) -> None:
@@ -1186,6 +1213,11 @@ class Daemon:
                 # held before or not: a holder that had it keeps it until it releases.
                 raise Refusal(scoped_mod.bind_refusal(scoped_form), code=wire.NAME_RESERVED,
                               name=q)
+            grant = grants_mod.lookup(db, q)
+            if grant is not None:
+                # An unrevoked grant holds the name for one launch. No session binds it.
+                raise Refusal(grants_mod.bind_refusal(grant), code=wire.NAME_RESERVED,
+                              name=q)
             if q in self.bindings:
                 held = self.bindings[q]
                 raise Refusal(
@@ -1221,6 +1253,9 @@ class Daemon:
             # binding's own connection by construction. With it, the shim's evidence for
             # `fresh`; an id another live binding holds is refused.
             self._take_session(binding, frame, at=binding.bound_at, register=True)
+            work_dir = frame.get("folder")
+            if isinstance(work_dir, str) and work_dir and os.path.isabs(work_dir):
+                binding.work_dir = work_dir
             token = secrets.token_urlsafe(32)
             binding.token_hash = hashlib.sha256(token.encode()).digest()
             self.bindings[q] = binding
@@ -1232,6 +1267,8 @@ class Daemon:
             binding.history_id = self.binding_history.bind(
                 qualified=q, name=name, scope=scope, tier=tier,
                 adapter=adapter, at=binding.bound_at)
+            # The session the register named starts the binding's first span.
+            self._move_span(binding, at=binding.bound_at)
             # The name went to this claim: another claim's tool tokens for it are
             # revoked, so a session that lost its name loses its tools with it.
             self.mcp_tokens.name_bound(q, claim_key)
@@ -1275,10 +1312,17 @@ class Daemon:
             # session's, and sends as any binding does; otherwise it is a scoped sender.
             found = (None if row is not None or who in self.bindings
                      else scoped_mod.form_of(db, who))
+            # A granted name is neither: the unrevoked grant, or the newest revoked
+            # one when the name is free, so a send under a revoked grant is refused
+            # before the binding check.
+            grant = (None if row is not None or found is not None or who in self.bindings
+                     else grants_mod.for_send(db, who))
         if row is not None:
             return self._send_reserved(conn, row, token, content)
         if found is not None:
             return self._send_scoped(conn, found, token, content)
+        if grant is not None:
+            return self._send_granted(grant, token, content, params.get("report"))
         with self._lock, self._db() as db:
             if self._stopping:
                 raise DaemonStopping()
@@ -1380,6 +1424,35 @@ class Daemon:
         message = self.record.post_as_reserved(name, self._names_channel(), content)
         log.info("send %s under %s, %s's scoped sender for %s", message.id, name,
                  row["module"], found.parent)
+        return {"message_id": str(message.id)}
+
+    def _send_granted(self, row, token, content: str, invocation) -> dict:
+        """A `send` under a granted sender (`grants.py`): its claim's credential, to
+        its recipient alone, with the invocation id in `report`. A revoked grant, a
+        wrong credential, a send that names anyone else, or a send that names no
+        invocation, is refused before anything is posted. The caller may be inside
+        the recipient's session: that is who claims the grant."""
+        name = row["name"]
+        if row["revoked"]:
+            raise Refusal(f"{name} is revoked", code=wire.GRANT_REFUSED, name=name)
+        if not grants_mod.credential_matches(row["credential_hash"], token):
+            raise Refusal("posting credential refused", code=wire.GRANT_REFUSED,
+                          name=name)
+        if not isinstance(invocation, str) or not invocation.strip():
+            raise Refusal(f"{name} sends a report, and this send names none",
+                          code=wire.GRANT_REFUSED, name=name)
+        ml = parse_machine_line(content)
+        named = {identity_of(t) for t in ml.recipients} if ml is not None else set()
+        recipient = row["recipient"]
+        if named != {recipient}:
+            others = sorted(named - {recipient})
+            said = (f"it names {', '.join(others)}" if others else "it names no recipient")
+            raise Refusal(f"{name} sends only to {recipient}, and {said}: nothing was "
+                          "posted", code=wire.GRANT_REFUSED, name=name)
+        message = self.record.post_as_granted(
+            name, self._names_channel(), content, grant_id=row["id"],
+            invocation=invocation)
+        log.info("send %s under %s, granted to %s", message.id, name, recipient)
         return {"message_id": str(message.id)}
 
     def _refuse_session_peer(self, conn, name: str) -> None:
@@ -1614,7 +1687,7 @@ class Daemon:
                 # the close of the custody interval: the connection IS the liveness
                 # signal, so the connection's end is the release, here and nowhere else.
                 # Its tool tokens lose the binding in the same transaction.
-                self.binding_history.release(b.history_id)
+                self.binding_history.release(b.history_id, span_id=b.span_id)
                 self.mcp_tokens.on_released(b.history_id)
                 log.info("unbind %s: its connection from pid %s ended (a peer that stops "
                          "reading is dropped after %.0f s)", b.qualified,
@@ -2114,6 +2187,12 @@ class Daemon:
                   # has this exact identity ever been bound (the binding history)? None
                   # when the binding history cannot say; the send's never-bound check reads it
                   "ever_bound": ever}
+        if bound:
+            # The live binding's kind, and whether it is a person's: the send's gate
+            # reads them to tell the chat and a person from an agent.
+            kind = self.kinds.get(r.binding.adapter)
+            answer["kind"] = r.binding.adapter
+            answer["person"] = kind is not None and kind.cache == kinds_mod.CACHE_PERSON
         if ever is False:
             # The identities of this name that were bound, for that refusal to name:
             # never the one asked about, never a retired one. A hint; it resolves
@@ -2150,6 +2229,10 @@ class Daemon:
             # bind it, and its scoped sender receives nothing.
             elif (r.resolvable and r.binding is None
                   and scoped_mod.unmailable(db, r.qualified)):
+                r.send_only = True
+            elif (r.resolvable and r.binding is None
+                  and grants_mod.unmailable(db, r.qualified)):
+                # An unrevoked grant's name receives nothing.
                 r.send_only = True
             return r
 
@@ -2882,6 +2965,7 @@ class Daemon:
         if gone:
             log.info("expiry sweep: dropped %d row(s) past their expiry: %s", len(gone),
                      ", ".join(f"{mid} for {q}" for q, mid in gone[:10]))
+            self._request_expiry_notice_dispatch()
         return len(gone)
 
     def _drop_reserved(self, name: str | None = None) -> int:
@@ -2913,18 +2997,29 @@ class Daemon:
         return len(gone)
 
     def _expiry_loop(self) -> None:
-        """One timer, set for the soonest expiry this daemon knows of, never a poll:
-        it sleeps until then (or until a sooner one is noted) and sweeps."""
+        """Wait for the soonest message expiry or a pending notice's retry."""
         while not self._stop.is_set():
+            retry_notice = False
             with self._expiry_cond:
                 soonest = self._next_expiry()
                 wait = None if soonest is None else soonest - self.clock()
+                pending_notice = self.books.has_pending_expiry_notice()
+                if pending_notice:
+                    wait = (EXPIRY_NOTICE_RETRY_S if wait is None
+                            else min(wait, EXPIRY_NOTICE_RETRY_S))
                 if wait is None or wait > 0:
                     # A clock that moves by hand (a test's) is re-read at least once a
-                    # minute; the real clock wakes at the expiry.
-                    self._expiry_cond.wait(None if wait is None else min(wait, 60.0))
-                    continue
-            self.sweep_expired()
+                    # minute; the real clock wakes at the expiry. A timeout while a
+                    # notice is pending is its next durable retry pass.
+                    notified = self._expiry_cond.wait(
+                        None if wait is None else min(wait, 60.0))
+                    retry_notice = pending_notice and not notified
+                    if not retry_notice:
+                        continue
+            if retry_notice:
+                self._request_expiry_notice_dispatch()
+            else:
+                self.sweep_expired()
 
     # ------------------------------------------------------------------ the queue
     def _book(self, what: str, qualified: str, write) -> None:
@@ -2937,6 +3032,39 @@ class Daemon:
         except Exception:                                          # noqa: BLE001
             log.exception("could not %s %s in the delivery books; this daemon keeps "
                           "going on what it holds in memory", what, qualified)
+        else:
+            if what.startswith("drop"):
+                self._request_expiry_notice_dispatch()
+
+    def _request_expiry_notice_dispatch(self) -> None:
+        """Schedule a pass and preserve a trigger that overlaps the active pass."""
+        self._expiry_notice_requested.set()
+        with self._expiry_cond:
+            self._expiry_cond.notify_all()
+        if self._expiry_notices_ready:
+            self._spawn(self._dispatch_expiry_notices)
+
+    def _dispatch_expiry_notices(self) -> None:
+        """Try requested expiry-obligation passes without overlapping them."""
+        if not self._expiry_notices_ready or not self._expiry_notice_dispatch.acquire(
+                blocking=False):
+            return
+        try:
+            from . import expiry_notices
+
+            while self._expiry_notice_requested.is_set():
+                self._expiry_notice_requested.clear()
+                try:
+                    expiry_notices.dispatch(self.books)
+                except Exception:                                  # noqa: BLE001
+                    log.exception("sending expiry notices failed; the next pass tries "
+                                  "again")
+        finally:
+            self._expiry_notice_dispatch.release()
+            with self._expiry_cond:
+                self._expiry_cond.notify_all()
+        if self._expiry_notice_requested.is_set():
+            self._spawn(self._dispatch_expiry_notices)
 
     def _queue_add(self, qualified: str, message_id: str, epoch: float | None) -> None:
         """One row: `message_id` waits for `qualified`. A row that exists is left as it
@@ -3036,6 +3164,7 @@ class Daemon:
         frame with neither field leaves `projects_root` as it was.
         """
         sid = frame.get("session_id")
+        moved = False
         if isinstance(sid, str) and sid and sid != b.session_id:
             owner = self.session_owner.get(sid)
             holder = self.bindings.get(owner) if owner is not None else None
@@ -3049,6 +3178,9 @@ class Daemon:
                 b.session_id = sid
                 b.turned = False
                 self.session_owner[sid] = b.qualified
+                # A register's span opens once its binding is recorded; any other new
+                # id's opens once the binding's fields below are set, since it writes.
+                moved = not register
         if isinstance(sid, str) and sid and sid == b.session_id:
             b.session_seen_at = at
             if frame.get("turned") is True:
@@ -3078,6 +3210,15 @@ class Daemon:
                 b.turned = True
             elif b.turned:
                 self.turned_ids.add(b.session_id)
+        if moved:
+            self._move_span(b, at=at)
+
+    def _move_span(self, b: Binding, *, at: float) -> None:
+        """`b`'s session id is new: its open span ends at `at` and one of the new id
+        starts there, in one write. Called under the lock."""
+        b.span_id = self.binding_history.move_span(
+            b.span_id, session_id=b.session_id, qualified=b.qualified,
+            binding_id=b.history_id, at=at)
 
     def _read(self, binding: Binding, *, quiet: bool = False):
         """The daemon's read of one binding's cache: `cache.clock_state`, comms' one
@@ -3539,6 +3680,17 @@ class Daemon:
             # line zero's `[expires:...]`, a Unix second; None never expires.
             "expires_at": ml.expires_at,
         }
+        # A granted send's invocation id, kept beside the message. Ordinary mail has
+        # none, and the field stays off the payload. A read that fails costs the
+        # field, never the delivery.
+        try:
+            report = self.record.report_of(msg.id)
+        except Exception:  # noqa: BLE001 - the delivery stands without the field
+            log.exception("report fill-in failed for msg=%s; delivering it without one",
+                          msg.id)
+            report = None
+        if isinstance(report, str) and report:
+            payload["report"] = report
         if ml.thread_mark:
             # "one-left" or "last", the thread mark the send verb wrote on a reply in an
             # open thread; absent otherwise.

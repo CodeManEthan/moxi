@@ -29,7 +29,8 @@ seven checks, for a tag on commit C naming distribution D and version V:
 
 1. shape: the tag is annotated and peels, through tag objects only, to C; its name is
    `D-vV` with V normalised; D is a member at C, and V is D's `project.version` at C;
-2. CHANGELOG: D's CHANGELOG at C has `## V (YYYY-MM-DD)` as its first version heading;
+2. CHANGELOG: D's CHANGELOG at C has `## V (YYYY-MM-DD)` as its first version heading,
+   and no other heading names V;
 3. main and green: C is on the first-parent line of the main ref, and GitHub has a run
    of `check-workflow`, from a push to the main branch, at C, in which `check-job`
    concluded `success` and so did every job named exactly as a `full-jobs` name. A
@@ -645,6 +646,12 @@ def _changelog(*, git, ws, member, version, **_):
                  "moxi publishing bump to date")
         return False, (f"{path}'s first version heading is {heading.line.strip()!r}; it "
                        f"must be {want}, dated ({how})")
+    # A merge can leave a version's heading twice; the notes would carry only the first.
+    twice = [h.number for h in version_headings(text) if same_version(h.version, version)]
+    if len(twice) > 1:
+        return False, (f"{path} heads {version} on lines {', '.join(map(str, twice))}; "
+                       "join them into one section, or the release notes carry only the "
+                       "first")
     return True, f"{path} is headed {heading.line.strip()}"
 
 

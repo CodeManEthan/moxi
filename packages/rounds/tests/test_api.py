@@ -61,8 +61,8 @@ COMMANDS = {
 def rounds(tmp_path, add_project, capsys, monkeypatch):
     """Two projects with two rounds each, holding one of everything a read gives: open
     and parked questions with and without options, a question on a project's list,
-    rulings shown to nobody, and a round that was dropped. Returns the rounds folder
-    of `proj-a`. Every reading the test computes is computed at `NOW`."""
+    rulings, and a round that was dropped. Returns the rounds folder of `proj-a`.
+    Every reading the test computes is computed at `NOW`."""
     add_project("proj-a", notes_root=tmp_path / "notes-a")
     add_project("proj-b", notes_root=tmp_path / "notes-b")
     for name in (A, B, C, D):
@@ -79,9 +79,9 @@ def rounds(tmp_path, add_project, capsys, monkeypatch):
     ask("proj-a", text=THIRD, at=T3)
     ask(C, at=T2)
     rule(item="park:Q2", until="B2", at=T4)
-    rule(item="Q3", text="It does.", at=T4)
-    rule(text=RULED, at=T5)
-    rule("proj-a", text=RULED, at=T5)
+    rule(item="Q3", text="It does.", said="the operator's words", at=T4)
+    rule(text=RULED, said="the operator's words", at=T5)
+    rule("proj-a", text=RULED, said="the operator's words", at=T5)
     dropping.drop(D, by="operator", record="comms:30", run_by="planner", at=T6)
     capsys.readouterr()
     real = log.stamp
@@ -127,8 +127,9 @@ def spoil(rounds, slug="a-round"):
 
 # -- each call is its command's data -----------------------------------------------------
 
-def test_the_api_has_its_five_calls_and_no_other():
-    assert api.__all__ == ["rounds", "round_data", "waiting", "questions", "builds"]
+def test_the_api_has_its_six_calls_and_no_other():
+    assert api.__all__ == ["rounds", "round_data", "waiting", "questions", "builds",
+                           "operator_items"]
     assert modules.load("rounds", interface=1).api is api
 
 
@@ -148,7 +149,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "name": A, "project": "proj-a", "folder": str(rounds / "a-round"),
         "status": "open", "flow": "fix", "lead": None,
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
-        "counts": {"open": 1, "parked": 1, "not_shown": 3}, "standing": None,
+        "counts": {"open": 1, "parked": 1}, "standing": None,
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
@@ -163,7 +164,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
     assert [(entry["holder"], entry["id"]) for entry in waits["open"]] == [
         ("proj-a", "P1"), (A, "Q1"), (C, "Q1")]
     assert [(entry["holder"], entry["id"]) for entry in waits["parked"]] == [(A, "Q2")]
-    assert [back["project"] for back in waits["not_shown"]] == ["proj-a"]
+    assert "not_shown" not in waits
 
     assert [entry["id"] for entry in api.questions(A)["entries"]] == ["Q1", "Q2"]
     assert api.questions("proj-a")["entries"] == [*waits["open"][:2], *waits["parked"]]
@@ -332,7 +333,8 @@ def test_a_listing_of_rounds_is_of_the_open_ones_or_of_the_ended_ones(rounds, st
 
 # -- the line between rounds and the modules around it -----------------------------------
 
-#: The modules rounds stands beside and takes nothing from.
+#: The modules rounds stands beside and imports nothing from: each is reached only
+#: through `moxi.modules.load`, by its module name.
 APART = ("moxi_repo", "moxi_turns", "moxi_comms")
 
 
@@ -373,16 +375,15 @@ def test_the_package_requires_none_of_repo_turns_or_comms_and_each_only_as_its_e
     assert not required & {"moxi-repo", "moxi-turns", "moxi-comms"}
     for extra, named in extras.items():
         names = {_name(one) for one in named}
-        assert "moxi-repo" not in names
+        assert ("moxi-repo" in names) == (extra == "repo")
         assert ("moxi-turns" in names) == (extra == "turns")
         assert ("moxi-comms" in names) == (extra == "comms")
-    assert "turns" in extras and "comms" in extras
+    assert "turns" in extras and "comms" in extras and "repo" in extras
 
     installed = metadata.distribution("moxi-rounds").requires or []
     for requirement in installed:
         name = _name(requirement)
-        assert name != "moxi-repo"
-        for module in ("turns", "comms"):
+        for module in ("repo", "turns", "comms"):
             if name == f"moxi-{module}":
                 assert f"extra == '{module}'" in requirement.replace('"', "'")
 
@@ -390,7 +391,7 @@ def test_the_package_requires_none_of_repo_turns_or_comms_and_each_only_as_its_e
 def test_the_package_registers_its_module_its_listener_its_refusal_and_no_git_hook():
     declared = tomllib.loads((PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))
     expected = {"moxi.modules", "moxi.turns.listeners", "moxi.turns.guards",
-                "moxi.projects"}
+                "moxi.projects", "moxi.connector.providers", "moxi.comms.asks"}
     assert set(declared["project"]["entry-points"]) == expected
 
     groups = {point.group for point in metadata.distribution("moxi-rounds").entry_points}

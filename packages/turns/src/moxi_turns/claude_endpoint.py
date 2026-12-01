@@ -85,8 +85,8 @@ no context, no after-tool rows, no usage, no submit. It ends as the full endpoin
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
 follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
 the floors let through on the main loop (every row for an agent's call), and the
-endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path`: the
-`transcript_path` of the last `ready`. It posts `/report/usage` with each
+endpoint asks those rows (`Endpoint.after_tool`), with the call's `record_path` (below).
+It posts `/report/usage` with each
 `session.measure` that moved the context or the rate limits and at each main turn's end;
 the endpoint hands the reading to the `usage` rows. A prompt's ask carries its text, its
 origin's kind and `opens` (no main-loop turn was open in the runner), which go on the
@@ -127,6 +127,17 @@ every harness). With `stop_shells` the runner stops the session's background she
 Monitors after the command has taken effect, and both settle only at its `command.done`,
 which carries the stop's report: a `clear`'s SessionStart records the new id and marks the
 moment of effect, and settles nothing.
+
+The record path: the file Claude Code writes the session's records to, which the stale
+judgment (`claude_stale`) reads beside and after-tool rows get. Each `ready` names it (the
+hook input's `transcript_path`). A runner loaded again in a running session (a plugin
+reload, which raises no SessionStart) keeps the last ready's path in its session record,
+in its plugin state, and sends it on its `session` report, and the endpoint takes it
+from there. An endpoint that still has none when its agent list holds a `waiting`
+subagent (its runner never kept the path) looks for the session's record by its id once
+per session id: `<Claude Code's folder>/projects/<any>/<session id>.jsonl`, the folder
+`moxi.paths.claude_home` places. It takes the file only when exactly one matches; with
+none or several it logs once, and the list comes back with `judged` False.
 """
 
 from __future__ import annotations
@@ -142,9 +153,12 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
+
+from moxi import paths
 
 from . import claude_leg as leg
 from . import claude_stale
@@ -217,8 +231,11 @@ class ClaudeHarness(Harness):
         #: Where each table handed over is recorded; set at `attach` from the endpoint's
         #: environment when None.
         self.seen_path = None if seen_path is None else Path(seen_path)
-        #: The file Claude writes the session's records to, once the runner names it.
+        #: The file Claude writes the session's records to, once the runner names it or
+        #: the lookup by session id finds it (the record path, in the module's doc).
         self.record_path: str | None = None
+        #: The session id the lookup last looked for, so it looks once per id.
+        self._looked_for: str | None = None
         self.mod_version: str | None = None
         self._lines = leg.LineWriter(out, on_broken=on_end)
         self._lock = threading.RLock()
@@ -352,8 +369,39 @@ class ClaudeHarness(Harness):
         return isinstance(agents, bool) or not isinstance(agents, int) or agents > 0
 
     def _judged(self, entries: Any) -> Agents:
-        """The runner's or the gate's unmapped entries, mapped and judged."""
-        return claude_stale.judge(agents_from_runner(entries, time.time()), self.record_path)
+        """The runner's or the gate's unmapped entries, mapped and judged. With no record
+        path, the lookup by session id runs first (once per id); with none found, the list
+        comes back `judged` False."""
+        listed = agents_from_runner(entries, time.time())
+        record_path = self.record_path
+        judged = claude_stale.judge(listed, record_path)
+        if judged.judged or record_path is not None:
+            return judged
+        found = self._look_up_record()
+        return judged if found is None else claude_stale.judge(listed, found)
+
+    def _look_up_record(self) -> str | None:
+        """The session's record found by its id under Claude Code's folder, taken as the
+        record path when exactly one file matches; None when the lookup ran for this id
+        already, found none or several, or there is no id yet. Logs what it found once."""
+        session_id = self.endpoint.ledger.session_id
+        with self._lock:
+            if not session_id or self._looked_for == session_id:
+                return None
+            self._looked_for = session_id
+        found = find_record(session_id, self.endpoint.env)
+        if len(found) != 1:
+            log.warning("the runner named no transcript for session %s and %d records "
+                        "under Claude Code's folder match its id; its waiting subagents "
+                        "are not judged", session_id, len(found))
+            return None
+        with self._lock:
+            if self.record_path is None:
+                self.record_path = str(found[0])
+            record_path = self.record_path
+        log.info("the runner named no transcript for session %s; its record was found by "
+                 "its id at %s", session_id, record_path)
+        return record_path
 
     def floors_changed(self, values: dict[str, int]) -> None:
         """The core read a floor that changed: the runner gets the whole map."""
@@ -523,6 +571,11 @@ class ClaudeHarness(Harness):
             version = body.get("mod_version")
             if isinstance(version, str):
                 self.mod_version = version
+            # A runner loaded again in a running session sends the path its last ready
+            # named; one never loaded again, or an older one, sends none.
+            record_path = _opt_str(body, "transcript_path")
+            if record_path is not None:
+                self.record_path = record_path
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id = _opt_str(body, "turn_id")
@@ -915,6 +968,29 @@ def agents_from_runner(entries: Any, at: float) -> Agents:
     return Agents(tuple(out), complete, at)
 
 
+def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[Path]:
+    """Every file `<Claude Code's folder>/projects/<folder>/<session_id>.jsonl`, the folder
+    `moxi.paths.claude_home` places from `env`. Empty when the folder can't be placed or
+    read, or the id could name a path of its own."""
+    name = f"{session_id}.jsonl"
+    if Path(name).name != name or name.startswith("."):
+        return []
+    try:
+        projects_dir = paths.claude_home(env) / "projects"
+        project_dirs = sorted(projects_dir.iterdir())
+    except (LookupError, OSError):
+        return []
+    found: list[Path] = []
+    for project_dir in project_dirs:
+        candidate = project_dir / name
+        try:
+            if candidate.is_file():
+                found.append(candidate)
+        except OSError:
+            continue
+    return found
+
+
 def _opt_str(body: dict[str, Any], key: str) -> str | None:
     value = body.get(key)
     return value if isinstance(value, str) and value else None
@@ -1025,7 +1101,6 @@ class GuardsOnly:
         if self.endpoint_dir is not None:
             from . import protocol
 
-            protocol.remove_moved_sockets(self.endpoint_dir)
             protocol.remove_endpoint_dir(self.endpoint_dir)
 
 

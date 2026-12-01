@@ -11,6 +11,7 @@ The closed sets:
 - systemd: `systemctl --user` (always `--user`) with `daemon-reload`; `enable` and
   `disable`, each with or without `--now`; `start`, `stop`, `restart`; and `show` with
   `--property=<names>` (with no unit, only `--property=Version`: the manager's version).
+  `show-environment` takes no argument and is read only.
   The units always follow `--`, and a unit name never starts with `-`, so no name is ever
   read as an option. Also `loginctl show-user <user> -p Linger`, read only.
 - launchd: `launchctl` with `bootstrap gui/<uid> <plist>`, `bootout gui/<uid>/<label>`,
@@ -254,6 +255,12 @@ def _daemon_reload(args: list[str]) -> list[str]:
     return [SYSTEMCTL, "--user", "daemon-reload"]
 
 
+def _show_env(args: list[str]) -> list[str]:
+    if args:
+        raise _refuse("show-environment", args, "no arguments")
+    return [SYSTEMCTL, "--user", "show-environment"]
+
+
 def _linger(args: list[str]) -> list[str]:
     if len(args) != 1 or not _USER.fullmatch(args[0]):
         raise _refuse("linger", args, "one user name")
@@ -319,6 +326,7 @@ _BUILDERS: dict[str, dict[str, Callable[[list[str]], list[str]]]] = {
         "stop": _systemctl("stop"),
         "restart": _systemctl("restart"),
         "show": _systemctl("show", properties=True),
+        "show-environment": _show_env,
         "linger": _linger,
     },
     "launchd": {

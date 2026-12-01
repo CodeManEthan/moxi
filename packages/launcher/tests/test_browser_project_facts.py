@@ -5,7 +5,7 @@ that starts the launcher's and projects' real page servers, on three installs:
   reports, for the projects it is given, each one's running launches and claims, and for
   the opened one its agents that run, its `Launch` and `Sessions` rows and its `Stays`
   line; it keeps the component contract. On the page, a project's line two counts what
-  runs there, the opened project shows who runs where, its preset, its last launch and
+  runs there, the opened project shows who runs where, its presets, its last launch and
   how it names sessions, Remove's step says the sessions keep running, a launch started
   or ended reaches the page on the launcher's `running` topic, and a route that fails
   drops only what it feeds. Without turns it asks nothing of turns, and no running line
@@ -85,7 +85,8 @@ PROJECTS = (
 )
 KEYS = [project.key for project in PROJECTS]
 
-#: kestrel-web's own preset, which launches in the terminal.
+#: kestrel-web's two project presets, listed out of order; the `Launch` line names them in
+#: the Project palette's order, by name, case folded.
 PRESETS = """\
 [project.kestrel-web]
 project = "kestrel-web"
@@ -93,7 +94,13 @@ harness = "claude"
 model = "sonnet"
 effort = "medium"
 target = "terminal"
+
+[project.Kestrel-review]
+project = "kestrel-web"
+model = "opus"
 """
+#: The `Launch` line's preset clause for kestrel-web.
+KESTREL_PRESETS = "presets Kestrel-review, kestrel-web"
 #: kestrel-web's own name template, and the name it gives.
 TEMPLATES = '{kestrel-web = "<project>-own"}'
 OWN_NAME = "kestrel-web-own"
@@ -171,7 +178,7 @@ def made(shell: Any) -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def full_shell(ui_shells, tmp_path_factory):
-    """The full install: the four projects, kestrel-web's preset and name template, and a
+    """The full install: the four projects, kestrel-web's presets and name template, and a
     launch there earlier today that has ended."""
     shell = ui_shells(**install(tmp_path_factory.mktemp("full-install"), "projects", "launcher"))
     add_projects(shell)
@@ -372,7 +379,7 @@ def test_placed_alone_it_reports_what_runs_in_each_project_and_the_opened_ones_r
     assert set(kestrel) == {"sections"}, kestrel
     [launch] = kestrel["sections"]
     first, second = launch["lines"]
-    assert [part["text"] for part in first["parts"]][0] == "preset claude · sonnet · medium, in your terminal"
+    assert [part["text"] for part in first["parts"]][0] == KESTREL_PRESETS
     assert re.fullmatch(LAST, first["parts"][1]["text"]), first
     assert second == {"parts": [{"text": f"names sessions like {OWN_NAME}, its own template"}]}
 
@@ -419,18 +426,18 @@ def test_the_opened_project_shows_who_runs_where_its_launch_and_its_running_sess
     expect(lines(item, "Sessions")).to_have_text(["ops-watch · terminal"])
 
 
-def test_a_project_with_nothing_running_shows_its_preset_last_launch_and_template(
+def test_a_project_with_nothing_running_shows_its_presets_last_launch_and_template(
         full_shell, ui_contexts):
     page = ui_contexts(full_shell).pages[0]
     item = opened(page, "kestrel-web")
     expect_labels(page, item, ["Folder", "Agents", "Launch"])
     expect(lines(item, "Launch")).to_have_text([
-        re.compile(f"^preset claude · sonnet · medium, in your terminal · {LAST}$"),
+        re.compile(f"^{KESTREL_PRESETS} · {LAST}$"),
         f"names sessions like {OWN_NAME}, its own template"])
     # Its lead has no launch running: the launcher says nothing of it.
     expect(lines(item, "Agents")).to_have_text(["builder-2 leads · reviewer also works here"])
 
-    # Never launched there, no preset of its own: what a launch there would take.
+    # Never launched there, no project preset names it.
     item = opened(page, "reviewer-home")
     expect_labels(page, item, ["Folder", "Agents", "Launch"])
     expect(lines(item, "Launch")).to_have_text(["no preset", EVERY])
@@ -456,10 +463,9 @@ def test_a_launch_started_and_ended_reaches_the_page_on_the_running_topic(
     expect(line_two(kestrel)).to_be_hidden(timeout=WAIT_S * 1000)
 
 
-def test_a_failed_catalog_read_drops_the_preset_clause_and_nothing_else(full_shell, ui_contexts):
+def test_a_failed_presets_read_drops_the_preset_clause_and_nothing_else(full_shell, ui_contexts):
     page = ui_contexts(full_shell).pages[0]
-    # A preset shown without the values of it that can do harm would read safer than it is.
-    page.route(re.compile(r"/m/launcher/api/catalog$"),
+    page.route(re.compile(r"/m/launcher/api/presets$"),
                lambda route: route.fulfill(status=503, content_type="application/json", body="{}"))
     item = opened(page, "kestrel-web")
     expect_labels(page, item, ["Folder", "Agents", "Launch"])

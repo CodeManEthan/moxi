@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 from moxi import proc
 
-from moxi_dev import check, temp, testing
+from moxi_dev import check, stamp, temp, testing
 from moxi_dev.testing import wait_for
 from test_release import METADATA, release_files
 
@@ -444,10 +444,11 @@ def test_the_real_workspace_picks_by_the_same_rule():
     assert of(".github/workflows/ci.yml") == of(".github/workflows/queue.yml") == [
         "moxi-dev"]
     assert of(".github/workflows/other.yml") == []
-    # cache depends on sessions, comms on cache through an extra, the launcher on comms,
-    # and usage and memory on sessions directly.
+    # cache depends on sessions, comms on cache through an extra, the launcher and rounds
+    # on comms, usage and memory on sessions directly, and fleet on several of these
+    # through its dev group, since its tests parse the commands its text names.
     assert set(of("packages/sessions/src/moxi_sessions/__init__.py")) == {
-        "sessions", "cache", "comms", "launcher", "usage", "memory", "rounds"}
+        "sessions", "cache", "comms", "launcher", "usage", "memory", "rounds", "fleet"}
     assert of("packages/moxi/src/moxi/__init__.py") == dirs
     assert of("packages/moxi-dev/src/moxi_dev/check.py") == dirs
     assert of("uv.lock") == dirs
@@ -478,11 +479,13 @@ PICK_TABLE = [
     ([".residue-allow"], ["moxi-dev"], EVERY),
     (["SECURITY.md"], [], EVERY),
     (["package.json"], EVERY, EVERY),
+    (["tools/web/client.d.ts"], ["ui", "moxi-dev"], EVERY),
     (["tools/web/build.mjs"], EVERY, EVERY),
     (["a-root-file-no-table-lists.txt"], EVERY, EVERY),
     (["packages/moxi/src/moxi/x.py"], ["moxi"], closure_of(["moxi"])),
     (["packages/moxi-dev/src/moxi_dev/x.py"], ["moxi-dev"], EVERY),
     (["packages/moxi-dev/renames.tsv"], ["moxi-dev"], ["moxi-dev"]),
+    (["packages/ui/src/moxi_ui/web/build-stamp.txt"], [], closure_of(["ui"])),
     (["README.md"], ["memory"], closure_of(["memory"])),
     ([".github/workflows/queue.yml"], ["moxi-dev"], ["moxi-dev"]),
     (["packages/memory/src/moxi_memory/x.py", "packages/launcher/src/moxi_launcher/x.py",
@@ -520,6 +523,21 @@ def test_the_real_workspace_picks_by_both_rules(paths, touched, wide):
 def test_the_table_has_a_row_for_every_root_reader():
     rows = {paths[0] for paths, _, _ in PICK_TABLE if len(paths) == 1}
     assert set(check.ROOT_READERS) <= rows
+
+
+def test_a_ui_change_with_generated_declarations_and_stamps_picks_ui_and_the_check():
+    packages = _real_workspace()
+    stamps = sorted(
+        path.relative_to(REPO).as_posix()
+        for path in REPO.glob("packages/*/src/*/web/build-stamp.txt")
+    )
+    pages = stamp.web_packages(stamp._WorkTree(REPO).paths)
+    assert stamps == sorted(stamp.stamp_path(name) for name in pages)
+    paths = [f"packages/ui/web/src/changed-{number}.ts" for number in range(10)]
+    paths += ["tools/web/client.d.ts", *stamps]
+    assert [package.dir for package in check.pick(
+        packages, paths, with_dependents=False
+    )] == ["moxi-dev", "ui"]
 
 
 # --- the steps -------------------------------------------------------------------------
@@ -997,7 +1015,7 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
             "renames none | release pass | pronouns pass | machine pass "
-            "| stamps skipped | web skipped | sync skipped | lint not run | no suites run") \
+            "| stamps none | web skipped | sync skipped | lint not run | no suites run") \
         in result.line()
 
 
@@ -1036,6 +1054,23 @@ def test_a_release_problem_fails_the_check_and_stops_it_before_the_packages(repo
     assert result.pronouns == "pass" and result.machine == "pass"
     assert runs.suites() == [] and NOT_REACHED in result.line()
     assert "packages/sessions: README.md:1: links to docs/guide.md" in capsys.readouterr().out
+
+
+def test_the_release_step_lists_operating_system_classifier_exceptions(repo, capsys):
+    manifest = repo / "packages/sessions/pyproject.toml"
+    text = manifest.read_text().replace(
+        '    "Operating System :: MacOS",\n'
+        '    "Operating System :: Microsoft :: Windows",\n', "")
+    text += ("\n[tool.moxi-dev.operating-system-classifier-exception]\n"
+             'reason = "Linux is the only supported system."\n'
+             'pointer = "issue-123"\n')
+    manifest.write_text(text)
+    result = run_check(repo, Runs())
+    assert result.code == 0 and result.release == "pass"
+    assert ("moxi-dev check: packages/sessions: operating-system classifier exception: "
+            "Linux is the only supported system.; pointer: issue-123\n") \
+        in capsys.readouterr().out
+
 
 def test_each_lint_command_runs_in_the_check_s_env(repo):
     commit_file(repo, "packages/sessions/x.py")
@@ -1443,10 +1478,13 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     monkeypatch.setattr(check, "worker_args", lambda *a: pytest.fail("read workers"))
     monkeypatch.setattr(check.stamp, "check_stamps", lambda *a, **kw: pytest.fail("stamps"))
     scanned = []
-    for module in (check.tags, check.refs, check.naming, check.ruff_check,
-                   check.release, check.pronouns, check.machine_text):
-        real = module.scan
-        monkeypatch.setattr(module, "scan", lambda root, real=real, name=module.__name__:
+    for module, function in ((check.tags, "scan"), (check.refs, "scan"),
+                             (check.naming, "scan"), (check.ruff_check, "scan"),
+                             (check.release, "audit"), (check.pronouns, "scan"),
+                             (check.machine_text, "scan")):
+        real = getattr(module, function)
+        monkeypatch.setattr(module, function,
+                            lambda root, real=real, name=module.__name__:
                             scanned.append(name) or real(root))
     runs = Runs()
     result = run_check(repo, runs, static=True)

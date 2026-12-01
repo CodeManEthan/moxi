@@ -22,12 +22,22 @@
 // no late answer moves a control under its press.
 //
 // It also defines `<moxi-ui-form>`, the one form renderer, `<moxi-ui-confirm>`, the
-// confirm sheet, `<moxi-ui-row>`, the two-line row of a list, and `<moxi-ui-rail>` with its
-// `<moxi-ui-mark>` cells, a line of step markers, so every page can use them.
+// one dialog, which `confirm` and `confirmRun` show, `<moxi-ui-row>`, the two-line row of
+// a list, `<moxi-ui-rail>` with its `<moxi-ui-mark>` cells, a line of step markers,
+// `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip of tabs, `<moxi-ui-meter>`,
+// a small bar with a tick, `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`, a box that
+// hangs beside a control, `<moxi-ui-switch>` with its `<moxi-ui-segment>` children, a
+// segmented switch, `<moxi-ui-frame>`, a list with a pane beside it, and
+// `<moxi-ui-markdown>`, the safe Markdown reader, so every page can use them.
 
 import { defineConfirm } from "./confirm.ts";
-import { isConfirmed, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
+import { DESK_RUN, isConfirmed, isSheetLines, MAY_HAVE_ACTED, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
 import { defineForm } from "./form.ts";
+import { defineFrame } from "./frame.ts";
+import { startKeys } from "./keys.ts";
+import { defineMarkdown } from "./markdown.ts";
+import { showToast } from "./toast.ts";
+import { isActionLabel } from "./toast-model.ts";
 import { bandText, endingReach, gatewayConfirm, gatewayInfo, reachOf } from "./gateway-model.ts";
 import type { Reach } from "./gateway-model.ts";
 import { fetchOpener, TabPush } from "./push.ts";
@@ -37,8 +47,14 @@ import { waitedMs } from "./wait-model.ts";
 import { ReadingCount } from "./reading-model.ts";
 import { defineRow } from "./row.ts";
 import { defineRail } from "./rail.ts";
+import { defineTabs } from "./tabs.ts";
+import { defineMeter } from "./meter.ts";
+import { defineSpark } from "./spark.ts";
+import { definePopover } from "./popover.ts";
+import { defineSwitch } from "./switch.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
+import { POP_OUT_HEIGHT_PX, POP_OUT_WIDTH_PX, readBackInto, windowName, windowPath } from "./window-model.ts";
 
 /** The component contract version this script speaks. */
 export const CONTRACT: number = 1;
@@ -102,6 +118,13 @@ export type ConfirmOutcome =
   | { outcome: "unknown"; text: string }
   | { outcome: "cancelled" }
   | { outcome: "desk"; text: string };
+
+/** How a sheet's line is marked: a line a change adds, a line it removes, or a line it
+ * leaves as it is, shown among them. */
+export type LineMark = "added" | "removed" | "same";
+
+/** One line of a confirm sheet: a paragraph, or a marked line of a change. */
+export type SheetLine = string | { text: string; mark: LineMark };
 
 /** The theme modes: `system` follows the browser's colour scheme. */
 export type ThemeMode = "system" | "light" | "dark";
@@ -255,11 +278,13 @@ export interface RowElement extends HTMLElement {}
  * - a mark's `state` is one of `done`, `none`, `yours`, `failed`, `owed`, `waiting`,
  *   `todo` and `child`, each its own shape; unset, the cell draws no marker and the line
  *   passes through. `word` is written under the marker, `count` at its corner, and
- *   `label` is its accessible name, used as given (else the state in words). `key` is
- *   opaque and comes back in the event.
+ *   `label` is its accessible name and hover title, used as given (else the state in
+ *   words). `key` is opaque and comes back in the event.
  * - a mark's flags: `settled`, `here` (`▼` over the marker), `open` (a ring and
  *   `aria-expanded`, while the page shows what the marker opened), `quiet` (drawn, not a
- *   button) and `wide` (the label's width, showing the mark's own children over the line).
+ *   button), `wide` (the label's width, showing the mark's own children over the line),
+ *   `moving` (a pulsing ring round the marker, held still under reduced motion) and
+ *   `stalled` (a still dashed ring and a pause sign). Either ends the name with its word.
  * - the line is solid, in `--moxi-state-done`, from the first marker through each settled
  *   one up to and including the first not settled, and dashed after it.
  * - cells are `--moxi-rail-cell` (56px) wide, a wide one `--moxi-rail-label` (132px).
@@ -279,13 +304,228 @@ export interface RailMark {
   key: string | null;
 }
 
+/**
+ * `<moxi-ui-frame>`, a list and the pane that reads one thing beside it, defined by this
+ * script. The default slot holds the list; the `pane` slot holds what the pane reads.
+ *
+ * - At rest the list takes the frame's full width and the pane is not drawn.
+ * - `show(from)` opens the pane from any control, a list's selection or a button alike:
+ *   the list narrows to one column (432 px) and the pane takes the rest, at the right,
+ *   holding to the window's top while the page scrolls and scrolling on its own. The host
+ *   carries `open` while the pane is open, so the page can lay its list out for the column.
+ * - `pane-width-px` sets the pane's width instead (`540` draws a 540 px sheet beside the
+ *   list), and the list takes the rest; in a frame narrower than twice that width the
+ *   list and the pane share it evenly.
+ * - At 720 px and under, the open pane takes the list's place at the full width, under
+ *   the shell's top line and the lines below it, which stay in view, with a back link
+ *   first: `‹ ` and the `back` attribute's words (`Back` when unset). The list leaves the
+ *   tab order until the pane closes, and its scroll comes back then.
+ * - `requestClose()` is the close signal, for the back link, Escape and a page's own
+ *   Close: it sends `moxi-pane-close` (bubbling, crossing shadow roots, cancelable, no
+ *   detail), and the pane closes unless the page calls `preventDefault`. `hide()` closes
+ *   it without asking. On closing, the focus goes back to the control that opened it.
+ * - `label` names the pane for a screen reader.
+ */
+export interface FrameElement extends HTMLElement {
+  /** Opens the pane, from `from`, the control that opened it, which gets the focus back
+   * when it closes. Opening an open pane changes nothing but that control. */
+  show(from?: Element | null): void;
+  /** Asks to close the pane: sends `moxi-pane-close`, and closes unless it is prevented.
+   * Gives whether the pane closed. */
+  requestClose(): boolean;
+  /** Closes the pane without asking. */
+  hide(): void;
+}
+
+/** One entry of a document's contents: a heading's id, level and words. */
+export interface Heading {
+  id: string;
+  level: number;
+  text: string;
+}
+
+/**
+ * `<moxi-ui-markdown>`, the safe Markdown reader, defined by this script. Set `text` to
+ * the Markdown to read; it is drawn with DOM calls and text nodes only, in its own shadow
+ * root.
+ *
+ * - It reads a front matter block (left out), headings, paragraphs, fenced code, lists,
+ *   block quotes, pipe tables and rules; inline code, strong, emphasis, links and
+ *   backslash escapes. Raw HTML stays text: a document can show it, never run it.
+ * - A link opens only a web or mail address, in a new tab; any other target is drawn as
+ *   its words alone. An image is drawn as its alt text, so a document fetches nothing.
+ * - Each heading carries an id from its words, unique within the document.
+ * - With the `show-contents` attribute, a margin at the right lists the headings of
+ *   levels 1 to 3, each a button that brings its heading into view, above what the page
+ *   puts in the `margin` slot. At 720 px and under the margin moves above the document
+ *   and the list is not drawn.
+ */
+export interface MarkdownElement extends HTMLElement {
+  text: string;
+  /** The document's headings of levels 1 to 3, as the contents list them. */
+  readonly contents: readonly Heading[];
+}
+
+/**
+ * `<moxi-ui-tabs>`, a strip of tabs, defined by this script. Each `<moxi-ui-tab>` child is
+ * one tab, in order, its own children its label. It draws what its tabs carry and decides
+ * nothing:
+ *
+ * - a tab's `key` is opaque and comes back in the events; `label`, when set, is its
+ *   accessible name in place of its text. Its flags: `selected` (the page's shown tab,
+ *   drawn with the accent's underline) and `closable` (a close button after the label;
+ *   a closable tab shrinks to `--moxi-tab-min` (96px) before the strip scrolls, and is at
+ *   most `--moxi-tab-max` (220px) wide, its label cut with an ellipsis). A gap is drawn
+ *   before the first closable tab that follows one that isn't.
+ * - the strip's `label` is the tab list's accessible name. Its `action` slot sits just
+ *   after the tabs and its `end` slot at the right end; neither scrolls.
+ * - a click on a tab, or Enter or Space on it, sends `moxi-tab-select`; a click on its close
+ *   button, or Delete on a closable tab, sends `moxi-tab-close`. Both bubble and cross
+ *   shadow roots, with `{key}`. The page sets `selected`, and removes a closed tab.
+ * - the strip is one tab stop, the selected tab or else the first. The arrow keys move the
+ *   focus, wrapping at the ends, and Home and End go to the first and the last; moving
+ *   selects nothing. Once a tab closed with the focus in it is gone, the focus goes to the
+ *   tab in its place, else the new last one.
+ * - the tabs scroll sideways when they don't fit, the edge with tabs out of sight fades, a
+ *   wheel over them scrolls them, and the strip scrolls to show the selected tab and the
+ *   tab the focus moves to. It is
+ *   `--moxi-tabs-height` (40px) tall.
+ */
+export interface TabsElement extends HTMLElement {}
+
+/** `<moxi-ui-tab>`, one tab of `<moxi-ui-tabs>`; its attributes are listed there. Its
+ * `focus()` focuses the tab. */
+export interface TabElement extends HTMLElement {}
+
+/** The detail of `moxi-tab-select` and `moxi-tab-close`: the tab's `key`, null when it has none. */
+export interface TabEvent {
+  key: string | null;
+}
+
+/**
+ * `<moxi-ui-meter>`, a small bar with its used part, a tick and a label beside it, defined
+ * by this script. It draws what its attributes carry:
+ *
+ * - `value` of `max` (100 when unset) is the used part, held to the bar; unset, the bar is
+ *   empty. `tick` is a mark across the bar on the same scale, such as how much of a
+ *   window's time has passed, in `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
+ * - `tone`: `warn`, `error` or `faint` draws the used part in `--moxi-warn`,
+ *   `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`.
+ * - its own children are the label, drawn after the bar, dim and small, cut with an
+ *   ellipsis. The bar is a `meter` to assistive tech, named by `label`, else by that text.
+ * - the bar is `--moxi-meter-width` (72px) by `--moxi-meter-height` (6px).
+ */
+export interface MeterElement extends HTMLElement {}
+
+/**
+ * `<moxi-ui-spark>`, a sparkline, defined by this script: `values`, numbers separated by
+ * commas or spaces, drawn evenly from left to right with a dot on the last. An entry that
+ * is not a number is a gap in the line. `min` and `max` fix the scale, else it is the
+ * values' own; a value past either is held to it. `label` names it as an image; without
+ * one it is hidden from assistive tech. It is `--moxi-spark-width` (70px) by
+ * `--moxi-spark-height` (18px).
+ */
+export interface SparkElement extends HTMLElement {}
+
+/**
+ * `<moxi-ui-popover>`, a box of the page's own content that hangs beside a control, defined
+ * by this script. It shows while it is in the document and decides nothing:
+ *
+ * - its children are its content; `label` names it, a `dialog` to assistive tech.
+ * - `anchor` is the element it hangs from, and `line` the box it must not cover, such as
+ *   the anchor's row (the anchor itself when unset). It goes under the line, else over it,
+ *   else beside the anchor, centred on the anchor and kept inside the window, and goes
+ *   again when its size or the window's changes or anything scrolls. With no anchor it is
+ *   out of sight.
+ * - `reveal()` scrolls the window, when the anchor is near its foot or under its top edge,
+ *   so the popover opens under its line at its height now; a page calls it once its content
+ *   is in.
+ * - Escape, or a press outside it and its anchor, sends `moxi-popover-close` with its
+ *   `reason`, bubbling and crossing shadow roots. The page removes it, or keeps it. It
+ *   moves no focus.
+ * - it is `--moxi-popover-width` (460px) wide, at most the window's width, and at most
+ *   `--moxi-popover-height` (`min(70vh, 640px)`) tall, its content scrolling past that.
+ */
+export interface PopoverElement extends HTMLElement {
+  anchor: Element | null;
+  line: Element | null;
+  /** Places it beside its anchor, as the window is now. */
+  place(): void;
+  reveal(): void;
+}
+
+/** The detail of `moxi-popover-close`: Escape, or a press outside the popover and its anchor. */
+export interface PopoverClose {
+  reason: "escape" | "outside";
+}
+
+/**
+ * `<moxi-ui-switch>`, a segmented switch, one choice of a few, defined by this script. Each
+ * `<moxi-ui-segment>` child is one choice, in order, its `value` what it stands for and its
+ * own children its words. It draws what it carries and decides nothing:
+ *
+ * - the segment whose `value` is the switch's `value` is the chosen one, outlined in
+ *   `--moxi-accent`; the others are dim. `label` names the switch, a `radiogroup` to
+ *   assistive tech whose segments are its radios. `disabled` turns the whole switch off.
+ * - a click on another segment, or Space or Enter on it, sends `moxi-switch-change` with
+ *   its `value`, bubbling and crossing shadow roots. The page sets the switch's `value`.
+ * - the switch is one tab stop, the chosen segment, else the first. The arrow keys step the
+ *   choice, wrapping at the ends, and Home and End go to the first and the last: each moves
+ *   the focus and sends the change, as a radio group's keys do.
+ */
+export interface SwitchElement extends HTMLElement {}
+
+/** `<moxi-ui-segment>`, one choice of `<moxi-ui-switch>`; its `value` is listed there. */
+export interface SegmentElement extends HTMLElement {}
+
+/** The detail of `moxi-switch-change`: the picked segment's `value`. */
+export interface SwitchChange {
+  value: string;
+}
+
 declare global {
   interface HTMLElementTagNameMap {
+    "moxi-ui-markdown": MarkdownElement;
+    "moxi-ui-frame": FrameElement;
     "moxi-ui-form": FormElement;
     "moxi-ui-row": RowElement;
     "moxi-ui-rail": RailElement;
     "moxi-ui-mark": MarkElement;
+    "moxi-ui-tabs": TabsElement;
+    "moxi-ui-tab": TabElement;
+    "moxi-ui-meter": MeterElement;
+    "moxi-ui-spark": SparkElement;
+    "moxi-ui-popover": PopoverElement;
+    "moxi-ui-switch": SwitchElement;
+    "moxi-ui-segment": SegmentElement;
   }
+}
+
+/** What a list key does: `next` (`j`), `previous` (`k`), `read` (Enter), `popOut` (`o`),
+ * `find` (`/`) and `close` (Escape). */
+export type ListKey = "next" | "previous" | "read" | "popOut" | "find" | "close";
+
+/** What each list key does on the page; a key with no handler is not taken. */
+export type ListKeyHandlers = Partial<Record<ListKey, () => void>>;
+
+/** The list keys a page has taken: the key line that names them, and `stop()`, which lets
+ * them go. */
+export interface ListKeys {
+  /** The key line for the keys taken, as `j k move, Enter read, o pop out, / find, Esc
+   * close`, leaving out each not taken; empty when none is. */
+  line: string;
+  stop(): void;
+}
+
+/** A toast's one action: its words (`Undo`, `Show`) and what pressing it does. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+/** A toast that is shown: `close()` takes it away at once. */
+export interface ToastHandle {
+  close(): void;
 }
 
 /** The `localStorage` item that holds the session key the sign-in page stored. */
@@ -527,11 +767,11 @@ export async function confirm(module: string, path: string, body: object,
   if (here.gateway) {
     return await gatewayConfirm(here, location.hostname, module, pagePath(module, target), body, {
       post: (path, sent) => gatewayPost(path, sent),
-      ask: (shown, send) => sheetFor().ask({ title, lines, body: shown }, send),
+      ask: async (shown, send) => await sheetFor().ask({ title, lines, body: shown }, send, mayHaveActed),
       desk: (pointer) => sheetFor().ask({ title, lines, body, desk: pointer }),
     });
   }
-  return await sheetFor().ask({ title, lines, body }, async () => {
+  return await sheetFor().ask<ConfirmOutcome>({ title, lines, body }, async () => {
     const value = key();
     if (!value) {
       markSignedOut();
@@ -544,7 +784,63 @@ export async function confirm(module: string, path: string, body: object,
     const answer = await fetched(target, { method: "POST", headers, body: data,
                                            credentials: "same-origin", cache: "no-store" });
     return outcomeOf(answer.status, answer.data);
-  });
+  }, mayHaveActed);
+}
+
+/** A send that failed in the browser: the module may have acted. */
+function mayHaveActed(): ConfirmOutcome {
+  return { outcome: "unknown", text: MAY_HAVE_ACTED };
+}
+
+/** The sheet `confirmRun` shows. */
+export interface RunSheet {
+  /** The sheet's title: what the act does, or the page's name. */
+  title: string;
+  /** Each plain line a paragraph; a run of lines marked `added`, `removed` or `same` is
+   * drawn as one block of a change, each line with its sign. */
+  lines: readonly SheetLine[];
+  /** The confirming button's words (`Replace the file`, `Move in`); `Confirm` when not
+   * given. */
+  label?: string;
+}
+
+/** What `confirmRun` resolves with: `done` with what `run` gave, `cancelled` when the
+ * sheet was closed and `run` never ran, or `desk` on the phone, where nothing ran. */
+export type RunOutcome<T> =
+  | { outcome: "done"; value: T }
+  | { outcome: "cancelled" }
+  | { outcome: "desk"; text: string };
+
+/**
+ * Asks before an act the page runs itself (a page job's start through `api`), in
+ * `<moxi-ui-confirm>`, the sheet `confirm` shows: the title, the lines and Cancel beside
+ * the confirming button. The button runs `run` once and the sheet waits for it, then
+ * closes and resolves `{outcome: "done", value}`; when `run` fails, the sheet closes and
+ * the promise rejects with its error. Cancel and Escape resolve `{outcome: "cancelled"}`
+ * and `run` never runs. On the phone the sheet has no confirming button: it says the act is
+ * done at the desk, and its Close resolves `{outcome: "desk", text}`. It throws a
+ * TypeError for a title that is not a string, lines that are not sheet lines, or a `run`
+ * that is not a function.
+ */
+export async function confirmRun<T>(sheet: RunSheet, run: () => Promise<T>): Promise<RunOutcome<T>> {
+  if (typeof sheet !== "object" || sheet === null || typeof sheet.title !== "string") {
+    throw new TypeError("confirmRun's sheet has a title");
+  }
+  if (!isSheetLines(sheet.lines)) {
+    throw new TypeError("confirmRun's lines are strings or {text, mark} with mark added, removed or same");
+  }
+  if (sheet.label !== undefined && (typeof sheet.label !== "string" || sheet.label === "")) {
+    throw new TypeError("confirmRun's label is words");
+  }
+  if (typeof run !== "function") throw new TypeError("confirmRun runs a function");
+  const element = document.createElement("moxi-ui-confirm");
+  document.body.append(element);
+  const info = { title: sheet.title, lines: [...sheet.lines], label: sheet.label };
+  if (here.gateway) {
+    return await element.ask({ ...info, desk: [DESK_RUN] }) as RunOutcome<T>;
+  }
+  // The sheet resolves only `done`, `cancelled` or `desk` here: `run`'s value is wrapped.
+  return await element.ask<RunOutcome<T>>(info, async () => ({ outcome: "done", value: await run() })) as RunOutcome<T>;
 }
 
 /** One POST of `body` to the gateway's own `path`, with the session key. */
@@ -641,7 +937,8 @@ let showPanel: ((module: string, route: string) => void) | null = null;
 const gate = new Gate(history, () => location.pathname + location.search + location.hash);
 
 /** Shows `module`'s panel at `route` (relative to `/m/<module>/`) in the shell's one
- * document, with a new history entry. While a page holds (`holdLeave`), it asks that page
+ * document, with a new history entry; in the window form, a route of the page shown
+ * stays in that form. While a page holds (`holdLeave`), it asks that page
  * first and moves only when the page says go. */
 export function navigate(module: string, route = ""): void {
   const target = panelTarget(module, route, location.origin);
@@ -650,9 +947,77 @@ export function navigate(module: string, route = ""): void {
       location.assign(target.url);
       return;
     }
-    history.pushState(null, "", target.url);
+    const url = inWindowOf(module) ? windowPath(target.url) : target.url;
+    history.pushState(null, "", url);
     showPanel(module, target.route);
   });
+}
+
+/** Whether the window form shows `module`'s page. */
+function inWindowOf(module: string): boolean {
+  const at = where(location.pathname);
+  return at !== null && at.windowed && at.module === module;
+}
+
+/**
+ * Whether the page is shown in the shell's window form, which a pop-out opens at
+ * `/w/<module>/<route>`: the page alone under one line naming it and the item it reads,
+ * with `Back into the page`. The page shows the route as it would at `/m/<module>/`; in
+ * the window form `navigate` within the page and `setAddress` keep the form. A page
+ * hides its pop-out there.
+ */
+export function inWindow(): boolean {
+  return where(location.pathname)?.windowed === true;
+}
+
+/**
+ * Takes the list keys on the document, each calling the page's handler in `on`: `j` and
+ * `k` walk the list, Enter reads (unless the focus is on a button or link, which Enter
+ * presses), `o` pops out, `/` goes to find and Escape closes. They are quiet while a field
+ * is typed in, where Escape leaves the field, while the kit's dialog is open, where
+ * Escape closes the dialog alone, while the shell's band of pages is open, where Escape
+ * closes the band alone, and while a `<moxi-ui-popover>` shows, where Escape is the
+ * popover's alone; a key with Ctrl, Meta or Alt stays the browser's. On
+ * the phone, through the gateway, and in the window form no key is taken and the line is
+ * empty. Call `stop()` in `disconnectedCallback`.
+ */
+export function listKeys(on: ListKeyHandlers): ListKeys {
+  if (here.gateway || inWindow()) return { line: "", stop: () => {} };
+  return startKeys(on);
+}
+
+/**
+ * Shows a toast at the window's bottom left saying `text` (each run between backticks
+ * drawn as code), with `action` when given: one button with the action's words, which
+ * runs its `run` once and takes the toast away. Toasts stack upward, the newest at the
+ * bottom, at most three; a fourth sends the oldest away. Each leaves on its own timer,
+ * six seconds from when it shows, and stays while the pointer is over it or the focus is
+ * in it. A page may raise one at any time, not only after the user's own act. Gives the
+ * toast's handle. Throws a TypeError for empty text or an action without words or `run`.
+ */
+export function toast(text: string, action?: ToastAction): ToastHandle {
+  if (typeof text !== "string" || text.trim() === "") throw new TypeError("a toast says something");
+  if (action !== undefined) {
+    if (typeof action !== "object" || action === null || !isActionLabel(action.label)) {
+      throw new TypeError("a toast's action has its words in label");
+    }
+    if (typeof action.run !== "function") throw new TypeError("a toast's action has its handler in run");
+  }
+  return showToast(text, action ?? null);
+}
+
+/**
+ * Opens `module`'s `route` (relative to `/m/<module>/`) in its own window, in the shell's
+ * window form, and gives that window, or null when the browser opened none. Popping out
+ * the same route again comes back to its window. On the phone, through the gateway, it
+ * opens nothing and gives null: the pop-out is the desk's. Throws a TypeError for a
+ * route that leaves `/m/<module>/`.
+ */
+export function popOut(module: string, route = ""): Window | null {
+  const target = panelTarget(module, route, location.origin);
+  if (here.gateway) return null;
+  return window.open(windowPath(target.url), windowName(module, target.route),
+                     `popup,width=${POP_OUT_WIDTH_PX},height=${POP_OUT_HEIGHT_PX}`);
 }
 
 /**
@@ -669,8 +1034,9 @@ export function holdLeave(ask: (go: () => void) => void): () => void {
 }
 
 /**
- * Writes the page's own address, `route` relative to `/m/<module>/`, in place of the
- * current history entry, keeping its state, so Back leaves the page. The shell takes the
+ * Writes the page's own address, `route` relative to `/m/<module>/` (`/w/<module>/` in
+ * the window form), in place of the current history entry, keeping its state, so Back
+ * leaves the page. The shell takes the
  * page as still the one placed: it neither draws it again nor asks it. Throws a TypeError
  * for a module whose panel is not the one shown, or a route that leaves `/m/<module>/`.
  */
@@ -679,7 +1045,7 @@ export function setAddress(module: string, route = ""): void {
   if (where(location.pathname)?.module !== module) {
     throw new TypeError(`setAddress writes the shown panel's own address, and ${module}'s panel is not shown`);
   }
-  gate.setAddress(target.url);
+  gate.setAddress(inWindowOf(module) ? windowPath(target.url) : target.url);
 }
 
 /** Sets the shell document's theme mode and, when `name` is given, its theme, until the
@@ -772,8 +1138,21 @@ defineForm(installed);
 defineConfirm();
 defineRow();
 defineRail();
+defineFrame();
+defineMarkdown();
+defineTabs();
+defineMeter();
+defineSpark();
+definePopover();
+defineSwitch();
 push.start();
 if (here.gateway) registerWorker();
+// `Back into the page` in a pop-out this window opened shows that route here.
+addEventListener("message", (event) => {
+  if (event.origin !== location.origin) return;
+  const back = readBackInto(event.data);
+  if (back !== null) navigate(back.module, back.route);
+});
 addEventListener("storage", (event) => {
   // A sign-in in another tab of this browser stores a new key.
   if (event.key === KEY_STORAGE && event.newValue) {

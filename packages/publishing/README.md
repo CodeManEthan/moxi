@@ -448,7 +448,8 @@ version V:
 1. **shape**: the tag is annotated and peels, through tag objects only, to C; D is a
    member at C and V is its `project.version` there;
 2. **changelog**: D's `CHANGELOG.md` at C has `## V (YYYY-MM-DD)` as its first version
-   heading;
+   heading, and no other heading names V (a merge can leave it twice, and the release
+   notes carry only the first);
 3. **main and green**: C is on the first-parent line of main, and GitHub has a run of
    `check-workflow` from a push to main at C in which `check-job` and every `full-jobs`
    job concluded `success` (see [The jobs on other systems](#the-jobs-on-other-systems));
@@ -494,9 +495,11 @@ release sets the version. `moxi publishing bump PACKAGE... [--part patch|minor|m
 unstaged: each package's `[project] version` goes to the next one; its CHANGELOG's
 `## Unreleased` heading becomes `## <version> (<today>)` under a new empty `## Unreleased`;
 each README link into the repository moves from the old release tag to the new one; then
-`uv lock` runs. It refuses, changing nothing, a CHANGELOG with no `## Unreleased` heading,
-and a requirement another package places on a bumped one (a ceiling such as `<0.2`) that
-admits the old version but not the new; change that requirement in the same commit.
+`uv lock` runs. It refuses, changing nothing, a CHANGELOG with no `## Unreleased` heading
+or with more than one (a merge can leave two, when both sides opened the section; join
+them), and a requirement another package places on a bumped one (a ceiling such as
+`<0.2`) that admits the old version but not the new; change that requirement in the same
+commit.
 
 ### Making a release tag
 
@@ -703,7 +706,7 @@ that run.
 
 | rule | applies to | shape |
 |---|---|---|
-| `session-link` | messages, files | a Claude Code session URL |
+| `session-link` | messages, files | a harness session URL: a Claude Code session, a Codex cloud task (`chatgpt.com`, then `/codex/tasks/` and an id), a Grok share (`grok.com` or a host under it, then `/share/` and an id), an OpenCode share (`opncd.ai`, then `/s/` and an id); Muse has none |
 | `session-pointer` | messages, files | 8 or more hex digits, `@`, an ISO date |
 | `message-id` | messages | `comms:` and digits, `msg` and digits, or 12 or more digits |
 | `quoted-ruling` | messages | a ruling tag on a line that also holds a quoted passage |

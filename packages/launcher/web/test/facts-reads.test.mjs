@@ -7,13 +7,12 @@ const UP = { state: "up", detail: null };
 const entry = (request) => ({
   request_id: request, harness: "claude", session_id: `${request}-sid`, name: request, identity: null,
   where: { target: "headless", slot: null, project_key: "proj", folder: "proj" }, started_at: "2026-11-19T18:00:00Z",
-  cache: null, waits: null, covered: false, coverable: null, activity: null,
+  cache: null, waits: null, covered: false, activity: null,
 });
 const runningOf = (...requests) => ({ ...UP, count: requests.length, sessions: requests.map(entry) });
 const ANSWERS = {
   "api/running": runningOf("r1"),
   "api/presets": { ...UP, presets: [], problems: [] },
-  "api/catalog": { ...UP, harnesses: [] },
   "api/last?project=proj": { ...UP, at: "2026-11-19T18:45:00Z", harness: "claude", values: [] },
   "api/name?project=proj": { ...UP, name: "proj-x", template: "<project>-x", from: "project", project: "proj",
                              refused: null, save: null },
@@ -65,10 +64,10 @@ function started(answers = {}, open = "proj") {
   return { shell, reads, changes: () => changes };
 }
 
-test("started, it reads the three routes and the opened project's two, follows `running` and reads every 30 s", async () => {
+test("started, it reads the two routes and the opened project's two, follows `running` and reads every 30 s", async () => {
   const { shell, reads } = started();
   await settle();
-  assert.deepEqual(shell.asked.sort(), ["api/catalog", "api/last?project=proj", "api/name?project=proj",
+  assert.deepEqual(shell.asked.sort(), ["api/last?project=proj", "api/name?project=proj",
                                         "api/presets", "api/running"]);
   assert.deepEqual(shell.topics.map((sub) => sub.topic), [RUNNING_TOPIC]);
   assert.equal(RUNNING_TOPIC, "running");
@@ -77,7 +76,6 @@ test("started, it reads the three routes and the opened project's two, follows `
   const got = reads.reads();
   assert.equal(got.running.sessions.length, 1);
   assert.equal(got.presets.state, "up");
-  assert.equal(got.catalog.state, "up");
   assert.equal(got.last.at, "2026-11-19T18:45:00Z");
   assert.equal(got.name.name, "proj-x");
 });
@@ -85,18 +83,18 @@ test("started, it reads the three routes and the opened project's two, follows `
 test("with no project opened it reads neither `/api/last` nor `/api/name`", async () => {
   const { shell, reads } = started({}, null);
   await settle();
-  assert.deepEqual(shell.asked.sort(), ["api/catalog", "api/presets", "api/running"]);
+  assert.deepEqual(shell.asked.sort(), ["api/presets", "api/running"]);
   assert.equal(reads.reads().last, null);
   assert.equal(reads.reads().name, null);
 });
 
-test("each 30 s tick reads all five routes again", async () => {
+test("each 30 s tick reads all four routes again", async () => {
   const { shell } = started();
   await settle();
   shell.asked.length = 0;
   shell.timers[0].fn();
   await settle();
-  assert.deepEqual(shell.asked.sort(), ["api/catalog", "api/last?project=proj", "api/name?project=proj",
+  assert.deepEqual(shell.asked.sort(), ["api/last?project=proj", "api/name?project=proj",
                                         "api/presets", "api/running"]);
 });
 
@@ -147,7 +145,7 @@ test("a failed read drops that route's value, and only it; the next good read pu
   await settle();
   const got = reads.reads();
   assert.equal(got.presets, null);
-  assert.ok(got.running !== null && got.catalog !== null && got.last !== null && got.name !== null);
+  assert.ok(got.running !== null && got.last !== null && got.name !== null);
   shell.answers["api/presets"] = ANSWERS["api/presets"];
   shell.timers[0].fn();
   await settle();
@@ -156,12 +154,11 @@ test("a failed read drops that route's value, and only it; the next good read pu
 
 test("an answer whose `state` isn't `up` drops the route's value; so does a 404 or an answer that won't read", async () => {
   const { reads } = started({ "api/running": { state: "error", detail: "x", count: 0, sessions: [] },
-                              "api/catalog": 404, "api/last?project=proj": { nonsense: true },
+                              "api/presets": 404, "api/last?project=proj": { nonsense: true },
                               "api/name?project=proj": { state: "error", detail: "x" } });
   await settle();
   const got = reads.reads();
-  assert.deepEqual([got.running, got.catalog, got.last, got.name], [null, null, null, null]);
-  assert.notEqual(got.presets, null);
+  assert.deepEqual([got.running, got.presets, got.last, got.name], [null, null, null, null]);
 });
 
 test("paused, it stops the topic and the timer and keeps its values; started again it reads once more", async () => {
@@ -178,7 +175,7 @@ test("paused, it stops the topic and the timer and keeps its values; started aga
   assert.deepEqual(shell.asked, []);
   reads.start();
   await settle();
-  assert.deepEqual(shell.asked.sort(), ["api/catalog", "api/last?project=other", "api/name?project=other",
+  assert.deepEqual(shell.asked.sort(), ["api/last?project=other", "api/name?project=other",
                                         "api/presets", "api/running"]);
   assert.deepEqual(shell.topics.map((sub) => sub.live), [false, true]);
 });
@@ -202,12 +199,12 @@ test("closed, it stops everything and a later answer changes nothing", async () 
 
 test("`read` stays false until a read has finished", async () => {
   const shell = fakeShell();
-  for (const path of ["api/running", "api/presets", "api/catalog"]) shell.hold(path);
+  for (const path of ["api/running", "api/presets"]) shell.hold(path);
   const reads = new FactsReads(shell, () => {});
   reads.start();
   await settle();
   assert.equal(reads.read, false);
-  shell.release("api/catalog", ANSWERS["api/catalog"]);
+  shell.release("api/presets", ANSWERS["api/presets"]);
   await settle();
   assert.equal(reads.read, true);
 });

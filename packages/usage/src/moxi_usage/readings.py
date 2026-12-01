@@ -14,7 +14,10 @@ A reading is one window of one harness's report, one row:
   duration is not known; a Codex window with no duration is not stored.
 * `slot`: the harness's own name for the slot (`primary`, `five_hour`, ...), kept for
   display only.
-* `used_percent` (0-100), `resets_at` and `observed_at` (epoch seconds).
+* `used_percent` (0-100), `resets_at` and `observed_at` (epoch seconds, when the figures
+  were first read).
+* `seen_at` (epoch seconds): when those figures were last reported. NULL means the same
+  as `observed_at`.
 * `source`: `rollout`, `app-server` or `session-usage`.
 * `session_id`, `plan_type`, and `extra` (JSON text of whatever else the reading said).
 
@@ -30,11 +33,13 @@ The write path:
   `limits()` call it.
 * `add_claude(rate_limits, *, observed_at, session_id, now, env=None)` stores one
   `$.session.usage()` result's `rateLimits`, unless it is identical to the session's
-  previous one.
+  previous one. A repeat stores nothing and moves `seen_at` on that session's newest
+  rows to the later of its old value and the repeat's time.
 * `prune(*, now, env=None)` deletes readings older than the history cap.
 
 A reading older than the history cap is never stored, and a reading stored once is never
-stored again: each write returns the number of new rows.
+stored again: each write returns the number of new rows. A Claude result that repeats
+its session's previous figures still returns 0, and moves `seen_at` forward.
 """
 
 from __future__ import annotations
@@ -97,10 +102,11 @@ STEPS: Sequence[str] = (
                   coalesce(session_id, ''));
     CREATE TABLE meta (key TEXT PRIMARY KEY, value REAL);
     """,
+    "ALTER TABLE readings ADD COLUMN seen_at REAL",
 )
 
 _COLUMNS = ("harness", "limit_id", "window_minutes", "slot", "used_percent", "resets_at",
-            "observed_at", "source", "session_id", "plan_type", "extra")
+            "observed_at", "source", "session_id", "plan_type", "extra", "seen_at")
 _INSERT = (f"INSERT OR IGNORE INTO readings ({', '.join(_COLUMNS)}) "
            f"VALUES ({', '.join('?' * len(_COLUMNS))})")
 
@@ -119,6 +125,7 @@ class Reading(NamedTuple):
     session_id: str | None = None
     plan_type: str | None = None
     extra: str | None = None
+    seen_at: float | None = None
 
     @property
     def window(self) -> tuple[str, str, int | None]:
@@ -190,7 +197,9 @@ def add_claude(rate_limits: Any, *, observed_at: float, session_id: str | None,
     by session `session_id`, and return how many rows are new.
 
     A result identical to the session's previous stored one is not stored again, so a
-    session that reports the same numbers each turn adds nothing.
+    session that reports the same numbers each turn adds no row. `seen_at` on that
+    session's newest rows becomes the later of its old value and this result's
+    `observed_at`.
     """
     found = claude_readings(rate_limits, observed_at=observed_at, session_id=session_id)
     if not found:
@@ -204,6 +213,7 @@ def add_claude(rate_limits: Any, *, observed_at: float, session_id: str | None,
     try:
         with transaction(conn):
             if _same_as_before(conn, found, session_id):
+                _note_seen(conn, session_id, observed_at)
                 return 0
             return _insert(conn, found)
     finally:
@@ -298,6 +308,19 @@ def _fill_reset(conn: sqlite3.Connection, reading: Reading) -> Reading:
         (reading.harness, reading.limit_id, reading.window_minutes, reading.observed_at,
          reading.observed_at)).fetchone()
     return reading if row is None else reading._replace(resets_at=row[0])
+
+
+def _note_seen(conn: sqlite3.Connection, session_id: str | None, observed_at: float) -> None:
+    """Move the session's newest Claude rows' last-report time up to `observed_at`.
+
+    An earlier repeat leaves `seen_at` where it is. A row that has never been reported
+    again takes `observed_at` as its old value.
+    """
+    conn.execute(
+        "UPDATE readings SET seen_at = max(coalesce(seen_at, observed_at), ?) "
+        "WHERE harness = ? AND session_id IS ? AND observed_at = ("
+        "SELECT max(observed_at) FROM readings WHERE harness = ? AND session_id IS ?)",
+        (observed_at, CLAUDE, session_id, CLAUDE, session_id))
 
 
 def _same_as_before(conn: sqlite3.Connection, found: list[Reading],

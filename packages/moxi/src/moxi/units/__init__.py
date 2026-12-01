@@ -8,6 +8,11 @@ file it did not mark unless told to move it aside (`replace=True`).
     backend()                      the supervisor here: "systemd", "launchd", "schtasks", None
     home_tag()                     the tag in this home's unit names (None: the default home)
     unit_env(module)               the variables the module's units are written with
+    recorded_path()                the PATH units are written with, from the terminal record
+    path_source()                  who gives this home's units their PATH (None: Moxi writes it,
+                                   from recorded_path)
+    search_path(module, name, kind="daemon")
+                                   the PATH a written unit starts with (`SearchPath`)
     ids(module, name, kind="daemon")
                                    the supervisor's ids for one unit, with this home's tag
     declarations(module)           the module's merged declarations (`Declarations`)
@@ -70,19 +75,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from . import _backend
+from . import _apply, _backend
 from ._act import disable, enable, restart, resume, start, stop
 from ._apply import apply, apply_held, core_lock, remove
 from ._backend import Backend, backend
 from ._declare import UNITS_FROM_SECONDS, declarations, digest, switch_problem
 from ._home import unit_env, home_tag
+from ._path import NOT_INSTALLED, NO_SUPERVISOR, recorded_path
 from ._fence import TASK_REFS_ENV
 from ._plan import plan
 from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Stopped, UnitChange,
-    UnitState, Wrapped)
+    PathSource, SearchPath, TakenPath, UnitState, Wrapped)
 from ._wrap import unwrap, wrap, wraps
 
 
@@ -105,6 +111,31 @@ def ids(module: str, name: str, kind: str = "daemon") -> tuple[str, ...]:
     if impl is None:
         return ()
     return tuple(impl.ids(module, name, kind))
+
+
+def path_source() -> PathSource | None:
+    """Who gives this home's units their PATH; None where Moxi writes the recorded PATH.
+
+    None also means there is no backend, or this moxi has no writer for it.
+    """
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError:
+        return None
+    return None if impl is None else impl.path_source()
+
+
+def search_path(module: str, name: str, kind: str = "daemon", *, runner=None) -> SearchPath:
+    """The PATH a written unit starts with, read without starting anything."""
+    if kind not in ("daemon", "timer"):
+        raise ValueError(f"kind is {kind!r}, not daemon or timer")
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError:
+        impl = None
+    if impl is None:
+        return SearchPath(None, "", NO_SUPERVISOR)
+    return impl.search_path(module, name, kind, _apply.fence(impl, runner))
 
 
 def switched_daemons(module: str, key: str) -> list[str] | DeclarationError:
@@ -244,10 +275,11 @@ def apply_switch(module: str, key: str, *, runner=None,
 
 
 __all__ = [
-    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Registered", "Stopped",
+    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "PathSource", "Registered",
+    "SearchPath", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "digest", "disable",
-    "enable", "unit_env", "home_tag", "ids", "last_runs", "plan", "register_task", "remove",
-    "remove_task", "restart",
+    "enable", "unit_env", "home_tag", "ids", "last_runs", "path_source", "plan", "recorded_path",
+    "register_task", "remove", "remove_task", "restart", "search_path",
     "resume", "start", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps"]

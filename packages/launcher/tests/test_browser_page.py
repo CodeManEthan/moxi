@@ -2,10 +2,11 @@
 launcher's real page server: the contract check on the panel and both components, a red
 session in the error colour, a session's state followed through a clear, the sessions
 block on the panel, the 360 px width check, the launch form filled from a preset and what
-an emptied field leaves out, a headless launch whose row arrives by push, a refusal met
-before a launch's row, a past terminal session's command to resume, with the brief typed
-beside it, and a press just after a topic value, which waits for the past sessions to be
-read again.
+an emptied field leaves out, a plain harness's rows it can't carry drawn off, what a
+launch takes out of the harness's environment, a headless launch whose row arrives by
+push, a refusal met before a launch's row, a past terminal session's command to resume,
+with the brief typed beside it, and a press just after a topic value, which waits for the
+past sessions to be read again.
 
 The shell runs with a fake `claude` first on its `PATH`, which prints a line and exits, so
 a launch from the panel runs that and nothing else. Every test seeds rows of its own in
@@ -24,7 +25,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets, targets
+from moxi_launcher import presets, queue_store, targets
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
@@ -69,12 +70,36 @@ def fill_launch(panel, **values: str) -> None:
     form.locator("button.submit").click()
 
 
+def seed_command(shell, job_id: str) -> None:
+    """One waiting command job in the page server's isolated launch log."""
+    with kit.launch_log(shell) as conn:
+        queue_store.add(conn, job_id=job_id, by="ann", work="command",
+                        harness="command", chain=job_id, notify="lead", cwd="/work/page",
+                        brief="", settings={"command": True,
+                                             "argv": [sys.executable, "command.py", "check"],
+                                             "cwd": "/work/page", "one_per": "repo"})
+
+
 # --- the contract ---------------------------------------------------------------------------
 
 def test_the_panel_keeps_the_contract(ui_shell, ui_page, ui_component_check):
     check = ui_component_check(ui_page, "launcher", "page")
     assert check.element == "moxi-launcher-page"
     assert any(url.endswith("/m/launcher/api/catalog") for url in check.requests), check.requests
+
+
+def test_command_jobs_show_as_command_on_the_page_and_home_component(
+        ui_shell, ui_page, ui_component_check):
+    seed_command(ui_shell, "page-command")
+    panel = kit.open_panel(ui_page)
+    row = panel.locator('[data-part="queue"] moxi-launcher-queue li[data-job="page-command"]')
+    expect(row).to_have_attribute("data-harness", "command")
+    expect(row.locator(".kind")).to_contain_text("command")
+    expect(row.locator(".kind")).to_contain_text("command.py")
+    check = ui_component_check(ui_page, "launcher", "queue", keep=True)
+    home_row = check.locator.locator('li[data-job="page-command"]')
+    expect(home_row).to_have_attribute("data-harness", "command")
+    expect(home_row.locator(".kind")).to_contain_text("command")
 
 
 def test_the_sessions_block_keeps_the_contract_and_shows_red_in_the_error_colour(
@@ -325,6 +350,41 @@ def test_changing_the_harness_keeps_an_edit_to_a_launcher_row(ui_shell, ui_page,
     expect(shown.locator(".refused")).to_have_count(0)
     expect(shown.locator('[data-copy="preview"]')).to_contain_text(f"--cwd={other}")
     expect(shown.locator('[data-copy="preview"]')).to_contain_text("--harness=codex")
+
+
+def test_a_plain_harness_draws_the_rows_it_cant_carry_off_with_why(ui_shell, ui_page):
+    panel = kit.open_panel(ui_page)
+    form = panel.locator("moxi-ui-form")
+    kit.control(form, "harness").select_option("grok")
+    expect(form.locator('[data-control="subagents"]')).to_be_attached()
+    for name in ("identity", "scope", "posture", "instructions", "instructions_file"):
+        field = form.locator(f'.field[data-name="{name}"]')
+        expect(field).to_have_class(re.compile(r"\boff\b"))
+        expect(field.locator(".off-line")).to_have_text(re.compile("^grok launches take no "))
+    # Claude takes them: its instructions are open to type in.
+    kit.control(form, "harness").select_option("claude")
+    instructions = form.locator('.field[data-name="instructions"]')
+    expect(instructions).not_to_have_class(re.compile(r"\boff\b"))
+    expect(instructions.locator(".off-line")).to_have_count(0)
+
+
+def test_the_preview_names_what_a_launch_takes_out_of_the_harness_env(
+        ui_shell, ui_page, tmp_path):
+    panel = kit.open_panel(ui_page)
+    form = panel.locator("moxi-ui-form")
+    kit.control(form, "harness").select_option("grok")
+    expect(form.locator('[data-control="subagents"]')).to_be_attached()
+    fill_launch(panel, cwd=str(tmp_path), target="terminal")
+    shown = panel.locator('[data-part="preview"]')
+    expect(shown.locator('[data-field="argv"]')).to_contain_text("grok")
+    removes = shown.locator('[data-line="removes"]')
+    expect(removes).to_have_text("Taken out of its environment: GROK_SANDBOX")
+    kit.assert_colour(removes, "text-dim")
+    # A Claude launch takes nothing out, and the line is not drawn.
+    kit.control(form, "harness").select_option("claude")
+    fill_launch(panel, cwd=str(tmp_path), target="terminal")
+    expect(shown.locator('[data-field="argv"]')).to_contain_text("claude")
+    expect(shown.locator('[data-line="removes"]')).to_have_count(0)
 
 
 def test_a_withheld_brief_shows_its_note_and_keep_box_and_unticked_is_left_out(

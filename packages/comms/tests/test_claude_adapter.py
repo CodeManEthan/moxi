@@ -40,6 +40,7 @@ from turns_endpoint import (CLAUDE, FakeEndpoint, drop, gone, hold, late, lose, 
 import moxi_turns
 from moxi_comms import api, owed, paths
 from moxi_comms.adapters.claude_adapter import ClaudeAdapter
+from fake_turns import FakeSession
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="the test endpoint serves on moxi.ipc, whose named "
@@ -210,6 +211,28 @@ def test_a_bound_name_with_its_endpoint_reads_live(rig, adapter, endpoints):
     assert code == 0 and "no turns endpoint" not in out, out
 
 
+def test_the_look_ignores_an_ancestor_session_until_the_claude_endpoint_appears(
+        bare_adapter):
+    ancestor = FakeSession("ancestor")
+    own = FakeSession(SESSION)
+    own.dir = "own-endpoint"
+    calls = []
+
+    class Turns:
+        TurnsError = moxi_turns.TurnsError
+
+        @staticmethod
+        def find(**kwargs):
+            calls.append(kwargs)
+            if "pid" in kwargs:
+                return ancestor
+            return None if len(calls) < 3 else own
+
+    a = bare_adapter(turns=Turns())
+    assert wait_until(lambda: a.session is own)
+    assert calls[:3] == [{"harness_pid": os.getpid()}] * 3
+
+
 # --------------------------------------------------------------------------- delivery
 
 def test_an_answered_turn_settles_the_digest_handled_and_moves_the_cursor(
@@ -362,13 +385,18 @@ def test_the_endpoint_going_away_settles_a_digest_not_started_and_the_adapter_lo
 
 def _lose_first(ep, did):
     """The delivery's own wait reads `Lost` before the watch hears `session.gone`, as
-    the old endpoint's `stop()` settles it at SIGTERM."""
+    the old endpoint's `stop()` settles it at SIGTERM. The endpoint is ending, so the
+    adapter's next look does not find it again."""
+    ep.withdraw()
     ep.settle(did, {"kind": "lost", "reason": "the endpoint is stopping"})
 
 
 def _gone_first(ep, did):
-    """The watch hears `session.gone` before the delivery's wait reads its value."""
+    """The watch hears `session.gone` before the delivery's wait reads its value. The
+    endpoint is ending, as one that sent `session.gone` always is, so the adapter's
+    next look does not find it again."""
     with ep._lock:
+        ep.withdraw()
         ep._emit("session.gone", {"reason": "a plugin reload"})
 
 
