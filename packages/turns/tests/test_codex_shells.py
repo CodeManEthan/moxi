@@ -48,7 +48,12 @@ def terminal_host(turns_env, entries, *, resume=None):
         def call(self, method, params=None, timeout=None):
             if method == "thread/backgroundTerminals/list":
                 self.calls.append((method, params))
-                return {"data": list(harness.terminal_entries), "nextCursor": None}
+                data = list(harness.terminal_entries)
+                answered = getattr(harness, "terminals_answered", None)
+                if answered is not None:
+                    harness.terminals_answered = None
+                    answered(self)
+                return {"data": data, "nextCursor": None}
             return super().call(method, params, timeout)
 
     def clients(**kwargs):
@@ -202,6 +207,28 @@ def test_a_later_terminal_list_drops_buffers_a_failed_seed_left(turns_env):
             {"id": "p1", "tail": "after\n", "tail_cut": True,
              "tail_at": entries[0]["tail_at"]},
         ]
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_start_after_the_later_list_snapshot_survives_its_reconcile(turns_env):
+    session, endpoint, harness, made = terminal_host(turns_env, [])
+    try:
+        command(made[0], "started", "p1", "i1")
+        command(made[0], "started", "p2", "i2")
+        harness.terminal_entries = unreadable_entries()
+        made[0].close()
+        harness._connect()
+
+        # The list is built before p3 starts; its start is read before the reconcile.
+        harness.terminal_entries = [{"processId": "p1", "itemId": "i1"}]
+        harness.terminals_answered = lambda client: command(client, "started", "p3", "i3")
+        assert [entry.id for entry in session.agents().entries] == ["p1"]
+        delta(made[1], "i3", "new1\n")
+        entries = session.shells()["entries"]
+        assert [entry["id"] for entry in entries] == ["p1", "p3"]
+        assert entries[1] == {"id": "p3", "tail": "new1\n", "tail_cut": False,
+                              "tail_at": entries[1]["tail_at"]}
     finally:
         end_endpoint(endpoint)
 

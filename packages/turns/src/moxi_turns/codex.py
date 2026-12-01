@@ -412,6 +412,9 @@ class CodexHarness(Harness):
         #: True after a reconnect whose terminal seed could not be read, until a
         #: whole terminal list reconciles the buffers the gap left unreconciled.
         self._shells_needs_reconcile = False
+        #: The process ids whose buffers or joins predate that gap: the only ones
+        #: that reconcile may drop, since a start seen since is the host's own.
+        self._shells_in_doubt: set[str] = set()
 
     def attach(self, endpoint) -> None:
         super().attach(endpoint)
@@ -1301,6 +1304,7 @@ class CodexHarness(Harness):
             self._dropped_shell_items.clear()
             self._shells_complete = True
             self._shells_needs_reconcile = False
+            self._shells_in_doubt.clear()
             self._shells_session_id = thread_id
 
     def _remember_terminal_entries(
@@ -1320,6 +1324,8 @@ class CodexHarness(Harness):
                 buffer.tail_cut = True
                 buffer.tail_at = None
                 buffer.aligned = False
+            self._shells_in_doubt |= set(self._live_shells)
+            self._shells_in_doubt |= set(self._shell_items.values())
             self._shells_needs_reconcile = True
 
     def _reconcile_terminal_entries(
@@ -1327,13 +1333,22 @@ class CodexHarness(Harness):
             clear_kept: bool = True) -> None:
         """Re-seed live terminal joins and buffers after a connection gap. A
         kept buffer restarts at the next whole line after the gap, unless its
-        tail already restarts there and only its membership is in doubt."""
+        tail already restarts there and only its membership is in doubt. Then
+        only a buffer or join from before the gap is dropped when the list
+        leaves it out: one started since may be newer than the list."""
         with self._lock:
             listed = {process_id: item_id for process_id, item_id in entries}
             old_items = dict(self._shell_items)
+            in_doubt = None if clear_kept else self._shells_in_doubt
+
+            def doubted(process_id: str) -> bool:
+                return in_doubt is None or process_id in in_doubt
+
             for process_id in list(self._live_shells):
                 buffer = self._live_shells[process_id]
                 if process_id not in listed:
+                    if not doubted(process_id):
+                        continue
                     self._live_shells.pop(process_id)
                     continue
                 item_id = listed[process_id]
@@ -1347,6 +1362,9 @@ class CodexHarness(Harness):
             self._shell_items = {
                 item_id: process_id for process_id, item_id in entries if item_id
             }
+            for item_id, process_id in old_items.items():
+                if not doubted(process_id):
+                    self._shell_items.setdefault(item_id, process_id)
             for process_id, buffer in self._live_shells.items():
                 self._shell_items.setdefault(buffer.item_id, process_id)
             self._dropped_shell_items = {
@@ -1354,6 +1372,7 @@ class CodexHarness(Harness):
                 if old_items.get(item_id) in listed or item_id in self._shell_items
             }
             self._shells_needs_reconcile = False
+            self._shells_in_doubt = set()
 
     def _new_shell_buffer(self, process_id: str, item_id: str, *, cut: bool) -> None:
         old = self._live_shells.pop(process_id, None)
@@ -1422,6 +1441,7 @@ class CodexHarness(Harness):
                 if not isinstance(process_id, (str, int)) or isinstance(process_id, bool):
                     return
                 process_id = str(process_id)
+                self._shells_in_doubt.discard(process_id)
                 self._dropped_shell_items.discard(item_id)
                 self._shell_items[item_id] = process_id
                 self._new_shell_buffer(process_id, item_id, cut=False)
