@@ -771,10 +771,11 @@ class Ran:
     lines: list = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return {"name": self.name, "state": self.state, "repo": self.repo,
-                "url": self.url, "files": self.files,
-                "left_out": [{"path": p, "rule": r} for p, r in self.left_out],
-                "history": self.history, "commit": self.commit, "line": self.line}
+        out = dict(self.__dict__)
+        for key in ("reason", "pushed", "committer_ran", "lines"):
+            del out[key]
+        out["left_out"] = [{"path": p, "rule": r} for p, r in self.left_out]
+        return out
 
 
 def export_spec(row, settings, *, push: bool = True):
