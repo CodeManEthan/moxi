@@ -6910,9 +6910,9 @@ ui	packages/ui/src/moxi_ui/gateway/passkeys.py	assertion_parts	name	err	exc
 ui	packages/ui/src/moxi_ui/gateway/passkeys.py	from_b64url	name	err	exc
 ui	packages/ui/src/moxi_ui/gateway/passkeys.py	verify_assertion	name	err	exc
 ui	packages/ui/src/moxi_ui/gateway/passkeys.py	verify_creation	name	err	exc
+ui	packages/ui/src/moxi_ui/gateway/router.py	"data-gateway-acts": "on" if mount.mounted else "off"}	keep	mounted	mounted
 ui	packages/ui/src/moxi_ui/gateway/router.py	-	name	_refused	_on_refused
 ui	packages/ui/src/moxi_ui/gateway/router.py	GatewayRouter._read	name	err	exc
-ui	packages/ui/src/moxi_ui/gateway/router.py	attributes = b' data-gateway="on" data-gateway-acts="%s"' % (b"on" if mount.mounted else b"off")	keep	mounted	mounted
 ui	packages/ui/src/moxi_ui/gateway/router.py	entry = self.table().find(method, raw)	keep	find	find
 ui	packages/ui/src/moxi_ui/gateway/router.py	if not mount.mounted and mount.reason:	keep	mounted	mounted
 ui	packages/ui/src/moxi_ui/gateway/router.py	mark	name	marked	on_marked
@@ -7117,6 +7117,7 @@ ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows.backup", "value": "true"}],	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	assert shell.moxi("config", "set", "fixture", "limit", "7").returncode == 0	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	assert shell.moxi("config", "set", "fixture", "rows.spare", "false").returncode == 0	keep	set	set
+ui	packages/ui/tests/test_browser_settings.py	done = shell.moxi("config", "set", "moxi", f"time.{key}", value)	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	test_a_typing_slip_is_caught_before_any_request	name	folder	folder_control
 ui	packages/ui/tests/test_browser_settings.py	test_a_typing_slip_is_caught_before_any_request	name	folder_control	path_control
 ui	packages/ui/tests/test_browser_settings.py	assert shell.moxi("config", "set", "fixture", "limit", "12").returncode == 0	keep	set	set

@@ -6,6 +6,30 @@
   person's key or press moved that focus. A page that focuses itself as it arrives, such
   as Home's launch box taking the caret, no longer closes a band opened in Home's first
   moments; a Tab or a press out of the band still closes it.
+- Pages show times by the core's time settings. The shell's document carries
+  `data-time-zone` and `data-clock` on its root, the zone and clock `moxi.times.read()`
+  gives each time it is served, and the gateway's document carries them beside its own
+  attributes. A shell run in the foreground by `moxi ui serve` shows them by the
+  settings too, whatever `TZ` that command's environment holds. `/m/ui/client.js` exports `times` (`clock`, `near`, `moment`, `day`,
+  `date`, `timeOfDay`, `parseTimeOfDay`), which reads them at each call, `timesFor({zone,
+  clock})` for a model's test, and `duration`, with the `Times`, `TimeAt`,
+  `TimeSettings` and `TimeSpan` types in `client.d.ts`. The forms are the core's, held to
+  the core's `time_cases.json` by ui's Node test; a zone the browser doesn't know, or none
+  on the root, is shown in the browser's own zone.
+- `GET /m/ui/api/times` gives `{"zone", "clock"}` as the shell resolves them now. When
+  Settings saves a core `time.*` key it reads the route and sets the root's two
+  attributes, so the tab's times follow at their next drawing.
+- `document.body()` and `document.root()` take the root's extra attributes, each
+  `data-<words>`, written after the theme's; a caller adds one by passing it, not by
+  matching the root's text.
+- The gateway's worker keeps the zone and clock from each document it passes on, and the
+  offline page's root carries the last it kept.
+- For module authors: `ui_times`, a fixture that runs a test in both arrangements a page's
+  times are tested in (the root's clock opposite the browser locale's, its zone nine
+  hours from the browser's), with `context()` and `check()`; and `Days` takes a `zone`,
+  and with none cuts today in the zone the test's core `time.zone` sets, else in the
+  machine's, as before. ui needs the core's `moxi.times`, with `words`, which 0.1.12
+  carries.
 - For module authors, a page's `Out` may declare a table whose keys are data with one
   value shape, `Out("table", items=<one Out>)`, in place of a map of key names to
   `Out`s: strict projection and the gateway cut every entry by that one shape, so a

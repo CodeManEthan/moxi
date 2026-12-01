@@ -81,6 +81,61 @@ export type SheetLine = string | {
 };
 /** The theme modes: `system` follows the browser's colour scheme. */
 export type ThemeMode = "system" | "light" | "dark";
+/** A moment as stores hold it: epoch seconds, or ISO 8601 text with a zone
+ * (`2026-11-08T14:03:09Z`). Anything else a form is given comes back as given. */
+export type TimeAt = number | string;
+/** A zone (an IANA name) and a clock (`12-hour` or `24-hour`) to show times in. One that
+ * is missing, or that the browser can't use, is the browser's own. */
+export interface TimeSettings {
+    zone?: string | null;
+    clock?: string | null;
+}
+/** Two moments a `duration` runs between, each as `TimeAt` takes it. */
+export interface TimeSpan {
+    start?: TimeAt;
+    end?: TimeAt;
+}
+/**
+ * The forms every time a page shows goes through, the same as the core's `moxi.times`:
+ * built from one set of fields in the zone, with English month and weekday names and ISO
+ * dates in both clocks. "Today", "the next six days" and "this year" are judged in the
+ * zone, with `now` (default the time now) as today.
+ *
+ * - `clock`: `19:12` or `7:12 PM`.
+ * - `near`: `19:12` today (`today 19:12` with `sayToday`); `Fri Nov 13 09:00` in the next
+ *   six days; `Nov 4 19:12` another day this year; `2025-11-04 19:12` another year. With
+ *   `words`, `yesterday 21:34`, `tomorrow 00:10`, and `Wed 23:58` for another day within
+ *   six days either side.
+ * - `moment`: `2026-11-08 19:12`.
+ * - `day`: `2026-11-08`.
+ * - `date`: a moment or a `YYYY-MM-DD` day as `Nov 5` this year, `2025-11-05` another; with
+ *   `words`, `today`, `yesterday`, `tomorrow` or `Wed` within six days either side.
+ * - `timeOfDay`: a schedule's `17:30` in the clock, `5:30 PM`; other text as given.
+ * - `parseTimeOfDay`: `5:30 PM` or `17:30` as `17:30`; throws `RangeError` otherwise.
+ *
+ * A caller that starts a sentence or a heading with a day word capitalises it itself.
+ */
+export interface Times {
+    clock(at: TimeAt, options?: {
+        showSeconds?: boolean;
+    }): string;
+    near(at: TimeAt, options?: {
+        now?: TimeAt;
+        showSeconds?: boolean;
+        sayToday?: boolean;
+        words?: boolean;
+    }): string;
+    moment(at: TimeAt, options?: {
+        showSeconds?: boolean;
+    }): string;
+    day(at: TimeAt): string;
+    date(at: TimeAt, options?: {
+        now?: TimeAt;
+        words?: boolean;
+    }): string;
+    timeOfDay(text: string): string;
+    parseTimeOfDay(text: string): string;
+}
 /** One entry of a switch table, as `moxi config show --json` lists it. */
 export interface FieldEntry {
     /** The entry's own name. */
@@ -627,6 +682,19 @@ export declare function setAddress(module: string, route?: string): void;
  * and `theme.palette`. A name theme.css has no block for shows the default theme. For the
  * settings view, after it writes either setting. */
 export declare function setTheme(mode: ThemeMode, name?: string): void;
+/** The forms in the zone and clock the shell's document was served with (its root's
+ * `data-time-zone` and `data-clock`, read at each call), so a page shows every time by the
+ * core's time settings. With neither on the root, the browser's own zone and clock. */
+export declare const times: Times;
+/** The forms in a zone and clock given, for a model's test: `timesFor({zone:
+ * "Asia/Kolkata", clock: "12-hour"})`. A zone the browser's `Intl` doesn't know is the
+ * browser's own zone. */
+export declare function timesFor(settings?: TimeSettings): Times;
+/** A length of time, the same in every zone and clock: `lengthS` seconds, or with
+ * `lengthS` null the time from `span.start` to `span.end`, cut down to the unit shown:
+ * `0m` for zero or less, `<1m`, `14m`, `3h 05m` (or `3h`), `13h`, `2d 4h` (or `2d`),
+ * `12d`. A length or a moment that is no time comes back as given. */
+export declare function duration(lengthS: number | null, span?: TimeSpan): string;
 /**
  * How long a page has waited since it was connected, for a line it shows only after a
  * while (`Reading…` once its first read has been out 400 ms). `start(onDue)`, from
