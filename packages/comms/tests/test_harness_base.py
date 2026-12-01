@@ -172,6 +172,34 @@ def test_a_register_starts_the_binding_with_nothing_held(monkeypatch):
     assert (port.queue, port.held_ids, port.digest_of) == ([], set(), {})
 
 
+def test_a_register_names_the_work_dir_of_the_agent(monkeypatch, tmp_path):
+    """The roster's `cwd`, absolute, rides the register as the binding's folder."""
+    registered: list = []
+
+    class Client:
+        def __init__(self, socket_path, on_push=None, on_close=None):
+            pass
+
+        def connect(self):
+            pass
+
+        def bind(self, **fields):
+            registered.append(fields)
+            raise OSError
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(harness, "DaemonClient", Client)
+    monkeypatch.chdir(tmp_path)
+    port = online_port()
+    port.agent = SimpleNamespace(directors=(), name="planner", scope="proj-a",
+                                 cwd="work")
+    with pytest.raises(OSError):
+        port.connect_daemon()
+    assert registered[-1]["work_dir"] == str(tmp_path / "work")
+
+
 def test_the_flush_renders_only_the_ids_the_digest_keeps():
     """The flush opens the digest before it renders: an id the daemon drops (withdrawn
     or expired) is not rendered and stops being held; the others map to the digest."""

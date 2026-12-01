@@ -16,7 +16,7 @@ from moxi.doctor import Row
 
 from test_check_slots import POSIX, a_tag, hold, record, started  # noqa: F401 -- fixture
 
-from moxi_rounds import asking, check_line, checking, doctor, log, opening, paths
+from moxi_rounds import asking, check_line, checking, doctor, index, log, opening, paths
 from moxi_rounds.cli import main
 
 A = "proj-a/a-round"
@@ -303,6 +303,25 @@ def test_a_line_appended_elsewhere_makes_the_index_differ_until_a_listing(
                           f"{A} has a log that changed since the index last read it")
     assert row.fix.startswith("`moxi rounds list` brings the index up to the logs")
 
+    assert main(["list"]) == 0
+    capsys.readouterr()
+    assert by_name()["index"].state == "ok"
+
+
+def test_an_index_with_retired_rows_is_rebuilt_and_the_doctor_reads_it_clean(
+        rounds, capsys):
+    conn = sqlite3.connect(paths.index_file())
+    with conn:
+        conn.execute("UPDATE logs SET derived = 29 WHERE project = ? AND slug = ?",
+                     ("proj-a", "a-round"))
+        conn.execute("INSERT INTO items (project, slug, kind, id, position, body) "
+                     "VALUES (?, ?, ?, ?, ?, ?)",
+                     ("proj-a", "a-round", "read-back", "C1", 99, "{}"))
+    conn.close()
+
+    assert index.DERIVED > 29
+    assert index.read("proj-a", rounds, "a-round").of("read-back") == ()
+    assert by_name()["index"].state == "warn"
     assert main(["list"]) == 0
     capsys.readouterr()
     assert by_name()["index"].state == "ok"

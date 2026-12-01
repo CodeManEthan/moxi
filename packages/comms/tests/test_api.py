@@ -1,5 +1,5 @@
-"""comms' interfaces 2, 3 and 4 (`moxi_comms.api`): the announcement, the pins, and the library's
-send against a live rig.
+"""comms' interfaces 2 through 5 (`moxi_comms.api`): the announcement, the pins, and
+the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
 fails here first. The rig tests run on the local backend: the library opens the box's
@@ -40,10 +40,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_3_and_4():
-    assert module.INTERFACES == frozenset({2, 3, 4})
+def test_the_announcement_offers_interfaces_2_through_5():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 4
+    assert api.INTERFACE == 5
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -109,11 +109,13 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert modules.load("comms", interface=3).api is api
     modules.reset()
-    assert not modules.load("comms", interface=1).ok
-    modules.reset()
     assert modules.load("comms", interface=4).api is api
     modules.reset()
-    assert not modules.load("comms", interface=5).ok
+    assert modules.load("comms", interface=5).api is api
+    modules.reset()
+    assert not modules.load("comms", interface=6).ok
+    modules.reset()
+    assert not modules.load("comms", interface=1).ok
 
 
 def test_interface_2_holds_its_names():
@@ -128,10 +130,14 @@ def test_interface_2_holds_its_names():
         "CODEX_RESUME",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
-        "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
+        "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-        "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+        "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim",
+        "Delivery",
+        "GrantError", "GrantConflict",
+        "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
+        "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
         "RINGING_STATES",
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED"}
@@ -143,13 +149,14 @@ def test_interface_2_holds_its_names():
     assert api.NAME_RE.match("lead") and not api.NAME_RE.match("a b")
 
 
-def test_interface_4_is_the_teller():
+def test_interfaces_4_and_5_are_the_teller_and_owner_route():
     """The teller's calls, their keyword-only options and their defaults."""
     params = inspect.signature(api.tell).parameters
     assert list(params)[:5] == ["module", "name", "key", "to", "text"]
     assert {name: p.default for name, p in params.items()
             if p.kind is inspect.Parameter.KEYWORD_ONLY} == {
-        "to_live_agents": False, "to_directors": False, "split": False, "expires": None,
+        "to_live_agents": False, "to_directors": False, "to_queue_owner": False,
+        "split": False, "expires": None,
         "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
         "keep_days": 30, "fields": None, "why_nobody": "", "dry_run": False}
     params = inspect.signature(api.retry_told).parameters
@@ -164,12 +171,18 @@ def test_interface_4_is_the_teller():
     assert api.told_records("nothing-told") == ()
 
 
+def test_queue_owner_reads_the_qualified_setting():
+    write_config(None, '[policy]\nqueue_owner = "queue-lead@global"\n')
+    assert api.queue_owner() == "queue-lead"
+
+
 def test_the_send_and_check_signatures():
     for fn in (api.send, api.check):
         params = inspect.signature(fn).parameters
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
-                                "standing", "new_name", "interrupt", "expires"], fn
+                                "standing", "new_name", "interrupt", "expires", "ask",
+                                "asks", "on"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
@@ -177,6 +190,7 @@ def test_the_send_and_check_signatures():
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
                                             "no_cap", "standing", "new_name")] == [
             None, False, None, False, None, False, False, False]
+        assert [params[n].default for n in ("ask", "asks", "on")] == [(), (), None]
 
 
 def test_the_outcomes_deliveries_and_exit_codes():

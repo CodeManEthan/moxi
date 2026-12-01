@@ -328,22 +328,24 @@ def _host_name() -> str:
 
 # -- sockets and this environment's programs --------------------------------------------
 
-def socket_path(module: str, name: str) -> str:
+def socket_path(module: str, name: str,
+                env: Mapping[str, str] | None = None) -> str:
     """The path of module `module`'s Unix socket `name`, under `SOCKET_MAX` bytes.
 
     `<runtime_dir>/<name>.sock` when that is short enough, else `/tmp/moxi-<uid>/<h>.sock`
     with `h` the first 16 hex digits of the long path's SHA-256; `/tmp/moxi-<uid>` is made
-    private and refused when another user owns it. Not `$TMPDIR`, which on macOS is long
-    itself. The runtime directory is not created here. `socket_path(module, "page")` is a
-    page server's socket. Windows has no such sockets (its endpoints are named pipes), so
-    there it raises `NotImplementedError`.
+    private and refused when another user owns it. The hash is of the long path resolved
+    from `env`. Not `$TMPDIR`, which on macOS is long itself. The runtime directory is not
+    created here. `socket_path(module, "page")` is a page server's socket. Windows has no
+    such sockets (its endpoints are named pipes), so there it raises
+    `NotImplementedError`.
     """
     if _WINDOWS:
         raise NotImplementedError("Windows has no Unix socket paths; its endpoints are "
                                   "named pipes")
     if not name or name in (".", "..") or "/" in name or "\0" in name:
         raise ValueError(f"{name!r} is not a socket name")
-    path = os.path.join(_layout(module).runtime_dir(), f"{name}.sock")
+    path = os.path.join(_layout(module).runtime_dir(env), f"{name}.sock")
     encoded = os.fsencode(path)
     if len(encoded) < SOCKET_MAX:
         return path
@@ -454,7 +456,7 @@ def home(env: Mapping[str, str] | None = None) -> Path:
 
 def claude_home(env: Mapping[str, str] | None = None) -> Path:
     """Claude Code's folder, `$CLAUDE_CONFIG_DIR`, else `~/.claude`, placed by `env`
-    (`os.environ` without one) alone.
+    (`os.environ` without one) alone: `_own_dir` over the `claude` row the core ships.
 
     An empty `CLAUDE_CONFIG_DIR` reads as unset. A value that is `~` or starts `~/` is
     under the home folder `env` places (`home(env)`), never this process's own; `~user`
@@ -464,12 +466,34 @@ def claude_home(env: Mapping[str, str] | None = None) -> Path:
     the expanded one is what a shell gives for an unquoted `CLAUDE_CONFIG_DIR=~/x`.
     Raises `LookupError`, as `home` does, when the home is needed and nothing places one.
     """
+    from ._harness_rows import ROWS
+
+    row = next(row for row in ROWS if row["name"] == "claude")
+    found = _own_dir(row["own_dir_env"], row["own_dir"], env)
+    assert found is not None  # the row ships a default folder
+    return found
+
+
+def _own_dir(variable: str, default: str, env: Mapping[str, str] | None = None
+             ) -> Path | None:
+    """A harness's own folder in `env` (`os.environ` without one): `variable`'s value when
+    `variable` is named and its value is set and not empty, else `default`; None when
+    neither gives one.
+
+    A value or default that is `~` or starts `~/` (also `~\\` on Windows) is placed under
+    `home(env)`, never this process's home; `~user` is that user's home, as
+    `os.path.expanduser` finds it; any other is taken as given, a relative one too.
+    Raises `LookupError`, as `home` does, when the home is needed and nothing places one.
+    """
     effective_env = _env(env)
-    given = effective_env.get("CLAUDE_CONFIG_DIR")
+    given = (effective_env.get(variable) if variable else None) or default
     if not given:
-        return home(effective_env) / ".claude"
+        return None
     if _home_relative(given):
-        return Path(str(home(effective_env)) + given[1:])
+        base = str(home(effective_env))
+        if len(given) > 1 and base.endswith(("/", "\\")):
+            base = base[:-1]
+        return Path(base + given[1:])
     return Path(os.path.expanduser(given))
 
 

@@ -13,7 +13,7 @@ const hhmm = (at) => new Date(Date.parse(at)).toLocaleTimeString([], { hour: "2-
 const entry = (request, more = {}) => ({
   request_id: request, harness: "claude", session_id: SID, name: `${request}-name`, identity: null,
   where: { target: "slot", slot: "3", project_key: "proj-a", folder: "proj-a" },
-  started_at: "2026-03-01T10:00:00.000000Z", cache: null, waits: null, covered: false, coverable: null, activity: null,
+  started_at: "2026-03-01T10:00:00.000000Z", cache: null, waits: null, covered: false, activity: null,
   ...more,
 });
 const warm = (until, estimated = false) => ({ state: "warm", until, estimated });
@@ -250,12 +250,8 @@ test("times are the time of day, and nothing for no time", () => {
 
 const one = (raw) => answer([raw]).sessions[0];
 
-test("the loud row reads the same whatever launcher says a press would do", () => {
-  const plain = one(uncovered("r1"));
-  const offered = one(uncovered("r1", UNTIL, { coverable: { cap: 3 } }));
-  assert.equal("coverable" in offered, false);
-  assert.deepEqual(offered, plain);
-  const row = rowAttrs(offered, true);
+test("the loud row says when the session goes cold and what it waits on", () => {
+  const row = rowAttrs(one(uncovered("r1")), true);
   assert.deepEqual([row.fact, row.factHeavy, row.lead, row.leadHeavy],
                    [`goes cold at ${hhmm(UNTIL)}`, true, "waiting on 2 agents", true]);
 });

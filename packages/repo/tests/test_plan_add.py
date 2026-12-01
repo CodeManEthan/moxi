@@ -95,8 +95,11 @@ def test_a_piece_its_everywhere_key_brings_in_is_planned_with_that_key(demo, pid
     section, _, key = api.EVERYWHERE[pid].partition(".")
     write_config(f"[{section}]\n{key} = true\n")
     plan, report = acted(demo.repo(), "demo/gate")
-    assert [(p["id"], p["implied_by"]) for p in plan["pieces"]] == [
-        ("demo/gate", None), (pid, api.EVERYWHERE[pid])]
+    expected = [("demo/gate", None), (pid, api.EVERYWHERE[pid])]
+    if pid == api.COMMIT_PROOF:
+        expected += [(api.COMMIT_PROOF_REPLAY, None),
+                     (api.COMMIT_PROOF_RECORD, None)]
+    assert [(p["id"], p["implied_by"]) for p in plan["pieces"]] == expected
     assert report.lines[1].endswith(f"({api.EVERYWHERE[pid]})")
 
 
@@ -106,7 +109,8 @@ def test_seeds_are_named_and_only_the_drawn_salt_is_left_out(demo):
     write_config(f"[commit_rules]\ntag_patterns = ['{TAG}']\n")
     repo = demo.repo()
     plan = api.plan_add(repo, [api.COMMIT_PROOF, api.COMMIT_RULES])
-    assert [p["seeds"] for p in plan["pieces"]] == [[SALT], ["tag-pattern"]]
+    assert [p["seeds"] for p in plan["pieces"]] == [
+        [SALT], ["tag-pattern"], [], []]
     seeds = {i["key"]: i for i in plan["writes"] if i["seed"]}
     assert seeds[f"moxi-repo.piece.{api.COMMIT_PROOF}.{SALT}"]["to"] is None
     assert seeds[f"moxi-repo.piece.{api.COMMIT_RULES}.tag-pattern"]["to"] == TAG
@@ -245,11 +249,14 @@ def test_each_refusal_is_named_in_the_plan_and_by_the_verb(demo, held):
     repo = demo.repo()
     plain = demo.tmp / "plain"
     plain.mkdir()
+    # Stop discovery at this folder even when the test temp root is inside a checkout.
+    (plain / ".git").write_text("not a git dir\n", encoding="utf-8")
     cases = {"not-a-repo": (plain, ["demo/gate"]),
              "unknown-piece": (repo, ["demo/nothing"]),
              "declaration-refused": (repo, ["demo/reserved"])}
     for code, (where, pids) in cases.items():
         plan = api.plan_add(where, pids)
+        assert plan["refusal"] is not None, (code, plan)
         assert plan["refusal"]["code"] == code and plan["digest"] is None
         assert plan["writes"] == []
         with pytest.raises(api.Failure) as caught:

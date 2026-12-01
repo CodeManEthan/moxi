@@ -49,8 +49,7 @@ the catalog's own:
     when     on an `enum` row: per value, what that value needs besides the row's own:
              `requires` (modules), `condition`, `target` (the launch's target), and
              `refused` and `hint`, the words a launch or preset that breaks it is refused
-             with; `applies_with`, another launcher row, when the value's needs hold only
-             while that row is set off its default
+             with
     offered_with
              another launcher row: this row is offered only when that one is set off its
              default
@@ -139,7 +138,7 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok")
+HARNESSES = ("claude", "codex", "grok", "muse")
 
 
 class _FromFiles(Mapping):
@@ -187,6 +186,8 @@ TAKES_POLICY = "takes_policy_directors"
 #: for the bypass and `--not-so-yolo` for approve-for-me. Grok's approve every tool
 #: (`--always-approve`, and its hidden `--yolo`) or add an allow rule (`--allow`, and the
 #: hidden `--allowedTools` and `--allowed-tools`), each what its permission mode sets.
+#: Muse's `--yolo` turns approval and the sandbox off and trusts the folder; it stands
+#: in for `disable_approval`.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
                "--allow-dangerously-skip-permissions": "permission_mode"},
@@ -200,6 +201,7 @@ POSTURE_FLAGS = {
              "--allow": "permission_mode",
              "--allowedTools": "permission_mode",
              "--allowed-tools": "permission_mode"},
+    "muse": {"--yolo": "disable_approval"},
 }
 #: Flags of turns' Codex host that a launch never passes on, though the host takes them,
 #: each with what to do instead. A thread is resumed only through the launcher's own
@@ -219,6 +221,18 @@ HELD_FLAGS = {
                                "--instructions-file, before any --",
     },
 }
+#: Values of a flag a launch never passes on, per harness, though the harness takes the
+#: flag with other values, compared case-blind. Muse's contributor mode is the person's
+#: own choice, so Moxi never turns it off.
+HELD_VALUES = {"muse": {"--contributor-mode": ("off",)}}
+#: Config overrides a launch never passes on, per harness: the flags that carry a
+#: `key=value` override, and the keys held, each a whole key or, ending in `*`, a prefix
+#: (`key_matches`). Muse documents no key for its contributor mode, so every key that
+#: starts with `contributor` is held.
+HELD_KEYS = {"muse": (("-c", "--config"), ("contributor*",))}
+#: Why a held value or key is refused, and what to do instead, per harness.
+HELD_WORDS = {"muse": ("contributor mode stays as you set it in Muse; Moxi never passes "
+                        "contributor mode off", "to set it on, pass --contributor-mode on")}
 #: What to do instead, for an owned row whose plain "leave it out" would leave the user
 #: stuck: (harness, row) to the hint. `codex exec` runs outside a git repository only
 #: with its git check skipped, which the launcher does for a scratch launch alone (a
@@ -231,11 +245,18 @@ OWNED_HINTS = {
 #: Config overrides that set what a posture row sets, per harness: the flags that carry a
 #: `key=value` override (in any mode), and each key with the posture row it stands in for.
 #: An override with one of these keys, passed on or as a `config` item, is refused like
-#: the row, in every mode.
+#: the row, in every mode. A key ending in `*` is a prefix, compared case-blind: Muse
+#: documents its permission profiles under `permissions.` and no key for its approval
+#: mode or sandbox, so every key that starts like those flags is fenced. A key ending in
+#: `.*` is also the bare table name (`permissions`), since Muse reads a bare
+#: `permissions={...}` as its whole permissions table.
 POSTURE_KEYS = {
     "claude": ((), {}),
     "codex": (("-c", "--config", "--option"),
               {"sandbox_mode": "sandbox", "approval_policy": "approval"}),
+    "muse": (("-c", "--config"), {"permissions.*": "permission_profile",
+                                     "approval*": "approval_mode",
+                                     "sandbox*": "disable_sandbox"}),
 }
 #: Claude's `--settings` (a file or a JSON string) takes a `permissions` table whose
 #: entries set what these posture rows set. A JSON string holding one is refused like the
@@ -259,7 +280,7 @@ GROUPS = ("model", "access", "tools", "seat", "runs-in", "lifecycle", "config")
 #: What a fork does with a row (the `fork` field): copy it, drop it, or compose it again.
 FORK_CLASSES = ("copy", "drop", "own")
 #: The fields of one value's table under `when`.
-WHEN_FIELDS = ("requires", "condition", "target", "refused", "hint", "applies_with")
+WHEN_FIELDS = ("requires", "condition", "target", "refused", "hint")
 #: The harnesses whose sessions cache's timer asks about: it keeps clock records for
 #: Claude sessions only, so a row that rides its asks is offered for Claude alone.
 CACHE_TIMED = ("claude",)
@@ -364,6 +385,16 @@ class HeldFlag(Owned):
                                      "does not pass on", hint)
 
 
+class HeldValue(Owned):
+    """A passed-on value or config key a launch never passes on (`HELD_VALUES`,
+    `HELD_KEYS`), though the harness takes the flag."""
+
+    def __init__(self, harness: str, token: str):
+        self.token = token
+        problem, hint = HELD_WORDS[harness]
+        Refused.__init__(self, None, f"{token}: {problem}", hint)
+
+
 class PostureKey(Owned):
     """A config override or setting whose key sets what a posture row sets, which the
     posture check can't see there."""
@@ -408,7 +439,7 @@ class NoPassthrough(Refused):
 
 class PlainHarness(Refused):
     """An act on a plain harness's launch (`plain`): the launcher knows no session of
-    one, so it can't resume, fork, relaunch, continue, exit, keep warm or recycle it.
+    one, so it can't resume, fork, relaunch, continue, keep warm or recycle it.
     `act` is the act's words, after "the launcher doesn't"."""
 
     code = "plain-harness"
@@ -530,15 +561,13 @@ class Spelling:
 class When:
     """What one value of an `enum` row needs besides the row's own needs: modules, a
     condition, the launch's target, and the words a launch that breaks it is refused
-    with. With `applies_with`, another launcher row, the needs hold only while that row
-    is set off its default: a value that does nothing without it is not refused."""
+    with."""
 
     requires: tuple[str, ...] = ()
     condition: str | None = None
     target: str | None = None
     refused: str = ""
     hint: str = ""
-    applies_with: str | None = None
 
 
 @dataclass(frozen=True)
@@ -948,11 +977,6 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
             if row_.offered_with is not None and row_.offered_with not in rows:
                 raise CatalogError(source, row_.name, f"is offered_with "
                                    f"{row_.offered_with!r}, which is not a launcher row")
-            for value, need in row_.when.items():
-                if need.applies_with is not None and need.applies_with not in rows:
-                    raise CatalogError(source, row_.name, f"has when.{value} applies_with "
-                                       f"{need.applies_with!r}, which is not a launcher "
-                                       "row")
         return Catalog(LAUNCHER, MappingProxyType(rows), source)
     fields_ = _meta(meta, harness, source, mode_names)
     catalog = Catalog(harness, MappingProxyType(rows), source, **fields_)
@@ -1246,8 +1270,8 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
             raise bad(f"has an unset value that does not fit: {exc.problem}") from None
     if retired is None:
         try:
-            checked = (built.check(default) if not (kind == "path" and default == "")
-                       else None)
+            checked = (built.check(default)
+                       if not (kind in ("path", "float") and default == "") else None)
         except BadValue as exc:
             raise bad(f"has a default that does not fit: {exc.problem}") from None
         if kind == "enum" and default != "" and checked not in values:
@@ -1368,17 +1392,11 @@ def _when(raw, kind, values, bad) -> dict[str, When]:
         target = spec.get("target")
         if target is not None and not isinstance(target, str):
             raise bad(f"has when.{value} target {target!r}, which is not a target's name")
-        applies_with = spec.get("applies_with")
-        if applies_with is not None and not (isinstance(applies_with, str)
-                                             and _NAME.fullmatch(applies_with)):
-            raise bad(f"has when.{value} applies_with {applies_with!r}, which is not a "
-                      "row's name")
         needs = _requires(spec.get("requires"), bad)
         out[value] = When(requires=() if needs is None else
                           ((needs,) if isinstance(needs, str) else needs),
                           condition=_condition(spec.get("condition"), bad),
-                          target=target, refused=refused, hint=hint,
-                          applies_with=applies_with)
+                          target=target, refused=refused, hint=hint)
     return out
 
 
@@ -1464,8 +1482,7 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
     the rule's own words (`NeedsModule`):
 
     - a value whose `when` needs are not met: a module absent, its condition not
-      holding here, or the launch's `target` another; a need with `applies_with` only
-      while that row is set off its default;
+      holding here, or the launch's `target` another;
     - a row chosen for this launch (`chosen`: typed or from the preset) whose
       `offered_with` row is at its default, which leaves it nothing to do.
 
@@ -1481,8 +1498,7 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
         if row_ is None:
             continue
         need = row_.when.get(value) if isinstance(value, str) else None
-        if (need is not None and _applies(need, values, harness)
-                and not _met(need, values, avail, harness)):
+        if need is not None and not _met(need, values, avail, harness):
             raise NeedsModule(row_, need.refused, need.hint)
         if row_.offered_with is not None and name in chosen:
             other = row(harness, row_.offered_with)
@@ -1560,16 +1576,6 @@ def refuse_stop_mark(values: Mapping[str, object]) -> None:
     if k <= below:
         raise StopMark(STOP_AT, f"stop_at {stop} is not past warn_at {warn}",
                        f"set stop_at past {warn}, such as {below + 0.5:g}x")
-
-
-def _applies(need: When, values: Mapping[str, object], harness: str | None) -> bool:
-    """Whether `need` holds for a launch's `values`: always, but with `applies_with`
-    only while that row is set off its default (unset counts as its default)."""
-    if need.applies_with is None:
-        return True
-    other = row(harness, need.applies_with)
-    return other is not None and values.get(other.name, other.default) not in (
-        None, "", other.default)
 
 
 def _met(need: When, values: Mapping[str, object], avail: Callable[[str], bool],
@@ -1782,9 +1788,10 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     """Raise `Owned` when a token of `tokens`, flags passed on to `harness`, spells an
     owned or a posture row in any of its modes, `PostureFlag` when it is a flag with
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
-    host flag no launch passes on (`HELD_FLAGS`), and `PostureKey` when it
-    is a config override or a settings string whose key does (`POSTURE_KEYS`,
-    `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
+    host flag no launch passes on (`HELD_FLAGS`), `HeldValue` when a token is a held
+    value of a flag or a config override with a held key (`HELD_VALUES`, `HELD_KEYS`),
+    and `PostureKey` when it is a config override or a settings string whose key does
+    (`POSTURE_KEYS`, `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
     check_for_update_on_startup=false`) matches only when the value's key does. `mode`
     is the launch's mode when it is known, for the refusal's hint. A harness that
     passes nothing on (`passes_on`) refuses any token, `NoPassthrough`."""
@@ -1794,6 +1801,8 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     rows = [r for r in load(harness) if r.owned or r.posture]
     standing_in = POSTURE_FLAGS.get(harness, {})
     held = HELD_FLAGS.get(harness, {})
+    held_values = HELD_VALUES.get(harness, {})
+    held_key_flags, _ = HELD_KEYS.get(harness, ((), ()))
     key_flags, _ = POSTURE_KEYS.get(harness, ((), {}))
     tokens = list(tokens)
     for i, token in enumerate(tokens):
@@ -1806,6 +1815,11 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
             raise HeldFlag(flag, held[flag])
         value = attached if attached is not None else (
             tokens[i + 1] if i + 1 < len(tokens) else None)
+        if (value is not None and flag in held_values
+                and value.strip().casefold() in held_values[flag]):
+            raise HeldValue(harness, f"{flag} {value}")
+        if value is not None and flag in held_key_flags:
+            refuse_held_keys(harness, [value])
         for row_ in rows:
             if _spells(row_, flag, value):
                 raise Owned(row_, flag, mode)
@@ -1815,16 +1829,39 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
             refuse_posture_settings(harness, value, mode)
 
 
+def key_matches(pattern: str, key: str) -> bool:
+    """Whether a config override's `key` is the `pattern`: the same key, or, for a
+    pattern ending in `*`, a key that starts with the rest, compared case-blind; a
+    pattern ending in `.*` also matches the bare name before the dot, case-blind."""
+    if pattern.endswith(".*") and key.casefold() == pattern[:-2].casefold():
+        return True
+    if pattern.endswith("*"):
+        return key.casefold().startswith(pattern[:-1].casefold())
+    return key == pattern
+
+
 def refuse_posture_keys(harness: str, items: Iterable[object],
                         mode: str | None = None) -> None:
     """Raise `PostureKey` when a `key=value` config override of `items` has a key that
     sets what a posture row of `harness` sets (`POSTURE_KEYS`). A key that only starts
-    with one is another key."""
+    with one is another key, unless the pattern ends in `*`: then it is a prefix,
+    compared case-blind (a `.*` pattern also takes the bare name, `permissions`)."""
     _, keys = POSTURE_KEYS.get(harness, ((), {}))
     for item in items:
         key = str(item).partition("=")[0].strip()
-        if key in keys:
-            raise PostureKey(keys[key], key, harness, mode)
+        for pattern, row_name in keys.items():
+            if key_matches(pattern, key):
+                raise PostureKey(row_name, key, harness, mode)
+
+
+def refuse_held_keys(harness: str, items: Iterable[object]) -> None:
+    """Raise `HeldValue` when a config override has a key held for `harness`."""
+    _, keys = HELD_KEYS.get(harness, ((), ()))
+    for item in items:
+        key = str(item).partition("=")[0].strip()
+        for pattern in keys:
+            if key_matches(pattern, key):
+                raise HeldValue(harness, key)
 
 
 def refuse_posture_settings(harness: str, value: str, mode: str | None = None) -> None:
@@ -2035,6 +2072,21 @@ def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
 
 # -- describing -----------------------------------------------------------------------
 
+def not_offered(row_: Row, available: Callable[[str], bool] | None = None,
+                harness: str | None = None) -> tuple[str, str] | None:
+    """Why a live row is not offered for a `harness` launch on this install, as a
+    refusal's problem and hint, or None when it is: `Row.unoffered`'s reason (a module
+    absent, or outside the harness's `links`, or a condition), else, for a launcher row
+    of a plain harness, the reason a plain launch can't carry it
+    (`compose.plain.not_carried`)."""
+    why = row_.unoffered(available, harness)
+    if why is None and row_.harness is None and plain(harness):
+        from .compose import plain as plain_compose
+
+        why = plain_compose.not_carried(str(harness), row_.name)
+    return why
+
+
 def describe(row_: Row, available: Callable[[str], bool] | None = None,
              harness: str | None = None) -> dict:
     """One row as plain data, for `moxi launcher catalog --json`. `option` is the
@@ -2044,11 +2096,7 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None,
     `requires` is a module's name, or a list of several. With a `harness`, a launcher
     row is described for that harness's launches: one outside its `links`, or one a
     plain launch can't carry (`compose.plain.NOT_CARRIED`), is not offered."""
-    why = None if row_.owned else row_.unoffered(available, harness)
-    if why is None and not row_.owned and row_.harness is None and plain(harness):
-        from .compose import plain as plain_compose
-
-        why = plain_compose.not_carried(str(harness), row_.name)
+    why = None if row_.owned else not_offered(row_, available, harness)
     return {
         "name": row_.name,
         "harness": row_.harness or LAUNCHER,

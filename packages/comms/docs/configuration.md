@@ -103,6 +103,9 @@ operator = "operator"                 # the human's identity name
 
 [delivery]
 expiry = "24h"                        # how long a send waits before it is dropped
+
+[asks]
+person_answers = "require"            # require or off
 ```
 
 | key | default | override | what it does |
@@ -111,7 +114,8 @@ expiry = "24h"                        # how long a send waits before it is dropp
 | `[local] record` | `STATE/comms/comms.db` | `MOXI_COMMS_LOCAL_RECORD` | where comms' store lives |
 | `[local] retain_days` | `90` | `MOXI_COMMS_LOCAL_RETAIN_DAYS` | the daemon trims older message bodies at start and once a day; `0` turns trimming off |
 | `[threads] reply_cap` | `8` | | how many replies a thread opened with `moxi comms send --posture open` takes before it closes, unless its opener set its own with `--cap N` or `--no-cap`. A whole number, 1 or more. The send verb reads it at each reply. |
-| `[credentials] chain` | `["env", "keychain", "store"]` | | the order the credential chain tries. The steps are `env`, `keychain` (the user's keychain through `keyring`; a box with no usable keychain backend misses here) and `store`; anything else, or an empty list, is refused. A write goes to the keychain when it has a backend, else the store. A file that still has the old `[secrets]` table is refused. |
+| `[credentials] chain` | `["env", "keychain", "store"]` | | the order the credential chain tries. The steps are `env`, `keychain` (the user's keychain through `keyring`; it runs from the account's default comms home or the moved home named by `[credentials] keychain_home`, and a box with no usable backend misses here) and `store`; anything else, or an empty list, is refused. A write goes to the keychain when it is available, else the store. A file that still has the old `[secrets]` table is refused. |
+| `[credentials] keychain_home` | `""` | | a moved comms home that may use the keychain: its state directory, as the credentials row of `moxi comms doctor` prints it. Empty means only the account's default home uses the keychain. Keychain entries carry no home in their key, so the opted-in home shares entries with the account's default home; use `[credentials] keychain_home` only when that home is the comms home in use. |
 | `[credentials] store` | `STATE/comms/tokens` | `MOXI_COMMS_TOKEN_STORE` | the token store's directory |
 | `[credentials] roles` | `[]` | | role holders this box adds to comms' own four (`reader`, `daemon`, `provisioner`, `operator`). Each keys the token store under its own name; a role not listed is unknown. |
 | `[policy] cache_callers` | `["operator"]` | | the identities `moxi comms cache` answers, by qualified name. The list is whole: a box that adds a caller lists `operator` too. |
@@ -132,6 +136,7 @@ expiry = "24h"                        # how long a send waits before it is dropp
 | `[replay] hours` | `24` | | read only when comms 0.2's files move: a name with no cursor gets none of its messages older than this; 0 or more |
 | `[archive] record` | `""` | | an older comms' record file (its `record.db`), read in place and never written. `moxi comms history` and a session's `history` tool list its `#names` messages before comms.db's (the tool's state for one is `archived`, and its `skip` pages back past the newest messages it reads at once), and `reply` and every read of one message by id find a message whose id comms.db skipped for it: at its start the daemon moves comms.db's message counter past the older record's last id once, and records the range in comms.db. `moxi comms explain <name> <id>` of such a message, once the older record holds it as a `#names` message, reads the older record's queue for the name and the name's cursor file beside it (`cursors/local/<name>.json`, read only), says whether that cursor stood at or past the message or short of it, and says that the older daemon's memory of its delivery is gone. An older id that comms.db had already used before the move names comms.db's own message by id: `reply`, `explain` and every other read by that id reach comms.db's message, and a reply copies its audience. The older message under such an id is reached through `history` only. Read at the daemon's start, and by each verb. |
 | `[archive] identities` | `""` | | an older comms' identities file (its `directory.db`), read in place and never written: every identity it marks retired is refused at bind and as a recipient, as one comms.db retired is. Read at the daemon's start, and by each verb. |
+| `[asks] person_answers` | `require` | | while a module answers `moxi.comms.asks` (one that keeps questions, such as Moxi rounds): `require` refuses a send or reply to a person other than the chat whose typed `--posture` is `once`, `open` or `optional` and that names no question with `--ask` or `--asks`, where its project keeps questions, hands a person's reply to the module, and teaches the two options in comms' context block, its tools and `--help`. `off` does none of that, and `--ask` and `--asks` are refused. Read at each send; the tools' descriptions at the daemon's start. |
 | `block` | `false` | | stops all routing: while it is true the daemon neither delivers to nor routes from any identity, and `moxi comms send` says so and sends nothing. Read at every use, so a change needs no restart. |
 | `[codex] defaults`, `[codex] agents` | `{}` | | the Codex roster (experimental, below) |
 | `[opencode] defaults`, `[opencode] agents` | `{}` | | the OpenCode roster (experimental, below) |

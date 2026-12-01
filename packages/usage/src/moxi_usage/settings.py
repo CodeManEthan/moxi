@@ -29,10 +29,11 @@ A row must give at least one fact. A row that gives any price or tier replaces e
 and tier the table has for the model, so such a row must give `input` and `output` too; a
 row that gives only `window`, `max_output` or `provider` changes only those.
 
-The other key the schema checks only as a list is `claude.archive_roots`, more Claude Code
+The other keys the schema checks only as lists are `claude.archive_roots`, more Claude Code
 trees for the token index to read: each a `[[claude.archive_roots]]` row with `path`, a
 directory holding a `projects/` tree, and `id`, which names its lane (`archive:<id>`).
-`archive_roots(settings)` reads them in config order, and `check` runs it too.
+`archive_roots(settings)` reads them in config order; and `notice`, the limit notices the
+timer reads. `notices(settings)` checks and fills those rows. `check` runs both readers.
 
 `bounds(settings)`, which `check` runs first, refuses the whole-number values that would
 destroy state or switch a feature off without a word: the day and minute keys below 1,
@@ -58,6 +59,12 @@ from moxi.config import ConfigError, Schema, Settings, check_text, load
 MODULE = "usage"
 SCHEMA_RESOURCE = "settings.toml"
 KEY = "model"
+NOTICE_KEY = "notice"
+
+MARK_TEXT = "{harness} {window} usage is at {percent}% (resets {reset})."
+RESET_TEXT = "{harness} {window} window has reset."
+MARK_COPY_TEXT = MARK_TEXT + " Told {told}."
+RESET_COPY_TEXT = RESET_TEXT + " Told {told}."
 
 PRICE_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 LIMIT_FIELDS = ("window", "max_output")
@@ -137,9 +144,150 @@ def check(text: str) -> None:
     bounds(settings)
     overrides(settings)
     archive_roots(settings)
+    notices(settings)
     from .ceiling import rules_of
 
     rules_of(settings)
+
+
+# --- notices --------------------------------------------------------------------------
+
+_NOTICE_FIELDS = frozenset({"harness", "window", "kind", "percent", "max_age_s",
+                            "to", "tell_live_agents", "tell_directors", "interrupt",
+                            "expires", "text", "copy_to", "copy_text"})
+_DURATION = re.compile(r"^(?:[1-9]\d*[smhd]|never)$", re.IGNORECASE)
+
+
+@dataclass(frozen=True, slots=True)
+class Notice:
+    """One checked `[[notice]]` row, with its optional fields filled."""
+
+    harness: str
+    window: str
+    kind: str
+    percent: float | None = None
+    max_age_s: int | None = None
+    to: tuple[str, ...] = ()
+    tell_live_agents: bool = False
+    tell_directors: bool = False
+    interrupt: bool = False
+    expires: str | None = None
+    text: str = ""
+    copy_to: tuple[str, ...] = ()
+    copy_text: str = ""
+    number: int = 0
+
+    @property
+    def identity(self) -> tuple[str, str, str, float | None]:
+        """The fields that make a configured row unique."""
+        return self.harness, self.window, self.kind, self.percent
+
+
+def notices(settings: Settings, *, file: Any = None) -> list[Notice]:
+    """The checked `[[notice]]` rows, in config order, with their defaults filled.
+
+    A row must name a window its harness's reader can give, at least one first-message
+    recipient, and a unique `(harness, window, kind, percent)` identity.
+    """
+    where = file if file is not None else settings.file
+    out: list[Notice] = []
+    seen: set[tuple[str, str, str, float | None]] = set()
+    for n, row in enumerate(settings[NOTICE_KEY], start=1):
+        notice = _notice(row, n, where)
+        if notice.identity in seen:
+            raise _notice_refusal(where, n, "repeats another row's harness, window, kind "
+                                  "and percent", "give every notice a different window, "
+                                  "kind or percent")
+        seen.add(notice.identity)
+        out.append(notice)
+    return out
+
+
+def _notice_refusal(where: Any, n: int, problem: str, fix: str) -> ConfigError:
+    return ConfigError(where, NOTICE_KEY, f"row {n} {problem}", fix)
+
+
+def _notice(row: Any, n: int, where: Any) -> Notice:
+    from .limits import check_rule
+
+    if not isinstance(row, dict):
+        raise _notice_refusal(where, n, "is not a table",
+                              "write each row as a [[notice]] table")
+    unknown = sorted(set(row) - _NOTICE_FIELDS)
+    if unknown:
+        raise _notice_refusal(where, n, f"has unknown keys: {', '.join(unknown)}",
+                              f"use only {', '.join(sorted(_NOTICE_FIELDS))}")
+    harness = _notice_text(row.get("harness"), "harness", n, where)
+    window = _notice_text(row.get("window"), "window", n, where)
+    kind = row.get("kind")
+    if kind not in ("mark", "reset"):
+        raise _notice_refusal(where, n, f"has kind {kind!r}",
+                              'set kind to "mark" or "reset"')
+    percent = row.get("percent")
+    if kind == "reset":
+        if "percent" in row:
+            raise _notice_refusal(where, n, "is a reset row with percent",
+                                  "remove percent from a reset row")
+        parsed_percent = None
+    else:
+        if (isinstance(percent, bool) or not isinstance(percent, (int, float))
+                or not math.isfinite(percent) or not 0 <= percent <= 100):
+            raise _notice_refusal(where, n, f"has percent {percent!r}",
+                                  "set percent to a number from 0 to 100")
+        parsed_percent = float(percent)
+    problems = check_rule(harness, {"marks": [{"window": window,
+                                                "percent": parsed_percent or 0}]})
+    if problems:
+        raise _notice_refusal(where, n, f"cannot use its window: {'; '.join(problems)}",
+                              "give a window the harness's reader can read")
+    max_age_s = row.get("max_age_s")
+    if (max_age_s is not None
+            and (isinstance(max_age_s, bool) or not isinstance(max_age_s, int)
+                 or max_age_s < 0)):
+        raise _notice_refusal(where, n, f"has max_age_s {max_age_s!r}",
+                              "set max_age_s to a whole number of seconds, 0 or more")
+    to = _notice_names(row.get("to", []), "to", n, where)
+    copy_to = _notice_names(row.get("copy_to", []), "copy_to", n, where)
+    live = _notice_bool(row.get("tell_live_agents", False), "tell_live_agents", n, where)
+    directors = _notice_bool(row.get("tell_directors", False), "tell_directors", n, where)
+    interrupt = _notice_bool(row.get("interrupt", False), "interrupt", n, where)
+    if not to and not live and not directors:
+        raise _notice_refusal(where, n, "names no recipient",
+                              "give to, tell_live_agents or tell_directors")
+    expires = row.get("expires")
+    if expires is not None and (not isinstance(expires, str)
+                                or not _DURATION.fullmatch(expires.strip())):
+        raise _notice_refusal(where, n, f"has expires {expires!r}",
+                              "set expires to a whole number with s, m, h or d, or never")
+    default_text = MARK_TEXT if kind == "mark" else RESET_TEXT
+    default_copy = MARK_COPY_TEXT if kind == "mark" else RESET_COPY_TEXT
+    text = _notice_text(row.get("text", default_text), "text", n, where)
+    copy_text = _notice_text(row.get("copy_text", default_copy), "copy_text", n, where)
+    return Notice(harness=harness, window=window, kind=kind, percent=parsed_percent,
+                  max_age_s=max_age_s, to=to, tell_live_agents=live,
+                  tell_directors=directors, interrupt=interrupt, expires=expires,
+                  text=text, copy_to=copy_to, copy_text=copy_text, number=n)
+
+
+def _notice_text(value: Any, name: str, n: int, where: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise _notice_refusal(where, n, f"has no {name}", f"give {name} as text")
+    return value.strip()
+
+
+def _notice_names(value: Any, name: str, n: int, where: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip()
+                                          for item in value):
+        raise _notice_refusal(where, n, f"has {name} that is not a list of names",
+                              f"set {name} to a list of non-empty names")
+    return tuple(item.strip() for item in value)
+
+
+def _notice_bool(value: Any, name: str, n: int, where: Any) -> bool:
+    if not isinstance(value, bool):
+        raise _notice_refusal(where, n, f"has {name} {value!r}",
+                              f"set {name} to true or false")
+    return value
 
 
 # --- bounds ---------------------------------------------------------------------------
