@@ -8,7 +8,7 @@ import type { ApiResult } from "/m/ui/client.js";
 
 import { sumRows } from "./cost-model.ts";
 import type { Sum } from "./cost-model.ts";
-import { LOCAL, startWord } from "./days.ts";
+import { startWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import { Feed, parseReport } from "./feed.ts";
 import type { Report, SessionRef, SessionRow, Sums } from "./feed.ts";
@@ -57,7 +57,7 @@ const typedOf = (ref: Naming): string =>
  * holds for it. The start is worded as the Sessions page words it, against `today`:
  * `today 11:00`, `yesterday 22:25`, else the date, `Nov 3 08:52`.
  */
-export function sessionName(ref: Naming, today: string | null, clock: Clock = LOCAL,
+export function sessionName(ref: Naming, today: string | null, clock: Clock ,
                             launch: Launch | null = null): SessionName {
   const folder = folderOf(ref);
   const typed = typedOf(ref);

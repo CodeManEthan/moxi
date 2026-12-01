@@ -2,16 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CALENDAR_LABEL, calendarModel, calendarPath, PERIODS_SHOWN, periodDays, periodSpan, pickColumn,
+  CALENDAR_LABEL, calendarModel, calendarPath, dayClock, PERIODS_SHOWN, periodDays, periodSpan, pickColumn,
 } from "../src/calendar-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 // Every time is read in UTC here, whatever the machine's zone.
 const pad = (n) => String(n).padStart(2, "0");
-const UTC = {
-  time: (at) => { const d = new Date(at * 1000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; },
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-  noon: (day) => Date.parse(`${day}T12:00:00Z`) / 1000,
-};
+const UTC = dayClock(timesFor({ zone: "UTC", clock: "24-hour" }));
 const WEEK_S = 7 * 86_400;
 const OPENED = Date.parse("2026-11-13T23:00:00Z") / 1000;    // a Friday, 23:00
 const TODAY = "2026-11-16";

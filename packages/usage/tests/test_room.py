@@ -64,21 +64,13 @@ def put(*found, now=NOW):
 
 @pytest.fixture
 def india():
-    """The machine's zone pinned to UTC+05:30 for one test, so a local time reads the
-    same on every machine and differs from UTC by more than whole hours."""
-    if not hasattr(time, "tzset"):
-        pytest.skip("the process's zone can be pinned only where time.tzset exists")
-    before = os.environ.get("TZ")
-    os.environ["TZ"] = "Asia/Kolkata"
-    time.tzset()
-    try:
-        yield
-    finally:
-        if before is None:
-            del os.environ["TZ"]
-        else:
-            os.environ["TZ"] = before
-        time.tzset()
+    """The shown zone pinned to UTC+05:30, on a 24-hour clock, for one test, so a
+    shown time reads the same on every machine and differs from UTC by more than
+    whole hours."""
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "24-hour")
+    yield
 
 
 def ask(harness, rule, now=NOW):

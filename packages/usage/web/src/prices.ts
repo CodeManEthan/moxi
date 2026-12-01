@@ -21,6 +21,7 @@
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
+import { times } from "/m/ui/client.js";
 import type { ApiResult } from "/m/ui/client.js";
 
 import type { Table } from "./chart-model.ts";
@@ -172,10 +173,10 @@ export class PricesTab {
     const { today } = facts;
     const range = held.range;
     const models = this.models();
-    const unpriced = unpricedLine(models, this.#dayRows(), range, today);
+    const unpriced = unpricedLine(models, this.#dayRows(), range, today, times);
     const rates = this.rates();
     const terms = this.terms();
-    const rows = rates === null ? null : rateRows(rates, modelCosts(models), today);
+    const rows = rates === null ? null : rateRows(rates, modelCosts(models), today, times);
     const left = terms === null ? 0 : pricesLeft(terms);
     const section = modelsSection(models);
     // A read of a new range shows the last range's answer, dimmed, until its own comes.
@@ -205,7 +206,7 @@ export class PricesTab {
           : nothing}`}
       </section>
       <section data-part="models" ${ref(toModels)}>
-        <p class="ph"><span class="b">${modelsHeading(range, today)}</span> <span class="dim">${MODELS_NOTE}</span></p>
+        <p class="ph"><span class="b">${modelsHeading(range, today, times)}</span> <span class="dim">${MODELS_NOTE}</span></p>
         ${section === null ? reading(this.#models?.feed.loading) : facts.table(section.table)}
         <p class="para" data-part="paragraph">${PRICES_PARAGRAPH}</p>
         <p class="acts">${facts.acts}</p>

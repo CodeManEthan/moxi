@@ -9,11 +9,9 @@ import {
 import { TOP_MAX } from "../src/sessions-model.ts";
 import { START } from "../src/filter-model.ts";
 import { FIND_MIN, finderPath } from "../src/frame-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-08";
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 const OPENED = "2026-11-06T11:00:00+00:00";
@@ -66,10 +64,10 @@ test("the sentence names the scope, the filters and the order", () => {
 });
 
 test("ranges, filters and orders in the sentence's words", () => {
-  assert.equal(rangeWords({ kind: "today" }, TODAY), "today");
-  assert.equal(rangeWords({ kind: "all" }, TODAY), "in all time");
-  assert.equal(rangeWords({ kind: "custom", since: "2026-11-01", until: "2026-11-01" }, TODAY), "on Nov 1");
-  assert.equal(rangeWords({ kind: "custom", since: "2026-11-01", until: "2026-11-03" }, TODAY), "from Nov 1 to Nov 3");
+  assert.equal(rangeWords({ kind: "today" }, TODAY, UTC), "today");
+  assert.equal(rangeWords({ kind: "all" }, TODAY, UTC), "in all time");
+  assert.equal(rangeWords({ kind: "custom", since: "2026-11-01", until: "2026-11-01" }, TODAY, UTC), "on Nov 1");
+  assert.equal(rangeWords({ kind: "custom", since: "2026-11-01", until: "2026-11-03" }, TODAY, UTC), "from Nov 1 to Nov 3");
   assert.equal(filterWords({ ...START, paths: ["/home/u/code/a"] }, null, "/home/u"), ", in ~/code/a");
   assert.equal(orderWords({ sort: "context", order: "desc" }), "fullest context first");
   assert.deepEqual(nextTabOrder(TAB_START, "cost"), { sort: "cost", order: "asc" });

@@ -10,7 +10,7 @@ import type { Address, SessionKey } from "./address-model.ts";
 import { resumeOf } from "./cache-model.ts";
 import type { CacheState } from "./cache-model.ts";
 import { costWords, countWords, sumRows } from "./cost-model.ts";
-import { LOCAL, spanShort, whenWord } from "./days.ts";
+import { spanShort, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { AgentRow, Report, RequestRow, RequestsTotal, SessionRef } from "./feed.ts";
 import type { Launch } from "./launched-model.ts";
@@ -65,7 +65,7 @@ export interface Side {
 }
 
 /** A side's head: its name, and `moxi · yesterday 4:51 PM to 9:15 PM` under it. */
-export function sideHead(side: Side, today: string | null, clock: Clock = LOCAL,
+export function sideHead(side: Side, today: string | null, clock: Clock ,
                          launch: Launch | null = null): { name: string; meta: string | null } {
   const ref: SessionRef | null = side.session?.ref ?? null;
   const named = sessionName(ref ?? { harness: side.harness, name: null, folder: null, started: null }, today, clock,
@@ -74,7 +74,7 @@ export function sideHead(side: Side, today: string | null, clock: Clock = LOCAL,
   const parts = [named.where, span === null ? null
     : span.last <= span.first ? `at ${whenWord(span.first, today, clock, true)}`
       : `${whenWord(span.first, today, clock, true)} to ${clock.day(span.first) === clock.day(span.last)
-        ? clock.time(span.last) : whenWord(span.last, today, clock, true)}`]
+        ? clock.clock(span.last) : whenWord(span.last, today, clock, true)}`]
     .filter((part): part is string => part !== null);
   return { name: named.name, meta: parts.length ? parts.join(" · ") : null };
 }

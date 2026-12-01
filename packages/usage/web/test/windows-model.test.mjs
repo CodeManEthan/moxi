@@ -5,15 +5,12 @@ import {
   barsDraw, changeWords, inspectorModel, percentNote, periodLabels, periodModelsPath, periodSessionsPath, periodsPath,
   periodsWindow, pickedPeriod, PROJECTED, shortCost, usualWords, windowBars, windowsHeading,
 } from "../src/windows-model.ts";
-import { PERIODS_SHOWN } from "../src/calendar-model.ts";
+import { dayClock, PERIODS_SHOWN } from "../src/calendar-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 // Every time is read in UTC here, whatever the machine's zone.
 const pad = (n) => String(n).padStart(2, "0");
-const UTC = {
-  time: (at) => { const d = new Date(at * 1000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; },
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-  noon: (day) => Date.parse(`${day}T12:00:00Z`) / 1000,
-};
+const UTC = dayClock(timesFor({ zone: "UTC", clock: "24-hour" }));
 const WEEK_S = 7 * 86_400;
 const OPENED = Date.parse("2026-11-13T23:00:00Z") / 1000;    // a Friday, 23:00
 const iso = (at) => new Date(at * 1000).toISOString().replace(".000Z", "Z");

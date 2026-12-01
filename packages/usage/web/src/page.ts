@@ -91,7 +91,7 @@
 import { css, html, LitElement, nothing, svg } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, gatewayActs, installed, navigate, readLater, subscribe } from "/m/ui/client.js";
+import { api, gateway, gatewayActs, installed, navigate, readLater, subscribe, times } from "/m/ui/client.js";
 import type { PopoverElement, TabEvent } from "/m/ui/client.js";
 
 import {
@@ -102,7 +102,6 @@ import type { Address, SessionKey } from "./address-model.ts";
 import { CHART, chartDraw, chartGroup, TABLE } from "./chart-model.ts";
 import type { ChartDraw, ChartGroup, ChartModel, ChartPart, Series, Table } from "./chart-model.ts";
 import { mostTo } from "./cost-model.ts";
-import { LOCAL } from "./days.ts";
 import {
   Feed, parseIndexEvent, parseLimits, parsePrices, parseReadings, parseReport, parseRestartPoint, parseStatus,
   parseWindow, passOutcome,
@@ -155,7 +154,7 @@ import type { OverviewActs } from "./overview.ts";
 import { parsePerPercent } from "./feed.ts";
 import type { PerPercent } from "./feed.ts";
 import { CALENDAR_STYLES } from "./calendar.ts";
-import { calendarModel, calendarPath } from "./calendar-model.ts";
+import { calendarModel, calendarPath, dayClock } from "./calendar-model.ts";
 import {
   buysModel, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches, LOCAL_DAY, perPercentPath,
   PROJECT_MARKS, projectReport, resetMarks, unpricedLooks,
@@ -749,7 +748,7 @@ export class UsagePage extends LitElement {
   /** The newest day the page's answers carried, else this browser's. */
   #today(): string {
     return newestDay(this.#limits?.value?.today, this.#status?.value?.today, this.#daily?.value?.today)
-      ?? LOCAL.day(Date.now() / 1000);
+      ?? times.day(Date.now() / 1000);
   }
 
   connectedCallback(): void {
@@ -1318,7 +1317,7 @@ export class UsagePage extends LitElement {
       read(`project${i}`, state === null ? null : chartPath(state, today), parseReport);
     }
     const periods = this.#periods?.value ?? null;
-    read("calendar", periods === null ? null : calendarPath(periods, today), parseReport, again);
+    read("calendar", periods === null ? null : calendarPath(periods, today, times), parseReport, again);
   }
 
   /** One of Overview's reads by its name: asked when its path changes, again when `fresh`,
@@ -1367,8 +1366,8 @@ export class UsagePage extends LitElement {
     const readings = this.#readings?.value ?? null;
     const now = limits.now();
     const ref = this.#leadWindow?.value?.readings?.last.session ?? null;
-    const reader = ref === null ? null : sessionName(ref, today, LOCAL, launchOf(this.#running(), ref)).name;
-    const head = headModel({ lead, recentMinutes: readings?.recent_minutes ?? null, reader, now, today: frame.today });
+    const reader = ref === null ? null : sessionName(ref, today, times, launchOf(this.#running(), ref)).name;
+    const head = headModel({ lead, recentMinutes: readings?.recent_minutes ?? null, reader, now, today: frame.today }, times);
     const offered = basesOffered(readings);
     const basis = basisShown(overviewState.basis, offered);
     const byPath = new Map<string, Readings | null>();
@@ -1389,9 +1388,9 @@ export class UsagePage extends LitElement {
     const fill = frame.band?.kind === "fill" ? null : frame.fill;
     return html`${headView({
       head, lead: lead.window_minutes === null ? null : { harness: lead.harness, limit: lead.limit_id, minutes: lead.window_minutes },
-      openKey: opened?.key ?? null, curve: readings === null ? null : curveDraw(readings, basis, width, frame.today),
-      others: otherLines(rows, byPath, now, frame.today), pace: readings === null || basis === null ? null
-        : paceWords(readings, basis, frame.today), offered, basis, recentMinutes: readings?.recent_minutes ?? null,
+      openKey: opened?.key ?? null, curve: readings === null ? null : curveDraw(readings, basis, width, frame.today, times),
+      others: otherLines(rows, byPath, now, frame.today, times), pace: readings === null || basis === null ? null
+        : paceWords(readings, basis, frame.today, times), offered, basis, recentMinutes: readings?.recent_minutes ?? null,
     }, acts)}
       ${fill === null ? nothing : fillView(fill)}
       ${cost === null ? nothing : costFigureView(cost, (why) => this.#notWhole(why))}`;
@@ -1410,9 +1409,9 @@ export class UsagePage extends LitElement {
     };
     const folders = this.#folders();
     const looks = unpricedLooks(this.#unpriced?.value ?? null);
-    const buys = buysModel(this.#ov<PerPercent>("perPercent"), frame.today);
+    const buys = buysModel(this.#ov<PerPercent>("perPercent"), frame.today, times);
     const dearest = dearestModel(this.#ov<Report<SessionRow>>("dearest"),
-                                 (row) => sessionName(row, today, LOCAL, launchOf(this.#running(), row)).name);
+                                 (row) => sessionName(row, today, times, launchOf(this.#running(), row)).name);
     const { measure, split } = overviewState;
     const daily = this.#ov<Report<DayRow>>("chart");
     let report = daily;
@@ -1424,17 +1423,17 @@ export class UsagePage extends LitElement {
       terms = null;
     }
     const drawn = report === null ? null
-      : chartGroup(report, START.range, measure, today, this.tabled, terms, split === "class" ? "class" : "model");
+      : chartGroup(report, START.range, measure, today, this.tabled, terms, split === "class" ? "class" : "model", times);
     const group = drawn === null ? null : { ...drawn, label: EACH_DAY };
     const periods = this.#periods?.value ?? null;
     const bars = group?.parts.find((part) => part.chart !== null)?.chart?.bars ?? [];
-    const key = chartKey(periods, bars);
-    const marks = (draw: ChartDraw) => svg`${resetMarks(periods, draw.bars, LOCAL_DAY.start).map((x) =>
+    const key = chartKey(periods, bars, times);
+    const marks = (draw: ChartDraw) => svg`${resetMarks(periods, draw.bars, LOCAL_DAY.start, times).map((x) =>
       svg`<line class="rst" data-part="reset" x1=${x} x2=${x} y1="0" y2=${draw.axis}></line>`)}${draw.bars
       .filter((bar) => bar.outline !== null).map((bar) => svg`<text class="nw" data-part="not-whole"
         x=${bar.x + bar.width / 2} y=${Math.max(9, bar.y - 3)} text-anchor="middle">+?</text>`)}`;
     const top = historyTop(dearest, historySwitches(measure, split, folders), acts);
-    const calendar = calendarModel(periods, this.#ov<Report<DayRow>>("calendar"), today);
+    const calendar = calendarModel(periods, this.#ov<Report<DayRow>>("calendar"), today, dayClock(times));
     const stale = [...this.#ovReads.values()].some((one) => one.feed.stale);
     const kinds = this.#kinds(kindsSection(this.#ov<Report<TermsRow, TermsTotal>>("terms")),
                               (this.#ovReads.get("terms")?.feed ?? null) as Feed<unknown> | null);
@@ -1712,7 +1711,7 @@ export class UsagePage extends LitElement {
       key: `${at.harness}/${at.limit}/${at.minutes}`,
       model: openedLimit({ window: this.#window?.value ?? null, loading: this.#window?.loading ?? true,
                            row: openedSource, now: limits.now(),
-                           name: (ref) => sessionName(ref, today, LOCAL, launchOf(this.#running(), ref)).name }),
+                           name: (ref) => sessionName(ref, today, times, launchOf(this.#running(), ref)).name }, times),
     };
     if (this.#unpriced !== null) others.push({ what: "The unpriced models", read: this.#unpriced, report: true });
     if (this.#readings !== null) others.push({ what: "The leading window's readings", read: this.#readings, report: false });
@@ -1733,7 +1732,7 @@ export class UsagePage extends LitElement {
       sessionTabs: [...(comparePair === null ? [] : [compareTab([this.#tabLabel(comparePair.a).label,
                                                                this.#tabLabel(comparePair.b).label])]),
                     ...openTabs.map((one) => this.#tabLabel(one))],
-    });
+    }, times);
     this.#frameCounted = frame.nothing === null;
     return html`
       ${frame.band === null ? nothing : this.#band(frame.band)}
@@ -1767,7 +1766,7 @@ export class UsagePage extends LitElement {
       state, today, figures: this.#figures === null ? this.#daily?.value ?? null : this.#figures.value,
       allTime: this.#allTime?.value ?? null, places: this.#places?.value ?? null, folders: this.#folders(),
       models: this.#models?.value ?? null, lanes: status?.value?.lanes ?? null,
-    });
+    }, times);
     if (tab === "projects") {
       return this.#projects.view(leading(this.#limits?.value ?? null).lead?.opened ?? null, today, this.#folders(), {
         sessionsHref: addressPath(SESSIONS), open: (event, patch) => this.#filterTo(event, patch),
@@ -1801,7 +1800,7 @@ export class UsagePage extends LitElement {
       if (ref.session_id === null) return;
       const key = sessionTabKey({ harness: ref.harness, session: ref.session_id });
       if (!openTabs.some((one) => sessionTabKey(one) === key)) return;
-      const named = sessionName(ref, today, LOCAL, launchOf(this.#running(), ref));
+      const named = sessionName(ref, today, times, launchOf(this.#running(), ref));
       tabNames.set(key, { label: named.name, title: named.where === null ? named.name : `${named.name} · ${named.where}` });
     };
     for (const read of [this.#openedReads?.session ?? null,
@@ -1861,7 +1860,7 @@ export class UsagePage extends LitElement {
     });
     const rows = (read?.rows ?? []).filter((row) => row.session_id !== null).map((row) => ({
       harness: row.harness, session: row.session_id as string,
-      name: sessionName(row, today, LOCAL, launchOf(this.#running(), row)).name, cost: fmtCost(row.cost),
+      name: sessionName(row, today, times, launchOf(this.#running(), row)).name, cost: fmtCost(row.cost),
     }));
     const from = this.#compareFrom;
     const items = finderItems(running, rows, this.finderText.trim().length >= FIND_MIN ? "" : this.finderText)
@@ -2078,7 +2077,7 @@ export class UsagePage extends LitElement {
     update: () => this.requestUpdate(),
     openSession: (harness, id, event) => this.#follow(event, sessionAddress(harness, id)),
     sessionHref: (harness, id) => addressPath(sessionAddress(harness, id)),
-    name: (ref) => sessionName(ref, this.#today(), LOCAL, launchOf(this.#running(), ref)),
+    name: (ref) => sessionName(ref, this.#today(), times, launchOf(this.#running(), ref)),
   };
 
   /** The Windows tab. Its 53-week map is under no filter, and a day on it opens Sessions
@@ -2189,7 +2188,7 @@ export class UsagePage extends LitElement {
   #most(today: string): string | null {
     const rows = this.#mostToday?.value?.rows ?? [];
     const launched = this.#running();
-    return mostTo(rows.map((row) => ({ name: sessionName(row, today, LOCAL, launchOf(launched, row)).name, cost: row.cost })));
+    return mostTo(rows.map((row) => ({ name: sessionName(row, today, times, launchOf(launched, row)).name, cost: row.cost })));
   }
 
   /** The width a session tab's or Compare's columns leave a chart and a map, by the
@@ -2213,23 +2212,23 @@ export class UsagePage extends LitElement {
     if (report.rows.length === 0) return html`<p class="none" data-part="no-requests">${NO_REQUESTS}</p>`;
     const key = { harness, session: id };
     const launch = launchOf(this.#running(), { harness, session_id: id });
-    const head = sessionHead(report, report.ref ?? null, harness, today, LOCAL, launch);
+    const head = sessionHead(report, report.ref ?? null, harness, today, times, launch);
     const model = openedSession({ harness, id, requests: opened.requests, terms: opened.terms, session: opened.session,
-                                  restart: opened.restart, today, effort: launch?.effort ?? null });
+                                  restart: opened.restart, today, effort: launch?.effort ?? null }, times);
     const widths = this.#tabWidths();
     const requests = opened.requests.value;
     const chart = requests === null ? null
-      : sessionChart(requests, heldState().measure, widths.chart, this.#textWidth, today, LOCAL, TAB_CHART);
+      : sessionChart(requests, heldState().measure, widths.chart, this.#textWidth, today, times, TAB_CHART);
     const point = opened.restart.value;
     const restart = point === null ? null : restartLine(point, report.context?.tokens ?? null);
     const now = this.#clocks?.now() ?? Date.now() / 1000;
     const cache = cacheWord(cacheState(clockOf(this.#records(), key.harness, key.session), null, now), report.context ?? null, report.context?.resume ?? null,
-                            now, today);
+                            now, today, times);
     const went = opened.terms.value === null ? null : wentTo(opened.terms.value);
     const agents = agentsHead(report);
-    const map = tabMap(report, widths.map, 210);
-    const labels = agentLabels(report);
-    const lines = subagentLines(report, today);
+    const map = tabMap(report, widths.map, 210, times);
+    const labels = agentLabels(report, times);
+    const lines = subagentLines(report, today, times);
     const agent = this.#at.piece === "sessions" ? this.#at.agent : null;
     const shown = shownCount(lines, this.agentsShown, agent);
     const more = moreLine(lines, shown);
@@ -2399,14 +2398,14 @@ export class UsagePage extends LitElement {
     const measure = heldState().measure;
     const scale = sharedScale(sides[0].requests, sides[1].requests, measure);
     const widths = this.#tabWidths();
-    const heads = sides.map((side) => sideHead(side, today, LOCAL,
+    const heads = sides.map((side) => sideHead(side, today, times,
                                                launchOf(this.#running(), { harness: side.harness, session_id: side.id })));
     const rows = scaleRows(sides[0], sides[1], installed("cache") && records !== null);
     const column = (side: Side, i: number) => {
       const read = reads[i];
       const chart = side.requests === null ? null
-        : sessionChart(side.requests, measure, widths.side, this.#textWidth, today, LOCAL, COMPARE_CHART, scale);
-      const map = side.session === null ? null : tabMap(side.session, widths.side, 120);
+        : sessionChart(side.requests, measure, widths.side, this.#textWidth, today, times, COMPARE_CHART, scale);
+      const map = side.session === null ? null : tabMap(side.session, widths.side, 120, times);
       const agents = sideAgents(side.session);
       return html`<div data-side=${i === 0 ? "a" : "b"}>
         <h2><button type="button" data-act="split" title="Open this session's own tab"
@@ -2485,10 +2484,10 @@ export class UsagePage extends LitElement {
     const read = this.#agentRead;
     if (read === null) return nothing;
     const today = this.#today();
-    const model = openedAgent(read, today);
+    const model = openedAgent(read, today, times);
     const requests = read.value;
     const chart = requests === null ? null
-      : sessionChart(requests, heldState().measure, this.#detWidth(true), this.#textWidth, today);
+      : sessionChart(requests, heldState().measure, this.#detWidth(true), this.#textWidth, today, times);
     const table = this.agentPart === "table";
     return html`<div class="det" data-part="agent">
       ${model.items.map((item) => this.#detItem(item,

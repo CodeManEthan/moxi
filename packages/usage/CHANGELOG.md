@@ -2,6 +2,11 @@
 
 ## 0.2.2 (unreleased)
 
+- Every time usage shows follows the core's time zone and clock settings: the limits
+  reset and fill words, the marks and doctor moments, the requests clock, the day
+  reports are cut in, and every time on the page, through the shared formatter. Days
+  typed back (`--since`, `--until`) accept the forms the formatter prints, such as
+  `Nov 5` or `today`, in either clock. This needs moxi-ui 0.2.9 or newer for the page.
 - The dearest-sessions line and the page name session harnesses from the core harness
   table. The plan-limit lines keep their plan names.
 

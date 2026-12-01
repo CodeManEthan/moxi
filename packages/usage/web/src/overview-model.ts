@@ -10,7 +10,7 @@
 import type { ChartBar, DrawnBar } from "./chart-model.ts";
 import { MODEL_MARKS, OTHER_KEY } from "./chart-model.ts";
 import { countWords, sumRows } from "./cost-model.ts";
-import { atWords, dayPart, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
+import { atWords, dayPart, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
   DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report, SessionRow, Window,
@@ -95,7 +95,7 @@ export interface HeadFacts {
   today: string | null;
 }
 
-export function headModel(facts: HeadFacts, clock: Clock = LOCAL): Head {
+export function headModel(facts: HeadFacts, clock: Clock ): Head {
   const { lead, now, today } = facts;
   const used = lead.used_percent ?? 0;
   const resets = seconds(lead.resets_at);
@@ -103,7 +103,7 @@ export function headModel(facts: HeadFacts, clock: Clock = LOCAL): Head {
   const observed = seconds(lead.seen_at) ?? seconds(lead.observed_at);
   const parts: string[] = [];
   if (resets !== null) {
-    parts.push(`Resets ${dayPart(resets, today, clock) ?? "today"} at ${clock.time(resets)}, in ${spanShort(resets - now)}.`);
+    parts.push(`Resets ${dayPart(resets, today, clock) ?? "today"} at ${clock.clock(resets)}, in ${spanShort(resets - now)}.`);
   }
   if (full !== null && (resets === null || full < resets)) {
     const pace = facts.recentMinutes === null ? "" : ` at ${recentWords(facts.recentMinutes)} pace`;
@@ -218,7 +218,7 @@ function paceStart(pace: Pace, readings: Readings, now: number, resets: number, 
 /** The curve of the leading window's period at `width` px, its fan from `readings`' paces
  * with `chosen` the basis drawn. Null when the window's start and length are unknown. */
 export function curveDraw(readings: Readings, chosen: Basis | null, width: number, today: string | null,
-                          clock: Clock = LOCAL): CurveDraw | null {
+                          clock: Clock ): CurveDraw | null {
   const size = CURVE_SIZE;
   const resets = seconds(readings.resets_at) ?? NaN;
   const length = readings.window_minutes * 60;
@@ -239,7 +239,7 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
   const ticks: CurveDraw["ticks"] = [];
   for (let t = opened; t < resets - step / 4; t += step) {
     const mid = Math.min(resets, t + step / 2);
-    const label = step === DAY ? weekday(clock.day(mid)) : clock.time(t);
+    const label = step === DAY ? weekday(clock.day(mid), clock) : clock.clock(t);
     ticks.push({ x: x(t), labelX: step === DAY ? x(mid) : x(t), label, tick: t > opened });
   }
 
@@ -250,7 +250,7 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
   const gaps: [Point, Point][] = [];
   let gapLabel: CurveDraw["gapLabel"] = null;
   const gapLength = length * GAP_SHARE;
-  const named = (t: number): string => (step === DAY ? weekday(clock.day(t)) : clock.time(t));
+  const named = (t: number): string => (step === DAY ? weekday(clock.day(t), clock) : clock.clock(t));
   if (held.length) {
     gaps.push([point(opened, 0), point(held[0].t, held[0].p)]);
     let run: Point[] = [point(held[0].t, held[0].p)];
@@ -290,7 +290,7 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
     const endP = fills ? 100 : pace.at_reset ?? start.p;
     const to = point(endT, endP);
     const end: FanLine["end"] = fills
-      ? { x: to.x, y: to.y - 6, text: `full ${clock.time(full)}`, anchor: "middle" }
+      ? { x: to.x, y: to.y - 6, text: `full ${clock.clock(full)}`, anchor: "middle" }
       : { x: plotRight + 6, y: to.y + 4, text: `${Math.round(endP)}%`, anchor: "start" };
     fan.push({ basis, from: point(start.t, start.p), to, chosen: basis === chosen, end, fills });
     if (basis === chosen && !fills && endP < 100) {
@@ -363,7 +363,7 @@ export const SHOW_PACE = "Show that pace";
 
 const rate = (perHour: number): string => `${perHour.toFixed(1)}%`;
 
-export function paceWords(readings: Readings, basis: Basis, today: string | null, clock: Clock = LOCAL): PaceWords | null {
+export function paceWords(readings: Readings, basis: Basis, today: string | null, clock: Clock ): PaceWords | null {
   const pace = paceOf(readings, basis);
   if (pace === null) return null;
   const minutes = readings.recent_minutes;
@@ -432,7 +432,7 @@ export function otherRows(rows: Window[], lead: Window, others: Window[]): Windo
 }
 
 export function otherLines(rows: Window[], readings: Map<string, Readings | null>, now: number, today: string | null,
-                           clock: Clock = LOCAL): OtherLine[] {
+                           clock: Clock ): OtherLine[] {
   let last: string | null = null;
   return rows.map((row) => {
     const key = `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`;
@@ -452,7 +452,7 @@ export function otherLines(rows: Window[], readings: Map<string, Readings | null
     const level = seconds(read?.level_since ?? null);
     const at = seconds(read?.at ?? null);
     const flat = read === null || level === null || at === null || at - level < read.recent_minutes * 60 ? null
-      : `flat since ${dayPart(level, today, clock) ?? clock.time(level)}`;
+      : `flat since ${dayPart(level, today, clock) ?? clock.clock(level)}`;
     const opened = seconds(row.opened);
     const used = Math.floor(Math.min(100, Math.max(0, row.used_percent)));
     const tick = opened !== null && resets !== null && resets > opened
@@ -569,7 +569,7 @@ export const ONE_CLIMB = "from one climb this window";
 /** The block, or null with no typical figure (a window at 0%, or not known to have
  * opened) or no climb: the one rate is drawn with the range its climbs ran at, and with
  * one climb, which has no range, says it stands on one. */
-export function buysModel(answer: PerPercent | null, today: string | null, clock: Clock = LOCAL): Buys | null {
+export function buysModel(answer: PerPercent | null, today: string | null, clock: Clock ): Buys | null {
   if (answer === null || answer.climb_count < 1) return null;
   const { typical, low, high } = answer.buys;
   if (typical.output === null) return null;
@@ -646,7 +646,7 @@ export function historySwitches(measure: "cost" | "tokens", split: HistorySplit,
 /** The chart's key under it: what the dashes and the `+?` mean, each only where the chart
  * draws one: a window that opened on one of its days, a bar that is not whole. */
 export function chartKey(periods: Periods | null, bars: Pick<ChartBar, "period" | "whole" | "empty">[],
-                         clock: Clock = LOCAL): string | null {
+                         clock: Clock ): string | null {
   const days = new Set(bars.map((bar) => bar.period));
   const resets = (periods?.periods ?? []).some((period) => {
     const at = seconds(period.opened);
@@ -694,7 +694,7 @@ export function dearestModel(report: Report<SessionRow> | null, name: (row: Sess
  * of every period of `periods` inside the chart's days. `start` gives a day's local
  * midnight in epoch seconds. */
 export function resetMarks(periods: Periods | null, bars: Pick<DrawnBar, "period" | "slot">[],
-                           start: (day: string) => number, clock: Clock = LOCAL): number[] {
+                           start: (day: string) => number, clock: Clock ): number[] {
   if (periods === null) return [];
   const out: number[] = [];
   for (const period of periods.periods) {

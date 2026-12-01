@@ -15,7 +15,7 @@
 
 import { costWords, countWords, rangeLabel, sumRows, whyNotWhole } from "./cost-model.ts";
 import type { Range } from "./cost-model.ts";
-import { addDays, LOCAL, whenWord } from "./days.ts";
+import { addDays, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { AgentRow, Report, SessionRow, Window } from "./feed.ts";
 import { START, stateKeys, tilde } from "./filter-model.ts";
@@ -141,8 +141,8 @@ export function orderWords(by: TabOrder): string {
 
 /** A range as the sentence says it: `in the last 7 days`, `today`, `in all time`,
  * `from Oct 10 to Nov 1`, `on Oct 10`. */
-export function rangeWords(range: Range, today: string | null): string {
-  const label = rangeLabel(range, today);
+export function rangeWords(range: Range, today: string | null, clock: Clock): string {
+  const label = rangeLabel(range, today, clock);
   if (range.kind === "today") return "today";
   if (range.kind === "all") return "in all time";
   if (range.kind === "custom") return range.since === range.until ? `on ${label}` : `from ${label}`;
@@ -168,15 +168,15 @@ export function filterWords(state: PageState, find: string | null, home: string 
  * filters and the order. Null before the count is known. */
 export function sentence(facts: { scope: Scope; count: number | null; lead: Pick<Window, "harness" | "limit_id" | "window_minutes" | "label"> | null;
                                   opened: string | null | undefined; range: Range; today: string | null; state: PageState;
-                                  find: string | null; by: TabOrder; home: string | null; clock?: Clock }): string | null {
+                                  find: string | null; by: TabOrder; home: string | null; clock: Clock }): string | null {
   if (facts.count === null) return null;
   const many = countWords(facts.count, "session");
   if (facts.scope === "running") return `The ${many} running now.`;
-  let span = rangeWords(facts.range, facts.today);
+  let span = rangeWords(facts.range, facts.today, facts.clock);
   if (facts.scope === "window" && typeof facts.opened === "string") {
     const at = Date.parse(facts.opened) / 1000;
     const whose = facts.lead === null ? "the window" : `${harnessName(facts.lead.harness)}'s ${windowWord(facts.lead)}`;
-    span = Number.isFinite(at) ? `since ${whose} opened ${whenWord(at, facts.today, facts.clock ?? LOCAL, true)}`
+    span = Number.isFinite(at) ? `since ${whose} opened ${whenWord(at, facts.today, facts.clock, true)}`
       : `since ${whose} opened`;
   }
   return `${many} ${span}${filterWords(facts.state, facts.find, facts.home)}, ${orderWords(facts.by)}.`;
@@ -367,7 +367,7 @@ export interface TableFacts {
   /** The server's clock, epoch seconds. */
   now: number;
   checked: readonly Checked[];
-  clock?: Clock;
+  clock: Clock;
 }
 
 const launchOfRow = (launched: Launched | null, row: SessionRow): Launch | null =>
@@ -379,7 +379,7 @@ const launchOfRow = (launched: Launched | null, row: SessionRow): Launch | null 
  * each with a bar, then Cache and To resume while a row shown has a cache state.
  */
 export function tabTable(facts: TableFacts): TabTable {
-  const clock = facts.clock ?? LOCAL;
+  const clock = facts.clock;
   const column = (key: TabColumn["key"], label: string, num: boolean, sort: TabSort | null): TabColumn => ({
     key, label, num, sort,
     aria: sort === null ? null : sort === facts.by.sort ? (facts.by.order === "asc" ? "ascending" : "descending") : "none",
