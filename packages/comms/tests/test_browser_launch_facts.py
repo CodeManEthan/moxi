@@ -28,7 +28,7 @@ from playwright.sync_api import expect
 import roster_kit
 from roster_kit import holding
 from test_browser_page import (  # noqa: F401 -- `page_shell` is a fixture the tests take
-    _PUSHED, PAGE, T, LauncherStub, agent, bound, iso_in, needs_launcher, open_page, page_shell, running_entry,
+    _PUSHED, PAGE, T, LauncherStub, agent, bound, iso_in, needs_launcher, page_shell, running_entry,
 )
 from test_reply_enforcement import PLANNER, REVIEWER, P, R
 
@@ -80,13 +80,13 @@ def open_agent(root: Any, name: str) -> None:
 
 @needs_launcher
 def test_the_session_line_names_the_model_and_effort_the_launch_was_started_with(
-        page_shell, rig, ui_contexts):
+        page_shell, rig, ui_contexts, ui_times):
     planner = rig.shim(**PLANNER)
     reviewer = rig.shim(**REVIEWER)
     bound(rig, P, R)
     shell = page_shell()
     roster_kit.current(shell, holding([P, R]))
-    _, root, _ = open_page(shell, ui_contexts, [
+    _, root, _, _ = open_watched(shell, ui_times.context, [
         running_entry("r-planner", planner.session_id, "planner's session", slot_number="3",
                       project="atlas-api", waits=1, covered=True, model="opus", effort="high"),
         running_entry("r-reviewer", reviewer.session_id, "review pass", slot_number="4",
@@ -100,12 +100,14 @@ def test_the_session_line_names_the_model_and_effort_the_launch_was_started_with
     # carries its day word.
     expect(opened_line(root, P, "cache")).to_have_text(
         re.compile(rf"^warm until (?:tomorrow )?{T} · kept warm while 1 agent works$"))
+    ui_times.check(target=opened_line(root, P, "cache"))
 
     # A launch that gives no model and no effort: neither shows.
     open_agent(root, R)
     expect(opened_line(root, R, "session")).to_have_text("review pass · claude")
     expect(opened_line(root, R, "cache")).to_have_text(
         re.compile(rf"^warm until (?:tomorrow )?{T}$"))
+    ui_times.check(target=opened_line(root, R, "cache"))
 
 
 def test_without_launcher_nothing_of_the_launch_shows_and_nothing_asks_it(
