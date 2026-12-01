@@ -1,22 +1,22 @@
 """cache's page: the routes its page server answers, declared as data.
 
     GET /api/clocks   every live session's clock record, the watcher's reading and the
-                      server's local date, with the server's `now`
+                      server's date in the shown zone, with the server's `now`
     GET /api/events   the stream; its one topic, `clocks`, is the same without `now`
     GET /api/names    what names each session with a clock record: its typed name, folder
                       and start, read through sessions' `session_facts`, with the server's
-                      local date and the account's home folder
+                      date in the shown zone and the account's home folder
     GET /api/session  `?session=`: the model of one session with a clock record, read
                       through sessions' `session_opened`, for the row the page opens
 
 The first two answer from `api.clock_records()`, the listing `moxi cache timers` reads,
 and from the watcher's reading (`records.reading()`), cut to `tick_at`, `listed_at` and
 `stale_after`: null with no reading file, or when `state` is `error`. `today` is the page
-server's local date, `YYYY-MM-DD`, which the page words a day against; the topic carries
-it too, so it publishes when the date changes. The last two read the clock records for
-their keys and ask sessions, which cache requires, in this process; each is its own route
-so the clocks read and the stream never wait on sessions. Every route is a read, and none
-is the gateway's.
+server's date in the shown zone (the core's `time.zone`), `YYYY-MM-DD`, which the page
+words a day against; the topic carries it too, so it publishes when the date changes. The
+last two read the clock records for their keys and ask sessions, which cache requires, in
+this process; each is its own route so the clocks read and the stream never wait on
+sessions. Every route is a read, and none is the gateway's.
 
 The browser UI shell starts the page server on the first request for cache's page, and
 loopback stops it when it has been idle. Only that server and loopback's export command
@@ -60,7 +60,7 @@ READING = lb.Out("table", nullable=True, items={
 
 #: The list and how it stands: `state` is `up` or `error`, and `detail` is null when up;
 #: the watcher's reading, null with none and when `state` is `error`; and the server's
-#: local date, `YYYY-MM-DD`.
+#: date in the shown zone, `YYYY-MM-DD`.
 CLOCKS = {
     "state": lb.Out("string"),
     "detail": lb.Out("string", nullable=True),
@@ -86,8 +86,8 @@ NAME = lb.Out("table", items={
 })
 
 #: `/api/names`: `state` is `up`, or `error` with no sessions when a read raised; the
-#: server's local date; the account's home folder, which the page words a folder against,
-#: null when it cannot be found.
+#: server's date in the shown zone; the account's home folder, which the page words a
+#: folder against, null when it cannot be found.
 NAMES = {
     "state": lb.Out("string"),
     "today": lb.Out("string"),
