@@ -18,7 +18,7 @@ const entry = (request, session, extra = {}) => ({
   where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" },
   started_at: iso(NOW - 3600), model: "opus", effort: "high",
   cache: { state: "warm", until: iso(NOW + 780), estimated: false },
-  waits: null, covered: false, coverable: null,
+  waits: null, covered: false,
   activity: { at: iso(NOW - 60), by: "agent", text: "Done." },
   ...extra,
 });
@@ -126,13 +126,6 @@ test("the next keep-alive: its time, due once the time has come, and nothing whe
   assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: "soon" }), NOW, hhmm), null);
   assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: 1_790_000_000 }), NOW, hhmm), null);
   assert.deepEqual([NEXT_KEEP_ALIVE, KEEP_ALIVE_DUE], ["next keep-alive", "due"]);
-});
-
-test("what launcher says a press would do is not read: the loud launch is the same without it", () => {
-  const loud = one({ waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } });
-  assert.equal("coverable" in loud, false);
-  assert.deepEqual(loud, one({ waits: { kind: "agents", count: 2 } }));
-  assert.equal(caseOf(loud), "uncovered");
 });
 
 test("launcher's state of each launch: its keep-warm by request and session", () => {

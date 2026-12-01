@@ -1,8 +1,9 @@
 // What sessions' `project-facts` component reports to the Projects page, as plain data:
 // each project's newest activity and its sessions active recently, for the opened project
-// its `Sessions` row and Remove's `Stays` line, and the folders worked in this week that
-// no project holds. No DOM and no Lit here, so the Node tests check it directly. projects'
-// README, "Facts on the Projects page", is the contract it fills.
+// its `Sessions` row (whose link opens the list narrowed to that project) and Remove's
+// `Stays` line, and the folders worked in this week that no project holds. No DOM and no
+// Lit here, so the Node tests check it directly. projects' README, "Facts on the Projects
+// page", is the contract it fills.
 //
 // Every fact comes from `/api/projects`, which folds the sessions into projects in the
 // page server, through projects' own read API. That answer's `state` is sessions' only
@@ -179,6 +180,11 @@ export function weekWords(week: number): string {
   return week === 1 ? "1 session this week" : `${week} sessions this week`;
 }
 
+/** The list's route narrowed to one project, as the list's address writes it. */
+export function projectRoute(key: string): string {
+  return `?${new URLSearchParams({ project: key })}`;
+}
+
 const isAbsolutePath = (path: string): boolean =>
   path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 
@@ -189,7 +195,7 @@ function projectFacts(row: ProjectRow, opened: boolean): ProjectFacts {
   if (opened) {
     if (row.week.length > 0) {
       facts.sections = [{ label: LABEL, lines: [{ parts: [{ text: "", count: WEEK_COUNT, claims: row.week }] }],
-                          link: { text: LABEL, module: "sessions", route: "" } }];
+                          link: { text: LABEL, module: "sessions", route: projectRoute(row.key) } }];
     }
     if (row.all > 0) facts.stays = [staysLine(row.all)];
   }

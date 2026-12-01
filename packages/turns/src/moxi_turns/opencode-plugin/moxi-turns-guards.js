@@ -1,11 +1,18 @@
 // turns' guards for OpenCode: a plugin that judges each tool call before it runs.
 //
-// In `tool.execute.before` it starts the guards-only ping (`moxi-turns-ping --guards-only
-// --harness opencode`) with the call on stdin, in Codex's PreToolUse field names:
-// `tool_name`, `tool_input` (the call's args), `session_id`, `tool_use_id`, `cwd`, and
-// `agent_id`, the session's own id when the session has a parent (a subagent's child
-// session). The ping answers one JSON line, `{"deny": reason}` or `{}`. A refusal is
-// thrown, so the call doesn't run and the model reads the reason; the run goes on.
+// It is one default export, `{id, server, setup}`, that OpenCode 1 and OpenCode 2 both
+// load. OpenCode 1 calls `server` and runs the `tool.execute.before` hook it returns,
+// with the call's tool, args, session and call id. OpenCode 2 calls `setup`, which
+// registers an `execute.before` tool hook that gets the same facts in one event. Both
+// judge the call the same way.
+//
+// Each starts the guards-only ping (`moxi-turns-ping --guards-only --harness opencode`)
+// with the call on stdin, in Codex's PreToolUse field names: `tool_name` (the tool's
+// name as that OpenCode gives it), `tool_input` (the call's args), `session_id`,
+// `tool_use_id`, `cwd`, and `agent_id`, the session's own id when the session has a
+// parent (a subagent's child session). The ping answers one JSON line, `{"deny": reason}`
+// or `{}`. A refusal is thrown, so the call doesn't run and the model reads the reason;
+// the run goes on.
 //
 // The first full line that reads as an answer is the answer: the ping may go on writing
 // the record after it, and the plugin doesn't wait for that.
@@ -23,8 +30,8 @@
 // writes. Just before it throws either kind of refusal, it keeps one JSON line for the
 // session. A settings file from before that directory was added keeps nothing.
 //
-// It uses only the runtime's own modules, so it runs wherever OpenCode does. Its only
-// export is the plugin: OpenCode calls every function a plugin module exports.
+// It uses only the runtime's own modules, so it runs wherever OpenCode does. The default
+// export is its only export.
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -54,9 +61,9 @@ const SWEEP_FILE = '.sweep'
 const REMOVAL_MATCH = String.raw`\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])`
 const REMOVAL_RE = new RegExp(REMOVAL_MATCH, 'i')
 /** The removal guard's OpenCode tools, a copy of its Python `calls`. */
-const SHELL_TOOLS = ["bash"]
+const SHELL_TOOLS = ["bash", "shell"]
 /** The no-nested-agents guard's OpenCode tools, a copy of its Python `calls`. */
-const SPAWN_TOOLS = ["task"]
+const SPAWN_TOOLS = ["task", "subagent"]
 /** The refusals by the record: copies of the Python `guards.seen.STAND_IN_REASONS`. */
 const REMOVAL_DENY = "turns' guard table, or its removal guard, didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person."
 const NESTED_DENY = "turns' guard table, or its no-nested-agents guard, didn't load, so the no-nested-agents guard can't check this call; nothing ran. Finish what you can, then report to your parent agent what else needs doing."
@@ -232,39 +239,74 @@ function askPing(argv, call, wallMs) {
   })
 }
 
-/** The session's own id when it has a parent, else undefined. A session whose read
- *  throws, returns an error or returns no session counts as having one. */
-async function agentOf(client, sessionID) {
+/** Whether a session read says the session has a parent: true when `session` is not a
+ *  session (no string `id`) or names a parent. */
+function hasParent(session) {
+  if (!session || typeof session !== 'object' || typeof session.id !== 'string') return true
+  return typeof session.parentID === 'string' && session.parentID !== ''
+}
+
+/** The session's own id when it has a parent, else undefined. `read` returns the
+ *  session, or null when the read returned an error; a read that throws counts as one
+ *  with a parent. */
+async function agentOf(sessionID, read) {
   try {
-    const r = await client.session.get({ path: { id: sessionID } })
-    if (!r || r.error) return sessionID
-    const session = r.data ?? r
-    if (typeof session !== 'object' || typeof session.id !== 'string') return sessionID
-    return typeof session.parentID === 'string' && session.parentID ? sessionID : undefined
+    return hasParent(await read()) ? sessionID : undefined
   } catch {
     return sessionID
   }
 }
 
-export const MoxiTurnsGuards = async ({ client, directory }) => {
-  const loaded = readJson(join(HERE, SETTINGS_FILE)) ?? {}
-  void sweep(loaded.hook_results)
-  return { 'tool.execute.before': async (input, output) => {
-    const settings = readJson(join(HERE, SETTINGS_FILE)) ?? {}
-    const call = { tool_name: input.tool, tool_input: output?.args ?? {},
-                   session_id: input.sessionID, tool_use_id: input.callID, cwd: directory }
-    const agentId = await agentOf(client, input.sessionID)
-    if (agentId) call.agent_id = agentId
-    const ping = Array.isArray(settings.ping) && settings.ping.length
-      && settings.ping.every((w) => typeof w === 'string') ? settings.ping : null
-    const answer = ping ? await askPing(ping, call, WALL_MS) : { answered: false }
-    const reason = answer.answered
-      ? answer.deny
-      : byRecord(call, factsOf(readJson(settings.guards_seen)))
-    if (!reason) return
-    try { recordRefusal(settings.hook_results, call, agentId, reason) } catch {}
-    void sweep(settings.hook_results)
-    throw new Error(reason)
+/** The call in the ping's field names, with `agent_id` when its session has a parent. */
+async function callOf(tool, args, sessionID, callID, cwd, read) {
+  const call = { tool_name: tool, tool_input: args ?? {}, session_id: sessionID,
+                 tool_use_id: callID, cwd }
+  const agentId = await agentOf(sessionID, read)
+  if (agentId) call.agent_id = agentId
+  return call
+}
+
+/** Judge one call: by the ping's answer, else by the record. Keeps the refusal, then
+ *  throws it, so the call doesn't run. */
+async function judge(call) {
+  const settings = readJson(join(HERE, SETTINGS_FILE)) ?? {}
+  const ping = Array.isArray(settings.ping) && settings.ping.length
+    && settings.ping.every((w) => typeof w === 'string') ? settings.ping : null
+  const answer = ping ? await askPing(ping, call, WALL_MS) : { answered: false }
+  const reason = answer.answered
+    ? answer.deny
+    : byRecord(call, factsOf(readJson(settings.guards_seen)))
+  if (!reason) return
+  try { recordRefusal(settings.hook_results, call, call.agent_id, reason) } catch {}
+  void sweep(settings.hook_results)
+  throw new Error(reason)
+}
+
+export default {
+  id: 'moxi.turns.guards',
+  /** OpenCode 1: the hooks for one run. */
+  async server({ client, directory }) {
+    const loaded = readJson(join(HERE, SETTINGS_FILE)) ?? {}
+    void sweep(loaded.hook_results)
+    return {
+      'tool.execute.before': async (input, output) => {
+        const read = async () => {
+          const r = await client.session.get({ path: { id: input.sessionID } })
+          return !r || r.error ? null : (r.data ?? r)
+        }
+        await judge(await callOf(input.tool, output?.args, input.sessionID, input.callID,
+                                 directory, read))
+      },
+    }
   },
-  }
+  /** OpenCode 2: registers the tool hook for one run. */
+  async setup(ctx) {
+    const loaded = readJson(join(HERE, SETTINGS_FILE)) ?? {}
+    void sweep(loaded.hook_results)
+    await ctx.tool.hook('execute.before', async (event) => {
+      const read = () => ctx.session.get({ sessionID: event.sessionID })
+      await judge(await callOf(event.tool, event.input, event.sessionID, event.id,
+                               ctx.location?.directory, read))
+    })
+  },
 }

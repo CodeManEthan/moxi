@@ -167,7 +167,7 @@ def test_the_bounds_are_fixed_and_not_the_records_retain_days():
 
 
 def test_spans_are_their_own_table_at_step_six():
-    assert schema.STEPS[-1] is schema.V6 and "spans" in schema.TABLES
+    assert schema.STEPS[5] is schema.V6 and "spans" in schema.TABLES
 
 
 # --- /api/name-of -------------------------------------------------------------------------

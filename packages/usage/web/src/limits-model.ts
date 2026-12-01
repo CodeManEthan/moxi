@@ -7,6 +7,7 @@
 import { dayPart, LOCAL, seconds, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { Limits, Window } from "./feed.ts";
+import { LIMIT_HARNESSES } from "./harnesses.ts";
 
 /** The thin line beside a row's percent. */
 export interface LimitMeter {
@@ -82,7 +83,8 @@ const WEEK = 10_080;
 const MAIN: Record<string, string> = { claude: "plan", codex: "codex" };
 const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 /** The order of groups in which no row fills early; any other harness follows. */
-const ORDER = ["claude", "codex"];
+const ORDER = LIMIT_HARNESSES;
+const NOT_REPORTED = "not reported since the last reading: newer readings of this limit name no such window";
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -126,6 +128,7 @@ interface Drawn {
   observed: number | null;
   full: number | null;
   resets: number | null;
+  notReported: boolean;
   place: number;
 }
 
@@ -135,6 +138,8 @@ function drawn(source: Window, place: number, now: number, today: string | null,
   const resets = seconds(source.resets_at);
   const full = fresh ? seconds(source.full_at) : null;
   const opened = seconds(source.opened);
+  const observed = seconds(source.seen_at) ?? seconds(source.observed_at);
+  const notReported = !fresh && source.reason === NOT_REPORTED;
   const minutes = source.window_minutes;
   const share = fresh ? source.used_percent : null;
   const used = share === null ? null : `${percentWords(share)} used`;
@@ -156,12 +161,12 @@ function drawn(source: Window, place: number, now: number, today: string | null,
     meter,
     fills: full === null ? null : `fills ${whenWord(full, today, clock)}`,
     resets: fresh ? (resets === null ? null : `resets ${whenWord(resets, today, clock)}`)
+      : notReported ? (observed === null ? "not reported" : `not reported since ${whenWord(observed, today, clock)}`)
       : resets === null ? "reset" : `reset ${whenWord(resets, today, clock)}`,
     read: null,
     route: fresh && minutes !== null ? limitRoute(source.harness, source.limit_id, minutes) : null,
   };
-  return { row, harness: source.harness,
-           observed: seconds(source.seen_at) ?? seconds(source.observed_at), full, resets, place };
+  return { row, harness: source.harness, observed, full, resets, notReported, place };
 }
 
 const soonest = (rows: Drawn[]): number =>
@@ -250,7 +255,7 @@ export function limitsModel(limits: Limits | null, now: number, clock: Clock = L
         read: heading,
         rows: rows.map((item) => {
           const own = item.observed === null ? null : read(item.observed);
-          return { ...item.row, read: own === heading ? null : own };
+          return { ...item.row, read: item.notReported || own === heading ? null : own };
         }),
       };
     }),

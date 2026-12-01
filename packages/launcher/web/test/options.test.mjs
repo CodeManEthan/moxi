@@ -76,9 +76,10 @@ test("the rows a launch sends as its first turn are not in the panel", () => {
 });
 
 test("the rows that say where the session starts are not in the panel", () => {
-  assert.deepEqual(PLACE_ROWS, ["cwd", "project", "scratch"]);
+  assert.deepEqual(PLACE_ROWS, ["cwd", "project", "scratch", "inbox"]);
   assert.equal(inPanel(SCRATCH), false);
   assert.equal(inPanel(field("project", "config", null)), false);
+  assert.equal(inPanel(field("inbox", "config", null)), false);
   assert.deepEqual(findRows(FIELDS, "scratch"), []);
 });
 

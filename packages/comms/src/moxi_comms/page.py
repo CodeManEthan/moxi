@@ -19,6 +19,7 @@
                       session held one, newest first
     GET /api/senders  who mailed one address over a span of time, with a count each, and
                       how many messages it wrote then
+    GET /api/notices  expired recipient copies the queue owner must handle, newest first
     POST /api/check   every check a send makes, as the operator, posting nothing
     POST /api/send    one message to one address, posted as the operator
     POST /api/take-back  a message the operator sent, withdrawn from every recipient
@@ -297,6 +298,29 @@ SENDERS = {
     "sent": lb.Out("int"),
 }
 
+#: One unresolved expiry obligation. The row is the same durable record
+#: `moxi comms notices --json` prints; `state` is pending, queued, delivered or refused.
+NOTICE = lb.Out("table", items={
+    "message_id": lb.Out("string"),
+    "expired_recipient": lb.Out("string"),
+    "source_author": lb.Out("string", nullable=True),
+    "source_sent_at": lb.Out("string", nullable=True),
+    "expired_at": lb.Out("string"),
+    "state": lb.Out("string"),
+    "owner": lb.Out("string", nullable=True),
+    "attempted_at": lb.Out("string", nullable=True),
+    "delivery": lb.Out("string", nullable=True),
+    "reason": lb.Out("string", nullable=True),
+    "resolved_at": lb.Out("string", nullable=True),
+    "resolved_by": lb.Out("string", nullable=True),
+})
+
+NOTICES = {
+    "state": lb.Out("string"),
+    "detail": lb.Out("string", nullable=True),
+    "notices": lb.Out("list", items=NOTICE),
+}
+
 #: The body of `/api/check` and `/api/send`: `to` one address, `text` the message
 #: without its address line, at most the record's cap in characters, `posture` the reply
 #: it wants, `held` to hold it for the recipient's next turn, and `reply_to` the id (a
@@ -376,6 +400,8 @@ PAGE = lb.Page(
                         "since": lb.Field("int"),
                         "until": lb.Field("int", required=False)},
                  returns=SENDERS),
+        lb.Route("/api/notices", "read", "moxi_comms.pagereads:notices",
+                 returns=NOTICES),
         lb.Route("/api/check", "act", "moxi_comms.pageacts:check", body=SEND_BODY,
                  body_cap=SEND_BODY_CAP_BYTES, returns=SENT),
         lb.Route("/api/send", "act", "moxi_comms.pageacts:send", body=SEND_BODY,
@@ -386,6 +412,6 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["DELIVERY", "MAIL", "MAIL_STATE", "MESSAGE", "MESSAGES", "NAME_OF", "PAGE", "QUEUE",
+__all__ = ["DELIVERY", "MAIL", "MAIL_STATE", "MESSAGE", "MESSAGES", "NAME_OF", "NOTICE", "NOTICES", "PAGE", "QUEUE",
            "ROSTER",
            "ROW", "SEND_BODY", "SEND_BODY_CAP_BYTES", "SENDERS", "SENT", "TAKEN", "THREAD"]

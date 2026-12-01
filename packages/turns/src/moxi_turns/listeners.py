@@ -25,12 +25,16 @@ named options. The events:
   start, so a module hears of an endpoint that replaced another before the session's
   next start, resume, clear or compaction. When that line carries no id, `load` comes
   just before the first `ready`. Observe only, like `ready`.
-- `prompt` adds context at each prompt: the texts, joined in module-name order.
+- `prompt` adds context at each prompt: the texts, joined in module-name order. A row
+  that fires a child answers `results.Fired` in place of text (or a list holding text
+  and `Fired`s): turns registers its invocation and holds the prompt as it asks.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
   it.
 - `usage`: a usage reading from the harness, as given; answers ignored.
 - `codex_limits`: a Codex rate-limits reading, as given; answers ignored.
+- `invocation`: an invocation of the session (a child it fired) ended, with the id, the
+  child, the end and its reason; answers ignored.
 
 The name `tool` is kept for a later turns: a registration naming it is refused whole, so
 no module ships one early.
@@ -128,7 +132,7 @@ from pathlib import Path
 
 from moxi import names
 
-from .results import SessionEvent
+from .results import Fired, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
 
@@ -136,7 +140,7 @@ log = logging.getLogger("moxi.turns.listeners")
 GROUP = "moxi.turns.listeners"
 #: The events a listener may name.
 EVENTS = ("ready", "start", "prompt", "turn", "gone", "after-tool", "usage", "codex_limits",
-          "load")
+          "load", "invocation")
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
@@ -670,6 +674,31 @@ def ask(registry: Registry, event: SessionEvent, wait_s: float, *,
     texts = [t for t in (_text(ls, event, answers[i], done=done[i], wait_s=wait_s)
                          for i, ls in enumerate(chosen)) if t]
     return JOIN.join(texts) if texts else None
+
+
+def ask_prompt(registry: Registry, event: SessionEvent, wait_s: float, *,
+               after: After | None = None) -> tuple[str | None, list[Fired]]:
+    """Ask the `prompt` rows, as `ask` does, and also read the children they fired: a row
+    may answer text, a `Fired`, or a list of both. Returns the texts joined in
+    module-name order, or None, and every `Fired` in that order."""
+    chosen = registry.naming(event.event)
+    if not chosen:
+        return None, []
+    answers, done, threads = _launch(chosen, event, after)
+    _join(threads, wait_s)
+    texts: list[str] = []
+    fired: list[Fired] = []
+    for i, ls in enumerate(chosen):
+        items = answers[i] if done[i] and isinstance(answers[i], (list, tuple)) \
+            else [answers[i]]
+        for item in items:
+            if done[i] and isinstance(item, Fired):
+                fired.append(item)
+                continue
+            text = _text(ls, event, item, done=done[i], wait_s=wait_s)
+            if text:
+                texts.append(text)
+    return (JOIN.join(texts) if texts else None), fired
 
 
 def _start(registry: Registry, event: SessionEvent, wait_s: float,

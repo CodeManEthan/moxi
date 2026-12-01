@@ -67,7 +67,14 @@ def sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the list now, with the server's `now`."""
     reader = _reader()
     reader.wait_first(FIRST_S)
-    return {"now": time.time(), **reader.value()}
+    return {"now": time.time(), **_named(reader.value())}
+
+
+def _named(value: dict[str, Any]) -> dict[str, Any]:
+    from moxi.harnesses import display_name
+
+    names = dict.fromkeys(row["harness"] for row in value["sessions"])
+    return {**value, "harness_names": {name: display_name(name) for name in names}}
 
 
 def hooks(call: Any) -> dict[str, Any]:
@@ -110,7 +117,7 @@ class _Feed:
 
     async def _gather(self) -> dict[str, Any]:
         # The reader's lock is held only while rows are copied, so this runs on the loop.
-        return self.reader.value()
+        return _named(self.reader.value())
 
     def _on_changed(self) -> None:
         # From a reader thread.

@@ -31,7 +31,8 @@ B = "proj-a/b-round"
 C = "proj-b/c-round"
 T1, T2, T3, T4 = (f"2026-01-02T03:04:0{second}Z" for second in range(1, 5))
 NOW = "2026-01-05T03:04:01Z"
-ITEM_KEYS = {"project", "round", "id", "text", "at"}
+ITEM_KEYS = {"project", "round", "id", "text", "at", "kind", "blocks", "options",
+             "lean", "asked_by", "from", "asked_at", "put", "since", "replied"}
 
 
 def plain(text: str, *, between=None) -> str:
@@ -44,9 +45,10 @@ def item(round_, id_, text="Which way?", at=T1, project=None):
             "id": id_, "text": text, "at": at}
 
 
-def found(open_=(), decisions=(), *, waits=0, not_shown=0, unreadable=0):
+def found(open_=(), decisions=(), *, waits=0, misfiled=0, unreadable=0):
     return {"open": list(open_), "decisions": list(decisions), "waits": waits,
-            "not_shown": not_shown, "unreadable": unreadable}
+            "jobs": [{} for _ in range(waits - misfiled)],
+            "unreadable": unreadable}
 
 
 def token(seed: int = 1) -> str:
@@ -74,16 +76,25 @@ class _Waiting:
 def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
     asked = []
     question = {"holder": A, "id": "Q1", "text": "Which way?", "from": "comms:1",
-                "blocks": "all", "state": "open", "by": "scout", "at": T1}
+                "blocks": "all", "state": "open", "by": "scout", "at": T1,
+                "options": [{"key": "a", "text": "First"}],
+                "prepared": {"current": True, "recommend": "a"},
+                "put": ["comms:2"],
+                "since": {"count": 1, "newest": [{"holder": A, "id": "C1"}]},
+                "replied": {"record": "comms:8"}}
     listed = {
         "computed": NOW, "project": None,
         "open": [question, {**question, "holder": "proj-b", "id": "P1", "at": T2}],
+        "answered": [{**question, "id": "Q3", "answered": {"record": "comms:9"}}],
         "parked": [{**question, "id": "Q2", "state": "parked"}],
-        "waits": [{"round": A, "id": "B1.W1"}, {"round": C, "id": "B1.W2"}],
+        "waits": [{"round": A, "id": "B1.W1", "text": "Choose a name", "at": T2},
+                  {"round": C, "id": "B1.W2", "text": "Approve access", "at": T3},
+                  {"round": A, "id": "B1.M3", "text": "Fix the parser", "at": T4}],
+        "misfiled": [{"round": C, "id": "B2.W1", "text": "Fix the docs", "at": T4}],
         "decisions": [{**question, "id": "B1.M1", "weight": "major", "at": T3},
-                      {**question, "id": "B1.M2", "weight": "minor"}],
-        "not_shown": [{"project": "proj-a", "rows": [{"id": "C1"}, {"id": "C2"}]},
-                      {"project": "proj-b", "rows": [{"id": "S1"}]}],
+                      {**question, "id": "B1.M2", "weight": "minor", "at": T2},
+                      {**question, "id": "B1.M4", "weight": "major", "at": T4,
+                       "not_put": "its build is not finished"}],
         "builds": [{"round": A}],
         "unreadable": ["one log", "another"], "no_folder": []}
 
@@ -96,13 +107,31 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
     got = api.operator_items()
 
     assert asked == [((), {"refresh": False, "read_git": False})]
-    assert set(got) == {"open", "decisions", "waits", "not_shown", "unreadable"}
+    assert set(got) == {"open", "decisions", "waits", "unreadable",
+                        "jobs", "answered", "owed"}
     assert got["open"] == [
-        {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1},
-        {"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2}]
+        {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1,
+         "kind": "question", "blocks": "all",
+         "options": [{"key": "a", "line": "First"}], "lean": "a",
+         "asked_by": "scout", "from": "comms:1", "asked_at": T1,
+         "put": ["comms:2"],
+         "since": question["since"], "replied": {"record": "comms:8"}},
+        {"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2,
+         "kind": "question", "blocks": "all",
+         "options": [{"key": "a", "line": "First"}], "lean": "a",
+         "asked_by": "scout", "from": "comms:1", "asked_at": T2,
+         "put": ["comms:2"],
+         "since": question["since"], "replied": {"record": "comms:8"}}]
     assert got["decisions"] == [
-        {"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]
-    assert (got["waits"], got["not_shown"], got["unreadable"]) == (2, 3, 2)
+        {"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3},
+        {"project": "proj-a", "round": A, "id": "B1.M2", "text": "Which way?", "at": T2}]
+    assert got["jobs"] == [
+        {"holder": A, "id": "B1.W1", "text": "Choose a name", "at": T2},
+        {"holder": C, "id": "B1.W2", "text": "Approve access", "at": T3}]
+    assert got["answered"] == [
+        {"project": "proj-a", "round": A, "id": "Q3", "text": "Which way?", "at": T1}]
+    assert (got["waits"], got["unreadable"], got["owed"]) == (3, 2, 2)
+    assert got["waits"] - len(got["jobs"]) == len(listed["misfiled"])
 
 
 @pytest.fixture
@@ -150,7 +179,8 @@ def test_operator_items_from_the_rounds_runs_no_process_and_writes_nothing(
     assert [(one["project"], one["id"]) for one in got["open"]
             if one["round"] is None] == [("proj-a", "P1")]
     assert got["decisions"] == []
-    assert (got["waits"], got["not_shown"], got["unreadable"]) == (0, 0, 0)
+    assert got["jobs"] == [] and got["answered"] == [] and got["owed"] == 0
+    assert (got["waits"], got["unreadable"]) == (0, 0)
 
 
 # -- the section's lines ----------------------------------------------------------------
@@ -170,6 +200,19 @@ def test_the_lines_count_then_name_the_rounds_then_show_the_newest():
         "b-round B1.M1, 2 days ago: Keep the flag?",
         "a-round Q2, 2 days ago: Second?",
         "b-round Q1, 2 days ago: Third?"]
+
+
+def test_the_startup_lines_ignore_the_open_questions_extra_fields():
+    plain_item = item(A, "Q1", "Which way?", T1)
+    enriched = {**plain_item, "kind": "question", "blocks": ["B2"],
+                "options": [{"key": "a", "line": "First"}], "lean": "a",
+                "asked_by": "scout", "from": "comms:1", "asked_at": T1,
+                "put": ["comms:2"], "since": None, "replied": None}
+
+    before, _ = connector.section_lines(found([plain_item]), NOW, plain)
+    after, _ = connector.section_lines(found([enriched]), NOW, plain)
+
+    assert after == before
 
 
 def test_a_round_carries_its_project_only_when_two_projects_have_items():
@@ -195,16 +238,15 @@ def test_logs_that_couldnt_be_read_get_a_line(count, said):
                      f"{said}, so this list may be short."]
 
 
-@pytest.mark.parametrize("waits,not_shown,said", [
-    (26, 3, "Also 26 waits, which may include agents' own work, and 3 rulings not yet "
-            "shown to you."),
-    (1, 1, "Also 1 wait, which may be an agent's own work, and 1 ruling not yet shown "
-           "to you."),
-    (2, 0, "Also 2 waits, which may include agents' own work."),
-    (0, 4, "Also 4 rulings not yet shown to you.")])
-def test_waits_and_rulings_not_shown_get_one_line_after_the_counts(waits, not_shown, said):
+@pytest.mark.parametrize("waits,misfiled,said", [
+    (26, 0, "Also 26 waits, which may include agents' own work."),
+    (1, 0, "Also 1 wait, which may be an agent's own work."),
+    (26, 20, "Also 26 waits, which may include agents' own work (20 marked as such)."),
+    (26, 26, "Also 26 waits, all marked as agents' own work."),
+    (1, 1, "Also 1 wait, marked as an agent's own work.")])
+def test_waits_get_one_line_after_the_counts(waits, misfiled, said):
     got = found([item(A, "Q1", "First?", T1)], [item(B, "B1.M1", "Keep it?", T2)],
-                waits=waits, not_shown=not_shown, unreadable=1)
+                waits=waits, misfiled=misfiled, unreadable=1)
 
     lines, _ = connector.section_lines(got, NOW, plain)
 
@@ -221,6 +263,13 @@ def test_with_only_waits_the_line_follows_the_none_line():
     lines, _ = connector.section_lines(found(waits=3), NOW, plain)
     assert lines == ["No questions or decisions wait on you in rounds.",
                      "Also 3 waits, which may include agents' own work."]
+
+
+def test_the_wait_count_line_stays_within_the_section_bound():
+    lines, _ = connector.section_lines(
+        found(waits=9999, misfiled=8888), NOW, plain)
+
+    assert len(lines[1]) <= connector.LINE_MAX_CHARS
 
 
 def test_the_lines_stop_at_six_and_each_at_200_characters():
@@ -266,7 +315,7 @@ def test_a_local_path_in_a_question_is_cut_and_a_key_is_redacted():
     assert "/home/you" not in text and "plans/" not in text
     assert planted not in text and "[REDACTED:" in text
     assert reading.counts == {"questions": 2, "decisions": 0, "waits": 0,
-                              "not_shown": 0, "unreadable": 0}
+                              "misfiled": 0, "unreadable": 0}
 
 
 def _missing(name):
@@ -293,16 +342,16 @@ def test_without_sessions_or_secrets_the_section_is_off(monkeypatch, name, why):
     assert row[:2] == ("questions", "warn") and why in row[2]
 
 
-def test_a_reading_counts_the_waits_and_the_rulings_not_shown():
-    state = questions(found([item(A, "Q1")], waits=5, not_shown=2, unreadable=1))
+def test_a_reading_counts_the_waits():
+    state = questions(found([item(A, "Q1")], waits=5, misfiled=2, unreadable=1))
     state.env = {"HOME": "/home/you"}
 
     reading = state.read()
 
     assert reading.counts == {"questions": 1, "decisions": 0, "waits": 5,
-                              "not_shown": 2, "unreadable": 1}
-    assert reading.lines[1] == ("Also 5 waits, which may include agents' own work, "
-                                "and 2 rulings not yet shown to you.")
+                              "misfiled": 2, "unreadable": 1}
+    assert reading.lines[1] == ("Also 5 waits, which may include agents' own work "
+                                "(2 marked as such).")
 
 
 def test_a_redaction_that_breaks_mid_read_leaves_the_section_off():
@@ -323,7 +372,7 @@ def test_a_read_from_the_rounds_holds_their_items(rounds):
 
     assert reading.state == "ok"
     assert reading.counts == {"questions": 4, "decisions": 0, "waits": 0,
-                              "not_shown": 0, "unreadable": 0}
+                              "misfiled": 0, "unreadable": 0}
     assert reading.lines[0] == "4 questions and no decisions wait on you."
     assert reading.lines[1] == f"Questions: {A} 2, proj-a 1, {C} 1."
     assert reading.lines[2] == "proj-a P1, 2 days ago: Is a project list read first?"
@@ -339,7 +388,7 @@ def test_the_entry_is_named_for_rounds_and_declares_the_questions_section():
     assert entry.dist.name == "moxi-rounds"
     provider = entry.load()
     assert provider is connector.PROVIDER and isinstance(provider, API.Provider)
-    assert tuple(provider.tools) == ()
+    assert [tool.name for tool in provider.tools] == ["open_questions"]
     section = provider.section
     assert (section.kind, section.title) == ("questions", "Questions and decisions for you")
     assert API.section_problem(section) is None
@@ -390,7 +439,8 @@ def test_the_status_row_says_the_section_reads(monkeypatch):
 def test_with_only_interface_1_the_provider_gives_no_section_and_says_why():
     state, provider = connector.build(API, interface=1)
 
-    assert provider.section is None and tuple(provider.tools) == ()
+    assert provider.section is None
+    assert [tool.name for tool in provider.tools] == ["open_questions"]
     [row] = state.status()
     assert row[:2] == ("questions", "warn") and "0.1.1" in row[2]
 

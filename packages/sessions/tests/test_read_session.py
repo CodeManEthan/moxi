@@ -345,6 +345,20 @@ def test_the_header_names_the_work_dir_s_last_part_and_a_redacted_title(transcri
                       "cut": False, "redactions": 2, "unscanned": 0}
 
 
+def test_render_keeps_the_harness_label_the_answer_was_given(transcript):
+    from moxi import config
+    from moxi_sessions import view
+
+    transcript.user("go", origin="human")
+    result, _ = read(claude_source(transcript))
+    assert result.structured["harness_label"] == "Claude Code"
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude", "display_name": "Renamed Claude"}, {"name": "codex"},
+    ], by="test")
+    assert view.harness_label("claude") == "Renamed Claude"
+    assert reading.render_read_session(result.structured) == result.text
+
+
 @pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
 def test_row_and_around_shown_times_follow_the_time_settings(transcript, clock):
     time_settings("America/St_Johns", clock)

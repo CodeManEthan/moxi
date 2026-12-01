@@ -23,7 +23,7 @@ if not HOST.ok:
 from moxi_notes import frontmatter  # noqa: E402 - after the skip above
 from moxi_notes.connector import build, chathandoffs, handoff  # noqa: E402
 
-BASIC = {"request": "hand this off please", "title": "Startup design",
+BASIC = {"identifier": "alpha", "request": "hand this off please", "title": "Startup design",
          "decided": ["ship it", "keep it small"], "done": ["wrote the plan"],
          "open": ["who checks it"], "follow_ups": [{"what": "check it", "who": "user"},
                                                    {"what": "tell the lead"}]}
@@ -45,7 +45,7 @@ def _file(tool, args=None):
 
 
 def _chat_handoffs(root: Path) -> Path:
-    return root / "chat-handoffs"
+    return root / "chat-handoffs" / "by-identifier" / "id-alpha"
 
 
 def _notes(root: Path) -> list[str]:
@@ -57,7 +57,8 @@ def _notes(root: Path) -> list[str]:
 def _write_handoff(root: Path, name: str, *, filed: datetime, body: str = "\n# x\n",
                    stated: str | None = None) -> Path:
     """A file in the chat-handoffs folder in handoff's form, its digest right unless `stated`."""
-    head = (f"---\nfiled_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}\n"
+    head = (f"---\nidentifier: alpha\n"
+            f"filed_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}\n"
             f"digest: {stated or chathandoffs.digest(body)}\n---\n")
     path = _chat_handoffs(root) / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,9 +90,10 @@ def _fill_hour(root: Path, count: int, *, title: str | None = None,
 def test_the_tool_its_hints_schema_and_description(tool):
     assert tool.annotations == {"readOnlyHint": False, "destructiveHint": False,
                                 "idempotentHint": False, "openWorldHint": False}
-    assert tool.input_schema["required"] == ["title"]
+    assert tool.input_schema["required"] == ["identifier", "title"]
     assert set(tool.input_schema["properties"]) == {
-        "request", "title", "decided", "done", "open", "follow_ups", "projects", "notes"}
+        "identifier", "request", "title", "decided", "done", "open", "follow_ups",
+        "projects", "notes"}
     assert tool.input_schema["properties"]["request"]["minLength"] == 0
     assert tool.input_schema["additionalProperties"] is False
     assert tool.description == handoff.DESCRIPTION == (
@@ -115,12 +117,12 @@ def test_a_handoff_is_filed_as_one_note_and_answered_with_its_path(root, tool):
     [name] = _notes(root)
     assert chathandoffs.NAME.match(name) and name.endswith("Z-startup-design.md")
     got = result.structured
-    assert got["path"] == f"chat-handoffs/{name}" and got["already_filed"] is False
+    assert got["path"] == f"chat-handoffs/by-identifier/id-alpha/{name}" and got["already_filed"] is False
     assert got["counts"] == {"decided": 2, "done": 1, "open": 1, "follow_ups": 2}
-    assert result.text == (f"Filed to your notes as chat-handoffs/{name}: 2 decided, 1 done, "
+    assert result.text == (f"Filed to your notes as chat-handoffs/by-identifier/id-alpha/{name}: 2 decided, 1 done, "
                            f"1 open, 2 follow-ups.")
     assert logged == {"redactions": 0, "items": 6,
-                      "note": f"chat-handoffs/{name}", "already_filed": False, "refusal": None}
+                      "note": f"chat-handoffs/by-identifier/id-alpha/{name}", "already_filed": False, "refusal": None}
     text = (_chat_handoffs(root) / name).read_text(encoding="utf-8")
     header = frontmatter.parse(text)
     assert header.ok and header.fields["description"] == "Startup design"
@@ -129,7 +131,8 @@ def test_a_handoff_is_filed_as_one_note_and_answered_with_its_path(root, tool):
     assert header.fields["project"] == "" and header.fields["projects"] == []
     assert "trigger" not in header.fields
     assert header.fields["request"] == "hand this off please"
-    assert chathandoffs.check(f"chat-handoffs/{name}", text) is not None
+    assert header.fields["identifier"] == "alpha"
+    assert chathandoffs.check(f"chat-handoffs/by-identifier/id-alpha/{name}", text) is not None
     assert "\nHandoff filed from a Claude app chat.\n" in text
     assert text.count("hand this off please") == 1      # the header only, not the body
     assert "\n## Decided\n- ship it\n- keep it small\n" in text
@@ -137,11 +140,21 @@ def test_a_handoff_is_filed_as_one_note_and_answered_with_its_path(root, tool):
     assert "## Notes" not in text                        # an empty part is left out
 
 
+def test_equal_handoffs_for_two_identifiers_file_independently(root, tool):
+    alpha, _ = _file(tool)
+    beta, _ = _file(tool, {**BASIC, "identifier": "beta"})
+    assert alpha.structured["already_filed"] is False
+    assert beta.structured["already_filed"] is False
+    assert "/id-alpha/" in alpha.structured["path"]
+    assert "/id-beta/" in beta.structured["path"]
+
+
 def test_the_chat_handoffs_dir_is_under_the_base(root, tool):
     configure(prefix="home")
     result, _ = _file(tool)
-    assert result.structured["path"].startswith("home/chat-handoffs/")
-    assert len(list((root / "home" / "chat-handoffs").glob("*.md"))) == 1
+    assert result.structured["path"].startswith("home/chat-handoffs/by-identifier/id-alpha/")
+    assert len(list((root / "home" / "chat-handoffs" / "by-identifier"
+                     / "id-alpha").glob("*.md"))) == 1
 
 
 def test_handoff_type_names_the_header_type_when_set(root, tool):
@@ -210,15 +223,16 @@ def test_the_whole_input_is_bounded(root, tool):
     result, _ = _file(tool, {**BASIC, "decided": big, "done": big, "open": big})
     assert result.refusal == "bad-input" and "12,000" in result.text
     assert _notes(root) == []
-    just = ["x" * 300] * 39 + ["x" * (12_000 - 39 * 300 - len(BASIC["request"])
-                                      - len(BASIC["title"]))]
+    just = ["x" * 300] * 39 + ["x" * (12_000 - 39 * 300 - len(BASIC["identifier"])
+                                      - len(BASIC["request"]) - len(BASIC["title"]))]
     fits, _ = _file(tool, {**BASIC, "decided": just[:30], "done": just[30:],
                            "open": [], "follow_ups": []})
     assert not fits.is_error, fits
 
 
 def test_four_empty_lists_are_refused_empty(root, tool):
-    result, _ = _file(tool, {"title": "x", "notes": "only notes"})
+    result, _ = _file(tool, {"identifier": "alpha", "title": "x",
+                             "notes": "only notes"})
     assert result.refusal == "empty"
     assert _notes(root) == []
 
@@ -254,6 +268,7 @@ def test_a_missing_root_is_refused_no_root(root, tool):
 
 
 def test_a_chats_dir_that_cant_be_made_is_write_failed(root, tool):
+    _chat_handoffs(root).parent.mkdir(parents=True)
     _chat_handoffs(root).write_text("a file, not a folder", encoding="utf-8")
     result, _ = _file(tool)
     assert result.refusal == "write-failed"
@@ -263,6 +278,7 @@ def test_a_chats_dir_that_cant_be_made_is_write_failed(root, tool):
 def test_a_chats_dir_leading_out_of_the_root_is_write_failed(root, tool, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
+    _chat_handoffs(root).parent.mkdir(parents=True)
     _chat_handoffs(root).symlink_to(elsewhere, target_is_directory=True)
     result, _ = _file(tool)
     assert result.refusal == "write-failed"
@@ -278,14 +294,22 @@ def test_past_its_write_deadline_it_writes_nothing(root, tool, monkeypatch):
 
 def test_a_call_the_limit_ends_answers_its_own_timeout_text(root, monkeypatch):
     notes, provider = build(API)
-    gate = threading.Event()
+    gate, done = threading.Event(), threading.Event()
     real = notes.handoffs.handoff
-    monkeypatch.setattr(notes.handoffs, "handoff",
-                        lambda *a, **kw: (gate.wait(5), real(*a, **kw))[1])
+
+    def delayed(*args, **kwargs):
+        try:
+            gate.wait(5)
+            return real(*args, **kwargs)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(notes.handoffs, "handoff", delayed)
     notes.limit = API.Limit(call_s=0.05)
     [tool] = [t for t in provider.tools if t.name == "handoff"]
     result, logged = call(tool, BASIC)
     gate.set()
+    assert done.wait(5)
     assert result.refusal == "timeout" and result.text == handoff.TIMEOUT
     assert logged == {"refusal": "timeout"}
 
@@ -486,7 +510,7 @@ def test_files_only_named_like_handoffs_dont_count_toward_the_cap(root, tool):
 # -- the path the start can show -----------------------------------------------------------
 
 def test_a_long_title_is_cut_at_a_dash_so_the_path_fits(root, tool):
-    prefix = "/".join(["p" * 40] * 3)                    # 122 characters
+    prefix = "/".join(["p" * 29] * 3)                    # 89 characters
     configure(prefix=prefix)
     title = "alpha bravo charlie delta echo foxtrot golf hotel india juliet"
     result, _ = _file(tool, {**BASIC, "title": title})
@@ -500,7 +524,7 @@ def test_a_long_title_is_cut_at_a_dash_so_the_path_fits(root, tool):
 
 
 def test_with_no_room_left_the_slug_is_left_out(root, tool):
-    configure(prefix="p" * 50 + "/" + "p" * 49 + "/" + "p" * 42)    # 143 characters
+    configure(prefix="p" * 40 + "/" + "p" * 39 + "/" + "p" * 38)
     result, _ = _file(tool)
     assert not result.is_error, result
     name = result.structured["path"].split("/")[-1]
@@ -555,7 +579,8 @@ def test_every_handoff_it_files_passes_the_path_line_check(root, tool):
 
 def test_every_field_is_redacted_before_it_is_written(root, tool):
     secret = token(7)
-    args = {"request": f"file it {secret}", "title": f"about {secret}",
+    args = {"identifier": "alpha", "request": f"file it {secret}",
+            "title": f"about {secret}",
             "decided": [f"use {secret}"], "done": [f"done {secret}"],
             "open": [f"open {secret}"],
             "follow_ups": [{"what": f"rotate {secret}", "who": f"bot {secret}"}],
