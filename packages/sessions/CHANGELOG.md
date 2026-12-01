@@ -72,8 +72,8 @@
   marked by its fixed PreToolUse refusal words; a refused call's result stays a
   `tool_result` too, and a paginated history's duplicate completed Stop item is skipped.
   `moxi sessions read` prints each as `Hook added` or `Hook refused` with its label and
-  text. A Codex session's opening hook context through its first model response is
-  included in `start_hooks`.
+  text. A Codex session's opening hook context in its first turn, through its first
+  model response, is included in `start_hooks`.
   Readers that ask for their own kinds get the same records as before.
 - The page's routes carry facts its next page draws: `/api/window` rows carry `writer`;
   `/api/session` carries `prompts` (the messages a person wrote) and `start_hooks` (the

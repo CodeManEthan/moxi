@@ -681,6 +681,24 @@ def test_codex_start_hooks_grow_after_task_started_until_the_first_response(root
     assert cat.start_reads == done
 
 
+def test_codex_start_hooks_stop_at_an_aborted_first_turn(roots):
+    r = CodexRollout(roots["codex"], thread_id=tid(6))
+    r.turn()
+    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
+    r.user("the first prompt", kinds=["user.text"])
+    r.event("turn_aborted", turn_id=r.turn_id, reason="interrupted")
+    r.turn()
+    r.user("the next turn's context", role="developer",
+           kinds=["hooks.additional_context"])
+    r.reasoning()
+    r.write()
+    relisting()
+    query = f"harness=codex&session={tid(6)}"
+
+    assert [h["text"] for h in read("/api/session", query)["start_hooks"]] == [
+        "the start context"]
+
+
 def test_an_opened_session_with_nothing_read_is_nulls(roots):
     seeded = seed(roots)
 

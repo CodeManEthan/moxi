@@ -153,8 +153,8 @@ null for a harness with no command, and for one whose command must be run in the
 session's folder when that folder was not read), `prompts` (how many messages of the
 whole session have `writer` `person`, as a window's rows give it; null wherever the
 row's `prompt` is not read, so for every Codex and OpenCode session and a session a
-program started), `start_hooks` (the opening `hook` records, through Codex's first model
-response, oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+program started), `start_hooks` (the opening `hook` records, in Codex's first turn
+through its first model response, oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
 unknown}` as a window's hook row; `text` is marked `redact` and cut at `TEXT_MAX`; null
 for OpenCode, whose record does not mark hook results, and when the session record could
 not be read), and `today` and `home`, as the list's. The count and the start hooks are

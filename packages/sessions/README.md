@@ -837,7 +837,8 @@ sends.
   is neither a message nor a tool call. Hook records come as rows of kind `hook` with
   their `event`, `label`, `outcome` (`added` or `refused`) and `text`.
 - `/api/session` carries `prompts`, how many messages of the session a person wrote,
-  and `start_hooks`, the opening hook records through Codex's first model response,
+  and `start_hooks`, the opening hook records in Codex's first turn through its
+  first model response,
   each with its time, event, label, outcome and text (cut at 64 KiB). `prompts` is null
   where the row's prompt is not read (Codex, OpenCode, a session a program started);
   `start_hooks` is null for OpenCode, whose record marks no hook result. Both are kept

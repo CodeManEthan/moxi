@@ -96,8 +96,9 @@ adding lines at its end, which is neither.
   the same device and inode, no smaller, and those bytes still have the kept digest;
   anything else, such as a file written again in place or replaced, is read from the
   start. As for the prompt, a change that touches only bytes before those is not seen.
-  Once Claude Code's first prompt or Codex's first model response is reached, the hooks
-  are settled, and a file that only grew is not read again past that check. The
+  Once Claude Code's first prompt, Codex's first model response or the end of a
+  Codex first turn with no response is reached, the hooks are settled, and a file
+  that only grew is not read again past that check. The
   subagents' ends a spawning transcript tells (`read_ends`) are kept and read on the
   same way, for at most `OPENED_MAX` transcripts.
 * Each file's head facts, by path, device and inode. A head is read again when the file
@@ -676,8 +677,9 @@ class Start:
     * `offset`: the byte just after the last line read.
     * `digest`: the SHA-256 of the bytes before `offset` (`_before`): `WINDOW` of them,
       or every byte before it when `offset` is smaller.
-    * `settled`: the read reached the first line that writes a `promptId`, which opens
-      the first turn; no later line can add a start hook.
+    * `settled`: the read reached the line that settles the start hooks (a Claude Code
+      `promptId`, a Codex first model response, or the next Codex turn's start); no
+      later line can add a start hook.
     * `hooks`: each hook record before that line as a row (`START_HOOK_KEYS`, plus
       `unknown`), its text cut at `TEXT_MAX` bytes.
     * `state`: the Codex mapper state after the last line read; None for Claude Code.
@@ -714,8 +716,9 @@ def _codex_response_started(records: list[Any]) -> bool:
 
 
 def read_start(listed: Listed, kept: Start | None = None) -> Start:
-    """The hook records before a Claude Code transcript's first `promptId` or a Codex
-    rollout's first model response, among its complete lines.
+    """The hook records before a Claude Code transcript's first `promptId` or in a
+    Codex rollout's first turn before its first model response, among its complete
+    lines. A Codex turn that ends with no response gives no later turn's hooks.
 
     With the `Start` of an earlier read of the same path, a file whose device, inode,
     size and mtime are the kept ones is not read. One that is the same device and inode,
@@ -745,6 +748,7 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                            if held is not None and kept.state is not None
                            else codex.State(session_id=source.session_id))
             settled = False
+            first_turn = codex_state.turn if source.harness == CODEX else UNKNOWN
             fh.seek(offset)
             while offset < end:
                 line = fh.readline(end - offset)
@@ -764,7 +768,12 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                     records, codex_state = codex.line_records(
                         line, position={"line": None, "offset": position},
                         state=codex_state, agent_id=source.agent_id)
-                    settled = _codex_response_started(records)
+                    if first_turn is UNKNOWN and codex_state.turn is not UNKNOWN:
+                        first_turn = codex_state.turn
+                    settled = _codex_response_started(records) or (
+                        first_turn is not UNKNOWN
+                        and codex_state.turn is not UNKNOWN
+                        and codex_state.turn != first_turn)
                 if settled:
                     break
                 hooks.extend(_start_row(r) for r in records if r.kind == "hook")
