@@ -116,6 +116,8 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
 #: run limits, which the child may make narrower than the copied parent rows.
 FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
                        "run_limit_calls"})
+#: The catalog rows a subagent route can enforce on its fork request.
+_SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value.
 NOT_YET: Mapping[str, frozenset] = MappingProxyType({
@@ -461,7 +463,7 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                            f"{harness} offers no fork request for one",
                            _hint_leave_out(name))
     if settings["route"] == "subagent" and rows:
-        runnable = set(FORK_ROWS)
+        runnable = set(_SUBAGENT_ROWS)
         if settings["start"] == "fresh":
             runnable.add("model")
         unsupported = sorted(set(rows) - runnable)

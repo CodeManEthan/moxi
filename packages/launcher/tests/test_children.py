@@ -564,6 +564,10 @@ def test_no_child_route_accepts_codex(values):
 
 @pytest.mark.parametrize("values", [
     {**RUNS, "route": "subagent", "start": "fresh", "effort": "low"},
+    {**RUNS, "route": "subagent", "run_limit_s": 60},
+    {**RUNS, "route": "subagent", "run_limit_calls": 5},
+    {**RUNS, "route": "subagent", "start": "fresh", "run_limit_s": 60},
+    {**RUNS, "route": "subagent", "start": "fresh", "run_limit_calls": 5},
 ])
 def test_a_subagent_refuses_child_rows_it_cannot_enforce(values):
     got = refused(values)
