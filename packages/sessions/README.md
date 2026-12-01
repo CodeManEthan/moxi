@@ -41,14 +41,16 @@ Every harness's lines and rows map into the same nine kinds of record:
 - `marker`, a point in a session such as a compaction, the start or end of a turn, or a
   change of settings;
 - `limits`, a rate-limit reading;
-- `hook`, what a hook gave the agent or refused it, as Claude Code records it: text a
-  hook added (one record per text), a Stop hook's block, a denied permission request, and
-  a tool call a hook refused before it ran (its result, an error opening
-  `<Event>:<Tool> hook error`, stays a `tool_result` too). Each carries the hook `event`,
-  Claude Code's `label` for the run (the event, the event with its matcher such as
-  `PostToolUse:Bash`, or a plugin's label; it does not name the hook), its `outcome`
-  (`added` or `refused`) and its `text`. Sessions reads hook records from Claude Code
-  only, so Codex and OpenCode sessions give none;
+- `hook`, what a hook gave the agent or refused it, as the harness records it. From
+  Claude Code that is text a hook added (one record per text), a Stop hook's block, a
+  denied permission request, and a tool call a hook refused before it ran (its result,
+  an error opening `<Event>:<Tool> hook error`, stays a `tool_result` too). From Codex it
+  is a `developer` message marked `hooks.additional_context`, a Stop block wrapped in
+  `<hook_prompt>`, or a call output opening `Command blocked by PreToolUse hook:` or
+  `Tool call blocked by PreToolUse hook:`; a refused call's output stays a `tool_result`
+  too. Each carries the hook `event`, the harness's `label` for the run where it writes
+  one, its `outcome` (`added` or `refused`) and its `text`. OpenCode's record marks no
+  hook result, so its sessions give none;
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
@@ -70,9 +72,11 @@ So a prompt sent through Claude Code's SDK, a command line typed at the prompt, 
 user messages in Codex and OpenCode read as unknown: the harness does not say who wrote
 them.
 
-Nothing is dropped: a line sessions cannot map still comes back, as `malformed` or
-`other`, so a caller never takes a gap for nothing there. Every record says which harness
-and session it came from, where in the source it sits, its time, its turn, and the
+Nothing is dropped without its fact represented: a line sessions cannot map still comes
+back as `malformed` or `other`. A paginated Codex history's completed `HookPrompt` item
+is left out because the persisted user message gives the same Stop-hook record. Every
+record says which harness and session it came from, where in the source it sits, its
+time, its turn, and the
 harness's own name for the line. A field the harness did not write is `UNKNOWN`, which is
 neither None nor 0 and refuses to be read as true or false or added to a number, so an
 unknown never turns into a zero by accident.
@@ -833,12 +837,13 @@ sends.
   is neither a message nor a tool call. Hook records come as rows of kind `hook` with
   their `event`, `label`, `outcome` (`added` or `refused`) and `text`.
 - `/api/session` carries `prompts`, how many messages of the session a person wrote,
-  and `start_hooks`, the hook records before the session's first turn, each with its
-  time, event, label, outcome and text (cut at 64 KiB). `prompts` is null where the
-  row's prompt is not read (Codex, OpenCode, a session a program started);
-  `start_hooks` is null for Codex and OpenCode, since sessions reads hook records from
-  Claude Code only. Both are kept with how far the transcript was read, so an unchanged
-  one is not read again and a grown one is read on from there.
+  and `start_hooks`, the opening hook records in Codex's first turn through its
+  first model response,
+  each with its time, event, label, outcome and text (cut at 64 KiB). `prompts` is null
+  where the row's prompt is not read (Codex, OpenCode, a session a program started);
+  `start_hooks` is null for OpenCode, whose record marks no hook result. Both are kept
+  with how far the session record was read, so an unchanged one is not read again and a
+  grown one is read on from there.
 - Each `/api/subagents` entry carries `started`, `last_at` and `ended` (`{at, status}`
   or null). A Claude Code subagent ends where the parent's newest task notification for
   it says so, one naming its call or its agent id as the task id (a later notification
