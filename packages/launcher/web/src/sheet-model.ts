@@ -1366,16 +1366,15 @@ export function identityLine(sheet: Sheet): SheetLine | null {
   return leadLines(sheet).find((line) => line.name === "identity") ?? null;
 }
 
-/** Whether the parent as the sheet has it now gives the launch a comms identity: a seat's
- * Identity row, or a project preset's name sequence, which names the launch with its next
- * name. `names` is the names read the sheet holds (`sheetNames`), taken only while it
- * answers the sheet as it is now. */
+/** Whether the parent as the sheet has it now gives the launch a comms identity: the
+ * identity field the sheet holds, else, on a project sheet, the preset's name sequence,
+ * which names the launch with its next name. `names` is the names read the sheet holds
+ * (`sheetNames`), taken only while it answers the sheet as it is now. */
 export function identitySupplied(sheet: Sheet, names: SheetNames | null = null): boolean {
-  if (sheet.kind === "project") {
-    return sheetNames(sheet, names)?.names.some((entry) => entry.state === "next") ?? false;
-  }
   const field = sheet.fields.find((item) => item.name === "identity");
-  return field !== undefined && isSet(fieldValue(sheet, field));
+  if (field !== undefined && isSet(fieldValue(sheet, field))) return true;
+  if (sheet.kind !== "project") return false;
+  return sheetNames(sheet, names)?.names.some((entry) => entry.state === "next") ?? false;
 }
 
 /** What a row that needs an identity says: null for a row that needs none, `identity set`

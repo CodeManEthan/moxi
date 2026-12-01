@@ -358,6 +358,18 @@ test("a project preset's name sequence supplies the identity a child needs", () 
   assert.equal(identityNote(sheet, row, none), LAUNCH_REFUSES);
 });
 
+test("a project preset that sets identity itself supplies the identity a child needs", () => {
+  const fields = [{ ...FIELDS[0], value: "app-lead" }, FIELDS[1]];
+  const sheet = attachChild({ ...openSheet(PRESETS.presets[1]), fields, form: { rows: [] } }, "subconscious");
+  const row = attachmentRows(sheet, [], SUMMARIES, child).find((item) => item.name === "subconscious");
+  const none = parseSheetNames(namesPath(sheet), { asked: null });
+  assert.equal(identitySupplied(sheet, none), true);
+  assert.equal(identityNote(sheet, row, none), IDENTITY_SET);
+  assert.equal(identityNote(sheet, row, null), IDENTITY_SET);
+  const cleared = editField(sheet, fields[0], { name: "identity", value: "" });
+  assert.equal(identityNote(cleared, row, none), LAUNCH_REFUSES);
+});
+
 test("one seat save carries its identity and its attachments together", () => {
   let sheet = attachChild(seatSheet(), "subconscious");
   sheet = editField(sheet, FIELDS[0], { name: "identity", value: "planner" });
