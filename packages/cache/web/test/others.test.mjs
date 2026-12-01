@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { parseRates } from "../src/cost.ts";
 import { KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, OtherRead, parseKeepWarms, parseLaunched, UNLESS_KEPT }
   from "../src/launched.ts";
@@ -11,7 +13,7 @@ import { Arrivals, isLoud, keep, NO_OTHERS, openedModel, pageModel, rowModel } f
 import { setHarnessWords } from "../src/words.ts";
 
 const iso = (at) => new Date(at * 1000).toISOString();
-const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slice(11, 19), day: (at) => iso(at).slice(0, 10) };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
 const NOW = at("2026-11-10T19:09:00");

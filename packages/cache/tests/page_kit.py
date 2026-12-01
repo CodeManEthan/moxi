@@ -1,6 +1,6 @@
 """What cache's tests through a test shell share: the clock records and the watcher's
-reading the shell's page server reads, the chip placed on the shell's document, and a
-short wait.
+reading the shell's page server reads, the chip placed on the shell's document, a time of
+day as the page shows it, and a short wait.
 
 A test shell keeps its files under a home of its own, so its page server reads its records
 from that home's runtime directory, never from the test's (`own_roots`) or the user's.
@@ -13,12 +13,26 @@ import os
 import time
 import weakref
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from moxi_ui.testing.times import ZONE
 
 CLOCKS = "/m/cache/api/clocks"
 #: The shell's push channel carrying cache's topic.
 PUSH = "/m/ui/api/push?topics=cache.clocks"
+
+
+def shown_clock(at: float, clock: str, *, seconds: bool = False) -> str:
+    """The time of day of `at` as the page shows it under the `ui_times` arrangement whose
+    root clock is `clock`: in that arrangement's zone, to the minute or the second."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(ZONE))
+    tail = f":{moment.second:02d}" if seconds else ""
+    if clock == "12-hour":
+        return f"{moment.hour % 12 or 12}:{moment.minute:02d}{tail} {'AM' if moment.hour < 12 else 'PM'}"
+    return f"{moment.hour:02d}:{moment.minute:02d}{tail}"
 
 
 def record_dir(shell: Any) -> Path:
