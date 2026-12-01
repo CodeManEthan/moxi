@@ -53,8 +53,9 @@ session's context cannot be read. `marks` alone prints each session's fired mark
 on disk, and each agent the worker ceiling has stopped.
 
 The report verbs run the index's pass first, unless `--no-pass`, and print tokens and cost
-from the index (`moxi_usage.reports`). Days are local time, or UTC with `--utc`; `--since`
-and `--until` are dates (`YYYY-MM-DD`), both included. A cost the model table cannot give
+from the index (`moxi_usage.reports`). Days are cut in the shown zone, or UTC with
+`--utc`; `--since` and `--until` are days (`YYYY-MM-DD`, `Nov 5`, `today`), both
+included. A cost the model table cannot give
 is never printed as $0: the row is marked and the tokens are counted as unpriced.
 
 `terms` prints every term of each cost: per price group, each token class's tokens, the
@@ -677,9 +678,10 @@ def _report_verbs(verbs: Any) -> None:
 
 def _report_args(parser: Any) -> None:
     parser.add_argument("--since", metavar="DATE",
-                        help="the first day to count (YYYY-MM-DD)")
+                        help="the first day to count (YYYY-MM-DD, Nov 5, today, "
+                             "yesterday or tomorrow)")
     parser.add_argument("--until", metavar="DATE",
-                        help="the last day to count (YYYY-MM-DD), included")
+                        help="the last day to count, as --since, included")
     parser.add_argument("--harness", choices=harnesses.SESSIONS,
                         help="count one harness only")
     parser.add_argument("--project", metavar="KEY",
@@ -704,8 +706,15 @@ def _report(args: argparse.Namespace, prog: str) -> int:
         extra = {"by": args.by, "session": args.session}
     elif args.verb == "requests":
         extra = {"session": args.session, "agent": args.agent}
+    since = until = None
     try:
-        found = reports.report(args.verb, since=args.since, until=args.until,
+        since = times.read_day(args.since) if args.since else None
+        until = times.read_day(args.until) if args.until else None
+    except ValueError as exc:
+        print(f"{prog} {args.verb}: {exc}", file=sys.stderr)
+        return codes.USAGE
+    try:
+        found = reports.report(args.verb, since=since, until=until,
                                harness=args.harness, project=args.project,
                                model=args.model, tz="UTC" if args.utc else None,
                                fresh=not args.no_pass, **extra)
@@ -938,7 +947,7 @@ def requests_lines(found: Any) -> list[str]:
         percent = ""
         if context is not None and row["window"] is not UNKNOWN:
             percent = f"{100 * context / row['window']:.0f}%"
-        cells = [f"{row['n']:>5}", f"{_clock(row['ts'], found.tz):<14}",
+        cells = [f"{row['n']:>5}", f"{_clock(row['ts']):<19}",
                  f"{'' if row['turn'] is None else row['turn']:>4}",
                  f"{_cut(_model(row['model']), 24):<24}",
                  f"{'?' if context is None else _tokens(context):>9}", f"{percent:>4}"]
@@ -975,15 +984,11 @@ def _compaction_line(mark: dict[str, Any]) -> str:
     return f"{'':>5}  -- compaction" + (f" ({', '.join(said)})" if said else "") + " --"
 
 
-def _clock(epoch: Any, tz: str) -> str:
-    """A request's time, month and day to the second, in the report's zone."""
-    import datetime as dt
-
+def _clock(epoch: Any) -> str:
+    """A request's moment to the second, in the shown zone and clock."""
     if not isinstance(epoch, (int, float)):
         return "?"
-    zone = dt.timezone.utc if tz == "UTC" else None
-    moment = dt.datetime.fromtimestamp(epoch, zone)
-    return moment.strftime("%m-%d %H:%M:%S")
+    return times.moment(epoch, show_seconds=True)
 
 
 def _requests(count: int) -> str:
@@ -1127,9 +1132,7 @@ def _print_status(found: Any) -> None:
 
 
 def _local(epoch: float) -> str:
-    from datetime import datetime
-
-    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S")
+    return times.moment(epoch, show_seconds=True)
 
 
 def _print_check(differ: list[int]) -> None:

@@ -159,7 +159,11 @@ def _index(found: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _today() -> dt.date:
-    return dt.date.today()
+    import time
+
+    from moxi import times
+
+    return dt.date.fromisoformat(times.day(time.time()))
 
 
 def _home() -> str | None:

@@ -459,9 +459,9 @@ def sweep(*, now: float, marks_days: float, ceiling_days: float,
 
 
 def _utc(epoch: float) -> str:
-    import datetime
+    from moxi import times
 
-    return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%d %H:%MZ")
+    return times.moment(epoch)
 
 
 __all__ = ["MarkState", "PurposeState", "SessionPoint", "Fired", "Swept", "mark",

@@ -179,11 +179,14 @@ def _json(row: Mapping[str, Any]) -> dict[str, Any]:
 # --- zones and ranges -----------------------------------------------------------------
 
 class Zone:
-    """The zone days are cut in: an IANA name, `"UTC"`, or None for local time."""
+    """The zone days are cut in: an IANA name, `"UTC"`, or None for the shown zone."""
 
     def __init__(self, tz: Any = None):
         if tz is None or tz == "local":
-            self.name, self.tzinfo = "local", None
+            from moxi import times
+
+            self.tzinfo = times.zone()
+            self.name = getattr(self.tzinfo, "key", None) or "local"
         elif isinstance(tz, dt.tzinfo):
             self.name, self.tzinfo = str(tz), tz
         elif isinstance(tz, str) and tz.upper() == "UTC":

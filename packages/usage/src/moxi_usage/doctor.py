@@ -684,7 +684,9 @@ def _ago(seconds: float) -> str:
 
 
 def _utc(epoch: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(epoch))
+    from moxi import times
+
+    return times.moment(epoch)
 
 
 __all__ = ["rows", "model_rows", "snapshot_row", "unpriced_row", "index_row",
