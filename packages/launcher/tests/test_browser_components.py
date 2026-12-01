@@ -1,8 +1,8 @@
 """The launcher's components in a browser, through a real shell that starts the launcher's
 real page server: the contract check on the queue, the sessions block and the state
-component; a command job on the queue; a red session in the error colour; a session's
-state followed through a clear on Home's Launches list; and the sessions block alone at
-360 px.
+component; a command job on the queue; a red session in the error colour; the sessions
+block's plain heading, and its empty line naming Home; a session's state followed through
+a clear on Home's Launches list; and the sessions block alone at 360 px.
 
 The shell runs with a fake `claude` first on its `PATH`, which prints a line and exits.
 Every test seeds rows of its own in the shell's one launch log, so a test never counts on
@@ -75,7 +75,9 @@ def test_command_jobs_show_as_command_on_the_queue(ui_shell, ui_page, ui_compone
 def test_the_sessions_block_keeps_the_contract_and_shows_red_in_the_error_colour(
         ui_shell, ui_page, ui_component_check):
     sid = red_session(ui_shell, "red-block")
-    check = ui_component_check(ui_page, "launcher", "sessions", keep=True)
+    # No accent: the block has no link.
+    check = ui_component_check(ui_page, "launcher", "sessions", tokens=("text", "error"),
+                               keep=True)
     assert check.element == "moxi-launcher-sessions"
     row = check.locator.locator(f'li[data-session="{sid}"]')
     expect(row).to_have_attribute("data-red", "true")
@@ -84,6 +86,19 @@ def test_the_sessions_block_keeps_the_contract_and_shows_red_in_the_error_colour
     expect(word).to_have_text("failed")
     expect(row.locator('[data-field="head"]')).to_contain_text("the new session did not start")
     kit.assert_colour(word, "error")
+    # The heading is plain text: the launcher has no page for it to go to.
+    expect(check.locator.locator("h2")).to_have_text("Sessions")
+    expect(check.locator.locator("h2 a")).to_have_count(0)
+
+
+def test_with_nothing_running_the_sessions_block_names_homes_box(ui_shells, ui_contexts,
+                                                                 ui_component_check):
+    page = ui_contexts(ui_shells()).pages[0]
+    check = ui_component_check(page, "launcher", "sessions", tokens=("text-dim",), keep=True)
+    expect(check.locator.locator('[data-line="empty"]')).to_have_text(
+        "No launched session is running. Start one from Home's box, or with "
+        "moxi launcher run.")
+    expect(check.locator.locator("a")).to_have_count(0)
 
 
 def test_the_state_component_keeps_the_contract_and_shows_red_in_the_error_colour(
