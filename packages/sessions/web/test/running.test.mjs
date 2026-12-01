@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { listView, NO_FILTERS, queryOf, refresh, runningGroup, runningRowView } from "../src/list.ts";
 import {
   canResume, caseOf, countedKinds, factOf, leadOf, ordered, parseRunning, pastPath, runningKey, runningRead, WAITED_KINDS,
   whereText,
 } from "../src/running.ts";
-import { timesFor } from "../../../ui/web/src/times.ts";
 
 // Times in UTC as `HH:MM`, so the words are the same in any zone.
 const UTC = {
