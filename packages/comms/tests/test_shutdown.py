@@ -53,14 +53,14 @@ def test_ctrl_break_runs_the_clean_shutdown_on_windows(tmp_path):
     a break that lands during the start is handled whatever the wait does."""
     from moxi_comms.client import DaemonClient
 
-    # Its own console as well as its own process group: the break below is a
-    # console control event, and a daemon that shares the test run's console
-    # puts every process on that console one addressed event away from it.
+    # Its own process group: the break below is addressed to that group alone,
+    # so no other process on the console receives it. It shares the console:
+    # a console control event reaches only the console it is sent on.
     proc = subprocess.Popen(
         [sys.executable, "-c", "from moxi_comms.daemon import main; raise SystemExit(main())",
          "--backend", "mock", "--backend-store", str(tmp_path / "store.json")],
         env=os.environ.copy(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NEW_CONSOLE)
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     address = daemon_socket()
     lines: list[str] = []
     started = threading.Event()
