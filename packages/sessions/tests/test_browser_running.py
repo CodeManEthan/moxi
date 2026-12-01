@@ -2,17 +2,18 @@
 starts sessions' real page server: the running group first, its rows named and placed as
 Home words them, the session it holds drawn nowhere else, a row opened in place; no group
 when nothing runs, and a failed read's line; a filter keeping the launches its list holds,
-and no group under the find field; `Keep warm` in the text colour, its press posting the
-launch's request id, disabled until the next value, and a refusal's note; the line at a
-transcript's start that says a Claude Code session was started by hand, from its head and
-launcher's one answer, and a Codex session's plain start line; and a small install, with ui and sessions only, which draws none of it and leaves no gap.
+and no group under the find field; a waiting session nothing keeps warm drawn as a plain
+warning with `Open` alone; the line at a transcript's start that says a Claude Code session
+was started by hand, from its head and launcher's one answer, and a Codex session's plain
+start line; and a small install, with ui and sessions only, which draws none of it and
+leaves no gap.
 
-Launcher's `running` and `keep-warm` routes are answered in the browser (`LauncherStub`),
-so each test sets the launches it needs, and the shell's push stream is kept from bringing
-the real launcher's topic `running`; one test instead puts a launch in each of the topic's
-events and leaves the route unanswered, so the group comes from the topic alone. Every
-other route is the page servers' own. The
-sessions are written with `moxi_sessions.testing` and timed from the moment the test runs.
+Launcher's `running` route is answered in the browser (`LauncherStub`), so each test sets
+the launches it needs, and the shell's push stream is kept from bringing the real
+launcher's topic `running`; one test instead puts a launch in each of the topic's events
+and leaves the route unanswered, so the group comes from the topic alone. Every other route
+is the page servers' own. The sessions are written with `moxi_sessions.testing` and timed
+from the moment the test runs.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ def iso_in(seconds: float) -> str:
 
 
 def launch(request_id: str, session_id: str | None, name: str, *, harness: str = "claude", slot: str = "3",
-           project: str = "atlas-api", waits: int = 0, coverable: bool = False, covered: bool = False,
+           project: str = "atlas-api", waits: int = 0, covered: bool = False,
            said: str | None = "Done. I changed three files.") -> dict:
     """One running launch in launcher's declared shape, warm for 20 minutes, waiting on
     `waits` agents, its latest message `said` by the agent a minute ago."""
@@ -64,7 +65,7 @@ def launch(request_id: str, session_id: str | None, name: str, *, harness: str =
         "started_at": iso_in(-3600),
         "cache": {"state": "warm", "until": iso_in(20 * 60), "estimated": False},
         "waits": {"kind": "agents", "count": waits} if waits else None,
-        "covered": covered, "coverable": {"cap": 3} if coverable else None,
+        "covered": covered,
         "activity": {"at": iso_in(-60), "by": "agent", "text": said} if said is not None else None,
     }
 
@@ -110,22 +111,14 @@ def running_topic(value: dict | None) -> str:
 
 
 class LauncherStub:
-    """Launcher's `running` and `keep-warm` routes, answered in the browser: `sessions` is
-    what `running` lists, `presses` each body `keep-warm` was posted, `answer` its reply,
-    and `pressed`, when set, the sessions `running` lists from the next press on. While
-    `held` is a list, a press waits unanswered in it until `release()`. `status`, when
-    set, is the status `running` answers with instead of a value."""
+    """Launcher's `running` route, answered in the browser: `sessions` is what `running`
+    lists, and `status`, when set, the status it answers with instead of a value."""
 
     def __init__(self, page: Any, sessions: list[dict]) -> None:
         self.sessions = sessions
-        self.presses: list[dict] = []
-        self.answer: dict = {"refused": None}
-        self.pressed: list[dict] | None = None
         self.status: int | None = None
-        self.held: list[Any] | None = None
         page.add_init_script(running_topic(None))
         page.route("**/m/launcher/api/running", self._running)
-        page.route("**/m/launcher/api/keep-warm", self._keep_warm)
 
     def _running(self, route: Any) -> None:
         if self.status is not None:
@@ -133,24 +126,6 @@ class LauncherStub:
             return
         body = {"state": "up", "detail": None, "count": len(self.sessions), "sessions": self.sessions}
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-
-    def release(self) -> None:
-        """Answer each press held since `held` was set, and every later one at once."""
-        held, self.held = self.held or [], None
-        for route in held:
-            self._answer(route)
-
-    def _keep_warm(self, route: Any) -> None:
-        self.presses.append(route.request.post_data_json)
-        if self.held is not None:
-            self.held.append(route)
-            return
-        self._answer(route)
-
-    def _answer(self, route: Any) -> None:
-        if self.pressed is not None:
-            self.sessions = self.pressed
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(self.answer))
 
 
 @pytest.fixture(scope="module")
@@ -190,40 +165,24 @@ def launched_row(view, request_id: str):
     return running(view).locator(f'moxi-ui-row[data-request="{request_id}"]')
 
 
-def colour(locator) -> str:
-    return locator.evaluate("(element) => getComputedStyle(element).color")
-
-
-def test_keep_warm_is_in_the_text_colour_and_posts_the_request_id(full_shell, ui_contexts):
-    page, view, stub = open_with(full_shell, ui_contexts, [
-        launch("r-1", sid(1), "builder-1", waits=2, coverable=True)])
+def test_a_loud_row_is_a_plain_warning_with_open_alone(full_shell, ui_contexts):
+    _, view, _ = open_with(full_shell, ui_contexts, [
+        launch("r-1", sid(1), "builder-1", waits=2)])
     row = launched_row(view, "r-1")
-    keep = row.get_by_role("button", name="Keep warm")
-    expect(keep).to_be_enabled()
-    expect(keep).to_have_attribute("title", "Sends a short turn before each cold time while it waits, at most 3 in a row.")
-    # The text colour, as the list's own text has it; Open stays dim.
-    assert colour(keep) == colour(view)
-    assert colour(keep) != colour(row.locator('[data-action="open"]'))
-
-    # A refused press says why on the row's third line until launcher's next value, which
-    # a read of the list brings when its tab is shown again; then the act is back.
-    stub.answer = {"refused": {"code": "not-waiting", "row": None, "problem": "it is not waiting", "hint": ""}}
-    keep.click()
-    expect(row).to_have_attribute("note", "Not kept warm: it is not waiting")
-    assert stub.presses == [{"request_id": "r-1"}]
-    page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+    # Loud: the heavy fact and lead, no note.
+    expect(row).to_have_attribute("fact", re.compile(rf"^goes cold at {T}$"))
+    expect(row).to_have_attribute("fact-heavy", "")
+    expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).not_to_have_attribute("note", re.compile(""))
-    expect(keep).to_be_enabled()
-
-    # A press that goes through is disabled until launcher's next value, which covers it.
-    stub.answer = {"refused": None}
-    stub.pressed = [launch("r-1", sid(1), "builder-1", waits=2, covered=True)]
-    stub.held = []
-    keep.click()
-    expect(keep).to_be_disabled()
-    stub.release()
+    # Its one act is `Open`, beside launcher's state; nothing on it keeps the session warm.
+    expect(row.locator('[slot="acts"]:not([data-part="state"])')).to_have_count(1)
+    expect(row.locator('[slot="acts"][data-part="state"] moxi-launcher-state')).to_have_count(1)
     expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
-    assert stub.presses == [{"request_id": "r-1"}, {"request_id": "r-1"}]
+    expect(row.locator('[data-action="keep-warm"]')).to_have_count(0)
+    row.get_by_role("button", name="Open").click()
+    expect(row).to_have_attribute("open", "")
+    row.get_by_role("button", name="Close").click()
+    expect(row).not_to_have_attribute("open", re.compile(""))
 
 
 def state_reads(page) -> list[str]:
@@ -294,7 +253,7 @@ def labels(view):
 
 def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, ui_contexts):
     _, view, _ = open_with(full_shell, ui_contexts, [
-        launch("r-1", sid(1), "builder-1", waits=2, coverable=True),
+        launch("r-1", sid(1), "builder-1", waits=2),
         launch("r-9", None, "planner", slot="4", project="kestrel-web", said=None)])
     expect(labels(view)).to_have_text(["2 running", "Active recently"])
     rows = running(view).locator("moxi-ui-row")
@@ -322,10 +281,10 @@ def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, 
     expect(first.get_by_role("button", name="Close")).to_be_visible()
 
 
-def test_a_value_of_launchers_topic_alone_draws_the_group_with_keep_warm(full_shell, ui_contexts):
+def test_a_value_of_launchers_topic_alone_draws_the_group(full_shell, ui_contexts):
     page = ui_contexts(full_shell).pages[0]
     value = {"state": "up", "detail": None, "count": 1,
-             "sessions": [launch("r-t", sid(1), "from-topic", waits=2, coverable=True)]}
+             "sessions": [launch("r-t", sid(1), "from-topic", waits=2)]}
     page.add_init_script(running_topic(value))
     # The route is never answered, so only the topic can bring the launch.
     held: list[Any] = []
@@ -334,7 +293,8 @@ def test_a_value_of_launchers_topic_alone_draws_the_group_with_keep_warm(full_sh
     row = launched_row(view, "r-t")
     expect(row).to_have_attribute("name", "from-topic", timeout=30_000)
     expect(labels(view).first).to_have_text("1 running")
-    expect(row.get_by_role("button", name="Keep warm")).to_be_enabled()
+    expect(row.get_by_role("button", name="Open")).to_be_enabled()
+    expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
     assert page.evaluate("() => window.runningEvents") >= 1
     assert len(held) >= 1
 

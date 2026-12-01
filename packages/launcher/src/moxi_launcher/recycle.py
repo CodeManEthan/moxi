@@ -115,7 +115,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import exit as codes
-from moxi import modules
+from moxi import harnesses as harness_table, modules
 
 from . import catalog, listeners, quiet, selfrecycle, slots, store, target
 
@@ -285,6 +285,9 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
     row = target.resolve(conn, session_id, turns=turns)
     if row is None:
         return Verdict(None, "not-launched", f"no launch holds session {session_id}")
+    if catalog.plain(row.harness):
+        plain = catalog.PlainHarness(row.harness, "recycle")
+        return Verdict(None, plain.code, plain.problem)
     command = row.values.get("recycle_on_expiry")
     if command not in EXPIRY:
         return Verdict(None, "off", f"launch {row.request_id} does not recycle on expiry")
@@ -613,7 +616,10 @@ def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
                env: Mapping[str, str], *, now: float | None = None) -> Any | None:
     """Cache's read of the session, through cache's public API; None without cache. `now`
     (epoch seconds) is the time cache reads the clock at, passed on as cache's own `now`;
-    None leaves it to cache."""
+    None leaves it to cache. None for a plain harness's launch (`catalog.plain`), whose
+    session cache does not read."""
+    if catalog.plain(row.harness):
+        return None
     if cache is LOOK:
         cache = None
         if modules.available("cache"):
@@ -637,23 +643,37 @@ def claude_projects(cache: Any, row: store.LaunchRow) -> str | None:
     root it is configured with."""
     recorded = {name: value for name, value in (row.base_env or {}).items()
                 if value is not None}
-    config = recorded.get("CLAUDE_CONFIG_DIR") or row.env.get("CLAUDE_CONFIG_DIR")
+    variable = harness_table.built_in()["claude"].own_dir_env
+    config = recorded.get(variable) or row.env.get(variable)
     rule = getattr(cache, "projects_root", None)
     if not config or rule is None:
         return None
-    env = {"CLAUDE_CONFIG_DIR": config}
-    if recorded.get("HOME"):
-        env["HOME"] = recorded["HOME"]
-    return rule(env)
+    launch_env = dict(row.env)
+    launch_env.update(recorded)
+    launch_env[variable] = config
+    home = harness_table.own_dir("claude", launch_env)
+    assert home is not None
+    return str(home / "projects")
 
 
 def codex_sessions(row: store.LaunchRow, env: Mapping[str, str]) -> str:
-    """The Codex home's sessions directory a Codex launch writes to: `CODEX_HOME` from the
-    launch's recorded environment, else this process's, else `~/.codex`."""
-    home = ((row.base_env or {}).get("CODEX_HOME") or row.env.get("CODEX_HOME")
-            or env.get("CODEX_HOME"))
-    root = Path(home) if home else Path(env.get("HOME") or Path.home()) / ".codex"
-    return str(root / "sessions")
+    """The Codex home's sessions directory a Codex launch writes to: the first nonempty
+    `CODEX_HOME` from its recorded base environment, launch environment, or this process,
+    else the platform's default Codex home."""
+    variable = harness_table.built_in()["codex"].own_dir_env
+    recorded = {name: value for name, value in (row.base_env or {}).items()
+                if value is not None}
+    selected = recorded.get(variable) or row.env.get(variable) or env.get(variable)
+    launch_env = dict(env)
+    launch_env.update(row.env)
+    launch_env.update(recorded)
+    if selected:
+        launch_env[variable] = selected
+    else:
+        launch_env.pop(variable, None)
+    home = harness_table.own_dir("codex", launch_env)
+    assert home is not None
+    return str(home / "sessions")
 
 
 # -- by hand ----------------------------------------------------------------------------

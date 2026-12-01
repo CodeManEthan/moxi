@@ -30,13 +30,14 @@ A caller always names the sets it wants. There is no default set.
   redacted copy, since whoever wrote that text may not be the one who reads the copy.
   The local list adds rules for
   Bitwarden access tokens, Google OAuth tokens and client secrets, bare Discord and
-  Telegram bot tokens, `sk-` keys of any vendor (16 or more characters after `sk-`,
-  entropy above 2.5, OpenSSH's security-key type names left out), URL credentials,
-  private key headers, ntfy tokens and `Authorization: Bearer` values. A URL password made
-  only of letters and underscores holding `pass`, `changeme` or `xxx`, optionally in
-  brackets, braces, `$` or `%`, counts as a placeholder; any digit or other symbol makes
-  it a hit. gitleaks' decoding passes (base64, hex, percent-encoding) aren't run
-  in-process.
+  Telegram bot tokens, xAI API keys (`xai-` and 80 letters, digits or `_`), Meta AI API
+  keys (`LLM|`, 15 or 16 digits, `|`, and 27 to 40 letters, digits, `_` or `-`), `sk-`
+  keys of any vendor (16 or more characters after `sk-`, entropy above 2.5, OpenSSH's
+  security-key type names left out), URL credentials, private key headers, ntfy tokens
+  and `Authorization: Bearer` values. A URL password made only of letters and underscores
+  holding `pass`, `changeme` or `xxx`, optionally in brackets, braces, `$` or `%`, counts
+  as a placeholder; any digit or other symbol makes it a hit. gitleaks' decoding passes
+  (base64, hex, percent-encoding) aren't run in-process.
 - **broad** finds more and pays for it in false positives. Pick it where a false positive
   is cheap. Its local rules: `credential-assignment` (a quoted value after a key named
   like a password or secret); `high-entropy-run` (a run of 40 or more letters, digits,
@@ -58,7 +59,7 @@ A caller always names the sets it wants. There is no default set.
 - **private-names** matches plain text, never a regex. A `words` entry hits unless a letter
   or digit stands right next to one of its letter-or-digit ends, so `alexa` hits
   `alexa-quill` and `Alexa's`, not `alexa2000`. Case is ignored: each letter matches the
-  letters Python's `re` treats as its case variants on Unicode 16.0, from a table shipped
+  letters Python's `re` treats as its case variants on Unicode 17.0, from a table shipped
   with the package, so RE2 and the fallback match an entry at the same places on every
   Python. On a Python with a newer Unicode, a letter that version first gives a case pair
   matches only itself until a moxi-secrets release regenerates the table. A space in an entry
@@ -164,6 +165,13 @@ found = scan_lines(added_lines, ("credentials",))   # (path, line, text) triples
   see [For a chat](#for-a-chat).
 - `private_names()` returns your list, frozen, for a local caller such as a publishing
   step that needs the author name.
+- `names_fingerprint()` returns a sha256 over your four private-names lists (words,
+  anywhere, emails, allowed) and the author's name and email (counted with the allowed
+  entries, since they cut a match as one does), each entry normalised as the scan reads
+  it, empties left out, each list sorted. It changes when an entry the scan reads
+  changes, and holds no name, so a caller can keep it to notice that the list has
+  changed since it last scanned: moxi publishing does, to scan a whole repo again at the next push. It raises
+  `SetUnavailable` when the list will not load.
 - `describe()` returns each set's rule ids, source, pin, dropped rules and whether it can
   run here.
 - `Hit`, `LineHit`, `SetInfo` and `PrivateNames` are plain frozen classes, not
@@ -389,5 +397,5 @@ modules.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-secrets-v0.1.0/packages/secrets/LICENSE). The vendored gitleaks rules are gitleaks' own, under its MIT
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-secrets-v0.1.1/packages/secrets/LICENSE). The vendored gitleaks rules are gitleaks' own, under its MIT
 licence in `src/moxi_secrets/rules/upstream/LICENSE`.

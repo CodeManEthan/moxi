@@ -21,10 +21,11 @@ names the refusal:
 5. **Size and kind.** At most the tool's cap (`too-large`). A NUL in the first 8 KiB, or
    first bytes of `%PDF-` (a PDF), mean `not-text`: only text is read, since
    secrets can't read anything else.
-6. **The file read is the file judged.** It is opened with `O_NOFOLLOW` and `O_NONBLOCK`,
-   and `fstat` must show the device and inode judged, still a regular file with one link
-   (`changed` otherwise). This narrows a swap between the check and the read; a process
-   of the same user can read the file directly anyway.
+6. **The file read is the file judged.** It is opened with `O_NOFOLLOW`, `O_NONBLOCK` and
+   close-on-exec where the platform supplies them. On every platform, `fstat` must show
+   the device and inode judged, still a regular file with one link (`changed` otherwise).
+   This narrows a swap between the check and the read; a process of the same user can
+   read the file directly anyway.
 
 A folder (`list_notes`) is judged by rules 1 to 3, and its entries by rules 2 to 4
 (`entry`), so a list never offers a path the read would refuse. The search's walk
@@ -41,6 +42,8 @@ import os
 import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
+
+from moxi import files
 
 #: How many leading bytes are checked for a NUL.
 SNIFF_BYTES = 8192
@@ -74,11 +77,13 @@ class Refused(Exception):
     `rel` is the path as given once rule 2 has let it through (so it names no secret),
     else None."""
 
-    def __init__(self, code: str, text: str | None = None, *, rel: str | None = None):
+    def __init__(self, code: str, text: str | None = None, *, rel: str | None = None,
+                 unscanned: bool = False):
         super().__init__(code)
         self.code = code
         self.text = text if text is not None else TEXTS[code]
         self.rel = rel
+        self.unscanned = unscanned
 
 
 class RedactionOff(Exception):
@@ -155,20 +160,29 @@ def redaction_changes(rel: str) -> bool:
     return chat_redact(rel) != rel
 
 
+def _blocked(parts: tuple[str, ...]) -> tuple[bool, bool]:
+    """Whether `parts` are blocked, and whether an unscannable path blocked them."""
+    if not parts:
+        return False, False
+    if any(p.startswith(".") for p in parts):
+        return True, False
+    rel = "/".join(parts)
+    if _is_secret_path(rel):
+        return True, False
+    redacted = chat_redact(rel)
+    return redacted != rel, redacted == UNSCANNED
+
+
 def blocked(parts: tuple[str, ...]) -> bool:
     """Rule 2: whether `parts` hold a dot part, name a secret path, or are a path the chat
     redaction would change. Raises `RedactionOff`."""
-    if not parts:
-        return False
-    if any(p.startswith(".") for p in parts):
-        return True
-    rel = "/".join(parts)
-    return _is_secret_path(rel) or redaction_changes(rel)
+    return _blocked(parts)[0]
 
 
 def _check(parts: tuple[str, ...]) -> None:
-    if blocked(parts):
-        raise Refused("blocked")
+    is_blocked, unscanned = _blocked(parts)
+    if is_blocked:
+        raise Refused("blocked", unscanned=unscanned)
 
 
 # -- rule 3 --------------------------------------------------------------------------------
@@ -237,28 +251,17 @@ def not_text(head: bytes) -> bool:
 
 def read_judged(resolved: str, st: os.stat_result, *, cap_bytes: int) -> bytes:
     """Rules 6 and 5 for a file judged as `st`: its bytes, read through a descriptor
-    opened without following a link and checked against `st`."""
+    opened with the platform's available protections and checked against `st`."""
     try:
-        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        data, _ = files.read_checked(resolved, cap_bytes=cap_bytes, expected=st,
+                                     follow_symlinks=False, link_count=1)
     except OSError:
         raise Refused("changed") from None
-    try:
-        now = os.fstat(fd)
-        if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) \
-                or not stat.S_ISREG(now.st_mode) or now.st_nlink != 1:
-            raise Refused("changed")
-        chunks, size = [], 0
-        while size <= cap_bytes:
-            chunk = os.read(fd, min(1 << 20, cap_bytes + 1 - size))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-    finally:
-        os.close(fd)
-    data = b"".join(chunks)
-    if len(data) > cap_bytes:
-        raise Refused("too-large", TEXTS["too-large"].format(cap_mib=cap_bytes >> 20))
+    except files.ReadError as exc:
+        if exc.reason == "too-large":
+            raise Refused("too-large", TEXTS["too-large"].format(
+                cap_mib=cap_bytes >> 20)) from None
+        raise Refused("changed") from None
     if not_text(data):
         raise Refused("not-text")
     return data
@@ -292,22 +295,29 @@ class Entry:
     mtime: float
 
 
-def entry(root_dir: str, rel: str, dir_entry: os.DirEntry) -> Entry | None:
-    """The entry `dir_entry` of the folder `rel`, or None when rules 2 to 4 would refuse
-    it: a dot name, a secret path, a name the redaction would change, a link leading out
-    of the root or to a blocked path, or anything not a folder or a one-link file."""
+def entry(root_dir: str, rel: str,
+          dir_entry: os.DirEntry) -> tuple[Entry | None, bool]:
+    """The entry `dir_entry` of the folder `rel`, and whether its path was unscannable.
+
+    The entry is None when rules 2 to 4 would refuse it: a dot name, a secret path, a
+    name the redaction would change, a link leading out of the root or to a blocked path,
+    or anything not a folder or a one-link file.
+    """
     parts = tuple(p for p in rel.split("/") if p) + (dir_entry.name,)
     try:
-        if blocked(parts):
-            return None
+        is_blocked, unscanned = _blocked(parts)
+        if is_blocked:
+            return None, unscanned
         st = os.stat(resolve(root_dir, parts))
-    except (Refused, OSError):
-        return None
+    except Refused as exc:
+        return None, exc.unscanned
+    except OSError:
+        return None, False
     if stat.S_ISDIR(st.st_mode):
-        return Entry(dir_entry.name, "folder", None, st.st_mtime)
+        return Entry(dir_entry.name, "folder", None, st.st_mtime), False
     if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
-        return Entry(dir_entry.name, "file", st.st_size, st.st_mtime)
-    return None
+        return Entry(dir_entry.name, "file", st.st_size, st.st_mtime), False
+    return None, False
 
 
 # -- the search's walk ---------------------------------------------------------------------
@@ -345,7 +355,10 @@ def walk(root_dir: str, *, cap_bytes: int) -> Iterator[Walked]:
                     if item.name not in WALK_SKIPS:
                         sub_dirs.append((rel, item.path))
                     continue
-                st = item.stat(follow_symlinks=False)
+                # DirEntry.stat reports zero links and inode for ordinary files on
+                # Windows. A direct stat supplies metadata that read_judged can compare
+                # with the opened descriptor.
+                st = os.stat(item.path, follow_symlinks=False)
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > cap_bytes:

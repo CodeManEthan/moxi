@@ -2,6 +2,7 @@
 // no DOM so the Node tests can read it. Every string here goes into the page as text.
 
 import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.ts";
+import { displayName } from "./harness-names.ts";
 
 /** The harnesses whose sessions the page reads. */
 export const HARNESSES = ["claude", "codex", "opencode"] as const;
@@ -9,10 +10,12 @@ export type Harness = (typeof HARNESSES)[number];
 
 /** Each harness's name as the page shows it. */
 export const HARNESS_LABELS: Record<Harness, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
+  get claude() { return displayName("claude"); },
+  get codex() { return displayName("codex"); },
+  get opencode() { return displayName("opencode"); },
 };
+
+export const harnessLabel = (name: string): string => displayName(name);
 
 /** A message's text is shown up to this many characters until it is expanded. */
 export const CUT = 2000;
@@ -47,7 +50,7 @@ export type PageRoute =
   | { view: "unknown"; line: string };
 
 /** The line for a route the page has no view for. */
-export const UNKNOWN_ROUTE = "There is no such view here. Find the session in the list by its id or folder.";
+export const UNKNOWN_ROUTE = "There is no such view here. Find the session in the list by its name, id or folder.";
 /** The line for a route that names an agent under a harness whose subagents are sessions
  * of their own. */
 export const AGENT_ONLY_CLAUDE = "Only a Claude Code subagent opens under its parent's session. "

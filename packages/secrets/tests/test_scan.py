@@ -9,6 +9,7 @@ import sys
 
 import corpus
 import pytest
+from conftest import HAS_RE2
 
 from moxi_secrets import SETS, Hit, describe, redact, scan, scan_lines
 from moxi_secrets import engine as eng_mod
@@ -247,6 +248,9 @@ def allowlist(*, condition="OR", target="secret", regexes=(), paths=(), stopword
 @pytest.fixture(params=["re2", "re"])
 def small(request, monkeypatch):
     """Install a small sets.json; yields run(text, path=None) -> [(rule, secret)]."""
+    if request.param == "re2" and not HAS_RE2:
+        pytest.skip("google-re2 is not installed")
+
     def install(rules, global_allowlists=(), broad=()):
         data = {"format": 1, "upstream": {"tag": "t", "commit": "c", "sha256": "s",
                                          "fetched": "d"},
@@ -488,7 +492,7 @@ def test_hits_are_sorted_and_a_pair_on_one_span_both_come_back(engine_name):
 def test_describe_counts_the_sets():
     info = {i.name: i for i in describe()}
     assert set(info) == set(SETS)
-    assert len(info["credentials"].rules) == 232 and len(info["broad"].rules) == 4
+    assert len(info["credentials"].rules) == 234 and len(info["broad"].rules) == 4
     assert info["credentials"].pin["tag"] == "v8.30.1"
     assert info["credentials"].dropped == ()
 
@@ -537,9 +541,10 @@ IMPORT_LOADS = frozenset({
     "_struct",
     # What those modules import in turn. A Linux venv's startup (its `site`) has loaded
     # these already, so the import adds none of them there; under `python -S` none are
-    # loaded, and on Windows the import loads them itself.
+    # loaded, and on Windows the import loads them itself. From 3.14 `types` imports
+    # `_types`.
     "operator", "_operator", "collections", "_collections", "functools", "_functools",
-    "itertools", "keyword", "types", "reprlib",
+    "itertools", "keyword", "types", "_types", "reprlib",
     # On Windows `platform` loads `_wmi`, and `fnmatch` loads `posixpath`, which is not
     # `os.path` there.
     *(("_wmi", "posixpath") if sys.platform == "win32" else ()),

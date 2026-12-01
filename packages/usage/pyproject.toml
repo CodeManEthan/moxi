@@ -1,7 +1,7 @@
 [project]
 name = "moxi-usage"
-version = "0.2.1"
-description = "How much of each plan window is used, how full a session's context is, and what the tokens cost, from each harness's own records."
+version = "0.2.2"
+description = "How much of each plan window is used, whether a harness has room under a limit rule, how full a session's context is, and what the tokens cost, from each harness's own records."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -12,33 +12,51 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
 # Windows has no IANA time zone database of its own: zoneinfo reads it from tzdata there.
-dependencies = ["moxi>=0.1.9,<0.2", "moxi-sessions>=0.2.10,<0.3",
+dependencies = ["moxi>=0.1.13,<0.2", "moxi-sessions>=0.2.10,<0.3",
                 "tzdata>=2025.2; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
-turns = ["moxi-turns>=0.2.8,<0.3"]
+turns = ["moxi-turns>=0.2.10,<0.3"]
 projects = ["moxi-projects>=0.1,<0.2"]
 # The browser UI shell: with it, the usage page and its limits and cost blocks show there.
 ui = ["moxi-ui>=0.2.8,<0.3"]
+# refresh_usage in the Claude apps, through the public MCP host, with the redaction it
+# names today's dearest sessions through, which this extra brings through usage's own
+# `secrets` extra, so `--with connector` alone names them. usage reaches the host only
+# through moxi.modules.load("connector", interface=1).
+connector = ["moxi-connector>=0.1,<0.2", "moxi-usage[secrets]"]
+# secrets' chat redaction, with personal-data's validators: refresh_usage names today's
+# dearest sessions through it, and leaves them out without it. The `connector` extra
+# brings this one. usage reaches it only through moxi.modules.load("secrets",
+# interface=1).
+secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
+# The limit-notice timer sends through comms' teller. usage loads interface 4 only at a
+# firing, so without this extra the firing is still recorded and usage imports normally.
+comms = ["moxi-comms>=0.3.1,<0.4"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
-# The weekly restart-point measure, the command of the announcement's TIMERS.
-[project.scripts]
-moxi-usage-measure = "moxi_usage.measure:main"
-
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
 usage = "moxi_usage.module"
+
+[project.scripts]
+moxi-usage-notice = "moxi_usage.notices:main"
+
+# usage's tool on the connector, which only the host loads.
+[project.entry-points."moxi.connector.providers"]
+usage = "moxi_usage.connector:PROVIDER"
 
 # usage's rows for turns' session events: the warn-at mark and the limits readings.
 [project.entry-points."moxi.turns.listeners"]

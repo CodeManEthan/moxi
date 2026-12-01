@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressRoute, ageWord, arrange, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
-  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, placePopover, pointerPath, popoverWidth,
-  recordQuery, revealBy, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
+  parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
+  recordQuery, revealing, rulingQuery, sessionAt, sinceWords, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
@@ -35,7 +35,7 @@ function round(name, group, more = {}) {
   const [project, slug] = name.split("/");
   return {
     name, project, slug, description: null, flow: "full", standing: null, version: 1,
-    step: { step: "docket", stage: null, state: "ready" }, counts: { open: 0, parked: 0, not_shown: 0 },
+    step: { step: "docket", stage: null, state: "ready" }, counts: { open: 0, parked: 0 },
     group, phrase: [], mine: 0, last_at: "2026-11-21T10:00:00Z", rev: "r1",
     lines: [line("round", "B1", [cell("done", { word: "v2" }), cell("done", { word: "pub" }),
                                  cell("yours", { count: 2, here: true }), ...stageCells(["waiting", "todo", "todo", "todo", "todo"]).slice(3, 8),
@@ -48,7 +48,7 @@ function board(more = {}) {
   return {
     today: "2026-11-21", home: "/home/u", read_at: "2026-11-21T12:00:00Z", state: "up", detail: null,
     columns: COLUMNS,
-    waiting: { questions: [], decisions: [], waits: [], not_shown: [], parked: 0 },
+    waiting: { questions: [], decisions: [], waits: [], parked: 0 },
     recent: [], rounds: [], closed: [], unreadable: [], ...more,
   };
 }
@@ -92,14 +92,36 @@ test("a mark's attributes: flags set or left off, the key with its stage, nothin
   assert.deepEqual(parseMarkKey("close"), { column: "close", stage: null });
 });
 
-test("a phrase shows its first three parts, and nothing owed when it has none", () => {
-  const phrase = ["15 questions", "1 to read back", "CI linux red on B13", "check owed (builder)"]
+test("a phrase shows every part, and nothing owed when it has none", () => {
+  const phrase = ["15 questions", "1 decision", "CI linux red on B13", "check owed (builder)"]
     .map((text) => ({ text, weight: "moves" }));
-  assert.equal(phraseShown(phrase).length, 3);
-  assert.deepEqual(phraseShown([]), [{ text: "nothing owed", weight: "quiet" }]);
-  assert.deepEqual(phraseShown([], { roundLine: false }), []);
-  assert.equal(phraseText(phrase), "15 questions, 1 to read back, CI linux red on B13");
-  assert.equal(phraseText([]), "nothing owed");
+  assert.deepEqual(phraseParts(phrase), phrase);
+  assert.deepEqual(phraseParts([]), [{ text: "nothing owed", code: "-", weight: "quiet" }]);
+  assert.deepEqual(phraseParts([], { roundLine: false }), []);
+});
+
+test("a part shows its code, and its words only where it has no code", () => {
+  assert.equal(partCode({ text: "21 questions", code: "21Q", weight: "yours" }), "21Q");
+  assert.equal(partCode({ text: "check owed (builder)", code: "", weight: "moves" }), "check owed (builder)");
+});
+
+test("the key lists every code with its words", () => {
+  assert.deepEqual(KEY_CODES.map((one) => one.code), [
+    "21Q", "2D", "9J", "design back", "design changed", "B2 CI red", "B2 back", "B2 check failed", "B2 waits",
+    "B7 start L", "3 start L", "check B", "B3 verify C", "3 check", "-",
+  ]);
+  assert.ok(KEY_CODES.every((one) => one.words.length > 0));
+});
+
+test("a name over forty characters breaks once, after the hyphen nearest its middle", () => {
+  assert.deepEqual(lineBreak("billing-export"), ["billing-export"]);
+  assert.deepEqual(lineBreak("a".repeat(40)), ["a".repeat(40)]);
+  const long = "the-quarterly-billing-export-with-its-ledger-and-header-rows";
+  assert.equal(long.length, 60);
+  assert.deepEqual(lineBreak(long), ["the-quarterly-billing-export-", "with-its-ledger-and-header-rows"]);
+  assert.equal(lineBreak(long).join(""), long);
+  // With no hyphen there is nowhere to break: it stays whole on one line.
+  assert.deepEqual(lineBreak("x".repeat(60)), ["x".repeat(60)]);
 });
 
 test("groups draw in order, none empty, unreadable rounds under stuck", () => {
@@ -180,25 +202,24 @@ function waitingBoard() {
                   { holder: "kestrel", id: "Q9", text: "Project?" }, { holder: "kestrel/a", id: "Q2", text: "Why?" }],
       decisions: [{ holder: "kestrel/a", id: "B1.M1", text: "kept" }],
       waits: [{ round: "kestrel/b", id: "B1.W1", stage: "B1", text: "restart", report: null, by: null, at: null }],
-      not_shown: [{ project: "kestrel", through: null, rows: [{ holder: "kestrel/a", id: "C1", text: "ruled" }] }],
       parked: 2,
     },
   });
 }
 
-test("the walk's order: rounds in the board's order, each its questions, read-backs, decisions, jobs; then the project's", () => {
+test("the walk's order: rounds in the board's order, each its questions, decisions, jobs; then the project's", () => {
   const items = itemsOf(waitingBoard());
   assert.deepEqual(items.map((one) => `${one.kind}:${one.holder}:${one.id}`), [
     "question:kestrel/b:Q3", "wait:kestrel/b:B1.W1",
-    "question:kestrel/a:Q1", "question:kestrel/a:Q2", "shown:kestrel/a:C1", "decision:kestrel/a:B1.M1",
+    "question:kestrel/a:Q1", "question:kestrel/a:Q2", "decision:kestrel/a:B1.M1",
     "question:kestrel:Q9",
   ]);
-  assert.equal(items[6].round, null);
+  assert.equal(items[5].round, null);
   assert.deepEqual(itemsOf(waitingBoard(), ["kestrel/a", "kestrel/b"]).map((one) => one.id).slice(0, 2), ["Q1", "Q2"]);
   assert.deepEqual(itemMarker(items[0]), { round: "kestrel/b", key: "docket" });
-  assert.deepEqual(itemMarker(items[5]), { round: "kestrel/a", key: "ratify" });
+  assert.deepEqual(itemMarker(items[4]), { round: "kestrel/a", key: "ratify" });
   assert.deepEqual(itemMarker(items[1]), { round: "kestrel/b", key: "close" });
-  assert.equal(itemMarker(items[6]), null);
+  assert.equal(itemMarker(items[5]), null);
   assert.equal(walkFoot(0, 38), "1 of 38");
   assert.equal(walkStep(0, -1, 7), 0);
   assert.equal(walkStep(5, 1, 7), 6);
@@ -208,10 +229,9 @@ test("the walk's order: rounds in the board's order, each its questions, read-ba
 test("the waiting line counts each kind, leaving out a kind with none", () => {
   assert.deepEqual(waitingCounts(waitingBoard()), [
     { n: "4", words: "questions in 3 rounds" }, { n: "1", words: "decision" }, { n: "1", words: "job" },
-    { n: "1", words: "ruling to read back" },
   ]);
   assert.deepEqual(waitingCounts(board()), []);
-  assert.equal(phoneWaiting(waitingBoard()), "7 wait on you in 3 rounds");
+  assert.equal(phoneWaiting(waitingBoard()), "6 wait on you in 3 rounds");
   assert.equal(phoneWaiting(board()), "Nothing waits on you.");
 });
 
@@ -230,7 +250,8 @@ test("addresses both ways, each segment encoded", () => {
     [{ kind: "question", holder: "kestrel/a", id: "Q2" }, "question/kestrel/a/Q2"],
     [{ kind: "wait", holder: "kestrel/a", id: "B2.M1" }, "wait/kestrel/a/B2.M1"],
     [{ kind: "question", holder: "kestrel", id: "Q9" }, "question/kestrel/-/Q9"],
-    [{ kind: "shown", holder: "kestrel/a b", id: "C1" }, "shown/kestrel/a%20b/C1"],
+    [{ kind: "ruling", holder: "kestrel/a b", id: "C1" }, "ruling/kestrel/a%20b/C1"],
+    [{ kind: "ruling", holder: "kestrel", id: "S2" }, "ruling/kestrel/-/S2"],
     [{ kind: "walk", item: null }, "walk"],
     [{ kind: "walk", item: { kind: "decision", holder: "kestrel/a", id: "B1.M1" } }, "walk/decision/kestrel/a/B1.M1"],
     [{ kind: "key" }, "key"],
@@ -241,9 +262,11 @@ test("addresses both ways, each segment encoded", () => {
   }
   assert.equal(addressRoute(null), "");
   for (const bad of ["", "nothing", "round/kestrel", "round/kestrel/-", "step/kestrel/a", "question/kestrel/a",
-                     "walk/round/kestrel/a", "walk/nothing", "key/x", "round/%E0%A4%A"]) {
+                     "walk/round/kestrel/a", "walk/nothing", "walk/ruling/kestrel/a/C1", "key/x", "round/%E0%A4%A"]) {
     assert.equal(parseAddress(bad), null, bad);
   }
+  // A ruling's older `shown/` address opens the same view.
+  assert.deepEqual(parseAddress("shown/kestrel/a/C1"), { kind: "ruling", holder: "kestrel/a", id: "C1" });
 });
 
 test("an address's record query, and what the foot says when it is no longer open", () => {
@@ -254,6 +277,9 @@ test("an address's record query, and what the foot says when it is no longer ope
   assert.equal(recordQuery({ kind: "key" }), null);
   assert.equal(rulingQuery("kestrel/billing-export", "C3"), "api/record?what=ruling&round=kestrel%2Fbilling-export&id=C3");
   assert.equal(rulingQuery("kestrel", "S2"), "api/record?what=ruling&round=kestrel&id=S2");
+  // A ruling's address reads the same record its correction does.
+  assert.equal(recordQuery({ kind: "ruling", holder: "kestrel/a", id: "C3" }), rulingQuery("kestrel/a", "C3"));
+  assert.equal(noLongerOpen({ kind: "ruling", holder: "kestrel/a", id: "C3" }), "Ruling C3 of kestrel/a is no longer open");
   assert.equal(noLongerOpen({ kind: "step", round: "kestrel/a", column: "check", stage: "B1" }),
                "check of B1 on kestrel/a is no longer open");
   assert.equal(noLongerOpen({ kind: "question", holder: "kestrel/a", id: "Q2" }), "Question Q2 of kestrel/a is no longer open");
@@ -263,6 +289,8 @@ test("an address's record query, and what the foot says when it is no longer ope
   assert.equal(isOpenNow({ kind: "question", holder: "kestrel/a", id: "Q7" }, value), false);
   assert.equal(isOpenNow({ kind: "round", round: "kestrel/gone" }, value), false);
   assert.equal(isOpenNow({ kind: "walk", item: null }, board()), false);
+  // A ruling is on no list of what waits: its address opens, and its record says if it is there.
+  assert.equal(isOpenNow({ kind: "ruling", holder: "kestrel/a", id: "C9" }, board()), true);
 });
 
 test("a step record's sections in order, with CI red first and green folded", () => {
@@ -277,8 +305,8 @@ test("a step record's sections in order, with CI red first and green folded", ()
              output: null },
            { step: "check", exit_code: 1, duration_s: 29.4, commit: "0123456789ab", at: "2026-11-21T11:00:00Z",
              output: "/home/u/.cache/check-1.log" },
-           { step: "check.local", exit_code: 0, duration_s: 31, commit: "0123456789ab", at: "2026-11-21T10:00:00Z",
-             output: null }],
+           { step: "check", exit_code: 0, duration_s: 31, commit: "0123456789ab", at: "2026-11-21T10:00:00Z",
+             output: null, lane: "far" }],
     verdicts: [], findings: null, drift: null, gates: null, decisions: null, items: [], settled: [], close: [], fixes: [],
     next: { state: "ready", by: "builder", who: "builder-1", waits: [{ reason: "CI is red", fix: "push a fix" }],
             then: ["moxi rounds check kestrel/a B1"], reads: [], write: null, questions: [] },
@@ -296,7 +324,7 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.deepEqual(sections[1].folds.map((one) => one.label), ["1 green job"]);
   assert.equal(sections[2].rows[0].map((one) => one.text).join(""), "check failed (exit 1) in 29 s at 0123456, 11:00");
   assert.equal(sections[2].rows[1][0].text, "~/.cache/check-1.log");
-  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "local check passed in 31 s at 0123456, 10:00");
+  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "check passed in 31 s at 0123456 on lane far, 10:00");
   assert.deepEqual(sections[2].folds.map((one) => [one.label, one.rows.length]), [["1 earlier run", 1]]);
   assert.deepEqual(sections[3].wells, ["moxi rounds check kestrel/a B1"]);
   assert.equal(sections[4].rows.length, 4);
@@ -305,18 +333,33 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.deepEqual(stepHead(record, cell("failed", { word: "red" })), { title: "check of B1", sub: "kestrel/a, failed, red" });
 });
 
+test("the drift section shows the paths both changed and the ignored ones, and no ignored row with none", () => {
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const drift = { why: "the target changed 1 path the build changes", owed: true, moved: 2,
+                  meeting: ["README"], shared: [], ignored: ["docs/ledger.tsv"] };
+  const [owed] = stepSections({ round: "kestrel/a", column: "verify-build", stage: "B1", drift }, ctx);
+  assert.equal(owed.head, "Drift: a re-check is owed");
+  assert.deepEqual(owed.rows.map((row) => row.map((one) => one.text).join("")),
+                   ["the target changed 1 path the build changes", "The target moved 2 commits.",
+                    "Both changed: README", "Ignored: docs/ledger.tsv"]);
+  const [apart] = stepSections({ round: "kestrel/a", column: "verify-build", stage: "B1",
+                                 drift: { ...drift, why: null, owed: false, meeting: [], ignored: [] } }, ctx);
+  assert.equal(apart.head, "Drift");
+  assert.deepEqual(apart.rows.map((row) => row.map((one) => one.text).join("")), ["The target moved 2 commits."]);
+});
+
 test("pending CI jobs fold past three; findings open first by severity; docket items open their own popover", () => {
   const jobs = [1, 2, 3, 4].map((n) => ({ name: `j${n}`, reading: "pending" }));
-  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, kindOf: (_r, id) => (id.startsWith("Q") ? "question" : "shown") };
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, kindOf: (_r, id) => (id.startsWith("Q") ? "question" : "decision") };
   const [ci] = stepSections({ round: "kestrel/a", column: "check", stage: "B1", ci: { commit: null, at: null, reading: "pending", jobs } }, ctx);
   assert.deepEqual(ci.folds.map((one) => one.label), ["4 jobs pending"]);
   const [findings] = stepSections({ round: "kestrel/a", findings: { rest: 2, open: [
     { id: "F2", severity: "minor", text: "small" }, { id: "F1", severity: "blocker", text: "big" }] } }, ctx);
   assert.equal(findings.head, "2 open findings");
   assert.deepEqual(findings.rows.map((row) => row[0].text.trim()), ["F1", "F2", "and 2 not open"]);
-  const [items] = stepSections({ round: "kestrel/a", column: "docket", items: ["Q1", "C1"] }, ctx);
+  const [items] = stepSections({ round: "kestrel/a", column: "docket", items: ["Q1", "B1.M1"] }, ctx);
   assert.deepEqual(items.rows.map((row) => row[0].open), [{ kind: "question", holder: "kestrel/a", id: "Q1" },
-                                                         { kind: "shown", holder: "kestrel/a", id: "C1" }]);
+                                                         { kind: "decision", holder: "kestrel/a", id: "B1.M1" }]);
 });
 
 test("a question's popover: holds and age, its options, its passage and the command", () => {
@@ -334,7 +377,21 @@ test("a question's popover: holds and age, its options, its passage and the comm
   assert.equal(pointerPath("file:versions/design-v1.md#Q1"), "versions/design-v1.md");
 });
 
-test("a decision's, a job's and a read-back's popover words", () => {
+test("a question's popover says the reply not yet paired and the rulings made since", () => {
+  const view = itemView({
+    what: "question", answer: "x",
+    item: { holder: "kestrel/a", id: "Q2", text: "Keep landing?", blocks: ["B1"], at: "2026-11-21T01:00:00Z",
+            replied: { record: "comms:12" },
+            since: { count: 5, newest: [{ holder: "kestrel/a", id: "C9", text: "t" },
+                                        { holder: "kestrel/a", id: "C8", text: "t" },
+                                        { holder: "kestrel", id: "S4", text: "t" }] } },
+  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC });
+  assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired.",
+                                "Ruled since it was asked: a C9, C8, kestrel S4 (and 2 more)."]);
+  assert.equal(sinceWords({ count: 0, newest: [] }), "");
+});
+
+test("a decision's, a job's and a ruling's popover words", () => {
   const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
   const decision = itemView({ what: "decision", answer: "x", item: { holder: "kestrel/a", id: "B1.M1", text: "kept",
                                                                      from: "verify-1.md", by: "checker", forecloses: true } }, ctx);
@@ -345,34 +402,123 @@ test("a decision's, a job's and a read-back's popover words", () => {
                                                             by: "B1 build checker", report: "build/v1.md", at: null } }, ctx);
   assert.deepEqual([job.title, job.sub, job.lines], ["Job B1.W1", "a", ["Asked by B1 build checker in build/v1.md.",
                                                                        "It holds the round's close."]]);
-  const shown = itemView({ what: "shown", answer: "x", item: { holder: "kestrel", id: "C1", text: "ruled",
-                                                               record: "abc@2026", at: "2026-11-21T09:00:00Z" } }, ctx);
-  assert.deepEqual([shown.title, shown.sub, shown.lines], ["Ruling C1, to read back", "kestrel, the project",
-                                                           ["Recorded abc@2026.", "Ruled 09:00."]]);
+  const one = { id: "C1", text: "ruled", record: "abc@2026", actor: "lead", at: "2026-11-21T09:00:00Z",
+                said: "yes, both", answers: { id: "P1", text: "Both?", chose: null, line: null } };
+  const ruling = itemView({ what: "ruling", holder: "kestrel", ruling: one, replaced_by: null }, ctx);
+  assert.deepEqual([ruling.title, ruling.sub, ruling.text, ruling.lines],
+                   ["Ruling C1", "kestrel, the project", "ruled",
+                    ["Said: yes, both", "Answers P1: Both?", "Recorded abc@2026.", "Ruled 09:00."]]);
+  const replaced = itemView({ what: "ruling", holder: "kestrel/a", ruling: one,
+                              replaced_by: { ...one, id: "C4", text: "ruled again",
+                                             said: "replacement words,\nin two lines",
+                                             answers: { id: "Q4", text: "Which form?", chose: "new",
+                                                        line: "the new form" } } }, ctx);
+  assert.deepEqual([replaced.title, replaced.sub, replaced.lines.slice(-4)],
+                   ["Ruling C1", "a", ["Replaced by C4: ruled again",
+                                          "Said: replacement words,\nin two lines",
+                                          "Answers Q4: Which form?", "Chose new: the new form"]]);
 });
 
 test("a round's card, open and closed", () => {
   const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
   const open = cardView({ name: "kestrel/a", project: "kestrel", description: "a thing", flow: "full", opened: null,
                           standing: "none", stages: { finished: 1, building: 1, not_started: 2 }, rulings: 3,
-                          newest_rulings: [], phrase: [{ text: "2 questions", weight: "yours" }, { text: "check owed", weight: "moves" }],
+                          newest_rulings: [{ id: "C3", text: "keep it", at: "2026-11-21T09:00:00Z" }],
+                          phrase: [{ text: "2 questions", weight: "yours" }, { text: "check owed", weight: "moves" }],
                           ended: null, ends: [], events: [] }, ctx);
   assert.equal(open.title, "a");
-  assert.deepEqual(open.sections.map((one) => one.head), [null, null, "Where it is"]);
+  assert.deepEqual(open.sections.map((one) => one.head), [null, null, "Where it is", "Newest rulings"]);
   assert.equal(open.sections[2].rows[0].map((one) => one.text).join(""), "2 questions, check owed");
+  // Each of the newest rulings opens its own view, which offers its correction.
+  const [ruling] = open.sections[3].rows;
+  assert.deepEqual(ruling[0], { text: "C3", tone: "strong", open: { kind: "ruling", holder: "kestrel/a", id: "C3" } });
+  assert.equal(ruling.slice(1).map((one) => one.text).join(""), "keep it 09:00");
   const closed = cardView({ name: "kestrel/b", project: "kestrel", ended: { how: "closed", at: "2026-11-20T09:00:00Z" },
                             ends: [{ stage: "B1", how: "landed" }, { stage: "B2", how: "dropped" }] }, ctx);
   assert.equal(closed.sections[1].head, "Ended Nov 20 09:00, closed");
   assert.deepEqual(closed.sections[1].rows.map((row) => row.map((one) => one.text).join("")), ["B1 landed", "B2 dropped"]);
+  const facts = (card) => card.sections[1].rows.map((row) => row.map((one) => one.text).join(""));
+  assert.ok(!facts(open).some((one) => one.startsWith("left at finish")));
+  const left = cardView({ name: "kestrel/c", project: "kestrel", description: "c", kept: 2, rulings: 0 }, ctx);
+  assert.ok(facts(left).includes("left at finish 2 (moxi rounds show lists each)"));
+});
+
+test("a round's card prints each newest ruling with the operator's words and what it answers", () => {
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const card = cardView({ name: "kestrel/a", project: "kestrel", rulings: 3, newest_rulings: [
+    { id: "C3", text: "Times follow the settings in prose.", at: "2026-11-21T09:00:00Z",
+      said: "prose yes,\nparsed rows no", answers: { id: "Q2", text: "Do times follow the settings?", chose: null, line: null } },
+    { id: "C2", text: "new", at: "2026-11-21T08:00:00Z", said: null,
+      answers: { id: "Q1", text: "Which name?", chose: "new", line: "the new name" } },
+    { id: "C1", text: "Exports keep a header row.", at: "2026-11-21T07:00:00Z", said: null, answers: null },
+  ] }, ctx);
+  const rulings = card.sections.find((one) => one.head === "Newest rulings");
+  assert.deepEqual(rulings.rows.map((row) => row.map((one) => one.text)), [
+    ["C3", "Times follow the settings in prose.", " 09:00"],
+    ["Said: prose yes,\nparsed rows no"], ["Answers Q2: Do times follow the settings?"],
+    ["C2", "new", " 08:00"], ["Answers Q1: Which name?"], ["Chose new: the new name"],
+    ["C1", "Exports keep a header row.", " 07:00"],
+  ]);
+  assert.deepEqual([rulings.rows[0][0].open, rulings.rows[3][0].open, rulings.rows[6][0].open], [
+    { kind: "ruling", holder: "kestrel/a", id: "C3" },
+    { kind: "ruling", holder: "kestrel/a", id: "C2" },
+    { kind: "ruling", holder: "kestrel/a", id: "C1" },
+  ]);
+  assert.deepEqual(rulings.rows[1], [{ text: "Said: prose yes,\nparsed rows no", tone: "dim", keepsBreaks: true }]);
 });
 
 test("a strip card: its words and the step it opens", () => {
   const entry = { round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false, act_at: "2026-11-21T09:00:00Z",
                   act: "CI green", builder: "builder-1", branch: "b2", steps: ["commission", "build", "check", "verify-build", "finish"],
                   cells: [cell("done"), cell("done"), cell("done", { word: "green" }), cell("owed"), cell("waiting")] };
-  assert.deepEqual(stripCard(entry, NOW), { slug: "a", stage: "B2", age: "3h", act: "CI green", label: "a B2, CI green, 3h ago" });
+  assert.deepEqual(stripCard(entry, NOW), { slug: "a", stage: "B2", age: "3h", on: "", label: "a B2, 3h ago" });
+  const on = { ...entry, on: { step: "verify-build", state: "ready" } };
+  assert.deepEqual(stripCard(on, NOW), { slug: "a", stage: "B2", age: "3h", on: "verify owed", label: "a B2, verify owed, 3h ago" });
   assert.equal(stripStep(entry), "verify-build");
   assert.equal(stripStep({ ...entry, cells: entry.cells.map(() => cell("done")) }), "finish");
+});
+
+test("a strip card says the step its build is on, never its last act", () => {
+  assert.equal(onWords({ step: "check", state: "ready" }), "check owed");
+  assert.equal(onWords({ step: "verify-build", state: "waiting" }), "verify waits");
+  assert.equal(onWords({ step: "finish", state: "not-due" }), "finish not due");
+  assert.equal(onWords({ step: "landed", state: "done" }), "landed");
+  assert.equal(onWords({ step: "dropped", state: "done" }), "dropped");
+  assert.equal(onWords({ step: "staging", state: "ready" }), "staging owed");
+  assert.equal(onWords(undefined), "");
+});
+
+test("a strip card says a failed or sent-back step in place of the step its build is on", () => {
+  const steps = ["commission", "build", "check", "verify-build", "finish"];
+  const entry = (cells, on) => ({ round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false,
+                                  act_at: "2026-11-21T09:00:00Z", act: "check failed", builder: null, branch: "b2",
+                                  steps, cells, on });
+  const failed = entry([cell("done"), cell("done"), cell("failed", { word: "failed" }), cell("waiting"), cell("waiting")],
+                       { step: "check", state: "ready" });
+  assert.equal(failedWords(failed), "check failed");
+  assert.deepEqual(stripCard(failed, NOW), { slug: "a", stage: "B2", age: "3h", on: "check failed",
+                                             label: "a B2, check failed, 3h ago" });
+  const red = entry([cell("done"), cell("done"), cell("failed", { word: "red" }), cell("waiting"), cell("waiting")],
+                    { step: "check", state: "ready" });
+  assert.equal(stripCard(red, NOW).on, "CI red");
+  const back = entry([cell("done"), cell("owed"), cell("waiting"), cell("failed", { word: "back" }), cell("waiting")],
+                     { step: "build", state: "ready" });
+  assert.equal(stripCard(back, NOW).on, "sent back");
+  // The first failed step in the stage's order is the one said.
+  const both = entry([cell("done"), cell("done"), cell("failed", { word: "red" }), cell("failed", { word: "back" }),
+                      cell("waiting")], { step: "check", state: "ready" });
+  assert.equal(failedWords(both), "CI red");
+  // A step of the user's flow that failed reads as its own name.
+  const own = { ...entry([cell("done"), cell("failed", { word: "failed" })], { step: "lint", state: "ready" }),
+                steps: ["build", "lint"] };
+  assert.equal(failedWords(own), "lint failed");
+  // Nothing failed, or the build has ended: the card reads the step as before.
+  const owed = entry([cell("done"), cell("done"), cell("owed"), cell("waiting"), cell("waiting")],
+                     { step: "check", state: "ready" });
+  assert.equal(failedWords(owed), null);
+  assert.equal(stripCard(owed, NOW).on, "check owed");
+  const landed = { ...red, on: { step: "landed", state: "done" } };
+  assert.equal(stripCard(landed, NOW).on, "landed");
 });
 
 test("a strip card is known by its build, not by where it sits in the strip", () => {
@@ -394,26 +540,9 @@ test("the foot: when it was read, the parked questions, and a failed read after 
   assert.deepEqual(footWords(null, null, null, "2026-11-21", UTC), []);
 });
 
-test("a popover goes under its line, else over it, else beside the marker", () => {
-  const marker = { top: 100, left: 500, width: 20, height: 20 };
-  const lineBox = { top: 95, left: 0, width: 1200, height: 34 };
-  const view = { width: 1280, height: 800 };
-  assert.deepEqual(placePopover(marker, lineBox, { width: 460, height: 300 }, view), { top: 135, left: 280 });
-  const low = { ...marker, top: 600 };
-  assert.deepEqual(placePopover(low, { ...lineBox, top: 595 }, { width: 460, height: 300 }, view), { top: 289, left: 280 });
-  const tall = placePopover({ ...marker, top: 300 }, { ...lineBox, top: 295 }, { width: 460, height: 500 }, view);
-  assert.deepEqual(tall, { top: 60, left: 526 });
-  assert.equal(placePopover({ ...marker, left: 1250 }, lineBox, { width: 460, height: 300 }, view).left, 814);
+test("a question's or a decision's popover is wide, any other's is not", () => {
   assert.equal(popoverWidth({ kind: "question", holder: "a/b", id: "Q1" }), 560);
   assert.equal(popoverWidth({ kind: "step", round: "a/b", column: "check", stage: null }), 460);
-});
-
-test("a marker near the window's foot scrolls up so its popover opens under its line", () => {
-  const marker = { top: 300, left: 380, width: 24, height: 24 };
-  assert.equal(revealBy(marker, 300, 800), 0);
-  assert.equal(revealBy({ ...marker, top: 556 }, 560, 800), 406);
-  assert.equal(revealBy({ ...marker, top: 500 }, 200, 800), 0);
-  assert.equal(revealBy({ ...marker, top: 40 }, 200, 800), -110);
 });
 
 test("the builder links to Live sessions only when exactly one session's folder is the worktree", () => {
@@ -489,7 +618,7 @@ test("parked questions: listed round by round, each with what it waits for, and 
   assert.equal(isOpenNow({ kind: "decision", holder: "kestrel/a", id: "Q5" }, value), false);
   const record = { what: "question", item: { holder: "kestrel/a", id: "Q5", state: "parked", until: "B1 finished" },
                    ruling: { id: "C3", text: "park:Q5", record: "page:rounds/x@t", actor: "atlas",
-                             at: "2026-11-21T11:40:00Z", shown: false } };
+                             at: "2026-11-21T11:40:00Z" } };
   assert.equal(parkingWords(record, "2026-11-21", UTC), "Parked by C3 at 11:40, until B1 finished");
   assert.equal(parkingWords({ ...record, item: { ...record.item, state: "open" } }, "2026-11-21", UTC), "");
 });

@@ -274,6 +274,14 @@ def test_a_scrubbed_value_is_its_text_scrubbed_and_anything_else_passes_as_it_is
         {"name": "a"}, {"name": "b"}]
 
 
+def test_a_table_with_data_keys_redacts_each_value_by_its_one_shape() -> None:
+    out = {"type": "table", "mark": None, "nullable": False,
+           "items": {"type": "string", "mark": "path", "nullable": False,
+                     "items": None}}
+    assert redact_value({"first": "/srv/a", "second": "/srv/b"}, out, KEY) == {
+        "first": handle("/srv/a", KEY), "second": handle("/srv/b", KEY)}
+
+
 def test_a_read_that_isnt_json_or_is_too_large_is_a_502_and_errors_pass_as_sent(
         tmp_path: Path) -> None:
     gate = Gate(tmp_path).paired()

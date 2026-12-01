@@ -15,12 +15,6 @@ at what usage's answers rest on:
   `warn` when the last pass could not read it, so a rollout imported from elsewhere may
   be counted twice, or when rollouts carrying only the desktop app's `originator` mark
   were counted, naming how many.
-* `restart_point`: `warn` naming each model and population the measure would give a row
-  now (by its own sample rules, with at least 20 files) that the measure in effect has
-  no row for, so it has no warn-at mark; when the measure is older than 14 days; or when
-  its file cannot be read. The models and populations seen in the last 30 days that the
-  measure gives no row (too few files, headless sessions, short ones, or no usable input
-  price) are counted, not warned on: measuring again would not give them one.
 * `marks`: deletes the warn-at mark's fired-mark files and the stop's latches older than
   `marks.max_age_days` and the worker ceiling's agent markers older than `ceiling.max_age_days`, and says how
   many it deleted and kept; `warn` when one could not be deleted, or when the worker
@@ -29,6 +23,13 @@ at what usage's answers rest on:
 * `turns`: `off` when turns is not installed, saying what needs it; else `ok`, naming
   the events usage registers with turns and what each is for, and its two guards, the
   worker ceiling's and the stop's.
+* `notices`: off; or warns when delivery is unavailable or unsafe, a send was refused,
+  a firing has no outcome, or a configured window is not among its reader's windows.
+* `windows`: each main window a reader gives, and whether the readings store has read
+  it within `limits.history_days`. `ok` whichever have been read, and with no store
+  yet: a harness the user does not run, or a window an account never reports, is no
+  fault. `warn` only when the config or the store cannot be read. It does not create
+  the store.
 
 Every other check only reads: the index is opened as it is, and no pass runs.
 """
@@ -57,13 +58,10 @@ INDEX_STALE_DAYS = 7
 REASONS_SHOWN = 3
 #: The most models `models.unpriced` names.
 MODELS_SHOWN = 12
-#: A restart-point measure older than this many days is stale.
-MEASURE_STALE_DAYS = 14
 
 _PRICES_UPDATE = "moxi usage prices update"
 _INDEX = "moxi usage index"
 _CONFIG = "moxi config usage"
-_MEASURE = "moxi usage restart-point --measure"
 _DAY = 86400.0
 
 
@@ -77,11 +75,12 @@ def rows(*, now: float | None = None,
         yield from model_rows(found, now=when, env=env)
         yield index_row(found, now=when)
         yield imports_row(found)
-        yield restart_point_row(found, now=when, env=env)
     finally:
         found.close()
     yield marks_row(now=when, env=env)
     yield turns_row()
+    yield notices_row(env=env)
+    yield windows_row(now=when, env=env)
 
 
 # --- the model table --------------------------------------------------------------------
@@ -320,140 +319,6 @@ def imports_row(found: IndexOpen) -> Row:
                "by their turn ids or the imports file")
 
 
-# --- the restart point ------------------------------------------------------------------
-
-_SEEN_SQL = """
-SELECT DISTINCT f.kind, COALESCE(r.model, r.response_model) AS model
-FROM requests r JOIN files f ON f.id = r.file_id
-WHERE r.won = 1 AND r.synthetic = 0 AND r.ts >= ? AND f.excluded IS NULL
-"""
-
-
-def seen_populations(found: IndexOpen, *, now: float) -> list[tuple[str, str]]:
-    """Each `(base model, population)` the index saw in the last `SEEN_DAYS` days."""
-    import sqlite3
-
-    from . import thresholds
-
-    if found.conn is None:
-        return []
-    seen: set[tuple[str, str]] = set()
-    try:
-        for row in found.conn.execute(_SEEN_SQL, (now - SEEN_DAYS * _DAY,)):
-            model = thresholds.base_model(row["model"])
-            if model is not None:
-                seen.add((model, thresholds.population_of(row["kind"])))
-    except sqlite3.Error:
-        return []                        # the index row says the index cannot be read
-    return sorted(seen)
-
-
-def measurable(found: IndexOpen, *, now: float, rules: Any, table: Any
-               ) -> tuple[list[tuple[str, str]], dict[str, str]]:
-    """What a measure run now would give: each `(model, population)` it would give a row
-    of its own (by the measure's own sample rules, `rules`), and the models it would
-    leave out for want of an input price, with why. Empty when the index can't be read
-    (the index row says so)."""
-    import sqlite3
-
-    from . import measure
-
-    if found.conn is None:
-        return [], {}
-    try:
-        doc = measure.measure(found.conn, now=now, rules=rules, table=table)
-    except sqlite3.Error:
-        return [], {}
-    rows = sorted((model, population) for model, populations in doc["models"].items()
-                  for population, row in populations.items() if "fallback" not in row)
-    return rows, dict(doc.get("no_w") or {})
-
-
-def restart_point_row(found: IndexOpen, *, now: float,
-                      env: Mapping[str, str] | None = None) -> Row:
-    """`warn` naming the populations a measure run now would give a row that the measure
-    in effect has none for, and when the measure is older than `MEASURE_STALE_DAYS` days
-    or cannot be read. The other models and populations seen in the last `SEEN_DAYS`
-    days are counted in the detail: measuring again would not give them a row."""
-    from . import measure, models, settings, thresholds
-
-    path = thresholds.params_path(env)
-    try:
-        doc = thresholds.load_params(path)
-    except thresholds.ParamsError as exc:
-        return Row(MODULE, "restart_point", "warn",
-                   f"{exc}; no warn-at mark is available until it is measured again",
-                   _MEASURE)
-    try:
-        rules = measure.Rules.from_settings(settings.current(env))
-        table = models.table(env)
-    except ConfigError as exc:
-        return Row(MODULE, "restart_point", "warn",
-                   f"usage's config cannot be read, so the measure's rules are unknown: "
-                   f"{exc}", _CONFIG)
-    would, no_w = measurable(found, now=now, rules=rules, table=table)
-    seen = seen_populations(found, now=now)
-    measured = doc.get("models") if doc is not None else None
-    measured = measured if isinstance(measured, Mapping) else {}
-
-    def has_row(model: str, population: str) -> bool:
-        return isinstance((measured.get(model) or {}).get(population), Mapping)
-
-    others = [pair for pair in seen if pair not in would and not has_row(*pair)]
-    unrowed = _unrowed(others, no_w)
-    if doc is None:
-        if not would:
-            said = "not measured yet, and nothing in the token index would give a row"
-            return Row(MODULE, "restart_point", "ok", said + unrowed)
-        return Row(MODULE, "restart_point", "warn",
-                   "the restart point has not been measured, so no warn-at mark is "
-                   f"available for {_named(would)}" + unrowed, _MEASURE)
-    problems = []
-    when = measure.measured_epoch(doc)
-    if when is None:
-        problems.append("the measure carries no date")
-        said = "measured at an unknown time"
-    else:
-        days = int(max(now - when, 0) // _DAY)
-        said = f"measured {_utc(when)}, {_days(days)} ago"
-        if days > MEASURE_STALE_DAYS:
-            problems.append(f"{said}, past {MEASURE_STALE_DAYS} days")
-    missing = [pair for pair in would if not has_row(*pair)]
-    if missing:
-        problems.append(f"no measured row, so no warn-at mark, for {_named(missing)}")
-    if problems:
-        return Row(MODULE, "restart_point", "warn", "; ".join(problems) + unrowed,
-                   _MEASURE)
-    rows = sum(1 for populations in measured.values() if isinstance(populations, Mapping)
-               for row in populations.values()
-               if isinstance(row, Mapping) and "fallback" not in row)
-    return Row(MODULE, "restart_point", "ok",
-               f"{said}: {_n(rows, 'population row')} for {_n(len(measured), 'model')}; "
-               "every population the measure would give a row has one" + unrowed)
-
-
-def _unrowed(others: list[tuple[str, str]], no_w: Mapping[str, str]) -> str:
-    """The detail's count of what was seen and gets no row, or ''."""
-    if not others:
-        return ""
-    priceless = sorted({model for model, _ in others if model in no_w})
-    text = (f". {_n(len(others), 'model and population', 'models and populations')} seen "
-            f"in the last {_days(SEEN_DAYS)} get no row by the measure's rules (under 20 "
-            "files of 5 requests or more in its window, or headless main sessions)")
-    if priceless:
-        text += (f"; {_n(len(priceless), 'model')} of them "
-                 f"{'has' if len(priceless) == 1 else 'have'} no usable input price in the "
-                 "model table (unknown, missing or 0), so no write cost: "
-                 f"{', '.join(priceless[:MODELS_SHOWN])}")
-    return text
-
-
-def _named(pairs: list[tuple[str, str]]) -> str:
-    shown = ", ".join(f"{model} ({population})" for model, population in pairs[:MODELS_SHOWN])
-    more = len(pairs) - MODELS_SHOWN
-    return shown + (f" and {more} more" if more > 0 else "")
-
-
 # --- marks ------------------------------------------------------------------------------
 
 def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
@@ -569,6 +434,224 @@ def turns_row() -> Row:
                "launch set a stop mark)")
 
 
+# --- windows ----------------------------------------------------------------------------
+
+def windows_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
+    """Each main window a reader gives, and whether the store has read it.
+
+    A window counts as read when the store holds a reading of that harness's main
+    limit and that duration inside `limits.history_days`. The row is `ok` whichever
+    windows have been read: the detail names each unread one, per harness. A missing
+    store is named and not created. A store newer than this usage is not guessed at. An older store
+    is read as it is when it still has the columns a reading needs.
+    """
+    from . import readings
+
+    try:
+        days = readings.history_days(env)
+    except ConfigError as exc:
+        return Row(MODULE, "windows", "warn",
+                   "usage's config cannot be read, so the windows cannot be "
+                   f"checked: {exc}", _CONFIG)
+    path = readings.path(env)
+    if not path.exists():
+        return Row(MODULE, "windows", "ok",
+                   f"no readings store yet. {_windows_said(set(), days)}")
+    found, problem = _windows_found(path, now=now, days=days)
+    if problem is not None:
+        return problem
+    return Row(MODULE, "windows", "ok", _windows_said(found, days))
+
+
+def _windows_found(path: Any, *, now: float,
+                   days: float) -> tuple[set[tuple[str, str, int]], Row | None]:
+    """Readings of main windows inside the history cap, or a warn row."""
+    import sqlite3
+
+    import moxi.store
+
+    from . import readings
+
+    try:
+        conn = moxi.store.connect(path, create=False)
+    except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
+        return set(), Row(MODULE, "windows", "warn",
+                          f"the readings store {path} cannot be opened: {exc}")
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(readings.STEPS):
+            return set(), Row(
+                MODULE, "windows", "warn",
+                f"the readings store {path} is at schema version {version}, newer "
+                f"than this usage's {len(readings.STEPS)}, so which windows have "
+                "been read cannot be said", "upgrade moxi-usage")
+        names = {item[1] for item in conn.execute("PRAGMA table_info(readings)")}
+        needed = {"harness", "limit_id", "window_minutes", "observed_at"}
+        if not needed <= names:
+            return set(), Row(
+                MODULE, "windows", "warn",
+                f"the readings store {path} is missing the columns a window reading "
+                "needs, so which windows have been read cannot be said")
+        rows = conn.execute(
+            "SELECT harness, limit_id, window_minutes FROM readings "
+            "WHERE observed_at >= ?",
+            (readings.cutoff(now, float(days)),)).fetchall()
+    except sqlite3.Error as exc:
+        return set(), Row(MODULE, "windows", "warn",
+                          f"the readings store {path} cannot be read: {exc}")
+    finally:
+        conn.close()
+    read: set[tuple[str, str, int]] = set()
+    for harness, limit_id, minutes in rows:
+        if minutes is None:
+            continue
+        read.add((harness, limit_id, int(minutes)))
+    return read, None
+
+
+def _windows_said(read: set[tuple[str, str, int]], days: float) -> str:
+    """The detail naming every main window and whether `read` holds it."""
+    from .windows import FIVE_HOUR, MAIN_LIMIT, READERS, SEVEN_DAY
+
+    minutes_of = {"5h": FIVE_HOUR, "7d": SEVEN_DAY}
+    parts: list[str] = []
+    for harness, keys in READERS.items():
+        limit_id = MAIN_LIMIT[harness]
+        for key in keys:
+            if (harness, limit_id, minutes_of[key]) in read:
+                parts.append(f"{harness} {key}: read")
+            else:
+                parts.append(f"{harness} {key}: not read in the last {days:g} days")
+    return "; ".join(parts)
+
+
+# --- notices ---------------------------------------------------------------------------
+
+def notices_row(*, env: Mapping[str, str] | None = None) -> Row:
+    """The notice timer's switch and every delivery state that needs attention."""
+    from . import notices, settings
+
+    try:
+        current = settings.current(env)
+        configured = settings.notices(current)
+    except ConfigError as exc:
+        return Row(MODULE, "notices", "warn",
+                   f"usage's config cannot be read, so notices are unknown: {exc}",
+                   _CONFIG)
+    if not current["notices.enabled"]:
+        return Row(MODULE, "notices", "off", "limit notices are off")
+    comms, why = _optional_module("comms", interface=4)
+    if not comms:
+        return Row(MODULE, "notices", "warn",
+                   f"notice firings are recorded but not sent: comms {why}",
+                   "moxi install usage --with comms")
+    cache, why = _optional_module("cache", interface=1)
+    if not cache:
+        return Row(MODULE, "notices", "warn",
+                   f"comms has no cache check ({why}); a notice may wake a cold session",
+                   "moxi install cache")
+    try:
+        record = notices.read_record(env)
+    except notices.NoticeRecordError as exc:
+        return Row(MODULE, "notices", "warn", str(exc), "moxi doctor usage")
+    refused = _refused_firings(record)
+    if refused:
+        return Row(MODULE, "notices", "warn",
+                   f"{_n(len(refused), 'notice send')} refused: "
+                   + ", ".join(_firing_words(item) for item in refused[:REASONS_SHOWN]),
+                   "moxi doctor comms")
+    unfinished = _unfinished_firings(record)
+    if unfinished:
+        named = ", ".join(
+            _firing_words(item) + (f" ({why})" if (why := _unfinished_why(item)) else "")
+            for item in unfinished[:REASONS_SHOWN])
+        return Row(MODULE, "notices", "warn",
+                   f"{_n(len(unfinished), 'notice firing')} has no outcome: " + named,
+                   "moxi doctor comms")
+    missing = [row for row in configured if not _reader_gives(row, env=env)]
+    if missing:
+        named = ", ".join(f"{row.harness} {row.window}" for row in missing[:REASONS_SHOWN])
+        return Row(MODULE, "notices", "warn",
+                   f"{named}: the configured window is not among the harness reader's "
+                   "windows", _CONFIG)
+    return Row(MODULE, "notices", "ok",
+               f"notices are on with {_n(len(configured), 'row')} and "
+               f"{_n(len(record['firings']), 'firing')} kept")
+
+
+def _optional_module(name: str, *, interface: int) -> tuple[bool, str]:
+    from moxi import modules
+
+    found = modules.load(name, interface=interface)
+    if found.ok and found.api is not None:
+        return True, "is available"
+    return False, found.reason or found.state
+
+
+def _reader_gives(row: Any, *, env: Mapping[str, str] | None) -> bool:
+    """Whether the reader declares a main window or has reported another one."""
+    from . import limits
+
+    parsed = limits._window_limit(row.window)
+    if parsed is None:
+        return False
+    minutes, limit_id = parsed
+    if limit_id is None and row.window in ("5h", "7d"):
+        return row.window in limits.windows(row.harness)
+    if limit_id is None:
+        limit_id = limits.MAIN_LIMIT.get(row.harness)
+    if limit_id is None:
+        return False
+    return limits.window(row.harness, limit_id, minutes, env=env) is not None
+
+
+def _deliveries(firing: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [value for name in ("delivery", "copy_delivery")
+            if isinstance((value := firing.get(name)), Mapping)]
+
+
+def _refused_firings(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    found = []
+    for firing in record["firings"]:
+        if any(send.get("state") == "refused"
+               or any(word in ("refused", "blocked") for word in send.get("outcomes", []))
+               for delivery in _deliveries(firing)
+               for send in delivery.get("sends", [])):
+            found.append(firing)
+    return found
+
+
+def _unfinished_firings(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    found = []
+    for firing in record["firings"]:
+        deliveries = _deliveries(firing)
+        if not deliveries:
+            found.append(firing)
+            continue
+        if any(not delivery.get("sends")
+               and delivery.get("state") in ("trying", "sending", "incomplete")
+               for delivery in deliveries):
+            found.append(firing)
+            continue
+        if any(not send.get("outcomes") or send["outcomes"][0] is None
+               for delivery in deliveries for send in delivery.get("sends", [])):
+            found.append(firing)
+    return found
+
+
+def _unfinished_why(firing: Mapping[str, Any]) -> str:
+    for delivery in _deliveries(firing):
+        why = delivery.get("why")
+        if why:
+            return str(why)
+    return ""
+
+
+def _firing_words(firing: Mapping[str, Any]) -> str:
+    return " ".join(str(firing.get(name, "?"))
+                    for name in ("harness", "window", "kind"))
+
+
 # --- text -------------------------------------------------------------------------------
 
 def _date_epoch(date: Any) -> float | None:
@@ -603,5 +686,6 @@ def _utc(epoch: float) -> str:
 
 
 __all__ = ["rows", "model_rows", "snapshot_row", "unpriced_row", "index_row",
-           "imports_row", "restart_point_row", "seen_populations", "measurable", "marks_row", "ceiling_unset",
-           "ceiling_on_in_turns", "turns_row", "open_index", "IndexOpen", "MODULE"]
+           "imports_row", "marks_row", "ceiling_unset",
+           "ceiling_on_in_turns", "turns_row", "notices_row", "windows_row", "open_index", "IndexOpen",
+           "MODULE"]
