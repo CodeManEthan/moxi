@@ -1,10 +1,11 @@
 """The idle gate, its gauge and the `timed` entries in `durations.json`.
 
 Each test runs a small package of timed tests in a pytest of its own, in process, against
-a stand-in machine: its clock, `/proc/stat`'s counters, Windows' system times, this
-process's CPU time, the session job's CPU time and the load average are the stand-in's, and they move only when the gate pauses or a test burns
-time through it. Nothing waits for real and nothing reads how busy this machine is, but
-the one test under workers, whose line no machine reaches.
+a stand-in machine: its clock, its CPU count, `/proc/stat`'s counters, Windows' system
+times, this process's CPU time, the session job's CPU time and the load average are the
+stand-in's, and they move only when the gate pauses or a test burns time through it.
+Nothing waits for real and nothing reads how busy this machine is, but the one test under
+workers, whose line no machine reaches.
 """
 
 from __future__ import annotations
@@ -103,6 +104,7 @@ def machine(monkeypatch) -> Machine:
     monkeypatch.setattr(testing, "_job_cpu_s", stand_in.job_cpu_s)
     monkeypatch.setattr(testing, "_own_cpu_s", lambda: stand_in.own_s)
     monkeypatch.setattr(testing, "_ticks_per_s", lambda: HZ)
+    monkeypatch.setattr(testing.os, "cpu_count", lambda: stand_in.cpus)
     monkeypatch.setattr(testing, "_now", lambda: stand_in.at)
     monkeypatch.setattr(testing, "_pause", stand_in.pause)
     # The inner tests reach it by importing it.
@@ -482,6 +484,19 @@ def test_with_no_job_named_a_child_s_work_is_other_work(gated, on_windows):
     entry = timed(data)["test_with_children"]
     assert entry["outcome"] == "not measured" and entry["gauge"] == "systimes"
     assert entry["other"] == pytest.approx(3.5 / 1.5, abs=0.01)
+
+
+@pytest.mark.parametrize("cpus", [6, 12])
+def test_a_systimes_run_uses_the_stand_in_machine_s_cpu_count(
+        gated, on_windows, monkeypatch, cpus):
+    on_windows.cpus = cpus
+    on_windows.jobs.add("Local\\moxi-dev-timed-1-1")
+    monkeypatch.setenv(testing.TIMED_JOB_ENV, "Local\\moxi-dev-timed-1-1")
+    result, data = gated(CHILDREN)
+    result.assert_outcomes(passed=1)
+    entry = timed(data)["test_with_children"]
+    assert entry["outcome"] == "passed" and entry["gauge"] == "systimes"
+    assert entry["other"] == pytest.approx(0.5 / 1.5, abs=0.01)
 
 
 def test_a_named_job_this_process_is_not_in_stops_the_run_at_once(pytester, on_windows,

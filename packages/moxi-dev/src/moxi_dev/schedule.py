@@ -379,6 +379,17 @@ def _lock(source: Path, tree: Path, *, has_git: bool) -> int:
         raise ScheduleError(f"the run lock {lock_path}: {exc}") from exc
 
 
+def _release_lock(fd: int | None) -> None:
+    """Let go of a run lock `_lock` took and close its descriptor, if any."""
+    if fd is None:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            timed._unlock(fd)
+    finally:
+        os.close(fd)
+
+
 def find_clone(source: Path, env: Mapping[str, str]) -> tuple[bool, str | None, Path | None]:
     """Whether the source is in a git checkout, git's path (None when not on PATH) and the
     checkout's top level (None outside one)."""
@@ -619,8 +630,7 @@ class _Schedule:
             _put(plan.run_dir / tick.SCHEDULE_JSON,
                  (json.dumps(plan.settings(), indent=1) + "\n").encode("utf-8"))
         finally:
-            if fd is not None:
-                os.close(fd)
+            _release_lock(fd)
         self.say(f"moxi-dev timed schedule: {plan.machine}: task {registered.task} "
                  f"registered; ticks at 08:00, 09:00, 10:00 and 11:00 local time, "
                  f"in {plan.run_dir}")
@@ -737,10 +747,9 @@ def _unschedule_windows(source: Path, env: Mapping[str, str],
             removed = remove_task(TASK_KEY, mark=f"{TASK_MARK}{run_dir}")
         except OSError as exc:
             raise ScheduleError(str(exc)) from exc
-        _remove_run_dir(source, run_dir, tree, has_git=has_git, git=git, env=env)
     finally:
-        if fd is not None:
-            os.close(fd)
+        _release_lock(fd)
+    _remove_run_dir(source, run_dir, tree, has_git=has_git, git=git, env=env)
     if removed:
         say(f"moxi-dev timed unschedule: removed the task and {run_dir}")
     elif existed:

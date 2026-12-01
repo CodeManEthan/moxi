@@ -742,3 +742,78 @@ def test_windows_unschedule_with_the_run_lock_held_exits_2(clone, windows, capsy
         os.close(fd)
     assert "a timed run is measuring here" in capsys.readouterr().err
     assert tasks.removed == [] and run_dir(clone, env).exists()
+
+
+class FakeMsvcrt:
+    """`msvcrt`'s byte-range lock, standing in: records lock and unlock calls on byte 0."""
+
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, events):
+        self.events = events
+        self.fds = set()
+
+    def locking(self, fd, mode, nbytes):
+        offset = os.lseek(fd, 0, os.SEEK_CUR)
+        kind = "lock" if mode == self.LK_NBLCK else "unlock"
+        self.events.append((kind, nbytes, offset))
+        if mode == self.LK_NBLCK:
+            self.fds.add(fd)
+
+
+def test_windows_unschedule_on_a_synced_source_releases_the_lock_before_removing_the_run_dir(
+        synced, windows, fakes, tmp_path, monkeypatch, capsys):
+    tasks, local, env = windows
+    assert do_schedule(synced, env, "--record-dir", str(tmp_path / "results")) == 0
+    where = run_dir(synced, env)
+    events = []
+    fake = FakeMsvcrt(events)
+    monkeypatch.setattr(timed, "fcntl", None)
+    monkeypatch.setattr(timed, "msvcrt", fake)
+    real_close = os.close
+    real_rmtree = shutil.rmtree
+
+    def close_spy(fd):
+        if fd in fake.fds:
+            fake.fds.remove(fd)
+            events.append(("close",))
+        real_close(fd)
+
+    def rmtree_spy(path, *args, **kw):
+        if Path(path) == where:
+            events.append(("rmtree",))
+        return real_rmtree(path, *args, **kw)
+
+    monkeypatch.setattr(schedule.os, "close", close_spy)
+    monkeypatch.setattr(schedule.shutil, "rmtree", rmtree_spy)
+    capsys.readouterr()
+    fakes.clear()
+    assert schedule.unschedule_main([], env=env, start=synced) == 0
+    assert events == [("lock", 1, 0), ("unlock", 1, 0), ("close",), ("rmtree",)]
+    assert tasks.removed == [{"key": "moxi-dev-timed",
+                              "mark": f"moxi-dev timed: {where}"}]
+    assert not where.exists()
+    assert (synced / "a.txt").exists()
+    assert f"removed the task and {where}" in capsys.readouterr().out
+    assert no_schtasks(fakes)
+
+
+def test_windows_schedule_again_unlocks_the_msvcrt_byte_before_closing_the_lock(
+        clone, windows, monkeypatch):
+    tasks, local, env = windows
+    assert do_schedule(clone, env) == 0
+    events = []
+    fake = FakeMsvcrt(events)
+    monkeypatch.setattr(timed, "fcntl", None)
+    monkeypatch.setattr(timed, "msvcrt", fake)
+    real_close = os.close
+
+    def close_spy(fd):
+        if fd in fake.fds:
+            fake.fds.remove(fd)
+            events.append(("close",))
+        real_close(fd)
+
+    monkeypatch.setattr(schedule.os, "close", close_spy)
+    assert do_schedule(clone, env, "--slack", "2") == 0
+    assert events == [("lock", 1, 0), ("unlock", 1, 0), ("close",)]
