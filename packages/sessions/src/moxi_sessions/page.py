@@ -153,13 +153,13 @@ null for a harness with no command, and for one whose command must be run in the
 session's folder when that folder was not read), `prompts` (how many messages of the
 whole session have `writer` `person`, as a window's rows give it; null wherever the
 row's `prompt` is not read, so for every Codex and OpenCode session and a session a
-program started), `start_hooks` (the `hook` records before the session's first turn,
-oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+program started), `start_hooks` (the opening `hook` records, in Codex's first turn
+through its first model response, oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
 unknown}` as a window's hook row; `text` is marked `redact` and cut at `TEXT_MAX`; null
-for Codex and OpenCode, since hook records are read from Claude Code only, and when the
-transcript could not be read), and `today` and `home`, as the list's. The count and the start hooks are kept
-with the length of the transcript they were read to, so a read of an unchanged
-transcript reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
+for OpenCode, whose record does not mark hook results, and when the session record could
+not be read), and `today` and `home`, as the list's. The count and the start hooks are
+kept with the length of the session record they were read to, so a read of an unchanged
+record reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
 is working. An id that is not a main session's (a subagent's, a spawned Codex thread's,
 an unknown one) is refused.
 
@@ -289,7 +289,7 @@ LIMIT_WINDOW = lb.Out("table", items={
 #: * `request`: `request_id`, `model`, `response_model`, `provider`, `service_tier`, the
 #:   token counts, `cost_usd`, `context_window`, `sidechain`, `synthetic`, `final`.
 #: * `limits`: `limit_id`, `limit_name`, `plan_type`, `windows`.
-#: * `hook` (Claude Code only): `event` (the hook event), `label` (the harness's name for
+#: * `hook`: `event` (the hook event), `label` (the harness's name for
 #:   the hook run: the event, the event and its matcher such as `PostToolUse:Bash`, or a
 #:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`
 #:   (what the hook added, or the refusal; cut at `TEXT_MAX` bytes), `text_bytes`,

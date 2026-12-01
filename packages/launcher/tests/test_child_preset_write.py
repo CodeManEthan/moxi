@@ -168,7 +168,8 @@ def test_adding_a_rule_error_beside_a_bad_key_is_refused():
                            {"brief": "x", "brief_file": "/x.md"}, available=every)
     assert text() == original
     with pytest.raises(presets.Unsaved):
-        presets.save_child(presets.ChildTable.definition("a"), {"hold": "none"},
+        presets.save_child(presets.ChildTable.definition("a"),
+                           {"lifetime": "with-parent"},
                            available=every)
     assert text() == original
 
@@ -183,7 +184,8 @@ def test_adding_a_rule_error_beside_a_missing_from_is_refused():
                            {"brief": "x", "brief_file": "/x.md"}, available=every)
     assert text() == original
     with pytest.raises(presets.Unsaved):
-        presets.save_child(presets.ChildTable.definition("a"), {"hold": "none"},
+        presets.save_child(presets.ChildTable.definition("a"),
+                           {"lifetime": "with-parent"},
                            available=every)
     assert text() == original
 
@@ -226,12 +228,12 @@ def test_attaching_a_second_child_with_the_same_missing_from_is_refused():
     assert text() == original
 
 
-def test_changing_a_seats_harness_beside_a_broken_defaults_child_is_accepted():
+def test_changing_a_seats_non_codex_harness_beside_a_broken_child_is_accepted():
     write('[child.a]\nbogus = 1\n\n[defaults.child.a]\n\n'
           '[seat.planner]\nharness = "claude"\n')
-    saved = presets.save("seat", "planner", {"harness": "codex"}, available=every)
-    assert saved.preset.values["harness"] == "codex"
-    assert 'harness = "codex"' in text()
+    saved = presets.save("seat", "planner", {"harness": "grok"}, available=every)
+    assert saved.preset.values["harness"] == "grok"
+    assert 'harness = "grok"' in text()
 
 
 def test_new_errors_counts_a_duplicate_error_as_new():
@@ -342,7 +344,7 @@ def test_an_attachment_from_is_refused_even_when_it_was_written_by_hand():
 def test_a_definition_uses_its_attachment_harness_not_the_defaults_harness(monkeypatch):
     write("[defaults]\nharness = \"claude\"\n\n[child.reviewer]\n"
           "target = [\"slot\"]\ndelivery = \"with-prompt\"\n"
-          "lifetime = \"until-report\"\n\n[seat.planner]\nharness = \"codex\"\n"
+          "lifetime = \"until-report\"\n\n[seat.planner]\nharness = \"grok\"\n"
           "\n[seat.planner.child.reviewer]\n")
     seen = []
     original = children.check_child
@@ -353,11 +355,12 @@ def test_a_definition_uses_its_attachment_harness_not_the_defaults_harness(monke
 
     monkeypatch.setattr(children, "check_child", checked)
     assert presets.check(available=every) == []
-    assert seen and {harness for name, harness in seen if name == "reviewer"} == {"codex"}
+    assert seen and {harness for name, harness in seen if name == "reviewer"} == {
+        "grok"}
 
 
 def test_a_defaults_harness_change_rechecks_its_attached_child(monkeypatch):
-    write('[defaults]\nharness = "codex"\n\n[child.reviewer]\n'
+    write('[defaults]\nharness = "grok"\n\n[child.reviewer]\n'
           'target = ["slot"]\ndelivery = "with-prompt"\n'
           'lifetime = "until-report"\n\n[defaults.child.reviewer]\n')
     seen = []
@@ -366,14 +369,15 @@ def test_a_defaults_harness_change_rechecks_its_attached_child(monkeypatch):
     def checked(name, values, harness, **kw):
         seen.append((name, harness))
         if harness == "claude":
-            raise children.ChildRefused("child-key", name, "not on claude", "use codex")
+            raise children.ChildRefused("child-key", name, "not on claude",
+                                        "use grok")
         return original_check(name, values, harness, **kw)
 
     monkeypatch.setattr(children, "check_child", checked)
     assert presets.check(available=every) == []
-    write(text().replace('harness = "codex"', 'harness = "claude"'))
+    write(text().replace('harness = "grok"', 'harness = "claude"'))
     problems = presets.check(available=every)
-    assert ("reviewer", "codex") in seen and ("reviewer", "claude") in seen
+    assert ("reviewer", "grok") in seen and ("reviewer", "claude") in seen
     assert any(problem.code == "child-key" and problem.problem == "not on claude"
                for problem in problems)
 
@@ -481,7 +485,7 @@ def test_default_seat_and_project_attachments_resolve_in_order_and_empty_is_atta
 def test_a_parent_harness_change_rechecks_the_attached_child_and_its_base(monkeypatch):
     write("[child.base]\ntarget = [\"slot\"]\ndelivery = \"with-prompt\"\n"
           "lifetime = \"until-report\"\n\n[child.derived]\nfrom = \"base\"\n"
-          "\n[seat.planner]\nharness = \"codex\"\n"
+          "\n[seat.planner]\nharness = \"grok\"\n"
           "\n[seat.planner.child.derived]\n")
     seen = []
     original_check = children.check_child
@@ -489,12 +493,14 @@ def test_a_parent_harness_change_rechecks_the_attached_child_and_its_base(monkey
     def checked(name, values, harness, **kw):
         seen.append((name, harness))
         if harness == "claude":
-            raise children.ChildRefused("child-key", name, "not on claude", "use codex")
+            raise children.ChildRefused("child-key", name, "not on claude",
+                                        "use grok")
         return original_check(name, values, harness, **kw)
 
     monkeypatch.setattr(children, "check_child", checked)
     assert presets.check(available=every) == []
-    assert {name for name, harness in seen if harness == "codex"} >= {"base", "derived"}
+    assert {name for name, harness in seen if harness == "grok"} >= {
+        "base", "derived"}
     original = text()
     with pytest.raises(presets.Unsaved):
         presets.save("seat", "planner", {"harness": "claude"}, available=every)
@@ -505,7 +511,10 @@ def test_generated_child_fields_mark_not_yet_values_and_hide_from_on_attachments
     fields = pagehandlers.child_fields("claude", every)
     context = next(field for field in fields["definition_fields"]
                    if field["name"] == "context")
-    assert context["not_yet"] == ["prompt", "recent-turns"]
+    lifetime = next(field for field in fields["definition_fields"]
+                    if field["name"] == "lifetime")
+    assert context["not_yet"] == []
+    assert lifetime["not_yet"] == ["with-parent"]
     assert "from" not in {field["name"] for field in fields["attachment_fields"]}
     assert {field["name"] for field in fields["report_fields"]} >= {"to", "references"}
 

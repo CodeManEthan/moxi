@@ -124,6 +124,15 @@ def nothing_written(rid: str = "r1") -> bool:
     return row(rid) is None and not targets.runs_dir().exists()
 
 
+def test_a_fresh_launch_records_its_resolved_children():
+    child = SimpleNamespace(as_json=lambda: {"preset": "reviewer", "trigger": "prompt-submit"})
+    resolved = SimpleNamespace(children=(child,), sources={}, model_pin=None)
+
+    got = api._recorded(LaunchRequest(), resolved, {"harness": "claude"})
+
+    assert got["children"] == [{"preset": "reviewer", "trigger": "prompt-submit"}]
+
+
 # -- this terminal, end to end, in a process of its own ------------------------------------
 
 
