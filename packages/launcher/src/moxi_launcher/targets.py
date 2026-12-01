@@ -104,6 +104,7 @@ from typing import Any
 
 from moxi import exit as exits
 from moxi import files, proc, terminal
+from moxi import times
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
@@ -1055,7 +1056,7 @@ def _hold_words(holder: Any, until: Any) -> str | None:
     """A hold (its `holder` word, `until` in epoch seconds) in a few words."""
     if not holder:
         return None
-    when = (f" until {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(until))}"
+    when = (f" until {times.moment(until, show_seconds=True)}"
             if isinstance(until, (int, float)) and not isinstance(until, bool) else "")
     return f"{holder}{when}"
 

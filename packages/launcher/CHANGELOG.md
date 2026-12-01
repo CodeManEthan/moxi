@@ -2,6 +2,9 @@
 
 ## 0.1.5 (unreleased)
 
+- Shown times follow the core time settings: the log, the exit log, the past-sessions
+  list, a session's state, holds, the run queue and a launch's name are in the shown
+  zone and clock, and `--before` reads back what the formatter prints, in either clock.
 - The page names launch harnesses from the core harness table.
 - Harness homes, home-variable names and user agent folders come from the core harness
   table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no

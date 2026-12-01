@@ -77,6 +77,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import exit as codes
+from moxi import times
 
 from . import catalog, queue_store, rotation, store
 
@@ -717,7 +718,7 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
     lines = [f"{job.job_id}  {job.state}" + (f"  ({reason})" if reason else ""),
              f"  work {job.work}, {kind}, chain {job.chain}, "
              f"notify {job.notify or '-'}",
-             f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
+             f"  folder {job.cwd}, added {times.moment(job.created_at, show_seconds=True)} by {job.actor}"]
     position = walked.get(job.seq)
     if job.state in queue_store.PICKABLE:
         order = f"  order: position {position} of {len(walked)}"

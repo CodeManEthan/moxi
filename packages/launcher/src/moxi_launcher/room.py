@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from moxi import modules
+from moxi import times
 
 #: The usage interface that offers `room`, `check_rule` and `windows`: the number usage
 #: takes for them. None: no usage interface is named, so every entry with a rule reads
@@ -169,19 +170,15 @@ def limit_reached(harness: str, *, api: Any = ...,
 
 def expected(room_at: Any) -> str:
     """`room_at` as the queue prints it: a time usage gives as epoch seconds (or a
-    datetime) in UTC to the minute, `2026-11-29 14:20Z`; any other value as it is."""
+    datetime), shown in the shown zone and clock; any other value as it is."""
     if isinstance(room_at, bool):
         return str(room_at)
-    if isinstance(room_at, (int, float)):
-        try:
-            moment = datetime.fromtimestamp(float(room_at), tz=timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return str(room_at)
-    elif isinstance(room_at, datetime):
-        moment = (room_at if room_at.tzinfo else room_at.replace(tzinfo=timezone.utc))
-    else:
+    if isinstance(room_at, datetime):
+        room_at = room_at.timestamp() if room_at.tzinfo else \
+            room_at.replace(tzinfo=timezone.utc).timestamp()
+    elif not isinstance(room_at, (int, float)):
         return str(room_at)
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    return times.moment(room_at)
 
 
 def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[str]]:

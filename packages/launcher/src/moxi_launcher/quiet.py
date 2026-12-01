@@ -65,6 +65,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from moxi import times
+
 from . import slots
 
 log = logging.getLogger("moxi.launcher.quiet")
@@ -186,7 +188,7 @@ def passed_stale(agents: Any) -> list[Any]:
 def passed_detail(entry: Any) -> dict[str, Any]:
     """What a run records of an entry it went past as stale (`passed_stale`)."""
     return {"id": entry.id, "description": getattr(entry, "description", None),
-            "last_write_at": _utc(float(entry.last_write_at)), "why": PASSED_WHY}
+            "last_write_at": _shown(float(entry.last_write_at)), "why": PASSED_WHY}
 
 
 # -- reading ----------------------------------------------------------------------------
@@ -301,7 +303,7 @@ def _entry_words(entry: Any, now: float, stale_after_s: float | None) -> str:
     if wrote is not None:
         said += f", last wrote {_span(now - wrote)} ago"
         if stale_after_s is not None:
-            said += f", reads stale at {_utc(wrote + float(stale_after_s))}"
+            said += f", reads stale at {_shown(wrote + float(stale_after_s))}"
     return said + ")"
 
 
@@ -340,8 +342,8 @@ def _span(seconds: float) -> str:
     return f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
-def _utc(at: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
+def _shown(at: float) -> str:
+    return times.moment(at, show_seconds=True)
 
 
 def _person(pane: Any | None, turn_at: float | None, now: float, person_s: float, *,

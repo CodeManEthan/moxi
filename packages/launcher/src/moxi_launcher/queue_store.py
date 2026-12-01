@@ -41,6 +41,7 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import store as core_store
+from moxi import times
 
 from . import store
 
@@ -597,7 +598,7 @@ def event_line(event: QueueEvent) -> str:
         names = ", ".join(to) if isinstance(to, list) else (to or "-")
         state = (event.told or {}).get("state") or "not yet told"
         sent = f"  to {names or '-'}, {state}"
-    return f"{event.at[:19]}Z  {job}  {event.kind}  {words}{sent}".rstrip()
+    return f"{times.moment(event.at, show_seconds=True)}  {job}  {event.kind}  {words}{sent}".rstrip()
 
 
 __all__ = ["ENDED", "FIRST_RANK", "HOLDING", "PICKABLE", "STATES", "FirstRefused",

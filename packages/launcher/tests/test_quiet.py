@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from moxi_dev.testing import time_settings
+
 from moxi_launcher import quiet
 
 NOW = 1_800_000_000.0
@@ -231,11 +233,12 @@ def test_a_judged_entry_is_named_with_its_last_write_and_its_stale_time():
     wrote = NOW - 1500
     agents = Agents((Agent("a", "subagent", "waiting", final=False,
                            description="probe sleeper", last_write_at=wrote),))
+    time_settings("UTC", "24-hour")
     detail = judge(agents=agents, stale_after_s=3600.0).first.detail
-    stale_at = quiet._utc(wrote + 3600.0)
+    stale_at = quiet._shown(wrote + 3600.0)
     assert detail.startswith('1 still working: "probe sleeper" (subagent, waiting, last '
                              f'wrote 25 min ago, reads stale at {stale_at})')
-    assert stale_at == "2027-01-15 08:35:00Z"
+    assert stale_at == "2027-01-15 08:35:00"
 
 
 def test_a_stale_time_not_known_is_left_out():
@@ -253,7 +256,7 @@ def test_the_stale_time_is_turns_own(monkeypatch):
     assert turns.STALE_AFTER_S == claude_stale.STALE_AFTER_S
     monkeypatch.setattr(quiet, "turns_stale_after_s", lambda: 60.0)
     agents = Agents((Agent("a", "subagent", "waiting", final=False, last_write_at=NOW),))
-    assert f"reads stale at {quiet._utc(NOW + 60)}" in judge(agents=agents).first.detail
+    assert f"reads stale at {quiet._shown(NOW + 60)}" in judge(agents=agents).first.detail
 
 
 @pytest.mark.parametrize("keep_warm, words", [
@@ -301,7 +304,7 @@ def test_an_entry_turns_judged_stale_holds_nothing_and_is_named_as_passed():
     reading = judge(agents=Agents((stale, idle)))
     assert reading.quiet and reading.passed_stale == [stale]
     assert quiet.passed_detail(stale) == {"id": "a", "description": "probe",
-                                          "last_write_at": quiet._utc(NOW - 7200),
+                                          "last_write_at": quiet._shown(NOW - 7200),
                                           "why": "judged stale by turns"}
 
 

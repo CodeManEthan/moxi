@@ -79,6 +79,7 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import proc
+from moxi import times
 
 from . import (catalog, first, fork, headless, job, quiet, recycle, relaunch, slots,
                store, target)
@@ -622,7 +623,7 @@ def exits(*, limit: int | None = None, before: str | datetime | None = None,
 
 def exit_line(row: store.ExitRow) -> str:
     """One line for an exit-log row."""
-    said = f"{row.at} {row.verdict}"
+    said = f"{times.moment(row.at, show_seconds=True)} {row.verdict}"
     if row.word:
         said += f" ({row.word})"
     said += (f" session {row.session_id}, launch {row.request_id}"

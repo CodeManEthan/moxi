@@ -158,6 +158,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import files
+from moxi import times
 
 from . import catalog, notices, parks, quiet, slots, store, targets
 
@@ -823,8 +824,8 @@ class RelaunchJob:
         else None."""
         if self.act_after is None or self.wall() >= self.act_after:
             return None
-        return quiet.Hold("rate", f"turns' pace holds the exit until "
-                                  f"{_stamp(self.act_after)}")
+        return quiet.Hold("rate", "turns' pace holds the exit until "
+                                  f"{times.moment(self.act_after)}")
 
     def end_if_changed(self) -> None:
         """The run acts only on the conversation that armed it: a session whose current id
