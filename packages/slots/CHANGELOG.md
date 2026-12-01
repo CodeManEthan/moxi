@@ -6,6 +6,8 @@
   --json`; it says whether the slot's one home pane runs its starting shell or has died.
   An unnamed start now skips a free or ended slot whose home pane runs another program.
   Named starts are unchanged.
+- When a run ends, its slot switches to its shell window instead of leaving the dead
+  run window selected.
 
 - The times slots shows follow the core's time settings (`time.zone`, `time.clock`)
   through `moxi.times`: `list`'s and `show`'s hold, last launch, end and creation, and a
