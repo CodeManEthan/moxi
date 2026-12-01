@@ -1,13 +1,13 @@
-// <moxi-ui-meter>: a small bar with its used part, a tick and a label beside it, defined
-// by client.js so that every page can place it. Like the rail, it is built with DOM calls
+// <moxi-ui-meter>: a small bar with its used part, one or more ticks and a label beside
+// it, defined by client.js so that every page can place it. Like the rail, it is built with DOM calls
 // and styled by one adopted stylesheet in its own shadow root.
 //
 // It draws what its attributes carry and reads nothing: `value` of `max` is the used part,
-// `tick` a mark along the bar on the same scale, and its own children the label beside the
-// bar. The bar is a `meter` to assistive tech, named by `label`, else by the label's text.
-// Its colours are the theme's: the bar's ground `--moxi-track`, the used part
-// `--moxi-text-dim` (or the tone's colour), the tick `--moxi-text` edged in `--moxi-bg`, so
-// it shows over a used part of any tone.
+// `tick` one or more marks along the bar on the same scale, and its own children the label
+// beside the bar. The bar is a `meter` to assistive tech, named by `label`, else by the
+// label's text. Its colours are the theme's: the bar's ground `--moxi-track`, the used
+// part `--moxi-text-dim` (or the tone's colour), each tick `--moxi-text` edged in
+// `--moxi-bg`, so it shows over a used part of any tone.
 
 import { METER_ATTRIBUTES, meterReach, toneOf } from "./meter-model.ts";
 
@@ -40,7 +40,7 @@ export function defineMeter(): void {
   class MoxiMeter extends HTMLElement {
     #bar = document.createElement("span");
     #fill = document.createElement("span");
-    #tick = document.createElement("span");
+    #ticks: HTMLSpanElement[] = [];
     #text = document.createElement("span");
     #slot = document.createElement("slot");
     #words = new MutationObserver(() => this.#render());
@@ -61,8 +61,7 @@ export function defineMeter(): void {
       this.#bar.setAttribute("role", "meter");
       this.#bar.setAttribute("aria-valuemin", "0");
       this.#fill.className = "fill";
-      this.#tick.className = "tick";
-      this.#bar.append(this.#fill, this.#tick);
+      this.#bar.append(this.#fill);
       this.#text.className = "text";
       // The bar's name already says it; the text is for the eye.
       this.#text.setAttribute("aria-hidden", "true");
@@ -93,8 +92,14 @@ export function defineMeter(): void {
       const tone = toneOf(this.getAttribute("tone"));
       this.#bar.className = tone === null ? "bar" : `bar tone-${tone}`;
       this.#fill.style.setProperty("width", `${reach.fill * 100}%`);
-      this.#tick.hidden = reach.tick === null;
-      if (reach.tick !== null) this.#tick.style.setProperty("left", `${reach.tick * 100}%`);
+      while (this.#ticks.length > reach.ticks.length) this.#ticks.pop()?.remove();
+      while (this.#ticks.length < reach.ticks.length) {
+        const tick = document.createElement("span");
+        tick.className = "tick";
+        this.#bar.append(tick);
+        this.#ticks.push(tick);
+      }
+      reach.ticks.forEach((at, i) => this.#ticks[i].style.setProperty("left", `${at * 100}%`));
       this.#bar.setAttribute("aria-valuemax", String(reach.max));
       if (reach.now === null) this.#bar.removeAttribute("aria-valuenow");
       else this.#bar.setAttribute("aria-valuenow", String(reach.now));
