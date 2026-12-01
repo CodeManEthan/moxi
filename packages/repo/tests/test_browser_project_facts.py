@@ -31,7 +31,6 @@ from pathlib import Path
 
 import pytest
 import repo_page_kit as kit
-from moxi_ui.testing.times import TimeArrangement
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
@@ -122,28 +121,28 @@ def seed(shell, *, hooks: bool) -> dict[str, Path]:
     return {"atlas-api": atlas, "kestrel-web": kestrel}
 
 
-@pytest.fixture(scope="module", params=["12-hour", "24-hour"])
-def shell_clock(request) -> str:
-    """The clock of the `ui_times` arrangement the full install's shell serves."""
-    return request.param
+@pytest.fixture(scope="module")
+def full_installs(ui_shells, tmp_path_factory):
+    """`full_for(times)`: the full install for `times`, a `ui_times` arrangement, made the
+    first time its clock is asked for, its time settings set before its repos are made."""
+    made: dict[str, object] = {}
+
+    def full_for(times):
+        if times.clock not in made:
+            shell = ui_shells(**install(tmp_path_factory, FULL))
+            times.apply(shell)
+            shell.roots = seed(shell, hooks=True)
+            made[times.clock] = shell
+        return made[times.clock]
+
+    return full_for
 
 
 @pytest.fixture
-def ui_times(shell_clock, ui_contexts):
-    """The arrangement for `shell_clock`, opening contexts as the ui kit's own does."""
-    def open_context(shell, arrangement, **context_args):
-        arrangement.apply(shell)
-        return ui_contexts(shell, **{**arrangement.context_args, **context_args})
-
-    return TimeArrangement(shell_clock, open_context)
-
-
-@pytest.fixture(scope="module")
-def full(ui_shells, tmp_path_factory, shell_clock):
-    shell = ui_shells(**install(tmp_path_factory, FULL))
-    TimeArrangement(shell_clock).apply(shell)
-    shell.roots = seed(shell, hooks=True)
-    return shell
+def full(full_installs, ui_times, ui_contexts):
+    """The full install for this test's `ui_times` arrangement. It takes `ui_contexts` so the
+    browser starts as the test is set up."""
+    return full_installs(ui_times)
 
 
 @pytest.fixture(scope="module")
