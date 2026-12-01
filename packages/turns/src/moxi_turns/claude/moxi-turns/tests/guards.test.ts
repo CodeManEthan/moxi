@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { ROOT_ARGV as ROOT, world } from './world'
 import type { World } from './world'
-import { GUARDS_ONLY, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
+import { GUARDS_ONLY, NO_TOOL_LIST_DENY, toolListDeny, toolListStamped, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1030,4 +1030,37 @@ describe('guards_ok and stand_in', () => {
       expect(asks(w)).toEqual([])
     })
   }
+})
+
+describe('the tool-list stand-in', () => {
+  const listEntry = entry('turns.tool-list', { calls: ['*'], on_error: 'deny', deadline_ms: 1000 })
+
+  test('an unstamped session is never refused by it', () => {
+    expect(toolListDeny(false, false, [], true)).toBeNull()
+  })
+
+  test('a stamped session is refused every call with no table, a table without the guard, or its stand-in named', () => {
+    const table = parseTable([listEntry]) ?? []
+    expect(toolListDeny(true, false, table, false)).toBe(NO_TOOL_LIST_DENY)
+    expect(toolListDeny(true, true, [], false)).toBe(NO_TOOL_LIST_DENY)
+    expect(toolListDeny(true, true, table, true)).toBe(NO_TOOL_LIST_DENY)
+    expect(toolListDeny(true, true, table, false)).toBeNull()
+  })
+
+  test('the stamp reads from the variable, blank as unset', () => {
+    expect(toolListStamped('{"list":["read"]}')).toBe(true)
+    expect(toolListStamped('  ')).toBe(false)
+    expect(toolListStamped(undefined)).toBe(false)
+  })
+
+  test('a stamped session refuses a read before its table, and while its table lacks the guard or names its stand-in', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_TOOLS: '{"list":["read"]}' } })
+    await start($)
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    await w.hello({ guards: [entry('t.other', { calls: ['Write'] })] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    await w.line({ op: 'guards', table: [listEntry], guards_ok: true, stand_in: ['tool_list'] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    expect(ran(w)).toEqual([])
+  })
 })

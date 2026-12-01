@@ -1,7 +1,169 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 (unreleased)
 
+- The page names launch harnesses from the core harness table.
+- Harness homes, home-variable names and user agent folders come from the core harness
+  table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no
+  `HOME`; configured `~` paths follow the launch environment rather than the process.
+  Codex sites also expand a quoted `CODEX_HOME="~/x"`, an edge where Codex itself does
+  not expand the tilde.
+- The doctor warns when a launcher catalog has no harness-table row with a program or
+  tool mark, and the shipped catalogs are checked against the core's built-in rows.
+
+## 0.1.4 (unreleased)
+
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- Ending a child because its invocation or parent ended now exits it while its turn is
+  still running. Its granted sender remains revoked before the exit starts.
+- Crash discovery ends a live child whose parent endpoint is gone. `moxi doctor` also
+  warns about such a child and gives its `moxi launcher end-child` repair command.
+- A child blocked at its prompt trigger now adds one not-started line, repeats it only
+  when the reason changes, and starts no detached firing while that reason holds.
+- A child preset is refused at check when `report.references` names a kind that neither
+  turns nor an installed module provides.
+- `subconscious_route`'s `slot` value is retired, pointing to the subconscious child
+  preset (`--child subconscious`), which runs a fork in a slot once tool limits run on
+  that harness; a stored launch with it replays with the row unset and a warning. If the
+  row and child are both on, both run. The catalog's `when` tables no longer take
+  `applies_with`, whose one use was that value. Park and restore describe recall forks
+  only as rows left by older launches.
+- A fired child launches: the firing forks the parent's session into a slot, its brief
+  as the first turn, its child preset's rows over the copied ones and its session name
+  `<name>-<parent's session name>`. A child that reports to its parent is first granted
+  its sender by comms for the new launch, and the launch stamps turns' report duty with
+  the firing's invocation and the grant; a refused grant or a failed launch ends the
+  firing `launch-failed`, the grant revoked. A fork no longer takes the parent's
+  children. Library: `api.ChildMark`, `ReplayRequest.child`, and `fork.start`'s `child`
+  and `brief`.
+- A child with `trigger = "prompt-submit"` fires at its parent's prompts: the launcher's
+  `prompt` row mints an invocation per firing, answers turns a `Fired` for it, raises the
+  prompt bound to the longest hold (`wait_ms`), and starts a detached `moxi launcher fire`
+  that ends an earlier child of the same name and builds the brief. An `until-report`
+  child ends at its turn's end, its invocation's end and its parent's end (`moxi launcher
+  end-child`: its granted sender revoked, then `exit_session`). The launch log (schema
+  version 8) records a child's `child_of`, `child` and `lifetime`; park, restore and crash
+  discovery leave a child out. A Codex child whose hold cap plus turns' flight bound plus
+  1 s reaches Codex's hook limit is refused at check.
+- A child preset's `brief_from = "<module>.<name>"` names a brief builder a module
+  registers in the `moxi.launcher.briefs` entry point group; one no module registers is
+  refused at check. The builder is called with the trigger's facts and bounded by the
+  child's hold cap, or 30 seconds; it may decline. Library: `children.build_brief`,
+  `children.BriefFacts`, `children.session_name`.
+- Tool limits: the `tool_limit` row (`none`, `read-only`, `listed`) and `tool_limit_list`
+  (entries `read`, `search`, `edit`, `command:<words>`) limit what a session may do. On
+  Claude Code a limit composes `--permission-mode dontAsk` with the allowed tools turns'
+  map gives for the list, and stamps the list for turns' tool-list guard; it needs turns.
+  An entry outside the form (`tool-list-entry`) or one the harness can't express
+  (`tool-list-unmapped`) is refused at check, as is a limit typed beside the rows it
+  composes; both forms on Codex are refused `not-yet`. A child that owes a report always
+  has `command:moxi turns report` in its list. Library: `moxi_launcher.tool_limit`.
+- Child presets: a `[child.NAME]` table in `presets.toml` saves a session another
+  session launches, and a module can ship them in the `moxi.launcher.presets` entry point
+  group. A seat, project or `[defaults]` turns one on with a nested
+  `[<preset>.child.NAME]` table, a launch with `--child NAME`, and `--leave-out
+  child.NAME` takes one out. A child on is checked with the launch (`unknown-child`,
+  `child-conflict`, `child-key`, `child-fork-row`, `child-needs`, `child-no-parent`,
+  `child-no-caller`, `not-yet`) and recorded under `children` in the launch row's values.
+  `presets` lists them with where each came from, `presets show child.NAME` shows one
+  resolved, and `presets check` checks them. Library: `moxi_launcher.children`.
+- Every queue job end, including removal, is now told once to that job's notify name,
+  independently of the other jobs in its chain. The chain waits for every member,
+  including an older running job when an id is reused, then announces once with every
+  member's result.
+- Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
+  kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
+  are no longer read. The running-page data no longer carries `coverable`; `covered`
+  remains because it reports whether an enabled launch's next keep-warm ask will nudge.
+
+- `moxi launcher queue first JOB [JOB...]` puts waiting, held or continuing jobs ahead
+  of the others in their group, in the order named; `--clear` puts them back in added
+  order. The integer `first_rank` key lives in a job's settings with no schema step. The
+  pick walks continuations first and then waiting jobs, each by rank and added order.
+  `queue list` and `queue show` print positions and whether a job was moved. Their JSON
+  includes `position`, `walked` and `moved_first`.
+- The launcher has a general `handoff_to` row. Its first turn tells the session where to
+  write a hand-off and that the first line is `state: left`, `state: blocked: <why>`, or
+  `state: done`. Every queued run gets its own file and reads only what that run wrote:
+  the tick clears it before the launch (the job's whole folder on its first run, so a
+  reused or swept job's id never carries an old hand-off), and the sweep removes swept
+  jobs' folders. The first line is read with or without a UTF-8 byte-order mark.
+  `blocked` fails and is told; `left` continues, with three unasked hand-offs in a row
+  ending `hand-off-loop`. A wall-clock cut-off's notice adds `, from its hand-off` when
+  the run wrote one, and `queue show` prints each run's hand-off file and first line
+  (`handoffs` in `--json`).
+- A job id must be safe as a folder name on Windows, macOS and Linux: not all dots, not
+  ending in a dot, not a Windows device name such as `CON` or `NUL`; a job not yet ended
+  holds its id in any case.
+- A continuation is a fresh launch with the job's original brief, the last run's written
+  hand-off, a new hand-off destination and no declaration. A continuation with no file
+  carries no hand-off. One launched again with its request id keeps the hand-off it was
+  launched from.
+- `queue add --pre-merge REF` is available. Before the first run, the launcher starts one
+  `git merge --no-ff --no-commit` with the refs in their given order. Conflicts are left
+  for the run; another failure ends the job `pre-merge-failed` and launches nothing.
+  Continuations do not merge again. A ref may not start with `-`. With no `--cwd` the
+  git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
+  earlier try of the job left in progress is aborted and made again.
+
+- On Windows, a terminal launch runs its composed command unchanged and finds turns'
+  Codex host at any depth below the child process it started. This preserves the
+  installed environment and a comms identity wrapper while excluding ancestor and
+  sibling endpoints.
+- `moxi doctor launcher` gains `queue.path`: it warns when a harness in rotation is on your
+  terminal's PATH but not on the PATH the queue's timer runs with, and names that system's fix.
+- `moxi launcher queue add --command -- ARGV` queues a no-shell command in its working
+  folder. Command jobs need no rotation entry, have their own `queue.commands_max` lane
+  (default 4), use the headless waiter for logs, PID, exit and process-tree wall clocks,
+  and default to `queue.command_wall_clock_s` (14400 seconds). Exit 0 is done; every other
+  end fails and tells the notify name. Queue list, show, Home and the launcher page show
+  command jobs, and `--again` copies their argv and settings. The program is resolved as
+  the child sees it in its working folder when it runs, including relative program paths
+  and PATH entries; a missing program fails `not-found`. A command too large for the
+  launch log fails `too-large` without stopping later jobs. A `.cmd` or `.bat`
+  program refuses `batch-argv` when an argument contains `cmd.exe` syntax, instead of
+  allowing that syntax to run, while arguments containing plain spaces remain supported.
+  A waiter startup failure fails the launch row too, and a late waiter cannot start the
+  command after its job has ended.
+
+- A project preset's next comms name skips a name a live launch of this launcher holds,
+  even while comms calls it free, so two launches from one name sequence made one after
+  the other (two jobs in one queue tick) take two names; the second no longer picks the
+  first's name before its wrapper binds it and fails `already bound`. `presets show`,
+  `GET /api/agent-names` and the side sheet count those launches the same way.
+- The launcher launches Muse (`--harness muse`), a plain harness from one catalog file,
+  `muse.toml`: in the terminal (`muse`, its first turn on the command line) and headless
+  (`--target headless`, `muse exec`, its first turn in a run file). A Muse slot launch is
+  refused `no-mode`, and on Windows a terminal launch with a brief to `muse.cmd` is
+  refused `batch-prompt`. The doctor checks `muse --help` and `muse exec --help`.
+  `META_API_KEY` is taken out of a Muse launch's environment and of its doctor help runs.
+  A passed-on `--contributor-mode off`, or a `-c`/`--config` key starting `contributor`,
+  is refused (`HeldValue`, with the new tables `HELD_VALUES` and `HELD_KEYS`); `--yolo`
+  is refused standing in for `disable_approval`; and a `-c` key starting `permissions.`,
+  `approval` or `sandbox` is refused standing in for a posture row. A `POSTURE_KEYS` key
+  ending in `*` is now a prefix, compared case-blind (`catalog.key_matches`); whole keys
+  match as before.
+- `show` and `exit-session` take a launch's request id. `exit-session` ends a plain
+  harness's launch by its process tree at once, where it was refused `plain-harness`, and
+  refuses a non-plain launch with no session id `no-session-id`. `log` and `log --json`
+  (`end`) say how a launch's process ended, including the waiter's status or signal.
+  `catalog` ends each reason with a full stop and calls a retired row `retired`.
+- The page and command-line launch forms leave out `identity`, `scope`, `posture`,
+  `instructions` and `instructions_file` for plain harnesses, and `/api/preview` adds
+  `removes` for environment variables a launch takes out.
+- Home's box opens from an address, `/m/ui/box/<state>/<id>`, and applies no preset
+  unless it names a seat's comms name.
+  `resume/<session id>` puts the box on that one past session: the text in the box is the
+  brief a press sends, and the button resumes the session. A line in the box names the
+  session (its harness, where it ran, its comms name, its place and when it last ran),
+  and the place, the harness and model chip and Options are shown off, since the press
+  sends only the session and the brief. Nothing is sent to `/api/resume` until the
+  button, and after a press the button waits for the session to be read again. A
+  session the launcher never launched leaves the button off and says `Nothing to
+  resume`. `name/<name>` fills the box with that comms name, ready to launch; a name that
+  is a seat's identity opens that seat instead, with its preset and place. `project/<key>` puts the line on that project. `GET
+  /api/sessions?session=<id>`, asked alone, returns the one past entry that id belongs
+  to, or none.
 - Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
   (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders
   launched in, a typed path), `Projects`, `Topics` (projects rows of kind `topic`, with
@@ -32,7 +194,8 @@
   and never in a replay's), and the headless and slot waiters end the harness's tree at
   it with the tree ender and write the `ended` event with `cause = "wall-clock"`. A tick
   ends a run past its bound whose waiter is gone. The run settles by its hand-off file's
-  first line (`state: done` is `done`), else as a cut-off, `continuing`, told; the new
+  first line (`state: blocked: <why>` fails before the cut-off outcome and `state: done`
+  is `done`), else as a cut-off, `continuing`, told; the new
   setting `queue.wall_clock_cutoffs` (default 3) ends the job `failed`, `wall-clock-loop`,
   at that many cut-offs in a row. A cut-off writes a `cut-off` event naming its reason
   (`limit` or `wall-clock`). `queue show` prints each run's bound, its source and when it
@@ -91,8 +254,8 @@
   work) and refused naming the harness that lacks or refuses it; `--model` and `--preset`
   take a one-harness list (`needs-one-harness`). `--after` binds to the job holding the
   id then; `--again` copies an ended job under the flags given, its harness list
-  included. `--pre-merge` and the run limit
-  are refused for now (`not-yet`). `queue show`, `hold`, `release` and `remove` (with
+  included. The run limit is refused for now (`not-yet`). `queue show`, `hold`, `release`
+  and `remove` (with
   `--end` for a running job) act on one job.
 - The declare guard covers a queued launch too: an agent's `moxi launcher queue add` (or
   `launcher queue add`) with no `--declaration` is refused as a bare `launcher run` is.
@@ -121,7 +284,7 @@
   instructions (`not-carried`), mints no session id, and starts no turns host.
   `Composition` gains `unset_env` (the catalog's `env_remove`, dropped from the child's
   environment after the scrub and shown on `preview`'s new `removes:` line and in
-  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`, exit-session,
+  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`,
   keep-warm and clear-expired refuse a plain launch (`plain-harness`), and park leaves
   one alone. A first turn on the command line of a command found as a `.cmd` or `.bat`
   file is refused (`batch-prompt`). Grok shares Claude's `permission_mode`;

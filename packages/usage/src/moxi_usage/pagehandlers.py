@@ -834,7 +834,11 @@ def _status_now() -> dict[str, Any]:
 
 def status(call: Any) -> dict[str, Any]:
     """`GET /api/status`: the index's lanes, held rows, last pass and note."""
-    return _status(_status_now())
+    from moxi.harnesses import display_name
+
+    names = ("claude", "codex", "opencode", "grok", "muse", "antigravity")
+    return {**_status(_status_now()),
+            "harness_names": {name: display_name(name) for name in names}}
 
 
 # --- limits --------------------------------------------------------------------------------

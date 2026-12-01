@@ -18,8 +18,10 @@ from typing import Any
 
 from moxi_sessions.api import UNKNOWN
 
+from . import harnesses
+
 #: The harnesses asked, in order, when the caller names none.
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = harnesses.SESSIONS
 #: How deep `context` looks for an agent among nested subagents (Codex and OpenCode list
 #: only a session's direct children).
 AGENT_DEPTH = 8

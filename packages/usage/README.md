@@ -23,7 +23,8 @@ moxi install usage
 `turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
 worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
 `connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
-`refresh_usage` names today's dearest sessions through, which `connector` brings). Add
+`refresh_usage` names today's dearest sessions through, which `connector` brings), and
+`comms` (delivery of configured limit notices). Add
 one later with `moxi install usage --with <extra>`. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
@@ -104,7 +105,7 @@ A model id is looked up in this order, the first match winning:
 1. `<synthetic>`, a harness's own stand-in for a request no model made, is free;
 2. the id as it is;
 3. the id under a provider prefix the table uses (the request's provider, `anthropic/`,
-   `openai/`);
+   `openai/`, `xai/`, `meta/`);
 4. an id with a bracket suffix such as `[1m]`: the supplement's variant for that suffix
    over the base model's facts, or the base model's facts when the supplement has none;
 5. the id with a date suffix (`-20251001`, `-2025-10-01`) taken off;
@@ -149,6 +150,11 @@ readings of its current period in the last `limits.projection_minutes` (60), a s
 line through them says when it reaches 100%, given only when that comes after now and
 before the reset. Of what else a reading says, the line prints only a spend limit's
 dollars; `--json` keeps all of it.
+
+After a window resets, it reads `not reported` when a newer reading of the same harness
+and limit no longer names that window. Its last-report time says since when, but does not
+make the harness's limits line look older; for room rules it remains a reset window and
+counts as 0% used.
 
 A row also says when its window opened (`opened` in `--json` and from Python): the reset
 time less the window's duration. It is null when either is unknown, when that time is
@@ -207,6 +213,53 @@ with no reader or a main window that reader does not give. It reads no reading.
 checks a rule the same way whether it gets a mapping or a `Rule`.
 
 `moxi usage room` prints the answer. See Commands.
+
+## Notices
+
+The `notice` timer checks configured window marks and resets every five minutes, outside
+agent sessions. Turn it on and add one or more rows in `CONFIG/usage/config.toml`:
+
+```toml
+[notices]
+enabled = true
+
+[[notice]]
+harness = "claude"
+window = "7d"
+kind = "mark"
+percent = 95
+max_age_s = 21600
+to = ["operator"]
+interrupt = true
+expires = "12h"
+copy_to = ["observer"]
+copy_text = "{harness} {window} usage reached {percent}%. Told {told}."
+```
+
+A `mark` fires once per window period when a current reading is at or past `percent` and
+its reset is still ahead. It can fire on its first check. `max_age_s` overrides
+`limits.max_age_s` for that row; a missing or older reading fires nothing. A `reset`
+row has no `percent`: its first check records the time and fires nothing, then it fires
+for the newest period whose reset passed since the previous check, provided the period
+was used and its readings establish when it opened. That leaves out unused windows and
+Codex's moving zero-percent reset.
+
+`to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
+and `tell_directors` adds comms' policy directors; at least one of the three is required.
+Each recipient is sent separately, so one refusal does not stop the rest. `text` may use
+`{harness}`, `{window}`, `{percent}` and `{reset}`. `copy_to`, when set, receives
+`copy_text` after every first send has an outcome; it may also use `{told}`, the names
+comms reached, and never interrupts. The shipped mark and reset texts are used when the
+row leaves either text out.
+
+Firings are kept for eight days in `STATE/usage/notices.json`, keyed by the harness,
+window, kind, percent and period reset. A firing is written before delivery, then its
+comms outcomes are added. A process that stops between those writes leaves a firing with
+no outcome and does not send it again. Before each check the timer asks comms' teller to
+retry sends it recorded as offline or cache-unread, for up to an hour. Without the
+`comms` extra, a firing is still recorded with its text and sent to no one.
+
+`moxi-usage-notice --dry-run` prints comms' delivery check and writes and sends nothing.
 
 ## The token index
 
@@ -488,6 +541,14 @@ therefore run git's status, diff, add and commit forms in a repository outside i
 working directory and `ceiling.work_roots`. It can't push or run any other command that
 way. If a later Codex passes the directory, the guard holds it to the same rule.
 
+## Settings
+
+| Key | Default | What reads it |
+|---|---:|---|
+| `limits.max_age_s` | `900` | How long a reading stays current for room, and for a notice row without `max_age_s` |
+| `notices.enabled` | `false` | Whether the core installs and runs the five-minute `notice` timer |
+| `notice` | `[]` | The `[[notice]]` rows described above, and the notices doctor row |
+
 ## Commands
 
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
@@ -499,6 +560,7 @@ way. If a later Codex passes the directory, the guard holds it to the same rule.
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage index [--rebuild] [--force] [--no-wait] [--check] [--json]
+    moxi-usage-notice [--dry-run]
 
 `limits` prints one line per harness: each window's percent used (used, not left), when
 it resets, when it fills at the recent rate, and the age of the oldest reading on the line.
@@ -536,6 +598,10 @@ one per core, up to 8). A schema change that would drop the rows of an archive l
 drive is offline is refused (exit 3) until the drive is back, or until `--rebuild --force`
 drops them. `--check` compares the stored claims with the claimed view and exits 1 naming
 the keys that differ.
+
+`moxi-usage-notice` runs one pass of the configured limit notices. The core's timer runs
+it every five minutes when `notices.enabled` is true. `--dry-run` prints what comms would
+send and records and sends nothing.
 
 ## The page
 
@@ -652,8 +718,10 @@ whose start is known. Its heading names the cut, `Weekly windows, Saturday to
 Friday, cut at the 11:00 PM reset`. Under it a bar a window, Claude and Codex stacked,
 with `Bars show` (Cost or Output tokens), the usual window dashed, `62% so far` over the
 open one, and `Table`; a line says how far back the plan percent goes (`Plan percent only
-for this window: readings are kept 8 days.`). Then the 13-window calendar. A bar or a
-column picks its window for the inspector beside them, which opens on the current one:
+for this window: readings are kept 8 days.`). The bars are in the palette's full series
+colours, and the picked window's bar is outlined in the accent. Then the 13-window
+calendar. A bar or a column picks its window for the inspector beside them, a framed
+panel that opens on the current one:
 `Nov 14 to Nov 20`, `Open now. Claude at 62%.` (or when it closed and at what), each
 harness's cost against the usual and against the window before, output and requests,
 today's, the 7 days' and the 30 days' cost, the models used, and the dearest sessions,
@@ -674,8 +742,8 @@ sessions whose name, folder or project holds what you type (2 to 200 characters)
 every session of the range. A sentence says what is listed (`54 sessions since Claude's
 week opened Mon 11:00 PM, dearest first.`; `The 2 sessions running now.`).
 
-Its columns: Session (its name, with a `codex` badge on a Codex session), Project or
-Folder, Started, Active, Requests, Output, Context (a bar, with how full it is on hover)
+Its columns: Session (its name, with a `codex` badge on a Codex session, set in from the
+box's edge so its check box and the row cursor sit inside it), Project or Folder, Started, Active, Requests, Output, Context (a bar, with how full it is on hover)
 and Cost (a bar); Running now leaves out Active and Output. Where the cache module is
 installed, two more: Cache (`warm for 56 m more`, `cold 9 h`) and To resume, what a cold
 resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
@@ -685,11 +753,15 @@ a box of their own that draws only those in view. They are read 500 at a time: t
 session as a tab; check two rows and `Compare` opens them side by side. `j` and `k`, or the
 arrow keys on a row, move a row cursor, `x` checks its row and Enter opens it.
 
-**Projects** (Folders without the projects module): `Projects, each day for 30 days`, a
-small chart for each, all on one scale, this window shaded, with what they cost in 30 days
-and this window; then `This window, dearest first`, a table of each project (or folder),
-its cost and output, with a range select (This window, Today, Last 7 days, Last 30 days,
-Last 90 days, All time, From … to). A chart or a row opens Sessions filtered to it. A
+**Projects** (Folders without the projects module) follows its range select (This window,
+the tab opens on it, Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to).
+First a small chart for each of the range's dearest projects (or folders), all on one
+scale, by day, or by month past 92 days and for All time. The heading names the range
+(`Projects, each day, Last 7 days`), and each chart's figure gives its cost over it and
+this window (`$3,603 in the last 30 days · $423 this window`), this window's days shaded;
+on This window a chart shows the window alone. Then `This window, dearest first`, named
+for the range, a table of each project (or folder), its cost and output; a name too long
+for its column is cut, never a figure. A chart or a row opens Sessions filtered to it. A
 folder is written under your home folder, as `~/…`, as the answer's `home` gives it.
 
 **Prices** covers a range of its own, the last 30 days until you pick another from its
@@ -1005,10 +1077,14 @@ A Claude window is read from Claude Code sessions, so use since its last reading
 chat's own included, isn't counted. The structured answer gives every time in UTC and
 names the time zone at its top level: `zone`, the IANA name of the zone every Moxi time
 is shown in (the core's `time.zone`, this machine's own by default), such as
-`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. Where the machine
-names no zone, `zone` is the name the system gives its own (such as `CST`). The text
-gives the times in that zone, each at its own offset, 24-hour, and names it. The day is
-that zone's day.
+`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `own_zone`
+says whether the caller used that default, and `history_days` carries the configured
+limits history. Where the machine names no zone, `zone` is the name the system gives its
+own (such as `CST`). The text is rendered from this structured answer alone: it reads no
+clock, setting or machine zone. It gives each time in the answer's zone at its own
+offset, in 24-hour form. The day is that zone's day. Where `zone` has no IANA name,
+or names one whose offset at `now` is not the value's `utc_offset`, every time uses the
+value's `utc_offset`; no daylight-saving rules are inferred.
 
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex
@@ -1039,7 +1115,8 @@ write and readable only by you: the token index `STATE/usage/index.db` and the l
 `STATE/usage/index.lock`, the limits readings `STATE/usage/readings.db`
 (kept 8 days, a row's age counted from its last report), the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
-`STATE/usage/marks/`, and the worker ceiling's markers `STATE/usage/ceiling/`.
+`STATE/usage/marks/`, the worker ceiling's markers `STATE/usage/ceiling/`, and notice
+firings `STATE/usage/notices.json` (kept 8 days).
 `moxi paths usage` lists them all. An older usage kept a measure of past sessions in
 `STATE/usage/restart-point.json`; nothing reads or writes it now, you may delete it, and
 `moxi uninstall --purge` still removes it.
@@ -1059,6 +1136,9 @@ snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
 - `turns`: off when turns is not installed, since Claude limits, Codex limits from the
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.
+- `notices`: off with the timer; otherwise warns when comms is absent, the cache module
+  is absent and a cold session may be woken, a send was refused, a firing has no outcome,
+  or a configured row names a window outside its harness reader.
 - `windows`: each main window a reader gives, and whether the readings store has read it
   within `limits.history_days`. It is ok whichever have been read, and with no store
   yet, since a harness you don't run or a window your account never reports is no
@@ -1135,10 +1215,10 @@ object's `"unknown"` list.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.1/packages/usage/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.2/packages/usage/LICENSE).
 
 The shipped model table, `data/models.json`, is derived from LiteLLM's
 `model_prices_and_context_window.json` (MIT, Copyright (c) 2023 Berri AI). LiteLLM's
 license notice ships beside it as
-[`data/LICENSE-litellm`](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.1/packages/usage/src/moxi_usage/data/LICENSE-litellm),
+[`data/LICENSE-litellm`](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.2/packages/usage/src/moxi_usage/data/LICENSE-litellm),
 in the wheel and the source distribution.

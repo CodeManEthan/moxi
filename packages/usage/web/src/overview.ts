@@ -84,7 +84,7 @@ export const OVERVIEW_STYLES = css`
   svg.ov-curve text.end { fill: var(--moxi-text-faint); }
   svg.ov-curve text.end.chosen { fill: var(--moxi-text); font-weight: 600; }
   svg.ov-curve text.reset { fill: var(--moxi-text-dim); }
-  svg.ov-curve .grid { stroke: var(--moxi-border); stroke-width: 1; }
+  svg.ov-curve .grid { stroke: var(--moxi-track); stroke-width: 1; }
   svg.ov-curve .tick { stroke: var(--moxi-border-strong); stroke-width: 1; }
   svg.ov-curve .even { stroke: var(--moxi-text-faint); stroke-width: 1; stroke-dasharray: 2 4; }
   svg.ov-curve .run { fill: none; stroke: var(--moxi-text); stroke-width: 2; stroke-linejoin: round; }

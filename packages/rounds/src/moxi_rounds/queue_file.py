@@ -13,9 +13,10 @@ The kinds:
   `urgent` or not, by `by`.
 - `left`: a member left (`reason`: "by hand", "moved", or the gate that failed), by
   `by`.
-- `batch`: a candidate was built (`state` "built", with its `id`, `n`, `main` (`M`),
-  `branch` and `members`, and `source`, `[batch id, index]`, when it is one of the
-  groups an ended batch named) or ended (`state` "ended", with why, and `regroups`, the
+- `batch`: a candidate was built (`state` "built", with its `id`, `n`, `main` (`B`),
+  `branch` and `members`, `on`, the batch below it when stacked, and `source`,
+  `[batch id, index]`, when it is one of the groups an ended batch named) or ended
+  (`state` "ended", with why, and `regroups`, the
   groups of its members, each a list of `[round, stage, tip]`, to be built as batches of
   their own: the halves of a split, or a half rebuilt without a member or on a moved
   target).
@@ -31,7 +32,8 @@ The kinds:
 - `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
   carried landing names `carried`: the head it was carried onto, the merge, and the
   candidate whose run was read.
-- `waiting`: the lander waits on something outside the queue (`reason`).
+- `waiting`: the lander waits on something outside the queue (`reason`), with `on`
+  when a red stacked batch waits on its lower batch.
 - `paused`, `resumed`: the queue stopped taking members that are not urgent, with its
   `reason`, and started again.
 - `red`, `green`: a full run on the target at `head` as the lander read it, with its
@@ -41,8 +43,9 @@ The kinds:
   makes it the owner (`owning`), and `starts` on the run that starts the spell.
 - `told`: a message the lander sent or could not send, with what comms reported.
 
-Several batches run at once only while a red batch is split (`running_batches`); a
-group an ended batch named and no batch has been built from yet is `regrouped`.
+Several batches run at once while candidates stack, or while a red batch is split
+(`running_batches`); a group an ended batch named and no batch has been built from yet
+is `regrouped`.
 
 **A member** is a build's newest `join` and what came after it. It is waiting until it
 leaves, lands or is ejected; while a batch that names it has been built and not ended,
@@ -100,7 +103,7 @@ BY_HAND = "by hand"
 MOVED = "moved"
 #: The kind of a `run` event that records a read of CI.
 READ_KIND = "read"
-#: The start of a candidate's local branch name, `queue-<M12>-<n>`.
+#: The start of a candidate's local branch name, `queue-<B12>-<n>`.
 BRANCH_PREFIX = "queue-"
 
 
@@ -149,13 +152,13 @@ class Member:
 
 @dataclass
 class Batch:
-    """One candidate: its `id` (`<M12>-<n>`), number `n`, the target's head `main` it was
-    built on, its local `branch`, its `members` as `(name, stage, tip)` in merge order,
+    """One candidate: its `id` (`<B12>-<n>`), number `n`, the base `main` it was built
+    on, its local `branch`, its `members` as `(name, stage, tip)` in merge order,
     the `candidate` commit, whether it has `ended` and why (`why`), the newest `run`
     event about it (a read, a reach, a carry, or what was done to its CI) and every
     one (`runs`), the group of an ended batch it was built
-    from (`source`), the groups its end named (`regroups`), and the branch it lands on
-    (`target`)."""
+    from (`source`), the batch below it when stacked (`on`), the groups its end named
+    (`regroups`), and the branch it lands on (`target`)."""
 
     id: str
     n: int
@@ -168,6 +171,7 @@ class Batch:
     run: dict | None = None
     runs: list[dict] = field(default_factory=list)
     source: tuple[str, int] | None = None
+    on: str | None = None
     regroups: list[tuple[tuple[str, str, str], ...]] = field(default_factory=list)
     target: str | None = None
 
@@ -300,6 +304,7 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                                     for one in event.get("members") or ()),
                       candidate=event.get("candidate"),
                       source=(tuple(event["source"]) if event.get("source") else None),
+                      on=event.get("on"),
                       target=event.get("target"))
         queue.batches.append(batch)
         queue.waiting_on = None
@@ -317,6 +322,9 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
             for one in queue.members.values():
                 if one.state == IN_BATCH and one.batch == batch.id:
                     one.state = QUEUED
+            if ((queue.waiting_on or {}).get("batch") == batch.id
+                    or (queue.waiting_on or {}).get("on") == batch.id):
+                queue.waiting_on = None
     elif kind == RUN and event.get("head") and not event.get("batch"):
         queue.head_runs.append(event)
     elif kind == RUN:

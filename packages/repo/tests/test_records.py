@@ -4,6 +4,7 @@ clear one: the record, its ledger key and the piece's `recorded` flag go togethe
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ import moxi.cli
 from moxi import doctor, paths
 
 from moxi_repo import _records, api, gitconf, run
+from moxi_repo.run import quote_arg
 from tests.conftest import POSIX_ONLY, change, commit, doctor as doctor_rows, git, problems
 
 pytestmark = POSIX_ONLY
@@ -112,7 +114,8 @@ def test_a_hand_edit_of_enabled_is_cleared_by_the_sweep(demo):
     assert left(repo, "demo/lint") == OPEN
     [row] = problems("ledger ")
     assert (row.state, row.name, row.fix) == (
-        "warn", f"ledger {key(repo, 'demo/lint')}", f"moxi repo git-hooks refresh {repo}")
+        "warn", f"ledger {key(repo, 'demo/lint')}",
+        f"moxi repo git-hooks refresh {quote_arg(repo)}")
     assert row.detail == "its piece is disabled; the next sweep clears its record"
     assert left(repo, "demo/lint") == OPEN
     api.add(repo)
@@ -191,7 +194,7 @@ def test_a_cleared_record_then_a_good_run_leaves_nothing(demo):
     commit(repo)
     [row] = [r for r in doctor_rows() if r.name == f"record {key(repo, 'demo/lint')}"]
     assert row.state == "fail" and row.fix.endswith(
-        f"then: moxi doctor --clear repo {key(repo, 'demo/lint')}")
+        f"then: moxi doctor --clear repo {shlex.quote(key(repo, 'demo/lint'))}")
     assert moxi.cli.main(["doctor", "--clear", "repo", key(repo, "demo/lint")]) == 0
     assert left(repo, "demo/lint") == {"ledger", "flag"}
     demo.act(lint="ok")
@@ -257,7 +260,7 @@ def test_a_deleted_repo_shows_in_judge_then_the_sweep_clears_it(demo):
     # The doctor's warn row, until the sweep or `remove` on the old path.
     [row] = problems("ledger ")
     assert (row.name, row.state, row.fix) == (
-        f"ledger {gone}", "warn", f"moxi repo git-hooks remove {repo}")
+        f"ledger {gone}", "warn", f"moxi repo git-hooks remove {quote_arg(repo)}")
     assert row.detail == f"its repo {repo} is gone; the next sweep clears its record"
     assert any(r.name == f"hooks {repo}" and "no longer a git work tree" in r.detail
                for r in problems())

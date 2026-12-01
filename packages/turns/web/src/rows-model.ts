@@ -6,6 +6,7 @@
 // zone and locale.
 
 import type { Agent, Session } from "./feed.ts";
+import { displayName } from "./harness-names.ts";
 
 /** How the page reads a moment (epoch seconds): its time of day as shown, and its day. */
 export interface Clock {
@@ -71,8 +72,7 @@ export function timeWord(at: number, today: string, clock: Clock = LOCAL): strin
 /** The harness as a person names it: `Claude Code`, `Codex`, `OpenCode`, else as turns
  * names it, and `unknown harness` when turns gives none. */
 export function harnessName(harness: string): string {
-  const named: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
-  return named[harness] ?? (harness || "unknown harness");
+  return harness ? displayName(harness) : "unknown harness";
 }
 
 /** Whether only the session's watch is down: its reads answer, so what shows is read on
