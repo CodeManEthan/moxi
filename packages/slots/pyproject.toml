@@ -1,6 +1,6 @@
 [project]
 name = "moxi-slots"
-version = "0.1.1"
+version = "0.1.2"
 description = "Numbered tmux sessions to launch into, on one supervised tmux server."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -56,3 +56,7 @@ only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py", "src/moxi
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m 'not browser and not slow and not build and not live'"
+
+[tool.moxi-dev.operating-system-classifier-exception]
+reason = "macOS is treated as untested, and native Windows commands exit 3."
+pointer = "moxi/slots-every-os"

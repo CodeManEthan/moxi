@@ -6,6 +6,10 @@
   keeps a notes root, is now `off` where it was `ok`, and says so in a field of its own:
   `moxi doctor --json` writes `"needs": "notes"` on it. Its words are unchanged, and it
   still has no fix. projects needs moxi 0.1.10 or later.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- With launcher installed, an opened project's foot links `Start a session`, which opens
+  Home's box on that project and applies no preset. `Edit` and `Remove` stay. Without
+  launcher, and on the phone, where Home seats no box, the link is absent.
 - `moxi projects add` asks the questions other modules offer about the new project.
   With a terminal on stdin and stdout and without `--json`, it asks each one, its
   suggestion the default. Without a terminal, or with `--json`, it asks nothing, turns

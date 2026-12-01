@@ -25,12 +25,16 @@ named options. The events:
   start, so a module hears of an endpoint that replaced another before the session's
   next start, resume, clear or compaction. When that line carries no id, `load` comes
   just before the first `ready`. Observe only, like `ready`.
-- `prompt` adds context at each prompt: the texts, joined in module-name order.
+- `prompt` adds context at each prompt: the texts, joined in module-name order. A row
+  that fires a child answers `results.Fired` in place of text (or a list holding text
+  and `Fired`s): turns registers its invocation and holds the prompt as it asks.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
   it.
 - `usage`: a usage reading from the harness, as given; answers ignored.
 - `codex_limits`: a Codex rate-limits reading, as given; answers ignored.
+- `invocation`: an invocation of the session (a child it fired) ended, with the id, the
+  child, the end and its reason; answers ignored.
 
 The name `tool` is kept for a later turns: a registration naming it is refused whole, so
 no module ships one early.
@@ -68,12 +72,13 @@ entries: when the bound passes first, turns stops waiting and kills the program'
 group. A program with work past the bound starts that work in a session of its own and
 exits, and gives it other output than its own stdout: turns reads stdout until it closes,
 so a program that exits while a process it started holds stdout open adds nothing, and the
-log says so. The total is `start.limit_chars`, at most the harness's ceiling. Each entry on the
-effective list gets an equal share; in list order, an answer shorter than what it holds
-passes the rest on to the entries after it, and one longer is cut on a line boundary,
-with a last line `[turns: <entry> cut at <n> characters]`. `start_plan` reads the list
-and its shares as a session of a harness would get them, running nothing: no listener and
-no run entry.
+log says so. The total is `start.limit_chars`, at most the harness's ceiling. An entry with
+nothing to say takes no room: the total is shared equally over the entries that answered,
+as if a silent entry weren't on the list. In list order, an answer shorter than what it
+holds passes the rest on to the answers after it, and one longer is cut on a line
+boundary, with a last line `[turns: <entry> cut at <n> characters]`. `start_plan` reads
+the list and its shares as a session of a harness would get them, running nothing: no
+listener and no run entry.
 
 Asking: every function that names the event runs in its own thread; all start together
 and are bounded together by one `listen.wait_ms`, or for `prompt` by the session's prompt
@@ -85,19 +90,25 @@ costs that ask and not the endpoint's start.
 After-tool rows (`AfterTool`) are asked another way, since a tool call is frequent and
 calls run in parallel: each row runs on a lane of its own with at most `AFTER_WORKERS`
 threads, and the rows asked for one call are bounded together by `after_tool.wait_ms`
-from the ask's arrival. A call waits for a free thread inside that bound; a row is
-skipped for the call when the bound passes first, or at once when every busy thread of
-the row has passed its own call's bound (hung), since then none can free in time. A row
-that overruns, raises or answers something other than text adds nothing, and each kind
-of fault is logged once per endpoint. Texts are joined in module-name order.
+from the ask's arrival. The event each row gets carries that bound's end as `deadline`
+(`time.monotonic()` time), so a listener can tell whether its answer will still count.
+A call waits for a free thread inside that bound; a row is skipped for the call when the
+bound passes first, or at once when every busy thread of the row has passed its own
+call's bound (hung), since then none can free in time. A row that overruns, raises or
+answers something other than text adds nothing, and each kind of fault is logged once
+per endpoint. Texts are joined in module-name order.
 
 Floors (`Floors`): each after-tool row's floor function is read at each `ready` and after
 each call of its row's listener, on whatever event, bounded by `after_tool.wait_ms`. A
 floor that raises, overruns or answers something other than an int reads 0, logged once
 per endpoint. While one read of a row is still running inside its bound a second one
-shares it; one running past its bound reads 0 and starts no other thread. A row with no
-floor reads 0, which means "always call". A harness that gates the main loop's calls by
-the floors is told each time a value changes.
+shares it; one running past its bound reads 0 and starts no other thread. A `ready` whose
+source is `compact` or `clear` (`CYCLE_READY_SOURCES`) is the exception: it always begins
+a read of its own, carrying that event, even while another read runs, so the floor
+function sees it, and the row reads 0 until that read answers. A row keeps the value of
+the newest read begun for it: an older read that finishes later never overwrites it. A
+row with no floor reads 0, which means "always call". A harness that gates the main
+loop's calls by the floors is told each time a value changes.
 """
 
 from __future__ import annotations
@@ -121,7 +132,7 @@ from pathlib import Path
 
 from moxi import names
 
-from .results import SessionEvent
+from .results import Fired, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
 
@@ -129,7 +140,7 @@ log = logging.getLogger("moxi.turns.listeners")
 GROUP = "moxi.turns.listeners"
 #: The events a listener may name.
 EVENTS = ("ready", "start", "prompt", "turn", "gone", "after-tool", "usage", "codex_limits",
-          "load")
+          "load", "invocation")
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
@@ -484,14 +495,15 @@ def start_total(registry: Registry, harness: str) -> int:
 class StartEntry:
     """One entry of a start plan.
 
-    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what the entry
-    holds when every entry before it fills its own: the total split equally as the start
-    does it, the first entry taking the remainder and each later one giving up the
-    two-character separator before it. It is a floor, not a promise: an earlier entry
-    that answers short passes its room on. `size` is a file's present length in
-    characters, read up to the total (a longer file reads as the total; one that cannot
-    be read now as 0), and None for a listener or run entry, whose length is known only by
-    running it.
+    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what
+    the entry holds when every entry before it fills its own: the total split equally as
+    the start does it, the first entry taking the remainder and each later one giving up
+    the two-character separator before it. It is a floor, not a promise: an earlier entry
+    that answers short passes its room on, and an entry with nothing to say takes no room,
+    so the entries that answer split the total among fewer. `size` is a file's present
+    length in characters, read up to the total (a longer file reads as the total; one that
+    cannot be read now as 0), and None for a listener or run entry, whose length is known
+    only by running it.
     """
 
     name: str
@@ -521,9 +533,9 @@ class StartPlan:
 def start_plan(harness: str, env=None) -> StartPlan:
     """The start plan of a session of `harness` in the environment `env` (this process's
     when None): the start list from turns' config there and the listener group installed
-    here, each entry's nominal share of the total, and a file entry's present size. A read
-    only: it runs no listener and opens no endpoint. Raises `ValueError` for a harness
-    turns does not know."""
+    here, each entry's nominal share of the total (what it holds when every entry answers),
+    and a file entry's present size. A read only: it runs no listener and opens no
+    endpoint. Raises `ValueError` for a harness turns does not know."""
     from moxi import modules
 
     if harness not in START_CEILINGS:
@@ -608,19 +620,18 @@ def cut(text: str, holds: int, entry: str) -> str:
 
 
 def share_out(answers: list[tuple[str, str | None]], total: int) -> str | None:
-    """Join the entries' answers, in list order, within `total` characters. Each entry
-    holds an equal share plus what the entries before it left; the separator between two
-    answers comes out of the later one's."""
-    if not answers:
+    """Join the entries' answers, in list order, within `total` characters. A silent entry
+    (None or empty) takes no room: each entry that answered holds an equal share of the
+    total, taken over the answering entries alone, plus what the answers before it left;
+    the separator between two answers comes out of the later one's."""
+    answered = [(entry, text) for entry, text in answers if text]
+    if not answered:
         return None
-    share = total // len(answers)
-    carry = total - share * len(answers)
+    share = total // len(answered)
+    carry = total - share * len(answered)
     parts: list[str] = []
-    for entry, text in answers:
+    for entry, text in answered:
         holds = share + carry
-        if not text:
-            carry = holds
-            continue
         if parts:
             holds -= len(JOIN)
         kept = cut(text, max(0, holds), entry)
@@ -663,6 +674,31 @@ def ask(registry: Registry, event: SessionEvent, wait_s: float, *,
     texts = [t for t in (_text(ls, event, answers[i], done=done[i], wait_s=wait_s)
                          for i, ls in enumerate(chosen)) if t]
     return JOIN.join(texts) if texts else None
+
+
+def ask_prompt(registry: Registry, event: SessionEvent, wait_s: float, *,
+               after: After | None = None) -> tuple[str | None, list[Fired]]:
+    """Ask the `prompt` rows, as `ask` does, and also read the children they fired: a row
+    may answer text, a `Fired`, or a list of both. Returns the texts joined in
+    module-name order, or None, and every `Fired` in that order."""
+    chosen = registry.naming(event.event)
+    if not chosen:
+        return None, []
+    answers, done, threads = _launch(chosen, event, after)
+    _join(threads, wait_s)
+    texts: list[str] = []
+    fired: list[Fired] = []
+    for i, ls in enumerate(chosen):
+        items = answers[i] if done[i] and isinstance(answers[i], (list, tuple)) \
+            else [answers[i]]
+        for item in items:
+            if done[i] and isinstance(item, Fired):
+                fired.append(item)
+                continue
+            text = _text(ls, event, item, done=done[i], wait_s=wait_s)
+            if text:
+                texts.append(text)
+    return (JOIN.join(texts) if texts else None), fired
 
 
 def _start(registry: Registry, event: SessionEvent, wait_s: float,
@@ -954,7 +990,8 @@ class AfterTool:
         job = next(self._jobs)
         lane.running[job] = deadline
         future: concurrent.futures.Future = concurrent.futures.Future()
-        lane.jobs.put((job, listener, replace(event, env=dict(event.env)), future))
+        lane.jobs.put((job, listener, replace(event, env=dict(event.env), deadline=deadline),
+                       future))
         if lane.idle == 0 and lane.threads < AFTER_WORKERS:
             lane.threads += 1
             lane.idle += 1
@@ -1006,6 +1043,12 @@ class AfterTool:
             self._cond.notify_all()
 
 
+#: The sources of a `ready` that always begin a floor read of their own: a compaction or a
+#: clear can change what a floor function answers, and a read already running for an
+#: earlier call began before it.
+CYCLE_READY_SOURCES = ("compact", "clear")
+
+
 class _Read:
     """One floor read in flight: its thread, its bound and, once done, its value."""
 
@@ -1047,29 +1090,36 @@ class Floors:
         rid = self._by_listener.get(id(listener))
         if rid is None:
             return
-        read = self._begin(rid, event)
-        self._set({rid: self._finish(rid, read)})
+        read, late = self._begin(rid, event)
+        self._set({rid: (read, self._finish(rid, read, late=late))})
 
     def refresh(self, event: SessionEvent) -> None:
         """Read every floor again (a `ready`), together, under one bound."""
         reads = {rid: self._begin(rid, event) for rid in self._by_listener.values()}
         if reads:
-            self._set({rid: self._finish(rid, read) for rid, read in reads.items()})
+            self._set({rid: (read, self._finish(rid, read, late=late))
+                       for rid, (read, late) in reads.items()})
 
-    def _begin(self, rid: str, event: SessionEvent) -> _Read | None:
-        """The read of `rid` to wait for: the one already running inside its bound, else
-        a new one; None when one runs past its bound (it reads 0)."""
+    def _begin(self, rid: str, event: SessionEvent) -> tuple[_Read, bool]:
+        """The read of `rid` to wait for, and whether it already runs past its bound (it
+        then reads 0): the one already running inside its bound, else a new one. A
+        `compact` or `clear` `ready` always begins a new one, and the row reads 0 until
+        it answers."""
         now = self._clock()
+        own = (event.event == "ready"
+               and getattr(event, "source", None) in CYCLE_READY_SOURCES)
         with self._lock:
             running = self._reads.get(rid)
-            if running is not None and not running.done.is_set():
-                return running if running.deadline > now else None
+            if not own and running is not None and not running.done.is_set():
+                return running, running.deadline <= now
             read = self._reads[rid] = _Read(now + self.wait_s)
+        if own:
+            self._set({rid: (read, 0)})
         listener = self.rows[rid]
         threading.Thread(target=self._read, args=(rid, listener, replace(
             event, env=dict(event.env)), read), daemon=True,
             name=f"turns-floor-{listener.module}").start()
-        return read
+        return read, False
 
     def _read(self, rid: str, listener: Listener, event: SessionEvent, read: _Read) -> None:
         try:
@@ -1083,8 +1133,8 @@ class Floors:
         read.value = max(0, value)
         read.done.set()
 
-    def _finish(self, rid: str, read: _Read | None) -> int:
-        if read is None:
+    def _finish(self, rid: str, read: _Read, *, late: bool) -> int:
+        if late:
             self._say(rid, "late", "is still running from an earlier read")
             return 0
         if not read.done.wait(max(0.0, read.deadline - self._clock())):
@@ -1092,8 +1142,12 @@ class Floors:
             return 0
         return read.value
 
-    def _set(self, new: dict[str, int]) -> None:
+    def _set(self, new: dict[str, tuple[_Read, int]]) -> None:
+        """Take each row's value from its read, unless a newer read has begun for the row
+        since."""
         with self._lock:
+            new = {rid: value for rid, (read, value) in new.items()
+                   if self._reads.get(rid) is read}
             changed = builtins.any(self._values.get(rid) != v for rid, v in new.items())
             self._values.update(new)
             if changed and self._send is not None:
@@ -1114,4 +1168,5 @@ __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "Listener",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
-           "share_out", "ask", "after_rows", "AfterTool", "Floors", "prompt_wait_ms"]
+           "share_out", "ask", "after_rows", "AfterTool", "Floors", "CYCLE_READY_SOURCES",
+           "prompt_wait_ms"]

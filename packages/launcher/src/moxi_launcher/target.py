@@ -8,7 +8,7 @@ this one way, from the launch log and turns:
 
 1. `store.resolve` gives the launch row holding the id, with the id it was last known by.
    No row: the id's live session resolves by its process (below), else refused
-   `not-launched`.
+   `not-launched`. `resolve_launch` also accepts a launch's request id.
 2. The claim: the turns endpoint that claimed the launch. A row no endpoint claimed is
    refused `unclaimed`: turns never saw its session.
 3. turns' `find(session_id=<the newest id>)` gives the live session, or None, and then the
@@ -103,7 +103,8 @@ class Unclaimed(catalog.Refused):
         super().__init__(None, f"launch {request_id} was never claimed by a turns endpoint; "
                                "turns never saw its session",
                          "a launch made without turns, or one whose session never started, "
-                         "can't be acted on")
+                         "can't be acted on by the launcher; send this, with its session "
+                         "id, to the launcher's owner rather than waking the session")
 
 
 class Changed(catalog.Refused):
@@ -128,7 +129,9 @@ class Changed(catalog.Refused):
         else:
             problem = (f"launch {request_id} was claimed by endpoint {claimed}, but its "
                        f"session is served by {serving or 'an endpoint that names no process'}")
-            hint = "the session is not the one the launcher started; nothing was done"
+            hint = ("the session is not the one the launcher started, so the launcher can't "
+                    "act on it; nothing was done. Send this, with its session id, to the "
+                    "launcher's owner; don't wake the session")
         super().__init__(None, problem, hint)
 
 
@@ -151,7 +154,8 @@ class TurnsFailed(catalog.Refused):
     def __init__(self, error: BaseException):
         self.error = error
         super().__init__(None, f"turns could not be asked for the session: {error}",
-                         "check `moxi doctor`, then try again")
+                         "check `moxi doctor`, then try again; if it repeats, send this "
+                         "and `moxi doctor`'s output to the launcher's owner")
 
 
 @dataclass
@@ -260,6 +264,23 @@ def resolve(conn: sqlite3.Connection, session_id: str, *,
         return by_process(conn, session)
     finally:
         session.close()
+
+
+def resolve_launch(conn: sqlite3.Connection, given: str, *,
+                   turns: Any | None = None) -> store.LaunchRow | None:
+    """The launch `given` names: a session id as `resolve` finds it, else a request id
+    (`store.get`), with `newest_session_id` the id it was last known by, None when it
+    has none (a plain harness's launch, or a Codex launch that never learned one).
+    None when neither names a launch."""
+    row = resolve(conn, given, turns=turns)
+    if row is not None:
+        return row
+    row = store.get(conn, given)
+    if row is None:
+        return None
+    known = store.session_ids(conn, row.request_id)
+    return dataclasses.replace(row, newest_session_id=known[-1][0] if known
+                               else row.session_id)
 
 
 def by_process(conn: sqlite3.Connection, session: Any) -> store.LaunchRow | None:
@@ -386,4 +407,4 @@ def _turns() -> Any:
 
 __all__ = ["SESSION_ID_SHAPE", "Changed", "NoTurns", "NotLaunched", "Target", "TurnsFailed",
            "Unclaimed", "by_process", "caller", "check_claim", "claims", "find", "replaces",
-           "resolve", "session_id_shaped"]
+           "resolve", "resolve_launch", "session_id_shaped"]

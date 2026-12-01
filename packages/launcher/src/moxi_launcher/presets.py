@@ -5,7 +5,10 @@ The file is `CONFIG/presets.toml` (`moxi.paths.Layout("launcher").config_dir()`)
 place by `moxi.config` and edited by the user. Moxi ships no presets. Its `[defaults]` is
 also written one key at a time, keeping every other byte, by `moxi config set launcher
 defaults.<row>` and `unset`, which the Settings page runs: the table hook in `defaults.py`
-checks each change by the rules here. Nothing else writes the file.
+checks each change by the rules here. A seat or project preset is written whole by
+`save` and taken out by `remove`, which `moxi launcher presets set` and `remove` and the
+page's `/api/preset` and `/api/preset-remove` run, each keeping every other byte. Nothing
+else writes the file.
 
     [defaults]                 # the user's per-row defaults; posture rows live here
     permission_mode = "bypassPermissions"
@@ -25,9 +28,10 @@ Every key of a seat or project preset is a row of the preset's harness or a laun
 is a launcher row or a row of any harness, and applies to launches of the harnesses that
 have it; `takes_policy_directors` is refused there by name (`PER_SEAT`), since it is
 one seat's choice. A seat's standing text is `instructions` or `instructions_file`, never
-both. A preset names at most one place: `cwd`, `project`, `scratch` or (a seat's)
-`home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a path; any other is
-a project key.
+both. A preset names at most one place: `cwd`, `project`, `scratch`, `inbox` or (a
+seat's) `home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a path; any
+other is a project key. `inbox` is a new notes inbox one-off's slug: the launch starts in
+notes' folder for it, made at launch.
 
 Resolving one launch. Each row's value is, each later one winning: the catalog's shipped
 default; `[defaults]`; the one preset named, if any; the flags typed. A launch names at
@@ -53,7 +57,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from moxi import exit as codes
-from moxi import modules
+from moxi import files, modules, place
 from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
@@ -72,7 +76,9 @@ CONFIG = "config"
 #: The texts a launch takes inline or from a file: the pairs of rows that spell each.
 TWO_SPELLINGS = (("brief", "brief_file"), ("instructions", "instructions_file"))
 #: The rows (and the seat's `home`) that name where a session starts; a layer names one.
-PLACE = ("cwd", "project", "scratch", HOME)
+PLACE = ("cwd", "project", "scratch", "inbox", HOME)
+#: The catalog rows of `PLACE`: every place but a seat's `home`.
+PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 #: The launcher's share of Codex's start context, in characters. A Codex seat whose
 #: identity block and instructions pass it is warned about at check. turns gives the
 #: modules that answer at a Codex session's start 9000 characters between them, an even
@@ -94,6 +100,10 @@ POSTURES = ("operator", "go")
 WITH = "with:"
 
 SHIPPED, DEFAULTS, PRESET, TYPED = "shipped", "defaults", "preset", "typed"
+#: How `--leave-out` names a child preset to take out (`moxi_launcher.children`).
+CHILD_PREFIX = "child."
+#: The source of a row filled by the launcher itself (a project preset's name sequence).
+FILLED = "filled"
 #: The source of a row the launch leaves out: it holds its shipped default.
 LEFT_OUT = "left-out"
 
@@ -114,6 +124,18 @@ read = "use"
 type = "table"
 default = {}
 doc = "The project presets, one table each: where a session works."
+read = "use"
+
+[child]
+type = "table"
+default = {}
+doc = "The child presets, one table each: a session another session launches."
+read = "use"
+
+[rotation]
+type = "table"
+default = {}
+doc = "The run queue's rotation entries, one table each: a harness that takes queued work, and on what terms."
 read = "use"
 """
 
@@ -227,6 +249,10 @@ class Preset:
     kind: str
     name: str
     values: Mapping[str, object]
+    #: Its nested child tables (`[<kind>.<name>.child.NAME]`), name to keys: the children
+    #: it turns on (`moxi_launcher.children`). They are no rows, so `values` leaves them
+    #: out.
+    children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
 
     @property
     def where(self) -> str:
@@ -246,6 +272,13 @@ class Presets:
     defaults: Mapping[str, object]
     seats: Mapping[str, Preset]
     projects: Mapping[str, Preset]
+    #: The user's child presets (`[child.NAME]`), name to keys.
+    children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    #: `[defaults.child.NAME]`, name to keys: children on for every launch.
+    default_children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    #: The run queue's rotation entries, `name: values`, in the file's order; checked by
+    #: `rotation`, not here.
+    rotation: Mapping[str, Mapping[str, object]] = MappingProxyType({})
 
     def table(self, kind: str) -> Mapping[str, Preset]:
         if kind not in KINDS:
@@ -313,7 +346,9 @@ def read(file: str | os.PathLike | None = None, *,
          env: Mapping[str, str] | None = None) -> Presets:
     """Read the presets file (`file`, else `path(env)`) in place. Raises
     `moxi.config.ConfigError` naming the file when it is not TOML, holds a table other
-    than `[defaults]`, `[seat.*]` and `[project.*]`, or a preset that is not a table."""
+    than `[defaults]`, `[seat.*]`, `[project.*]`, `[child.*]` and `[rotation.*]`, or a
+    preset, child preset or rotation entry that is not a table."""
+    from . import children
     where = Path(file) if file is not None else path(env)
     settings = load_config(MODULE, schema(), env=env, path=where)
     tables = {}
@@ -324,10 +359,46 @@ def read(file: str | os.PathLike | None = None, *,
                 raise ConfigError(where, f"{kind}.{name}", "is a value, not a preset's "
                                   "table", f"write it as [{kind}.{name}] with its keys "
                                   "under it")
-            out[name] = Preset(kind, name, MappingProxyType(dict(values)))
+            own = {k: v for k, v in values.items() if k != children.TABLE}
+            out[name] = Preset(kind, name, MappingProxyType(own),
+                               MappingProxyType(_child_tables(where, f"{kind}.{name}",
+                                                              values)))
         tables[kind] = MappingProxyType(out)
-    return Presets(where, MappingProxyType(dict(settings["defaults"])), tables["seat"],
-                   tables["project"])
+    defaults = dict(settings["defaults"])
+    nested = _child_tables(where, "defaults", defaults)
+    defaults.pop(children.TABLE, None)
+    saved = {}
+    for name, values in settings[children.TABLE].items():
+        if not isinstance(values, dict):
+            raise ConfigError(where, f"child.{name}", "is a value, not a child preset's "
+                              "table", f"write it as [child.{name}] with its keys under it")
+        saved[name] = MappingProxyType(dict(values))
+    rotation = {}
+    for name, values in settings["rotation"].items():
+        if not isinstance(values, dict):
+            raise ConfigError(where, f"rotation.{name}", "is a value, not a rotation "
+                              "entry's table", f"write it as [rotation.{name}] with its "
+                              "keys under it")
+        rotation[name] = MappingProxyType(dict(values))
+    return Presets(
+        where, MappingProxyType(defaults), tables["seat"], tables["project"],
+        children=MappingProxyType(saved), default_children=MappingProxyType(nested),
+        rotation=MappingProxyType(rotation))
+
+
+def _child_tables(where: Path, at: str, values: Mapping[str, object]
+                  ) -> dict[str, Mapping[str, object]]:
+    """A table's nested `child` tables, name to keys. Raises `ConfigError` for a `child`
+    key that is not a table of tables."""
+    from . import children
+
+    held = values.get(children.TABLE)
+    if held is None:
+        return {}
+    if not isinstance(held, dict) or not all(isinstance(v, dict) for v in held.values()):
+        raise ConfigError(where, f"{at}.child", "is not a table of child tables",
+                          f"write each as [{at}.child.NAME]")
+    return {name: MappingProxyType(dict(v)) for name, v in held.items()}
 
 
 # -- checking -------------------------------------------------------------------------
@@ -383,14 +454,77 @@ def check(file: str | os.PathLike | None = None, *, env: Mapping[str, str] | Non
     # An empty harness is unset, as `resolve` reads it: the shipped default.
     base_harness = defaults.get("harness") or catalog.launcher()["harness"].default
     for preset in found.all():
-        values, more = _check_preset(preset, base_harness, avail)
-        problems += more
-        if not any(p.level == ERROR for p in more):
-            problems += _value_rules(preset, values, defaults, base_harness, avail,
+        problems += _preset_problems(preset, defaults, base_harness, avail, env,
                                      left_out=left_out)
-        if not any(p.level == ERROR for p in more):
-            problems += _check_deep(preset, values, defaults, base_harness, avail, env)
-    return problems
+    return problems + _child_problems(found, base_harness, avail)
+
+
+def _child_problems(found: Presets, base_harness: str, avail) -> list[Problem]:
+    """The child presets of the file checked: each saved one alone, then the children
+    `[defaults]` and each preset turn on, as a launch of that preset resolves them."""
+    from . import children
+
+    if not (found.children or found.default_children
+            or any(p.children for p in found.all())):
+        return []
+    cat = children.Catalogue.of(found.children)
+    out: list[Problem] = []
+    seen: set[str] = set()
+
+    def add(where: str, exc: children.ChildRefused) -> None:
+        # One problem once: a `[defaults]` child's is not told again for each preset.
+        if str(exc) not in seen:
+            seen.add(str(exc))
+            out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code))
+
+    def conditions(name: str) -> bool:
+        return catalog.CONDITIONS[name](base_harness) is None
+
+    for name in found.children:
+        try:
+            saved = cat.resolved(name)
+            children.check_child(name, saved.values, base_harness, available=avail,
+                                 conditions=conditions, origin=saved.origin)
+        except children.ChildRefused as exc:
+            add(f"child.{name}", exc)
+    for where, nested_preset, harness in (
+            [("defaults", {}, base_harness)]
+            + [(p.where, dict(p.children), str(p.values.get("harness") or base_harness))
+               for p in found.all()]):
+        try:
+            children.resolve_on(cat, harness=harness, defaults=found.default_children,
+                                preset=nested_preset, available=avail,
+                                conditions=conditions)
+        except children.ChildRefused as exc:
+            add(where, exc)
+    return out
+
+
+def check_preset(preset: Preset, *, defaults: Mapping[str, object] | None = None,
+                 env: Mapping[str, str] | None = None,
+                 available: Callable[[str], bool] | None = None) -> list[Problem]:
+    """One preset checked as `check` checks each, over `defaults` (the file's
+    `[defaults]` as read): its own problems, errors and warnings, in file order. A save
+    checks the table it would write with this."""
+    avail = _avail(available)
+    checked, found = _check_defaults(defaults or {}, avail)
+    left_out = frozenset(p.key for p in found if p.code == RETIRED)
+    base_harness = checked.get("harness") or catalog.launcher()["harness"].default
+    return _preset_problems(preset, checked, base_harness, avail, env, left_out=left_out)
+
+
+def _preset_problems(preset: Preset, defaults: Mapping[str, object], base_harness: str,
+                     avail, env, *, left_out: frozenset[str] = frozenset()) -> list[Problem]:
+    """One preset's problems over `defaults` as checked: its keys, then, when none of
+    them is an error, the rules between rows and the checks that read more than the
+    file, each run whatever the other finds. `left_out` names the retired rows of
+    `[defaults]` (`_value_rules`)."""
+    values, problems = _check_preset(preset, base_harness, avail)
+    if any(p.level == ERROR for p in problems):
+        return problems
+    return (problems + _value_rules(preset, values, defaults, base_harness, avail,
+                                    left_out=left_out)
+            + _check_deep(preset, values, defaults, base_harness, avail, env))
 
 
 def _value_rules(preset: Preset, values: Mapping[str, object],
@@ -488,8 +622,10 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     `_value_rules` lays them, each keyed by the row its rule names; and, for a relaunch
     those rules let through, the first item of the self-relaunch test that needs no
     launch folder (`selfrecycle.missing`), keyed `recycle_at_limit`. The handoff folder's
-    item needs the launch's folder, so the launch tells it. One met on every harness says
-    "a launch with no preset"; one met on some names the harness."""
+    item needs the launch's folder, so the launch tells it. A harness that is not offered
+    the key (its catalog's `links` leave the row's module out) leaves it out of its
+    launches, so meets nothing. One met on every harness offered the key says "a launch
+    with no preset"; one met on some names the harness."""
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
@@ -501,7 +637,8 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
             met.setdefault((found.key, True, found.problem, found.hint, found.code),
                            []).append(harness)
             continue
-        if defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch"):
+        if (defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch")
+                or RECYCLE_AT_LIMIT not in catalog.offered(harness, avail)):
             continue
         target = str(defaults.get("target") or catalog.launcher()["target"].default)
         missing = selfrecycle.missing(
@@ -513,7 +650,8 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
                             "relaunch-" + missing.item), []).append(harness)
     out = []
     for (key, is_refused, problem, hint, code), harnesses in met.items():
-        who = ("a launch with no preset" if len(harnesses) == len(catalog.HARNESSES)
+        takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        who = ("a launch with no preset" if len(harnesses) == len(takers)
                else f"a {harnesses[0].capitalize()} launch with no preset")
         words = (f"{who} is refused: {problem}" if is_refused else
                  f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
@@ -550,9 +688,12 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                 break
             values[key] = _checked(row, value)
         if problem is None and key in values:
-            # A default reaches every launch of each harness that takes the row.
+            # A default reaches every launch of each harness that takes the row; a
+            # harness that passes nothing on leaves `extra_flags` out of its launches.
             problem = _passed_on_problem(where, key, values[key],
-                                         catalog.HARNESSES if key == catalog.EXTRA
+                                         [h for h in catalog.HARNESSES
+                                          if catalog.passes_on(h)]
+                                         if key == catalog.EXTRA
                                          else [h for h in catalog.HARNESSES
                                                if key in catalog.load(h)])
         if problem is not None:
@@ -575,7 +716,7 @@ def _passed_on_problem(where: str, key: str, value: object,
                 catalog.refuse_passthrough(harness, value)
             elif key == CONFIG:
                 catalog.refuse_posture_keys(harness, value)
-        except Owned as exc:
+        except (Owned, catalog.NoPassthrough) as exc:
             return Problem.of(where, key, exc)
     return None
 
@@ -635,6 +776,12 @@ def _check_preset(preset: Preset, base_harness: str, avail,
         problems.append(Problem(where, "identity", "identity is ignored without comms",
                                 "install moxi-comms, or leave identity out",
                                 "needs-module", WARNING))
+    elif preset.kind == "project" and values.get("identity") and avail("comms"):
+        problems.append(Problem(
+            where, "identity",
+            "identity turns off this project preset's agent name sequence",
+            "leave identity out to take the next free name, or use a seat preset",
+            "turns-off-sequence", WARNING))
     return values, problems
 
 
@@ -787,16 +934,566 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
 
 
 def _codex_start_size(values, defaults, root, text, avail, env) -> int:
-    from .compose.common import identity_block
+    from .compose.common import identity_block, launch_lines, seat_text
 
     posture = values.get("posture") or defaults.get("posture") or ""
     identity = values.get("identity") if avail("comms") else None
     block = identity_block(
-        session_id="00000000-0000-0000-0000-000000000000", cwd=str(root or os.getcwd()),
-        posture=str(posture), project_key=_project_key_of(values), identity=identity,
-        scope=values.get("scope") if identity else None,
+        cwd=str(root or os.getcwd()), project_key=_project_key_of(values),
+        identity=identity, scope=values.get("scope") if identity else None,
         handoff_dir=Layout(MODULE).data_dir(env) / "handoffs", agent_role=None)
-    return len(block) + 2 + len(text.strip())
+    launch = launch_lines(session_id="00000000-0000-0000-0000-000000000000",
+                          posture=str(posture))
+    return len(seat_text(block, text, launch))
+
+
+# -- writing a preset -----------------------------------------------------------------
+
+#: The rows whose text a preset may write inline. The page is never sent that text, so
+#: a save keeps it byte for byte unless the save sets or clears the row.
+INLINE_TEXT = ("brief", "instructions")
+#: A value in a save's `was` that says only that the row was there: the page reads
+#: some rows' names but can't send their values back.
+UNSPELLED = object()
+#: The text a bool row takes, as the command line reads it.
+_TRUE = ("true", "yes", "on", "1")
+_FALSE = ("false", "no", "off", "0")
+
+
+class PresetChanged(Refused):
+    """A save or a remove whose table in the file differs from the one the caller read
+    (`was`), or is gone from it. `rows` names the rows that differ."""
+
+    code = "preset-changed"
+    exit_code = codes.TEMPFAIL
+
+    def __init__(self, where: str, rows: Sequence[str], *, gone: bool = False):
+        self.rows = tuple(rows)
+        if gone:
+            what = f"{where} is no longer in the presets file"
+        else:
+            verb = "differs" if len(self.rows) == 1 else "differ"
+            what = (f"{where} has changed in the presets file since it was read: "
+                    f"{', '.join(self.rows)} {verb}")
+        super().__init__(None, what, "reopen it, which reads it as the file holds it now, "
+                                     "and save again")
+
+
+class PresetExists(Refused):
+    """A new preset, or a rename, takes a name its kind already holds."""
+
+    code = "preset-exists"
+
+    def __init__(self, kind: str, name: str):
+        what = "seat" if kind == "seat" else "project preset"
+        super().__init__(None, f"a {what} named {name!r} already exists",
+                         "pick another name, or edit that one")
+
+
+class DottedPreset(Refused):
+    """A rename of a preset the file writes as dotted keys (`seat.NAME.model = ...`, or
+    `NAME.model = ...` under `[seat]`, or `seat.NAME = {...}`), or the clearing of its
+    every row when that would take it out of the file: neither can be done in its
+    place."""
+
+    code = "dotted-preset"
+
+    def __init__(self, where: str, what: str):
+        super().__init__(None, f"{where} is written with dotted keys, not as a [{where}] "
+                               f"table, so it can't be {what} in its place",
+                         f"write it as a [{where}] table, then save again")
+
+
+class Unsaved(Refused):
+    """A save whose table fails its check at level `error`: nothing is written.
+    `problems` is every problem the table meets; it refuses, and exits, as the first
+    error does."""
+
+    def __init__(self, problems: Sequence[Problem]):
+        self.problems = tuple(problems)
+        first = next(p for p in self.problems if p.level == ERROR)
+        self.code, self.exit_code = first.code, first.exit_code
+        super().__init__(first.key, f"{first.where}: {first.problem}", first.hint)
+
+
+class PresetsBusy(Refused):
+    """The presets file's lock stayed held past the wait."""
+
+    code = "busy"
+    exit_code = codes.TEMPFAIL
+
+    def __init__(self, holder: int | None):
+        who = f"pid {holder}" if holder else "another process"
+        super().__init__(None, f"the presets file is locked by {who}",
+                         "try again in a moment")
+
+
+@dataclass(frozen=True)
+class Saved:
+    """What a save left: the preset as the file now holds it, whether the file changed,
+    whether the save made it (`is_new`), and the warnings the preset meets."""
+
+    preset: Preset
+    changed: bool
+    warnings: tuple[Problem, ...] = ()
+    is_new: bool = False
+
+
+class _Unchanged(Exception):
+    """Raised inside the edit block when a save would change nothing."""
+
+
+def save(kind: str, name: str, values: Mapping[str, object],
+         cleared: Sequence[str] = (), was: Mapping[str, object] | None = None, *,
+         create: bool = False, old_name: str | None = None,
+         start_from: str | None = None, env: Mapping[str, str] | None = None,
+         available: Callable[[str], bool] | None = None) -> Saved:
+    """Write the `[<kind>.<name>]` table: the rows in `values` set, the rows in `cleared`
+    removed with their lines, every other key the table holds kept as it is, an inline
+    brief or instructions among them, byte for byte. A preset holds only the rows set in
+    it: nothing from `[defaults]` or the shipped values is copied in, and a value the
+    same as the layers under it is written all the same.
+
+    A value given as text is read as its row's type, as the command line reads it; a list
+    goes as it is. An empty value (None, "" or []) is refused: a row cleared is named in
+    `cleared`. `create` asks for a new preset, refused `preset-exists` when the name is
+    taken; it starts with no rows set, or with `start_from`'s own keys (`seat.NAME` or
+    `project.NAME`), copied as that table writes them. Without `create`, a preset the
+    file lacks is made, as `moxi launcher presets set` does. `old_name` renames: the
+    table is renamed in its place and changed in the same locked edit, refused
+    `preset-exists` when the new name is taken.
+
+    `was` is the table as the caller read it (spelled as `/api/presets` spells it, or
+    typed); when given, a table in the file that differs from it, or is gone, refuses
+    `preset-changed` naming the rows that differ. An inline brief or instructions, and a
+    row `was` gives as `UNSPELLED`, is compared by whether it is there, since its text is
+    never sent.
+
+    A preset the file writes as dotted keys (`seat.NAME.model = ...`, or `NAME.model =
+    ...` under `[seat]`) is edited as those keys, in their place: a new key goes beside
+    the preset's first key, written the same way. Renaming one, or clearing its every
+    row when that would take it out of the file, is refused `dotted-preset`, since it
+    can't be done in its place; Start from copies its keys into the new table.
+
+    The new table is checked as `check` checks a preset; an error refuses the save
+    (`Unsaved`) and nothing is written; the warnings come back. The write is one
+    `moxi.files.edit_toml` block under `presets.toml.lock`, which reads the file again
+    inside the lock and keeps every other byte: a changed key keeps its place and
+    comment, a new key goes after the table's last key, a new preset goes at the file's
+    end, and a save that changes nothing writes nothing. Raises `Refused` for a refusal,
+    `PresetsBusy` for a lock held past its wait, and `ConfigError` for a file that is
+    not TOML or holds what `read` refuses."""
+    _known_kind(kind)
+    avail = _avail(available)
+    cleared = list(dict.fromkeys(cleared))
+    _given_ok(values, cleared)
+    source = name if old_name is None else old_name
+    renamed = source != name
+    if create and (was is not None or renamed):
+        raise BadValue(None, "a new preset is read from nothing and renames nothing",
+                       "drop was and old_name, or save without create")
+    if start_from is not None and not create:
+        raise BadValue(None, "start from goes with a new preset only",
+                       "save it with create, or drop start from")
+    file = path(env)
+    entered = False
+    kept: list = []
+    try:
+        with files.edit_toml(file) as doc:
+            entered = True
+            found = read(file, env=env)
+            table = found.table(kind)
+            held = None if create else table.get(source)
+            if (create or renamed) and name in table:
+                raise PresetExists(kind, name)
+            if held is None and was is not None:
+                raise PresetChanged(f"{kind}.{source}", list(was), gone=True)
+            if held is None and renamed:
+                raise UnknownPreset(kind, source)
+            if held is not None and was is not None:
+                differ = _differ(held.values, was, _harness_of(held.values, found))
+                if differ:
+                    raise PresetChanged(held.where, differ)
+            origin = _start(found, start_from) if start_from is not None else held
+            base = dict(origin.values) if origin is not None else {}
+            harness = _harness_of({**base, **values}, found, cleared)
+            new = {key: value for key, value in base.items() if key not in cleared}
+            typed = {key: _typed_value(kind, harness, key, value)
+                     for key, value in values.items()}
+            new.update(typed)
+            preset = Preset(kind, name, MappingProxyType(new))
+            problems = check_preset(preset, defaults=found.defaults, env=env,
+                                    available=avail)
+            if any(problem.level == ERROR for problem in problems):
+                raise Unsaved(problems)
+            kept[:] = [preset, problems, held is None]
+            if held is not None and not renamed and _same_table(held.values, new):
+                raise _Unchanged
+            if held is not None:
+                _edit_table(doc, kind, source, name, held.values, typed, cleared)
+            else:
+                _add_table(doc, kind, name, origin, typed, cleared)
+    except _Unchanged:
+        return Saved(kept[0], changed=False, warnings=tuple(kept[1]), is_new=False)
+    except files.LockTimeout as exc:
+        raise PresetsBusy(exc.holder) from None
+    except ValueError as exc:
+        if entered:
+            raise
+        raise ConfigError(file, None, f"is not valid TOML ({exc})",
+                          "correct the file's TOML syntax") from None
+    return Saved(kept[0], changed=True, warnings=tuple(kept[1]), is_new=kept[2])
+
+
+def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
+           env: Mapping[str, str] | None = None) -> Preset:
+    """Take the `[<kind>.<name>]` table out of the file whole, keeping every other byte,
+    and return the preset as it was. The comments under its last key stay where they
+    were, since they sit above the next table's header; a preset written as dotted keys
+    goes with its key lines, every comment between them kept. `was`, when given, refuses
+    `preset-changed` as `save` does. A preset the file lacks refuses `no-preset`. The
+    edit, the lock and the errors are `save`'s."""
+    _known_kind(kind)
+    file = path(env)
+    entered = False
+    try:
+        with files.edit_toml(file) as doc:
+            entered = True
+            found = read(file, env=env)
+            held = found.table(kind).get(name)
+            if held is None and was is not None:
+                raise PresetChanged(f"{kind}.{name}", list(was), gone=True)
+            if held is None:
+                raise UnknownPreset(kind, name)
+            if was is not None:
+                differ = _differ(held.values, was, _harness_of(held.values, found))
+                if differ:
+                    raise PresetChanged(held.where, differ)
+            _drop_table(doc, kind, name)
+    except files.LockTimeout as exc:
+        raise PresetsBusy(exc.holder) from None
+    except ValueError as exc:
+        if entered:
+            raise
+        raise ConfigError(file, None, f"is not valid TOML ({exc})",
+                          "correct the file's TOML syntax") from None
+    return held
+
+
+def spelling(row: catalog.Row | None, value: object) -> tuple[str | None, list[str] | None]:
+    """`(value, items)`: one value of `row` as the command line spells it, which is how
+    the page is sent a preset's values. A list's items (None for an empty one), any other
+    value's text: `true`/`false`, a number's digits, a string as it is; None for a value
+    that sets nothing (None, "", or a switch with an optional value that is off)."""
+    if isinstance(value, (list, tuple)):
+        return None, [str(item) for item in value] or None
+    if row is not None and row.optional_value and value is False:
+        return None, None
+    if value is None or value == "":
+        return None, None
+    if isinstance(value, bool):
+        return ("true" if value else "false"), None
+    return str(value), None
+
+
+def _typed_text(row: catalog.Row, value: str) -> object:
+    """`value`, text, read as `row`'s type as the command line reads it: a bool from
+    true or false (yes/no, on/off and 1/0 too), a number from its digits, a list from
+    one TOML list, any other type as the text. A row whose flag takes an optional value
+    reads `true` and `false` as the bare flag on and off. Raises `BadValue`."""
+    import tomllib
+
+    name = row.name
+    if row.optional_value and value in ("true", "false"):
+        return value == "true"
+    if row.type == "bool":
+        word = value.strip().lower()
+        if word in _TRUE + _FALSE:
+            return word in _TRUE
+        raise BadValue(name, f"cannot be {value!r}, which is not a bool",
+                       "give true or false (yes/no, on/off and 1/0 also do)")
+    if row.type in ("int", "float"):
+        what = "an int" if row.type == "int" else "a float"
+        try:
+            return int(value) if row.type == "int" else float(value)
+        except ValueError:
+            raise BadValue(name, f"cannot be {value!r}, which is not {what}",
+                           f"give {what}") from None
+    if row.type == "list":
+        try:
+            return tomllib.loads(f"v = {value}")["v"]
+        except tomllib.TOMLDecodeError:
+            raise BadValue(name, f"cannot be {value!r}, which is not one TOML list",
+                           "give the whole list as one TOML value, such as "
+                           "'[\"a\", \"b\"]'") from None
+    return value
+
+
+def _known_kind(kind: str) -> None:
+    if kind not in KINDS:
+        raise BadValue(None, f"no preset kind is named {kind!r}",
+                       f"give one of {', '.join(KINDS)}")
+
+
+def _given_ok(values: Mapping[str, object], cleared: Sequence[str]) -> None:
+    """Refuse a row both set and cleared, and an empty value."""
+    for key in cleared:
+        if key in values:
+            raise BadValue(key, f"{key} is both set and cleared", "set it or clear it")
+    for key, value in values.items():
+        if value is None or value == "" or value == []:
+            raise BadValue(key, f"{key} is empty, and a preset holds no empty value",
+                           f"clear {key} to leave it to the layers under the preset")
+
+
+def _start(found: Presets, start_from: str) -> Preset:
+    """The preset `start_from` (`seat.NAME` or `project.NAME`) names."""
+    kind, _, name = start_from.partition(".")
+    if kind not in KINDS or not name:
+        raise BadValue(None, f"start from {start_from!r} names no preset",
+                       "write it seat.NAME or project.NAME")
+    return found.get(kind, name)
+
+
+def _harness_of(values: Mapping[str, object], found: Presets,
+                cleared: Sequence[str] = ()) -> str:
+    """The harness a table's rows are read for: its own `harness` (unless cleared), else
+    `[defaults]`', else the shipped one."""
+    own = values.get("harness") if "harness" not in cleared else None
+    for harness in (own, found.defaults.get("harness")):
+        if isinstance(harness, str) and harness:
+            return harness
+    return str(catalog.launcher()["harness"].default)
+
+
+def _row_of(harness: str, key: str) -> catalog.Row | None:
+    if harness in catalog.HARNESSES:
+        return catalog.row(harness, key)
+    return catalog.launcher().rows.get(key)
+
+
+def _typed_value(kind: str, harness: str, key: str, value: object) -> object:
+    """A value as the table writes it: text read as its row's type; anything else, and a
+    key no row of `harness` has (a seat's `home`, or one the check refuses), as given."""
+    row = None if (kind == "seat" and key == HOME) else _row_of(harness, key)
+    if row is None or not isinstance(value, str):
+        return value
+    return _typed_text(row, value)
+
+
+def _differ(held: Mapping[str, object], was: Mapping[str, object],
+            harness: str) -> list[str]:
+    """The rows whose value in the file (`held`) differs from `was`, in file order: one
+    only one of them holds, or whose spellings differ. An inline brief or instructions,
+    and a row `was` gives as `UNSPELLED`, differs only by being there or not."""
+    out = []
+    for key in [*held, *(key for key in was if key not in held)]:
+        if (key in held) != (key in was):
+            out.append(key)
+        elif key not in INLINE_TEXT and was[key] is not UNSPELLED:
+            row = _row_of(harness, key)
+            if spelling(row, held[key]) != spelling(row, was[key]):
+                out.append(key)
+    return out
+
+
+def _same_table(old: Mapping[str, object], new: Mapping[str, object]) -> bool:
+    return old.keys() == new.keys() and all(_same(old[key], new[key]) for key in old)
+
+
+def _same(old: object, new: object) -> bool:
+    return type(old) is type(new) and old == new
+
+
+def _dotted(doc, kind: str, name: str) -> bool:
+    """Whether the document writes `[<kind>.<name>]`, in whole or in part, as dotted keys:
+    `<kind>.<name>.<key> = ...` at the top, or `<name>.<key> = ...` under `[<kind>]`.
+    tomlkit keeps each such line as its own entry, so the preset is edited through the
+    document's view of it, not one entry of a body."""
+    for key, item in doc.body:
+        if key is None or key.key != kind or not hasattr(item, "value"):
+            continue
+        body = getattr(item.value, "body", None)
+        if not isinstance(body, list):
+            continue
+        for child, _ in body:
+            if child is not None and child.key == name and (key.is_dotted()
+                                                            or child.is_dotted()):
+                return True
+    return False
+
+
+def _located(doc, kind: str, name: str):
+    """`(at, container, index)`: where the document's `[<kind>.<name>]` sits, at `index`
+    in the body of the `<kind>` table that holds it, that table being entry `at` of the
+    document's body."""
+    for at, (key, item) in enumerate(doc.body):
+        if key is None or key.is_dotted() or key.key != kind or not hasattr(item, "value"):
+            continue
+        container = item.value
+        for index, (child, _) in enumerate(container.body):
+            if child is not None and child.key == name:
+                return at, container, index
+    raise KeyError(f"{kind}.{name}")
+
+
+def _edit_table(doc, kind: str, source: str, name: str, held: Mapping[str, object],
+                typed: Mapping[str, object], cleared: Sequence[str]) -> None:
+    """Change the table `[<kind>.<source>]` in its place: renamed to `name`, each cleared
+    key removed with its line, each value set that differs from the file's (a key the
+    table holds keeps its place and comment; a new one goes after its last key). A table
+    written as dotted keys is edited through the document's view of it; renaming it, or
+    clearing its every row when that would take it out of the file, refuses
+    `DottedPreset`."""
+    if _dotted(doc, kind, source):
+        where = f"{kind}.{source}"
+        if source != name:
+            raise DottedPreset(where, "renamed")
+        view = doc[kind][source]
+        inline = type(view).__name__ == "InlineTable"
+        if not inline and not typed and all(key in cleared for key in held):
+            raise DottedPreset(where, "left with no rows")
+        for key in cleared:
+            if key in held:
+                del view[key]
+        for key, value in typed.items():
+            if key not in held or not _same(held[key], value):
+                view[key] = value
+        return
+    _, container, index = _located(doc, kind, source)
+    table = container.body[index][1]
+    if source != name:
+        if hasattr(table, "invalidate_display_name"):
+            table.invalidate_display_name()
+        container._replace(source, name, table)
+    for key in cleared:
+        if key in held:
+            del table[key]
+    for key, value in typed.items():
+        if key not in held or not _same(held[key], value):
+            _put_key(table, key, value)
+
+
+def _add_table(doc, kind: str, name: str, origin: Preset | None,
+               typed: Mapping[str, object], cleared: Sequence[str]) -> None:
+    """Write the new table `[<kind>.<name>]` at the file's end: the own keys of `origin`
+    (the preset it starts from) as that table writes them, less those cleared, then the
+    values set."""
+    import copy
+
+    body: dict[str, object] = {}
+    if origin is not None:
+        own = _own_items(doc, origin.kind, origin.name)
+        for key in origin.values:
+            if key not in cleared and key not in typed:
+                body[key] = copy.deepcopy(own.item(key))
+    body.update(typed)
+    tables = [item for key, item in doc.body
+              if key is not None and not key.is_dotted() and key.key == kind]
+    if tables and tables[-1].as_string().lstrip().startswith("{"):
+        tables[-1][name] = body
+    else:
+        doc.append(kind, {name: body})
+
+
+def _own_items(doc, kind: str, name: str):
+    """The tomlkit container of `[<kind>.<name>]`'s own keys, as the file writes them, in
+    whichever form it is written."""
+    if _dotted(doc, kind, name):
+        view = doc[kind][name]
+        held = getattr(view, "_internal_container", None)
+        return view.value if held is None else held
+    _, container, index = _located(doc, kind, name)
+    return container.body[index][1].value
+
+
+def _drop_table(doc, kind: str, name: str) -> None:
+    """Take `[<kind>.<name>]` out of the document. The comments after its last key, with
+    what follows them, stay where they were, since they sit above the next table's
+    header. A `[<kind>.<x>]` table in tomlkit sits in a `<kind>` table that writes no
+    header of its own unless its body holds more than tables, so they go: before the next
+    table of that body, as text ahead of its header; else after the table before it in
+    that body; else, the body holding no other table, in the document's body in place of
+    the `<kind>` table. A table written as dotted keys goes with its key lines, every
+    other line between them kept."""
+    if _dotted(doc, kind, name):
+        del doc[kind][name]
+        return
+    at, container, index = _located(doc, kind, name)
+    owner = doc.body[at][1]
+    tail = _tail(container.body[index][1])
+    container.remove(name)
+    if not tail:
+        return
+    if not getattr(owner, "is_super_table", lambda: False)():
+        _put_back(container, index, tail)
+        return
+    tables = [(i, item) for i, (key, item) in enumerate(container.body)
+              if key is not None and hasattr(item, "trivia")]
+    after = [item for i, item in tables if i > index]
+    before = [item for i, item in tables if i < index]
+    if after:
+        after[0].trivia.indent = ("".join(item.as_string() for _, item in tail)
+                                  + after[0].trivia.indent)
+    elif before:
+        before[-1].value._body.extend(tail)
+    else:
+        doc._remove_at(at)
+        _put_back(doc, at, tail)
+
+
+def _put_back(container, index: int, entries: list) -> None:
+    """Put `entries` (key-less body entries) in place of the empty entry `remove` leaves
+    at `index`, moving the indices of the entries after it."""
+    container._body[index:index + 1] = entries
+    more = len(entries) - 1
+    if not more:
+        return
+    for key, at in list(container._map.items()):
+        if isinstance(at, tuple):
+            container._map[key] = tuple(i + more if i > index else i for i in at)
+        elif at > index:
+            container._map[key] = at + more
+
+
+def _tail(table) -> list:
+    """The entries of a table's body from the first comment after its last key on."""
+    body = getattr(getattr(table, "value", None), "body", None)
+    if not isinstance(body, list):
+        return []
+    last = max((i for i, (key, _) in enumerate(body) if key is not None), default=-1)
+    for i in range(last + 1, len(body)):
+        if type(body[i][1]).__name__ == "Comment":
+            return list(body[i:])
+    return []
+
+
+def _put_key(table, name: str, value: object) -> None:
+    """Set key `name` of a document's table, keeping every other byte: a key the table
+    holds keeps its place and trailing comment; a new key goes straight after the table's
+    last own key, above any sub-table (or straight under its header when it holds none,
+    so it lands above a comment block that follows the table); an inline table is set in
+    place."""
+    if (name in table or table.as_string().lstrip().startswith("{")
+            or not table.value.body):
+        table[name] = value
+        return
+    body = table.value
+    keys = [key for key, item in body.body if _own_key(key, item)]
+    if keys:
+        body._insert_after(keys[-1], name, value)
+    else:
+        body._insert_at(0, name, value)
+
+
+def _own_key(key, item) -> bool:
+    """Whether a body entry of a table is one of its own keys: a key line, dotted or not,
+    and not a `[<table>.<x>]` or `[[<table>.<x>]]` under its own header, which tomlkit
+    keeps in the same body. A new key goes after the last own key, so it never lands
+    inside such a sub-table."""
+    if key is None:
+        return False
+    return key.is_dotted() or type(item).__name__ not in ("Table", "AoT")
 
 
 # -- agent roles ----------------------------------------------------------------------
@@ -832,24 +1529,11 @@ def roles(harness: str, *, cwd: str | os.PathLike | None = None,
 
 
 def _agents_dir(harness: str, env: Mapping[str, str]) -> Path | None:
-    configured = ""
     try:
-        core = load_config("moxi", Schema.from_resource("moxi", "settings.toml"),
-                           env=env)
-        for entry in core["harnesses"]:
-            if isinstance(entry, dict) and entry.get("name") == harness:
-                configured = str(entry.get("agents") or "")
-                break
-    except (ConfigError, OSError, KeyError):
-        configured = ""
-    if configured:
-        return Path(configured).expanduser()
-    if harness == "claude":
-        base = env.get("CLAUDE_CONFIG_DIR")
-        return (Path(base).expanduser() if base else Path.home() / ".claude") / "agents"
-    if harness == "codex":
-        return Path.home() / ".codex" / "agents"
-    return None
+        row = place.harnesses(env=env)[0].get(harness)
+    except (ConfigError, OSError, KeyError, LookupError):
+        return None
+    return None if row is None else row.agents
 
 
 def _front_matter_name(file: Path) -> str | None:
@@ -988,6 +1672,8 @@ class Request:
     off_posture: bool = False
     cwd: str | None = None
     left_out: Sequence[str] = ()
+    #: The child presets `--child` turns on, by name.
+    children: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -998,8 +1684,8 @@ class Resolved:
     harness's, by name, at its resolved value (a row nothing set holds its shipped
     default). `values["cwd"]` and `values["project"]` hold the resolved directory and
     project key. `sources` says where each value came from: `shipped`, `defaults`,
-    `preset`, `typed` or `left-out`; the three place rows (`cwd`, `project`, `scratch`)
-    each carry the source of the place the launch starts in, when a layer names one.
+    `preset`, `typed` or `left-out`; the four place rows (`cwd`, `project`, `scratch`,
+    `inbox`) each carry the source of the place the launch starts in, when a layer names one.
     `chosen` names the rows the preset or the typed flags set, which `catalog.fit`
     refuses when the mode can't carry them.
 
@@ -1030,11 +1716,17 @@ class Resolved:
     off_posture: bool
     links: frozenset[str]
     warnings: tuple[str, ...] = ()
+    #: The children on for the launch (`moxi_launcher.children.Child`), in name order.
+    children: tuple = ()
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
-        `off_posture`. The composer adds what `catalog.fit` leaves out."""
-        return {**self.values, "mode": self.mode, "off_posture": self.off_posture}
+        `off_posture`, and `children` when a child is on. The composer adds what
+        `catalog.fit` leaves out."""
+        out = {**self.values, "mode": self.mode, "off_posture": self.off_posture}
+        if self.children:
+            out["children"] = [c.as_json() for c in self.children]
+        return out
 
 
 def harness_of(request, *, presets: Presets | None = None,
@@ -1103,7 +1795,8 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     extra = list(getattr(request, "extra", None) or ())
     if extra:
         typed[catalog.EXTRA] = extra
-    left_out = _left_out(getattr(request, "left_out", None) or (), typed)
+    left_out = _left_out([n for n in getattr(request, "left_out", None) or ()
+                          if not n.startswith(CHILD_PREFIX)], typed)
 
     defaults, problems = _check_defaults(found.defaults, avail)
     errors = [p for p in problems if p.level == ERROR and p.code != "needs-module"]
@@ -1113,7 +1806,8 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     from_defaults = {k: v for k, v in defaults.items() if k not in left_out}
     if preset is not None and left_out:
         preset = Preset(preset.kind, preset.name, MappingProxyType(
-            {k: v for k, v in preset.values.items() if k not in left_out}))
+            {k: v for k, v in preset.values.items() if k not in left_out}),
+            preset.children)
 
     shipped_harness = catalog.launcher()["harness"].default
     if harness is None:
@@ -1123,6 +1817,10 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     if harness not in catalog.HARNESSES:
         raise BadValue("harness", f"harness cannot be {harness!r}",
                        "set it to one of " + ", ".join(map(repr, catalog.HARNESSES)))
+    if not catalog.passes_on(harness):
+        # `[defaults]` serves every harness: one that passes nothing on leaves its
+        # `extra_flags` out, and the others still take it.
+        from_defaults.pop(catalog.EXTRA, None)
 
     chosen_preset: dict = {}
     warnings: list[str] = [left_out_words(p.problem, p.hint) for p in retired]
@@ -1240,7 +1938,7 @@ def resolve(request, *, presets: Presets | None = None,
     cwd, scratch, project = _place(place, caller, avail,
                                    preset.where if preset is not None else "the launch")
     if place:
-        for name in ("cwd", "project", "scratch"):
+        for name in PLACE_ROWS:
             sources[name] = laid.place_source
     values["cwd"] = cwd or ""
     values["scratch"] = scratch
@@ -1264,32 +1962,46 @@ def resolve(request, *, presets: Presets | None = None,
         problem = _posture_problem("the launch", posture, avail)
         if problem is not None:
             raise BadPreset(problem)
-        binds = bool(values.get("identity")) and avail("comms")
-        _check_posture_brief(posture, values, binds=binds,
-                             tail=tuple(getattr(request, "tail", None) or ()))
 
     identity = values.get("identity") or None
     scope = values.get("scope") or None
+    target = str(values.get("target") or "terminal")
+    if identity and not avail("comms"):
+        warnings.append(f"identity {identity} is ignored: comms is not installed")
+        identity = scope = None
+        values["identity"], values["scope"] = "", ""
+
+    mode, turns, more = _settle_identity_and_mode(
+        harness, target, identity, preset=preset, project=project, values=values,
+        sources=sources, warnings=warnings, env=env, available=avail)
+    warnings += more
+    identity = values.get("identity") or None
+
+    if posture:
+        binds = bool(identity) and avail("comms")
+        _check_posture_brief(posture, values, binds=binds,
+                             tail=tuple(getattr(request, "tail", None) or ()))
+
     if identity is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
         for name in ("director", "scope"):
             if name in chosen and catalog.is_set(values.get(name)):
                 warnings.append(f"{name} is ignored: the launch has no identity, and only "
                                 "comms' wrapper takes it")
-    if identity and not avail("comms"):
-        warnings.append(f"identity {identity} is ignored: comms is not installed")
-        identity = scope = None
-        values["identity"], values["scope"] = "", ""
-    target = str(values.get("target") or "terminal")
-    mode, turns, more = mode_of(harness, target, identity=identity, available=avail)
-    warnings += more
+
     _headless_rows(harness, target, identity, values, chosen, warnings)
     catalog.refuse_wrapper_flags(harness, identity, values.get(catalog.EXTRA) or ())
 
+    from . import tool_limit
+
+    tool_limit.refuse(harness, values,
+                      typed=frozenset(n for n, s in sources.items() if s == TYPED), env=env)
+    kids = _children_on(request, found=presets, preset=preset, harness=harness,
+                        identity=identity, available=avail, env=env)
     links = {name for name, on in (
         ("turns", turns), ("comms", identity is not None or posture.startswith(WITH)),
         ("projects", project is not None), ("slots", target == "slot"),
-        ("notes", catalog.is_set(values.get("notes_dir"))),
+        ("notes", catalog.is_set(values.get("notes_dir")) or catalog.is_set(values.get(INBOX))),
         ("usage", catalog.is_set(values.get(WARN_AT)))) if on}
     return Resolved(
         harness=harness, mode=mode, values=MappingProxyType(values),
@@ -1299,7 +2011,70 @@ def resolve(request, *, presets: Presets | None = None,
         cwd=cwd, scratch=scratch, project_key=project.key if project is not None else None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
-        off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings))
+        off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
+        children=tuple(kids))
+
+
+def _children_on(request, *, found: Presets | None, preset: Preset | None, harness: str,
+                 identity: str | None, available, env) -> list:
+    """The children a launch turns on, resolved and checked
+    (`moxi_launcher.children.resolve_on`): `[defaults.child.*]`, the preset's nested
+    tables, and `--child`, less `--leave-out child.NAME`."""
+    from . import children
+
+    found = found if found is not None else read(env=env)
+    typed = tuple(getattr(request, "children", None) or ())
+    nested_preset = dict(preset.children) if preset is not None else {}
+    if not (found.default_children or nested_preset or typed):
+        return []
+    cat = children.Catalogue.of(found.children)
+    return children.resolve_on(
+        cat, harness=harness, defaults=found.default_children, preset=nested_preset,
+        typed=typed, left_out=tuple(getattr(request, "left_out", None) or ()),
+        available=available, conditions=lambda name: catalog.CONDITIONS[name](harness) is None,
+        has_parent_name=bool(identity))
+
+
+def _settle_identity_and_mode(
+        harness: str, target: str, identity: str | None, *, preset: Preset | None,
+        project: object | None, values: dict, sources: dict, warnings: list[str],
+        env: Mapping[str, str] | None, available: Callable[[str], bool],
+) -> tuple[str, bool, list[str]]:
+    """Fill the next free comms name for a fresh project preset launch that sets none,
+    checked in the scope the launch binds it in, then compute `mode_of`.
+    A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
+    When `mode_of` refuses a launch under that sequence name
+    (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
+    headless wrapper doesn't take), no name is filled and a warning says why."""
+    from . import agent_names
+
+    if (identity is None and not catalog.plain(harness) and preset is not None
+            and agent_names.has_sequence(preset)
+            and sources.get("identity") != LEFT_OUT and available("comms")):
+        scope = str(values.get("scope") or "") or None
+        # The names follow the preset, not the launch's place: the project its `project`
+        # row names (read again when the place is elsewhere), else its own name, so a
+        # folder picked for one launch names it as the preset's own place would.
+        key = str(preset.values.get("project") or "")
+        own = (project if project is not None
+               and str(getattr(project, "key", "")).casefold() == key.casefold() else None)
+        if key and own is None:
+            candidate, _ = agent_names.next_name(preset, env=env, available=available,
+                                                 scope=scope)
+        else:
+            candidate, _ = agent_names.next_name(preset, project=own, env=env,
+                                                 available=available, scope=scope)
+        if candidate is not None:
+            try:
+                mode, turns, more = mode_of(harness, target, identity=candidate,
+                                            available=available)
+            except NotYet as exc:
+                warnings.append(f"agent name {candidate} is not filled: {exc.problem}")
+                return mode_of(harness, target, identity=None, available=available)
+            values["identity"] = candidate
+            sources["identity"] = FILLED
+            return mode, turns, more
+    return mode_of(harness, target, identity=identity, available=available)
 
 
 def _settings_left_out() -> list[str]:
@@ -1492,7 +2267,13 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
-    for a harness comms' `HEADLESS` doesn't name (`comms_headless`)."""
+    for a harness comms' `HEADLESS` doesn't name (`comms_headless`). A plain harness
+    (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
+    `compose.plain.NoMode` when none does."""
+    if catalog.plain(harness):
+        from .compose import plain
+
+        return plain.mode_of(harness, target).name, False, []
     avail = _avail(available)
     turns = avail("turns")
     headless = target == "headless"
@@ -1646,9 +2427,12 @@ def _scratch_notes_dir(values: dict, sources: dict) -> None:
 
 def _place(place: Mapping[str, object], caller: str, avail, what: str
            ) -> tuple[str | None, bool, object | None]:
-    """(cwd, scratch, project) from the one place named, else the caller's directory."""
+    """(cwd, scratch, project) from the one place named, else the caller's directory. A
+    new inbox one-off's folder is notes' for its slug, and no project's."""
     if place.get("scratch"):
         return None, True, None
+    if place.get(INBOX):
+        return inbox_dir(str(place[INBOX])), False, None
     key = _project_key_of(place)
     if key is not None:
         project = _get_project(key, what, avail)
@@ -1658,6 +2442,52 @@ def _place(place: Mapping[str, object], caller: str, avail, what: str
     else:
         place_dir = str(place.get("cwd") or os.path.abspath(caller))
     return place_dir, False, _project_for(place_dir, avail)
+
+
+#: The place row of a new notes inbox one-off, by its slug.
+INBOX = "inbox"
+
+
+class NotesUnreadable(Refused):
+    """notes is installed and can't be read, so an inbox launch has no folder."""
+
+    code = "notes-unreadable"
+
+
+def inbox_dir(slug: str) -> str:
+    """The folder notes keeps inbox one-off `slug` in, read through notes' API; it is made
+    at launch (`make_inbox`). A slug notes' rule refuses is the catalog's `BadValue` with
+    notes' own words; a notes that can't be read is `NotesUnreadable`."""
+    api_ = _notes_api()
+    try:
+        return str(api_.inbox_dir(slug))
+    except api_.BadSlug as exc:
+        raise BadValue(INBOX, exc.reason, exc.fix or "give another slug") from None
+    except (api_.NotesError, ConfigError, OSError) as exc:
+        raise NotesUnreadable(INBOX, f"notes can't be read: {exc}",
+                              "moxi doctor shows what is wrong") from None
+
+
+def make_inbox(slug: str) -> str:
+    """Make inbox one-off `slug`'s folder through notes' API, and return it; one there
+    already is used as it is. What stops notes making it is an `OSError` with notes'
+    words, as a launch's other files fail."""
+    try:
+        api_ = _notes_api()
+    except NotesUnreadable as exc:
+        raise OSError(exc.problem) from None
+    try:
+        return str(api_.make_inbox(slug))
+    except (api_.NotesError, ConfigError) as exc:
+        raise OSError(str(exc)) from None
+
+
+def _notes_api():
+    found = modules.load("notes", interface=1)
+    if found.state != modules.PRESENT or getattr(found.api, "inbox_dir", None) is None:
+        raise NotesUnreadable(INBOX, f"notes can't be read: {found.reason or 'it has no inbox'}",
+                              "moxi doctor shows what is wrong")
+    return found.api
 
 
 def _project_key_of(values: Mapping[str, object]) -> str | None:
@@ -1734,16 +2564,18 @@ def _show(value: object) -> str:
 
 __all__ = [
     "Agent", "BadPreset", "CACHE_TIMER_ROWS", "CODEX_START_CEILING", "COLD_GAP",
-    "COMMS_INTERFACE", "ERROR", "HEADLESS_EXIT", "KINDS",
-    "LEFT_OUT", "PER_SEAT", "Layered", "NeedsProjects", "NotYet", "OffPosture",
-    "PostureBrief",
+    "COMMS_INTERFACE", "ERROR", "FILLED", "HEADLESS_EXIT", "KINDS",
+    "INBOX", "LEFT_OUT", "PER_SEAT", "PLACE", "PLACE_ROWS", "Layered", "NeedsProjects",
+    "NotesUnreadable", "NotYet", "OffPosture", "PostureBrief",
     "Preset", "Presets",
+    "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "UNSPELLED", "Unsaved",
     "Problem", "ProjectsBusy", "ProjectsUnreadable", "Request", "Resolved", "ScratchNotes",
-    "UnknownPreset", "UnknownProject", "WARNING", "check", "check_resume_brief", "comms_api",
+    "UnknownPreset", "UnknownProject", "WARNING", "check", "check_preset",
+    "check_resume_brief", "comms_api", "inbox_dir", "make_inbox",
     "comms_bind_wait",
     "comms_codex", "comms_codex_resume", "comms_ends_on_bind_timeout", "comms_has_policy",
     "comms_headless", "defaults_problems", "harness_of",
     "layered", "mode_of", "needed", "off_posture_rows", "path", "project_agents",
-    "projects_api", "read",
-    "resolve", "roles", "schema",
+    "projects_api", "read", "remove",
+    "resolve", "roles", "save", "schema", "spelling",
 ]

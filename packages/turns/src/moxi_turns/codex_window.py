@@ -34,10 +34,33 @@ RESTORE_SCREEN = ENTER_ALT_SCREEN + LEAVE_ALT_SCREEN + SHOW_CURSOR
 JOB_CONTROL_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTSTP", "SIGTTIN", "SIGTTOU")
                             if hasattr(signal, name))
 
-READY_WAIT = 180.0
+#: The setting that bounds the window's wait for its thread to be ready, in seconds.
+READY_WAIT_KEY = "codex.ready_wait_s"
+#: Its default, and the wait when turns' config can't be read.
+READY_WAIT_S = 180
+#: The least it may be: a value below is read as this.
+READY_WAIT_LEAST_S = 1
 POLL = 0.1
 GENERATION_CHECK_WAIT = 2.0
-WAITING = "waiting for the Codex thread to be ready (up to {wait:.0f}s; Ctrl-C stops)"
+WAITING = ("waiting for the Codex thread to be ready (up to {wait:g}s, codex.ready_wait_s; "
+           "Ctrl-C stops)")
+
+
+def ready_wait_s(env=None) -> tuple[int, int | None]:
+    """`codex.ready_wait_s` now: the wait used, and the value written when it is below
+    `READY_WAIT_LEAST_S` and was read as that (else None). The default when turns' config
+    can't be read."""
+    from moxi.config import ConfigError
+
+    from . import config
+
+    try:
+        written = int(config.load(env)[READY_WAIT_KEY])
+    except ConfigError:
+        return READY_WAIT_S, None
+    if written < READY_WAIT_LEAST_S:
+        return READY_WAIT_LEAST_S, written
+    return written, None
 
 
 def terminal_fd():
@@ -60,8 +83,15 @@ def in_terminal_foreground(fd) -> bool:
 
 
 def window_argv(binary: str, thread_id: str, socket_path) -> list[str]:
-    return [binary, "-c", "check_for_update_on_startup=false", "resume",
-            str(thread_id), "--remote", f"unix://{socket_path}"]
+    """The argv of the window for `binary`: the launch `launch_argv` builds.
+
+    An npm shim is the native executable. A custom Windows ``.cmd`` is
+    ``cmd.exe /d /s /c`` and one quoted command. A ``.exe`` is itself.
+    """
+    from .codex_appserver import launch_argv
+
+    return launch_argv(binary, ["-c", "check_for_update_on_startup=false", "resume",
+                                str(thread_id), "--remote", f"unix://{socket_path}"])
 
 
 class Terminal:
@@ -114,12 +144,14 @@ class Window:
 class WindowSession:
     """Background owner for windows opened on successive app-server generations."""
 
-    def __init__(self, host, *, binary: str, cwd: str, env, ready_wait=READY_WAIT,
+    def __init__(self, host, *, binary: str, cwd: str, env, ready_wait=None,
                  fd=None, say=None):
         self.host = host
         self.binary = binary
         self.cwd = cwd
         self.env = env
+        #: The wait for the thread, in seconds; None reads `codex.ready_wait_s` at each
+        #: wait (`ready_wait_s`).
         self.ready_wait = ready_wait
         self.fd = terminal_fd() if fd is None else fd
         self.say = say or (lambda message: print(message, file=sys.stderr, flush=True))
@@ -175,7 +207,9 @@ class WindowSession:
                 return
 
     def _wait_ready(self):
-        deadline = time.monotonic() + self.ready_wait
+        wait = (self.ready_wait if self.ready_wait is not None
+                else ready_wait_s(self.env)[0])
+        deadline = time.monotonic() + wait
         said = False
         while not self._stop.is_set() and time.monotonic() < deadline:
             generation = self.host.generation
@@ -183,7 +217,7 @@ class WindowSession:
                     and not generation.ended.is_set() and generation.thread_id):
                 return generation
             if not said:
-                self.say(WAITING.format(wait=self.ready_wait))
+                self.say(WAITING.format(wait=wait))
                 said = True
             self._stop.wait(POLL)
         if not self._stop.is_set():
@@ -191,15 +225,20 @@ class WindowSession:
         return None
 
     def spawn(self, generation) -> Window:
+        from .codex_appserver import windows_command_line
+
         argv = window_argv(self.binary, generation.thread_id,
                            self.host.app_socket)
+        line = windows_command_line(argv)
         self.terminal.save()
         fd = self.fd
         if fd != 0:
             # The window inherits the host's stdin, which is not this terminal.
+            # The interpreter execs `argv`, so the command line is rebuilt there.
             argv = with_stdin(os.ttyname(fd), argv, self.env)
+            line = None
         proc = moxi_proc.spawn(argv, lifeline="watch", cwd=self.cwd, env=self.env,
-                               stdout=fd, stderr=fd)
+                               stdout=fd, stderr=fd, windows_command=line)
         window = Window(proc, generation)
         self.windows.append(window)
         log.info("window pid %s opened on thread %s", proc.pid, generation.thread_id)
@@ -255,7 +294,8 @@ class WindowSession:
 
 
 __all__ = [
-    "READY_WAIT", "TERM_GRACE", "ENTER_ALT_SCREEN", "LEAVE_ALT_SCREEN", "SHOW_CURSOR",
+    "READY_WAIT_KEY", "READY_WAIT_S", "READY_WAIT_LEAST_S", "ready_wait_s", "TERM_GRACE",
+    "ENTER_ALT_SCREEN", "LEAVE_ALT_SCREEN", "SHOW_CURSOR",
     "RESTORE_SCREEN", "JOB_CONTROL_SIGNALS", "Terminal", "Window", "WindowSession",
     "in_terminal_foreground", "terminal_fd", "window_argv",
 ]

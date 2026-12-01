@@ -1,6 +1,8 @@
 # A module on Home
 
-Home is the shell's first page, at `/m/ui/`. It has one main spot and, under it, a list of
+Home is the shell's first page, at `/m/ui/`. `/m/ui/box/resume/<id>`,
+`/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` open the same page, and the main piece
+reads which one. Home has one main spot and, under it, a list of
 rows: one line per module that has something to say right now. A module gets onto Home by
 announcing a component for it; the shell names no module.
 
@@ -94,6 +96,7 @@ this.dispatchEvent(new CustomEvent("moxi-home-row", {
 | `needs` | Optional. Above 0, the row needs the user; see the scale below. Absent or 0, it does not. |
 | `opens` | Optional. `true`: a click on the row opens the component in place. |
 | `open` | Optional, with `opens`: the row is shown opened with no click. |
+| `bare` | Optional, with `open`: Home draws no line, and the component draws its own heading. |
 
 What Home does with it:
 
@@ -122,6 +125,11 @@ What Home does with it:
   component shown and the attribute set, the row is no toggle and there is no `Hide`. A
   later report without `open` closes it and puts it back under the click rule. The
   component decides when: `gateway()` in `client.js` tells the phone from the desk.
+- **Bare.** While a report carries `bare` with `opens` and `open`, Home draws no line
+  for the row: no title, parts or time. The component shows at the row's full width,
+  with no indent and no rule under it, and draws its own heading and whatever it wants
+  beside it, such as a press of its own. Home still orders it by `needs` and `order`, and
+  a `null` report still takes it away. `bare` without `open` is read as absent.
 - **Late reports.** Home listens for as long as it is open and has no cut-off, so a row
   shows from its first report however late that comes.
 - **A script that does not load** shows nothing on Home. The modules view still lists the
