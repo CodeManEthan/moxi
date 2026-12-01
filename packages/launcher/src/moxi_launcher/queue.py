@@ -699,15 +699,35 @@ def move_first(job_ids: Sequence[str], *, clear: bool = False,
                 {"outcome": "moved-first", "jobs": [item(r) for r in ranked]})
 
 
-def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
-    """One job: its settings, state, why it waits, its runs and its events."""
-    conn = store.connect(env=env)
+def show(job_id: str | None = None, *, seq: int | None = None,
+         env: Mapping[str, str] | None = None) -> Said:
+    """One job: its settings, state, why it waits, its runs and its events. When `seq`
+    is given, looks up that exact row (even an older ended row whose id was reused)."""
+    from moxi import store as core_store
+
+    label = job_id or (str(seq) if seq is not None else "")
     try:
-        job = _found(conn, job_id)
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreError as exc:
+        if isinstance(exc, core_store.StoreTooNew):
+            raise
+        raise _no_job(label) from exc
+    try:
+        if seq is not None:
+            job = queue_store.get(conn, seq)
+            if job is None:
+                raise _no_job(label)
+        else:
+            job = _found(conn, job_id or "")
         events = queue_store.events(conn, job.seq)
         walked = queue_store.positions(queue_store.jobs(conn, queue_store.PICKABLE))
         later = any(other.seq > job.seq and other.job_id.casefold() == job.job_id.casefold()
                     for other in queue_store.jobs(conn))
+        run_rows: dict[str, store.LaunchRow | None] = {}
+        for run in job.runs:
+            req = run.get("request_id")
+            if isinstance(req, str) and req:
+                run_rows[req] = store.get(conn, req)
     finally:
         conn.close()
     handoffs = [handoff_shown(job, run, given_on=later) for run in job.runs]
@@ -740,36 +760,85 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
         lines.append("  settings: " + ", ".join(f"{k} {_word(v)}"
                                                 for k, v in sorted(shown.items())))
     own = job.settings.get("wall_clock_s")
-    lines.append(f"  wall clock: {own} s, the job's own" if own is not None else
-                 "  wall clock: queue.command_wall_clock_s" if job.is_command else
-                 "  wall clock: its entry's wall_clock_s")
+    wall_clock_note = (f"{own} s, the job's own" if own is not None else
+                       "queue.command_wall_clock_s" if job.is_command else
+                       "its entry's wall_clock_s")
+    lines.append(f"  wall clock: {wall_clock_note}")
+    run_details: list[dict[str, Any]] = []
     for run, handoff in zip(job.runs, handoffs):
         lines.append("  run " + ", ".join(f"{k} {_word(v)}" for k, v in run.items()
                                           if v not in (None, "") and k not in BOUND_KEYS))
-        if run.get("bound_s") is not None:
-            lines.append("    " + bound_words(run))
+        bwords = bound_words(run) if run.get("bound_s") is not None else None
+        if bwords is not None:
+            lines.append("    " + bwords)
         end = run.get("end") or {}
+        exit_status = None
+        if end:
+            if end.get("status") is not None:
+                exit_status = f"exit {end['status']}"
+            elif end.get("signal") is not None:
+                exit_status = f"signal {end['signal']}"
+            elif end.get("outcome") is not None:
+                exit_status = str(end["outcome"])
+            elif job.is_command:
+                exit_status = "unknown"
         if job.is_command and end:
-            status = (f"exit {end['status']}" if end.get("status") is not None else
-                      f"signal {end['signal']}" if end.get("signal") is not None else
-                      str(end.get("outcome") or "unknown"))
-            lines.append(f"    exit status: {status}")
+            lines.append(f"    exit status: {exit_status}")
         if job.is_command and run.get("log"):
             lines.append(f"    run log: {run['log']}")
+        handoff_note = None
         if not job.is_command:
-            lines.append(f"    hand-off {handoff['path']}: " + (
-                handoff["first_line"] or "written, its first line empty"
-                if handoff["first_line"] is not None else
-                "its id was given to a later job, whose files these are" if later else
-                "none written"))
+            if handoff["first_line"] is not None:
+                handoff_note = (None if handoff["first_line"]
+                                else "written, its first line empty")
+                lines.append(f"    hand-off {handoff['path']}: "
+                             + (handoff["first_line"] or "written, its first line empty"))
+            elif later:
+                handoff_note = "its id was given to a later job, whose files these are"
+                lines.append(f"    hand-off {handoff['path']}: {handoff_note}")
+            else:
+                handoff_note = "none written"
+                lines.append(f"    hand-off {handoff['path']}: none written")
+        req = run.get("request_id")
+        launch_row = run_rows.get(req) if isinstance(req, str) else None
+        row_values = (launch_row.values if (launch_row is not None
+                      and isinstance(launch_row.values, Mapping)) else {})
+        run_model = row_values.get("model") or job.settings.get("model")
+        run_details.append({
+            "n": run.get("n"),
+            "request_id": req if isinstance(req, str) else None,
+            "session_id": launch_row.session_id if launch_row is not None else None,
+            "entry": run.get("entry"),
+            "harness": (launch_row.harness if launch_row is not None else None) or run.get("harness"),
+            "model": str(run_model) if isinstance(run_model, str) and run_model else None,
+            "target": launch_row.target if launch_row is not None else run.get("target"),
+            "bound_s": run.get("bound_s"),
+            "bound_from": run.get("bound_from"),
+            "ends_by": str(run["ends_by"]) if run.get("ends_by") else None,
+            "bound_words": bwords,
+            "outcome": str(end["outcome"]) if end.get("outcome") is not None else None,
+            "end_reason": str(end["reason"]) if end.get("reason") is not None else None,
+            "exit_status": exit_status,
+            "ended_by_hand": bool(run.get("ended_by_hand")),
+            "run_log": str(run["log"]) if run.get("log") else None,
+            "handoff_path": None if job.is_command else handoff["path"],
+            "handoff_first_line": None if job.is_command else handoff["first_line"],
+            "handoff_note": handoff_note,
+        })
     lines.append("  events:")
-    lines += ["    " + queue_store.event_line(event) for event in events]
+    event_lines = [queue_store.event_line(event) for event in events]
+    lines += ["    " + line for line in event_lines]
     if not job.is_command:
         first_line = job.brief.strip().splitlines()[0] if job.brief.strip() else ""
         lines.append(f"  brief: {first_line}")
     data = {"outcome": "shown", "job": job.as_json(), "position": position,
             "walked": len(walked), "moved_first": job.first_rank is not None,
-            "events": [event.as_json() for event in events],
+            "reason": reason, "wall_clock_note": wall_clock_note,
+            "shown_settings": [{"name": k, "value": _word(v)}
+                               for k, v in sorted(shown.items())],
+            "run_details": run_details,
+            "events": [{**event.as_json(), "line": line}
+                       for event, line in zip(events, event_lines)],
             "handoffs": [] if job.is_command else handoffs}
     return Said(tuple(lines), data)
 

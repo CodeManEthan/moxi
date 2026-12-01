@@ -2008,46 +2008,144 @@ def read_room(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     return held if isinstance(held, dict) else {}
 
 
-def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
+def wrap_marks_note(item: rotation.Entry, found: presets.Presets | None = None, *,
+                    links: frozenset[str] | None = None,
+                    host: str | None = ...) -> str | None:
+    """One line saying why `item`'s `wrap_marks` can't reach its runs, or None when it
+    has no `wrap_marks` or a wrap-up steer can reach them."""
+    limit = item.limit or {}
+    if not limit.get("wrap_marks"):
+        return None
+    if item.harness not in catalog.HARNESSES:
+        return None
+    if catalog.plain(item.harness):
+        return f"wrap_marks can't reach its runs: {item.harness} runs without turns"
+    own_links = catalog.linked(item.harness)
+    if own_links is not None and "turns" not in own_links:
+        return f"wrap_marks can't reach its runs: {item.harness} runs without turns"
+    from . import compose
+
+    installed = compose.installed() if links is None else links
+    if "turns" not in installed:
+        return "wrap_marks can't reach its runs: turns is not installed"
+    if item.harness == "codex" and item.target == "headless":
+        host_path = compose.host_script() if host is ... else host
+        if not host_path:
+            return "wrap_marks can't reach its runs: turns' Codex host can't start here"
+        values: dict[str, object] = {"target": item.target}
+        if found is not None and item.preset:
+            kind, _, name = item.preset.partition(".")
+            held = found.table(kind).get(name) if kind in presets.KINDS and name else None
+            if held is not None and held.values.get("identity"):
+                values["identity"] = held.values["identity"]
+        ctx = compose.Context(modules=installed, host=host_path)
+        try:
+            chosen_mode, _ = compose.codex.mode(values, ctx)
+        except compose.NotYet:
+            chosen_mode = "exec"
+        if chosen_mode != "host":
+            return "wrap_marks can't reach its runs: headless Codex runs as codex exec"
+    return None
+
+
+def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
+    """Facts of a running job's current run, enriched from its launch row when present."""
+    last_run = job.last_run or {}
+    request_id = last_run.get("request_id") or job.request_id
+    row = store.get(conn, request_id) if (conn is not None and request_id) else None
+    row_values = row.values if (row is not None and isinstance(row.values, Mapping)) else {}
+    model = row_values.get("model") or job.settings.get("model")
+    session_id = row.session_id if row is not None else None
+    run_harness = (row.harness if row is not None else None) or last_run.get("harness")
+    since = (last_run.get("started_at")
+             or (row.created_at if row is not None else None)
+             or job.updated_at)
+    return {
+        **job.as_json(),
+        "model": str(model) if isinstance(model, str) and model else None,
+        "session_id": session_id,
+        "run_harness": str(run_harness) if isinstance(run_harness, str) and run_harness else None,
+        "since": str(since) if since else None,
+        "ends_by": str(last_run["ends_by"]) if last_run.get("ends_by") else None,
+        "bound_s": last_run.get("bound_s") if isinstance(last_run.get("bound_s"), int)
+        and not isinstance(last_run.get("bound_s"), bool) else None,
+        "bound_from": str(last_run["bound_from"]) if last_run.get("bound_from") else None,
+        "ended_by_hand": bool(last_run.get("ended_by_hand")),
+    }
+
+
+def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
     with their reasons and positions, and the last ended. Continuations come first, then
     waiting jobs, each by rank and added order. Writes nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
+    presets_error: str | None = None
     try:
         found = presets.read(env=env)
         items = rotation.entries(found)
     except (ConfigError, OSError) as exc:
         found, items = None, []
+        presets_error = str(exc)
         lines.append(f"  presets.toml can't be read: {exc}")
     answers = read_room(env)
-    conn = store.connect(env=env)
+    checker = room.rule_checker(room_api)
+    conn = None
     try:
-        jobs = queue_store.jobs(conn)
+        try:
+            conn = store.connect(env=env, create=False)
+        except core_store.StoreError as exc:
+            if isinstance(exc, core_store.StoreTooNew):
+                raise
+            conn = None
+        jobs = [] if conn is None else queue_store.jobs(conn)
+        for item in items:
+            checked = (rotation.check_entry(item, found, check_rule=checker)
+                       if found is not None else [])
+            problems = [p.problem for p in checked if p.level == presets.ERROR]
+            warnings = [p.problem for p in checked if p.level != presets.ERROR]
+            wrap_note = wrap_marks_note(item, found)
+            is_pulled = room.pulls(item.harness, api=room_api)
+            count = sum(1 for j in jobs if j.entry == item.name
+                        and j.state in ("launching", "running"))
+            answer = answers.get(item.name)
+            room_expected = (room.expected(answer["room_at"])
+                             if answer and answer.get("room_at") is not None else None)
+            said = ("room" if answer and answer.get("has_room") else
+                    f"no room: {answer.get('why') or answer.get('reason')}" if answer else
+                    "unread")
+            if room_expected:
+                said += f", room expected {room_expected}"
+                if not is_pulled:
+                    said += " (early clear shows after a run by hand)"
+            where = "in rotation" if item.in_rotation else "out of rotation"
+            line = (f"  {item.name}  {item.harness}, {where}, running {count} of "
+                    f"{item.max_running}, {said}, wall clock {item.wall_clock_s} s")
+            if problems:
+                line += "; refused: " + "; ".join(problems)
+            if warnings:
+                line += "; warning: " + "; ".join(warnings)
+            if wrap_note:
+                line += "; " + wrap_note
+            lines.append(line)
+            entries_data.append({
+                **item.as_json(),
+                "has_rule": item.has_rule,
+                "running": count,
+                "answer": answer,
+                "room_expected": room_expected,
+                "pulled": is_pulled,
+                "refused": problems,
+                "warnings": warnings,
+                "wrap_marks_note": wrap_note,
+            })
+        if not items:
+            lines.append("  none: agent jobs need a rotation entry; command jobs need none")
+        running = [j for j in jobs if j.state in ("launching", "running")]
+        running_data = [_running_facts(conn, j) for j in running]
     finally:
-        conn.close()
-    for item in items:
-        problems = [p.problem for p in rotation.check_entry(item, found)
-                    if p.level == presets.ERROR] if found is not None else []
-        count = sum(1 for j in jobs if j.entry == item.name
-                    and j.state in ("launching", "running"))
-        answer = answers.get(item.name)
-        said = ("room" if answer and answer.get("has_room") else
-                f"no room: {answer.get('why') or answer.get('reason')}" if answer else
-                "unread")
-        if answer and answer.get("room_at"):
-            said += f", room expected {room.expected(answer['room_at'])}"
-        where = "in rotation" if item.in_rotation else "out of rotation"
-        line = (f"  {item.name}  {item.harness}, {where}, running {count} of "
-                f"{item.max_running}, {said}")
-        if problems:
-            line += "; refused: " + "; ".join(problems)
-        lines.append(line)
-        entries_data.append({**item.as_json(), "running": count, "answer": answer,
-                             "refused": problems})
-    if not items:
-        lines.append("  none: agent jobs need a rotation entry; command jobs need none")
-    running = [j for j in jobs if j.state in ("launching", "running")]
+        if conn is not None:
+            conn.close()
     waiting = []
     for group in ("continuing", "waiting"):
         waiting += sorted(
@@ -2075,8 +2173,8 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
     lines += [f"  {j.job_id}  {j.state}, {_job_kind(j)}"
               + (f" ({j.reason})" if j.reason else "")
               + f" at {(j.ended_at or '')[:19]}Z" for j in ended] or ["  none"]
-    data = {"outcome": "listed", "entries": entries_data,
-            "running": [j.as_json() for j in running],
+    data = {"outcome": "listed", "entries": entries_data, "presets_error": presets_error,
+            "running": running_data,
             "waiting": [{**j.as_json(), "position": pos.get(j.seq),
                          "moved_first": j.first_rank is not None} for j in waiting],
             "walked": len(pos),
@@ -2113,4 +2211,4 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
            "off_branch", "on_run_end", "pre_merge", "read_room", "row_refused", "settle",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
-           "tick", "waiter_alive", "wall_clock_cutoffs"]
+           "tick", "waiter_alive", "wall_clock_cutoffs", "wrap_marks_note"]

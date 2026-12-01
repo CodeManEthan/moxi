@@ -52,7 +52,9 @@
                         one defaults, seat or project attachment saved or detached
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
-    GET  /api/queue     the run queue's unfinished jobs and last ten ended
+    GET  /api/queue     the run queue's rotation entries and jobs (running, waiting in pick
+                        order, last ended), from `queue list`'s data
+    GET  /api/queue-job one queued job's settings, prompt, runs, hand-offs and events
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
 
 **The page server only translates requests.** Every key a body may carry and every key an
@@ -401,13 +403,82 @@ RUNNING_LAUNCH = _table(
 #: The launches running now, newest first: `count` of them, every one in `sessions`.
 RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNING_LAUNCH)}
 
+#: usage's last room answer for one rotation entry, from `queue-room.json`.
+QUEUE_ANSWER = _table(
+    nullable=True, has_room=Out("bool"), wrap=Out("bool"), reason=_text(), why=_text(),
+    window=_text(nullable=True), used_percent=Out("float", nullable=True),
+    room_at=_text(nullable=True), room_expected=_text(nullable=True),
+    at=_text(nullable=True),
+)
+#: One rotation entry, in rotation order, from `queue list`'s data.
+QUEUE_ENTRY = _table(
+    name=_text(), harness=_text(), in_rotation=Out("bool"),
+    preset=_text(nullable=True), max_running=Out("int"), running=Out("int"),
+    wall_clock_s=Out("int"), target=_text(),
+    accepts=Out("list", items=Out("string"), nullable=True),
+    has_rule=Out("bool"), pulled=Out("bool"), answer=QUEUE_ANSWER,
+    refused=_texts(), warnings=_texts(), wrap_marks_note=_text(nullable=True),
+)
 #: One run-queue job. `summary` is a command job's first three argv words, quoted for
-#: this system, and null for an agent job.
-QUEUE_JOB = _table(job_id=_text(), state=_text(), reason=_text(nullable=True),
-                   work=_text(), harness=_text(), summary=_text(nullable=True, mark="redact"),
-                   cwd=_text(mark="path"), entry=_text(nullable=True), created_at=_text(),
-                   updated_at=_text(), ended_at=_text(nullable=True))
-QUEUE = {**STANDING, "jobs": Out("list", items=QUEUE_JOB)}
+#: this system, and null for an agent job. `group` is `running`, `waiting` or `ended`,
+#: kept in `queue list`'s order.
+QUEUE_JOB = _table(
+    seq=Out("int"), job_id=_text(), group=_text(), state=_text(),
+    reason=_text(nullable=True), work=_text(), harness=_text(),
+    harnesses=Out("list", items=Out("string"), nullable=True),
+    summary=_text(nullable=True, mark="redact"),
+    cwd=_text(mark="path"), entry=_text(nullable=True),
+    position=Out("int", nullable=True), moved_first=Out("bool"),
+    model=_text(nullable=True), run_harness=_text(nullable=True),
+    since=_text(nullable=True), ends_by=_text(nullable=True),
+    bound_s=Out("int", nullable=True), bound_from=_text(nullable=True),
+    request_id=_text(nullable=True), session_id=_text(nullable=True),
+    ended_by_hand=Out("bool"),
+    created_at=_text(), updated_at=_text(), ended_at=_text(nullable=True),
+)
+QUEUE = {**STANDING, "entries": Out("list", items=QUEUE_ENTRY),
+         "presets_error": _text(nullable=True), "walked": Out("int"),
+         "jobs": Out("list", items=QUEUE_JOB)}
+
+#: One setting of an opened queued job.
+QUEUE_SETTING = _table(name=_text(), value=_text(mark="redact"))
+#: One run of an opened queued job, with its bound and hand-off summary.
+QUEUE_RUN = _table(
+    n=Out("int", nullable=True), request_id=_text(nullable=True),
+    session_id=_text(nullable=True), entry=_text(nullable=True),
+    harness=_text(nullable=True), model=_text(nullable=True),
+    target=_text(nullable=True), bound_s=Out("int", nullable=True),
+    bound_from=_text(nullable=True), ends_by=_text(nullable=True),
+    bound_words=_text(nullable=True), outcome=_text(nullable=True),
+    end_reason=_text(nullable=True), exit_status=_text(nullable=True),
+    ended_by_hand=Out("bool"),
+    run_log=_text(nullable=True, mark="path"),
+    handoff_path=_text(nullable=True, mark="path"),
+    handoff_first_line=_text(nullable=True, mark="redact"),
+    handoff_note=_text(nullable=True),
+)
+#: One event of an opened queued job.
+QUEUE_EVENT = _table(id=Out("int"), at=_text(), kind=_text(),
+                     line=_text(mark="redact"), detail=_text(mark="redact"))
+#: One opened queued job: its settings, brief text (`prompt`), runs, hand-offs and events.
+QUEUE_JOB_DETAIL = _table(
+    nullable=True, seq=Out("int"), job_id=_text(), state=_text(),
+    reason=_text(nullable=True), work=_text(), harness=_text(),
+    harnesses=Out("list", items=Out("string"), nullable=True),
+    chain=_text(), notify=_text(nullable=True), cwd=_text(mark="path"),
+    actor=_text(), entry=_text(nullable=True),
+    created_at=_text(), updated_at=_text(), ended_at=_text(nullable=True),
+    position=Out("int", nullable=True), walked=Out("int"),
+    moved_first=Out("bool"), first_rank=Out("int", nullable=True),
+    wall_clock_note=_text(),
+    argv=Out("list", items=Out("string", mark="redact"), nullable=True),
+    settings=Out("list", items=QUEUE_SETTING),
+    prompt=_text(nullable=True, mark="redact"),
+    runs=Out("list", items=QUEUE_RUN),
+    events=Out("list", items=QUEUE_EVENT),
+)
+QUEUE_DETAIL = {**STANDING, "item": QUEUE_JOB_DETAIL,
+                "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
 #: One place the user launched in: a project's key, or null for a folder, with the folder
 #: and the time of the newest launch there.
@@ -698,6 +769,10 @@ PAGE = lb.Page(
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
         lb.Route("/api/queue", "read", _target("read_queue"), returns=QUEUE),
+        lb.Route("/api/queue-job", "read", _target("read_queue_job"),
+                 query={"job_id": Field("string", required=False, max=QUERY_MAX),
+                        "seq": Field("int", required=False)},
+                 returns=QUEUE_DETAIL),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={"sessions": _table(**STANDING,
                                             sessions=Out("list", items=SESSION_STATE)),
