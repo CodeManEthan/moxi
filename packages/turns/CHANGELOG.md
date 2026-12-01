@@ -2,6 +2,10 @@
 
 ## 0.2.11 (unreleased)
 
+- Claude's runner polls long context asks in requests below the mod API's 30-second HTTP
+  limit, so a held prompt keeps its full configured bound and receives the context that
+  ends the hold. An ask the runner abandons is cancelled when its id is known and expires
+  from the endpoint at the outer bound when it is not.
 - The page names session harnesses from the core harness table.
 - The page declares its harness names as a table whose keys are data, so the `ui`
   extra asks for moxi-ui 0.2.9 or later.
