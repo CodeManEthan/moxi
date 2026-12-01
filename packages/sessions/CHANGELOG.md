@@ -21,7 +21,8 @@
   harness's own records incrementally. An ended Claude Code shell's tail is copied on the
   first read into private `shell-tails.jsonl`, capped at 4 MB with one older generation;
   Codex keeps its tail in the rollout. The module declares that store, doctor reports its
-  size, and the retention note names it. OpenCode answers with no entries.
+  size, and the retention note names it. OpenCode answers with no entries. A Cowork
+  session read from its `audit.jsonl` gives its shells and its inline subagents' shells.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
