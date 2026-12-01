@@ -67,7 +67,7 @@ def test_a_plain_note_is_read_when_optional_open_flags_are_absent(root, monkeypa
     judged = pathrules.judge_file(str(root), "a.md", cap_bytes=CAP)
     portable_os = SimpleNamespace(O_RDONLY=os.O_RDONLY, open=os.open, fstat=os.fstat,
                                   read=os.read, close=os.close)
-    monkeypatch.setattr(pathrules, "os", portable_os)
+    monkeypatch.setattr(pathrules.files, "os", portable_os)
     assert pathrules.read_judged(judged.resolved, judged.st, cap_bytes=CAP) == b"alpha\n"
 
 

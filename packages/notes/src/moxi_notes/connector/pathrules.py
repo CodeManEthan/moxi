@@ -43,6 +43,8 @@ import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from moxi import files
+
 #: How many leading bytes are checked for a NUL.
 SNIFF_BYTES = 8192
 #: What a PDF opens with; it is refused like any file that isn't text.
@@ -250,30 +252,16 @@ def not_text(head: bytes) -> bool:
 def read_judged(resolved: str, st: os.stat_result, *, cap_bytes: int) -> bytes:
     """Rules 6 and 5 for a file judged as `st`: its bytes, read through a descriptor
     opened with the platform's available protections and checked against `st`."""
-    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) |
-             getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) |
-             getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOINHERIT", 0))
     try:
-        fd = os.open(resolved, flags)
+        data, _ = files.read_checked(resolved, cap_bytes=cap_bytes, expected=st,
+                                     follow_symlinks=False, link_count=1)
     except OSError:
         raise Refused("changed") from None
-    try:
-        now = os.fstat(fd)
-        if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) \
-                or not stat.S_ISREG(now.st_mode) or now.st_nlink != 1:
-            raise Refused("changed")
-        chunks, size = [], 0
-        while size <= cap_bytes:
-            chunk = os.read(fd, min(1 << 20, cap_bytes + 1 - size))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-    finally:
-        os.close(fd)
-    data = b"".join(chunks)
-    if len(data) > cap_bytes:
-        raise Refused("too-large", TEXTS["too-large"].format(cap_mib=cap_bytes >> 20))
+    except files.ReadError as exc:
+        if exc.reason == "too-large":
+            raise Refused("too-large", TEXTS["too-large"].format(
+                cap_mib=cap_bytes >> 20)) from None
+        raise Refused("changed") from None
     if not_text(data):
         raise Refused("not-text")
     return data

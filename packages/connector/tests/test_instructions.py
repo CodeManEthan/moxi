@@ -164,7 +164,7 @@ def test_a_display_value_must_pass_both_scans_unchanged(monkeypatch):
 
 def test_a_changed_descriptor_snapshot_is_refused(monkeypatch, tmp_path):
     path = write(tmp_path / "global.md", b"ordinary words\n")
-    real = instructions.os.fstat
+    real = instructions.files.os.fstat
     calls = 0
 
     def changed(fd):
@@ -177,6 +177,6 @@ def test_a_changed_descriptor_snapshot_is_refused(monkeypatch, tmp_path):
             return os.stat_result(values)
         return st
 
-    monkeypatch.setattr(instructions.os, "fstat", changed)
+    monkeypatch.setattr(instructions.files.os, "fstat", changed)
     with pytest.raises(instructions.InstructionError, match="changed"):
         instructions.read(path)
