@@ -137,6 +137,14 @@ test("a reading whose period has ended is one dim row: no percent, no line, noth
                "reset yesterday 21:34");
 });
 
+test("a window no longer reported says when it was last reported", () => {
+  const ended = row({ state: "reset", reason: "not reported since the last reading: newer readings of this limit name no such window",
+                      resets_at: "2026-11-08T16:34:00Z", observed_at: "2026-11-08T15:02:00Z" });
+  const found = model([ended, claudeWeek()]);
+  assert.equal(found.groups[0].rows[0].resets, "not reported since 15:02");
+  assert.equal(found.groups[0].rows[0].read, null);
+});
+
 test("the heading's read time is the newest row's, and a row read at another minute says its own", () => {
   const found = model([row({ observed_at: "2026-11-08T19:08:40Z" }), claudeWeek({ observed_at: "2026-11-08T19:08:05Z" }),
                        claudeOpus({ observed_at: "2026-11-08T17:20:00Z" })]);

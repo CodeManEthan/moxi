@@ -2,6 +2,25 @@
 
 ## 0.2.9 (unreleased)
 
+- For module authors, a page's `Out` may declare a table whose keys are data with one
+  value shape, `Out("table", items=<one Out>)`, in place of a map of key names to
+  `Out`s: strict projection and the gateway cut every entry by that one shape, so a
+  map whose keys a module's data chooses (a harness name, for one) keeps them. A table
+  declared with a key map is unchanged.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- Every page's existing borders are now visible: `border` and `border-strong` hold
+  3:1 against all four page backgrounds. The plain theme now distinguishes raised
+  surfaces from the page, and the new quiet `track` token keeps meter and chart grounds
+  at their former colour.
+- Where Moxi writes the browser shell's PATH into its unit (macOS, and Linux unless your
+  environment.d sets PATH), the check's fix for a missing program names `moxi install ui`,
+  typed in your own terminal.
+- The shell treats `/m/ui/box/<state>/<id>` as Home. `resume`, `name` and `project` are
+  the states, and the id is one encoded segment. The band shows Home current and the
+  page is Home's. A state the box has no name for, or an id missing, is not Home.
+- The list keys are quiet while a `<moxi-ui-popover>` shows, wherever the page placed it:
+  Escape then sends the popover's `moxi-popover-close` alone and leaves the pane open,
+  and `j` and `k` no longer walk the list behind it. A `hidden` popover takes no key.
 - A row component held open may report `bare: true`: Home then draws no line for it, and
   the component, shown at the row's full width, draws its own heading.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
@@ -9,6 +28,18 @@
   the core's agent test answers there as it does in the test: a save that turns a timer
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
+- The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
+  `<moxi-ui-frame>`, a list with a pane beside it that any control opens, at a width the
+  page may set (`pane-width-px`), the pane taking the list's place under the shell's
+  lines, with a back link, at 720 px and under; `popOut(module, route)` and the shell's
+  window form at `/w/<module>/<route>`, the page alone under a line naming the
+  item, with `Back into the page`, and `inWindow()`; `listKeys(on)`, the list keys `j`,
+  `k`, Enter, `o`, `/` and Escape; `toast(text, action?)`, toasts with at most one action
+  the page names, stacking to three; and `<moxi-ui-markdown>`, a Markdown reader that
+  never runs raw HTML, with heading ids and a contents list.
+- The confirm sheet takes marked lines of a change (`added`, `removed`, `same`) and its
+  confirming button's own words, and `confirmRun(sheet, run)` shows it before an act the
+  page runs itself. `confirm()` is unchanged.
 - New colour tokens `kind-1` to `kind-5`: five muted colours in every colour set, light
   and dark, `plain` included, for the marks and labels of up to five kinds of item in one
   list. They are told apart from each other, from the state colours and from the text and
@@ -20,6 +51,15 @@
   component, and the kit's own sign-in refuses every request for another module, so a
   test shell starts a module's page server only when a test opens something of that
   module. A test that read Home from the page it was given now opens `/m/ui/` first.
+- `<moxi-ui-mark>` takes two more flags, `moving` and `stalled`, for a page that knows
+  whether the work on a step goes on. A moving mark draws a pulsing ring round its marker
+  and a stalled one a still dashed ring with a pause sign, on the full, small and vertical
+  rail alike; under the browser's reduced-motion setting the moving ring holds still and
+  solid. The rings take `--moxi-rail-moving` and `--moxi-rail-stalled`, set from the
+  theme's `--moxi-live` and `--moxi-warn`. The mark's name ends with `moving` or
+  `stalled`, after its `label` or its state words, and a mark carrying both reads
+  stalled.
+- A rail marker's hover title is its accessible name.
 - `/m/ui/client.js` defines `<moxi-ui-popover>`, a box of the page's content that hangs
   under, over or beside its `anchor`, kept in the window, and sends `moxi-popover-close`
   for Escape or a press outside it; and `<moxi-ui-switch>` with its `<moxi-ui-segment>`

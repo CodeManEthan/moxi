@@ -78,10 +78,13 @@ said it, `who` being `you`, `agent` or null, `text` cut at 300 bytes; or null), 
 (`{at, text, truncated}`: the newest message of the whole session that its record marks
 as typed by a person, `text` cut at `TEXT_MAX` bytes; null where the session holds no
 such message, and for every Codex and OpenCode session, whose records carry no mark
-sessions reads; a reply, an injected message or one with no mark is never in it) and
+sessions reads; a reply, an injected message or one with no mark is never in it),
 `recent` (true for a
 session not started by a program that changed within the setting `list.recent_s` of
-`now`).
+`now`) and `project` (the key of the project that holds the row's folder, as
+`/api/projects` folds it, from one `for_paths` call per answer; null where the folder
+was not read or no project holds it, and on every row when projects is not installed,
+offers no interface 2 or can't answer, which does not refuse the read).
 
 *`/api/list`*: `now` (the time the answer was cut at), `today` (the server's local date,
 `YYYY-MM-DD`), `home` (the home folder of the account the page server runs as, so the
@@ -163,7 +166,12 @@ is working. An id that is not a main session's (a subagent's, a spawned Codex th
 an unknown one) is refused.
 
 *`/api/folders`*: `folders` (`{folder, count, changed}`, newest change first, at most 200,
-`count` of both kinds) and `more`, how many folders were left off.
+`count` of both kinds) and `more`, how many folders were left off; `projects`
+(`{key, count, changed}` for every project that holds one of those folders, as
+`/api/projects` folds them, `count` and `changed` over its folders, newest change first)
+and `projects_detail`. `projects` is null when projects is not installed or offers no
+interface 2, and when it can't answer; `projects_detail` is then the sentence
+`/api/projects` gives for `off` or for `error`, else null. Neither refuses the read.
 
 *`/api/projects`* takes nothing and answers `now`, `today` and `home` as the list does,
 `recently_s` (the setting `list.recent_s` it was cut with), `state` and `detail`,
@@ -370,6 +378,7 @@ HEADER = lb.Out("table", items={
 #: read ended: `start`, `limit` or null) and the records, oldest first.
 WINDOW = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "harness": _TEXT,
     "session": _TEXT,
     "agent": _MAYBE,
@@ -483,6 +492,7 @@ _ROW = {
     "activity": SAID,
     "prompt": MESSAGE,
     "recent": _BOOL,
+    "project": _MAYBE,
 }
 
 #: One session of a list (see the module's "A row").
@@ -504,6 +514,7 @@ _GROUPS = lb.Out("list", items=GROUP)
 #: `/api/list` (see the module).
 LIST = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "now": lb.Out("float"),
     "today": _TEXT,
     "home": _MAYBE_PATH,
@@ -572,6 +583,9 @@ WORK_DIRS = {
     "folders": lb.Out("list", items=lb.Out("table", items={
         "folder": _PATH, "count": _INT, "changed": _MAYBE_FLOAT})),
     "more": _INT,
+    "projects": lb.Out("list", nullable=True, items=lb.Out("table", items={
+        "key": _TEXT, "count": _INT, "changed": _MAYBE_FLOAT})),
+    "projects_detail": _MAYBE,
 }
 
 #: `/api/projects` (see the module).

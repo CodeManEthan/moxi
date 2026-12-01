@@ -11,11 +11,13 @@ import time
 import pytest
 
 from fake_harness import FakeHarness
-from moxi_turns import codex_hooks, listeners
+from moxi_turns import codex_hooks, codex_shell, listeners
 from moxi_turns.client import Session
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.results import StopFacts
 from conftest import end_endpoint, write_config
+
+SH = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
 
 
 class HookHarness(FakeHarness):
@@ -153,7 +155,7 @@ def test_each_hook_is_hashed_and_must_be_trusted():
 def test_hook_commands_carry_the_endpoints_event_budget():
     argv, _ = codex_hooks.session_flags(
         ["/env/bin/moxi-turns-ping"], "/run/hooks.sock",
-        hold_wait_s=4, listen_wait_s=6,
+        hold_wait_s=4, listen_wait_s=6, shell=SH,
     )
     commands = [argv[index + 1] for index, value in enumerate(argv[:-1]) if value == "-c"]
     joined = "\n".join(commands)
@@ -165,14 +167,14 @@ def test_hook_commands_carry_the_endpoints_event_budget():
     # The session's prompt bound is baked into UserPromptSubmit's command alone.
     argv, keys = codex_hooks.session_flags(
         ["/env/bin/moxi-turns-ping"], "/run/hooks.sock",
-        hold_wait_s=4, listen_wait_s=6, prompt_wait_s=9,
+        hold_wait_s=4, listen_wait_s=6, prompt_wait_s=9, shell=SH,
     )
     joined = "\n".join(argv[index + 1] for index, value in enumerate(argv[:-1])
                        if value == "-c")
     assert "--wait-s 10 UserPromptSubmit" in joined
     assert "--wait-s 7 SessionStart" in joined
     assert shlex.split(codex_hooks.command(
-        ["ping"], "/run/hooks.sock", codex_hooks.EVENTS[0], 5,
+        ["ping"], "/run/hooks.sock", codex_hooks.EVENTS[0], 5, shell=SH,
     )) == ["ping", "--socket", "/run/hooks.sock", "--wait-s", "5",
            "SessionStart"]
 

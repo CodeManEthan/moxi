@@ -554,7 +554,7 @@ def write_settings(settings: SettingsFile) -> None:
 
 def first_turn(by: str, *, brief: str | None = None, handoff: str | None = None,
                handoff_text: str | None = None, posture: str | None = None,
-               relaunched: bool = False) -> str | None:
+               relaunched: bool = False, handoff_to: str | None = None) -> str | None:
     """The text of a launch's first turn, or None when it owes none: the first turn's own
     text (one header line, then the handoff's text and the brief), with the posture line
     second when `posture` is given. The header begins every first turn, so the text is
@@ -563,7 +563,7 @@ def first_turn(by: str, *, brief: str | None = None, handoff: str | None = None,
 
     text = first.text(by=by, brief=brief, handoff=handoff or None,
                       handoff_text=(handoff_text or "") if handoff else None,
-                      relaunched=relaunched)
+                      relaunched=relaunched, handoff_to=handoff_to)
     if text is None or not posture:
         return text
     header, _, rest = text.partition("\n")

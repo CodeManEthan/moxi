@@ -300,6 +300,8 @@ def test_a_claude_window_sends_each_record_as_its_view_row(roots):
     t.write()
     body = window("claude", SESSION)
     assert body["shape"] == 1 and body["harness"] == "claude"
+    assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
+                                      "opencode": "OpenCode"}
     assert body["session"] == SESSION and body["agent"] is None
     assert body["path"] == str(t.path)
     assert body["header"]["cwd"] == "/work/project"

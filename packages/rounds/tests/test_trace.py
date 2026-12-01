@@ -94,6 +94,8 @@ def fold(round_dir, *entries, plan=PLAN, **how):
 def rule(item=None, target=ROUND, text=SAID, **more):
     if item is not None and item[0] not in "QP":
         text = None
+    if text is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(target, item=item, record=PTR, by="planner", text=text,
                        **more).id
 
@@ -124,7 +126,7 @@ def ids(found) -> list[str]:
 def test_the_set_holds_the_rounds_rulings_that_say_what_is_built(round_dir):
     fold(round_dir, question("Q1"), question("Q2"), question("Q3"))
     plain = rule()
-    answer = rule("Q1", text="They follow the settings.")
+    answer = rule("Q1", text="They follow the settings.", said="the operator's words")
     acts = [rule("park:Q2"), rule("narrow:Q3=B1"), rule("skip:verify-design")]
 
     found = tracing.trace_set(folded(round_dir), register(round_dir))
@@ -135,8 +137,8 @@ def test_the_set_holds_the_rounds_rulings_that_say_what_is_built(round_dir):
 
 def test_a_ruling_that_was_replaced_or_taken_back_is_not_in_the_set(round_dir):
     fold(round_dir)
-    first, second = rule(), rule(text="Rows are sorted by name.")
-    later = rule(text="Times are shown in UTC.", supersedes=first)
+    first, second = rule(), rule(text="Rows are sorted by name.", said="the operator's words")
+    later = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
     rule(f"revoke:{second}")
 
     assert tracing.trace_set(folded(round_dir), register(round_dir)) == (later,)
@@ -144,8 +146,8 @@ def test_a_ruling_that_was_replaced_or_taken_back_is_not_in_the_set(round_dir):
 
 def test_the_set_holds_the_standing_rulings_the_round_was_opened_with(opened):
     one = rule(target="proj-a")
-    rule(target="proj-a", text="Rows are sorted by name.")
-    other = rule(target="proj-a", text="Nothing is cached.")
+    rule(target="proj-a", text="Rows are sorted by name.", said="the operator's words")
+    other = rule(target="proj-a", text="Nothing is cached.", said="the operator's words")
     round_dir = opened(other, one)
     own = rule()
 
@@ -160,12 +162,12 @@ def test_a_standing_ruling_made_from_the_round_is_not_in_its_set(round_dir):
 
 def test_an_inherited_ruling_stands_in_the_set_as_the_ruling_that_replaced_it(opened):
     one = rule(target="proj-a")
-    other = rule(target="proj-a", text="Nothing is cached.")
-    kept = rule(target="proj-a", text="Rows are sorted by date.")
+    other = rule(target="proj-a", text="Nothing is cached.", said="the operator's words")
+    kept = rule(target="proj-a", text="Rows are sorted by date.", said="the operator's words")
     round_dir = opened(one, other, kept)
-    second = rule(target="proj-a", text="Times are shown in UTC.", supersedes=one)
+    second = rule(target="proj-a", text="Times are shown in UTC.", said="the operator's words", supersedes=one)
     assert tracing.trace_set(folded(round_dir), register(round_dir)) == (second, other, kept)
-    third = rule(target="proj-a", text="Times are shown in the zone of the page.",
+    third = rule(target="proj-a", text="Times are shown in the zone of the page.", said="the operator's words",
                  supersedes=second)
     rule(f"revoke:{other}", target="proj-a")
 
@@ -177,7 +179,7 @@ def test_an_inherited_ruling_stands_in_the_set_as_the_ruling_that_replaced_it(op
 def test_an_inherited_ruling_whose_replacement_was_taken_back_leaves_the_set(opened):
     one = rule(target="proj-a")
     round_dir = opened(one)
-    later = rule(target="proj-a", text="Times are shown in UTC.", supersedes=one)
+    later = rule(target="proj-a", text="Times are shown in UTC.", said="the operator's words", supersedes=one)
     rule(f"revoke:{later}", target="proj-a")
 
     assert tracing.trace_set(folded(round_dir), register(round_dir)) == ()
@@ -186,7 +188,7 @@ def test_an_inherited_ruling_whose_replacement_was_taken_back_leaves_the_set(ope
 def test_what_replaced_an_inherited_ruling_is_owed_before_the_rounds_own_rulings(opened):
     one = rule(target="proj-a")
     round_dir = opened(one)
-    later = rule(target="proj-a", text="Times are shown in UTC.", supersedes=one)
+    later = rule(target="proj-a", text="Times are shown in UTC.", said="the operator's words", supersedes=one)
     own = rule()
 
     assert tracing.trace_set(folded(round_dir), register(round_dir)) == (later, own)
@@ -195,7 +197,7 @@ def test_what_replaced_an_inherited_ruling_is_owed_before_the_rounds_own_rulings
 def test_a_design_with_no_row_for_what_replaced_an_inherited_ruling_fails(opened):
     one = rule(target="proj-a")
     round_dir = opened(one)
-    later = rule(target="proj-a", text="Times are shown in UTC.", supersedes=one)
+    later = rule(target="proj-a", text="Times are shown in UTC.", said="the operator's words", supersedes=one)
 
     fold(round_dir)
     assert result(round_dir) == tracing.Result(missing=(later,))
@@ -226,9 +228,9 @@ def test_a_version_with_a_row_for_everything_it_owes_passes(opened):
 
 
 def test_a_ruling_of_the_set_with_no_row_fails_the_check_by_id(opened):
-    kept, left = rule(target="proj-a"), rule(target="proj-a", text="Nothing is cached.")
+    kept, left = rule(target="proj-a"), rule(target="proj-a", text="Nothing is cached.", said="the operator's words")
     round_dir = opened(kept, left)
-    plain, other = rule(), rule(text="Rows are sorted by name.")
+    plain, other = rule(), rule(text="Rows are sorted by name.", said="the operator's words")
     rule("skip:verify-design")
 
     fold(round_dir, row(kept), row(plain))
@@ -248,8 +250,8 @@ def test_a_commitment_with_no_row_fails_the_check_by_id(round_dir):
 def test_a_row_that_changes_a_ruling_with_no_pointer_and_no_open_question_fails(
         round_dir, how):
     fold(round_dir, question("Q1"), question("Q2"))
-    one, two, three, four, five = (rule(text=f"Ruling {n}.") for n in range(1, 6))
-    rule("Q2", text="They do.")
+    one, two, three, four, five = (rule(text=f"Ruling {n}.", said="the operator's words") for n in range(1, 6))
+    rule("Q2", text="They do.", said="the operator's words")
     answered = "C6"
 
     fold(round_dir, question("Q1"),
@@ -269,7 +271,7 @@ def test_a_changed_row_may_name_a_question_its_own_block_asks(round_dir):
 
 
 def test_a_carried_row_that_does_not_say_where_fails_the_check_by_id(round_dir):
-    one, two, three = (rule(text=f"Ruling {n}.") for n in range(1, 4))
+    one, two, three = (rule(text=f"Ruling {n}.", said="the operator's words") for n in range(1, 4))
 
     fold(round_dir, row(one, where=None), row(two, where=" "), row(three),
          row("R1", "cut", where=None, record=PTR), commitment("R1"))
@@ -280,8 +282,8 @@ def test_a_carried_row_that_does_not_say_where_fails_the_check_by_id(round_dir):
 def test_a_row_that_cites_a_replaced_ruling_is_stale_with_what_stands_in_its_place(
         round_dir):
     first = rule()
-    second = rule(text="Times are shown in UTC.", supersedes=first)
-    third = rule(text="Times are shown in the zone of the page.", supersedes=second)
+    second = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
+    third = rule(text="Times are shown in the zone of the page.", said="the operator's words", supersedes=second)
 
     fold(round_dir, row(first), row(third))
 
@@ -303,9 +305,9 @@ def test_a_row_that_cites_a_ruling_taken_back_is_stale_with_nothing_in_its_place
 
 def test_a_row_that_cites_a_standing_ruling_corrected_since_is_stale(opened):
     one = rule(target="proj-a")
-    other = rule(target="proj-a", text="Nothing is cached.")
+    other = rule(target="proj-a", text="Nothing is cached.", said="the operator's words")
     round_dir = opened(one, other)
-    later = rule(target="proj-a", text="Times are shown in UTC.", supersedes=one)
+    later = rule(target="proj-a", text="Times are shown in UTC.", said="the operator's words", supersedes=one)
     taken = rule(f"revoke:{other}", target="proj-a")
 
     fold(round_dir, row(one), row(other))
@@ -315,8 +317,8 @@ def test_a_row_that_cites_a_standing_ruling_corrected_since_is_stale(opened):
 
 
 def test_every_clause_that_fails_is_recorded_at_once(round_dir):
-    first, left = rule(), rule(text="Rows are sorted by name.")
-    later = rule(text="Times are shown in UTC.", supersedes=first)
+    first, left = rule(), rule(text="Rows are sorted by name.", said="the operator's words")
+    later = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
 
     frozen = fold(round_dir, row(first, "amended"), row("R2", where=""),
                   commitment("R1"), commitment("R2"))
@@ -420,8 +422,8 @@ def test_a_ruling_recorded_after_the_freezing_holds_only_the_stages_it_applies_t
         round_dir):
     fold(round_dir, question("Q1", blocks='["B3"]'))
     plain = rule()
-    scoped = rule(text="The second build sorts rows.", stages="B2")
-    answer = rule("Q1", text="They do.")
+    scoped = rule(text="The second build sorts rows.", said="the operator's words", stages="B2")
+    answer = rule("Q1", text="They do.", said="the operator's words")
 
     found = folded(round_dir)
 
@@ -433,7 +435,7 @@ def test_a_ruling_recorded_after_the_freezing_holds_only_the_stages_it_applies_t
 
 def test_the_answer_to_a_question_that_held_no_stage_holds_none(round_dir):
     fold(round_dir, question("Q1", blocks='"none"'))
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
 
     found = folded(round_dir)
 
@@ -466,7 +468,7 @@ def test_a_replacement_holds_its_stages_until_a_row_cites_it_and_the_old_row_non
     fold(round_dir)
     first = rule(stages="B1,B2")
     fold(round_dir, row(first))
-    later = rule(text="Times are shown in UTC.", stages="B2", supersedes=first)
+    later = rule(text="Times are shown in UTC.", said="the operator's words", stages="B2", supersedes=first)
 
     found = folded(round_dir)
 
@@ -512,10 +514,10 @@ def test_a_ruling_with_no_row_holds_nothing_where_the_check_was_not_asked_for(
 def test_a_build_is_given_the_rulings_its_stage_has_a_carried_or_amended_row_for(
         opened):
     kept = rule(target="proj-a")
-    rule(target="proj-a", text="Nothing is cached.")
+    rule(target="proj-a", text="Nothing is cached.", said="the operator's words")
     round_dir = opened(kept)
     carried, amended, cut, scoped, uncited = (
-        rule(text=f"Ruling {n}.") for n in range(1, 6))
+        rule(text=f"Ruling {n}.", said="the operator's words") for n in range(1, 6))
     fold(round_dir, row(kept), row(carried), row(amended, "amended", record=PTR),
          row(cut, "cut", record=PTR), row(scoped, stages=["B2", "B3"]),
          row("R1"), commitment("R1"))
@@ -535,8 +537,8 @@ def test_a_build_is_given_the_rulings_its_stage_has_a_carried_or_amended_row_for
 def test_a_replaced_ruling_is_given_as_the_ruling_that_stands_in_its_place(round_dir):
     first = rule()
     fold(round_dir, row(first))
-    second = rule(text="Times are shown in UTC.", supersedes=first)
-    third = rule(text="Times are shown in the zone of the page.", supersedes=second)
+    second = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
+    third = rule(text="Times are shown in the zone of the page.", said="the operator's words", supersedes=second)
 
     (given,) = tracing.given(folded(round_dir), register(round_dir), "B1")
 
@@ -546,10 +548,10 @@ def test_a_replaced_ruling_is_given_as_the_ruling_that_stands_in_its_place(round
 
 def test_a_ruling_taken_back_is_not_given_and_neither_is_one_whose_replacement_was(
         round_dir):
-    first, other = rule(), rule(text="Rows are sorted by name.")
+    first, other = rule(), rule(text="Rows are sorted by name.", said="the operator's words")
     fold(round_dir, row(first), row(other))
     rule(f"revoke:{first}")
-    later = rule(text="Rows are sorted by date.", supersedes=other)
+    later = rule(text="Rows are sorted by date.", said="the operator's words", supersedes=other)
     rule(f"revoke:{later}")
 
     assert tracing.given(folded(round_dir), register(round_dir), "B1") == ()
@@ -559,7 +561,7 @@ def test_a_replacement_whose_scope_leaves_the_stage_out_is_not_given_there(round
     fold(round_dir)
     first = rule()
     fold(round_dir, row(first))
-    later = rule(text="Times are shown in UTC.", stages="B2", supersedes=first)
+    later = rule(text="Times are shown in UTC.", said="the operator's words", stages="B2", supersedes=first)
 
     found = folded(round_dir)
 
@@ -572,13 +574,13 @@ def test_a_standing_replacement_is_given_where_its_scope_names_the_stages_repo(
         opened, add_project):
     add_project("proj-b")
     one = rule(target="proj-a")
-    other = rule(target="proj-a", text="Nothing is cached.")
+    other = rule(target="proj-a", text="Nothing is cached.", said="the operator's words")
     round_dir = opened(one, other)
     plan = (stage("B1"), stage("B2", repo="proj-b"))
     fold(round_dir, row(one), row(other), plan=plan)
-    scoped = rule(target="proj-a", text="Times are shown in UTC.", supersedes=one,
+    scoped = rule(target="proj-a", text="Times are shown in UTC.", said="the operator's words", supersedes=one,
                   scope="proj-b:src/**")
-    wide = rule(target="proj-a", text="Nothing is cached, ever.", supersedes=other)
+    wide = rule(target="proj-a", text="Nothing is cached, ever.", said="the operator's words", supersedes=other)
 
     found = folded(round_dir)
 
@@ -602,7 +604,7 @@ def test_a_build_is_given_the_same_rulings_with_the_check_on_or_off(
     write_config("")
     first = rule()
     fold(round_dir, row(first))
-    later = rule(text="Times are shown in UTC.", supersedes=first)
+    later = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
 
     assert [(one.ruling.id, one.replaces) for one in
             tracing.given(folded(round_dir), register(round_dir), "B1")] == [(later, first)]
@@ -618,8 +620,8 @@ def shown_lines(capsys) -> list[str]:
 
 def test_the_result_its_ids_and_the_stale_rows_are_shown_and_in_the_note(
         round_dir, capsys):
-    first, left = rule(), rule(text="Rows are sorted by name.")
-    later = rule(text="Times are shown in UTC.", supersedes=first)
+    first, left = rule(), rule(text="Rows are sorted by name.", said="the operator's words")
+    later = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
     fold(round_dir, row(first, "amended"), row("R2", where=""), commitment("R1"),
          commitment("R2"))
 
@@ -652,10 +654,10 @@ def test_a_version_that_passes_is_shown_as_passing(round_dir, capsys):
 
 def test_a_row_gone_stale_since_the_freezing_is_shown_beside_the_recorded_result(
         round_dir, capsys):
-    first, other = rule(), rule(text="Rows are sorted by name.")
+    first, other = rule(), rule(text="Rows are sorted by name.", said="the operator's words")
     fold(round_dir, row(first), row(other))
     taken = rule(f"revoke:{first}")
-    later = rule(text="Rows are sorted by date.", supersedes=other)
+    later = rule(text="Rows are sorted by date.", said="the operator's words", supersedes=other)
 
     lines = shown_lines(capsys)
 
@@ -671,7 +673,7 @@ def test_where_the_check_is_off_only_the_stale_rows_are_shown(
     write_config("")
     first = rule()
     fold(round_dir, row(first))
-    later = rule(text="Times are shown in UTC.", supersedes=first)
+    later = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
 
     lines = shown_lines(capsys)
 
@@ -686,14 +688,14 @@ def test_where_the_check_is_off_only_the_stale_rows_are_shown(
 
 def test_what_replaced_an_inherited_ruling_after_the_freezing_holds_the_stage(opened):
     one = rule(target="proj-a")
-    scoped = rule(target="proj-a", text="Rows are sorted by date.",
+    scoped = rule(target="proj-a", text="Rows are sorted by date.", said="the operator's words",
                   scope="proj-b:src/**")
     round_dir = opened(one, scoped)
     fold(round_dir, row(one), row(scoped))
     assert tracing.holding(folded(round_dir), "B1", register(round_dir)) == ()
 
-    later = rule(target="proj-a", text="Times are shown in UTC.", supersedes=one)
-    narrower = rule(target="proj-a", text="Rows are sorted by name.",
+    later = rule(target="proj-a", text="Times are shown in UTC.", said="the operator's words", supersedes=one)
+    narrower = rule(target="proj-a", text="Rows are sorted by name.", said="the operator's words",
                     scope="proj-b:src/**", supersedes=scoped)
 
     # A standing ruling holds a stage when its scope names no repo or the stage's.
