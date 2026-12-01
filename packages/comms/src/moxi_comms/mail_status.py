@@ -226,8 +226,9 @@ def when(at, now: float) -> str:
         at = float(at)
     except (TypeError, ValueError):
         return "an unknown time"
-    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at))
-    return f"{stamp}, {waited(now - at)} ago"
+    from moxi import times
+
+    return f"{times.moment(at)}, {waited(now - at)} ago"
 
 
 __all__ = ["ADAPTER_GONE", "DAEMON_DOWN", "HARNESSES", "MAIL_FAILED", "NO_ADAPTER",

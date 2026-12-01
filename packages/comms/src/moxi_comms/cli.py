@@ -167,7 +167,7 @@ import sys
 import textwrap
 import time
 
-from moxi import exit as moxi_exit
+from moxi import exit as moxi_exit, times
 
 from . import (api, archive, attribution, cache, cards, checks, claimfile, claimhold, config,
                directory, glossary, machine_line, policy, sending)
@@ -381,7 +381,7 @@ def cmd_history(args, ctx: Context) -> int:
         # the operator's audit surface, so both words are always spelled out -- the
         # frame line's silent defaults are for a reader mid-turn, not for a review of
         # the record, where "no mark" and "not rendered" must not be confusable.
-        ctx.say(f"{m.id}  {m.timestamp}  {direction:<4} {author.qualified} "
+        ctx.say(f"{m.id}  {times.near(m.timestamp, show_seconds=True)}  {direction:<4} {author.qualified} "
                 f"({author.tier}, {attribution.rendered(author.attribution)})"
                 f"  -> {', '.join(ml.recipients)}"
                 + (f" re:{ml.reply_to}" if ml.reply_to else "")
@@ -627,7 +627,7 @@ def _wrapper_status(qualified: str, env) -> list:
     if not lines:
         return []
     return ["", "moxi-comms-opencode status (newest last):"] + [
-        f"  {row.get('at', '?')}  {row.get('text', '')}" for row in lines
+        f"  {times.near(row.get('at'), show_seconds=True) if row.get('at') else '?'}  {row.get('text', '')}" for row in lines
         if isinstance(row, dict)]
 
 
@@ -1061,7 +1061,7 @@ def _render_cursor(cursor: dict) -> str:
     if cursor["cursor"] is None:
         lines += _field("cursor", "none yet")
     else:
-        written = cursor["updated_at"] or "no time kept"
+        written = times.moment(cursor["updated_at"]) if cursor["updated_at"] else "no time kept"
         lines += _field("cursor", f"{cursor['cursor']}, moved {written}")
     if cursor["reason"]:
         lines += _field("reason", cursor["reason"], *_wrap(cursor["sentence"]))

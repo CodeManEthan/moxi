@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from moxi_comms import sending, teller
+from moxi_dev.testing import time_settings
 from moxi_comms.client import DaemonOffline
 from moxi_comms.sending import Recipient, Refusal, SendResult
 
@@ -74,6 +75,7 @@ def test_a_dry_run_says_an_unread_recipients_read(clock, checks, monkeypatch):
 
 
 def test_a_dry_run_of_a_kept_key_is_its_record(clock, monkeypatch):
+    time_settings("UTC", "24-hour")
     calls = []
 
     def fake(module, name, to, text, *, expires, interrupt):
@@ -89,8 +91,8 @@ def test_a_dry_run_of_a_kept_key_is_its_record(clock, monkeypatch):
                        dry_run=True)
     assert told.already_told and len(calls) == 2
     assert told.lines() == (
-        "already told acme / limit / 5h at 2027-01-15 08:00:00 UTC: sent to lead; "
-        "trying boss (offline, until 2027-01-15 09:00:00 UTC)",)
+        "already told acme / limit / 5h at 2027-01-15 08:00:00: sent to lead; "
+        "trying boss (offline, until 2027-01-15 09:00:00)",)
 
 
 def test_the_dry_run_goes_through_comms_check_with_no_daemon(clock):
@@ -102,12 +104,13 @@ def test_the_dry_run_goes_through_comms_check_with_no_daemon(clock):
 
 
 def test_a_told_records_words(clock, monkeypatch):
+    time_settings("UTC", "24-hour")
     monkeypatch.setattr(teller, "_send_as", lambda *a, **k: SendResult(
         "refused", refusal=Refusal("credential", "the token can't be read")))
     told = teller.tell(MODULE, "usage", ("k",), "lead", "hi")
-    assert told.lines() == ("told k at 2027-01-15 08:00:00 UTC: refused for lead "
+    assert told.lines() == ( "told k at 2027-01-15 08:00:00: refused for lead "
                             "(credential: the token can't be read)",)
     monkeypatch.setattr(teller, "_policy_directors", lambda: ())
     told = teller.tell(MODULE, "usage", ("n",), None, "hi", to_directors=True,
                        why_nobody="no director set")
-    assert told.lines() == ("told n at 2027-01-15 08:00:00 UTC: nobody: no director set",)
+    assert told.lines() == ("told n at 2027-01-15 08:00:00: nobody: no director set",)
