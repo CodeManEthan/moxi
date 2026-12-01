@@ -863,9 +863,11 @@ def _opencode_back(src: Source, wanted: frozenset[str] | None, *, read_head: boo
         row = snap.session(session_id)
         snap.require("message", "part")
         agent_id = snap._agent_id(session_id)
+        skill_loads = wanted is not None and "skill_load" in wanted
         messages = [list(_filtered(oc.message_records(message, snap._parts(message[0]),
                                                       agent_id=agent_id,
-                                                      keep_raw=keep_raw), wanted))
+                                                      keep_raw=keep_raw,
+                                                      skill_loads=skill_loads), wanted))
                     for message in snap._messages(session_id)]
     first = None
     if read_head:
