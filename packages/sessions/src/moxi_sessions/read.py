@@ -1009,9 +1009,9 @@ def records_since(source: Any, cursor: str | None = None, *,
     Skill loads come only when `kinds` names `skill_load`. A load whose outcome or folder
     a later line gives comes with `final` false, and again, whole, from the batch that
     reads that line. The cursor carries what a load needs from the lines before it, so
-    a read resumed from a cursor gives the loads a whole read gives. A Claude cursor
-    written by a read that did not ask for loads holds none of that, so a read asking
-    for them from it starts over, with `reset` true.
+    a read resumed from a cursor gives the loads a whole read gives. A Claude or Codex
+    cursor written by a read that did not ask for loads holds none of that, so a read
+    asking for them from it starts over, with `reset` true.
 
     OpenCode: the source is the database, and the session when `session_id` is set (None
     reads the whole database). A batch returns, whole, every message new or changed since
@@ -1035,8 +1035,8 @@ def records_since(source: Any, cursor: str | None = None, *,
         fields, reset = None, True
     if (fields is not None and src.harness == CODEX and wanted is not None
             and "skill_load" in wanted and not fields["state"].loads_tracked):
-        # A cursor read without loads did not keep calls that can finish later. Start at
-        # the beginning when a caller first adds the kind.
+        # A cursor read without loads holds none of the load state (skill list, fork
+        # flags, open calls). Start at the beginning when a caller first adds the kind.
         fields, reset = None, True
     handle, st, end = _open(src, bound)
     with handle:

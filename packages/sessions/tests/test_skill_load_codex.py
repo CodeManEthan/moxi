@@ -3,9 +3,10 @@ fork history, carried spawn history, and compacted replacement history."""
 
 from __future__ import annotations
 
-from pathlib import Path
+import json
 
-from moxi_sessions.read import records, records_back, records_since
+from moxi_sessions import codex
+from moxi_sessions.read import _decode, records, records_back, records_since
 from moxi_sessions.shape import SkillLoad
 from moxi_sessions.source import Source
 from moxi_sessions.testing import CodexRollout
@@ -239,6 +240,159 @@ def test_loads_require_the_named_kind_and_work_in_backward_reads(tmp_path):
                 if record.kind == "skill_load"]
     with records_back(source(rollout), kinds=LOADS) as back:
         assert [record.id for record in back] == ["exec-read"]
+
+
+def test_plugin_skill_names_with_colons_are_parsed_and_matched(tmp_path):
+    rollout = CodexRollout(tmp_path, thread_id=THREAD)
+    rollout.turn()
+    text = """<skills_instructions>
+### Skill roots
+- `r0` = `/work/skills`
+
+### Available skills
+- review: Read a change carefully. (file: r0/review/SKILL.md)
+- pages:write-page: Write a page: draft and check. (file: r0/write-page/SKILL.md)
+</skills_instructions>"""
+    rollout.user(text, role="developer", kinds=["host_skills.instructions"])
+    command(rollout, item_id="exec-review", path="/work/skills/review/SKILL.md")
+    command(rollout, item_id="exec-plugin", path="/work/skills/write-page/SKILL.md")
+    found = loads_after_write(rollout)
+    assert [(load.via, load.id, load.name, load.dir) for load in found] == [
+        ("listed_read", "exec-review", "review", "/work/skills/review"),
+        ("listed_read", "exec-plugin", "pages:write-page", "/work/skills/write-page"),
+    ]
+
+
+def test_namespaced_skills_read_is_matched_through_the_byte_filter(tmp_path):
+    rollout = CodexRollout(tmp_path, thread_id=THREAD)
+    rollout.turn()
+    call_line = rollout.item(
+        "function_call", id="fc_call-ns", name="read", namespace="skills",
+        arguments=json.dumps({"package": "cloud-review"}), call_id="call-ns")
+    assert codex.needs_decode((rollout.lines[call_line - 1] + "\n").encode(), LOADS)
+    rollout.write()
+
+    first = records_since(source(rollout), kinds=LOADS)
+    assert [(load.via, load.id, load.name, load.ok, load.final)
+            for load in first.records] == [
+                ("skills_read", "call-ns", "cloud-review", None, False)]
+
+    rollout.tool_output("call-ns", {"success": True}, kind="function_call_output")
+    rollout.flush()
+    second = records_since(source(rollout), first.cursor, kinds=LOADS)
+    assert not second.reset
+    assert [(load.id, load.ok, load.final) for load in second.records] == [
+        ("call-ns", True, True)]
+
+
+def test_reads_without_skill_loads_skip_list_tracking_and_double_decode(
+        tmp_path, monkeypatch):
+    rollout = CodexRollout(tmp_path, thread_id=THREAD)
+    rollout.turn()
+    list_line = listed(rollout)
+    command(rollout)
+    rollout.request()
+    rollout.write()
+
+    list_raw = (rollout.lines[list_line - 1] + "\n").encode()
+    assert not codex.needs_decode(list_raw, {"request"})
+
+    without_loads = records_since(source(rollout), kinds={"request"})
+    cursor_state = _decode(without_loads.cursor)["state"]
+    assert "skills" not in cursor_state and "skills_known" not in cursor_state
+    assert "loads_tracked" not in cursor_state
+
+    with_loads = records_since(source(rollout), without_loads.cursor, kinds=LOADS)
+    assert with_loads.reset
+    assert [(load.name, load.id) for load in with_loads.records] == [
+        ("review", "exec-read")]
+
+    real_decode = codex.decode
+    calls = 0
+
+    def counted_decode(raw):
+        nonlocal calls
+        calls += 1
+        return real_decode(raw)
+
+    monkeypatch.setattr(codex, "decode", counted_decode)
+    with records(source(rollout), kinds=None) as read:
+        list(read)
+    assert calls == len(rollout.lines)
+
+    calls = 0
+    with records(source(rollout), kinds=LOADS) as read:
+        found = list(read)
+    assert [(load.name, load.id) for load in found] == [("review", "exec-read")]
+    decoded_by_filter = sum(
+        1 for line in rollout.lines
+        if codex.needs_decode((line + "\n").encode(), LOADS))
+    assert calls == decoded_by_filter
+
+
+def test_a_fork_without_history_mode_leaves_an_idless_copy_unsure(tmp_path):
+    fork = CodexRollout(
+        tmp_path, thread_id=THREAD,
+        meta_fields={"forked_from_id": SOURCE_THREAD, "history_mode": None})
+    fork.turn()
+    listed(fork)
+    command(fork, item_id="exec-kept")
+    command(fork, item_id=None)
+    assert [(load.id, load.via, load.why) for load in loads_after_write(fork)] == [
+        ("exec-kept", "listed_read", None), ("line:6", "unsure", "no_id")]
+
+    plain = CodexRollout(
+        tmp_path, thread_id=SOURCE_THREAD, meta_fields={"history_mode": None})
+    plain.turn()
+    listed(plain)
+    command(plain, item_id=None)
+    assert [(load.id, load.via, load.why) for load in loads_after_write(plain)] == [
+        ("line:5", "listed_read", None)]
+
+
+def test_skills_list_is_not_a_load(tmp_path):
+    rollout = CodexRollout(tmp_path, thread_id=THREAD)
+    rollout.turn()
+    joined = rollout.tool_call("skills.list", {"authority": {"kind": "orchestrator"}},
+                               kind="function_call", call_id="call-list-joined")
+    rollout.tool_output(joined, {"success": True}, kind="function_call_output")
+    rollout.item(
+        "function_call", id="fc_call-list-ns", name="list", namespace="skills",
+        arguments=json.dumps({"authority": {"kind": "orchestrator"}}),
+        call_id="call-list-ns")
+    rollout.tool_output("call-list-ns", {"success": True}, kind="function_call_output")
+    assert loads_after_write(rollout) == []
+    assert records_since(source(rollout), kinds=LOADS).records == ()
+
+
+def test_windows_paths_and_backslash_commands_match_listed_skills(tmp_path):
+    rollout = CodexRollout(tmp_path, thread_id=THREAD)
+    rollout.turn()
+    text = """<skills_instructions>
+### Skill roots
+- `r0` = `C:/work/skills`
+
+### Available skills
+- review: Read a change carefully. (file: r0/review/SKILL.md)
+</skills_instructions>"""
+    rollout.user(text, role="developer", kinds=["host_skills.instructions"])
+    command(rollout, item_id="exec-abs", path=r"C:\work\skills\review\SKILL.md",
+            cwd="file:///C:/work/project")
+    command(rollout, item_id="exec-rel", path=r"..\skills\review\SKILL.md",
+            cwd="file:///C:/work/my%20project")
+    rollout.event(
+        "item_completed", thread_id=rollout.thread_id, turn_id=rollout.turn_id,
+        item={"type": "CommandExecution", "id": "exec-raw",
+              "command": r"type C:\work\skills\review\SKILL.md",
+              "cwd": "file:///C:/work/project", "status": "completed",
+              "parsed_cmd": [{"type": "unknown",
+                              "cmd": r"type C:\work\skills\review\SKILL.md"}]})
+    found = loads_after_write(rollout)
+    assert [(load.via, load.id, load.name, load.dir, load.why) for load in found] == [
+        ("listed_read", "exec-abs", "review", "C:/work/skills/review", None),
+        ("listed_read", "exec-rel", "review", "C:/work/skills/review", None),
+        ("unsure", "exec-raw", "review", "C:/work/skills/review", "unparsed"),
+    ]
 
 
 def loads_after_write(rollout: CodexRollout) -> list[SkillLoad]:

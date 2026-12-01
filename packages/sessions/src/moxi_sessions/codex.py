@@ -513,7 +513,7 @@ def summary_input(tool_input: Any) -> Any:
 _SKILLS_BLOCK = re.compile(r"<skills_instructions>(.*?)</skills_instructions>", re.S)
 _SKILL_ROOT = re.compile(r"^- `(?P<alias>r\d+)` = `(?P<dir>[^`]+)`\s*$", re.M)
 _SKILL_ENTRY = re.compile(
-    r"^- (?P<name>[^:\n]+): .*\(file: (?P<file>[^)\n]+)\)\s*$", re.M)
+    r"^- (?P<name>\S+?): .*\(file: (?P<file>[^)\n]+)\)\s*$", re.M)
 _SKILL_FRAGMENT = re.compile(r"<skill>(.*?)</skill>", re.S)
 
 
@@ -719,10 +719,15 @@ def _injected_loads(entry: Mapping[str, Any], payload: Mapping[str, Any], state:
     return out
 
 
+def _is_skills_read(payload: Mapping[str, Any]) -> bool:
+    name = payload.get("name")
+    return name == "skills.read" or (name == "read" and payload.get("namespace") == "skills")
+
+
 def _skills_read_call(entry: Mapping[str, Any], payload: Mapping[str, Any], state: State,
                       position: Mapping[str, Any], agent_id: str | None,
                       raw_kind: str) -> State:
-    if payload.get("name") != "skills.read":
+    if not _is_skills_read(payload):
         return state
     tool_input = summary_input(payload.get("arguments", payload.get("input")))
     if not isinstance(tool_input, Mapping):
@@ -776,7 +781,7 @@ def _skills_read_output(payload: Mapping[str, Any], state: State,
 
 
 def _skill_line(entry: Mapping[str, Any], *, position: Mapping[str, Any], state: State,
-                agent_id: str | None, enabled: bool,
+                agent_id: str | None,
                 sessions_root: Path | None) -> tuple[list[SkillLoad], State]:
     """One top-level rollout line's skill state and loads.
 
@@ -791,11 +796,11 @@ def _skill_line(entry: Mapping[str, Any], *, position: Mapping[str, Any], state:
     if kind == "session_meta":
         start = payload.get("subagent_history_start_ordinal")
         history_start = start if isinstance(start, int) and not isinstance(start, bool) else None
-        legacy_fork = (payload.get("history_mode") == "legacy"
-                       and isinstance(payload.get("forked_from_id"), str))
+        legacy_fork = (_str(payload.get("forked_from_id")) is not None
+                       and payload.get("history_mode") != "paginated")
         state = replace(state, history_start=history_start, legacy_fork=legacy_fork)
         history = payload.get("history_base")
-        if enabled and not state.skills_known and isinstance(history, Mapping):
+        if not state.skills_known and isinstance(history, Mapping):
             listed = _history_skills(sessions_root, history)
             if listed is not None:
                 state = replace(state, skills=listed, skills_known=True)
@@ -805,8 +810,6 @@ def _skill_line(entry: Mapping[str, Any], *, position: Mapping[str, Any], state:
         if listed is not None:
             state = replace(state, skills=listed, skills_known=True)
 
-    if not enabled:
-        return [], state
     ordinal = entry.get("ordinal")
     carried = (state.history_start is not None and isinstance(ordinal, int)
                and not isinstance(ordinal, bool) and ordinal < state.history_start)
@@ -855,19 +858,10 @@ _NAMED: dict[str, frozenset[str]] = {
 _LINE_KEYS = frozenset({"timestamp", "type", "payload"})
 
 
-def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: str | None = None,
-                 keep_raw: bool = False, unterminated: bool = False,
-                 ) -> tuple[list[Record], State]:
-    """One line's records, and the state after it.
-
-    The state handed in is the state before the line (`State()` for line 1 of a read from
-    the start); nothing else is carried between lines. `position` is the record's position
-    (`{"line": n, "offset": b}`) and `agent_id` the source's. `unterminated` marks the
-    file's last line written without its newline; only a malformed record carries it. A
-    blank line gives no records.
-
-    Every request is `final`: Codex writes a request in one line.
-    """
+def _map_line(raw: bytes | str, *, position: dict, state: State, agent_id: str | None = None,
+              keep_raw: bool = False, unterminated: bool = False,
+              ) -> tuple[list[Record], State, dict[str, Any] | None]:
+    """One line's records, next state, and decoded object (None for blank or malformed)."""
     entry, why = decode(raw)
     # A line of a kind on the list must carry its payload object and its time as text;
     # one that does not is a line Codex did not write as it writes that kind.
@@ -881,9 +875,9 @@ def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: st
                           time=_time(entry) if entry is not None else UNKNOWN,
                           raw_kind=kind if isinstance(kind, str) else "",
                           raw=data.strip(b"\r\n"), unterminated=unterminated,
-                          why=why or BAD_STRUCTURE)], state
+                          why=why or BAD_STRUCTURE)], state, None
     if entry is None:
-        return [], state
+        return [], state, None
 
     kind = entry.get("type")
     kind = kind if isinstance(kind, str) else ""
@@ -897,7 +891,7 @@ def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: st
             return [Malformed(harness=CODEX, session_id=state.session_id,
                               agent_id=agent_id, at=position, turn_id=state.turn,
                               time=_time(entry), raw_kind=kind, raw=data.strip(b"\r\n"),
-                              unterminated=unterminated, why=BAD_STRUCTURE)], state
+                              unterminated=unterminated, why=BAD_STRUCTURE)], state, None
     raw_kind = f"{kind}/{sub}" if sub is not None else kind
 
     before = state
@@ -915,27 +909,46 @@ def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: st
     if kind == "session_meta":
         fields = {name: _said(payload, name) for name in _NAMED["session_meta"]}
         fields["unlisted_keys"] = tuple(k for k in payload if k not in META_KEYS)
-        return [_marker({**common, "turn_id": UNKNOWN}, "session_meta", **fields)], state
+        return [_marker({**common, "turn_id": UNKNOWN}, "session_meta", **fields)], state, entry
     if kind == "token_usage_record":
         usage = payload.get("usage")
         if not isinstance(usage, dict):
             data = raw if isinstance(raw, bytes) else raw.encode("utf-8")
             return [Malformed(**{**common, "raw": data.strip(b"\r\n")},
-                              unterminated=unterminated, why=BAD_STRUCTURE)], state
+                              unterminated=unterminated, why=BAD_STRUCTURE)], state, None
         request_id = (_str(payload.get("response_id"))
                       or f"tc:{_thread_label(state)}:{position.get('line')}")
-        return [_request(common, state, request_id, usage, turn)], state
+        return [_request(common, state, request_id, usage, turn)], state, entry
     if kind == "turn_context":
         return [_marker(common, "settings", model=_said(payload, "model"),
                         provider=UNKNOWN,
-                        service_tier=_said(payload, "service_tier"))], state
+                        service_tier=_said(payload, "service_tier"))], state, entry
     if raw_kind in COMPACTION_KINDS:
-        return [_marker(common, "compaction", trigger=UNKNOWN, pre_tokens=UNKNOWN)], state
+        return [_marker(common, "compaction", trigger=UNKNOWN, pre_tokens=UNKNOWN)], state, entry
     if kind == "event_msg":
-        return _event(common, sub, payload, state, before, position), state
+        return _event(common, sub, payload, state, before, position), state, entry
     if kind == "response_item":
-        return _item(common, sub, payload), state
-    return [Other(**common, recognised=kind in TOP_KINDS)], state
+        return _item(common, sub, payload), state, entry
+    return [Other(**common, recognised=kind in TOP_KINDS)], state, entry
+
+
+def line_records(raw: bytes | str, *, position: dict, state: State, agent_id: str | None = None,
+                 keep_raw: bool = False, unterminated: bool = False,
+                 ) -> tuple[list[Record], State]:
+    """One line's records, and the state after it.
+
+    The state handed in is the state before the line (`State()` for line 1 of a read from
+    the start); nothing else is carried between lines. `position` is the record's position
+    (`{"line": n, "offset": b}`) and `agent_id` the source's. `unterminated` marks the
+    file's last line written without its newline; only a malformed record carries it. A
+    blank line gives no records.
+
+    Every request is `final`: Codex writes a request in one line.
+    """
+    records, state, _entry = _map_line(
+        raw, position=position, state=state, agent_id=agent_id,
+        keep_raw=keep_raw, unterminated=unterminated)
+    return records, state
 
 
 def _time(entry: dict) -> Any:
@@ -1041,7 +1054,7 @@ MARKER_BYTES: dict[str, tuple[bytes, ...]] = {
                b'"compaction"', b'"context_compaction"'),
     "limits": (b'"rate_limits"',),
     "skill_load": (b'"skills.selected_skill_instructions"',
-                   b'"host_skills.instructions"', b'"skills.read"',
+                   b'"host_skills.instructions"', b'"skills.read"', b'"skills"',
                    b'"CommandExecution"', b"SKILL.md"),
 }
 
@@ -1051,8 +1064,7 @@ LEGACY_REQUEST_BYTES = (b'"token_count"',)
 #: Lines decoded whatever the filter, because they change `State`: line 1, a turn's
 #: context and start, the thread settings, and a written context window.
 STATE_BYTES = (b'"session_meta"', b'"turn_context"', b'"thread_settings_applied"',
-               b'"task_started"', b'"model_context_window"',
-               b'"host_skills.instructions"')
+               b'"task_started"', b'"model_context_window"')
 
 #: In legacy mode every `token_count` changes `State` (`previous_info`).
 LEGACY_STATE_BYTES = (b'"token_count"',)
@@ -1103,8 +1115,13 @@ class Mapper:
             state = replace(state, session_id=session_id)
         self.kinds = frozenset(kinds) if kinds is not None else None
         self.skill_loads = self.kinds is not None and "skill_load" in self.kinds
-        if self.skill_loads and not state.loads_tracked:
-            state = replace(state, loads_tracked=True)
+        if self.skill_loads:
+            if not state.loads_tracked:
+                state = replace(state, loads_tracked=True)
+        elif (state.loads_tracked or state.skills_known or state.skills
+              or state.skill_calls or state.history_start is not None or state.legacy_fork):
+            state = replace(state, skills=(), skills_known=False, skill_calls=(),
+                            history_start=None, legacy_fork=False, loads_tracked=False)
         self.state = state
         self.agent_id = agent_id
         self.keep_raw = keep_raw
@@ -1121,15 +1138,19 @@ class Mapper:
              unterminated: bool = False) -> list[Record]:
         """One line, `line` its 1-based number and `offset` the byte offset of its start.
         Returns its records, in order."""
-        records, self.state = line_records(
-            raw, position={"line": line, "offset": offset}, state=self.state,
+        position = {"line": line, "offset": offset}
+        if not self.skill_loads:
+            records, self.state = line_records(
+                raw, position=position, state=self.state,
+                agent_id=self.agent_id, keep_raw=self.keep_raw, unterminated=unterminated)
+            return records
+        records, self.state, entry = _map_line(
+            raw, position=position, state=self.state,
             agent_id=self.agent_id, keep_raw=self.keep_raw, unterminated=unterminated)
-        entry, why = decode(raw)
-        if why is None and entry is not None:
+        if entry is not None:
             loads, self.state = _skill_line(
-                entry, position={"line": line, "offset": offset}, state=self.state,
-                agent_id=self.agent_id, enabled=self.skill_loads,
-                sessions_root=self.sessions_root)
+                entry, position=position, state=self.state,
+                agent_id=self.agent_id, sessions_root=self.sessions_root)
             records.extend(loads)
         return records
 
