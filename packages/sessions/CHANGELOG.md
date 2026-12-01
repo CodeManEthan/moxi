@@ -2,6 +2,19 @@
 
 ## 0.2.11 (unreleased)
 
+- Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
+  `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
+  listings, list/opened/facts/connector rows and `read --json` headers, no resume command
+  off `live`, local-only folder lists for non-live roots, `session_of(harness, root,
+  path)`, and `find`/`sources` reading a handed-in root by its kind (interface 8).
+- Claude Desktop local Cowork session pickup (`cowork.enabled`, default false, asked at
+  install; `cowork.desktop_dirs` override; per-system Desktop folder discovery checked on
+  Linux): reads each `local_*` session from its Claude Code transcript where present, else
+  from its `audit.jsonl` stream-json log (including inline subagents by
+  `parent_tool_use_id`), without opening metadata, `outputs` or `uploads`. Adds the
+  `cowork` doctor row, Cowork root counts in `moxi sessions root`, Cowork marks and
+  no-Resume handling on the sessions page, and text-only Cowork coverage in the
+  transcript-read guard with per-harness refusal flags.
 - Harness folders and their home-variable names come from the core harness table. Session
   roots and retention files now follow `USERPROFILE` when a Windows environment has no
   `HOME`; Codex paths also expand a quoted `CODEX_HOME="~/x"`, an edge where Codex itself

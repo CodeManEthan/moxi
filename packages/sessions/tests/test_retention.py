@@ -220,4 +220,7 @@ def test_setup_prints_every_line_and_asks_nothing(home, capsys, monkeypatch):
     assert setup.setup() == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0] == f"sessions: {kept.HEAD}"
-    assert out[1:] == [f"sessions: {line}" for item in retention() for line in item.lines]
+    expected = [f"sessions: {line}" for item in retention() for line in item.lines]
+    assert out[1:1 + len(expected)] == expected
+    assert len(out) == 1 + len(expected) + 1
+    assert "cowork.enabled" in out[-1]

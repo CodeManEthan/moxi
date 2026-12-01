@@ -612,7 +612,9 @@ export class SessionsList extends LitElement {
     if (reader === null) return;
     if (change === "list") this.#readOpened();
     else if (change === "more" && reader.state !== null) {
-      for (const row of unreadOpened(reader.state, new Set(this.#sessions.keys()))) this.#readSession(row.harness, row.session);
+      for (const row of unreadOpened(reader.state, new Set(this.#sessions.keys()))) {
+        this.#readSession(row.harness, row.session, row.held_in ?? "live");
+      }
     }
     this.#write();
     this.#land();
@@ -628,7 +630,7 @@ export class SessionsList extends LitElement {
     for (const key of state.opened) {
       const row = shownRow(state, key);
       const feed = this.#sessions.get(key) ?? null;
-      if (row !== null && feed === null) this.#readSession(row.harness, row.session);
+      if (row !== null && feed === null) this.#readSession(row.harness, row.session, row.held_in ?? "live");
       else if (feed !== null && readAgain(feed, row)) {
         this.#sessionReads.set(key, feed.refresh());
         const asked = this.#resumeAsked.get(key);
@@ -638,13 +640,13 @@ export class SessionsList extends LitElement {
   }
 
   /** Reads the session a row was opened for. */
-  #readSession(harness: string, session: string): void {
+  #readSession(harness: string, session: string, heldIn = "live"): void {
     const feed = new Feed<SessionAnswer>(() => api("sessions", sessionPath(harness, session)), parseSession,
                                          () => this.requestUpdate());
     const key = `${harness}/${session}`;
     this.#sessions.set(key, feed);
     this.#sessionReads.set(key, feed.refresh());
-    void this.#readResumable(key, session);
+    if (heldIn === "live") void this.#readResumable(key, session);
   }
 
   // -- the address and the entry's memory --------------------------------------------------
@@ -711,7 +713,7 @@ export class SessionsList extends LitElement {
     this.#sessionReads.delete(row.key);
     this.#resumable.delete(row.key);
     this.#resumeAsked.delete(row.key);
-    if (reader.state.opened.includes(row.key)) this.#readSession(row.harness, row.session);
+    if (reader.state.opened.includes(row.key)) this.#readSession(row.harness, row.session, row.heldIn ?? "live");
     this.#remember();
     this.requestUpdate();
   }

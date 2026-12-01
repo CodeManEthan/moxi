@@ -259,3 +259,14 @@ test("an opened row is read again only when the list shows its session changed",
   assert.equal(readAgain(feed, null), false);
   assert.equal(readAgain(null, listRow()), false);
 });
+
+test("an opened cowork or uploaded row shows no Resume command or box link", () => {
+  const cw = openedView(row({ heldIn: "cowork" }), read(answer({ held_in: "cowork", resume: null })),
+                        { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(cw.resume, null);
+  assert.equal(cw.box, null);
+  const up = openedView(row({ heldIn: "uploaded" }), read(answer({ held_in: "uploaded" })),
+                        { today: TODAY, zone: UTC, resumable: true });
+  assert.equal(up.resume, null);
+  assert.equal(up.box, null);
+});
