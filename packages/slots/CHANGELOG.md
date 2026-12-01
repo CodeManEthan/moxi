@@ -2,6 +2,11 @@
 
 ## 0.1.2 (unreleased)
 
+- `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
+  --json`; it says whether the slot's one home pane runs its starting shell or has died.
+  An unnamed start now skips a free or ended slot whose home pane runs another program.
+  Named starts are unchanged.
+
 - The package metadata records why its operating-system support remains Linux-only.
 - A new setting, `max_slots` (1 to 999, default 999), caps how many slots there may be.
   Under the module lock, a start with `create=True` that finds no slot to take,
