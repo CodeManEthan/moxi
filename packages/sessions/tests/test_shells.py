@@ -463,12 +463,6 @@ def test_codex_script_printed_session_json_is_not_a_shell(tmp_path):
          "text": "Script running with cell ID 3\nWall time 1.0 seconds\nOutput:\n"},
         {"type": "input_text", "text": printed},
     ], kind="custom_tool_call_output")
-    other = r.tool_call("functions.exec", "text((await tools.exec_command(...)).output)")
-    r.tool_output(other, [
-        {"type": "input_text",
-         "text": "Script running with cell ID 4\nWall time 1.0 seconds\nOutput:\n"},
-        {"type": "input_text", "text": json.dumps({"session_id": 9999})},
-    ], kind="custom_tool_call_output")
     r.write()
     answer = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
         Source(CODEX, str(r.path), r.thread_id))
@@ -493,13 +487,132 @@ def test_codex_printed_process_text_is_not_a_shell(tmp_path):
 
 def test_codex_end_written_before_its_answer_closes_the_shell(tmp_path):
     r = CodexRollout(tmp_path / "sessions")
+    call = r.tool_call("functions.exec", "text(await tools.exec_command(...))")
     _command_end(r, PROCESS, status="completed", exit_code=0, output="ended first\n")
-    _codex_call(r, PROCESS, script=True, output="answer output\n")
+    _script_answer(r, call, {**_EXEC, "session_id": int(PROCESS),
+                             "output": "answer output\n"})
     r.write()
     shell = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
         Source(CODEX, str(r.path), r.thread_id)).entries[0]
     assert shell["id"] == PROCESS and shell["status"] == "completed"
     assert shell["exit_code"] == 0 and shell["tail"] == "ended first\n"
+
+
+
+_EXEC = {"chunk_id": "c1", "wall_time_seconds": 1.0, "original_token_count": 2,
+         "output": ""}
+
+
+def _script_answer(r: CodexRollout, call: str, *printed: dict) -> None:
+    r.tool_output(call, [
+        {"type": "input_text",
+         "text": "Script completed\nWall time 1.0 seconds\nOutput:\n"},
+        *({"type": "input_text", "text": json.dumps(obj)} for obj in printed),
+    ], kind="custom_tool_call_output")
+
+
+def _codex_shells(tmp_path, r: CodexRollout) -> list[tuple]:
+    entries = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id)).entries
+    return [(e["id"], e["status"], e["exit_code"], e["tail"]) for e in entries]
+
+
+@pytest.mark.parametrize("printed", [
+    {"wall_time_seconds": 30.0, "session_id": int(PROCESS)},
+    {"i": 0, "session_id": int(PROCESS), "output": "first\n", "wall_time_seconds": 1.0},
+])
+def test_codex_script_printing_its_own_fields_names_a_shell(tmp_path, printed):
+    r = CodexRollout(tmp_path / "sessions")
+    call = r.tool_call("functions.exec", "text(JSON.stringify(...))")
+    _script_answer(r, call, printed)
+    _command_end(r, PROCESS, output="done\n")
+    r.write()
+    assert _codex_shells(tmp_path, r) == [(PROCESS, "completed", 0, "done\n")]
+
+
+def test_codex_exit_answer_after_the_end_opens_no_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    _codex_call(r, PROCESS, script=True)
+    _command_end(r, PROCESS, output="done\n")
+    poll = r.tool_call("functions.exec", "text(JSON.stringify({session_id, ...r}))")
+    _script_answer(r, poll, {**_EXEC, "session_id": int(PROCESS), "exit_code": 0,
+                             "output": "last chunk\n"})
+    r.write()
+    assert _codex_shells(tmp_path, r) == [(PROCESS, "completed", 0, "done\n")]
+
+
+def test_codex_exit_answer_takes_no_end_written_before_its_call(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    waiting = r.tool_call("functions.exec", "text(await tools.exec_command(...))")
+    _command_end(r, PROCESS, output="foreground\n")
+    poll = r.tool_call("functions.exec", "text(JSON.stringify({session_id, ...r}))")
+    _script_answer(r, poll, {**_EXEC, "session_id": int(PROCESS), "exit_code": 0})
+    _script_answer(r, waiting, {**_EXEC, "exit_code": 0})
+    r.write()
+    assert _codex_shells(tmp_path, r) == []
+
+
+def test_codex_direct_exit_answer_naming_a_process_opens_no_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    call = r.tool_call("exec_command", {"cmd": "true", "workdir": "/work"},
+                       kind="function_call")
+    r.tool_output(call, json.dumps({"output": "", "wall_time_seconds": 0.1,
+                                    "session_id": int(PROCESS), "exit_code": 0}),
+                  kind="function_call_output")
+    r.write()
+    assert _codex_shells(tmp_path, r) == []
+
+
+def test_codex_exit_answer_closes_the_open_shell_and_its_end_refines_it(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    _codex_call(r, PROCESS, script=True)
+    poll = r.tool_call("functions.exec", "text(JSON.stringify({session_id, ...r}))")
+    _script_answer(r, poll, {**_EXEC, "session_id": int(PROCESS), "exit_code": 3,
+                             "output": "last chunk\n"})
+    r.write()
+    assert _codex_shells(tmp_path, r) == [(PROCESS, "failed", 3, "last chunk\n")]
+
+    _command_end(r, PROCESS, status="failed", exit_code=3, output="whole output\n")
+    r.flush()
+    entries = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id)).entries
+    assert [(e["status"], e["exit_code"], e["tail"], e["command"]) for e in entries] == [
+        ("failed", 3, "whole output\n", "uv run pytest")]
+
+
+def test_codex_poll_cell_answered_after_the_end_opens_no_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    _codex_call(r, PROCESS, script=True)
+    poll = r.tool_call("functions.exec", "text(await tools.write_stdin(...))")
+    _command_end(r, PROCESS, output="done\n")
+    _script_answer(r, poll, {**_EXEC, "session_id": int(PROCESS)})
+    r.write()
+    assert _codex_shells(tmp_path, r) == [(PROCESS, "completed", 0, "done\n")]
+
+
+def test_codex_end_written_before_the_call_does_not_close_its_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    waiting = r.tool_call("functions.exec", "text(await tools.exec_command(...))")
+    _command_end(r, PROCESS, output="old command\n")
+    _codex_call(r, PROCESS, script=True, output="new shell\n")
+    _script_answer(r, waiting, {**_EXEC, "exit_code": 0})
+    r.write()
+    assert _codex_shells(tmp_path, r) == [(PROCESS, "open", None, "new shell\n")]
+
+
+def test_codex_ends_no_answer_can_claim_are_not_kept(tmp_path):
+    from moxi_sessions.shells import _CodexScan
+    r = CodexRollout(tmp_path / "sessions")
+    for number in range(5):
+        call = r.tool_call("functions.exec", "text(await tools.exec_command(...))")
+        _command_end(r, str(9000 + number), output="foreground\n" * 100)
+        _script_answer(r, call, {**_EXEC, "exit_code": 0})
+        _command_end(r, str(9100 + number), output="no call waits\n")
+    r.write()
+    scan = _CodexScan()
+    for line in r.path.read_text(encoding="utf-8").splitlines():
+        scan.feed(json.loads(line))
+    assert scan.pending == {}
 
 
 def test_failed_read_does_not_feed_lines_twice(tmp_path, monkeypatch):

@@ -21,7 +21,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import unquote, urlparse
 
 from moxi import files
@@ -126,6 +126,7 @@ class _Call:
     command: str | None
     cwd: str | None
     at: float | None
+    position: int = 0
 
 
 @dataclass
@@ -308,33 +309,39 @@ def _answer_blocks(value: Any) -> list[str]:
     return []
 
 
-def _exec_result(obj: Any, *, script: bool) -> tuple[str | None, bool, str | None] | None:
+class _Answer(NamedTuple):
+    process: str | None
+    exited: bool
+    exit_code: Any
+    output: str | None
+
+
+def _exec_result(obj: Any, *, script: bool) -> _Answer | None:
     if not isinstance(obj, Mapping):
         return None
     output = obj.get("output")
-    wall = obj.get("wall_time_seconds")
-    if not isinstance(output, str):
-        return None
-    if not isinstance(wall, (int, float)) or isinstance(wall, bool):
-        return None
-    if script:
-        tokens = obj.get("original_token_count")
-        if not isinstance(obj.get("chunk_id"), str):
-            return None
-        if not isinstance(tokens, int) or isinstance(tokens, bool):
+    output = output if isinstance(output, str) else None
+    if not script:
+        wall = obj.get("wall_time_seconds")
+        if output is None or not isinstance(wall, (int, float)) or isinstance(wall, bool):
             return None
     process = obj.get("session_id")
-    if isinstance(process, int) and not isinstance(process, bool):
-        return str(process), False, output
-    if "exit_code" in obj and "session_id" not in obj:
-        return None, True, None
+    named = (str(process) if isinstance(process, int) and not isinstance(process, bool)
+             else None)
+    if "exit_code" in obj:
+        return _Answer(named, exited=True, exit_code=obj.get("exit_code"), output=output)
+    if named is not None:
+        return _Answer(named, exited=False, exit_code=None, output=output)
     return None
 
 
-def _background_answer(value: Any, call_name: str | None) -> tuple[str | None, bool, str | None]:
+def _background_answer(value: Any, call_name: str | None) -> _Answer | None:
+    """The exec answer in a tool's output: an exit when it has `exit_code`, else a
+    running process when it names an integer `session_id`. A script prints its own JSON
+    with fields it picks, so a script block is read by those two fields alone."""
     kind = call_name.rsplit(".", 1)[-1] if call_name else None
     if kind not in ("exec_command", "exec", "write_stdin", "wait"):
-        return None, False, None
+        return None
     script = kind == "exec"
     for block in _answer_blocks(value):
         text = block.strip()
@@ -348,14 +355,14 @@ def _background_answer(value: Any, call_name: str | None) -> tuple[str | None, b
         if result is not None:
             return result
     if script:
-        return None, False, None
+        return None
     text = _content_text(value)
     header, marker, body = text.partition("\nOutput:")
     match = _TEXT_PROCESS.search(header if marker else text)
     if match:
         tail = body.strip() if marker else None
-        return match.group(1), False, tail or None
-    return None, False, None
+        return _Answer(match.group(1), exited=False, exit_code=None, output=tail or None)
+    return None
 
 
 def _file_uri(value: Any) -> str | None:
@@ -386,11 +393,26 @@ def _duration_s(value: Any) -> float | None:
 
 
 class _CodexScan:
+    """Codex shells from one rollout, fed line by line.
+
+    A start answer naming a process opens its shell; a poll answer only updates it; an
+    answer with `exit_code` is an exit and closes the shell it names. An `item_completed`
+    end closes the open shell for its process. An end written while the call that will
+    name its process is still waiting for its answer is held until that answer comes;
+    once every call written before it has its answer, no answer can claim it, and it is
+    dropped. A poll cell's answer that names a process whose end came after the cell was
+    called names that ended shell and opens nothing.
+    """
+
     def __init__(self) -> None:
         self.calls: dict[str, _Call] = {}
         self.shells: list[_CodexShell] = []
         self.open: dict[str, _CodexShell] = {}
+        self.exited: dict[str, _CodexShell] = {}
+        self.closed: dict[str, int] = {}
+        self.waiting: dict[str, int] = {}
         self.pending: dict[str, list[dict[str, Any]]] = {}
+        self.position = 0
 
     def _clone(self) -> _CodexScan:
         clone = _CodexScan()
@@ -398,10 +420,15 @@ class _CodexScan:
         clone.shells = [copy.copy(shell) for shell in self.shells]
         twins = {id(old): new for old, new in zip(self.shells, clone.shells)}
         clone.open = {pid: twins[id(shell)] for pid, shell in self.open.items()}
+        clone.exited = {pid: twins[id(shell)] for pid, shell in self.exited.items()}
+        clone.closed = dict(self.closed)
+        clone.waiting = dict(self.waiting)
         clone.pending = {pid: list(ends) for pid, ends in self.pending.items()}
+        clone.position = self.position
         return clone
 
     def feed(self, entry: dict[str, Any]) -> None:
+        self.position += 1
         payload = entry.get("payload")
         if not isinstance(payload, Mapping):
             return
@@ -422,39 +449,94 @@ class _CodexScan:
             return
         name = payload.get("name") if isinstance(payload.get("name"), str) else None
         tool_input = _decode_tool_input(payload.get("arguments", payload.get("input")))
-        direct = name is not None and name.rsplit(".", 1)[-1] == "exec_command"
+        kind = name.rsplit(".", 1)[-1] if name is not None else None
+        direct = kind == "exec_command"
         command = tool_input.get("cmd") if direct else None
         cwd = tool_input.get("workdir") if direct else None
         self.calls[call_id] = _Call(name,
                                     command if isinstance(command, str) else None,
-                                    cwd if isinstance(cwd, str) else None, at)
+                                    cwd if isinstance(cwd, str) else None, at,
+                                    self.position)
+        if kind in ("exec_command", "exec"):
+            self.waiting[call_id] = self.position
 
     def _output(self, payload: Mapping[str, Any], at: float | None) -> None:
         call_id = payload.get("call_id")
         call = self.calls.get(call_id) if isinstance(call_id, str) else None
-        process, exited, output = _background_answer(payload.get("output"),
-                                                     call.name if call else None)
-        if process is None or exited:
-            return
+        if isinstance(call_id, str):
+            self.waiting.pop(call_id, None)
+        answer = _background_answer(payload.get("output"), call.name if call else None)
+        if call is not None and answer is not None and answer.process is not None:
+            if answer.exited:
+                self._exit(answer, at)
+            else:
+                self._running(answer, call, at)
+        self._drop_unclaimed()
+
+    def _running(self, answer: _Answer, call: _Call, at: float | None) -> None:
+        process = answer.process
         active = self.open.get(process)
-        write = call is not None and call.name is not None \
-            and call.name.rsplit(".", 1)[-1] in ("write_stdin", "wait")
-        if active is None and not write:
-            active = _CodexShell(process, call.command if call else None,
-                                 call.cwd if call else None, call.at if call else None,
-                                 output, at)
-            self.shells.append(active)
-            ends = self.pending.get(process)
-            if ends:
-                record = ends.pop(0)
+        if active is not None:
+            active.answer_tail = answer.output
+            active.answer_at = at
+            return
+        kind = call.name.rsplit(".", 1)[-1] if call.name is not None else None
+        if kind in ("write_stdin", "wait"):
+            return
+        if kind == "exec" and self.closed.get(process, -1) > call.position:
+            return
+        shell = _CodexShell(process, call.command, call.cwd, call.at, answer.output, at)
+        self.shells.append(shell)
+        self.exited.pop(process, None)
+        record = self._claim(process, call.position)
+        if record is None:
+            self.open[process] = shell
+            return
+        self._apply_end(shell, record)
+        self.closed[process] = record["position"]
+
+    def _exit(self, answer: _Answer, at: float | None) -> None:
+        process = answer.process
+        shell = self.open.pop(process, None)
+        if shell is None:
+            return
+        exit_code = answer.exit_code
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+            shell.status = "completed" if exit_code == 0 else "failed"
+            shell.exit_code = exit_code
+        else:
+            shell.status = "ended"
+        shell.ended_at = at
+        shell.end_tail = answer.output
+        self.exited[process] = shell
+        self.closed[process] = self.position
+
+    def _claim(self, process: str, after: int) -> dict[str, Any] | None:
+        ends = self.pending.get(process)
+        if not ends:
+            return None
+        for index, record in enumerate(ends):
+            if record["position"] > after:
+                del ends[index]
                 if not ends:
                     del self.pending[process]
-                self._apply_end(active, record)
+                return record
+        return None
+
+    def _drop_unclaimed(self) -> None:
+        if not self.pending:
+            return
+        floor = min(self.waiting.values(), default=None)
+        if floor is None:
+            self.pending.clear()
+            return
+        for process in list(self.pending):
+            ends = [record for record in self.pending[process]
+                    if record["position"] > floor]
+            if ends:
+                self.pending[process] = ends
             else:
-                self.open[process] = active
-        elif active is not None:
-            active.answer_tail = output
-            active.answer_at = at
+                del self.pending[process]
 
     def _end(self, value: Any, at: float | None) -> None:
         if not isinstance(value, Mapping) or value.get("type") != "CommandExecution":
@@ -462,16 +544,18 @@ class _CodexScan:
         process = value.get("process_id")
         if not isinstance(process, (str, int)) or isinstance(process, bool):
             return
+        process = str(process)
         record = {"at": at, "status": value.get("status"),
                   "exit_code": value.get("exit_code"),
                   "command": value.get("command"), "cwd": value.get("cwd"),
                   "aggregated_output": value.get("aggregated_output"),
-                  "duration": value.get("duration")}
-        shell = self.open.pop(str(process), None)
-        if shell is None:
-            self.pending.setdefault(str(process), []).append(record)
-            return
-        self._apply_end(shell, record)
+                  "duration": value.get("duration"), "position": self.position}
+        shell = self.open.pop(process, None) or self.exited.pop(process, None)
+        if shell is not None:
+            self._apply_end(shell, record)
+            self.closed[process] = self.position
+        elif self.waiting:
+            self.pending.setdefault(process, []).append(record)
 
     @staticmethod
     def _apply_end(shell: _CodexShell, record: Mapping[str, Any]) -> None:
