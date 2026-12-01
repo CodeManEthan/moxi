@@ -341,25 +341,28 @@ def test_target_commits_do_not_restart_steps_that_do_not_read_drift():
         {"step": "finish", "by": "builder"},
     ))
 
-    def drift_at(moved, tip):
+    def drift_at(moved, tip, *, covered=()):
         return drift.Drift(rule=1, owed=False, head="v" * 40, merge_base="b" * 40,
-                           tip=tip, target_before=f"p{moved}" * 20, moved=moved)
+                           tip=tip, target_before=f"p{moved}" * 20, moved=moved,
+                           covered=covered)
 
-    def seen_at(moved, tip, *, report_moved=1, workflow="ci.yml", shares=()):
+    def seen_at(moved, tip, *, report_moved=1, report_since=("a" * 40,),
+                report_covered=(), workflow="ci.yml", shares=()):
         return steps.Seen(
             state="building", tip="a" * 40, head="a" * 40, clean=True,
             check=("check",), values={"stage": "B1"}, commands={"smoke": ("smoke",)},
             ci=ci_reads.Now((ci_reads.Workflow(workflow),), None),
             drift=drift_at(moved, tip),
-            reported={"audit": (("a" * 40,), drift_at(report_moved, tip))},
+            reported={"audit": (report_since,
+                                drift_at(report_moved, tip, covered=report_covered))},
             target_before=f"p{moved}" * 20, holds_target=False, shares=shares)
 
     first = seen_at(1, "c" * 40)
     target_moved = seen_at(
-        2, "d" * 40, report_moved=1,
+        2, "d" * 40, report_moved=2,
         shares=(builds.Share("proj-a/other", "B1", "disjoint", merged=False),))
 
-    for step in ("build", "check", "smoke"):
+    for step in ("build", "check", "smoke", "audit"):
         obligation = {"step": step, "stage": "B1", "state": "waiting",
                       "causes": [{"kind": "internal", "slot": 0}], "waits": []}
         assert notices.revision(
@@ -386,17 +389,60 @@ def test_target_commits_do_not_restart_steps_that_do_not_read_drift():
              "causes": [{"kind": "internal", "slot": 0}], "waits": []}
     assert notices.revision(
         audit, folded, name="proj-a/work", seen=first
-    ) == notices.revision(
+    ) != notices.revision(
         audit, folded, name="proj-a/work",
-        seen=steps.Seen(
-            state="building", tip="a" * 40, head="a" * 40, clean=True,
-            drift=drift_at(2, "d" * 40),
-            reported={"audit": (("a" * 40,), drift_at(1, "c" * 40))},
-            target_before="p2" * 20, holds_target=False))
+        seen=seen_at(1, "c" * 40, report_since=("a" * 40, "e" * 40)))
     assert notices.revision(
         audit, folded, name="proj-a/work", seen=first
     ) != notices.revision(
-        audit, folded, name="proj-a/work", seen=seen_at(1, "c" * 40, report_moved=2))
+        audit, folded, name="proj-a/work",
+        seen=seen_at(1, "c" * 40, report_covered=("m" * 40,)))
+
+
+def test_report_step_revision_tracks_only_since_and_covered():
+    from moxi_rounds import drift
+
+    folded = state.State(steps=(
+        {"step": "build", "by": "builder"},
+        {"step": "audit", "does": "report", "by": "checker"},
+        {"step": "finish", "by": "builder"},
+    ))
+    audit = {"step": "audit", "stage": "B1", "state": "waiting",
+             "causes": [{"kind": "internal", "slot": 0}], "waits": []}
+
+    def seen_with(reported):
+        return steps.Seen(state="building", tip="a" * 40, head="a" * 40, clean=True,
+                          reported=reported)
+
+    before = seen_with({"audit": (("a" * 40,), drift.Drift(
+        rule=1, owed=False, head="v" * 40, merge_base="b" * 40,
+        tip="c" * 40, target_before="c" * 40, moved=1, covered=()))})
+    after_target_commit = seen_with({"audit": (("a" * 40,), drift.Drift(
+        rule=2, owed=False, head="v" * 40, merge_base="b" * 40,
+        tip="d" * 40, target_before="d" * 40, moved=2, covered=()))})
+    since_changed = seen_with({"audit": (("a" * 40, "e" * 40), drift.Drift(
+        rule=1, owed=False, head="v" * 40, merge_base="b" * 40,
+        tip="c" * 40, target_before="c" * 40, moved=1, covered=()))})
+    covered_changed = seen_with({"audit": (("a" * 40,), drift.Drift(
+        rule=4, owed=False, head="v" * 40, merge_base="b" * 40,
+        tip="c" * 40, target_before="c" * 40, moved=1, covered=("m" * 40,)))})
+    absent = seen_with({})
+    empty_entry = seen_with({"audit": (None, None)})
+    at_head = seen_with({"audit": ((), None)})
+
+    base_rev = notices.revision(audit, folded, name="proj-a/work", seen=before)
+    assert notices.revision(
+        audit, folded, name="proj-a/work", seen=after_target_commit) == base_rev
+    assert notices.revision(
+        audit, folded, name="proj-a/work", seen=since_changed) != base_rev
+    assert notices.revision(
+        audit, folded, name="proj-a/work", seen=covered_changed) != base_rev
+    assert notices.revision(
+        audit, folded, name="proj-a/work", seen=absent) == notices.revision(
+            audit, folded, name="proj-a/work", seen=empty_entry)
+    assert notices.revision(
+        audit, folded, name="proj-a/work", seen=empty_entry) != notices.revision(
+            audit, folded, name="proj-a/work", seen=at_head)
 
 
 def test_sender_exception_keeps_each_due_obligation_visible_and_scans_the_rest(

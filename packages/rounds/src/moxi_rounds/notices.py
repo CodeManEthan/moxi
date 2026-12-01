@@ -129,8 +129,9 @@ def _seen_inputs(step: str, seen, state=None) -> dict:
     if _is_report_step(step, seen, state):
         found = {field: _plain(getattr(seen, field, None))
                  for field in ("state", "head", "problem")}
-        reported = getattr(seen, "reported", None) or {}
-        found["reported"] = _plain(reported.get(step))
+        since, moved = (getattr(seen, "reported", None) or {}).get(step) or (None, None)
+        covered = () if moved is None else getattr(moved, "covered", ())
+        found["reported"] = _plain((since, covered))
         return found
     fields = ("state", "head", "clean", "values", "commands", "problem")
     return {field: _plain(getattr(seen, field, None)) for field in fields}
