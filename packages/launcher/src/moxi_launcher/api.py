@@ -17,6 +17,9 @@
     continue_headless(session_id, text, by=None)  # interface 4: a headless resume
     run_log(request_id) -> Path             # interface 4: a launch's run log
     end_headless(request_id) -> Ended       # interface 4: end a headless launch's tree
+    reuse_mismatch(request, parent_request_id)    # interface 5: compared row names
+    launch_env(row) -> dict                 # interface 5: one row's recorded environment
+    session_roots(row) -> dict              # interface 5: one row's transcript roots
 
 A request is a `LaunchRequest` (presets and flags, resolved here) or a `ReplayRequest`
 (a stored launch made again: a relaunch, a resume or a fork, its values the stored
@@ -123,6 +126,13 @@ its environment after the scrub, under a fork's rule: each one a present module 
 its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
 them (`headless.STAMPS`), so a headless resume (`continue_headless`) stamps them again.
 
+**Fresh headless reuse** (interface 5): `LaunchRequest.reuse` takes only a recorded
+Claude conversation by fork or resume. The request is otherwise resolved fresh. Every
+catalog row except the job-owned and per-launch rows must match the parent, or the
+launcher refuses it as `reuse-mismatch` before writing a row. Both launches must be
+headless Claude launches. `launch_env` and `session_roots` let callers read that launch
+under its recorded usage and transcript roots.
+
 **A run's wall-clock bound**: a `LaunchRequest`'s `wall_clock_s` (seconds; the run
 queue sets it on each launch it makes) goes in the row's values (`waiter.BOUND`), where the
 headless or slot waiter reads it and ends the run's tree once the harness has run that
@@ -165,6 +175,7 @@ from typing import TYPE_CHECKING
 
 from moxi import exit as exits
 from moxi import files
+from moxi import harnesses as harness_table
 from moxi import modules as moxi_modules
 from moxi import store as core_store
 from moxi import terminal
@@ -248,6 +259,32 @@ class DeclarationOtherName(Refusal):
         super().__init__("declaration", problem, hint)
 
 
+class ReuseRefused(Refusal):
+    """A reuse request that cannot use the parent conversation."""
+
+    code = "headless-fork-claude-only"
+
+
+class ReuseMismatch(Refusal):
+    """A reuse request whose fresh settings differ from its parent."""
+
+    code = "reuse-mismatch"
+
+    def __init__(self, rows: Sequence[str]):
+        self.rows = tuple(rows)
+        names = ", ".join(self.rows)
+        super().__init__(None, f"reuse differs from its parent on {names}",
+                         "start this request fresh")
+
+
+@dataclass(frozen=True)
+class Reuse:
+    """A fresh request that takes one Claude conversation by fork or resume."""
+
+    session_id: str
+    kind: str
+
+
 @dataclass(frozen=True)
 class LaunchRequest:
     """One launch asked for: at most one preset (`seat` or `project_preset`), the flags
@@ -277,6 +314,13 @@ class LaunchRequest:
     #: The child presets turned on by name for this launch (`--child`).
     children: Sequence[str] = ()
     wall_clock_s: int | None = None
+    reuse: Reuse | None = None
+    #: Harness flags a product path adds after a preset's pass-through flags.
+    append_flags: Sequence[str] = ()
+    #: Keep launch-varying facts out of Claude's appended system prompt.
+    stable_prefix: bool = False
+    #: Extra queue-owned words after the hand-off destination instruction.
+    context_handoff: str | None = None
 
 
 @dataclass(frozen=True)
@@ -364,6 +408,9 @@ class ReplayRequest:
     target: str | None = None
     stamps: Mapping[str, str] = field(default_factory=dict)
     child: ChildMark | None = None
+    wall_clock_s: int | None = None
+    handoff_to: str | None = None
+    warn_at: str | None = None
 
     #: Marks a request whose values are a stored row's, not resolved from presets.
     replay = True
@@ -432,6 +479,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     if known is not None:
         return _stored(known)
     resolved = _resolve(request, env)
+    reuse_parent = _reuse_parent(request, resolved, env)
     _person_only(request, resolved, page=page)
     if resolved.target == "slot":
         # Crashed slots become park entries with reservations before any slot is chosen,
@@ -476,7 +524,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             handoff_path=str(values.get("handoff") or "") or None,
             handoff_key=handoff_key, base_env=common.base_env(launch_env),
             relaunch_of=getattr(request, "relaunch_of", None),
-            resume_of=getattr(request, "resume_of", None), fork_of=_fork_of(request),
+            resume_of=_resume_of(request, reuse_parent), fork_of=_fork_of(request),
             declaration=declaration, declaration_check=declared_check,
             **_child_columns(request))
         if not inserted.new:
@@ -536,6 +584,7 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
         return [bad_id]
     try:
         resolved = _resolve(request, env)
+        _reuse_parent(request, resolved, env)
     except Refusal as exc:
         return [exc]
     return _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
@@ -549,7 +598,9 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
               or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
-    resolved = _named(request, _resolve(request, env), env)
+    resolved = _resolve(request, env)
+    _reuse_parent(request, resolved, env)
+    resolved = _named(request, resolved, env)
     if getattr(request, "replay", False):
         caller = dict(os.environ if env is None else env)
         child, _ = _child_base(request, caller)
@@ -593,6 +644,22 @@ def settable_rows(harness: str) -> tuple[str, ...]:
         names_ + [row.name for row in catalog.load(harness) if row.settable]))
 
 
+def launch_env(row: store.LaunchRow) -> dict[str, str]:
+    """A launch row's stamped environment with its recorded base over it."""
+    out = {str(k): str(v) for k, v in row.env.items()}
+    out.update({str(k): str(v) for k, v in (row.base_env or {}).items()
+                if v is not None})
+    return out
+
+
+def session_roots(row: store.LaunchRow) -> dict[str, str]:
+    """Transcript roots derived from a launch row's own environment."""
+    if row.harness != "claude":
+        return {}
+    own_dir = harness_table.own_dir("claude", launch_env(row))
+    return {} if own_dir is None else {"claude": str(own_dir / "projects")}
+
+
 def exit_code(error: BaseException) -> int:
     """The code a command exits with for an error `launch`, `check` or `preview` raised:
     its own `exit_code`, else 1."""
@@ -605,7 +672,78 @@ def exit_code(error: BaseException) -> int:
 def _resolve(request, env: Mapping[str, str] | None = None):
     if getattr(request, "replay", False):
         return _replayed(request)
-    return presets.resolve(request, env=env)
+    resolved = presets.resolve(request, env=env)
+    appended = tuple(getattr(request, "append_flags", ()) or ())
+    if not appended:
+        return resolved
+    values = dict(resolved.values)
+    values[catalog.EXTRA] = [*values.get(catalog.EXTRA, ()), *appended]
+    sources = {**resolved.sources, catalog.EXTRA: presets.TYPED}
+    return dataclasses.replace(
+        resolved, values=MappingProxyType(values), sources=MappingProxyType(sources),
+        chosen=frozenset((*resolved.chosen, catalog.EXTRA)))
+
+
+_REUSE_JOB_ROWS = frozenset({
+    "brief", "brief_file", "handoff", "handoff_to", "posture", "cwd", "warn_at",
+    "max_budget_usd", "name",
+})
+_REUSE_OWN_ROWS = frozenset({
+    "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
+})
+STABLE_PREFIX = "stable_prefix"
+
+
+def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
+                   env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Compared rows on which `request` differs from its reuse parent."""
+    resolved = _resolve(request, env)
+    with store.reading(env=env) as conn:
+        parent = store.get(conn, parent_request_id) if conn is not None else None
+    if parent is None:
+        raise Refusal("reuse", f"launch {parent_request_id} is not recorded",
+                      "start this request fresh")
+    if resolved.harness != "claude" or parent.harness != "claude":
+        raise ReuseRefused("reuse", "headless reuse is available only for Claude Code",
+                           "start this request fresh")
+    mismatches: list[str] = []
+    if resolved.target != "headless" or parent.target != "headless":
+        mismatches.append("target")
+    if bool(getattr(request, "stable_prefix", False)) != bool(
+            parent.values.get(STABLE_PREFIX)):
+        mismatches.append(STABLE_PREFIX)
+    parent_values = catalog.drop_retired(parent.harness, parent.values)[0]
+    rows = {**catalog.launcher().rows, **catalog.load(parent.harness).rows}
+    for name, row in rows.items():
+        if name in _REUSE_JOB_ROWS or name in _REUSE_OWN_ROWS:
+            continue
+        fresh = resolved.values.get(name, catalog.unset(row))
+        old = parent_values.get(name, catalog.unset(row))
+        if fresh != old:
+            mismatches.append(name)
+    return tuple(dict.fromkeys(mismatches))
+
+
+def _reuse_parent(request: Any, resolved: Any,
+                  env: Mapping[str, str] | None) -> store.LaunchRow | None:
+    reuse = getattr(request, "reuse", None)
+    if reuse is None:
+        return None
+    if reuse.kind not in ("fork", "resume"):
+        raise catalog.BadValue("reuse", f"reuse kind cannot be {reuse.kind!r}",
+                               "set it to 'fork' or 'resume'")
+    with store.reading(env=env) as conn:
+        parent = store.resolve(conn, reuse.session_id) if conn is not None else None
+    if parent is None:
+        raise Refusal("reuse", f"no launch holds session {reuse.session_id}",
+                      "start this request fresh")
+    if resolved.harness != "claude" or parent.harness != "claude":
+        raise ReuseRefused("reuse", "headless reuse is available only for Claude Code",
+                           "start this request fresh")
+    mismatches = reuse_mismatch(request, parent.request_id, env=env)
+    if mismatches:
+        raise ReuseMismatch(mismatches)
+    return parent
 
 
 def _person_only(request, resolved, *, page: bool) -> None:
@@ -699,6 +837,9 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     stamps = dict(getattr(request, "stamps", None) or {})
     if getattr(request, "replay", False):
         values = {k: v for k, v in values.items() if k != waiter.BOUND}
+        bound = getattr(request, "wall_clock_s", None)
+        if bound is not None:
+            values[waiter.BOUND] = int(bound)
         if stamps and not request.fork_of:
             # A headless resume's stamps, kept for the next one.
             values = {**values, headless.STAMPS: stamps}
@@ -726,6 +867,8 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     if sources.get("identity") == presets.FILLED and "identity" not in filled:
         filled.append("identity")
     kept: dict[str, object] = {headless.STAMPS: stamps} if stamps else {}
+    if getattr(request, "stable_prefix", False):
+        kept[STABLE_PREFIX] = True
     bound = getattr(request, "wall_clock_s", None)
     if bound is not None:
         kept[waiter.BOUND] = int(bound)
@@ -772,11 +915,23 @@ def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str
 def _fork_of(request) -> str | None:
     """The session id the launch `request` asks for forks: a fork's own `fork_of`, or,
     for a resume, the `fork_of` of the row it resumes; None for any other launch."""
+    reuse = getattr(request, "reuse", None)
+    if reuse is not None and reuse.kind == "fork":
+        return reuse.session_id
     if not getattr(request, "replay", False):
         return None
     if request.fork_of:
         return request.fork_of
     return request.row.fork_of if request.resume_of else None
+
+
+def _resume_of(request, parent: store.LaunchRow | None) -> str | None:
+    """The launch request id whose session this request resumes."""
+    reuse = getattr(request, "reuse", None)
+    if reuse is not None and reuse.kind == "resume":
+        assert parent is not None
+        return parent.request_id
+    return getattr(request, "resume_of", None)
 
 
 def _child_columns(request) -> dict[str, str]:
@@ -798,17 +953,26 @@ def _forked(request: ReplayRequest) -> Replayed:
         raise ValueError("a fork is not a relaunch or a resume")
     from . import fork
 
-    bad = fork.stamp_refusal(request.stamps) or fork.host_refusal(row.harness)
+    bad = fork.stamp_refusal(request.stamps)
     if bad is not None:
         raise bad
     target = request.target or "terminal"
-    if target not in ("terminal", "slot"):
-        raise catalog.BadValue("target", f"a fork runs in this terminal or a slot, not "
-                                         f"{target}", "fork it with --target terminal or "
-                                                      "--target slot")
+    if target not in ("terminal", "slot", "headless"):
+        raise catalog.BadValue("target", f"a fork cannot run in {target}",
+                               "fork it with --target terminal, slot or headless")
+    if target == "headless" and row.harness != "claude":
+        raise ReuseRefused("target", "a headless fork is available only for Claude Code",
+                           "fork it into a terminal or slot, or start fresh")
+    bad = fork.host_refusal(row.harness)
+    if bad is not None:
+        raise bad
     values = {**catalog.forked(row.harness, {k: v for k, v in row.values.items()
                                              if k not in (*_NOT_REPLAYED, *FORK_DROPS)}),
               "target": target}
+    values.update(brief=request.brief or "", brief_file=request.brief_file or "",
+                  handoff_to=request.handoff_to or "")
+    if request.warn_at is not None:
+        values["warn_at"] = request.warn_at
     if request.child is not None:
         values.update({str(k): v for k, v in dict(request.child.rows).items()})
         values.update(name=request.child.session_name, brief=request.brief or "")
@@ -1111,10 +1275,14 @@ def _with_ids(request, harness: str):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor", "stamps", "children")
+             "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
+             "stable_prefix", "context_handoff")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
+    reuse = getattr(request, "reuse", None)
+    if reuse is not None and reuse.kind == "resume":
+        session_id = reuse.session_id
     if harness == "claude" and not session_id:
         session_id = str(uuid.uuid4())
     return SimpleNamespace(**given, request_id=request_id, session_id=session_id)
@@ -1209,11 +1377,16 @@ def launch_kinds(session_ids: Iterable[str], *,
 
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
          stamps: Mapping[str, str] | None = None, request_id: str | None = None,
+         brief: str | None = None, brief_file: str | None = None,
+         handoff_to: str | None = None, warn_at: str | None = None,
+         wall_clock_s: int | None = None,
          env: Mapping[str, str] | None = None,
          warn: Callable[[str], None] | None = None) -> LaunchResult:
-    """Interface 3: fork the session `session_id` (`moxi launcher fork`), which may be
-    live, into this terminal or a slot (`target`; `slot` names one, else the lowest free
-    one). Returns the launch's result, whose `session_id` is the fork's: at once for
+    """Interface 3, extended by interface 5: fork the session `session_id` (`moxi
+    launcher fork`), which may be live, into this terminal, a slot, or a headless run
+    (`target`; `slot` names one, else the lowest free one). A headless fork is Claude
+    only and may take its own brief, hand-off destination, warning and wall-clock bound.
+    Returns the launch's result, whose `session_id` is the fork's: at once for
     Claude Code, and for a Codex fork once its host is ready (a slot launch waits for
     that). Raises a refusal with nothing written: `not-launched`, `no-session-id`,
     `not-catalogued`, `not-yet`, or `bad-value` for a target, slot or stamp it can't take.
@@ -1225,8 +1398,10 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
     terminal does not return: the process becomes the harness."""
     from . import fork as forks
 
-    result, _ = forks.start(session_id, target=target, slot=slot, stamps=stamps,
-                            request_id=request_id, caller_env=env, warn=warn)
+    result, _ = forks.start(
+        session_id, target=target, slot=slot, stamps=stamps, request_id=request_id,
+        caller_env=env, warn=warn, brief=brief, brief_file=brief_file,
+        handoff_to=handoff_to, warn_at=warn_at, wall_clock_s=wall_clock_s)
     return result
 
 
@@ -1348,9 +1523,11 @@ __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_E
            "CommsUnanswered", "ChildMark", "DeclarationOtherName", "DeclarationUnknown",
            "DeclarationUsed", "IdentityRefused", "IdentityTaken", "LaunchRequest",
            "LaunchResult", "NoDirectory", "Refusal", "ReplayRequest", "Replayed", "Running",
-           "ScratchRecycle", "ScratchRoot", "check", "child_env", "exit_code", "exit_session", "fork",
-           "launch", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
-           "release_hold", "running", "settable_rows", "slots_here", "turn_result_path"]
+           "Reuse", "ReuseMismatch", "ReuseRefused", "ScratchRecycle", "ScratchRoot",
+           "check", "child_env", "exit_code", "exit_session", "fork",
+           "launch", "launch_env", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
+           "release_hold", "reuse_mismatch", "running", "settable_rows", "slots_here",
+           "session_roots", "turn_result_path"]
 
 
 #: What `end_headless` did (`headless.Ended`), and its outcomes.
@@ -1360,14 +1537,16 @@ NotHeadless = headless.NotHeadless
 
 def continue_headless(session_id: str, text: str, *, request_id: str | None = None,
                       by: str | None = None,
+                      wall_clock_s: int | None = None,
                       env: Mapping[str, str] | None = None) -> LaunchResult:
-    """Interface 4: resume the headless session `session_id` with `text` as its prompt,
-    replaying its launch's stored values and the stamps its request gave, under
-    `request_id` (minted when None), the resume's idempotency key, launched by `by` (as a
-    `LaunchRequest`'s `actor`; the caller's identity when None). Raises a refusal with
+    """Interface 4, extended by interface 5: resume the headless session `session_id`
+    with `text` as its prompt, replaying its launch's stored values and the stamps its
+    request gave, under `request_id` (minted when None), the resume's idempotency key,
+    launched by `by` (as a `LaunchRequest`'s `actor`; the caller's identity when None).
+    `wall_clock_s` bounds this continuation when given. Raises a refusal with
     nothing written: `not-launched`, `not-headless`, or `live` while the session runs."""
     return headless.continue_headless(session_id, text, request_id=request_id, by=by,
-                                      env=env)
+                                      wall_clock_s=wall_clock_s, env=env)
 
 
 def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:

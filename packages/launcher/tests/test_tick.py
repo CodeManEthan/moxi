@@ -632,6 +632,18 @@ def test_a_plain_harness_run_carries_no_start_posture(usage, brief, tmp_path):
         assert "posture" not in typed and typed["brief"] == job.brief, harness
 
 
+def test_a_claude_queue_run_uses_the_stable_prefix_and_context_warning(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    request = tick.launch_request(
+        job, rotation.entry("a1", {"harness": HARNESS_A}), "r", first=True)
+    assert request.stable_prefix
+    assert request.append_flags == (tick.CLAUDE_STABLE_PREFIX_FLAG,)
+    assert request.typed["warn_at"] == "2x"
+    assert request.context_handoff == tick.CONTEXT_HANDOFF
+
+
 def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
     job = add(brief, tmp_path, "--id", "j")
@@ -1133,6 +1145,100 @@ def test_three_unasked_hand_offs_end_the_job(usage, brief, tmp_path):
     assert any("hand-off-loop" in text for _, _, text in comms.sent)
 
 
+def test_a_usage_verified_context_hand_off_uses_its_own_total_counter(
+        usage, brief, tmp_path, monkeypatch):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n\nContinue later.\n")
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        started = store.parse_time(row.created_at)
+        fired_at = started.timestamp() + 0.5
+        ended_at = store.stamp(started + timedelta(seconds=1))
+        usage_api = SimpleNamespace(mark=lambda *a, **kw: SimpleNamespace(
+            purpose=lambda name: SimpleNamespace(state="fired", fired_at=fired_at)))
+        real_load = tick.modules.load
+
+        def load(name, **kw):
+            if name == "usage":
+                return SimpleNamespace(ok=True, api=usage_api)
+            if name == "turns":
+                return SimpleNamespace(ok=True, api=SimpleNamespace())
+            return real_load(name, **kw)
+
+        monkeypatch.setattr(tick.modules, "load", load)
+        new = tick.settle(
+            conn, job, row,
+            {"status": 0, "signal": None, "at": ended_at}, room_api=usage)
+    finally:
+        conn.close()
+    run = new.runs[-1]
+    assert (new.state, new.reason) == ("continuing", "left")
+    assert run["wrap_asked"] is True
+    assert run["context_handoff"] == {"fired_at": fired_at}
+
+
+def test_context_hand_offs_are_counted_across_other_outcomes():
+    runs = [
+        {"context_handoff": {"fired_at": 1.0}},
+        {"end": {"outcome": "cut-off"}},
+        {"context_handoff": {"fired_at": 2.0}},
+    ]
+    assert tick._context_handoffs(runs) == 2
+
+
+@pytest.mark.parametrize("configured", [1, 3, 5])
+def test_context_hand_off_ends_the_job_at_its_configured_total(
+        usage, brief, tmp_path, monkeypatch, configured):
+    monkeypatch.setattr(tick, "_settings", lambda: {
+        "queue.enabled": True, "queue.context_handoffs": configured,
+    })
+    job = launched(usage, brief, tmp_path)
+    previous = [
+        {"n": n, "request_id": f"old-{n}",
+         "context_handoff": {"fired_at": float(n)},
+         "end": {"outcome": "left"}}
+        for n in range(1, configured)
+    ]
+    current = {**job.last_run, "n": configured}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, runs=[*previous, current])
+    finally:
+        conn.close()
+    job = find("j")
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n")
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        started = store.parse_time(row.created_at)
+        fired_at = started.timestamp() + 0.5
+        ended_at = store.stamp(started + timedelta(seconds=1))
+        usage_api = SimpleNamespace(mark=lambda *a, **kw: SimpleNamespace(
+            purpose=lambda name: SimpleNamespace(state="fired", fired_at=fired_at)))
+        real_load = tick.modules.load
+
+        def load(name, **kw):
+            if name == "usage":
+                return SimpleNamespace(ok=True, api=usage_api)
+            if name == "turns":
+                return SimpleNamespace(ok=True, api=SimpleNamespace())
+            return real_load(name, **kw)
+
+        monkeypatch.setattr(tick.modules, "load", load)
+        new = tick.settle(
+            conn, job, row,
+            {"status": 0, "signal": None, "at": ended_at}, room_api=usage)
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == ("failed", "context-handoff-loop")
+    assert tick._context_handoffs(new.runs) == configured
+
+
 @pytest.mark.parametrize(("state", "expected"), [
     ("blocked: no token", ("failed", "blocked")),
     ("done", ("done", None)),
@@ -1152,6 +1258,26 @@ def test_wall_clock_reads_blocked_and_done_before_continuing(
     finally:
         conn.close()
     assert (new.state, new.reason) == expected
+
+
+def test_a_wall_clock_cut_off_stays_a_cut_off_when_the_context_notice_fired(
+        usage, brief, tmp_path, monkeypatch):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n")
+    monkeypatch.setattr(tick, "_context_handoff", lambda *a, **kw: 1.0)
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        end = {"status": None, "signal": 15, "cause": waiter.WALL_CLOCK,
+               "bound_s": 60, "by": "waiter", "at": store.now()}
+        new = tick.settle(conn, job, row, end, room_api=usage)
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == ("continuing", "cut-off (wall-clock)")
+    assert new.runs[-1]["end"]["outcome"] == "cut-off"
+    assert "context_handoff" not in new.runs[-1]
 
 
 def test_an_unidentified_non_zero_end_at_the_limit_is_a_cut_off(

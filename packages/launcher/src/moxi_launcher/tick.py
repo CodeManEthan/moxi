@@ -121,6 +121,7 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import files
+from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
@@ -144,6 +145,9 @@ KEEP_DAYS = (1, 365)
 #: The bounds and default of `queue.wall_clock_cutoffs`.
 WALL_CLOCK_CUTOFFS = (1, 20)
 WALL_CLOCK_CUTOFFS_DEFAULT = 3
+#: The bounds and default of `queue.context_handoffs`.
+CONTEXT_HANDOFFS = (1, 20)
+CONTEXT_HANDOFFS_DEFAULT = 3
 #: The bounds and defaults for command-job concurrency and wall-clock time.
 COMMANDS_MAX = (1, 32)
 COMMANDS_MAX_DEFAULT = 4
@@ -169,6 +173,14 @@ MERGE_STOP_S = 10.0
 #: comms' interface that offers the shared teller (`tell`, `retry_told`). None: no teller
 #: is named, so every notice is kept in the queue's events, `not-sent`.
 TELLER_INTERFACE: int | None = 4
+#: Claude Code keeps its static prompt sections stable across queue worktrees.
+CLAUDE_STABLE_PREFIX_FLAG = "--exclude-dynamic-system-prompt-sections"
+#: The queue's instruction for a run whose usage warning fires.
+CONTEXT_HANDOFF = (
+    "When the context warning arrives, start nothing new. Finish the smallest safe unit, "
+    "write `state: left` to this run's hand-off with done, left, and where, then return. "
+    "The queue starts a fresh run for what remains."
+)
 #: The teller's record, the send-only name, the first segment of the queue's keys, and
 #: the send states that end without a post.
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "queue"
@@ -798,6 +810,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     preset = found.get("preset") or item.preset
     kind, _, name = (preset or "").partition(".")
     run = {"n": run_n or len(job.runs) + 1}
+    warned = item.harness == "claude" and "warn_at" in catalog.offered(item.harness)
     typed: dict[str, object] = {
         "harness": item.harness, "brief": job.brief,
         "handoff_to": str(handoff_path(job, run)),
@@ -814,6 +827,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
                 typed["handoff"] = str(last_handoff)
     if not catalog.plain(item.harness) or plain.not_carried(item.harness, "posture") is None:
         typed["posture"] = "go"
+    if warned:
+        typed["warn_at"] = "2x"
     for row in queue.TYPED_ROWS:
         if found.get(row) is not None:
             typed[row] = found[row]
@@ -825,7 +840,10 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         off_posture=bool(item.off_posture and preset == item.preset),
         cwd=found.get("caller_cwd") or job.cwd, request_id=request_id, actor=job.actor,
         declaration=found.get("declaration") if first else None,
-        wall_clock_s=bound_for(job, item)[0])
+        wall_clock_s=bound_for(job, item)[0],
+        append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if item.harness == "claude" else ()),
+        stable_prefix=item.harness == "claude",
+        context_handoff=CONTEXT_HANDOFF if warned else None)
 
 
 def _ends_by(conn, job: queue_store.Job, request_id: str) -> dict[str, Any]:
@@ -1141,6 +1159,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     cut: dict[str, Any] | None = None
     moved = None if job.is_command else off_branch(run)
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
+    context_fired = (_context_handoff(row, end, env=env)
+                     if handoff.state == "left" else None)
     turn_result = None
     if not job.is_command and request_id:
         from . import brief
@@ -1222,7 +1242,20 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             turn_result is None or turn_result.completed):
         outcome = "left"
         state, reason = "continuing", "left"
-        if not run.get("wrap_asked"):
+        if context_fired is not None:
+            run["wrap_asked"] = True
+            run["context_handoff"] = {"fired_at": context_fired}
+            used = 1 + _context_handoffs(runs[:-1])
+            cap = context_handoffs()
+            if used >= cap:
+                state, reason, outcome = ("failed", "context-handoff-loop",
+                                          "context-handoff-loop")
+                tell, behind = (f"failed (context-handoff-loop: {used} verified context "
+                                "hand-offs reached its cap).", True)
+            else:
+                tell = (f"handed off after its context warning; context_handoffs "
+                        f"{used} used, {cap - used} left.")
+        else:
             row_of = 1 + _self_handoffs(runs[:-1])
             if row_of >= 3:
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
@@ -1338,6 +1371,40 @@ def wall_clock_cutoffs() -> int:
                   WALL_CLOCK_CUTOFFS, WALL_CLOCK_CUTOFFS_DEFAULT)
 
 
+def context_handoffs() -> int:
+    """`queue.context_handoffs`: verified context hand-offs that end one job."""
+    return _clamp(_get(_settings(), "queue.context_handoffs", CONTEXT_HANDOFFS_DEFAULT),
+                  CONTEXT_HANDOFFS, CONTEXT_HANDOFFS_DEFAULT)
+
+
+def _context_handoff(row: store.LaunchRow | None, end: Mapping[str, Any], *,
+                     env: Mapping[str, str] | None) -> float | None:
+    """The fired notice time inside `row`'s run, when usage and turns can prove it."""
+    if row is None or row.harness != "claude" or not row.session_id:
+        return None
+    usage = modules.load("usage", interface=8)
+    turns = modules.load("turns", interface=2)
+    if not usage.ok or usage.api is None or not turns.ok:
+        return None
+    from . import api
+
+    try:
+        state = usage.api.mark(
+            row.session_id, harness="claude", env=api.launch_env(row), live=False,
+            session_roots=api.session_roots(row))
+        purpose = state.purpose("notice")
+        if purpose.state != "fired":
+            return None
+        fired_at = purpose.fired_at
+        started_at = store.parse_time(row.created_at).timestamp()
+        ended_at = store.parse_time(str(end.get("at") or store.now())).timestamp()
+    except Exception:  # noqa: BLE001 -- an unsupported optional reading is unverified
+        return None
+    if not isinstance(fired_at, (int, float)):
+        return None
+    return float(fired_at) if started_at <= float(fired_at) <= ended_at else None
+
+
 def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
     """How many of `runs`, counted back from the last, ended as wall-clock cut-offs."""
     count = 0
@@ -1358,6 +1425,11 @@ def _self_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
             break
         count += 1
     return count
+
+
+def _context_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
+    """How many earlier runs spent the verified context-hand-off counter."""
+    return sum(1 for run in runs if run.get("context_handoff"))
 
 
 def handoff_path(job: queue_store.Job, run: Mapping[str, Any],
@@ -1987,8 +2059,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     return done.exit_code
 
 
-__all__ = ["ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME", "NOT_STALLS", "ROOM_NAME", "SETTLE_WAIT_S",
-           "SLOT_POLL_S", "SPAWN_GRACE_S", "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE", "HandoffResult", "MERGE_WAIT_S", "Ticked", "bound_for", "cause", "clear_handoff", "end_at_bound",
+__all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
+           "CONTEXT_HANDOFFS_DEFAULT", "ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME",
+           "NOT_STALLS", "ROOM_NAME", "SETTLE_WAIT_S", "SLOT_POLL_S", "SPAWN_GRACE_S",
+           "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE",
+           "HandoffResult", "MERGE_WAIT_S", "Ticked", "bound_for", "cause",
+           "clear_handoff", "context_handoffs", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
            "off_branch", "on_run_end", "pre_merge", "read_room", "row_refused", "settle",

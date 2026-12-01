@@ -281,9 +281,18 @@ def _replay(request) -> dict[str, object] | None:
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` field a fresh request's `stamps` set, or None when it gives none."""
     stamps = getattr(request, "stamps", None)
-    if not stamps:
+    reuse = getattr(request, "reuse", None)
+    if (not stamps and reuse is None and not getattr(request, "stable_prefix", False)
+            and not getattr(request, "context_handoff", None)):
         return None
-    return {"extra_stamps": {str(k): str(v) for k, v in dict(stamps).items()}}
+    out: dict[str, object] = {
+        "extra_stamps": {str(k): str(v) for k, v in dict(stamps or {}).items()}}
+    if reuse is not None:
+        out["resume"] = reuse.kind == "resume"
+        out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
+    out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
+    out["context_handoff"] = getattr(request, "context_handoff", None)
+    return out
 
 
 def _read(row: str, name: object) -> str | None:

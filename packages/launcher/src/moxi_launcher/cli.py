@@ -1005,8 +1005,10 @@ def _unpark(args: argparse.Namespace, prog: str) -> int:
 def _fork(args: argparse.Namespace, prog: str) -> int:
     from . import fork
 
-    return _said(fork.fork(args.session_id, target=args.target, slot=args.slot,
-                           warn=_warn), args)
+    return _said(fork.fork(
+        args.session_id, target=args.target, slot=args.slot, brief=args.brief,
+        brief_file=args.brief_file, handoff_to=args.handoff_to,
+        warn_at=args.warn_at, wall_clock_s=args.wall_clock_s, warn=_warn), args)
 
 
 def _keep_warm(args: argparse.Namespace, prog: str) -> int:
@@ -1423,10 +1425,19 @@ def _act_parsers(verbs) -> None:
                     "it was. A Codex session is forked by turns' Codex host, from "
                     "moxi-turns 0.2.6 on.")
     fork.add_argument("session_id", metavar="SESSION_ID", help="the session to fork")
-    fork.add_argument("--target", choices=("terminal", "slot"), default="terminal",
-                      help="where the fork runs: this terminal (the default) or a slot")
+    fork.add_argument("--target", choices=("terminal", "slot", "headless"),
+                      default="terminal",
+                      help="where the fork runs: this terminal, a slot, or headless")
     fork.add_argument("--slot", metavar="N",
                       help="with --target slot: the slot; the lowest free one when unset")
+    fork_brief = fork.add_mutually_exclusive_group()
+    fork_brief.add_argument("--brief", help="with --target headless: its first prompt")
+    fork_brief.add_argument("--brief-file",
+                            help="with --target headless: read its first prompt")
+    fork.add_argument("--handoff-to", help="tell the fork where to write its hand-off")
+    fork.add_argument("--warn-at", help="stamp this usage context warning mark")
+    fork.add_argument("--wall-clock-s", type=int,
+                      help="end the fork's process tree after this many seconds")
     fork.add_argument("--json", action="store_true", help="print one JSON object")
 
     keep_warm = verbs.add_parser(
