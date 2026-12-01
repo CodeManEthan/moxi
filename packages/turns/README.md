@@ -125,9 +125,10 @@ true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. It fails closed: a broken judge refuses, and a stamped session whose guard
-  table lacks it refuses every call. Codex's column is written but not yet live, so a
-  tool list on Codex is refused at launch.
+  <tool>`. A refused shell call also names the plain-pipeline rule and every admitted
+  shell form, or says that there are none. It fails closed: a broken judge refuses, and
+  a stamped session whose guard table lacks it refuses every call. Codex's column is
+  written but not yet live, so a tool list on Codex is refused at launch.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's

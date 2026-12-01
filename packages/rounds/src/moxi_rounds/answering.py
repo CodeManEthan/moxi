@@ -168,13 +168,15 @@ def _send(comms: Any, to: str, text: str) -> str | None:
 
 
 def tell_each(comms: Any, chains: Mapping[str, Sequence[str]],
-              text: Callable[[str, list[str]], str]) -> tuple[dict[str, str | None],
-                                                              list[dict]]:
+              text: Callable[[str, list[str]], str], *,
+              can_send: Callable[[], bool] | None = None) -> tuple[dict[str, str | None],
+                                                                   list[dict]]:
     """Tell each key of `chains` to the first name of its chain that comms takes, one
     message per name: `text(name, keys)` is the message to `name` about `keys`. A name
     that refuses is not tried again, and each key it held moves on to the next name of
-    its own chain. Returns who was told of each key (None for nobody) and each refused
-    try, as `{"to", "refused"}`. With no comms nobody is told."""
+    its own chain. When `can_send` turns false, no later name is tried. Returns who was
+    told of each key (None for nobody) and each refused try, as
+    `{"to", "refused"}`. With no comms nobody is told."""
     told: dict[str, str | None] = {key: None for key in chains}
     tries: list[dict] = []
     if comms is None:
@@ -193,6 +195,9 @@ def tell_each(comms: Any, chains: Mapping[str, Sequence[str]],
         if not by_name:
             return told, tries
         for name, keys in by_name.items():
+            if can_send is not None and not can_send():
+                tries.append({"to": name, "refused": "time ran out before telling it"})
+                return told, tries
             why = _send(comms, name, text(name, keys))
             if why is None:
                 for key in keys:

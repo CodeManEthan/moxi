@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from moxi import modules
 
-from . import declare_guard
+from . import declare_guard, person_guard
 from .wake import CALLS, DEADLINE_MS, MATCH, NAME
 
 _turns = modules.load("turns")
@@ -39,6 +39,13 @@ GUARDS = (
         switch=declare_guard.SETTING,
         doc="Refuse an agent's moxi launcher run that carries no --declaration, naming "
             "moxi launcher declare, the step that gives one."),
+    _turns.api.Guard(
+        name=person_guard.NAME, calls=person_guard.CALLS, who="any",
+        match=person_guard.MATCH, match_flags="i",
+        judge="moxi_launcher.person_guard:judge", on_error="deny",
+        deadline_ms=person_guard.DEADLINE_MS,
+        sessions="moxi_launcher.person_guard:on_for",
+        doc="Refuse an agent call that would start or drive a person-only harness."),
 )
 
 __all__ = ["GUARDS"]
