@@ -501,8 +501,8 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     health = home.locator("moxi-ui-health")
     checks = health.locator(".check")
     # Each check's module and name, a path in the name cut to its last folder name.
-    expect(checks).to_have_text([re.compile(r"^\s*turns · guard\s*failing\s*$"),
-                                 re.compile(r"^\s*projects · roots\s*warning\s*$"),
+    expect(checks).to_have_text([re.compile(r"^\s*turns\s*·\s*guard\s*failing\s*$"),
+                                 re.compile(r"^\s*projects\s*·\s*roots\s*warning\s*$"),
                                  re.compile(r"^\s*repo · hooks proj-b\s*warning\s*$")])
     expect(home).not_to_contain_text("/var/lib/someone")
     for row_ in KEPT_ROWS:
@@ -565,6 +565,48 @@ def test_on_the_phone_the_kit_takes_no_key_pops_nothing_out_and_its_sheet_points
     sheet.get_by_role("button", name="Close").click()
     expect(sheet).not_to_be_attached()
     assert page.evaluate("() => window.__kit.actions") == ["replace desk"]
+
+
+def test_on_the_phone_the_modules_page_only_reads_and_an_opened_row_counts_its_checks(gw, phones):
+    shell, bridge = gw
+    page = pair_page(phones(bridge), shell)
+    page.set_viewport_size({"width": 400, "height": 800})
+    page.goto(ORIGIN + "/m/ui/modules")
+    view = page.locator("#moxi-panel > moxi-ui-page moxi-ui-modules")
+    expect(page.locator("#moxi-reads")).to_have_text("This phone reads only here.")
+    # Each problem one line, its module and its name, a path in the name cut to its last
+    # folder name; no detail, no fix, and nothing to press.
+    health = view.locator("[data-group=health]")
+    expect(health.locator(".check")).to_have_text([re.compile(r"^\s*turns\s*·\s*guard\s*failing\s*$"),
+                                                   re.compile(r"^\s*projects\s*·\s*roots\s*warning\s*$"),
+                                                   re.compile(r"^\s*repo\s*·\s*hooks proj-b\s*warning\s*$")],
+                                                  use_inner_text=True)
+    expect(view).not_to_contain_text("/var/lib/someone")
+    for row in KEPT_ROWS:
+        expect(view).not_to_contain_text(row["detail"])
+        if row["fix"]:
+            expect(view).not_to_contain_text(row["fix"])
+    expect(health.get_by_role("button")).to_have_count(0)
+    expect(view.locator("[data-group=add]")).to_have_count(0)
+    # ui's row opens read-only: its checks as counts, its Servers, Requires and Used by,
+    # and no foot.
+    ui = view.locator(".item[data-module=ui]")
+    ui.locator("[data-action=open]").click()
+    opened = ui.locator("[data-part=opened]")
+    expect(opened).not_to_have_attribute("data-waiting", "")
+    expect(ui.locator("[data-line=Checks]")).to_have_text(re.compile(r"^\s*Checks\s*1 check passes\s*$"))
+    expect(ui.locator("[data-line=Requires]")).to_have_text(re.compile(r"^\s*Requires\s*the core only\s*$"))
+    expect(ui.locator("[data-line='Used by']")).to_contain_text("show their pages in it")
+    expect(opened.locator("[data-part=foot], [data-action=check-one], [data-action=copy]")).to_have_count(0)
+    # The fixture's Components still place its blocks.
+    fixture = view.locator(".item[data-module=fixture]")
+    fixture.locator("[data-action=open]").click()
+    fixture.locator("[data-action=show-components]").click()
+    block = fixture.locator(".blocks section[data-block='fixture.block']")
+    expect(block.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(re.compile(r"^Count: \d+$"))
+    expect(block).to_be_visible()
+    expect(fixture.locator(".blocks")).not_to_have_attribute("data-held", "")
+    expect(page).to_have_url(ORIGIN + "/m/ui/modules/fixture/components")
 
 
 def test_on_the_phone_settings_is_hidden_and_its_address_says_where_settings_are_changed(gw, phones):

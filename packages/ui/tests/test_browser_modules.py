@@ -5,6 +5,10 @@ drawn above it moves when the servers come. A `Show`'s blocks are placed out of 
 area held at least a screen tall and shown together once they are in, so nothing a person
 could press moves under a late block.
 
+An opened row says what serves it, what it requires and what uses it, and links its page
+and its Settings section; Could add offers what isn't installed, each with the command to
+copy, and nothing that installs.
+
 The test shell serves `ui` and the `fixture` module (tests/conftest.py)."""
 
 from __future__ import annotations
@@ -12,9 +16,10 @@ from __future__ import annotations
 import re
 
 import pytest
+from moxi import modules
 from moxi_dev.testing import wait_for
 from moxi_ui.testing import WAIT_S
-from moxi_ui.testing.browser import settled
+from moxi_ui.testing.browser import copied, ready_copying, settled
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
@@ -29,6 +34,9 @@ RELEASE_MS = 500
 CAP_MS = 3000
 #: The widths each test runs at: the desk's, and a phone's.
 WIDTHS = pytest.mark.parametrize("width", [1280, 400], ids=["desk", "phone"])
+#: A kept run in which every check of ui and the fixture passes.
+KEPT = {"rows": [{"module": "ui", "name": "shell", "state": "ok", "detail": "The shell answers"},
+                 {"module": "fixture", "name": "count", "state": "ok", "detail": "The count reads"}]}
 
 # Holds back every `ui.servers` event the push stream brings, keeping the last one, until
 # `releaseServers()` passes it on.
@@ -236,3 +244,108 @@ def test_a_late_block_moves_nothing_pressable_and_the_hold_lets_go_when_it_is_in
     # The held space is gone: the area is the block's own height.
     expect(area).not_to_have_attribute("data-held", "")
     assert _box(area)[3] < _box(block)[3] + 40
+
+
+# --- an opened row's lines, and Could add ---------------------------------------------------
+
+def _others() -> list[str]:
+    """Every installed module but ui, so a shell that leaves them out holds ui and the
+    fixture whatever else this environment holds."""
+    return [found.name for found in modules.scan() if found.name != "ui"]
+
+
+@pytest.fixture(scope="module")
+def few(ui_shells, fixture_site):
+    """A shell over ui and the fixture alone, ui's gateway and tunnel extras out, with
+    `KEPT` kept and no doctor run of its own."""
+    return ui_shells(site=[fixture_site], leave_out=[*_others(), "ui[gateway]", "ui[tunnel]"], kept=KEPT)
+
+
+def _read(shell, path: str) -> dict:
+    """`path`'s answer once it lists modules."""
+    answer = {}
+
+    def listed() -> bool:
+        nonlocal answer
+        status, answer = shell.session().get(path)
+        return status == 200 and bool(answer.get("modules"))
+
+    wait_for(listed, WAIT_S, what=f"{path} to list modules")
+    return answer
+
+
+def test_uis_opened_row_lists_its_servers_and_who_uses_it_and_links_its_settings(few, ui_contexts):
+    # A read starts the fixture's page server, so the servers have a row to list.
+    assert few.session().get("/m/fixture/api/summary")[0] == 200
+    page = ui_contexts(few).pages[0]
+    page.goto("/m/ui/modules/ui")
+    row = page.locator(f"{PAGE} .item[data-module=ui]")
+    servers = row.locator("[data-line=Servers]")
+    expect(servers).to_contain_text("1 page server running")
+    expect(row.locator("[data-line=Requires]")).to_have_text(re.compile(r"^\s*Requires\s*the core only\s*$"))
+    expect(row.locator("[data-line='Used by']")).to_have_text(
+        re.compile(r"^\s*Used by\s*fixture shows its page in it\s*$"))
+    # ui has no foot line of its own page: the page is this one.
+    foot = row.locator("[data-part=foot] [data-line=foot]")
+    expect(foot).to_have_text(["Settings › ui"])
+    expect(row.locator("[data-server]")).to_have_count(0)
+    servers.locator("[data-action=show-servers]").click()
+    expect(row.locator("[data-server=running]")).to_have_text(re.compile(r"^\s*running\s*fixture\s*$"))
+    expect(page).to_have_url(re.compile(r"/m/ui/modules/ui/servers$"))
+    foot.click()
+    expect(page).to_have_url(re.compile(r"/m/ui/settings/ui$"))
+
+
+def test_the_fixtures_row_and_the_cores_link_their_pages_and_settings(few, ui_contexts):
+    page = ui_contexts(few).pages[0]
+    page.goto("/m/ui/modules/fixture")
+    row = page.locator(f"{PAGE} .item[data-module=fixture]")
+    expect(row.locator("[data-line=Requires]")).to_have_text(re.compile(r"^\s*Requires\s*the core only\s*$"))
+    foot = row.locator("[data-part=foot] [data-line=foot]")
+    expect(foot).to_have_text(["Fixture page", "Settings › fixture"])
+    # No installed module needs the fixture or uses it.
+    expect(row.locator("[data-line='Used by']")).to_have_count(0)
+    # The core's row: neither Requires nor Used by, and its Settings section.
+    core = page.locator(f"{PAGE} .item[data-module=moxi]")
+    core.locator("[data-action=open]").click()
+    expect(core.locator("[data-part=foot] [data-line=foot]")).to_have_text(["Settings › moxi"])
+    expect(core.locator("[data-line=Requires], [data-line='Used by']")).to_have_count(0)
+    # One row is open at a time.
+    expect(row.locator("[data-part=opened]")).to_have_count(0)
+    row.locator("[data-action=open]").click()
+    expect(core.locator("[data-part=opened]")).to_have_count(0)
+    row.locator("[data-part=foot] a", has_text="Fixture page").click()
+    expect(page).to_have_url(re.compile(r"/m/fixture/?$"))
+    expect(page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
+
+
+def test_could_add_offers_each_absent_module_and_extra_with_its_command_to_copy(few, ui_contexts):
+    absent = sorted(row["name"] for row in _read(few, "/m/ui/api/catalogue")["modules"]
+                    if row["state"] == "absent")
+    assert "tunnel" in absent, absent
+    ui = next(mod for mod in _read(few, "/m/ui/api/modules")["modules"] if mod["name"] == "ui")
+    tunnel_sentence = next(extra["sentence"] for extra in ui["optional"] if extra["extra"] == "tunnel")
+    context = ui_contexts(few)
+    ready_copying(context)
+    page = context.pages[0]
+    page.goto("/m/ui/modules")
+    add = page.locator(f"{PAGE} [data-group=add]")
+    many = "module" if len(absent) == 1 else "modules"
+    expect(add.locator("[data-line=add]")).to_contain_text(f"{len(absent)} more {many}, and 1 extra for ui")
+    expect(add.locator("[data-add]")).to_have_count(0)
+    add.locator("[data-action=show-add]").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/modules/add$"))
+    # Modules by name, then the extras; ui's tunnel extra is on tunnel's own row, once.
+    expect(add.locator("[data-add]")).to_have_count(len(absent) + 1)
+    assert [row.get_attribute("data-add") for row in add.locator("[data-add]").all()] == [*absent, "ui[gateway]"]
+    tunnel = add.locator("[data-add=tunnel]")
+    expect(tunnel).to_contain_text(f"With ui: {tunnel_sentence}")
+    expect(tunnel.locator("code")).to_have_text("moxi install tunnel")
+    gateway = add.locator("[data-add='ui[gateway]']")
+    expect(gateway).to_contain_text("gateway, an extra for ui")
+    expect(gateway.locator("code")).to_have_text("moxi install ui --with gateway")
+    gateway.locator("[data-action=copy]").click()
+    expect(gateway.locator("[data-action=copy]")).to_have_text("Copied")
+    assert copied(page) == "moxi install ui --with gateway"
+    # Nothing here installs: its buttons fold it and copy.
+    assert set(add.locator("button").all_text_contents()) <= {"Hide", "Copy", "Copied"}
