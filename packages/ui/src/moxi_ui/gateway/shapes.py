@@ -47,7 +47,7 @@ __all__ = [
 BODY_LIMIT = 1024 * 1024
 _NAME_BYTES = 255
 _SEGMENTS = re.compile(r"[/\\]")
-#: Where a host path in a text `scrub` takes starts: `/`, `\\`, `~`, or a drive letter with
+#: Where a host path in a text `scrub` takes starts: `/`, `\`, `~`, or a drive letter with
 #: its separator, at the start of the text or after a character that isn't a letter, a
 #: digit, `_`, `.` or `-`.
 _PATH_START = re.compile(r"(?<![\w.-])(?:[A-Za-z]:[/\\]|[/\\~])")
