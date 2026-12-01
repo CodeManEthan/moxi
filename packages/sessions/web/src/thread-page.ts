@@ -46,8 +46,9 @@
 // Hooks: an OpenCode session's store marks no refusal, so where turns is installed and
 // offers its page, the page reads the refusals turns' plugin kept for the session's own id
 // (`/m/turns/api/hooks`) since the oldest turn read, and draws each as a Hooks item after
-// its call, or by its time where its call isn't read. Every other harness's hook records
-// come with the session's own records.
+// its call, or by its time where its call isn't read: in the thread, or among the records
+// of a session the list does not hold (an OpenCode child session). Every other harness's
+// hook records come with the session's own records.
 //
 // With launcher installed, opening a Claude Code session asks launcher once whether a
 // launch holds it (`/api/state`); where launcher refuses it as never launched and its head
@@ -63,7 +64,7 @@ import type { FrameElement, ListKeys, SwitchChange } from "/m/ui/client.js";
 
 import {
   bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, freshKeys, HIDE_LEVELS, HIDE_ONLY, hideOnly, hooksPath,
-  hookWords, JUST_THE_CHAT, keptCut, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS,
+  hookWords, JUST_THE_CHAT, keptAmong, keptCut, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS,
   LEVELS_ITEM, LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions, parseKept,
   parseLevels, parseMailPage, parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, SHOW_ONLY, showOnly,
   spanBounds, startHooksOf, startWords, threadOf, toolsWords, toWords,
@@ -1121,7 +1122,17 @@ export class SessionThread extends SessionView {
   }
 
   protected renderRecords(shown: Pages, rows: readonly Row[]): unknown {
-    if (!this.#threading) return super.renderRecords(shown, rows);
+    if (!this.#threading) {
+      // A session drawn as its records (an OpenCode child session) still shows the hook
+      // results turns kept for it, among its records, at the Hooks level.
+      const kept = this.#kept;
+      if (kept === null || !kept.length) return super.renderRecords(shown, rows);
+      const levels = this.levels;
+      return html`<ol data-part="records" aria-label="Records, oldest first">
+        ${repeat(keptAmong(rows, shown.items, kept), (item) => item.key, (item) => item.type === "record"
+          ? this.renderItem(item.item)
+          : levels.hook !== "hidden" ? this.#threadItem(item, levels, new Set(), false) : nothing)}</ol>`;
+    }
     const operators = new Set(this.#operators ?? []);
     const items = this.#items(shown, rows);
     this.#counts = countsOf(items);

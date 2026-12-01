@@ -2,6 +2,10 @@
 
 ## 0.2.11 (unreleased)
 
+- With turns installed, an OpenCode session's page draws the refusals turns' OpenCode
+  plugin kept for the session as Hooks items, each after its call or by its time, read
+  from turns' `/api/hooks` at the open, on a turn's start or end, every 30 s and on
+  `Earlier turns`. Without turns, or where its read fails, none is drawn.
 - The page server's new `/api/shells` read gives a Claude Code or Codex session's
   background shells, including those started by its subagents or spawned threads: the
   command, start and end, status, exit code and last 4 KiB of output. It reads each

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   bgWords, chatOnly, chatPressed, countsOf, DEFAULT_LEVELS, deliveryWords, firstLine, freshKeys, hideOnly, hooksPath, hookWords,
-  JUST_THE_CHAT, keptCut, KINDS, kindOf, parseKept, LEVEL_CHOICES, levelOf, loadedFrom, mailKind, mailPath, namedPath, openQuestions, parseLevels, parseMailPage, parseNamed,
+  JUST_THE_CHAT, keptAmong, keptCut, KINDS, kindOf, parseKept, LEVEL_CHOICES, levelOf, loadedFrom, mailKind, mailPath, namedPath, openQuestions, parseLevels, parseMailPage, parseNamed,
   parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, showOnly, spanBounds, startHooksOf, startWords, threadOf,
   toolsWords, toWords,
 } from "../src/activity.ts";
@@ -127,6 +127,20 @@ test("a kept hook result whose call isn't read is placed by its time inside the 
   assert.deepEqual(thread.map((item) => item.type), ["record", "kept", "record"]);
   assert.equal(thread[1].hook.tool_use_id, "c9");
   assert.deepEqual(threadOf(facts(rows, { kept: [] })).map((item) => item.type), ["record", "record"]);
+});
+
+test("a page that draws its records as they are places kept hook results as the thread does, unfolded", () => {
+  const rows = [
+    say("person", "user", "go", 100, { turn_id: "p1" }),
+    row("tool_call", { name: "bash", call_id: "c1", writer: "model", time: 101 }),
+    row("tool_result", { call_id: "c1", is_error: true, time: 102 }),
+    say("model", "assistant", "done", 110),
+  ];
+  const items = rows.map(itemOf);
+  const out = keptAmong(rows, items, [kept("c1", 101.5), kept("lost", 105), kept("old", 50), kept("late", 200)]);
+  assert.deepEqual(out.map((item) => (item.type === "kept" ? item.hook.tool_use_id : item.item.type)),
+                   ["message", "call", "result", "c1", "lost", "message", "late"]);
+  assert.ok(out.filter((item) => item.type === "kept").every((item) => kindOf(item) === "hook"));
 });
 
 test("turns' kept hook results are read since a time, and an answer that isn't one gives nothing", () => {

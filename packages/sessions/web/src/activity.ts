@@ -525,25 +525,53 @@ const keptItem = (hook: KeptHook): Extract<ThreadItem, { type: "kept" }> =>
 
 /** Each kept hook result whose call is among the records read, by the index of the record
  * it follows: the call's last record (its result where that is read, else the call). */
-function keptOnCalls(facts: ThreadFacts): Map<number, KeptHook[]> {
+function keptOnCalls(rows: readonly Row[], kept: readonly KeptHook[] | null): Map<number, KeptHook[]> {
   const placed = new Map<number, KeptHook[]>();
-  if (facts.kept === null || !facts.kept.length) return placed;
+  if (kept === null || !kept.length) return placed;
   const last = new Map<string, number>();
-  facts.rows.forEach((row, index) => {
+  rows.forEach((row, index) => {
     if (isCall(row)) last.set(row.call_id, index);
   });
-  for (const hook of facts.kept) {
+  for (const hook of kept) {
     const index = last.get(hook.tool_use_id);
     if (index !== undefined) placed.set(index, [...(placed.get(index) ?? []), hook]);
   }
   return placed;
 }
 
+/** The kept hook results whose call is not among the records read, from `from` on, as items
+ * placed by their time, oldest first. */
+function keptByTime(rows: readonly Row[], kept: readonly KeptHook[], from: number): Extract<ThreadItem, { type: "kept" }>[] {
+  const calls = new Set(rows.flatMap((row) => (isCall(row) ? [row.call_id] : [])));
+  return kept.filter((hook) => hook.at >= from && !calls.has(hook.tool_use_id))
+    .sort((a, b) => a.at - b.at).map(keptItem);
+}
+
+/** The records of a page that draws them as they are rather than as a thread (a session
+ * the list doesn't hold, such as an OpenCode child session), with turns' kept hook results
+ * among them, placed as the thread places them: each after its call's last record, or by
+ * its time inside the records' span where its call isn't read. */
+export function keptAmong(rows: readonly Row[], items: readonly Item[], kept: readonly KeptHook[]): ThreadItem[] {
+  const onCalls = keptOnCalls(rows, kept);
+  const from = loadedFrom(rows);
+  const timed = from !== null ? keptByTime(rows, kept, from) : [];
+  const out: ThreadItem[] = [];
+  let next = 0;
+  rows.forEach((row, index) => {
+    const at = finite(row.time) ? row.time : null;
+    while (at !== null && next < timed.length && timed[next].at < at) out.push(timed[next++]);
+    out.push({ type: "record", key: items[index].key, at, item: items[index], who: null });
+    out.push(...(onCalls.get(index) ?? []).map(keptItem));
+  });
+  out.push(...timed.slice(next));
+  return out;
+}
+
 /** The transcript's part of the thread: its records, the folded runs between messages,
  * and its hook items, turns' kept ones each after its call. */
 function transcriptItems(facts: ThreadFacts): ThreadItem[] {
   const out: ThreadItem[] = [];
-  const onCalls = keptOnCalls(facts);
+  const onCalls = keptOnCalls(facts.rows, facts.kept);
   let run: { items: Item[]; at: number | null; key: string } | null = null;
   let last: number | null = null;
   const close = (): void => {
@@ -609,11 +637,7 @@ function transcriptItems(facts: ThreadFacts): ThreadItem[] {
 /** The activity around the transcript in the span read, oldest first: turns' kept hook
  * results whose call is not among the records read are placed by their time. */
 function activityItems(facts: ThreadFacts, from: number): Timed[] {
-  const out: Timed[] = [];
-  const calls = new Set(facts.rows.flatMap((row) => (isCall(row) ? [row.call_id] : [])));
-  for (const hook of facts.kept ?? []) {
-    if (hook.at >= from && !calls.has(hook.tool_use_id)) out.push(keptItem(hook));
-  }
+  const out: Timed[] = [...keptByTime(facts.rows, facts.kept ?? [], from)];
   const inside = (at: number, span: Span): boolean => at >= from && at >= span.from && (span.until === null || at <= span.until);
   const seenMail = new Set<string>();
   for (const { span, messages } of facts.mail ?? []) {

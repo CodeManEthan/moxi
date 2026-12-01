@@ -51,7 +51,8 @@ Every harness's lines and rows map into the same nine kinds of record:
   `Tool call blocked by PreToolUse hook:`; a refused call's output stays a `tool_result`
   too. Each carries the hook `event`, the harness's `label` for the run where it writes
   one, its `outcome` (`added` or `refused`) and its `text`. OpenCode's record marks no
-  hook result, so its sessions give none;
+  hook result, so its sessions give none here; with turns installed, the session's page
+  draws the refusals turns' OpenCode plugin keeps instead (under The page);
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
@@ -723,7 +724,16 @@ Around them, by time:
 - Hooks (sessions): what a hook added to the agent (`PostToolUse:Bash added 1.2 KB`) or
   refused it, a message the harness says a hook wrote, and, once the turns reach the
   start, `Before turn 1, hooks gave the agent 3 injections · 8.2 KB`; each opens to its
-  exact text and size in bytes.
+  exact text and size in bytes. OpenCode's own record marks no refusal, so where turns is
+  installed and offers its page, an OpenCode session's page (a child session's too, by its
+  own id) reads the refusals turns' plugin kept for it from turns' `/api/hooks`, since the
+  oldest turn read: at the open, when turns' topic shows a turn start or end, every 30 s
+  while the tab is shown, and again on `Earlier turns`. Each is a Hooks item after its
+  call, or by its time where the call isn't read: `tool.execute.before refused bash`,
+  opening to the reason turns kept, cut at 8,000 characters where it was longer (`cut at
+  8,000 characters of 12.4 KB`). The Hooks chip counts them with the rest. Without turns,
+  through the phone gateway, or where turns' read fails, none is drawn and nothing says
+  so.
 - Agent mail and For you (comms): each message by or to the name, inside the span it was
   bound to this session; one from the name to you is For you. Your own messages to it show
   at every level, with how each was delivered.
