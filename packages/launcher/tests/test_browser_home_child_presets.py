@@ -319,6 +319,41 @@ def test_the_child_palette_copies_a_shipped_child_under_a_new_name_and_removes_i
     assert "child" not in read(preset_file)
 
 
+def test_a_child_save_or_remove_keeps_focus_in_a_palette_opened_during_its_presets_read(
+        ui_page, preset_file):
+    piece = kit.open_home(ui_page)
+    sheet = piece.locator('[data-sheet="child"]')
+    piece.get_by_role("button", name="Child presets").click()
+    piece.locator(f'[data-menu="children"] [data-child="{CHILD}"]').get_by_role(
+        "button", name=f"Copy {CHILD}").click()
+    sheet.get_by_label("Preset name").fill("mine")
+    kit.hold_next_presets_read(ui_page)
+    sheet.get_by_role("button", name="Create child preset").click()
+    expect(sheet).to_have_count(0)
+    find = open_seats(piece).locator(".find")
+    expect(find).to_be_focused()
+    kit.release_presets_read(ui_page)
+    expect(find).to_be_focused()
+    assert read(preset_file)["child"]["mine"] == {"from": CHILD}
+    find.press("Escape")
+    expect(piece.locator('[data-menu="seats"]')).to_have_count(0)
+
+    piece.get_by_role("button", name="Child presets").click()
+    piece.locator('[data-menu="children"] [data-child="mine"]').get_by_role("button", name="Edit mine").click()
+    expect(sheet.locator(".ph b")).to_have_text("Child preset mine")
+    remove = sheet.get_by_role("button", name="Remove", exact=True)
+    remove.click()
+    expect(sheet.locator(".askrm")).to_be_visible()
+    kit.hold_next_presets_read(ui_page)
+    remove.click()
+    expect(sheet).to_have_count(0)
+    find = open_seats(piece).locator(".find")
+    expect(find).to_be_focused()
+    kit.release_presets_read(ui_page)
+    expect(find).to_be_focused()
+    assert "child" not in read(preset_file)
+
+
 def test_a_child_is_removed_while_a_launch_with_no_preset_takes_a_harness_that_runs_no_children(
         ui_page, preset_file):
     preset_file.write_text('[defaults]\nharness = "codex"\n\n'

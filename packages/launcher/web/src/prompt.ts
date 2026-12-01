@@ -2794,7 +2794,12 @@ export class LauncherPrompt extends LitElement {
         void this.#readForm("");
       }
     }
-    // A palette or panel opened while the presets read was pending keeps its focus.
+    this.#refocusBox();
+  }
+
+  /** After a sheet's save or remove and its presets reread, gives the box focus back unless
+   * a menu, panel or sheet opened while the read was pending; that one keeps its focus. */
+  #refocusBox(): void {
     void this.updateComplete.then(() => {
       if (this.menu === "" && !this.panel && this.sheet === null && this.childSheet === null) this.#box()?.focus();
     });
@@ -2832,7 +2837,7 @@ export class LauncherPrompt extends LitElement {
     this.#closeSheet(false);
     await this.#readPresets();
     if (applied) this.#apply(NO_PRESET);
-    void this.updateComplete.then(() => this.#box()?.focus());
+    this.#refocusBox();
   }
 
   /** Reads the preset again after `preset-changed` and lets go of the unsaved edits. */
@@ -3276,7 +3281,7 @@ export class LauncherPrompt extends LitElement {
     }
     this.#closeChildSheet(false);
     await this.#readPresets();
-    void this.updateComplete.then(() => this.#box()?.focus());
+    this.#refocusBox();
   }
 
   /** The first press asks; the next takes the user's table out through
@@ -3302,7 +3307,7 @@ export class LauncherPrompt extends LitElement {
     }
     this.#closeChildSheet(false);
     await this.#readPresets();
-    void this.updateComplete.then(() => this.#box()?.focus());
+    this.#refocusBox();
   }
 
   /** Reads the presets again after `preset-changed` and opens the child as it is now. */
