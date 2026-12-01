@@ -256,7 +256,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
       await clock.settle()
     },
     async hello(extra: Record<string, unknown> = {}) {
-      await this.line({ op: 'hello', leg: 5, mod_sock: SOCK, stop_wait_ms: 2000, listen_wait_ms: 2000, endpoint_version: '0.1.0', pid: 42, ...extra })
+      await this.line({ op: 'hello', leg: 6, mod_sock: SOCK, stop_wait_ms: 2000, listen_wait_ms: 2000, endpoint_version: '0.1.0', pid: 42, ...extra })
     },
     async end() {
       w.childDone = true

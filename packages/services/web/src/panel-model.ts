@@ -3,6 +3,8 @@
 // says of the unit typed, `/api/add`'s body, and what an add that wasn't taken says. No
 // DOM and no Lit here, so the Node tests check it directly.
 
+import type { Times } from "/m/ui/client.js";
+
 import type { Said } from "./views.ts";
 
 /** The panel's two ways: a command Moxi writes a unit for, or a unit already there. */
@@ -40,7 +42,8 @@ export interface AddForm {
   enable: boolean;
   /** An adopted row: on or off now (`""` until chosen). */
   adoptOn: "" | "on" | "off";
-  /** A written timer's schedule: `every` (`5m`, `2h`) or `at` (`09:00, 17:30`). */
+  /** A written timer's schedule: `every` (`5m`, `2h`) or `at` (`9:00 AM, 17:30`, times
+   * of day in either clock, separated by commas). */
   schedule: "every" | "at";
   every: string;
   at: string;
@@ -174,11 +177,36 @@ export const KIND_ASK = "Say whether it keeps running or runs on a schedule.";
 
 // -- the body -----------------------------------------------------------------------------------
 
+/** The `At` field's words: two times of day in the shown clock, and `machine time` when
+ * times are shown in another zone than the machine's, which a schedule runs in. */
+export function atLabel(times: Times, inMachineZone = true): string {
+  const zone = inMachineZone ? "" : ", machine time";
+  return `At, times such as ${times.timeOfDay("09:00")}, ${times.timeOfDay("17:30")}${zone}`;
+}
+
+/** The `At` field's times, each as `HH:MM`, or the line that says which one isn't a time of
+ * day. A time is typed in either clock (`5:30 PM`, `17:30`); commas part them. */
+function atTimes(text: string, times: Times): { at: string[] } | { missing: string } {
+  const typed = text.split(",").map((part) => part.trim()).filter(Boolean);
+  const example = `such as ${times.timeOfDay("09:00")}, ${times.timeOfDay("17:30")}`;
+  if (typed.length === 0) return { missing: `Give the times it runs at, ${example}.` };
+  const at: string[] = [];
+  for (const one of typed) {
+    try {
+      at.push(times.parseTimeOfDay(one));
+    } catch {
+      return { missing: `${one} is not a time of day; give times ${example}.` };
+    }
+  }
+  return { at };
+}
+
 /** `/api/add`'s body from the form, or the one line that says what it still needs. The
  * server checks it again and has the last word. `answer` is the unit's read, and `asks`
- * whether the supervisor asks its kind, for the way `adopt`'s kind. */
-export function addBody(form: AddForm, answer: UnitRead | null = null,
-                        asks = false): { body: Record<string, unknown> } | { missing: string } {
+ * whether the supervisor asks its kind, for the way `adopt`'s kind; `times` reads the
+ * `At` field's times. */
+export function addBody(form: AddForm, answer: UnitRead | null, asks: boolean,
+                        times: Times): { body: Record<string, unknown> } | { missing: string } {
   const body: Record<string, unknown> = {};
   if (form.way === "add") {
     const command = form.command.trim();
@@ -192,9 +220,9 @@ export function addBody(form: AddForm, answer: UnitRead | null = null,
         if (every === "") return { missing: "Give how often it runs, such as 5m or 2h." };
         body.every = every;
       } else {
-        const at = form.at.split(/[\s,]+/).filter(Boolean);
-        if (at.length === 0) return { missing: "Give the times it runs at, such as 09:00, 17:30." };
-        body.at = at;
+        const found = atTimes(form.at, times);
+        if ("missing" in found) return found;
+        body.at = found.at;
         if (form.days.length) body.days = DAYS.filter((day) => form.days.includes(day));
       }
     }

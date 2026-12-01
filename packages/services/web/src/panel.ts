@@ -24,12 +24,12 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { api, readLater } from "/m/ui/client.js";
+import { api, readLater, times } from "/m/ui/client.js";
 import type { SwitchChange } from "/m/ui/client.js";
 
 import type { Projects } from "./feed.ts";
 import {
-  addBody, adoptKind, answerNow, DAYS, emptyForm, fullPathHint, GO, KIND_WORDS, kindToAsk, moreLine, onOffSays,
+  addBody, adoptKind, answerNow, atLabel, DAYS, emptyForm, fullPathHint, GO, KIND_WORDS, kindToAsk, moreLine, onOffSays,
   PANEL_TITLE, parseUnit, turnOnSays, UNIT_WAIT_MS, unitRoute, unitSays, WAYS, WRAPS_SAYS,
 } from "./panel-model.ts";
 import type { AddForm, Asked, Way } from "./panel-model.ts";
@@ -120,6 +120,7 @@ export class ServicesPanel extends LitElement {
     said: { attribute: false },
     projects: { attribute: false },
     withProjects: { attribute: false },
+    inMachineZone: { attribute: false },
   };
 
   /** The way the address names. */
@@ -132,6 +133,8 @@ export class ServicesPanel extends LitElement {
   projects: { value: Projects | null; failure: string | null } | null = null;
   /** Whether projects is installed, so the panel asks for one. */
   withProjects = false;
+  /** Whether times are shown in the machine's own zone, which a schedule runs in. */
+  inMachineZone = true;
 
   #form: AddForm = emptyForm();
   #more = false;
@@ -235,7 +238,7 @@ export class ServicesPanel extends LitElement {
   #submit = (event: Event): void => {
     event.preventDefault();
     if (this.busy) return;
-    const built = addBody(this.#form, answerNow(this.#asked, this.#form), this.#asks);
+    const built = addBody(this.#form, answerNow(this.#asked, this.#form), this.#asks, times);
     this.dispatchEvent(new CustomEvent(PANEL_SEND, { detail: built }));
   };
 
@@ -297,7 +300,7 @@ export class ServicesPanel extends LitElement {
     return html`${this.#choice("schedule", "Schedule", [{ value: "every", label: "every" }, { value: "at", label: "at times" }],
         form.schedule, (schedule) => this.#set({ schedule: schedule as AddForm["schedule"] }))}
       ${form.schedule === "every" ? this.#input("every", "Every, such as 5m or 2h", form)
-        : html`${this.#input("at", "At, 24-hour times such as 09:00, 17:30", form)}
+        : html`${this.#input("at", atLabel(times, this.inMachineZone), form)}
           <p class="f">Days (none for every day)</p>
           <div class="days" role="group" aria-label="Days">${DAYS.map((day) => html`<label><input type="checkbox" name="days"
             value=${day} ?disabled=${this.busy} .checked=${live(form.days.includes(day))}

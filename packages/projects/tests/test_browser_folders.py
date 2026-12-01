@@ -24,7 +24,6 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="projects' page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
-LAST_ACTIVE = re.compile(r"^last active \w+ \d")
 
 
 def open_list(page, state: str = "up"):
@@ -85,16 +84,23 @@ def loose(shell) -> str:
 
 
 @pytest.fixture
-def fixture_page(fixture_shell, ui_contexts):
+def fixture_page(fixture_shell, ui_contexts, ui_times):
+    """The fixture install's page in one of the two time arrangements: every test here
+    draws the fixture's times."""
     kit.reset(fixture_shell)
-    yield ui_contexts(fixture_shell).pages[0]
+    yield ui_times.context(fixture_shell).pages[0]
     kit.reset(fixture_shell)
     kit.seed(fixture_shell)
 
 
 def test_a_place_worked_in_is_one_line_under_the_list_and_its_add_makes_it_a_project(
-        fixture_shell, fixture_page):
-    kit.say(fixture_shell, kit.full_report(fixture_shell))
+        fixture_shell, fixture_page, ui_times):
+    # The page's clock stands at noon in the root's zone, so the loose folder, two days
+    # before, is worded by its weekday and its time there, in the root's clock.
+    now = kit.noon(ui_times.zone)
+    fixture_page.clock.set_fixed_time(now)
+    report = kit.full_report(fixture_shell, now, ui_times.clock)
+    kit.say(fixture_shell, report)
     panel = open_list(fixture_page)
     group = loose_part(panel)
     expect(group.locator('[data-line="folders"]')).to_have_text("Not a project")
@@ -104,7 +110,10 @@ def test_a_place_worked_in_is_one_line_under_the_list_and_its_add_makes_it_a_pro
     item = loose_rows(panel).first
     expect(item).to_have_attribute("name", "~/code/finch-scripts")
     expect(item).to_have_attribute("where", "2 sessions this week · $0.82")
-    expect(item).to_have_attribute("fact", LAST_ACTIVE)
+    at = report["folders"][0]["at"]
+    expect(item).to_have_attribute("fact", f"last active {kit.shown_weekday(at, ui_times.zone)} "
+                                           f"{kit.shown_clock(at, ui_times.zone, ui_times.clock)}")
+    ui_times.check(panel)
     # One line, which opens nothing; `Add` at its right end.
     expect(item.locator(".l2")).to_be_hidden()
     assert item.get_attribute("toggles") is None
@@ -133,9 +142,10 @@ def test_a_place_worked_in_is_one_line_under_the_list_and_its_add_makes_it_a_pro
     expect(loose_part(panel)).to_have_count(0)
 
 
-def test_with_no_project_the_places_worked_in_follow_the_empty_sentence(fixture_shell, fixture_page):
+def test_with_no_project_the_places_worked_in_follow_the_empty_sentence(fixture_shell, fixture_page,
+                                                                         ui_times):
     kit.seed(fixture_shell, ())
-    report = kit.full_report(fixture_shell)
+    report = kit.full_report(fixture_shell, clock=ui_times.clock)
     report["projects"] = {}
     kit.say(fixture_shell, report)
     panel = open_list(fixture_page, "empty")
@@ -144,6 +154,7 @@ def test_with_no_project_the_places_worked_in_follow_the_empty_sentence(fixture_
     expect(loose_part(panel).locator('[data-line="folders"]')).to_have_text("Worked in this week")
     expect_loose(panel, [loose(fixture_shell)])
     assert panel.locator('[data-part="empty"] ~ .grps [data-part="folders"]').count() == 1
+    ui_times.check(panel)
 
     loose_rows(panel).first.get_by_role("button", name="Add").click()
     aside = panel.locator('moxi-projects-panel [data-part="panel"]')
@@ -151,10 +162,11 @@ def test_with_no_project_the_places_worked_in_follow_the_empty_sentence(fixture_
     expect(aside.get_by_label("Name", exact=True)).to_have_value("finch-scripts")
 
 
-def test_five_places_worked_in_then_how_many_more_and_show_shows_every_one_held(fixture_shell, fixture_page):
+def test_five_places_worked_in_then_how_many_more_and_show_shows_every_one_held(fixture_shell, fixture_page,
+                                                                                 ui_times):
     now = int(time.time())
     held = [str(kit.home(fixture_shell) / "work" / f"tool-{n}") for n in range(7)]
-    report = kit.full_report(fixture_shell)
+    report = kit.full_report(fixture_shell, clock=ui_times.clock)
     # Newest first: tool-0 an hour ago, each next an hour before; tool-5 and tool-6 at the
     # same time, so by folder.
     ago = [3600, 7200, 10800, 14400, 18000, 21600, 21600]
@@ -166,19 +178,23 @@ def test_five_places_worked_in_then_how_many_more_and_show_shows_every_one_held(
     expect_loose(panel, held[:5])
     more = loose_part(panel).locator('[data-line="more-folders"]')
     expect(more).to_have_text("5 more folders")
+    ui_times.check(panel)
     show = loose_part(panel).get_by_role("button", name="Show")
     show.click()
     expect_loose(panel, held)
     # Those no report listed are counted, with nothing more to show.
     expect(more).to_have_text("3 more folders")
     expect(show).to_have_count(0)
+    ui_times.check(panel)
 
 
-def test_a_place_dated_by_a_report_that_is_no_activity_source_shows_nothing(fixture_shell, fixture_page):
-    report = kit.full_report(fixture_shell)
+def test_a_place_dated_by_a_report_that_is_no_activity_source_shows_nothing(fixture_shell, fixture_page,
+                                                                              ui_times):
+    report = kit.full_report(fixture_shell, clock=ui_times.clock)
     del report["activity"]
     kit.say(fixture_shell, report)
     panel = open_list(fixture_page)
     # The fixture's parts are drawn, so its report was read.
     expect(panel.locator('moxi-ui-row[data-key="atlas-api"]')).to_have_attribute("tail", re.compile(r"\$8\.49 today"))
     expect(loose_part(panel)).to_have_count(0)
+    ui_times.check(panel)

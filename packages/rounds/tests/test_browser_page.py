@@ -335,9 +335,10 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
     more = panel.get_by_role("button", name=re.compile(r"^(Show|Fold) 2 other stages of tally$"))
     expect(more).to_have_accessible_name("Show 2 other stages of tally")
     expect(more).to_have_text("+2")
-    # The keyboard goes from the round's name to its +N, then into the rail's markers.
-    panel.get_by_role("button", name="tally", exact=True).focus()
-    page.keyboard.press("Tab")
+    # The stage fold leads into the rail's markers in keyboard order. The round's name
+    # is plain text when there is no Sessions page; its where-it-is codes open the card.
+    expect(panel.locator(f'.box[data-box="{tally}"] .name').first).to_contain_text("tally")
+    more.focus()
     expect(more).to_be_focused()
     page.keyboard.press("Tab")
     assert page.evaluate(FOCUSED_MARK) == first.evaluate(
@@ -436,15 +437,15 @@ def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_optio
     panel = open_panel(page)
     line = panel.locator(".line").filter(
         has=page.locator(f'moxi-ui-rail[data-round="{name}"][data-line="0"]'))
-    named = line.get_by_role("button", name=LONG_NAME, exact=True)
+    named = line.locator(".name > .two")
     branch = line.locator(".branch")
     expect(named).to_have_text(LONG_NAME)
     expect(branch).to_have_text(LONG_BRANCH)
     box = line.bounding_box()
-    for cell in (named, branch):
+    for cell, lines in ((named, named.locator(":scope > span")),
+                        (branch, branch.locator(".two > span"))):
         # Whole, on two lines, inside its line's height.
         assert cell.evaluate("(one) => one.scrollWidth <= one.clientWidth")
-        lines = cell.locator(".two > span")
         expect(lines).to_have_count(2)
         assert lines.nth(1).bounding_box()["y"] > lines.nth(0).bounding_box()["y"]
         own_box = cell.bounding_box()
@@ -562,7 +563,7 @@ def test_a_current_steps_mark_stays_clear_of_the_line_above(ui_shells, ui_shell_
 
 def test_a_rounds_card_and_the_key_open(shell, ui_page):
     panel = open_panel(ui_page)
-    panel.get_by_role("button", name="billing-export", exact=True).click()
+    panel.locator(f'.cardlink[data-name="{BUSY}"]').click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("billing-export")
     expect(pop).to_contain_text("billing export")
@@ -641,7 +642,7 @@ def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_an
                     record=page_kit.PTR, by="lead", at="2026-01-04T00:00:00Z")
     page = times_page(own)
     panel = open_panel(page)
-    panel.get_by_role("button", name="billing-export", exact=True).click()
+    panel.locator(f'.cardlink[data-name="{BUSY}"]').click()
     rulings = popover(panel).locator(".sec").filter(
         has=page.get_by_role("heading", name="Newest rulings"))
     rows = rulings.locator(".row")
@@ -681,7 +682,7 @@ def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, ti
 
 def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(shell, ui_page):
     panel = open_panel(ui_page)
-    panel.get_by_role("button", name="billing-export", exact=True).click()
+    panel.locator(f'.cardlink[data-name="{BUSY}"]').click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("billing-export")
     pop.get_by_role("button", name="C1", exact=True).click()
@@ -844,7 +845,7 @@ def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_wi
     panel = open_panel_phone(page)
     expect(panel.locator(".waiting")).to_contain_text(re.compile(r"\d+ wait on you in \d+ rounds"))
     expect(panel.get_by_role("button", name="Go through in order")).to_have_count(0)
-    panel.locator(f'.round[data-name="{BUSY}"]').click()
+    panel.locator(f'.roundbox[data-box="{BUSY}"] .sheetbtn').click()
     sheet = panel.locator(".sheet")
     expect(sheet).to_contain_text("billing export")
     expect(sheet.locator("moxi-ui-rail[vertical] moxi-ui-mark").first).to_be_visible()
@@ -857,3 +858,147 @@ def open_panel_phone(page):
     panel = page.locator("#moxi-panel > moxi-rounds-page")
     expect(panel.get_by_text("Your turn")).to_be_visible()
     return panel
+
+
+#: Replaces selected shell-push topics with test readings before the page's subscribers
+#: see them. Route stubs alone are not enough: a real topic can follow the first read.
+HELD_TOPICS = r"""(() => {
+  const held = window.heldTopics = window.heldTopics || {};
+  const fetched = window.fetch.bind(window);
+  const frame = (text) => {
+    const found = text.match(/^event: ?(.+)$/m);
+    if (found === null || !Object.hasOwn(held, found[1].trim())) return text;
+    const name = found[1].trim();
+    return `event: ${name}\ndata: ${held[name]}\n\n`;
+  };
+  window.fetch = async (input, init) => {
+    const answer = await fetched(input, init);
+    const url = typeof input === "string" ? input : input.url;
+    if (!url.includes("/m/ui/api/push") || answer.body === null) return answer;
+    let rest = "";
+    const stream = answer.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream({
+      transform(chunk, out) {
+        rest += chunk;
+        for (let end = rest.indexOf("\n\n"); end !== -1; end = rest.indexOf("\n\n")) {
+          out.enqueue(frame(rest.slice(0, end + 2)));
+          rest = rest.slice(end + 2);
+        }
+      },
+      flush(out) { if (rest !== "") out.enqueue(rest); },
+    })).pipeThrough(new TextEncoderStream());
+    return new Response(stream, answer);
+  };
+})()"""
+
+
+def attach_live_work(page):
+    """Give a full-install page one moving worker, one stalled worker and one live round lead."""
+    sessions = {"listed": True, "detail": None, "home": "/home/someone", "sessions": [{
+        "harness": "codex", "session_id": "thread-1", "facts": {"turn_open": True},
+        "agents": {"complete": True, "entries": [
+            {"id": "agent-1", "kind": "subagent", "state": "running", "final": False},
+            {"id": "agent-2", "kind": "subagent", "state": "idle", "final": False},
+        ]},
+        "read_error": None,
+    }]}
+    roster = {"state": "up", "rows": [{
+        "qualified": "atlas", "live": True, "harness": "claude", "session_id": "live-lead",
+    }]}
+    held = {"turns.sessions": json.dumps(sessions), "comms.roster": json.dumps(roster)}
+    page.add_init_script(f"window.heldTopics = {json.dumps(held)}")
+    page.add_init_script(HELD_TOPICS)
+    page.route("**/m/turns/api/sessions", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(sessions)))
+    page.route("**/m/comms/api/roster", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(roster)))
+
+
+def test_live_work_and_session_links_follow_the_installed_modules(install, install_shell,
+                                                                   ui_contexts):
+    motion = "osprey/motion"
+    if install == "full":
+        with page_kit.under(install_shell):
+            home = page_kit.shell_home(install_shell)
+            root = home / "roots" / "osprey"
+            base = page_kit.git(root, "rev-parse", "main")
+            page_kit.git(root, "branch", "motion-b1", "main")
+            page_kit.git(root, "branch", "motion-b2", "main")
+            rounds_dir = home / "osprey-notes" / "rounds"
+            opening.open_round(motion, description="one moving build", by="planner",
+                               flow="staged", lead="atlas")
+            round_dir = rounds_dir / "motion"
+            page_kit.design(round_dir, motion,
+                            page_kit.stage("B1", "osprey") + "\n" + page_kit.stage("B2", "osprey"))
+            page_kit.append(
+                round_dir, "build.commissioned", stage="B1", repo="osprey",
+                branch="motion-b1", base=base, target="main", builder="builder-1",
+                build="2222222222222222", worktree="/w/motion",
+                started_in={"harness": "claude", "session": "lead-start",
+                            "act": "1111111111111111", "sole": False})
+            page_kit.append(
+                round_dir, "build.claimed", stage="B1", build="2222222222222222",
+                role="builder", harness="codex", session="thread-1",
+                act="2222222222222222", sole=False)
+            page_kit.append(round_dir, "act.agent", act="1111111111111111", agent="lead-agent")
+            page_kit.append(round_dir, "act.agent", act="2222222222222222", agent="agent-1")
+            page_kit.append(
+                round_dir, "build.commissioned", stage="B2", repo="osprey",
+                branch="motion-b2", base=base, target="main", builder="builder-2",
+                build="3333333333333333", worktree="/w/motion-b2")
+            page_kit.append(
+                round_dir, "build.claimed", stage="B2", build="3333333333333333",
+                role="builder", harness="codex", session="thread-1",
+                act="3333333333333333", sole=False)
+            page_kit.append(round_dir, "act.agent", act="3333333333333333", agent="agent-2")
+
+    desk = ui_contexts(install_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    phone = ui_contexts(install_shell, viewport={"width": 390, "height": 844}).pages[0]
+    if install == "full":
+        attach_live_work(desk)
+        attach_live_work(phone)
+        panel = open_panel(desk)
+        box = panel.locator(f'.box[data-box="{motion}"]')
+        expect(box.locator('.stagecell a[href="/m/sessions/codex/agent-1"]')).to_be_visible()
+        expect(box.locator('.stagecell a[href="/m/sessions/codex/agent-2"]')).to_be_visible()
+        expect(box.locator('moxi-ui-mark[key="build|B1"]')).to_have_attribute("moving", "")
+        expect(box.locator('moxi-ui-mark[key="build|B2"]')).to_have_attribute("stalled", "")
+        expect(panel.locator(".strip .card").filter(has_text="motion B1").locator("moxi-ui-mark[moving]")).to_have_count(1)
+        expect(panel.locator(".strip .card").filter(has_text="motion B2").locator("moxi-ui-mark[stalled]")).to_have_count(1)
+        expect(panel.locator(f'.box[data-box="{BUSY}"] .stagecell .buildplain')).to_have_attribute(
+            "title", "No session seen working on this build")
+        expect(box.locator('.name a[href="/m/sessions/claude/live-lead"]')).to_be_visible()
+        box.locator('moxi-ui-mark[key="build|B1"]').click()
+        pop = popover(panel)
+        expect(pop.get_by_text("Started in", exact=True)).to_be_visible()
+        expect(pop.locator('a[href="/m/sessions/claude/lead-start/lead-agent"]')).to_be_visible()
+        expect(pop.get_by_text("Worked on in", exact=True)).to_be_visible()
+        expect(pop.locator('a[href="/m/sessions/codex/agent-1"]')).to_be_visible()
+        desk.keyboard.press("Escape")
+        box.locator(".cardlink").click()
+        expect(popover(panel).locator(".title")).to_have_text("motion")
+
+        small = open_panel_phone(phone)
+        expect(small.locator('.recent moxi-ui-rail[aria-label^="motion B1"] moxi-ui-mark[moving]')).to_have_count(1)
+        expect(small.locator('.recent moxi-ui-rail[aria-label^="motion B2"] moxi-ui-mark[stalled]')).to_have_count(1)
+        phone_box = small.locator(f'.roundbox[data-box="{motion}"]')
+        expect(phone_box.locator('a.round[href="/m/sessions/claude/live-lead"]')).to_be_visible()
+        expect(phone_box.locator("moxi-ui-mark[moving]")).to_have_count(1)
+        phone_box.locator(".sheetbtn").click()
+        expect(small.locator('.sheet moxi-ui-mark[key="build|B1"]')).to_have_attribute("moving", "")
+        expect(small.locator('.sheet moxi-ui-mark[key="build|B2"]')).to_have_attribute("stalled", "")
+    else:
+        panel = open_panel(desk)
+        busy = panel.locator(f'.box[data-box="{BUSY}"]')
+        expect(busy.locator(".stagecell a.buildlink")).to_have_count(0)
+        expect(busy.locator(".stagecell .buildplain")).not_to_have_attribute("title", re.compile(r".+"))
+        expect(busy.locator(".name a.link")).to_have_count(0)
+        expect(panel.locator("moxi-ui-mark[moving], moxi-ui-mark[stalled]")).to_have_count(0)
+        busy.locator(".cardlink").click()
+        expect(popover(panel).locator(".title")).to_have_text("billing-export")
+
+        small = open_panel_phone(phone)
+        phone_box = small.locator(f'.roundbox[data-box="{BUSY}"]')
+        expect(phone_box.locator("a.round")).to_have_count(0)
+        expect(phone_box.locator("moxi-ui-mark[moving], moxi-ui-mark[stalled]")).to_have_count(0)
+        phone_box.locator(".sheetbtn").click()
+        expect(small.locator(".sheet")).to_be_visible()

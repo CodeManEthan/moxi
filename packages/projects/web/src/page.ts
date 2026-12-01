@@ -59,7 +59,7 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 import { live } from "lit/directives/live.js";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, gateway, installed, navigate, place, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, components, gateway, installed, navigate, place, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { keyIn, listState, noSuchProject, NOTHING_OPEN, parseRoute, pathToWrite, READING_AFTER_MS } from "./address.ts";
 import type { Address, ListState } from "./address.ts";
@@ -738,7 +738,7 @@ export class ProjectsPage extends LitElement {
     const now = Date.now() / 1000;
     const folders = listing === null ? null : folderGroup(reports, {
       home: listing.home, now, hasProjects: listing.projects.length > 0, showAll: this.#foldersShown,
-      roots: listing.projects.map((project) => project.root) });
+      roots: listing.projects.map((project) => project.root), times });
     return html`<section data-part="list" data-state=${state.state}>
       ${state.line !== null ? html`<p class="state ${state.state === "loading" ? "dim" : ""}"
         data-line=${state.state === "loading" ? "reading" : "failed"} role="status">${state.line}</p>` : nothing}
@@ -749,7 +749,7 @@ export class ProjectsPage extends LitElement {
           <button type="button" class="x" data-action="add" @click=${() => this.#add()}>${ADD_A_PROJECT}</button>
           <p data-line="sentence">${emptySentence(reports)}</p></div>
           ${folders !== null ? html`<div class="grps">${this.#foldersPart(folders, true)}</div>` : nothing}` : nothing
-        : this.#rows(listing, listView(listing.projects, { home: listing.home, reports, open, now },
+        : this.#rows(listing, listView(listing.projects, { home: listing.home, reports, open, now, times },
                                        { find: this.#typed, kind: this.#kind, held, previous }), folders,
                      state.acts)}
       ${this.#unknown !== null && state.acts ? html`<p class="foot" data-line="unknown">${noSuchProject(this.#unknown)}</p>`
