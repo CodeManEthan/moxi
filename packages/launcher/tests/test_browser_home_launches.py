@@ -298,19 +298,21 @@ _CLEAR = """rows => rows.map((row) => {
 })"""
 
 
-@pytest.mark.parametrize("locale", ["en-US", "en-GB"])
 @pytest.mark.parametrize("width", [1280, 390])
-def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(ui_shell, ui_contexts, locale, width):
+def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(
+        ui_shell, ui_times, ui_browser, width):
     today = seed(ui_shell, "kestrel-lead")
     dated = seed(ui_shell, "kestrel-worker-2", state="spawning",
                  at=datetime.now(timezone.utc) - timedelta(days=400))
-    page = ui_contexts(locale=locale).pages[0]
+    page = ui_times.context(ui_shell).pages[0]
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"/m/ui/#launch-{dated}")
     expect(_launch(page, today)).to_be_visible()
     expect(_launch(page, dated).locator(".time")).to_have_text(re.compile(r"\d{4}"))
-    if locale == "en-US":
+    if ui_times.clock == "12-hour":
         expect(_launch(page, today).locator(".time")).to_have_text(re.compile(r"[AP]M$"))
+    else:
+        expect(_launch(page, today).locator(".time")).to_have_text(re.compile(r"^\d{2}:\d{2}$"))
     clear = _component(page).locator("li").evaluate_all(_CLEAR)
     assert clear and all(ok for ok, _ in clear), clear
 
