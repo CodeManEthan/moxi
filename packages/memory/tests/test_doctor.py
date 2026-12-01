@@ -279,7 +279,9 @@ def test_the_announcement_names_every_part():
     assert module.TIMERS["ingest"] == {
         "command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
         "switch": "ingest.timer.enabled",
-        "doc": "read the transcripts that changed since the last walk"}
+        "doc": "read the transcripts that changed since the last walk (sessions that "
+               "run no hooks, such as Claude Desktop's Cowork sessions, are searched "
+               "only after a walk)"}
     from moxi_memory import settings
 
     assert "ingest.timer.enabled" in settings.schema().keys

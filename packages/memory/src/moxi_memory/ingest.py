@@ -55,19 +55,20 @@ carry the import prefix) is skipped: the Claude Code transcript is the original.
 compressed Codex rollout, which sessions doesn't read, is recorded in `sources` and counted
 by `not_read`.
 
-**The walk** lists every folder of each harness, its live root then its archive folders,
-through sessions' `corpus`, each from that folder's last walk, and reads each source whose
+**The walk** lists every folder of each harness, its roots in sessions' order (the live
+root, any Cowork root, then the archive folders), through sessions' `corpus`, each from
+that folder's last walk, and reads each source whose
 reuse keys changed. A folder answered the run only when the run listed it, nothing in it
 failed at any depth (a listing's `unreadable`, a read that raised, a `find` probe that
 couldn't read it), and it still answered when tested again just before the run's decision
 (`archive_answers(..., fresh=True)` for an archive folder, the top level listed again for
-a live root). A folder whose top level lists nothing didn't answer while memory read
+a live root; a Cowork root is not tested again). A folder whose top level lists nothing didn't answer while memory read
 sources from under it, or once a listing showed it holding an entry, in any run, answered
 or not. Each folder's answer goes into the index's `meta` (`moxi_memory.roots`).
 A climb from a subagent to its main session asks only the folders that answered the run's
 start, so it waits on no archive folder. A turn's or `gone`'s read of one session asks
-the live root only. The first full read finishes once every live root has been listed
-whole (or isn't there), whatever the archive folders do.
+every root but the archive folders. The first full read finishes once every live root
+has been listed whole (or isn't there), whatever the other folders do.
 
 **The rebuild** makes a new generation, reads every source of every folder into it, keeps
 each session's label from the session table, tests the folders again and decides, takes
@@ -96,7 +97,7 @@ under the new `redact` and leaves the stored ones as they are. It records the ve
 replaced (`REPLACED_KEY`), and the new generation records today's, so the next rebuild
 is an ordinary one, which drops what a rebuild drops.
 
-**Writers.** sessions is read at interface 7 (`SESSIONS_INTERFACE`), whose `writer`
+**Writers.** sessions is read at interface 8 (`SESSIONS_INTERFACE`), whose `writer`
 names each row's writer as the row is written. A row read again whose writer differs
 is replaced. A rebuild's copy keeps the writer a row was stored with, and a row copied
 from a generation from before the column has none, as every row stored before it has
@@ -488,7 +489,8 @@ class Ingest:
 
     def find_in(self, harness: str, session_id: str, asked: list[str] | None = None):
         """The hits of `find` for a session: in `asked` when given, else in the folders
-        this run listed for the harness that answered its start, else the live root. A
+        this run listed for the harness that answered its start, else every root but the
+        archive folders. A
         folder that can't be read in it is an error in that folder."""
         api = _api()
         asked = asked if asked is not None else self.find_roots.get(harness)
@@ -953,7 +955,7 @@ class Ingest:
     def _retest(self, harnesses: list[str] | None = None) -> None:
         """The test just before the run's decision: every archive folder that has answered
         so far is tested again by sessions, taking no kept answer (all at once, one wait),
-        and each live root's top level is listed again. A folder that fails then, or that
+        and each live root's top level is listed again; any other root is not. A folder that fails then, or that
         lists nothing though memory read from it or a listing once showed it holding an
         entry (this run's included), didn't answer the run. With `harnesses`, only
         their folders are tested."""

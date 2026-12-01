@@ -47,13 +47,6 @@ INTERNAL_ENV = {"MOXI_MEMORY_SUBCONSCIOUS": "set by the launcher for one launch;
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the rules it can't say.
 CONFIG_CHECK = "moxi_memory.settings:check_text"
-#: The install question: memory's hourly catch-up walk timer, asked as
-#: "memory: <text>? [y/N]".
-QUESTIONS = {
-    "ingest.timer.enabled": "run memory's hourly catch-up walk timer (sessions that run "
-                            "no hooks, such as Claude Desktop's Cowork sessions, are "
-                            "searched only after a walk)",
-}
 #: Says which harness roots hold how many sessions and how long each harness keeps them,
 #: offers to turn Claude Code's auto memory off, and offers the first full ingest.
 SETUP = "moxi_memory.setup:setup"
@@ -61,10 +54,13 @@ SETUP = "moxi_memory.setup:setup"
 TEARDOWN = "moxi_memory.setup:teardown"
 DOCTOR = "moxi_memory.doctor:rows"
 #: The timer the core writes once its switch is on: a catch-up walk outside agent
-#: sessions, for a machine where sessions end rarely or Codex runs outside turns.
+#: sessions, for a machine where sessions end rarely or Codex runs outside turns. The
+#: install asks about its switch with its `doc`.
 TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
                      "switch": "ingest.timer.enabled",
-                     "doc": "read the transcripts that changed since the last walk"}}
+                     "doc": "read the transcripts that changed since the last walk "
+                            "(sessions that run no hooks, such as Claude Desktop's Cowork "
+                            "sessions, are searched only after a walk)"}}
 #: The session table, which holds each session's identity and launch kind and can't be
 #: rebuilt from the transcripts; the index folder, which holds the index generations,
 #: their locks and the pointer, and is rebuilt with `moxi memory reindex`; and the

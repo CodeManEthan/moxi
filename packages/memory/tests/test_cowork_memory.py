@@ -217,8 +217,11 @@ def test_live_root_rules_apply_only_to_live_not_cowork(cowork_env, monkeypatch):
 
 
 def test_memory_install_asks_about_timer_and_default_stays_off():
-    assert "ingest.timer.enabled" in module.QUESTIONS
-    prompt = module.QUESTIONS["ingest.timer.enabled"].lower()
-    assert "hook" in prompt or "walk" in prompt
+    # The install asks a new switched timer's switch with the timer's doc and writes the
+    # switch, so a question on the same key would never be asked.
+    timer = module.TIMERS["ingest"]
+    assert timer["switch"] == "ingest.timer.enabled"
+    assert "ingest.timer.enabled" not in getattr(module, "QUESTIONS", {})
+    assert "no hooks" in timer["doc"] and "Cowork" in timer["doc"]
     schema = Schema.from_resource("moxi_memory", "settings.toml")
     assert schema.keys["ingest.timer.enabled"].default is False
