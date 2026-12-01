@@ -18,8 +18,8 @@ it.
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
   which never asks a harness for a new reading. A row's state is usage's own
-  (`windows.row_state`); its `why` is worked out from the row's data, never from usage's
-  reason text.
+  (`windows.row_state`); its `why` is worked out from the row's data and the fixed
+  not-reported reason.
 * `today_part(env, now, tz=..., pass_step=...)` gives today's estimated cost from the
   `daily` report over the index as it is, the day cut in the zone `tz` names (the
   machine's own when None, as `reports` cuts days), with the index's state and age. A
@@ -114,10 +114,12 @@ STALE_S = 600
 #: Why a row is not fresh.
 WHY_RESET = "reset"
 WHY_RESET_NO_TIME = "reset-no-time"
+WHY_NOT_REPORTED = "not-reported"
 WHY_NO_READING = "no-reading"
 WHY_NO_TURNS = "no-turns"
 WHY_NO_PERCENT = "no-percent"
-WHYS = (WHY_RESET, WHY_RESET_NO_TIME, WHY_NO_READING, WHY_NO_TURNS, WHY_NO_PERCENT)
+WHYS = (WHY_RESET, WHY_RESET_NO_TIME, WHY_NOT_REPORTED, WHY_NO_READING, WHY_NO_TURNS,
+        WHY_NO_PERCENT)
 
 #: Why a part could not be read.
 TOO_NEW = "too-new"
@@ -166,6 +168,8 @@ OUTPUT: dict[str, Any] = {
         "utc_offset": {"type": "string", "pattern": r"^[+-]\d{2}:\d{2}$"},
         "own_zone": {"type": "boolean"},
         "history_days": {"type": "integer", "minimum": 1},
+        "harness_names": {"type": "object", "additionalProperties": {
+            "type": "string", "minLength": 1}},
         "limits": {"type": ["array", "null"], "items": {
             "type": "object",
             "properties": {
@@ -233,7 +237,8 @@ OUTPUT: dict[str, Any] = {
             "additionalProperties": False,
         },
     },
-    "required": ["now", "zone", "utc_offset", "own_zone", "history_days", "limits",
+    "required": ["now", "zone", "utc_offset", "own_zone", "history_days",
+                 "harness_names", "limits",
                  "limits_off", "today", "sessions", "sessions_off"],
 }
 
@@ -336,11 +341,14 @@ def limits_part(env: Mapping[str, str] | None, now: float
 
 def why(row: limits_mod.Row, *, state: str | None = None) -> str | None:
     """Why a row is not fresh, from its data: `reset` with a reset time, `reset-no-time`
-    without one, `no-turns` for Claude with turns absent, `no-reading` with no reading,
-    else `no-percent`. `state` is the row's state as it goes out, its own when None."""
+    without one, `not-reported` when newer readings omit the window, `no-turns` for
+    Claude with turns absent, `no-reading` with no reading, else `no-percent`. `state`
+    is the row's state as it goes out, its own when None."""
     state = row.state if state is None else state
     if state == FRESH:
         return None
+    if row.reason == limits_mod.NOT_REPORTED:
+        return WHY_NOT_REPORTED
     if state == RESET:
         return WHY_RESET if utc(row.resets_at) is not None else WHY_RESET_NO_TIME
     if row.reason == limits_mod.NO_TURNS:
@@ -375,7 +383,8 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     observed = number(row.observed_at) if utc(row.observed_at) is not None else None
     read = seen if seen is not None else observed
     aged = number(row.age_s)
-    age = (whole_s(aged) if aged is not None
+    age = (None if row.reason == limits_mod.NOT_REPORTED
+           else whole_s(aged) if aged is not None
            else None if read is None else whole_s(now - read))
     return {
         "harness": row.harness,
@@ -778,6 +787,8 @@ def row_text(row: Mapping[str, Any], clock: _Clock, *, history_days: int) -> str
         if row["full_at"] is not None:
             said += f"; fills at this rate at {clock(row['full_at'])}, before it resets"
         return said + "."
+    if why_code == WHY_NOT_REPORTED:
+        return f"{name} not reported since {clock(row['read_at'])}."
     if why_code == WHY_RESET:
         return f"{name} has reset since, at {clock(row['resets_at'])}, and hasn't been read since."
     if why_code == WHY_RESET_NO_TIME:
@@ -855,7 +866,8 @@ def today_text(today: Mapping[str, Any]) -> str:
     return head + said
 
 
-def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str | None:
+def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None,
+                  harness_names: Mapping[str, str]) -> str | None:
     """The dearest sessions' line, None with none to name or an index that isn't
     readable (today's line says why)."""
     if off == REDACTION_OFF:
@@ -869,7 +881,7 @@ def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str 
     for row in rows:
         label = row["name"] or row["folder"]
         amount = "" if row["complete"] else "at least "
-        named = _HARNESS_NAMES.get(row["harness"], "another harness")
+        named = harness_names.get(row["harness"], row["harness"])
         if label:
             named += f' "{label}"'
         said.append(f"{named}, {amount}${row['cost_usd']:.2f}")
@@ -900,7 +912,7 @@ def _text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None, own: bo
             if line is not None:
                 lines.append(line)
     lines.append(today_text(value["today"]))
-    said = sessions_text(value["sessions"], value["sessions_off"])
+    said = sessions_text(value["sessions"], value["sessions_off"], value["harness_names"])
     if said is not None:
         lines.append(said)
     return "\n".join(lines)
@@ -946,10 +958,15 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
     else:
         sessions, sessions_off = None, INDEX_OFF
     moment = local_moment(now, shown)
+    from moxi.harnesses import known
+
     value: dict[str, Any] = {
         "now": utc(now), "zone": zone_name(moment),
         "utc_offset": offset_text(moment.utcoffset()), "own_zone": tz is None,
-        "history_days": history_days, "limits": rows, "limits_off": off, "today": today,
+        "history_days": history_days,
+        "harness_names": {name: facts.display_name
+                          for name, facts in known(env).items()},
+        "limits": rows, "limits_off": off, "today": today,
         "sessions": sessions, "sessions_off": sessions_off,
     }
     return Answer(value, text(value))
@@ -962,7 +979,8 @@ __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "r
            "SESSIONS_MAX", "SESSIONS_OFFS", "cut_work_dir", "open_redaction", "session_row",
            "sessions_part",
            "HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
-           "STALE_S", "TOO_NEW", "WHYS", "index_state", "last_pass", "limit_id",
+           "STALE_S", "TOO_NEW", "WHYS", "WHY_NOT_REPORTED", "index_state",
+           "last_pass", "limit_id",
            "limit_row", "limits_part", "local_moment", "machine_zone", "money", "number",
            "offset_text", "pass_step", "today_part", "utc", "value_zone", "whole_s", "why",
            "zone_name",

@@ -33,12 +33,15 @@
     11. the terminal record, on module `moxi`: whether a command typed here records the
         terminal's environment in the account's record, or what stops it, with the one
         step that fixes it (`terminal_row`);
-    12. the time row, on module `moxi`: the zone and clock times are shown in and where
+    12. the units' PATH, on module `moxi`: who gives this home's units their PATH, the
+        terminal record's PATH taken with what was left out, or why none is written
+        (`units_path_row`);
+    13. the time row, on module `moxi`: the zone and clock times are shown in and where
         each came from, failing on a setting that can't be used and warning on a
         fallback, an ignored `TZ` or a macOS clock forced against its locale (`time_row`);
-    13. each `moxi.doctor` extension entry's rows;
-    14. each module's `DOCTOR` rows;
-    15. with `costs=True`, each module's active daemons against its `BUDGETS`. On
+    14. each `moxi.doctor` extension entry's rows;
+    15. each module's `DOCTOR` rows;
+    16. with `costs=True`, each module's active daemons against its `BUDGETS`. On
         Windows their open handles are shown and never compared with the `fds` budget,
         a POSIX fd limit: a handle count also holds events, threads and registry keys.
 
@@ -104,7 +107,7 @@ def run(modules: Iterable[str] | None = None, *, costs: bool = False,
     failed: list[Row] = []
     checks = [_check_modules, _check_settings, _check_extensions, _check_units,
               _check_stores, _check_home, _check_strays, _check_setup, _check_records,
-              _check_placements, _check_terminal, _check_time, _check_entries,
+              _check_placements, _check_terminal, _check_units_path, _check_time, _check_entries,
               _check_doctors]
     if costs:
         checks.append(_check_costs)
@@ -507,8 +510,18 @@ def _fix_in(reason: str) -> str | None:
 
 
 def _stale(change) -> str:
-    """"stale", or for a unit whose written port differs from its setting, which port is
-    written and which the setting says."""
+    """"stale", or the PATH-only or written-port change that makes the unit stale."""
+    from ..units import _path
+
+    changed = _path.path_change(change)
+    if changed is not None:
+        old, new = changed
+        if old is not None and new is not None:
+            return "PATH written from an older terminal record"
+        if new is not None:
+            return "PATH not written yet"
+        if old is not None:
+            return f"PATH written, no longer wanted: {_path_case()}"
     socket = change.entry.get("socket") if change.entry else None
     if not socket:
         return "stale"
@@ -523,6 +536,16 @@ def _stale(change) -> str:
     if written is None or written == str(port):
         return "stale"
     return f"port {written} written, setting says {port}"
+
+
+def _path_case() -> str:
+    """Why a PATH line is not wanted in a unit."""
+    from .. import units
+
+    source = units.path_source()
+    if source is not None and source.problem is None:
+        return f"{source.source} sets PATH"
+    return units.recorded_path().problem or "there is no PATH to write"
 
 
 def _written_port(change, port) -> str | None:
@@ -837,9 +860,22 @@ def _check_setup(ctx: _Context) -> list[Row]:
     return rows
 
 
+def _command_word(text: str) -> str:
+    """`text` as one word of a command line a person pastes on this system: on Windows
+    as `subprocess.list2cmdline` quotes it (double quotes, which cmd.exe and PowerShell
+    both read), elsewhere by `shlex.quote`. `moxi.units._fence.Ran.command` prints a
+    command by the same rule."""
+    if _WINDOWS:
+        import subprocess
+
+        return subprocess.list2cmdline([text])
+    import shlex
+
+    return shlex.quote(text)
+
+
 def _check_records(ctx: _Context) -> list[Row]:
     import json
-    import shlex
 
     from .. import names, paths
 
@@ -860,7 +896,7 @@ def _check_records(ctx: _Context) -> list[Row]:
             continue
         for key, record in sorted(held.items()):
             record = record if isinstance(record, dict) else {"text": str(record)}
-            clear = f"moxi doctor --clear {module} {shlex.quote(key)}"
+            clear = f"moxi doctor --clear {module} {_command_word(key)}"
             fix = record.get("fix")
             at = record.get("at")
             if at:
@@ -1393,7 +1429,7 @@ def _parse_stamp(text) -> float | None:
         return None
 
 
-# -- 11. the terminal record -------------------------------------------------------------------
+# -- 11-13. the terminal record, units PATH and time -------------------------------------------
 
 def _check_time(ctx: _Context) -> list[Row]:
     from .. import names
@@ -1451,6 +1487,62 @@ def _check_terminal(ctx: _Context) -> list[Row]:
     from .. import names
 
     return [terminal_row()] if ctx.wanted(names.HARNESS) else []
+
+
+def _check_units_path(ctx: _Context) -> list[Row]:
+    from .. import names
+
+    row = units_path_row()
+    return [row] if row is not None and ctx.wanted(names.HARNESS) else []
+
+
+def units_path_row() -> Row | None:
+    """Who gives this home's units their PATH, or why Moxi writes none."""
+    from .. import units
+    from ..terminal import RECORD_COMMAND
+    from ..units import _backend
+
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError:
+        return None
+    if impl is None:
+        return None
+    source = impl.path_source()
+    if source is not None and source.problem is None:
+        detail = f"left to {source.source}"
+        if impl.supervisor == "systemd":
+            detail += ": units start with the user manager's PATH"
+        return Row("moxi", "units PATH", "ok", detail)
+    if source is not None:
+        return Row(
+            "moxi", "units PATH", "warn",
+            f"{source.problem}; units keep the PATH line they have, and a unit written "
+            "new gets none, until Moxi can read it",
+            f"make {source.file} readable",
+        )
+    taken = units.recorded_path()
+    if taken.value is not None:
+        count = len(taken.value.split(":"))
+        detail = (f"written into each unit from your terminal record: {count} "
+                  f"{'folder' if count == 1 else 'folders'}")
+        if taken.left_out:
+            detail += "; left out: " + ", ".join(
+                f"{entry} ({word})" for entry, word in taken.left_out)
+        return Row("moxi", "units PATH", "ok", detail)
+    default = ("launchd's default PATH" if impl.name == "launchd"
+               else "the user manager's PATH")
+    fixes = {
+        "record": (f"type {RECORD_COMMAND} in your own terminal, then moxi install each "
+                   "module that has units"),
+        "unreadable": ("fix the record's permissions or remove it, then type "
+                       f"{RECORD_COMMAND} in your own terminal"),
+        "path": ("give your terminal a PATH of full folder paths, then type "
+                 f"{RECORD_COMMAND} there and moxi install each module that has units"),
+    }
+    return Row("moxi", "units PATH", "warn",
+               f"no PATH is written into units, so they start with {default}: {taken.problem}",
+               fixes[taken.case])
 
 
 def terminal_row(*, keyboard: bool | None = None, view=None, run=None) -> Row:

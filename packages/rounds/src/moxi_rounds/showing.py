@@ -31,7 +31,10 @@ says so.
 
 A project is not shown: its rounds are listed.
 
-Its builds are shown each with what its commission recorded, the newest run of its
+Its builds are shown each with what its commission recorded, where it was started and
+its workers, each with its role, its agent or that it is not known and, when its record
+ended, why (`workers`; another open round's claim can move a worker, so those rounds'
+logs are read when one of this round's claims has a known agent), the newest run of its
 repo's check, of each command step of the user's own and of the local part of a check by
 CI, its newest read of CI, and, while it is open, its state as read from git now (`open_builds`):
 whether it is idle, the builds it shares commits with, or what kept it from being read;
@@ -64,7 +67,7 @@ from . import (answering, builds, checking, checklist, ci, closing, decisions, d
                findings, finish_actions, folders,
                index, leads, log, numbers,
                open_builds, places, questions, sizing, skips, steps, tracing,
-               versions, waits)
+               versions, waits, workers)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, NoLog, NoRound, Refused, RoundsError, Unmet,
@@ -274,7 +277,14 @@ def _ruling_lines(listed: list) -> list[str]:
 
 
 def _history(found: Shown) -> list:
-    return list(found.state.history)
+    def without_act(value):
+        if isinstance(value, Mapping):
+            return {key: without_act(item) for key, item in value.items() if key != "act"}
+        if isinstance(value, list):
+            return [without_act(item) for item in value]
+        return value
+
+    return [without_act(event) for event in found.state.history]
 
 
 def history_of(event: dict, *, here: bool = False) -> str | None:
@@ -432,14 +442,43 @@ def _repair_lines(listed: list) -> list[str]:
 
 
 #: The kinds of record a round is shown with, in the order they are shown.
+def _other_logs(found: Shown) -> dict[str, list[dict]]:
+    """The history of every other open round of every project, by name, for the
+    claims that move a worker off one of this round's builds. Read only when one of
+    this round's claims has a known agent, since only such a claim's agent can move;
+    a round that can't be read is left out."""
+    if not any(one.known for one in workers.claims(found.name, found.state.history)):
+        return {}
+    made: dict[str, list[dict]] = {}
+    try:
+        homes, _failed = folders.homes(found.settings)
+    except (RoundsError, OSError, ValueError):
+        return made
+    for home in homes:
+        try:
+            summaries = index.rounds(home.project, home.rounds_dir)
+        except (RoundsError, OSError, sqlite3.Error):
+            continue
+        for summary in summaries:
+            if (summary.name == found.name or summary.unreadable is not None
+                    or summary.status != states.OPEN):
+                continue
+            try:
+                made[summary.name] = log.read(log.round_log(summary.log_dir))
+            except (RoundsError, OSError):
+                continue
+    return made
+
+
 def _builds(found: Shown) -> list:
     """Each build of the round in the order commissioned: what its commission
-    recorded, how it ended when it did, and for an open build its state as read from
-    git now, whether it is idle and the builds it shares commits with, or the problem
-    that kept it from being read."""
+    recorded, where it was started and its workers (`workers`), how it ended when it
+    did, and for an open build its state as read from git now, whether it is idle and
+    the builds it shares commits with, or the problem that kept it from being read."""
     every = builds.builds(found.state)
     if not every:
         return []
+    known = workers.read({found.name: found.state.history, **_other_logs(found)})
     events = {event["n"]: event for event in found.state.history}
     read = open_builds.of_round(found.name, [one.repo for one in every if one.ended is None],
                                 settings=found.settings)
@@ -465,6 +504,9 @@ def _builds(found: Shown) -> list:
                "slices": sizing.slices_of(found.state, one),
                "briefs": sizing.verifications_of(found.state, one),
                "drift": None, "finish": [], "kept": kept_of(found.state, one)}
+        build_id = workers.build_id(found.state, one)
+        row["started_in"] = known.started_in(found.name, build_id)
+        row["workers"] = known.of(found.name, build_id)
         # A folder is shown as the place it names here, whichever form the record has.
         row.update({key: places.expand_home(row[key]) for key in ("worktree", "scratch")
                     if isinstance(row[key], str)})
@@ -678,10 +720,37 @@ def _build_lines(listed: list) -> list[str]:
         lines += [f"    {kept_line(kept)}" for kept in one.get("kept", ())]
         lines += [f"    {finding_line(finding)}" for finding in one.get("findings", ())]
         if one["ended"] is None:
+            lines += [f"    {line}" for line in worker_lines(one)]
             lines += [f"    {line}" for line in briefs_lines(one)]
         lines += [f"    {line}" for line in drop_lines(one)]
         if one["record"] is not None:
             lines.append(f"    go: {one['record']}")
+    return lines
+
+
+def agent_words(one: Mapping) -> str:
+    """Who a worker or a start is, as a line names it: `claude 4f1c..., agent a7a1`,
+    `..., main loop`, `..., agent not known`, or `no session`."""
+    if one.get("session") is None:
+        return "no session"
+    agent = ("agent not known" if not one.get("known")
+             else "main loop" if one.get("agent") is None else f"agent {one['agent']}")
+    return f"{one.get('harness')} {one['session']}, {agent}"
+
+
+def worker_lines(one: dict) -> list[str]:
+    """Where an open build was started and its workers, newest first:
+    `started in: claude 4f1c..., main loop, at ...` and `worker builder: claude 4f1c...,
+    agent a7a1, claimed at ...; ended: superseded at ...`."""
+    lines = []
+    if one.get("started_in") is not None:
+        start = one["started_in"]
+        lines.append(f"started in: {agent_words(start)}, at {start['at']}")
+    for worker in one.get("workers") or ():
+        line = f"worker {worker['role']}: {agent_words(worker)}, claimed at {worker['at']}"
+        if worker["ended"] is not None:
+            line += f"; ended: {worker['ended']['why']} at {worker['ended']['at']}"
+        lines.append(line)
     return lines
 
 
@@ -733,8 +802,12 @@ def wait_line(one: dict) -> str:
 
 def wait_facts(one: dict) -> list[str]:
     """What is known of a waiting item beyond its line: the report that declared it,
-    and how it was marked done or the command that marks it."""
+    the lead's mark that it is agents' work, if any, and how it was marked done or the
+    command that marks it."""
     said = [waits.origin_line(one)]
+    if waits.is_misfiled(one):
+        said.append(f"{waits.AGENTS_WORK}   record: {one['misfiled']}   by: "
+                    f"{one['misfiled_by']}   at: {one['misfiled_at']}")
     if one["state"] == waits.DONE:
         said.append(f"done: {one['done_at']} by {one['done_by']}   record: "
                     f"{one['record']}")
@@ -1123,7 +1196,7 @@ def as_text(found: Shown) -> str:
 
 
 __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
-           "ended_line", "lead_line", "skip_line", "marks_line", "stage_line", "build_line", "build_verdict_line",
+           "ended_line", "lead_line", "agent_words", "worker_lines", "skip_line", "marks_line", "stage_line", "build_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",

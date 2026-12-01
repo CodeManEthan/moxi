@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (unreleased)
 
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
@@ -11,6 +11,24 @@
 - The test fence reads which audit events write, and where, through the core's
   `moxi.writes`; its policy is unchanged. The contract check counts `writes` among the
   core modules another module may import.
+- The test kit derives built-in harness home variables, relative default folders and tool
+  marks from the core harness table. `GROK_HOME` now points under each test's fenced home,
+  and the run-level clear removes every built-in row's home variable and mark in addition
+  to the kit's broader harness prefixes.
+- The contract check counts the core's public `harnesses` module among the modules another
+  package may import.
+
+- `moxi-dev check` refuses a package whose classifiers omit Linux, macOS or Windows
+  unless its own metadata records a one-line reason and a pointer to the work that ends
+  the exception. The check prints every exception, and `moxi-dev new` gives new packages
+  all three classifiers.
+- The test kit's run-level clear also removes every name starting `GROK_` or `MUSE_`.
+  When `GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID` is
+  non-empty, it removes Grok's pagers, color switches, git prompt, sequence editor and
+  progress settings and Muse's trace context. It leaves those generic names alone
+  without a marker. The clear always removes Claude Code's `AI_AGENT`, `GIT_EDITOR`,
+  `COREPACK_ENABLE_AUTO_PIN` and `NoDefaultCurrentDirectoryInExePath`. `TERM`, `GPG_TTY`,
+  `GRADLE_OPTS` and `MAVEN_OPTS` remain untouched.
 - `moxi-dev check`'s touched pick ignores a page's generated `build-stamp.txt`.
   `--with-dependents`, `--full` and the build-stamp check keep their wider coverage.
 - The touched pick limits `tools/web/client.d.ts` to `ui` and `moxi-dev`, while

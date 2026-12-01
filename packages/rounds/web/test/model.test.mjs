@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressRoute, ageWord, arrange, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
-  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, pointerPath, popoverWidth,
-  recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
+  parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
+  recordQuery, revealing, rulingQuery, sessionAt, sinceWords, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
@@ -92,14 +92,36 @@ test("a mark's attributes: flags set or left off, the key with its stage, nothin
   assert.deepEqual(parseMarkKey("close"), { column: "close", stage: null });
 });
 
-test("a phrase shows its first three parts, and nothing owed when it has none", () => {
+test("a phrase shows every part, and nothing owed when it has none", () => {
   const phrase = ["15 questions", "1 decision", "CI linux red on B13", "check owed (builder)"]
     .map((text) => ({ text, weight: "moves" }));
-  assert.equal(phraseShown(phrase).length, 3);
-  assert.deepEqual(phraseShown([]), [{ text: "nothing owed", weight: "quiet" }]);
-  assert.deepEqual(phraseShown([], { roundLine: false }), []);
-  assert.equal(phraseText(phrase), "15 questions, 1 decision, CI linux red on B13");
-  assert.equal(phraseText([]), "nothing owed");
+  assert.deepEqual(phraseParts(phrase), phrase);
+  assert.deepEqual(phraseParts([]), [{ text: "nothing owed", code: "-", weight: "quiet" }]);
+  assert.deepEqual(phraseParts([], { roundLine: false }), []);
+});
+
+test("a part shows its code, and its words only where it has no code", () => {
+  assert.equal(partCode({ text: "21 questions", code: "21Q", weight: "yours" }), "21Q");
+  assert.equal(partCode({ text: "check owed (builder)", code: "", weight: "moves" }), "check owed (builder)");
+});
+
+test("the key lists every code with its words", () => {
+  assert.deepEqual(KEY_CODES.map((one) => one.code), [
+    "21Q", "2D", "9J", "design back", "design changed", "B2 CI red", "B2 back", "B2 check failed", "B2 waits",
+    "B7 start L", "3 start L", "check B", "B3 verify C", "3 check", "-",
+  ]);
+  assert.ok(KEY_CODES.every((one) => one.words.length > 0));
+});
+
+test("a name over forty characters breaks once, after the hyphen nearest its middle", () => {
+  assert.deepEqual(lineBreak("billing-export"), ["billing-export"]);
+  assert.deepEqual(lineBreak("a".repeat(40)), ["a".repeat(40)]);
+  const long = "the-quarterly-billing-export-with-its-ledger-and-header-rows";
+  assert.equal(long.length, 60);
+  assert.deepEqual(lineBreak(long), ["the-quarterly-billing-export-", "with-its-ledger-and-header-rows"]);
+  assert.equal(lineBreak(long).join(""), long);
+  // With no hyphen there is nowhere to break: it stays whole on one line.
+  assert.deepEqual(lineBreak("x".repeat(60)), ["x".repeat(60)]);
 });
 
 test("groups draw in order, none empty, unreadable rounds under stuck", () => {
@@ -355,6 +377,20 @@ test("a question's popover: holds and age, its options, its passage and the comm
   assert.equal(pointerPath("file:versions/design-v1.md#Q1"), "versions/design-v1.md");
 });
 
+test("a question's popover says the reply not yet paired and the rulings made since", () => {
+  const view = itemView({
+    what: "question", answer: "x",
+    item: { holder: "kestrel/a", id: "Q2", text: "Keep landing?", blocks: ["B1"], at: "2026-11-21T01:00:00Z",
+            replied: { record: "comms:12" },
+            since: { count: 5, newest: [{ holder: "kestrel/a", id: "C9", text: "t" },
+                                        { holder: "kestrel/a", id: "C8", text: "t" },
+                                        { holder: "kestrel", id: "S4", text: "t" }] } },
+  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC });
+  assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired.",
+                                "Ruled since it was asked: a C9, C8, kestrel S4 (and 2 more)."]);
+  assert.equal(sinceWords({ count: 0, newest: [] }), "");
+});
+
 test("a decision's, a job's and a ruling's popover words", () => {
   const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
   const decision = itemView({ what: "decision", answer: "x", item: { holder: "kestrel/a", id: "B1.M1", text: "kept",
@@ -435,9 +471,54 @@ test("a strip card: its words and the step it opens", () => {
   const entry = { round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false, act_at: "2026-11-21T09:00:00Z",
                   act: "CI green", builder: "builder-1", branch: "b2", steps: ["commission", "build", "check", "verify-build", "finish"],
                   cells: [cell("done"), cell("done"), cell("done", { word: "green" }), cell("owed"), cell("waiting")] };
-  assert.deepEqual(stripCard(entry, NOW), { slug: "a", stage: "B2", age: "3h", act: "CI green", label: "a B2, CI green, 3h ago" });
+  assert.deepEqual(stripCard(entry, NOW), { slug: "a", stage: "B2", age: "3h", on: "", label: "a B2, 3h ago" });
+  const on = { ...entry, on: { step: "verify-build", state: "ready" } };
+  assert.deepEqual(stripCard(on, NOW), { slug: "a", stage: "B2", age: "3h", on: "verify owed", label: "a B2, verify owed, 3h ago" });
   assert.equal(stripStep(entry), "verify-build");
   assert.equal(stripStep({ ...entry, cells: entry.cells.map(() => cell("done")) }), "finish");
+});
+
+test("a strip card says the step its build is on, never its last act", () => {
+  assert.equal(onWords({ step: "check", state: "ready" }), "check owed");
+  assert.equal(onWords({ step: "verify-build", state: "waiting" }), "verify waits");
+  assert.equal(onWords({ step: "finish", state: "not-due" }), "finish not due");
+  assert.equal(onWords({ step: "landed", state: "done" }), "landed");
+  assert.equal(onWords({ step: "dropped", state: "done" }), "dropped");
+  assert.equal(onWords({ step: "staging", state: "ready" }), "staging owed");
+  assert.equal(onWords(undefined), "");
+});
+
+test("a strip card says a failed or sent-back step in place of the step its build is on", () => {
+  const steps = ["commission", "build", "check", "verify-build", "finish"];
+  const entry = (cells, on) => ({ round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false,
+                                  act_at: "2026-11-21T09:00:00Z", act: "check failed", builder: null, branch: "b2",
+                                  steps, cells, on });
+  const failed = entry([cell("done"), cell("done"), cell("failed", { word: "failed" }), cell("waiting"), cell("waiting")],
+                       { step: "check", state: "ready" });
+  assert.equal(failedWords(failed), "check failed");
+  assert.deepEqual(stripCard(failed, NOW), { slug: "a", stage: "B2", age: "3h", on: "check failed",
+                                             label: "a B2, check failed, 3h ago" });
+  const red = entry([cell("done"), cell("done"), cell("failed", { word: "red" }), cell("waiting"), cell("waiting")],
+                    { step: "check", state: "ready" });
+  assert.equal(stripCard(red, NOW).on, "CI red");
+  const back = entry([cell("done"), cell("owed"), cell("waiting"), cell("failed", { word: "back" }), cell("waiting")],
+                     { step: "build", state: "ready" });
+  assert.equal(stripCard(back, NOW).on, "sent back");
+  // The first failed step in the stage's order is the one said.
+  const both = entry([cell("done"), cell("done"), cell("failed", { word: "red" }), cell("failed", { word: "back" }),
+                      cell("waiting")], { step: "check", state: "ready" });
+  assert.equal(failedWords(both), "CI red");
+  // A step of the user's flow that failed reads as its own name.
+  const own = { ...entry([cell("done"), cell("failed", { word: "failed" })], { step: "lint", state: "ready" }),
+                steps: ["build", "lint"] };
+  assert.equal(failedWords(own), "lint failed");
+  // Nothing failed, or the build has ended: the card reads the step as before.
+  const owed = entry([cell("done"), cell("done"), cell("owed"), cell("waiting"), cell("waiting")],
+                     { step: "check", state: "ready" });
+  assert.equal(failedWords(owed), null);
+  assert.equal(stripCard(owed, NOW).on, "check owed");
+  const landed = { ...red, on: { step: "landed", state: "done" } };
+  assert.equal(stripCard(landed, NOW).on, "landed");
 });
 
 test("a strip card is known by its build, not by where it sits in the strip", () => {

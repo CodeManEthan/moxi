@@ -273,7 +273,26 @@ class LaunchRequest:
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
     declaration: str | None = None
+    #: The child presets turned on by name for this launch (`--child`).
+    children: Sequence[str] = ()
     wall_clock_s: int | None = None
+
+
+@dataclass(frozen=True)
+class ChildMark:
+    """What makes a fork a child session another session's prompt fired: `of`, the
+    parent's session id; `name`, the child's name; `lifetime`, when it ends; the session
+    name it runs under (`session_name`); `rows`, the catalog rows its child preset sets,
+    over the rows the fork copies; and `stamps`, variables the launcher sets on it itself
+    (turns' report duty among them), which a caller's `stamps` may not set. The new row
+    records `of`, `name` and `lifetime` as `child_of`, `child` and `lifetime`."""
+
+    of: str
+    name: str
+    lifetime: str
+    session_name: str = ""
+    rows: Mapping[str, object] = field(default_factory=dict)
+    stamps: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -314,6 +333,9 @@ class ReplayRequest:
     row's `values_json` (so a resume of the new launch runs the row's own model), and the
     new launch records it as a `model-pin` event.
 
+    `child` makes a fork a child session (`ChildMark`): its rows, session name and
+    stamps go on the fork, `brief` is its first turn, and its row records the mark.
+
     `replacing` is the session id of the session the replay takes over, for `check`
     before a relaunch exits it: comms' name held by that session, and the slot whose run
     pane is the row's own, are not refused. A holder that has reported no session id
@@ -340,6 +362,7 @@ class ReplayRequest:
     fork_of: str | None = None
     target: str | None = None
     stamps: Mapping[str, str] = field(default_factory=dict)
+    child: ChildMark | None = None
 
     #: Marks a request whose values are a stored row's, not resolved from presets.
     replay = True
@@ -452,7 +475,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             handoff_key=handoff_key, base_env=common.base_env(launch_env),
             relaunch_of=getattr(request, "relaunch_of", None),
             resume_of=getattr(request, "resume_of", None), fork_of=_fork_of(request),
-            declaration=declaration, declaration_check=declared_check)
+            declaration=declaration, declaration_check=declared_check,
+            **_child_columns(request))
         if not inserted.new:
             return _stored(inserted.row)
 
@@ -635,6 +659,9 @@ MODEL_PIN = "model-pin"
 #: one-off's slug, whose folder the row's directory already is.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
                  presets.INBOX)
+#: What a fork does not take from the stored values besides: the children the session's
+#: launch turned on, which fire at that session's prompts and never at a fork's.
+FORK_DROPS = ("children",)
 
 
 def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, object]:
@@ -659,7 +686,8 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
         return kept
     sources = dict(resolved.sources)
     for name in getattr(request, "left_out", None) or ():
-        sources.setdefault(str(name), presets.LEFT_OUT)
+        if not str(name).startswith(presets.CHILD_PREFIX):
+            sources.setdefault(str(name), presets.LEFT_OUT)
     filled = [str(name) for name in dict.fromkeys(getattr(request, "filled", None) or ())
               if sources.get(str(name)) == presets.TYPED]
     for name in filled:
@@ -723,10 +751,20 @@ def _fork_of(request) -> str | None:
     return request.row.fork_of if request.resume_of else None
 
 
+def _child_columns(request) -> dict[str, str]:
+    """The launch row's child mark for a child fork's `request`, else nothing."""
+    mark = getattr(request, "child", None) if getattr(request, "replay", False) else None
+    if mark is None:
+        return {}
+    return {"child_of": mark.of, "child": mark.name, "lifetime": mark.lifetime}
+
+
 def _forked(request: ReplayRequest) -> Replayed:
     """A fork's resolved values: the row's by each row's `fork` class, in the request's
     target and slot, its model the request's `model_pin` when the row names none, with no
-    preset, comms name, start posture, brief or handoff."""
+    preset, comms name, start posture, brief, handoff or children. A child fork
+    (`request.child`) takes its child preset's rows over those, its session name, and
+    the request's `brief` as its first turn."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
@@ -741,8 +779,11 @@ def _forked(request: ReplayRequest) -> Replayed:
                                          f"{target}", "fork it with --target terminal or "
                                                       "--target slot")
     values = {**catalog.forked(row.harness, {k: v for k, v in row.values.items()
-                                             if k not in _NOT_REPLAYED}),
+                                             if k not in (*_NOT_REPLAYED, *FORK_DROPS)}),
               "target": target}
+    if request.child is not None:
+        values.update({str(k): v for k, v in dict(request.child.rows).items()})
+        values.update(name=request.child.session_name, brief=request.brief or "")
     if request.slot is not None:
         values["slot"] = str(request.slot)
     model_pin = request.model_pin if request.model_pin and not values.get("model") else None
@@ -1042,7 +1083,7 @@ def _with_ids(request, harness: str):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor", "stamps")
+             "filled", "cwd", "actor", "stamps", "children")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
@@ -1276,12 +1317,12 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
 
 __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_EXPIRY_ENV",
            "RELAUNCH_ENV", "REQUEST_ENV", "SLOTS_ENV", "TURNS_ENV", "Busy", "CommsOffline",
-           "CommsUnanswered", "DeclarationOtherName", "DeclarationUnknown",
+           "CommsUnanswered", "ChildMark", "DeclarationOtherName", "DeclarationUnknown",
            "DeclarationUsed", "IdentityRefused", "IdentityTaken", "LaunchRequest",
            "LaunchResult", "NoDirectory", "Refusal", "ReplayRequest", "Replayed", "Running",
            "ScratchRecycle", "ScratchRoot", "check", "child_env", "exit_code", "exit_session", "fork",
            "launch", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
-           "release_hold", "running", "settable_rows", "slots_here"]
+           "release_hold", "running", "settable_rows", "slots_here", "turn_result_path"]
 
 
 #: What `end_headless` did (`headless.Ended`), and its outcomes.
@@ -1305,6 +1346,17 @@ def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
     """Interface 4: the run log of the launch `request_id`, where a headless launch's
     output goes. Its path, whether or not it exists yet."""
     return targets.run_log(request_id, env)
+
+
+def turn_result_path(request_id: str | None = None,
+                     env: Mapping[str, str] | None = None) -> Path | None:
+    """Interface 4: the latest harness-turn result for `request_id`, or for the launch
+    in the current environment when omitted. None when that environment names none."""
+    from . import brief
+
+    source = os.environ if env is None else env
+    found = request_id or source.get(REQUEST_ENV)
+    return brief.result_path(found, env) if found else None
 
 
 def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> Ended:

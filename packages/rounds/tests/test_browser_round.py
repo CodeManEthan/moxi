@@ -1,11 +1,12 @@
 """rounds' round block in a browser, placed as another module's page places it, through a
 real shell that starts rounds' real page server over `page_kit`'s rounds. The shell has
-only ui, rounds and projects. One test per job of the block: the contract check, reading
-only rounds' own routes; a round's lines drawn as the page draws them, with its open
-questions; placed with a stage, that stage's step opened with its facts and `Next`
-folded; a mark opening its step and closing it again; the link to the round on the
-Rounds page; a round that is not open; a new question without a reload; and at 390 px
-one vertical rail, with nothing past the edge."""
+only ui, rounds and projects: a small install; the block's lines are drawn on it and
+again on a full install, every module this environment has. One test per job of the
+block: the contract check, reading only rounds' own routes; a round's lines drawn as the
+page draws them, in one box, with its open questions; placed with a stage, that stage's
+step opened with its facts and `Next` folded; a mark opening its step and closing it
+again; the link to the round on the Rounds page; a round that is not open; a new
+question without a reload; and at 390 px one vertical rail, with nothing past the edge."""
 
 from __future__ import annotations
 
@@ -37,6 +38,23 @@ def shell(ui_shell):
     return ui_shell
 
 
+@pytest.fixture(scope="module")
+def full_shell(ui_shells):
+    """A full install, every module this environment has, with `page_kit`'s rounds under
+    its home."""
+    full = ui_shells()
+    with page_kit.under(full):
+        page_kit.seed(page_kit.shell_home(full) / "notes")
+    return full
+
+
+@pytest.fixture(params=["small", "full"])
+def install_page(request, ui_contexts):
+    """A page signed in on the small install's shell, then on the full one's."""
+    chosen = request.getfixturevalue("shell" if request.param == "small" else "full_shell")
+    return ui_contexts(chosen).pages[0]
+
+
 def placed(ui_page, ui_component_check, attrs):
     return ui_component_check(ui_page, "rounds", "round", attrs, keep=True,
                               tokens=("text-dim",)).locator
@@ -49,13 +67,19 @@ def test_the_block_keeps_the_contract(shell, ui_page, ui_component_check):
     assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests
 
 
-def test_the_block_draws_the_rounds_lines_and_its_open_questions(shell, ui_page,
+def test_the_block_draws_the_rounds_lines_and_its_open_questions(install_page,
                                                                  ui_component_check):
-    block = placed(ui_page, ui_component_check, {"round": BUSY})
+    block = placed(install_page, ui_component_check, {"round": BUSY})
     section = block.locator(f'section[data-round="{BUSY}"]')
     expect(section.locator(".head .slug")).to_have_text("billing-export")
     expect(section.locator(f'moxi-ui-rail[data-round="{BUSY}"][data-line="0"]')).to_be_visible()
     expect(section.locator(".labels")).to_contain_text("docket")
+    # The round's lines sit in one box, as on the page.
+    box = section.locator(f'.box[data-box="{BUSY}"]')
+    expect(box).to_have_count(1)
+    expect(box.locator(f'moxi-ui-rail[data-round="{BUSY}"][data-line="0"]')).to_be_visible()
+    expect(box).to_have_css("border-top-width", "1px")
+    expect(box).to_have_css("border-top-left-radius", "6px")
     expect(section.locator('[data-part="questions"]')).to_contain_text("Questions")
     expect(section.locator(".q").first).to_contain_text("Which name does the export keep?")
     # Placed with no stage, nothing is opened.

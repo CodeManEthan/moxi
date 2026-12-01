@@ -33,6 +33,9 @@ the order the flows list them, `verify-build`, `finish`), then `ratify`, `retro`
 - `child`: the step is not built and its stage stands for a child round.
 - `todo`: the rest, `close` with nothing above among them.
 
+Each cell carries its step's times (`timing`): `from_at`, when it last became due, and
+`done_at`, when it last became settled; the close's has neither.
+
 A cell is None where `steps.of` gives no step: a column the round's flow lacks, and
 the check of a stage whose repo declares none.
 
@@ -41,15 +44,19 @@ every other step the `by` of its entry in the round's recorded flow.
 
 **Lines.** The round line holds the round's own cells, its lead stage's stage cells
 and the end cells; then a line for each other stage with an open build; then the
-other stages, folded. **Groups**, first that fits: `yours`, `stuck` (a failed cell; a
+other stages, folded. Each line carries its stage's current build's workers and
+where that build was started (`staffed`), and each round where its newest build was;
+the records of the workers end as every round's logs read together say (`workers`).
+**Groups**, first that fits: `yours`, `stuck` (a failed cell; a
 stage whose first step not settled is `finish` and waiting; a design changed since
 its version was frozen while it still holds a commission to come), `wrapping` (`retro` ready, or every stage of the plan
 finished), `moving`.
 
 **The strip** (`strip`): a build's act is the newest event of its round's log that
 names its stage, from its commission on, apart from what its finish left behind
-(`finish.kept`), which is part of the landing before it; the strip is the ten newest
-acts.
+(`finish.kept`), which is part of the landing before it. Its `on` is the stage's first
+unsettled step and that step's state, or a done `landed` or `dropped` terminal step; the
+strip is the ten newest acts.
 
 **A round's card** (`card`) counts what the finishes of its builds left behind
 (`finish_actions.kept_of`): worktrees, scratch folders, branches and checkouts of a
@@ -58,6 +65,7 @@ target that a merge added, under `kept`.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -67,8 +75,9 @@ from pathlib import Path
 from typing import Any
 
 from . import (answering, builds, checking, ci, closing, corrections, decisions, drift,
-               findings, finish_actions, flows, holds, leads, next_step, pointers, questions, report_block,
-               showing, skips, stages, steps, versions, waits)
+               findings, finish_actions, flows, holds, leads, next_step, pointers, questions,
+               report_block, showing, skips, stages, steps, timing, versions, waits,
+               workers)
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -157,6 +166,12 @@ class Part:
     def name(self) -> str:
         return self.found.name
 
+    @functools.cached_property
+    def times(self) -> dict[tuple[str, str | None], timing.Times]:
+        """Each step's times, by `(step, stage)`, read once (`timing.of`)."""
+        return timing.of(self.state, self.every, self.seen,
+                         on_closed=self.found.on_closed)
+
     def step(self, column: str, stage: str | None) -> steps.Step | None:
         """The step of the column for the stage; None where the round has none."""
         return next((one for one in self.every
@@ -212,13 +227,6 @@ class Items:
         return len(self.questions) + len(self.decisions) + len(self.jobs)
 
 
-def is_job(item_id: str) -> bool:
-    """Whether a waiting item's id is a job for the operator (`B1.W1`), not the fix a
-    rejected decision owes (`B1.M1`), which is the lead's."""
-    found = waits.KEY.fullmatch(str(item_id))
-    return found is not None and found.group(2).startswith("W")
-
-
 def items_of(waiting: Mapping, name: str) -> Items:
     """The round `name`'s items in `waiting`, the board's value of what waits on the
     operator. A decision row that says why it is not put to the operator (`not_put`)
@@ -229,12 +237,12 @@ def items_of(waiting: Mapping, name: str) -> Items:
         decisions=tuple(one["id"] for one in waiting.get("decisions", ())
                         if one.get("holder") == name and one.get("not_put") is None),
         jobs=tuple(one["id"] for one in waiting.get("waits", ())
-                   if one.get("round") == name and is_job(one["id"])))
+                   if one.get("round") == name and waits.is_job(one["id"])))
 
 
 def fixes_owed(state: states.State) -> tuple[waits.Wait, ...]:
     """The fixes a rejected decision owes that are not marked done, the lead's."""
-    return tuple(one for one in waits.open_of(state) if not is_job(one.key))
+    return tuple(one for one in waits.open_of(state) if not waits.is_job(one.key))
 
 
 # -- the cells ---------------------------------------------------------------------------
@@ -251,6 +259,26 @@ def _head(part_: Part, stage: str | None) -> str | None:
     if seen is None or seen.problem is not None:
         return None
     return seen.head
+
+
+def known_workers(parts: Iterable[Part]) -> workers.Workers:
+    """The workers of every build of `parts`, each record ended as their logs read
+    together say."""
+    return workers.read({one.name: one.state.history for one in parts})
+
+
+def staffed(part_: Part, stage: str | None,
+            known: workers.Workers | None = None) -> tuple[list[dict], dict | None]:
+    """The workers of the stage's current build, newest first, and where that build was
+    started; none for a stage with no build. `known` holds the workers as every round's
+    logs read them (`known_workers`); without it they are read from this round's log
+    alone."""
+    one = None if stage is None else builds.current(part_.state, stage)
+    if one is None:
+        return [], None
+    known = known_workers([part_]) if known is None else known
+    build = workers.build_id(part_.state, one)
+    return known.of(part_.name, build), known.started_in(part_.name, build)
 
 
 def _run_failed(part_: Part, stage: str, step: str) -> bool:
@@ -354,16 +382,19 @@ def _who(part_: Part, step: steps.Step) -> str | None:
     return checking.commission_of(part_.state, build).get("builder")
 
 
-def _cell(state_word: str, *, word=None, count=None, step=None, by=None, who=None) -> dict:
+def _cell(state_word: str, *, word=None, count=None, step=None, by=None, who=None,
+          times: timing.Times = timing.NO_TIMES) -> dict:
     return {"state": state_word, "word": word, "count": count,
             "settled": state_word in _SETTLED, "here": False,
-            "step_state": None if step is None else step.state, "by": by, "who": who}
+            "step_state": None if step is None else step.state, "by": by, "who": who,
+            **times.data()}
 
 
 def cell(part_: Part, step: steps.Step, items: Items) -> dict:
     """The cell of `step`: the first of `STATES` that fits it."""
     by, who = by_of(step), _who(part_, step)
-    made = {"step": step, "by": by, "who": who}
+    made = {"step": step, "by": by, "who": who,
+            "times": part_.times.get((step.step, step.stage), timing.NO_TIMES)}
     if step.step == steps.QUESTIONS and step.stage is None:
         count = len(items.questions)
         if count:
@@ -460,12 +491,21 @@ def _key(step: steps.Step | None) -> tuple[str, str | None] | None:
 
 
 def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
-          found: Mapping | None = None) -> tuple[list[dict], dict]:
-    """The round's lines, each `{kind, stage, branch, fold, phrase, cells}`, and its
-    `folds`: the round line, a line for each other stage with an open build, then the
-    rest of the stages folded (`more` with `FOLD_MORE` or fewer of them, else the
-    finished ones `landed` and the others `not-started`)."""
+          found: Mapping | None = None,
+          known: workers.Workers | None = None) -> tuple[list[dict], dict]:
+    """The round's lines, each `{kind, stage, branch, fold, phrase, cells, workers,
+    started_in}`, and its `folds`: the round line, a line for each other stage with an
+    open build, then the rest of the stages folded (`more` with `FOLD_MORE` or fewer of
+    them, else the finished ones `landed` and the others `not-started`). A line's
+    `workers` and `started_in` are its stage's current build's (`staffed`), with
+    `known` as `staffed` takes it."""
     found = cells(part_, items) if found is None else found
+    known = known_workers([part_]) if known is None else known
+
+    def staff(stage: str | None) -> dict:
+        listed, started = staffed(part_, stage, known)
+        return {"workers": listed, "started_in": started}
+
     state = part_.state
     plan = stages.in_plan(state)
     lead = lead_stage(part_)
@@ -477,7 +517,8 @@ def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
         return {"kind": kind, "stage": stage, "branch": by_id[stage].branch, "fold": fold,
                 "phrase": phrase(part_, found, items, stage=stage),
                 "cells": _row(columns_, found, parts=(STAGE_PART,), stage=stage,
-                              here=[k for k in (_key(first),) if k])}
+                              here=[k for k in (_key(first),) if k]),
+                **staff(stage)}
 
     here = [k for k in (_key(at), _key(_first_unsettled(part_, lead) if lead else None))
             if k]
@@ -485,7 +526,8 @@ def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
              "branch": None if lead is None else by_id[lead].branch, "fold": None,
              "phrase": phrase(part_, found, items),
              "cells": _row(columns_, found, parts=(ROUND_PART, STAGE_PART, END_PART),
-                           stage=lead, here=here)}
+                           stage=lead, here=here),
+             **staff(lead)}
     made = [first]
     others = [one.id for one in plan if one.id != lead]
     building = [one for one in others
@@ -569,8 +611,20 @@ def _plural(count: int, word: str, many: str | None = None) -> str:
     return f"{count} {word if count == 1 else many or word + 's'}"
 
 
-def _part(text: str, weight: str) -> dict:
-    return {"text": text, "weight": weight}
+def _part(text: str, code: str, weight: str) -> dict:
+    return {"text": text, "code": code, "weight": weight}
+
+
+def _role_code(role: str | None) -> str:
+    return {LEAD: "L", BUILDER: "B", "checker": "C"}.get(role, role or "")
+
+
+def _step_code(step: str) -> str:
+    return "verify" if step in (steps.VERIFIES, steps.VERIFY_BUILD) else step
+
+
+def _code(*parts: str | None) -> str:
+    return " ".join(part for part in parts if part)
 
 
 def _ci_red_name(part_: Part, stage: str) -> str:
@@ -586,20 +640,22 @@ def _ci_red_name(part_: Part, stage: str) -> str:
 
 def phrase(part_: Part, found: Mapping, items: Items, *,
            stage: str | None = None) -> list[dict]:
-    """The "where it is" words, as parts in order, each with its weight: the operator's
-    items, what went wrong, what waits, what moves; `nothing owed` with none. With
-    `stage`, made from that stage alone."""
+    """The "where it is" words, as parts in order, each its words (`text`), its short
+    code (`code`, such as `2Q` or `B2 check failed`) and its weight: the operator's
+    items, what went wrong, what waits, what moves; `nothing owed` (`-`) with none.
+    With `stage`, made from that stage alone, its codes leaving out the stage id."""
     made: list[dict] = []
     if stage is None:
-        for count, word, many in ((len(items.questions), "question", None),
-                                  (len(items.decisions), "decision", None),
-                                  (len(items.jobs), "job for you", "jobs for you")):
+        for count, word, many, suffix in (
+                (len(items.questions), "question", None, "Q"),
+                (len(items.decisions), "decision", None, "D"),
+                (len(items.jobs), "job for you", "jobs for you", "J")):
             if count:
-                made.append(_part(_plural(count, word, many), YOURS))
+                made.append(_part(_plural(count, word, many), f"{count}{suffix}", YOURS))
     stage_ids = ([stage] if stage is not None
                  else [one.id for one in stages.in_plan(part_.state)])
     if stage is None and found.get((steps.VERIFIES, None), {}).get("state") == FAILED:
-        made.append(_part("design sent back", BAD))
+        made.append(_part("design sent back", "design back", BAD))
     for one in stage_ids:
         for column in [one_step.step for one_step in part_.every if one_step.stage == one]:
             got = found.get((column, one))
@@ -607,20 +663,26 @@ def phrase(part_: Part, found: Mapping, items: Items, *,
                 continue
             if got["word"] == "red":
                 name = _ci_red_name(part_, one)
-                made.append(_part(f"CI {name + ' ' if name else ''}red on {one}", BAD))
+                code = _code(None if stage is not None else one, "CI", "red")
+                made.append(_part(f"CI {name + ' ' if name else ''}red on {one}",
+                                  code, BAD))
             elif got["word"] == "back":
-                made.append(_part(f"{one} sent back", BAD))
+                made.append(_part(f"{one} sent back",
+                                  _code(None if stage is not None else one, "back"), BAD))
             else:
-                made.append(_part(f"{column} failed on {one}", BAD))
+                code = _code(None if stage is not None else one, _step_code(column),
+                             "failed")
+                made.append(_part(f"{column} failed on {one}", code, BAD))
     for step in _held_at_finish(part_):
         if step.stage in stage_ids and step.waits:
+            code = _code(None if stage is not None else step.stage, "waits")
             made.append(_part(f"{step.step} of {step.stage} waits: "
-                              f"{step.waits[0].reason}", WAITS))
+                              f"{step.waits[0].reason}", code, WAITS))
     moved = design_moved(part_)
     if moved is not None and stage is None:
-        made.append(_part(moved.reason, WAITS))
+        made.append(_part(moved.reason, "design changed", WAITS))
     made += _moving(part_, found, stage_ids, round_too=stage is None)
-    return made or [_part("nothing owed", QUIET)]
+    return made or [_part("nothing owed", "-", QUIET)]
 
 
 def _moving(part_: Part, found: Mapping, stage_ids: Sequence[str], *,
@@ -644,16 +706,23 @@ def _moving(part_: Part, found: Mapping, stage_ids: Sequence[str], *,
         these = [(step, got) for step, got in owed if step.step == name]
         role = these[0][1]["by"]
         said = f" ({role})" if role else ""
+        role_code = _role_code(role)
+        stage_code = these[0][0].stage if round_too else None
         if name == steps.COMMISSION:
             text = (f"{these[0][0].stage} ready to start{said}" if len(these) == 1
                     else f"{len(these)} stages ready to start{said}")
+            code = (_code(stage_code, "start", role_code) if len(these) == 1
+                    else _code(str(len(these)), "start", role_code))
         elif len(these) > 1:
             text = f"{len(these)} {name}s owed"
+            code = _code(str(len(these)), _step_code(name))
         elif these[0][0].stage is not None and name != steps.CHECK:
             text = f"{name} of {these[0][0].stage} owed{said}"
+            code = _code(stage_code, _step_code(name), role_code)
         else:
             text = f"{name} owed{said}"
-        made.append(_part(text, MOVES))
+            code = _code(_step_code(name), role_code)
+        made.append(_part(text, code, MOVES))
     return made
 
 
@@ -672,12 +741,15 @@ def rev(value: Mapping) -> str:
 
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
-                step: Mapping | None, counts: Mapping) -> dict:
+                step: Mapping | None, counts: Mapping,
+                known: workers.Workers | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
-    `counts` as the rounds listing gives them, its group, phrase, lines and folds."""
+    `counts` as the rounds listing gives them, its group, phrase, lines and folds, and
+    where its newest build was started (`started_in`). `known` is as `staffed` takes
+    it."""
     state = part_.state
     found = cells(part_, items)
-    made_lines, folds = lines(part_, columns_, items, found)
+    made_lines, folds = lines(part_, columns_, items, found, known)
     version = versions.current(state)
     value = {"name": part_.name, "project": part_.found.project, "slug": part_.found.slug,
              "description": state.description, "flow": state.flow,
@@ -686,7 +758,8 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "step": None if step is None else dict(step), "counts": dict(counts),
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
-             "last_at": last_at(part_), "lines": made_lines, "folds": folds}
+             "last_at": last_at(part_), "lines": made_lines, "folds": folds,
+             "started_in": workers.round_started_in(state.history)}
     value["rev"] = rev(value)
     return value
 
@@ -741,10 +814,15 @@ ACT_WORDS: dict[str, str] = {
     "round.opened": "round opened", "flow.changed": "flow changed",
     "design.frozen": "design frozen", "verdict.recorded": "verdict recorded",
     "question.asked": "question asked", "question.changed": "question changed",
+    "question.answered": "question marked answered",
+    "question.replied": "question marked replied to",
+    "question.put": "question put by a message",
     "stage.declared": "stage declared", "stage.changed": "stage changed",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
-    "build.commissioned": "commissioned", "check.ran": "check ran", "ci.read": "CI read",
+    "build.commissioned": "commissioned", "build.claimed": "claimed",
+    "act.agent": "worker's agent settled", "check.ran": "check ran", "ci.read": "CI read",
     "finding.marked": "finding marked", "wait.marked": "job marked",
+    "wait.misfiled": "job marked misfiled",
     "brief.sized": "brief sized", "finish.action": "finish step run",
     "finish.done": "landed", "finish.kept": "left at finish",
     "lock.cleared": "finish lock cleared",
@@ -799,7 +877,8 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
     """The builds last acted on, newest first, `size` of them, ties to the later event
     in its log: each with its round, stage, the line of its commission (`build`), which
     tells two builds of one stage apart, whether its round has closed, its act and
-    when, the builder and branch, and its stage's cells as they read now."""
+    when, the step it is on, the builder and branch, and its stage's cells as they read
+    now."""
     found = []
     for one in parts:
         for act in acts(one):
@@ -814,11 +893,23 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
                      "stage": build.stage, "build": build.n,
                      "closed": one.state.status != states.OPEN,
                      "act_at": event.get("at"), "act": act_words(event),
+                     "on": _build_on(one, build),
                      "builder": checking.commission_of(one.state, build).get("builder"),
                      "branch": build.branch,
                      "steps": [step.step for step in stage_steps],
                      "cells": [cell(one, step, Items()) for step in stage_steps]})
     return made
+
+
+def _build_on(part_: Part, build: builds.Build) -> dict:
+    """The first unsettled step of `build`, or its terminal step."""
+    if build.ended == builds.DROPPED:
+        return {"step": "dropped", "state": steps.DONE}
+    if build.ended == builds.FINISHED:
+        return {"step": "landed", "state": steps.DONE}
+    step = _first_unsettled(part_, build.stage)
+    return ({"step": "landed", "state": steps.DONE} if step is None
+            else {"step": step.step, "state": step.state})
 
 
 def tenth_act(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> str | None:
@@ -837,11 +928,14 @@ EVENT_STEPS: dict[str, str | None] = {
     "round.opened": steps.DESIGN, "flow.changed": None, "design.frozen": steps.DESIGN,
     "thread.decided": steps.VERIFIES, "question.asked": steps.QUESTIONS,
     "question.changed": steps.QUESTIONS, "ruling.shown": steps.QUESTIONS,
+    "question.answered": steps.QUESTIONS, "question.replied": steps.QUESTIONS,
+    "question.put": steps.QUESTIONS,
     "stage.declared": steps.COMMISSION, "stage.changed": steps.COMMISSION,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
+    "build.claimed": None, "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
-    "wait.marked": CLOSE, "finish.action": steps.FINISH, "finish.done": steps.FINISH,
-    "finish.kept": steps.FINISH,
+    "wait.marked": CLOSE, "wait.misfiled": CLOSE, "finish.action": steps.FINISH,
+    "finish.done": steps.FINISH, "finish.kept": steps.FINISH,
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
@@ -877,7 +971,7 @@ def event_step(event: Mapping) -> tuple[str | None, str | None]:
     if kind == "brief.sized":
         return (steps.VERIFY_BUILD if event.get("verify") else steps.BUILD), stage
     if kind == "wait.marked" and isinstance(event.get("id"), str) \
-            and not is_job(event["id"]):
+            and not waits.is_job(event["id"]):
         return CLOSE, None
     made = EVENT_STEPS.get(str(kind))
     if made in (CLOSE, steps.DESIGN, steps.VERIFIES, steps.QUESTIONS, steps.RATIFY,
@@ -1076,10 +1170,13 @@ def _next(part_: Part, step: steps.Step | None) -> dict | None:
 
 
 def record(part_: Part, column: str, stage: str | None, items: Items, *,
-           now: Mapping | None = None, settings=None) -> dict:
+           now: Mapping | None = None, settings=None,
+           known: workers.Workers | None = None) -> dict:
     """The record of the marker at `column` and `stage`: its head (the step, stage,
     round and the cell's state), and each section, empty or None when it has nothing.
-    `now` holds the round's open builds as the newest gather read them, by stage."""
+    `now` holds the round's open builds as the newest gather read them, by stage. A
+    stage's step carries its build's `workers` and `started_in` (`staffed`, with
+    `known` as it takes it); every other marker none."""
     step = part_.step(column, stage) if column != CLOSE else None
     # Only this marker's cell is made: a round of many stages has many cells.
     own = part_.step(column, None if column in (*ROUND_STEPS, *END_STEPS) else stage)
@@ -1101,6 +1198,8 @@ def record(part_: Part, column: str, stage: str | None, items: Items, *,
             "items": [], "settled": [], "close": [], "fixes": [],
             "events": events_of(part_, column, None if column in (*ROUND_STEPS, *END_STEPS)
                                 else stage)}
+    own_stage = None if column in (*ROUND_STEPS, *END_STEPS, CLOSE) else stage
+    made["workers"], made["started_in"] = staffed(part_, own_stage, known)
     if column == steps.QUESTIONS:
         made["items"] = list(items.questions)
         made["settled"] = [
@@ -1279,9 +1378,9 @@ def passage(round_dir: Path | str, pointer: str | None, question_id: str, *,
 
 __all__ = ["ROUND_PART", "STAGE_PART", "END_PART", "CLOSE", "STATES", "YOURS", "NONE",
            "DONE", "FAILED", "OWED", "WAITING", "CHILD", "TODO", "BY", "GROUPS", "STUCK",
-           "WRAPPING", "MOVING", "Part", "part", "step_of", "Items", "items_of", "is_job",
+           "WRAPPING", "MOVING", "Part", "part", "step_of", "Items", "items_of",
            "fixes_owed", "columns", "cell", "close_cell", "cells", "lead_stage", "lines",
-           "group", "phrase", "round_value", "ordered", "acts", "ACT_WORDS", "act_words",
+           "group", "phrase", "round_value", "known_workers", "staffed", "ordered", "acts", "ACT_WORDS", "act_words",
            "strip", "tenth_act", "EVENT_STEPS", "event_step", "events_of", "record",
            "item_record", "answer_line", "question_entry", "ruling_of", "ruling_data",
            "ruling_record", "card", "passage", "by_of", "design_moved", "design_holds", "last_at", "rev",

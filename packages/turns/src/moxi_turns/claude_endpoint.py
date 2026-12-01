@@ -1101,7 +1101,6 @@ class GuardsOnly:
         if self.endpoint_dir is not None:
             from . import protocol
 
-            protocol.remove_moved_sockets(self.endpoint_dir)
             protocol.remove_endpoint_dir(self.endpoint_dir)
 
 

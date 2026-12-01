@@ -8,6 +8,7 @@ import dataclasses
 import importlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from moxi import modules
-from moxi.paths import Layout
+from moxi.paths import Layout, script
 
 from moxi_memory import recall_fence as fence
 
@@ -69,7 +70,10 @@ class Claude:
         self.path.write_text(FAKE.format(python=sys.executable))
         self.path.chmod(0o755)
         self.plan(init=PASSING)
-        monkeypatch.setenv("PATH", f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}")
+        test_bin_dir = script("moxi").parent
+        monkeypatch.setenv(
+            "PATH", os.pathsep.join((str(self.bin), str(test_bin_dir),
+                                      os.environ.get("PATH", ""))))
 
     def plan(self, **plan) -> None:
         (self.root / "fake.json").write_text(json.dumps(plan))
@@ -268,6 +272,11 @@ def test_the_expected_init_passes_and_is_recorded_for_the_binary(claude):
     assert v.binary.path == os.path.realpath(claude.path)
     assert fence.ensure(api, spec()).outcome == v.outcome
     assert len(claude.runs()) == 1          # the second read the record
+
+
+@POSIX
+def test_the_fake_runs_with_this_moxi_ahead_of_the_callers(claude):
+    assert shutil.which("moxi") == str(script("moxi"))
 
 
 @POSIX

@@ -6,6 +6,78 @@
   `moxi.paths.UnfencedTest`. An imported pytest module alone is no longer a run, while a
   live pytest process named by `MOXI_TEST_RUN_PID` is; the CLI prints either core or
   rounds refusal and exits 1.
+- `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` marks a waiting item from
+  an ended build as agents' work while leaving it open and holding the close. The
+  verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts
+  the operator's items under `Waiting on you` and agents' work under `Owed by agents,
+  not you`; `--summary` counts the operator's questions, decisions and jobs by project
+  without reading git.
+- Open questions carry the rulings made since they were asked and any still-unpaired
+  reply. An answer in comms or on the page marks a paired question answered and tells
+  its asker or lead to word it; a reply to a message that put several questions leaves
+  each listed until an agent pairs it. `rule --answered-by REF` closes a question from
+  an earlier standing ruling or round ruling, and `mark --reopen` takes back an
+  answered mark.
+- rounds joins `moxi.comms.asks`: questions named by a comms send are checked before the
+  post, rendered with it, recorded after it, and matched against every question in the
+  project so an open or already-answered question is not asked again.
+- The `connector` extra now serves the read-only `open_questions` tool, with optional
+  project, round and comms-message filters, structured counts and items, a 6,000-character
+  answer bound, and chat redaction with local-path cutting. The `startup` questions
+  section also counts waits marked as agents' work.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- New project setting `batches_at_once`, also available under `[defaults]`, sets how
+  many merge-queue batches may run at once. It is a whole number of at least 1 and
+  defaults to 1. With a higher value, a pass eagerly builds one batch on the newest
+  running candidate when that batch has been pushed and has no red, cancelled or
+  absent reading. The stacked batch records the batch below as `on`, uses its candidate
+  as the base in its id and branch, and lands only after older batches. A fast-forwarded
+  lower batch lets it land with no new run; a carried lower batch sends it through the
+  carry rule.
+- A batch stacked above one that ends without landing ends too, removes its ref and
+  branch, and puts its members back in their queue places. The cascade resumes from the
+  queue file after a killed lander. A red stacked batch reruns first, then waits for its
+  lower batch; it continues normally after a fast-forward landing and ends as moved
+  after a carried landing. Split halves run alone and do not count against the cap.
+  `moxi rounds queue` names a stacked batch's lower batch and shows the stack count when
+  members wait at the cap.
+- `moxi rounds queue --drop-undelivered` records stale notice records as dropped without
+  deleting the queue log. Queue output ignores refusals before the lander's last
+  successful send and notices held for a cold session.
+- A check-line waiter is refused after six hours with no ticket, holder or run progress,
+  naming the place or lane it waited for and how to retry. Progress restarts the clock,
+  so a moving line has no total wait limit. This bounds the check line here and on a
+  lane's machine; the near side's wait for lane frames and the far side's wait for its
+  `shared_lock` remain unbounded.
+- `moxi rounds line --first ROUND STAGE` raises a waiting ticket's priority, records who
+  set it, orders higher priorities first and keeps equal priorities FIFO. Waiters
+  already running older code keep their old order until they end.
+
+- `moxi rounds claim [ROUND B<n>] [--role ROLE]`: a worker records itself on a build, in
+  a role the round's flow gives a stage's step from `build` on (`builder` by default). It
+  records the session turns finds above the command and whether only the session's main
+  loop could have run it, as `build.claimed`, and prints the act's line last. A
+  commission records its own session the same way, as `started_in` on
+  `build.commissioned`. The commission block names `claim` as the builder's first
+  command, and `next` names it, with the checker's role, where it says who verifies a
+  build.
+- Each claim and each commission run in a session starts the act's settler: one
+  detached process, alive at most 60 s, that reads the session's records through
+  sessions and records which agent ran the act (`act.agent`), a subagent by its own
+  record's id, or the main loop only when no subagent was busy at the act. The optional
+  `sessions` extra brings it.
+- A build's workers: each claim is a worker, whose record ends when its role is claimed
+  again (`superseded`), when the agent that started the build claims a role another
+  agent holds (`yielded`, at once), when the same known agent claims another build of
+  any open round (`moved`), or when the build ends (`build`). The page's board serves
+  each line's `workers` and `started_in`, each round's `started_in` and a stage step's
+  record's two; `moxi rounds show` lists them for each open build, and `--json` for
+  every build.
+- Each step's times: every cell of the page's board carries `from_at`, when its step
+  last became due, and `done_at`, when it last became settled, each null where rounds
+  can't name it. A build's step settles when its first commit past its base was
+  committed, read from git while its branch is there; `check.ran` and `finish.done`
+  record that time as `first_commit_at`, so it stays known once the branch is gone.
 - Ruling showing is retired: `mark --shown`, `rule PROJECT readback=TIME`, the
   read-back correction kind, shown-state counts and data (`not_shown`, `read_back`,
   `shown`, `shown_record`), and the page's read-back act are gone. A ruling can still
@@ -201,6 +273,28 @@
   document's blocks and the page share one tray, so a change shows in each at once.
   `Send N answers` posts only the block's own drafts, to the name, and shows each
   receipt. Desk only. The page draws its tray's rows with the same code.
+- The board cuts no text. Its lines share one grid of five columns (name, stage, rail,
+  where it is, age), each as wide as its longest entry, so the full flow's board with
+  names of a busy project's length fits a 1280 px window; a board wider than its page
+  scrolls sideways with the names held at the left. A name or branch over 40 characters breaks
+  once, after the hyphen nearest its middle, onto two lines inside its line; the stage
+  cell shows the stage id, the whole branch and `+N`. Every part of where it is shows,
+  strip cards and the phone's strip rows wrap, and nothing on the page ends in an
+  ellipsis. An unreadable round's reason wraps inside the board's shown width.
+- Where it is reads as short codes, space apart, each in its weight with its words as
+  its hover title and accessible name: `2Q`, `1D`, `1J`, `design back`,
+  `B2 CI red`, `B2 back`, `B2 check failed`, `B2 waits`, `design changed`,
+  `B7 start L`, `3 start L`, `check B`, `B3 verify C`, `3 check` and `-`. Roles read
+  `L`, `B` and `C`, any other in full, and a stage's own line leaves out its stage id.
+  `Key` lists every code with its words. `GET /api/rounds` gives each phrase part its
+  `code` beside its `text` and `weight`.
+- Each open round's lines, folds and opened lines sit in one box, 6 px from the next;
+  the `round` block draws the same box.
+- A `Last acted on` card reads the step its build is on in place of its last act:
+  `check owed`, `verify waits`, `finish not due`, `landed` or `dropped`; and, when a step
+  of its stage failed, `check failed`, `CI red` or `sent back` in its place, the red mark
+  kept on its rail. `GET /api/rounds` gives each recent build its `on`, the step and its
+  state. The record popover's events keep their act words.
 
 ## 0.1.5 (unreleased)
 

@@ -1032,6 +1032,26 @@ def test_a_build_report_is_recorded_against_the_head_it_read(built):
     assert "gate 2, findings: finding B1.L1: major, open: a line is unclear" in done.waits
 
 
+def test_a_publishable_build_report_with_open_notes_is_refused_at_each_note(built):
+    round_dir, _repo, tree = built
+    path = of_build(round_dir, tree.rev(), "publishable", findings=[
+        finding("L1", "note"),
+        finding("L2", "note", text="an explanation is missing"),
+    ])
+
+    with pytest.raises(BadBlock) as refused:
+        record(path)
+
+    assert [one.what for one in refused.value.problems] == [
+        "the publishable build report leaves the note L1 open",
+        "the publishable build report leaves the note L2 open",
+    ]
+    assert {one.fix for one in refused.value.problems} == {
+        "have the checker mark it no-action and give the reason in the report, mark it "
+        "fixed, or raise its severity"
+    }
+
+
 def test_a_head_under_the_tip_is_recorded_after_the_branch_moved(built):
     round_dir, _repo, tree = built
     read = tree.rev()

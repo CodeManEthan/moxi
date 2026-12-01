@@ -1,10 +1,11 @@
-"""Writing a module's files safely: whole-file writes, locks, and append-only records.
+"""Reading and writing module files safely: checked reads, writes, locks and records.
 
 Every helper here is standard library only, but for `edit_toml`'s vendored tomlkit, and
 imports nothing heavy at module level, so a hook can import `moxi.files` cheaply.
 
 - `atomic_write` replaces a file in one step: a reader sees the old text or the new,
   never half of either.
+- `read_checked` reads one bounded regular-file descriptor and refuses a changed file.
 - `lock` holds an exclusive lock on a lock file for the length of a `with` block. The
   lock dies with its process, so a crashed holder frees it at once. With `nested=True`
   it serves the core lock, which code under an install finds already held.
@@ -24,6 +25,7 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import threading
 import time
@@ -59,6 +61,72 @@ class LockTimeout(Exception):
         self.holder = holder
         who = f"pid {holder}" if holder else "another process"
         super().__init__(f"{path} is locked by {who}")
+
+
+# -- checked reads -------------------------------------------------------------------------
+
+class ReadError(Exception):
+    """A checked file read refused the descriptor for `reason`."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _read_stamp(st: os.stat_result) -> tuple[int, int, int, int, int, int, int]:
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_size, st.st_mtime_ns,
+            st.st_ctime_ns)
+
+
+def read_checked(path: str | os.PathLike, *, cap_bytes: int,
+                 expected: os.stat_result | None = None, follow_symlinks: bool = True,
+                 link_count: int | None = None) -> tuple[bytes, os.stat_result]:
+    """Read one stable, bounded regular-file descriptor.
+
+    `expected`, when given, must name the same device and file as the opened descriptor.
+    `follow_symlinks=False` uses the platform's no-follow flag when available; the
+    descriptor check against `expected` still applies on platforms without that flag.
+    `link_count` requires that exact count. An open error passes through as `OSError`;
+    descriptor, size and stability refusals raise `ReadError` with a fixed `reason`.
+    """
+    flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) |
+             getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) |
+             getattr(os, "O_NOINHERIT", 0))
+    if not follow_symlinks:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        try:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise ReadError("not-regular")
+            if expected is not None and (before.st_dev, before.st_ino) != (
+                    expected.st_dev, expected.st_ino):
+                raise ReadError("changed")
+            if link_count is not None and before.st_nlink != link_count:
+                raise ReadError("changed")
+            if before.st_size > cap_bytes:
+                raise ReadError("too-large")
+            chunks, size = [], 0
+            while size <= cap_bytes:
+                chunk = os.read(fd, min(BLOCK, cap_bytes + 1 - size))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            data = b"".join(chunks)
+            after = os.fstat(fd)
+        except ReadError:
+            raise
+        except OSError as exc:
+            raise ReadError("read-failed") from exc
+    finally:
+        os.close(fd)
+    if len(data) > cap_bytes:
+        raise ReadError("too-large")
+    if _read_stamp(before) != _read_stamp(after):
+        raise ReadError("changed")
+    return data, before
 
 
 # -- whole-file writes -------------------------------------------------------------------

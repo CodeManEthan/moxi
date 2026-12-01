@@ -1,20 +1,25 @@
 """rounds' page in a browser, through a real shell that starts rounds' real page server
 over `page_kit`'s rounds, seeded under the shell's own home. The shell has only ui,
-rounds and projects. One test per job of the page: the contract check; no style the
-shell's policy refuses; what waits on the operator and the walk through it; a question
-with its options and passage from its marker; a failed check's red job, run and output
-file; a build in a git repo, on the small flow, with its state and its check failed at
-the tip; a build's verdict; a strip card and its stage's tabs, and the card staying
-open with its build when the strip moves; the folds of a many-stage round; a stage's
-name beside its line's rail, never on it; a current step's ▼ clear of the line
-above; a round's card and the key; an address that opens its popover; a ruling's view from
-a card's newest rulings, showing the operator's words and what it answers and offering
-its correction; an older ended round's ruling outside the recent strip, from its card
-and its older address, offering its correction; a ruling of a round with no docket, by
-its address and its older one, under its line, its words keeping their line break; a sent
-correction recorded with who recorded it; a sent correction of a closed round's ruling
-finding what replaced it; a new question without a reload; the strip's way back to a
-line a filter hides; a closed round's card; and the phone layout at 390 px."""
+rounds and projects: a small install. The tests of the board's layout run on it and
+again on a full install, every module this environment has. One test per job of the
+page: the contract check; no style the shell's policy refuses; what waits on the
+operator and the walk through it; a question with its options and passage from its
+marker; a failed check's red job, run and output file; a build in a git repo, on the
+small flow, with its state and its check failed at the tip; a build's verdict; a strip
+card and its stage's tabs; a strip card's step, or the step that failed, with no act
+word; the card staying open with its build when the strip moves; the folds of a
+many-stage round; a stage's name beside its line's rail, never on it; a long name and
+branch whole on two lines, with no ellipsis on the board, strip or phone; the full
+flow's board whole at desk width; an unreadable round's reason inside the board when it
+scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
+card and the key; where-it-is codes with their words, and the key's list of them; an
+round card's newest rulings, each with the operator's words and what it answers; an
+address that opens its popover; a ruling of a round with no docket, under its line, its
+words keeping their line break; a sent correction recorded with who recorded it; a sent
+correction of a closed round's ruling finding what replaced it; an older ended round's
+ruling outside the recent strip, from its card and its older address, offering its
+correction; a new question without a reload; the strip's way back to a line a filter
+hides; a closed round's card; and the phone layout at 390 px."""
 
 from __future__ import annotations
 
@@ -47,6 +52,40 @@ def shell(ui_shell):
     with page_kit.under(ui_shell):
         page_kit.seed(page_kit.shell_home(ui_shell) / "notes")
     return ui_shell
+
+
+@pytest.fixture(scope="module")
+def full_shell(ui_shells):
+    """A full install, every module this environment has, with `page_kit`'s rounds under
+    its home."""
+    full = ui_shells()
+    with page_kit.under(full):
+        page_kit.seed(page_kit.shell_home(full) / "notes")
+    return full
+
+
+@pytest.fixture(params=["small", "full"])
+def install(request):
+    """The install a test of the board's layout runs on: the small one, then the full."""
+    return request.param
+
+
+@pytest.fixture
+def install_shell(install, request):
+    """`install`'s shell, with `page_kit`'s rounds."""
+    return request.getfixturevalue("shell" if install == "small" else "full_shell")
+
+
+@pytest.fixture
+def install_page(install_shell, ui_contexts):
+    """A page signed in on `install_shell`."""
+    return ui_contexts(install_shell).pages[0]
+
+
+@pytest.fixture
+def install_options(install, ui_shell_options):
+    """The options of a shell of `install`'s own."""
+    return ui_shell_options if install == "small" else {}
 
 
 def open_panel(page, route=""):
@@ -121,12 +160,12 @@ def test_the_page_sets_no_style_the_shells_policy_refuses(shell, ui_page):
     panel = open_panel(ui_page)
     mark(panel, "docket").click()
     expect(popover(panel).locator(".question")).to_be_visible()
-    assert popover(panel).bounding_box()["width"] == 560
+    assert popover(panel).bounding_box()["width"] == pytest.approx(560, abs=0.01)
     ui_page.keyboard.press("Escape")
     panel.get_by_role("button", name="1 closed round").click()
     panel.locator(f'.closed [data-name="{SHUT}"]').click()
     expect(popover(panel).locator(".title")).to_have_text("archive")
-    assert popover(panel).bounding_box()["width"] == 460
+    assert popover(panel).bounding_box()["width"] == pytest.approx(460, abs=0.01)
     assert ui_page.evaluate("() => window.refused") == []
 
 
@@ -189,6 +228,25 @@ def test_a_strip_card_opens_its_step_and_moves_along_its_stage(shell, ui_page):
     expect(pop.locator(".title")).to_have_text("commission of B1")
     expect(pop).to_contain_text("builder-1")
     expect(pop.get_by_role("button", name="Show its line on the board")).to_be_visible()
+
+
+def test_a_strip_card_shows_the_step_its_build_is_on_or_the_step_that_failed(install_page):
+    panel = open_panel(install_page)
+    cards = panel.locator(".strip .card")
+    busy = cards.filter(has_text="billing-export B1")
+    nest = cards.filter(has_text="nest B1")
+    dropped = cards.filter(has_text="billing-export B2")
+    # A build sent back, or whose check failed at its tip, says so in place of the step
+    # it would read next, and its rail keeps the red mark; an ended build reads how it
+    # ended. No card reads its last act.
+    expect(busy.locator(".on")).to_have_text("sent back")
+    expect(nest.locator(".on")).to_have_text("check failed")
+    expect(dropped.locator(".on")).to_have_text("dropped")
+    expect(busy).to_have_attribute("aria-label", re.compile(r"^billing-export B1, sent back"))
+    expect(busy.locator('moxi-ui-mark[state="failed"]')).to_have_count(1)
+    expect(nest.locator('moxi-ui-mark[state="failed"]')).to_have_count(1)
+    expect(busy).not_to_contain_text("build waits")
+    expect(nest).not_to_contain_text("check waits")
 
 
 def test_an_open_strip_card_stays_with_its_build_when_the_strip_moves(ui_shells,
@@ -299,6 +357,142 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
     assert reason["y"] >= line_box["y"] and reason["y"] + reason["height"] <= line_box["y"] + line_box["height"] + 0.5
 
 
+#: The unreadable round's reason and the board, each as its left and right edge, and
+#: whether the board scrolls.
+REASON_EDGES = """(page) => {
+  const board = page.shadowRoot.querySelector(".board").getBoundingClientRect();
+  const reason = page.shadowRoot.querySelector(".line.unreadable .phrase").getBoundingClientRect();
+  const scroller = page.shadowRoot.querySelector(".board");
+  return { left: reason.left, right: reason.right, boardLeft: board.left, boardRight: board.right,
+           scrolls: scroller.scrollWidth > scroller.clientWidth };
+}"""
+
+
+def test_an_unreadable_rounds_reason_wraps_inside_the_board_when_it_scrolls(install_shell,
+                                                                             ui_contexts):
+    page = ui_contexts(install_shell, viewport={"width": 1000, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".line.unreadable")).to_have_count(1)
+    for width in (1000, 900):
+        page.set_viewport_size({"width": width, "height": 900})
+
+        def inside():
+            edges = panel.evaluate(REASON_EDGES)
+            return edges if edges["right"] <= edges["boardRight"] + 0.5 else None
+
+        edges = page_kit.wait_for(inside, 5, what=f"the reason inside the board at {width} px")
+        # The board scrolls here, yet the whole reason reads in its shown width.
+        assert edges["scrolls"], edges
+        assert edges["left"] >= edges["boardLeft"], edges
+
+
+#: A round name and a branch of sixty characters each.
+LONG_NAME = "the-quarterly-billing-export-with-its-ledger-and-header-rows"
+LONG_BRANCH = "a-branch-name-that-runs-well-past-forty-characters-of-text-x"
+
+#: The class of each element in the page that cuts its text with an ellipsis.
+ELLIPSES = """(page) => [...page.shadowRoot.querySelectorAll("*")]
+  .filter((one) => getComputedStyle(one).textOverflow === "ellipsis").map((one) => one.className)"""
+
+
+def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_options,
+                                                         ui_contexts):
+    # A shell of its own, so the round it adds changes no other test's counts.
+    own = ui_shells(**install_options)
+    name = f"kestrel/{LONG_NAME}"
+    assert len(LONG_NAME) == len(LONG_BRANCH) == 60
+    with page_kit.under(own):
+        rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        opening.open_round(name, description="a round with a long name", by="planner",
+                           flow="staged")
+        page_kit.design(rounds_dir / LONG_NAME, name,
+                        f'[[stage]]\nid = "B1"\nrepo = "kestrel"\nbranch = "{LONG_BRANCH}"\n'
+                        "after = []\n")
+        page_kit.append(rounds_dir / LONG_NAME, "build.commissioned", stage="B1",
+                        repo="kestrel", branch=LONG_BRANCH, base=page_kit.BASE,
+                        target="main", builder="builder-1", build="0123456789abcdef",
+                        worktree="/w/long")
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    line = panel.locator(".line").filter(
+        has=page.locator(f'moxi-ui-rail[data-round="{name}"][data-line="0"]'))
+    named = line.get_by_role("button", name=LONG_NAME, exact=True)
+    branch = line.locator(".branch")
+    expect(named).to_have_text(LONG_NAME)
+    expect(branch).to_have_text(LONG_BRANCH)
+    box = line.bounding_box()
+    for cell in (named, branch):
+        # Whole, on two lines, inside its line's height.
+        assert cell.evaluate("(one) => one.scrollWidth <= one.clientWidth")
+        lines = cell.locator(".two > span")
+        expect(lines).to_have_count(2)
+        assert lines.nth(1).bounding_box()["y"] > lines.nth(0).bounding_box()["y"]
+        own_box = cell.bounding_box()
+        assert box["y"] - 0.5 <= own_box["y"]
+        assert own_box["y"] + own_box["height"] <= box["y"] + box["height"] + 0.5
+    # The strip's card shows the name whole, wrapped inside the card.
+    card = panel.locator(".strip .card").filter(has_text=LONG_NAME)
+    expect(card.locator(".slug")).to_contain_text(LONG_NAME)
+    assert card.evaluate("(one) => one.scrollWidth <= one.clientWidth")
+    assert panel.evaluate(ELLIPSES) == []
+    # On the phone the round and its strip row wrap inside the width.
+    phone = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
+    phone.goto("/m/rounds/")
+    small = phone.locator("#moxi-panel > moxi-rounds-page")
+    expect(small.locator(f'.round[data-name="{name}"] .slug')).to_have_text(LONG_NAME)
+    expect(small.locator(".recent").filter(has_text=LONG_NAME).first).to_be_visible()
+    assert small.evaluate(ELLIPSES) == []
+    assert phone.evaluate("document.documentElement.scrollWidth") <= 390
+
+
+#: Rounds on the full flow, in two projects, with names and branches of the length a busy
+#: project's run to: each round's stages, the last one not yet commissioned.
+FULL_FLOW = {
+    "kestrel/billing-export-v2": {"B1": "export-count-nowrap", "B2": "export-motion",
+                                  "B3": "export-workers", "B4": "export-parent-link",
+                                  "B5": "billing-board-layout"},
+    "kestrel/ledger-sessions": {"B3": "ledger-session-facts", "B5": "ledger-thread-page"},
+    "kestrel/time-format": {"B2": "time-ui-client", "B10": "time-rounds"},
+    "osprey/overseer-queue-lanes": {"B1": "queue-lanes-local-check"},
+}
+
+
+def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, ui_contexts):
+    # A shell of its own, holding only full-flow rounds.
+    own = ui_shells(**install_options)
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        for project in ("kestrel", "osprey"):
+            page_kit.add_project(project, home / f"{project}-notes")
+        for name, stages in FULL_FLOW.items():
+            opening.open_round(name, description="a round on the full flow", by="planner",
+                               flow="full")
+            project, slug = name.split("/")
+            rounds_dir = home / f"{project}-notes" / "rounds" / slug
+            page_kit.design(rounds_dir, name, "\n".join(
+                f'[[stage]]\nid = "{stage}"\nrepo = "{project}"\nbranch = "{branch}"\n'
+                "after = []\n" for stage, branch in stages.items()))
+            for stage, branch in list(stages.items())[:-1]:
+                page_kit.append(rounds_dir, "build.commissioned", stage=stage, repo=project,
+                                branch=branch, base=page_kit.BASE, target="main",
+                                builder="builder-1", build="0123456789abcdef",
+                                worktree="/w/" + stage)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(FULL_FLOW))
+    expect(panel.locator(".labels .col")).to_have_count(11)
+    board = panel.locator(".board")
+    # The whole board shows with no scroll: every line's codes and age inside it.
+    assert board.evaluate("(one) => one.scrollWidth <= one.clientWidth"), board.evaluate(
+        "(one) => [one.scrollWidth, one.clientWidth]")
+    shown = board.bounding_box()
+    for cell in (panel.locator(".box .line .phrase .code").all()
+                 + panel.locator(".box .line .age").all()):
+        box = cell.bounding_box()
+        assert box["x"] + box["width"] <= shown["x"] + shown["width"] + 0.5, box
+    assert panel.evaluate(ELLIPSES) == []
+
+
 #: Each board line's top and bottom, its ▼ boxes and its step words' boxes, through each
 #: mark's shadow root.
 LINE_BOXES = """(lines) => lines.map((line) => {
@@ -357,6 +551,61 @@ def test_a_rounds_card_and_the_key_open(shell, ui_page):
     expect(pop.locator(".title")).to_have_text("Key")
     expect(pop).to_contain_text("Built in a round of its own.")
     expect(pop.locator("moxi-ui-mark")).to_have_count(8)
+
+
+def test_where_it_is_shows_codes_with_their_words_and_the_key_lists_them(install_page):
+    panel = open_panel(install_page)
+    line = panel.locator(".line").filter(
+        has=install_page.locator(f'moxi-ui-rail[data-round="{BUSY}"][data-line="0"]'))
+    phrase = line.locator(".phrase")
+    questions = phrase.get_by_role("img", name="2 questions", exact=True)
+    expect(questions).to_have_text("2Q")
+    expect(questions).to_have_attribute("title", "2 questions")
+    back = phrase.get_by_role("img", name="B1 sent back", exact=True)
+    expect(back).to_have_text("B1 back")
+    expect(back).to_have_attribute("title", "B1 sent back")
+    # The words are each code's title and name, never its text.
+    expect(phrase).not_to_contain_text("questions")
+    expect(phrase).not_to_contain_text(",")
+    panel.get_by_role("button", name="Key").click()
+    pop = popover(panel)
+    codes = pop.locator(".key-code")
+    expect(codes).to_have_count(15)
+    expect(codes.filter(has_text="21Q")).to_contain_text("21 questions wait on you.")
+    expect(codes.filter(has_text="B7 start L")).to_contain_text("ready to start, by the lead")
+    expect(pop).to_contain_text("Roles: L the lead, B the builder, C the checker")
+
+
+#: Each round box's edges and border, and the board grid's own edges.
+BOX_EDGES = """(boxes) => boxes.map((box) => {
+  const at = box.getBoundingClientRect(), style = getComputedStyle(box);
+  const grid = box.parentElement.getBoundingClientRect();
+  return { name: box.dataset.box, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
+           gridLeft: grid.left, gridRight: grid.right, border: style.borderTopWidth,
+           radius: style.borderTopLeftRadius, sizing: style.boxSizing };
+})"""
+
+
+def test_each_round_sits_in_one_box(install_page):
+    panel = open_panel(install_page)
+    panel.get_by_role("button", name=re.compile(r"stages not started")).click()
+    busy = panel.locator(f'.box[data-box="{BUSY}"]')
+    expect(busy).to_have_count(1)
+    # The round's every line and its fold are in its one box.
+    rails = panel.locator(f'moxi-ui-rail[data-round="{BUSY}"]')
+    expect(rails).not_to_have_count(1)
+    expect(busy.locator("moxi-ui-rail[data-round]")).to_have_count(rails.count())
+    expect(busy.locator(".fold")).to_have_count(1)
+    boxes = panel.locator(".box").evaluate_all(BOX_EDGES)
+    assert {box["name"] for box in boxes} >= {BUSY, page_kit.SMALL, page_kit.FRESH}
+    assert len(boxes) == len({box["name"] for box in boxes})
+    for box in boxes:
+        assert box["border"] == "1px" and box["radius"] == "6px", box
+        assert box["sizing"] == "border-box", box
+        # Each box spans the board's grid.
+        assert abs(box["left"] - box["gridLeft"]) < 0.5 and abs(box["right"] - box["gridRight"]) < 0.5, box
+    for upper, lower in zip(boxes, boxes[1:]):
+        assert lower["top"] - upper["bottom"] >= 6 - 0.5, (upper, lower)
 
 
 def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_answers(

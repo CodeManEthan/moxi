@@ -29,7 +29,10 @@ export interface Column {
 
 /** A part of a "where it is" phrase. */
 export interface PhrasePart {
+  /** Its words. */
   text: string;
+  /** Its short code, such as `21Q` or `B2 check failed`, which the board shows. */
+  code: string;
   /** `yours`, `bad`, `waits`, `moves` or `quiet`. */
   weight: string;
 }
@@ -86,6 +89,29 @@ export interface Entry {
   until?: string | null;
   /** A question's newest prepared answer; null when it has none. */
   prepared?: Prepared | null;
+  /** An open question's rulings made since it was asked: how many, and the newest few. */
+  since?: Since | null;
+  /** A reply of the operator's that may answer it, not yet paired. */
+  replied?: Mark | null;
+  /** The operator's answer to it, for an agent to word. */
+  answered?: Mark | null;
+}
+
+/** The rulings made since a question was asked that might answer it: how many, and the
+ * newest few, newest first. */
+export interface Since {
+  count: number;
+  newest: { holder: string; id: string; text: string | null }[];
+}
+
+/** A mark on an open question: the pointer to the operator's words, the words when no
+ * message carries them, and who was told. */
+export interface Mark {
+  record: string | null;
+  words?: string | null;
+  told?: string | null;
+  by?: string | null;
+  at?: string | null;
 }
 
 /** A job for the operator. */
@@ -118,6 +144,9 @@ export interface Recent {
   closed: boolean;
   act_at: string | null;
   act: string;
+  /** The step the build is on, its stage's first step not settled, and that step's
+   * state; `landed` or `dropped`, done, once the build has ended. */
+  on?: { step: string; state: string } | null;
   builder: string | null;
   branch: string | null;
   /** The stage's step ids, parallel to `cells`. */

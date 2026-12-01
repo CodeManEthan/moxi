@@ -1,6 +1,6 @@
 [project]
 name = "moxi-launcher"
-version = "0.1.4"
+version = "0.1.5"
 description = "Launch Claude Code and Codex sessions from presets over a per-harness flag catalog, in this terminal, headless or in a tmux slot, and log every launch."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,8 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
@@ -22,7 +24,7 @@ classifiers = [
 # projects, notes, cache, usage, ui, sessions, memory, connector, secrets, fleet) is an
 # optional link it reaches through moxi.modules.load where a feature needs it, and never
 # imports.
-dependencies = ["moxi>=0.1.12,<0.2", "psutil>=5.9"]
+dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
 # The first turn, readiness, Codex ids, the start listeners and the wake guard.

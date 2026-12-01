@@ -87,11 +87,14 @@ from typing import Any
 from moxi.paths import Layout
 
 from . import config as turns_config
+from . import invocations as turns_invocations
 from . import kept as turns_kept
+from . import report as turns_report
 from . import listeners as turns_listeners
 from . import protocol
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .ledger import Reading, Turn, TurnLedger
+from .results import HOLDS, Fired
 from .results import (COMMANDS, DELIVERY_REFUSALS, FAILED_TIMEOUT, LOST_DENIED, LOST_GONE,
                       LOST_UNKNOWN, OUTCOMES, SHELL_UNLISTED, Agents, DeliveryRef, Ended, Facts, Failed, Gone,
                       LeftShell, Lost, OpenTurn, Passed, Ran, Ready, REFUSED_GONE, Refused,
@@ -350,6 +353,8 @@ class Endpoint:
         self.listen_wait_s = max(0, int(settings["listen.wait_ms"])) / 1000
         #: The bound on one tool call's after-tool rows together, and on a floor read.
         self.after_tool_wait_s = max(0, int(settings["after_tool.wait_ms"])) / 1000
+        #: The most an invocation stays in flight (`invocations`).
+        self.flight_s = float(max(0, int(settings[turns_config.FLIGHT])))
         #: The bound on an unsettled delivery or command (`PENDING_TTL_S`).
         self.pending_ttl_s = PENDING_TTL_S
         self.registry = registry if registry is not None \
@@ -411,6 +416,25 @@ class Endpoint:
         #: The live reads a caller asks for, each bounded and joined while out.
         self._live_read = _Joined("turns-live-read", self._live)
         self._agents_read = _Joined("turns-agents-read", self._agents_now)
+        #: The invocations of the children this session fired, one end each.
+        #: The prompts' open holds, by invocation id (`_hold`).
+        self._holds: dict[str, _Hold] = {}
+        self.invocations = turns_invocations.Invocations(
+            flight_s=self.flight_s, on_end=self._invocation_ended,
+            session=lambda: self.ledger.session_id)
+        #: The report this session owes as a child, or None (`report`). A stamp turns
+        #: cannot read is logged and owes nothing, so a broken launch is told loudly
+        #: and never stops the session.
+        self.reporter: turns_report.Reporter | None = None
+        try:
+            duty = turns_report.read_duty(self.env)
+        except turns_report.DutyError as exc:
+            log.error("this session's report duty cannot be read: %s", exc)
+            duty = None
+        if duty is not None:
+            self.reporter = turns_report.Reporter(
+                duty, cwd=getattr(harness, "cwd", None) or os.getcwd(),
+                session=lambda: self.ledger.session_id, env=self.env)
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
         #: `deliver` or `steer` is recorded and before its answer is written, so a test
         #: can hold the answer past a caller's read bound. Never set outside tests.
@@ -569,6 +593,9 @@ class Endpoint:
                 for slot in holder.asks.values():
                     slot[0].set()
             self._cond.notify_all()
+        if self.reporter is not None:
+            self.reporter.gone(reason)
+        self.invocations.close(reason)
         self._ask(self._event("gone", reason=reason), wait=True)
         self._after_tool.close()
         closed = self._close_server()
@@ -686,6 +713,12 @@ class Endpoint:
         context = self._ask(event)
         if refresh is not None:
             refresh.join(self.after_tool_wait_s + 1.0)
+        if self.reporter is not None and self.reporter.owes:
+            # The grant is claimed at the session's start, before its first turn.
+            threading.Thread(target=self.reporter.claim, daemon=True,
+                             name="turns-report-claim").start()
+            line = turns_report.duty_line(self.reporter.duty)
+            context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
         return context
 
     def prompt(self, text: str | None = None, origin: str | None = None, *,
@@ -713,8 +746,101 @@ class Endpoint:
             text = d.spec.text
         event = self._event("prompt", text=text, origin=origin, own=self._own(origin),
                             delivery_by=by, delivery_senders=senders, opens=opens)
-        return turns_listeners.ask(self.registry, event, self.prompt_wait_s,
-                                   after=self.floors.after_call)
+        started = time.monotonic()
+        context, fired = turns_listeners.ask_prompt(self.registry, event,
+                                                    self.prompt_wait_s,
+                                                    after=self.floors.after_call)
+        if not fired:
+            return context
+        lines = self._hold(fired, started)
+        return turns_listeners.JOIN.join([t for t in (context, *lines) if t]) or None
+
+    def _hold(self, fired: list[Fired], started: float) -> list[str]:
+        """Register each fired child's invocation, keep the prompt until each hold has
+        ended, and return what each hold attaches: an accepted report under
+        `Report from NAME:`, or at most one line naming how its invocation ended. Every
+        wait runs inside the session's prompt bound, which began at `started`."""
+        bound = started + self.prompt_wait_s
+        fired_at = time.monotonic()
+        holding: list[Fired] = []
+        for f in fired:
+            try:
+                turns_invocations.check_id(f.invocation)
+                if f.hold not in HOLDS:
+                    raise ValueError(f"hold {f.hold!r} is not one of {', '.join(HOLDS)}")
+            except ValueError as exc:
+                log.warning("a Fired answer for %r is not read: %s", f.child, exc)
+                continue
+            launch_s = f.launch_s if f.launch_s is not None else f.wait_s
+            if not self.invocations.register(f.invocation, f.child, launch_s=launch_s,
+                                             lifetime=f.lifetime):
+                continue
+            if f.hold != "none":
+                with self._lock:
+                    self._holds[f.invocation] = _Hold(f.child)
+                holding.append(f)
+        lines = []
+        for f in holding:
+            if f.hold == "until-report":
+                cap_at = fired_at + max(0.0, f.wait_s)
+                if cap_at > bound - self.flight_s:
+                    cap_at = bound - self.flight_s
+                    log.info("hold %s: its cap of %g s is cut to the session's prompt bound",
+                             f.invocation, f.wait_s)
+                state = self.invocations.wait(f.invocation, max(0.0, cap_at -
+                                                                time.monotonic()))
+                if state["state"] not in (turns_invocations.ENDED,
+                                          turns_invocations.UNKNOWN):
+                    taken = self.invocations.ended(
+                        f.invocation, "capped", f"no report within {f.wait_s:g} s",
+                        by="hold")
+                    if not taken["taken"]:      # in flight: its report decides the end
+                        self.invocations.wait(f.invocation,
+                                              max(0.0, bound - time.monotonic()))
+            else:
+                until = min(fired_at + max(0.0, f.wait_s), bound)
+                self.invocations.wait(f.invocation, max(0.0, until - time.monotonic()))
+            with self._lock:
+                hold = self._holds.pop(f.invocation, None) or _Hold(f.child)
+                hold.open = False
+            inv = self.invocations.get(f.invocation)
+            line = _hold_line(f, inv, hold)
+            log.info("hold.ended session=%s invocation=%s child=%s how=%s",
+                     self.ledger.session_id, f.invocation, f.child,
+                     inv.end if inv is not None and inv.end else "waited")
+            if line:
+                lines.append(line)
+        return lines
+
+    def place_report(self, invocation: str, text: str, *, kind: str,
+                     ref: str | None = None, by: str | None = None,
+                     senders: tuple[str, ...] = ()) -> Handed | None:
+        """A hand-in carrying a child's report for `invocation` (`deliver` or `steer`
+        with `report`). In flight with its hold open: the text goes into the held prompt
+        under `Report from NAME:` and the invocation ends `passed`. In flight with no
+        hold: it ends `passed` and the hand-in goes its own way (None). Ended or unknown:
+        logged, and goes nowhere. A hand-in the endpoint takes is settled at once."""
+        with self._lock:
+            if self._gone is not None:
+                return None
+            state = self.invocations.state(invocation)["state"]
+            hold = self._holds.get(invocation)
+            into_hold = (state == turns_invocations.IN_FLIGHT and hold is not None
+                         and hold.open)
+            d = None
+            if into_hold or state != turns_invocations.IN_FLIGHT:
+                if into_hold:
+                    hold.text = text
+                d = self._new(kind, text, ref, by=by, senders=tuple(senders))
+                self._settle(d, started=Started(None), ended=Ended(None, "answer"))
+        if state == turns_invocations.IN_FLIGHT:
+            self.invocations.ended(invocation, "passed", "placed with the prompt"
+                                   if into_hold else "handed in", by="endpoint")
+        else:
+            log.info("report.nowhere session=%s invocation=%s: it is %s; its text goes "
+                     "nowhere (%d characters)", self.ledger.session_id, invocation, state,
+                     len(text))
+        return d
 
     def _own(self, origin: str | None) -> bool:
         """Whether a prompt of `origin` is the person's own: the origin is on
@@ -832,10 +958,10 @@ class Endpoint:
             self._cond.notify_all()
 
     def turn_ended(self, turn_id: str | None, outcome: str, *,
-                   answer: str | None = None) -> None:
+                   answer: str | None = None, error: str | None = None) -> None:
         """The open main-loop turn ended with `outcome` (one of `results.OUTCOMES`).
-        `answer` is the turn's final text where the harness gives it; every delivery the
-        turn took ends with it."""
+        `answer` is the turn's final text where the harness gives it, and `error` its
+        one-line error where it gives one; every delivery the turn took ends with it."""
         if outcome not in OUTCOMES:
             log.warning("turn %s ended with outcome %r, not one of %s; it counts as "
                         "error", turn_id, outcome, ", ".join(OUTCOMES))
@@ -848,6 +974,7 @@ class Endpoint:
                 log.warning("turn %s ended while no turn was open; ignored", turn_id)
                 return
             turn.answer = answer
+            turn.error = error
             if turn_id is not None and turn.turn_id is not None and turn_id != turn.turn_id:
                 log.warning("turn %s ended while the ledger held turn %s open; the open "
                             "one ends", turn_id, turn.turn_id)
@@ -1092,8 +1219,15 @@ class Endpoint:
         return True
 
     def on_stop(self, facts: StopFacts) -> str | None:
-        """A Stop of the main loop: ask the stop handler. A string holds the turn open
-        with that text as the reason; None (no handler, no answer in time) lets it end."""
+        """A Stop of the main loop: a reporting child's check first (`report`), then the
+        stop handler. A string holds the turn open with that text as the reason; None
+        (no handler, no answer in time) lets it end. The handler waits what is left of
+        `stop_handler.wait_ms` after the check, so both stay inside the harness's bound."""
+        started = time.monotonic()
+        if self.reporter is not None and self._gone is None:
+            refused = self.reporter.at_stop()
+            if refused:
+                return refused
         with self._lock:
             holder = self._holder
             if holder is None or self._gone is not None:
@@ -1103,7 +1237,7 @@ class Endpoint:
             holder.asks[ask_id] = slot
             holder.conn.notify_threadsafe(protocol.STOP_ASKED,
                                           {"ask": ask_id, "facts": facts.to_wire()})
-        slot[0].wait(self.stop_wait_s)
+        slot[0].wait(max(0.0, self.stop_wait_s - (time.monotonic() - started)))
         with self._lock:
             # An answer counts only while its ask is open: once it is taken off here,
             # `stop_answer` reads the ask as unknown and answers `taken: false`.
@@ -1926,14 +2060,14 @@ class Endpoint:
             turn.ended_held = True   # its TurnEnded waits with its TurnStarted
             return
         outcome = turn.outcome or "error"
-        ended = Ended(turn.turn_id, outcome, answer=turn.answer)
+        ended = Ended(turn.turn_id, outcome, answer=turn.answer, error=turn.error)
         for delivery_id in [turn.delivery_id, *turn.steered]:
             d = self._deliveries.get(delivery_id) if delivery_id else None
             if d is not None and d.state != _DONE:
                 self._settle(d, ended=ended)
         self._last_closed = turn
         self._emit(TurnEnded(turn.turn_id, turn.session_id, turn.turn_number, outcome,
-                             self._turn_deliveries(turn), turn.command))
+                             self._turn_deliveries(turn), turn.command, turn.error))
         self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome))
 
     def _turn_started(self, turn: Turn) -> TurnStarted:
@@ -1979,6 +2113,29 @@ class Endpoint:
                             session_id=self.ledger.session_id, env=self.env,
                             cwd=getattr(self.harness, "cwd", None) or None, **extra)
 
+    def _invocation_ended(self, inv: turns_invocations.Invocation) -> None:
+        """An invocation ended: tell the session's listeners, and wake what waits. A
+        report that failed with no hold open on it is told to the session: its line is
+        steered into the running turn, or handed in as a turn of its own when none runs."""
+        with self._lock:
+            self._cond.notify_all()
+            gone = self._gone is not None
+            hold = self._holds.get(inv.id)
+            held = hold is not None and hold.open
+            turn = self.ledger.open
+            running = turn is not None and not turn.ending
+        if gone:
+            return
+        if inv.end == "failed" and not held:
+            line = f"[child {inv.child} failed to report: {inv.reason}]"
+            d = (self.steer(line, by="turns") if running
+                 else self.deliver(line, by="turns"))
+            log.info("report.failed-told session=%s invocation=%s how=%s delivery=%s",
+                     self.ledger.session_id, inv.id, "steer" if running else "deliver",
+                     d.id)
+        self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
+                              end=inv.end, reason=inv.reason))
+
     def _rewrite_hello(self) -> None:
         if self._server is None or self._gone is not None:
             return                  # not open yet (open() writes it), or ending
@@ -1986,6 +2143,34 @@ class Endpoint:
             self._write_hello()
         except OSError as exc:
             log.warning("rewriting %s failed: %s", self.hello_path, exc)
+
+
+@dataclass
+class _Hold:
+    """One prompt's hold on one invocation."""
+
+    child: str
+    #: The accepted report placed into it.
+    text: str | None = None
+    open: bool = True
+
+
+def _hold_line(f: Fired, inv, hold: _Hold) -> str | None:
+    """What a hold attaches to its prompt as it ends."""
+    if inv is None or inv.end is None:
+        return None                          # a timed hold that ran out: nothing yet
+    if inv.end == "passed":
+        return f"Report from {f.child}:\n{hold.text}" if hold.text else None
+    if inv.end in ("nothing-found", "declined"):
+        return None
+    if inv.end == "capped":
+        return f"[child {f.child} did not report within {f.wait_s:g} s]"
+    if inv.end == "failed":
+        return f"[child {f.child} failed to report: {inv.reason}]"
+    if inv.end == "undeliverable":
+        return f"[child {f.child} reported and the report was not delivered: {inv.reason}]"
+    return f"[child {f.child} {inv.end}: {inv.reason}]" if inv.reason \
+        else f"[child {f.child} {inv.end}]"
 
 
 def _busy(live: Live | None, *, include_shells: bool = True) -> bool:

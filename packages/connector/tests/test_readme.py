@@ -25,7 +25,7 @@ def test_the_readme_gives_the_memory_line_word_for_word():
     from moxi_connector.startup import MEMORY_LINE
 
     readme = (ROOT / "README.md").read_text()
-    section = readme[readme.index("## Using it from a Claude app"):]
+    section = readme[readme.index("## Using it from an assistant app"):]
     quoted = section[section.index("\n> "):section.index("\n\n", section.index("\n> "))]
     assert " ".join(line.removeprefix("> ") for line in quoted.strip().splitlines()) \
         == MEMORY_LINE

@@ -781,7 +781,7 @@ dev = [
 
 [[package]]
 name = "moxi-cache"
-version = "0.1.7"
+version = "0.1.8"
 source = { editable = "packages/cache" }
 dependencies = [
     { name = "moxi" },
@@ -819,7 +819,7 @@ dev = [
 
 [[package]]
 name = "moxi-comms"
-version = "0.3.1"
+version = "0.3.2"
 source = { editable = "packages/comms" }
 dependencies = [
     { name = "keyring" },
@@ -841,6 +841,9 @@ connector = [
     { name = "moxi-connector" },
     { name = "moxi-secrets", extra = ["personal-data"] },
     { name = "python-stdnum" },
+]
+launcher = [
+    { name = "moxi-launcher" },
 ]
 secrets = [
     { name = "moxi-secrets", extra = ["personal-data"] },
@@ -872,6 +875,7 @@ requires-dist = [
     { name = "moxi-cache", marker = "extra == 'cache'", editable = "packages/cache" },
     { name = "moxi-comms", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/comms" },
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
+    { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-services", marker = "extra == 'services'", editable = "packages/services" },
     { name = "moxi-turns", editable = "packages/turns" },
@@ -881,7 +885,7 @@ requires-dist = [
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["codex", "cache", "ui", "connector", "secrets", "services"]
+provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "services"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -908,6 +912,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+secrets = [
+    { name = "moxi-secrets", extra = ["personal-data"] },
+]
 tunnel = [
     { name = "moxi-tunnel" },
 ]
@@ -926,11 +933,12 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.20,<5" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
     { name = "starlette", specifier = ">=1.10,<2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["tunnel"]
+provides-extras = ["tunnel", "secrets"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -943,7 +951,7 @@ dev = [
 
 [[package]]
 name = "moxi-dev"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/moxi-dev" }
 dependencies = [
     { name = "deptry" },
@@ -1027,7 +1035,7 @@ dev = [
 
 [[package]]
 name = "moxi-launcher"
-version = "0.1.4"
+version = "0.1.5"
 source = { editable = "packages/launcher" }
 dependencies = [
     { name = "moxi" },
@@ -1117,7 +1125,7 @@ dev = [
 
 [[package]]
 name = "moxi-loadout"
-version = "0.1.5"
+version = "0.1.6"
 source = { editable = "packages/loadout" }
 dependencies = [
     { name = "moxi" },
@@ -1163,7 +1171,7 @@ dev = [
 
 [[package]]
 name = "moxi-memory"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/memory" }
 dependencies = [
     { name = "moxi" },
@@ -1546,7 +1554,7 @@ dev = [
 
 [[package]]
 name = "moxi-sessions"
-version = "0.2.10"
+version = "0.2.11"
 source = { editable = "packages/sessions" }
 dependencies = [
     { name = "moxi" },
@@ -1623,7 +1631,7 @@ dev = [
 
 [[package]]
 name = "moxi-statusline"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/statusline" }
 dependencies = [
     { name = "moxi" },
@@ -1682,7 +1690,7 @@ dev = [
 
 [[package]]
 name = "moxi-turns"
-version = "0.2.10"
+version = "0.2.11"
 source = { editable = "packages/turns" }
 dependencies = [
     { name = "moxi" },
@@ -1784,7 +1792,7 @@ dev = [
 
 [[package]]
 name = "moxi-usage"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "packages/usage" }
 dependencies = [
     { name = "moxi" },
@@ -1793,6 +1801,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+comms = [
+    { name = "moxi-comms" },
+]
 connector = [
     { name = "moxi-connector" },
     { name = "moxi-secrets", extra = ["personal-data"] },
@@ -1821,6 +1832,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
@@ -1830,7 +1842,7 @@ requires-dist = [
     { name = "moxi-usage", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/usage" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2025.2" },
 ]
-provides-extras = ["turns", "projects", "ui", "connector", "secrets"]
+provides-extras = ["turns", "projects", "ui", "connector", "secrets", "comms"]
 
 [package.metadata.requires-dev]
 dev = [
