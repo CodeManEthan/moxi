@@ -28,7 +28,8 @@ import pytest
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
-from test_browser_list import changed_at, count_line, env_of, sid, tid
+from moxi_ui.testing.times import TimeArrangement
+from test_browser_list import changed_at, count_line, env_of, near_words, sid, tid, times_page
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -64,9 +65,9 @@ def named(root: Path, home: str, at: float, *, turns: int = TURNS) -> Path:
     return path
 
 
-def seed(env: dict[str, str]) -> None:
+def seed(env: dict[str, str]) -> float:
     """A named session under the home folder, an unnamed one outside it, and a Codex
-    thread that spawned another."""
+    thread that spawned another. Returns the moment they are timed from."""
     root = Path(env["CLAUDE_CONFIG_DIR"]) / "projects"
     now = time.time()
     named(root, env["HOME"], now - 300)
@@ -88,6 +89,7 @@ def seed(env: dict[str, str]) -> None:
     changed_at(child.write(), now - 3700)
     rollout.assistant("Done.")
     changed_at(rollout.write(), now - 3600)
+    return now
 
 
 @pytest.fixture(scope="module")
@@ -97,8 +99,10 @@ def ui_shell_options(tmp_path_factory) -> dict:
 
 
 @pytest.fixture(scope="module")
-def seeded(ui_shell) -> None:
-    seed(ui_shell.env)
+def seeded(ui_shell) -> float:
+    # Times are shown in the zone the shell's time setting names.
+    TimeArrangement("24-hour").apply(ui_shell)
+    return seed(ui_shell.env)
 
 
 @pytest.fixture(scope="module")
@@ -159,18 +163,20 @@ def test_a_named_session_has_the_way_back_its_name_and_its_facts_on_two_lines(se
     expect(texts(panel)).to_have_text([f"turn {n}" for n in range(TURNS - 5, TURNS)])
 
 
-def test_an_unnamed_session_is_named_by_its_dir_and_when_it_started(seeded, ui_page):
-    panel = open_route(ui_page, f"claude/{sid(2)}")
+def test_an_unnamed_session_is_named_by_its_dir_and_when_it_started(seeded, ui_shell, ui_contexts, ui_times):
+    panel = open_route(times_page(ui_times, ui_shell), f"claude/{sid(2)}")
     top = head(panel)
-    expect(top.locator('[data-line="name"]')).to_have_text(re.compile(r"^proj-b · started (?:today|yesterday) \d"))
+    expect(top.locator('[data-line="name"]')).to_have_text(f"proj-b · started {near_words(seeded - 1500, ui_times)}")
+    ui_times.check(top)
     expect(top.locator('[data-line="where"]')).to_have_count(0)
     expect(top.locator('[data-line="session"]')).to_have_text(FACTS)
     expect(top.locator('[data-line="crumb"]')).not_to_contain_text(sid(2))
     expect(top).not_to_contain_text("a title the harness made")
 
 
-def test_details_shows_and_hides_what_the_header_leaves_out(seeded, ui_page, ui_shell):
-    panel = open_route(ui_page, f"claude/{sid(1)}")
+def test_details_shows_and_hides_what_the_header_leaves_out(seeded, ui_shell, ui_contexts, ui_times):
+    page = times_page(ui_times, ui_shell)
+    panel = open_route(page, f"claude/{sid(1)}")
     details = head(panel).get_by_role("button", name="Details")
     details.click()
     expect(details).to_have_attribute("aria-expanded", "true")
@@ -178,7 +184,9 @@ def test_details_shows_and_hides_what_the_header_leaves_out(seeded, ui_page, ui_
     expect(facts.locator('[data-field="harness"]')).to_have_text("Claude Code")
     expect(facts.locator('[data-field="session"]')).to_have_text(sid(1))
     expect(facts.locator('[data-field="cwd"]')).to_have_text("~/code/proj-a")
-    expect(facts.locator('[data-field="last_activity"]')).not_to_be_empty()
+    expect(facts.locator('[data-field="last_activity"]')).to_have_text(re.compile(
+        r"^\d{4}-\d\d-\d\d \d{1,2}:\d\d:\d\d [AP]M$" if ui_times.clock == "12-hour" else r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$"))
+    ui_times.check(facts)
     expect(facts.locator('[data-field="version"]')).to_have_text("2.1.314")
     expect(facts.locator('[data-field="entrypoint"]')).to_have_text("cli")
     expect(facts.locator('[data-field="path"]')).to_contain_text(f"{sid(1)}.jsonl")
@@ -187,7 +195,7 @@ def test_details_shows_and_hides_what_the_header_leaves_out(seeded, ui_page, ui_
     expect(details).to_have_attribute("aria-expanded", "false")
     expect(facts).to_have_count(0)
     # A folder that is not under the home folder is shown as it is.
-    other = open_route(ui_page, f"claude/{sid(2)}")
+    other = open_route(page, f"claude/{sid(2)}")
     head(other).get_by_role("button", name="Details").click()
     expect(other.locator('[data-field="cwd"]')).to_have_text("/work/proj-b")
 

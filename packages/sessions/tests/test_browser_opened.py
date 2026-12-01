@@ -22,7 +22,9 @@ import pytest
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
-from test_browser_list import changed_at, count_line, env_of, noon, open_list, row, sid, tid
+from moxi_ui.testing.times import TimeArrangement
+from test_browser_list import (changed_at, clock_words, count_line, day_words, env_of, noon, open_list, row, sid,
+                               tid, times_page)
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -103,6 +105,8 @@ def ui_shell_options(tmp_path_factory) -> dict:
 
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> None:
+    # The days are cut in the zone the shell's time setting names, the one `noon` is in.
+    TimeArrangement("24-hour").apply(ui_shell)
     seed(ui_shell.env)
 
 
@@ -127,9 +131,10 @@ def session_reads(page) -> list[str]:
     return reads
 
 
-def test_an_opened_row_shows_every_piece_and_is_read_only_once_opened(seeded, ui_page):
-    reads = session_reads(ui_page)
-    view = open_list(ui_page)
+def test_an_opened_row_shows_every_piece_and_is_read_only_once_opened(seeded, ui_shell, ui_contexts, ui_times):
+    page = times_page(ui_times, ui_shell)
+    reads = session_reads(page)
+    view = open_list(page)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     assert reads == []
     one = row(view, "claude", sid(1))
@@ -152,6 +157,7 @@ def test_an_opened_row_shows_every_piece_and_is_read_only_once_opened(seeded, ui
     expect(det.locator('[role="status"]')).to_have_count(0)
     expect(det.locator('[data-line]').first).to_have_attribute("data-line", "you")
     assert len(reads) == 1 and f"session={sid(1)}" in reads[0]
+    ui_times.check(det)
 
     # A click inside what the row shows does not close it, and a second row opens beside it.
     det.locator('[data-line="reply"]').click()
@@ -194,13 +200,15 @@ def test_a_one_line_row_opens_to_its_reply_its_session_line_and_its_command(seed
     expect(one.locator('[slot="acts"]')).to_have_count(0)
 
 
-def test_a_codex_sessions_subagent_is_listed(seeded, ui_page):
-    view = open_list(ui_page)
+def test_a_codex_sessions_subagent_is_listed(seeded, ui_shell, ui_contexts, ui_times):
+    view = open_list(times_page(ui_times, ui_shell))
     _, det = open_row(view, "codex", tid(1))
     expect(det.locator('[data-line="subagent"]')).to_have_count(1)
     expect(det.locator('[data-line="subagent"]')).to_contain_text("Surveyed.")
     expect(det.locator('[data-line="subagents-unread"]')).to_have_count(0)
-    expect(det.locator('[data-line="session"]')).to_have_text(re.compile(r"^Session\s*codex · "))
+    span = f"{day_words(4)} {clock_words(ui_times, 11, 50)} to {clock_words(ui_times, 12, 0)}"
+    expect(det.locator('[data-line="session"]')).to_have_text(re.compile(rf"^Session\s*codex · .*{re.escape(span)}$"))
+    ui_times.check(det)
 
 
 def test_each_harness_has_its_own_resume_command_and_copy_copies_it(seeded, ui_contexts, ui_browser):

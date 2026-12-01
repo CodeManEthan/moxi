@@ -27,7 +27,8 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from test_browser_list import env_of, sid
+from moxi_ui.testing.times import TimeArrangement
+from test_browser_list import clock_pattern, env_of, sid
 from test_browser_running import running_topic
 from test_browser_transcript import named
 
@@ -107,6 +108,8 @@ def seed(env: dict[str, str]) -> None:
 @pytest.fixture(scope="module")
 def full_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("full")))
+    # Times are shown in the zone the shell's time setting names.
+    TimeArrangement("24-hour").apply(shell)
     seed(shell.env)
     return shell
 
@@ -136,8 +139,10 @@ def at_phone(page: Any, ui_width_check) -> None:
 
 
 @pytest.mark.skipif(not (has("comms") and has("launcher")), reason="comms and launcher are not installed")
-def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell, ui_contexts, ui_times,
+                                                                      ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
+    clock = clock_pattern(ui_times)
     stubs = Stubs(page)
     stubs.spans = [{"qualified": "builder-1@atlas", "from": time.time() - 600, "until": None},
                    {"qualified": "atlas-lead@atlas", "from": time.time() - 900, "until": time.time() - 600}]
@@ -148,10 +153,11 @@ def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell
     expect(top.locator('[data-line="name"]')).to_have_text("builder-1@atlas")
     expect(top.locator('[data-line="where"]')).to_have_text("slot 2 · atlas")
     expect(top.locator('[data-line="session"]')).to_have_text(
-        re.compile(rf"^claude · claude-model-y · effort high · started (?:today|yesterday) {T} · 7 prompts$"))
+        re.compile(rf"^claude · claude-model-y · effort high · started (?:today|yesterday) {clock} · 7 prompts$"))
     if has("usage"):
         expect(top.locator('[data-line="usage"]')).to_have_text(" · $4.13 · context 61,200 of 200,000 tokens")
-    expect(top.locator('[data-line="cache"]')).to_have_text(re.compile(rf"^warm until (?:today )?{T}$"))
+    expect(top.locator('[data-line="cache"]')).to_have_text(re.compile(rf"^warm until (?:tomorrow )?{clock}$"))
+    ui_times.check(top)
     expect(top.locator('[data-part="state"] moxi-launcher-state')).to_have_count(1)
     # A launch runs it, so there is nothing to resume.
     expect(top.locator('[data-line="resume"]')).to_have_count(0)

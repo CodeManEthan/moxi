@@ -13,7 +13,9 @@ sessions of every kind, one with none, and one whose Codex root cannot be listed
 leaves projects out, so its filter line shows `Folder`; `test_browser_project_filter.py`
 checks `Project` in its place. Every
 session is timed from the moment the test runs; a past day's sessions are set at that
-day's local noon, so no test depends on the hour it runs at.
+day's noon in the zone the shell's time setting names, so no test depends on the hour it
+runs at. The tests that read a time or a day's words run in both of ui's time
+arrangements (`ui_times`), the browser's own zone and clock set opposite to the shell's.
 """
 
 from __future__ import annotations
@@ -22,13 +24,16 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_ui.testing.days import Days
+from moxi_ui.testing.times import ZONE, TimeArrangement
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -50,24 +55,61 @@ def tid(n: int) -> str:
     return f"0190c000-0000-7000-8000-{n:012x}"
 
 
+#: Today and the days before it in the zone the shell's time setting names.
+DAYS = Days(zone=ZONE)
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
 def noon(days_ago: int) -> datetime:
-    """Local noon of the day `days_ago` days before today."""
-    return datetime.now().replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=days_ago)
+    """Noon of the day `days_ago` days before today, in the shell's zone."""
+    return DAYS.noon(days_ago)
 
 
 def day_key(days_ago: int) -> str:
-    return noon(days_ago).strftime("%Y-%m-%d")
+    return DAYS.key(days_ago)
 
 
 def date_words(days_ago: int) -> str:
-    """A day as the page words a date: `Nov 6`, with the year when it is not this one."""
-    day = noon(days_ago)
-    words = f"{day.strftime('%b')} {day.day}"
-    return words if day.year == datetime.now().year else f"{words}, {day.year}"
+    """A day as the page words a date: `Nov 6`, or `2025-11-06` in another year."""
+    day = DAYS.day(days_ago)
+    return f"{MONTHS[day.month - 1]} {day.day}" if day.year == DAYS.today().year else day.isoformat()
+
+
+def day_words(days_ago: int) -> str:
+    """A day as the page words one in a sentence: today, yesterday, a weekday in the past
+    week, else its date."""
+    if -1 <= days_ago <= 1:
+        return {-1: "tomorrow", 0: "today", 1: "yesterday"}[days_ago]
+    return WEEKDAYS[DAYS.day(days_ago).weekday()] if abs(days_ago) <= 6 else date_words(days_ago)
 
 
 def day_label(days_ago: int) -> str:
-    return f"{noon(days_ago).strftime('%a')} {date_words(days_ago)}"
+    return f"{WEEKDAYS[DAYS.day(days_ago).weekday()]} {date_words(days_ago)}"
+
+
+def clock_words(times, hour: int, minute: int) -> str:
+    """A time of day in the arrangement's clock."""
+    if times.clock == "12-hour":
+        return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
+    return f"{hour:02d}:{minute:02d}"
+
+
+def clock_pattern(times) -> str:
+    """A pattern for a time of day in the arrangement's clock, and in no other."""
+    return r"\d{1,2}:\d\d [AP]M" if times.clock == "12-hour" else r"\d\d:\d\d"
+
+
+def near_words(at: float, times) -> str:
+    """A moment of the past week as the page words one beside today, in the shell's zone
+    and the arrangement's clock: `today 6:45 PM`, `yesterday 23:10`."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(ZONE))
+    return f"{day_words((DAYS.today() - moment.date()).days)} {clock_words(times, moment.hour, moment.minute)}"
+
+
+def noon_words(times) -> str:
+    """Noon in the arrangement's clock."""
+    return clock_words(times, 12, 0)
 
 
 def changed_at(path: Path, at: float) -> None:
@@ -144,7 +186,14 @@ def ui_shell_options(tmp_path_factory) -> dict:
 
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> None:
+    # The days are cut in the zone the shell's time setting names, the one `DAYS` is in.
+    TimeArrangement("24-hour").apply(ui_shell)
     seed(ui_shell.env)
+
+
+def times_page(times, shell):
+    """A page signed in on `shell` in the arrangement `times`."""
+    return times.context(shell).pages[0]
 
 
 @pytest.fixture(scope="module")
@@ -199,22 +248,25 @@ def test_the_page_keeps_the_contract_and_has_no_heading(seeded, ui_page, ui_comp
     expect(check.locator.locator("h1, h2")).to_have_count(0)
 
 
-def test_the_groups_are_active_recently_then_the_days_then_earlier(seeded, ui_page):
-    view = open_list(ui_page)
+def test_the_groups_are_active_recently_then_the_days_then_earlier(seeded, ui_shell, ui_contexts, ui_times):
+    view = open_list(times_page(ui_times, ui_shell))
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     labels = ["Active recently"] + [day_label(n) for n in range(2, 9)] + ["Earlier"]
     expect(view.locator('section [data-line="label"]')).to_have_text(labels)
     expect(view.locator("section")).to_have_count(9)
     assert keys(group(view, "recent").locator("moxi-ui-row"), 2) == [f"claude/{sid(1)}", f"claude/{sid(2)}"]
     expect(group(view, day_key(4)).locator("moxi-ui-row")).to_have_attribute(
-        "name", re.compile(rf"^proj-b · started {re.escape(date_words(4))} "))
+        "name", re.compile(rf"^proj-b · started {re.escape(day_words(4))} "))
     expect(group(view, day_key(5)).locator("moxi-ui-row")).to_have_attribute(
-        "name", re.compile(rf"^proj-c · started {re.escape(date_words(5))} "))
+        "name", f"proj-c · started {day_words(5)} {noon_words(ui_times)}")
+    expect(group(view, day_key(7)).locator("moxi-ui-row")).to_have_attribute(
+        "name", f"proj-a · started {day_words(7)} {clock_words(ui_times, 11, 50)}")
     expect(view.locator("moxi-ui-row[open]")).to_have_count(0)
+    ui_times.check(view)
 
 
-def test_a_row_with_a_typed_message_has_two_lines_and_one_without_has_one(seeded, ui_page):
-    view = open_list(ui_page)
+def test_a_row_with_a_typed_message_has_two_lines_and_one_without_has_one(seeded, ui_shell, ui_contexts, ui_times):
+    view = open_list(times_page(ui_times, ui_shell))
     two = row(view, "claude", sid(1))
     expect(two.locator(".name")).to_have_text("fix-tooltips")
     expect(two.locator(".where")).to_have_text("proj-a")
@@ -230,6 +282,7 @@ def test_a_row_with_a_typed_message_has_two_lines_and_one_without_has_one(seeded
     for absent in ("where", "lead", "time", "said-by", "rest", "fact"):
         expect(one).not_to_have_attribute(absent, re.compile(""))
     assert one.bounding_box()["height"] < two.bounding_box()["height"]
+    ui_times.check(view)
 
 
 def test_the_open_act_opens_and_closes_a_row_in_place(seeded, ui_page):
@@ -309,8 +362,8 @@ def test_the_program_line_shows_and_hides_its_rows_and_is_absent_without_any(see
     expect(group(view, "recent").locator('[data-line="program"]')).to_have_count(0)
 
 
-def test_earlier_says_how_many_and_how_far_back_and_show_brings_its_days(seeded, ui_page):
-    view = open_list(ui_page)
+def test_earlier_says_how_many_and_how_far_back_and_show_brings_its_days(seeded, ui_shell, ui_contexts, ui_times):
+    view = open_list(times_page(ui_times, ui_shell))
     earlier = group(view, "earlier")
     expect(earlier.locator('[data-line="earlier"] span')).to_have_text(f"4 sessions, back to {date_words(40)}")
     expect(earlier.locator("moxi-ui-row")).to_have_count(0)
@@ -319,6 +372,7 @@ def test_earlier_says_how_many_and_how_far_back_and_show_brings_its_days(seeded,
     expect(view.locator('section [data-line="label"]')).to_have_text(labels)
     expect(group(view, "earlier")).to_have_count(0)
     expect(group(view, day_key(40)).locator("moxi-ui-row")).to_have_attribute("data-key", f"claude/{sid(46)}")
+    ui_times.check(view)
 
 
 def test_the_harness_filter_lists_the_harnesses_with_sessions_and_narrows_the_list(seeded, ui_page):
@@ -345,8 +399,9 @@ def test_the_harness_filter_lists_the_harnesses_with_sessions_and_narrows_the_li
     expect(button).not_to_have_class("set")
 
 
-def test_the_when_filter_takes_today_and_a_range_of_days(seeded, ui_page):
-    view = open_list(ui_page)
+def test_the_when_filter_takes_today_and_a_range_of_days(seeded, ui_shell, ui_contexts, ui_times):
+    page = times_page(ui_times, ui_shell)
+    view = open_list(page)
     button = filter_button(view, "when")
     expect(button).to_have_text(re.compile("^any time"))
     button.click()
@@ -363,7 +418,8 @@ def test_the_when_filter_takes_today_and_a_range_of_days(seeded, ui_page):
     expect(button).to_have_text(re.compile(rf"^{re.escape(date_words(5))} to {re.escape(date_words(4))}"))
     expect(count_line(view)).to_have_text(f"2 of {ALL} sessions")
     assert sorted(keys(view.locator("moxi-ui-row"), 2))[0] == f"codex/{tid(1)}"
-    ui_page.keyboard.press("Escape")
+    ui_times.check(view)
+    page.keyboard.press("Escape")
     expect(menu).to_have_count(0)
 
     button.click()
@@ -395,12 +451,13 @@ def test_the_dir_filter_lists_the_dirs_narrows_them_and_narrows_the_list(seeded,
     expect(menu).to_have_count(0)
 
 
-def test_the_find_field_finds_by_dir_and_by_id_a_program_session_too(seeded, ui_page):
-    view = open_list(ui_page)
+def test_the_find_field_finds_by_dir_and_by_id_a_program_session_too(seeded, ui_shell, ui_contexts, ui_times):
+    page = times_page(ui_times, ui_shell)
+    view = open_list(page)
     field = view.get_by_label("Find a session")
     expect(field).to_have_attribute("placeholder", "Find a session by its name, id or folder")
     field.fill("p")
-    ui_page.wait_for_timeout(400)
+    page.wait_for_timeout(400)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     field.fill("ROJ-C")
     expect(count_line(view)).to_have_text(f"1 of {ALL} sessions")
@@ -408,7 +465,8 @@ def test_the_find_field_finds_by_dir_and_by_id_a_program_session_too(seeded, ui_
     expect(view.locator('section [data-line="label"]')).to_have_count(0)
     found = view.locator("moxi-ui-row")
     expect(found).to_have_attribute("data-key", re.compile("^opencode/"))
-    expect(found).to_have_attribute("name", re.compile(rf"^proj-c · started {re.escape(date_words(5))} "))
+    expect(found).to_have_attribute("name", f"proj-c · started {day_words(5)} {noon_words(ui_times)}")
+    ui_times.check(view)
 
     field.fill(sid(20))
     expect(found).to_have_attribute("data-key", f"claude/{sid(20)}")

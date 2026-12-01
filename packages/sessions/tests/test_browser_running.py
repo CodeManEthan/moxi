@@ -31,7 +31,9 @@ from moxi import modules
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import CodexRollout
-from test_browser_list import changed_at, claude, count_line, env_of, filter_button, group, keys, open_list, sid, tid
+from moxi_ui.testing.times import TimeArrangement
+from test_browser_list import (changed_at, claude, clock_pattern, count_line, env_of, filter_button, group, keys,
+                               open_list, sid, tid)
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -132,6 +134,8 @@ class LauncherStub:
 def full_shell(ui_shells, tmp_path_factory):
     """A shell with every installed module, over the sessions `seed` writes."""
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("full")))
+    # Times are shown in the zone the shell's time setting names.
+    TimeArrangement("24-hour").apply(shell)
     seed(shell.env)
     return shell
 
@@ -201,12 +205,14 @@ def start_line(page, route: str):
     return line
 
 
-def test_a_session_started_by_hand_says_so_at_its_start_from_one_read_of_launcher(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_session_started_by_hand_says_so_at_its_start_from_one_read_of_launcher(full_shell, ui_contexts,
+                                                                                     ui_times):
+    page = ui_times.context(full_shell).pages[0]
     reads = state_reads(page)
     # The real launcher, whose log holds no launch, refuses the session as not launched.
     line = start_line(page, f"claude/{sid(2)}")
-    expect(line).to_have_text(re.compile(rf"^Started (?:today|yesterday) {T} in proj-b, by hand$"))
+    expect(line).to_have_text(re.compile(rf"^Started (?:today|yesterday) {clock_pattern(ui_times)} in proj-b, by hand$"))
+    ui_times.check(line)
     assert len(reads) == 1 and reads[0].endswith(f"/m/launcher/api/state?session={sid(2)}"), reads
     # Refresh reads the turns again, not launcher.
     page.locator(PANEL).locator('[data-action="refresh"]').click()

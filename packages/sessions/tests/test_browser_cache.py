@@ -13,8 +13,10 @@ topic `clocks`. The real cache publishes its topic only when its records change,
 they don't here, so the topic's path is proved by the page's unit tests. Launcher's routes are answered as `test_browser_running.py` does.
 Every other route is the page servers' own.
 
-Each time a test expects is worded by the page's own rule (`words_at`): a time of another
-day than today carries its day, so the tests hold at any hour, near midnight too.
+Each time a test expects is worded by the page's own rule (`words_at`), in the zone the
+shell's time setting names: a time of another day than today carries its day, so the tests
+hold at any hour, near midnight too. The tests that read a time run in both of ui's time
+arrangements (`ui_times`) and expect it in the arrangement's clock.
 """
 
 from __future__ import annotations
@@ -23,15 +25,18 @@ import json
 import re
 import sys
 import time
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from test_browser_list import claude, day_key, env_of, group, noon, open_list, row, sid, tid
+from moxi_ui.testing.times import ZONE, TimeArrangement
+from test_browser_list import (DAYS, claude, clock_words, day_key, day_words, env_of, group, noon, open_list, row, sid,
+                               tid)
 from test_browser_running import SMALL, LauncherStub, labels, launch, launched_row, seed, small_shell  # noqa: F401
 from test_browser_running import full_shell  # noqa: F401
 
@@ -48,17 +53,14 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
 T = r"\d{1,2}:\d\d(?: [AP]M)?"
 
 
-def words_at(at: float) -> str:
-    """A pattern for the moment `at` as a cache fact words it beside today: its time alone
-    on today, else after its day (`yesterday 11:58 PM`, `Nov 27 12:04 AM`, with the year
-    when it is not this one's)."""
-    day, today = date.fromtimestamp(at), date.today()
-    if day == today:
-        return T
-    if day == today - timedelta(days=1):
-        return rf"yesterday {T}"
-    words = f"{day.strftime('%b')} {day.day}"
-    return rf"{re.escape(words if day.year == today.year else f'{words}, {day.year}')} {T}"
+def words_at(at: float, times=None) -> str:
+    """A pattern for the moment `at` as a cache fact words it beside today, in the shell's
+    zone: its time alone on today, else after its day (`yesterday 11:58 PM`, `Fri 12:04
+    AM`); in the clock of the arrangement `times` exactly, or in either without one."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(ZONE))
+    clock = T if times is None else re.escape(clock_words(times, moment.hour, moment.minute))
+    ago = (DAYS.today() - moment.date()).days
+    return clock if ago == 0 else rf"{re.escape(day_words(ago))} {clock}"
 
 
 def cold_at(one: dict) -> float:
@@ -66,9 +68,9 @@ def cold_at(one: dict) -> float:
     return one["last_request"] + one["ttl"]
 
 
-def warm_until(at: float) -> re.Pattern:
+def warm_until(at: float, times=None) -> re.Pattern:
     """A row's fact for a session warm until `at`."""
-    return re.compile(rf"^warm until {words_at(at)}$")
+    return re.compile(rf"^warm until {words_at(at, times)}$")
 
 #: Rewrites each event of cache's topic `clocks` in the shell's push stream, whose value is
 #: the real cache's: it drops each event, so the page knows only what the stubbed route
@@ -143,10 +145,11 @@ class CacheStub:
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
 
-def open_with(shell, ui_contexts, records: list[dict], launches: list[dict] | None = None):
+def open_with(shell, ui_contexts, records: list[dict], launches: list[dict] | None = None, times=None):
     """A signed-in page on `shell` whose cache holds `records` and whose launcher runs
-    `launches`: the page, the list and the cache stub."""
-    page = ui_contexts(shell).pages[0]
+    `launches`, in the time arrangement `times` when one is given: the page, the list and
+    the cache stub."""
+    page = ui_contexts(shell).pages[0] if times is None else times.context(shell).pages[0]
     LauncherStub(page, launches or [])
     stub = CacheStub(page, records)
     return page, open_list(page), stub
@@ -159,12 +162,13 @@ def cache_reads(page) -> list[str]:
     return reads
 
 
-def test_a_session_started_by_hand_says_how_long_its_cache_stays_warm(full_shell, ui_contexts):
+def test_a_session_started_by_hand_says_how_long_its_cache_stays_warm(full_shell, ui_contexts, ui_times):
     warm_one = record(sid(1))
     _, view, stub = open_with(full_shell, ui_contexts, [
-        warm_one, record(sid(2), cold_in=-300), record(tid(1), harness="claude")])
+        warm_one, record(sid(2), cold_in=-300), record(tid(1), harness="claude")], times=ui_times)
     first, second, codex = row(view, "claude", sid(1)), row(view, "claude", sid(2)), row(view, "codex", tid(1))
-    expect(first).to_have_attribute("fact", warm_until(cold_at(warm_one)))
+    expect(first).to_have_attribute("fact", warm_until(cold_at(warm_one), ui_times))
+    ui_times.check(view)
     expect(second).to_have_attribute("fact", "cold")
     # A Codex session is not the Claude record of the same id: it says nothing.
     expect(codex).not_to_have_attribute("fact", re.compile(""))
@@ -174,19 +178,20 @@ def test_a_session_started_by_hand_says_how_long_its_cache_stays_warm(full_shell
     assert group(view, "recent").locator("moxi-ui-row").count() == 3
 
 
-def test_the_opened_row_has_the_cache_line_and_links_caches_page(full_shell, ui_contexts):
+def test_the_opened_row_has_the_cache_line_and_links_caches_page(full_shell, ui_contexts, ui_times):
     warm_one, cold_one = record(sid(1)), record(sid(2), cold_in=-300)
-    page, view, _ = open_with(full_shell, ui_contexts, [warm_one, cold_one])
+    page, view, _ = open_with(full_shell, ui_contexts, [warm_one, cold_one], times=ui_times)
     first = row(view, "claude", sid(1))
     first.get_by_role("button", name="Open").click()
     line = first.locator('[data-line="cache"]')
-    expect(line).to_have_text(re.compile(rf"^Cache\s*warm until {words_at(cold_at(warm_one))}\s*Cache$"))
+    expect(line).to_have_text(re.compile(rf"^Cache\s*warm until {words_at(cold_at(warm_one), ui_times)}\s*Cache$"))
     # The line stands after the Session line.
     expect(first.locator('[data-line="session"] ~ [data-line="cache"]')).to_have_count(1)
     second = row(view, "claude", sid(2))
     second.get_by_role("button", name="Open").click()
     expect(second.locator('[data-line="cache"]')).to_have_text(
-        re.compile(rf"^Cache\s*cold since {words_at(cold_at(cold_one))}\s*Cache$"))
+        re.compile(rf"^Cache\s*cold since {words_at(cold_at(cold_one), ui_times)}\s*Cache$"))
+    ui_times.check(view)
     # A row with no record has no line.
     codex = row(view, "codex", tid(1))
     # It has one line, and opens by it.
@@ -220,6 +225,8 @@ def test_a_row_turns_cold_at_its_time_with_no_read(full_shell, ui_contexts):
 def days_shell(ui_shells, tmp_path_factory):
     """A shell with one session of the last hour and two from two days back."""
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("days")))
+    # The days are cut in the zone the shell's time setting names, the one `noon` is in.
+    TimeArrangement("24-hour").apply(shell)
     root = Path(shell.env["CLAUDE_CONFIG_DIR"]) / "projects"
     claude(root, 1, time.time() - 600, typed="Make the build smaller.")
     claude(root, 10, noon(2).timestamp(), typed="Rotate the certificates.")
@@ -244,25 +251,27 @@ def test_a_days_rows_say_nothing_of_cache(days_shell, ui_contexts):
     assert stub.reads >= 1
 
 
-def test_on_a_running_launch_launchers_fact_wins(full_shell, ui_contexts):
+def test_on_a_running_launch_launchers_fact_wins(full_shell, ui_contexts, ui_times):
     held = launch("r-1", sid(1), "builder-1")
     bare = launch("r-2", sid(2), "planner")
     bare["cache"] = None
     warm_two = record(sid(2), cold_in=600)
-    _, view, _ = open_with(full_shell, ui_contexts, [record(sid(1), cold_in=-300), warm_two], [held, bare])
+    _, view, _ = open_with(full_shell, ui_contexts, [record(sid(1), cold_in=-300), warm_two], [held, bare], ui_times)
     expect(labels(view)).to_have_text(["2 running", "Active recently"])
     # Launcher says warm for 20 minutes; cache's cold record is not drawn. A launch's own
     # fact gives the time alone, its Cache line the day too when it is not today.
     until = datetime.fromisoformat(held["cache"]["until"]).timestamp()
     first = launched_row(view, "r-1")
-    expect(first).to_have_attribute("fact", re.compile(rf"^warm until {T}$"))
+    shown = datetime.fromtimestamp(until, ZoneInfo(ZONE))
+    expect(first).to_have_attribute("fact", f"warm until {clock_words(ui_times, shown.hour, shown.minute)}")
     first.get_by_role("button", name="Open").click()
     expect(first.locator('[data-line="cache"]')).to_have_text(
-        re.compile(rf"^Cache\s*warm until {words_at(until)}\s*Cache$"))
+        re.compile(rf"^Cache\s*warm until {words_at(until, ui_times)}\s*Cache$"))
     # Launcher gives the other no cache: cache's record speaks.
     second = launched_row(view, "r-2")
-    expect(second).to_have_attribute("fact", warm_until(cold_at(warm_two)))
+    expect(second).to_have_attribute("fact", warm_until(cold_at(warm_two), ui_times))
     assert first.get_attribute("fact") != second.get_attribute("fact")
+    ui_times.check(view)
 
 
 def test_a_failed_read_draws_nothing(full_shell, ui_contexts):

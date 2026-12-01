@@ -24,7 +24,9 @@ The records look like a few weeks of use: three folders; named and unnamed sessi
 sessions with a typed message and without; sessions a program started; subagents; a day
 with more sessions than a day shows at first; sessions older than the days the list
 opens with; and Codex and OpenCode sessions with the facts those harnesses record. Every
-session is timed from the moment the test runs, a past day's at that day's local noon.
+session is timed from the moment the test runs, a past day's at that day's noon in the zone
+the shells' time setting names. The walks that read a time run in both of ui's time
+arrangements (`ui_times`).
 
 What each harness's own pieces look like one by one is in the other browser files; these
 are the walks through them.
@@ -36,6 +38,7 @@ import re
 import sys
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
@@ -43,8 +46,9 @@ from moxi import modules
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, today_at
-from test_browser_list import (changed_at, count_line, date_words, day_key, day_label, env_of, filter_button, group,
-                               keys, noon, open_list, row, sid, tid)
+from moxi_ui.testing.times import ZONE, TimeArrangement
+from test_browser_list import (changed_at, count_line, date_words, day_key, day_label, day_words, env_of, filter_button,
+                               group, keys, noon, open_list, row, sid, tid)
 from test_browser_opened import open_row, opened
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -160,7 +164,12 @@ def others() -> list[str]:
 
 def day_word(at: float) -> str:
     """`today` or `yesterday`, as the page says the day of a moment of the last hour."""
-    return "today" if datetime.fromtimestamp(at).date() == datetime.now().date() else "yesterday"
+    return "today" if shown_day(at) == shown_day(time.time()) else "yesterday"
+
+
+def shown_day(at: float) -> str:
+    """The day of a moment in the zone the shells' time setting names."""
+    return datetime.fromtimestamp(at, ZoneInfo(ZONE)).date().isoformat()
 
 
 def claude(root: Path, home: str, n: int, at: float, *, work_dir: str = "code/proj-a", name: str | None = None,
@@ -276,6 +285,8 @@ def installs(ui_shells, tmp_path_factory, moment) -> dict:
     made = {}
     for name, leave_out in (("small", others()), ("full", ["projects"])):
         shell = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp(name)))
+        # The days are cut in the zone the shell's time setting names, the one `noon` is in.
+        TimeArrangement("24-hour").apply(shell)
         shell.opencode = seed(shell.env, moment)
         made[name] = shell
     assert made["small"].opencode == made["full"].opencode
@@ -389,7 +400,7 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         # What a program started in the last hour is not this group's: it is counted
         # under its own day.
         expect(row(view, "claude", sid(NIGHTLY))).to_have_count(0)
-        today = group(view, datetime.fromtimestamp(moment).strftime("%Y-%m-%d"))
+        today = group(view, shown_day(moment))
         expect(today.locator('[data-line="program"] span')).to_have_text("1 started by a program")
 
         # Nothing says what runs now: no group but the last hour's, the days and
@@ -447,7 +458,15 @@ def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_th
     on_both(walk)
 
 
-def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(on_both):
+def eleven_fifty(times) -> str:
+    """11:50 in the arrangement's clock: when a session set at noon was started."""
+    return "11:50 AM" if times.clock == "12-hour" else "11:50"
+
+
+def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(on_both, installs, ui_times):
+    for shell in installs.values():
+        ui_times.apply(shell)
+
     def walk(page, shell) -> list:
         steps = []
         view = open_list(page)
@@ -489,6 +508,7 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         expect(labels(view)).to_have_text(["Active recently", *map(label, DAYS + OLDER_DAYS)])
         expect(row(view, "codex", tid(CODEX_OLD)).locator(".name")).to_have_text(
             re.compile(rf"^scratch · started {re.escape(date_words(12))} "))
+        ui_times.check(view)
         expect(group(view, day_key(12)).locator('[data-line="program"] span')).to_have_text("1 started by a program")
         steps.append(shown(page))
 
@@ -526,18 +546,22 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         found = view.locator("moxi-ui-row")
         expect(found).to_have_attribute("data-key", f"claude/{sid(RELEASE)}")
         expect(found.locator(".name")).to_have_text("release-notes")
-        expect(found).to_have_attribute("time", re.compile(re.escape(date_words(6))))
+        expect(found).to_have_attribute("time", f"{day_words(6)} {eleven_fifty(ui_times)}")
         steps.append(shown(page))
         field.fill(sid(OLD_PROGRAM))
         expect(found).to_have_attribute("data-key", f"claude/{sid(OLD_PROGRAM)}")
         expect(found).to_have_attribute("name", re.compile(rf"^proj-b · started {re.escape(date_words(12))} "))
+        ui_times.check(view)
         steps.append(shown(page))
         return steps
 
-    on_both(walk)
+    on_both(walk, **ui_times.context_args)
 
 
-def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_in_it(on_both):
+def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_in_it(on_both, installs, ui_times):
+    for shell in installs.values():
+        ui_times.apply(shell)
+
     def walk(page, shell) -> list:
         steps = []
         view = open_list(page)
@@ -551,7 +575,8 @@ def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_
         expect(count_line(view)).to_have_text(f"1 of {ALL} sessions")
         expect(found).to_have_attribute("data-key", f"claude/{sid(RELEASE)}")
         expect(found.locator(".name")).to_have_text("release-notes")
-        expect(found).to_have_attribute("time", re.compile(re.escape(date_words(6))))
+        expect(found).to_have_attribute("time", f"{day_words(6)} {eleven_fifty(ui_times)}")
+        ui_times.check(view)
         steps.append(shown(page))
         field.fill("fix-tool")
         expect(found).to_have_attribute("data-key", f"claude/{sid(TOOLTIPS)}")
