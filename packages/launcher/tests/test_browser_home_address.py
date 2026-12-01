@@ -84,8 +84,7 @@ def work_dir_fixture(shell):
 
 @pytest.fixture
 def context(shell, fake, work_dir, ui_times, ui_contexts):
-    ui_times.apply(shell)
-    return ui_contexts(shell)
+    return ui_times.context(shell)
 
 
 @pytest.fixture
@@ -123,6 +122,11 @@ def live_after_first(page) -> list[str]:
     return reads
 
 
+def ran(shell, request_id: str, times) -> str:
+    """When the launch `request_id` ran, as the past session's line says it under `times`."""
+    return f"ran {kit.clock_text(kit.launched(shell, request_id).created_at, times)}"
+
+
 def opened(page, path: str):
     """The box, once the address `path` has opened Home and the button has settled."""
     page.goto(path)
@@ -132,7 +136,7 @@ def opened(page, path: str):
 
 
 def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_button(
-        page, shell, fake, work_dir):
+        page, shell, fake, work_dir, ui_times):
     other = Path(shell.env["HOME"]) / "work" / "picked-up"
     other.mkdir(parents=True, exist_ok=True)
     sid = kit.seed(shell, "picked-up", target="slot", cwd=str(other), by=kit.actor(shell))
@@ -148,7 +152,8 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     expect(piece.locator(".where .face")).not_to_contain_text(work_dir.name)
     # The box names the session it is on, and what the press ignores is shown off.
     expect(piece.locator('.box [data-line="past"]')).to_have_text(
-        re.compile(r"^Session\s*claude · slot 3 · .*picked-up · ran \S"))
+        re.compile(rf"^Session\s*claude · slot 3 · .*picked-up · {re.escape(ran(shell, 'picked-up', ui_times))}$"))
+    ui_times.check(piece)
     for control in (".where .face", ".chip", ".opt"):
         expect(piece.locator(control)).to_be_disabled()
     go = piece.locator(".go")
@@ -164,6 +169,9 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     assert json.loads(posted.value.post_data) == {"session": sid, "brief": "Pick this back up."}
     expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Resumed in slot 3 · "),
                                                                        timeout=20_000)
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        kit.started_line(shell, ui_times, "Resumed in slot 3"))
+    ui_times.check(piece)
     wait_for(lambda: len(fake.starts()) >= before + 1, PROC_WAIT_S, what="the resume's start")
     start = fake.starts()[before]
     assert start["cwd"] == str(other) and sid in start["argv"], start
@@ -177,7 +185,7 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     assert len(reads) >= 2, reads
 
 
-def test_an_unknown_session_opens_the_box_with_the_button_off(page):
+def test_an_unknown_session_opens_the_box_with_the_button_off(page, ui_times):
     sent = posts(page)
     piece = opened(page, "/m/ui/box/resume/not-a-session")
     expect(piece.locator("[data-line=resume]")).to_have_text("Nothing to resume")
@@ -185,19 +193,22 @@ def test_an_unknown_session_opens_the_box_with_the_button_off(page):
     expect(piece.locator(".go")).to_be_disabled()
     expect(piece.locator(".go")).to_have_text("Resume")
     expect(piece.locator(".more")).to_have_count(0)
+    ui_times.check(piece)
     assert sent == []
 
 
-def test_a_session_that_cannot_be_resumed_keeps_the_button_off(page, shell, work_dir):
+def test_a_session_that_cannot_be_resumed_keeps_the_button_off(page, shell, work_dir, ui_times):
     sid = kit.seed(shell, "ran-headless", target="headless", cwd=str(work_dir), by=kit.actor(shell))
     sent = posts(page)
     piece = opened(page, f"/m/ui/box/resume/{sid}")
     expect(piece.locator(".go")).to_be_disabled()
     expect(piece.locator("[data-line=resume]")).to_contain_text("headless")
+    expect(piece.locator('.box [data-line="past"]')).to_contain_text(ran(shell, "ran-headless", ui_times))
+    ui_times.check(piece)
     assert sent == []
 
 
-def test_a_terminal_session_copies_the_resume_and_sends_the_box(context, shell, work_dir):
+def test_a_terminal_session_copies_the_resume_and_sends_the_box(context, shell, work_dir, ui_times):
     _copying.ready_copying(context)
     page = context.pages[0]
     sid = kit.seed(shell, "in-a-terminal", target="terminal", cwd=str(work_dir), by=kit.actor(shell))
@@ -205,15 +216,18 @@ def test_a_terminal_session_copies_the_resume_and_sends_the_box(context, shell, 
     piece = opened(page, f"/m/ui/box/resume/{sid}")
     expect(piece.locator(".go")).to_have_text("Copy resume")
     expect(piece.locator(".more")).to_have_count(0)
+    expect(piece.locator('.box [data-line="past"]')).to_contain_text(ran(shell, "in-a-terminal", ui_times))
+    ui_times.check(piece)
     assert sent == []
     piece.locator("textarea").fill("Carry the notes.")
     with page.expect_request(lambda request: request.url.endswith(RESUME)) as posted:
         piece.locator(".go").click()
     assert json.loads(posted.value.post_data) == {"session": sid, "brief": "Carry the notes."}
     expect(piece.locator('.said [data-line="copied"]')).to_have_text(COPIED)
+    ui_times.check(piece)
 
 
-def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_preset(page):
+def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_preset(page, ui_times):
     kit.open_home(page)
     page.evaluate("""(route) => {
       const link = document.createElement("a");
@@ -241,11 +255,12 @@ def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_
     body = json.loads(posted.value.post_data)
     assert body["values"]["identity"] == "planner", body
     assert "seat" not in body and "project_preset" not in body, body
+    ui_times.check(piece)
     page.locator("#moxi-pages-button").click()
     expect(page.locator('#moxi-pages a[aria-current="page"]')).to_have_text("Home")
 
 
-def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page):
+def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page, ui_times):
     piece = opened(page, "/m/ui/box/name/ops-lead")
     expect(piece.locator("[data-box=name]")).to_be_visible()
     line = piece.locator("[data-line=seat]")
@@ -258,9 +273,10 @@ def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page):
         piece.locator(".go").click()
     body = json.loads(posted.value.post_data)
     assert body["seat"] == "ops" and "project_preset" not in body, body
+    ui_times.check(piece)
 
 
-def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, shell):
+def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, shell, ui_times):
     root = Path(shell.env["HOME"]) / "work" / "billing-export"
     root.mkdir(parents=True, exist_ok=True)
     done = shell.moxi("projects", "add", "billing-export", "--root", str(root))
@@ -280,3 +296,4 @@ def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, sh
     body = json.loads(posted.value.post_data)
     assert body["values"]["project"] == "billing-export" and "cwd" not in body["values"], body
     assert "seat" not in body and "project_preset" not in body, body
+    ui_times.check(piece)

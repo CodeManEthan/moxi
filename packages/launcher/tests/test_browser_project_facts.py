@@ -46,7 +46,7 @@ from moxi import modules
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets
+from moxi_launcher import presets, store
 
 projects_store = pytest.importorskip("moxi_projects.store", reason="projects is not installed")
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
@@ -58,10 +58,6 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
 
 #: The shell's settings route.
 SAVE = "/m/ui/api/settings/set"
-#: A time of day as a browser's locale writes it.
-HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
-#: The `Launch` line's clause for kestrel-web's launch earlier today.
-LAST = f"last launched today {HOUR}"
 #: The every-project wording of the `Launch` row's second line.
 EVERY = "names sessions with the template for every project"
 
@@ -168,6 +164,14 @@ def record_terminal(shell: Any) -> None:
     from moxi import paths, terminal
 
     terminal.write(dict(shell.env), path=paths.terminal_record(shell.env))
+
+
+def last(shell: Any, key: str, times: Any) -> str:
+    """The `Launch` line's clause for the newest launch in the project `key`, made today, in
+    the zone and clock of `times`, a `ui_times` arrangement."""
+    with kit.launch_log(shell) as conn:
+        newest = next(row for row in store.log(conn, before=kit.AHEAD) if row.project_key == key)
+    return f"last launched today {kit.clock_text(newest.created_at, times)}"
 
 
 def made(shell: Any) -> dict[str, Any]:
@@ -342,8 +346,7 @@ def running(*claims: str) -> list[dict]:
 
 def test_placed_alone_it_reports_what_runs_in_each_project_and_the_opened_ones_rows(
         full_shell, busy, ui_times, ui_contexts):
-    ui_times.apply(full_shell)
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     assert page.evaluate(_PLACE, [given(full_shell), "atlas-api"]) == "moxi-launcher-project-facts"
     report = reported(page, lambda got: [section["label"] for section in
                       got["projects"].get("atlas-api", {}).get("sections", [])]
@@ -352,7 +355,7 @@ def test_placed_alone_it_reports_what_runs_in_each_project_and_the_opened_ones_r
                            for line in section["lines"]] == [2, 1, 2, 2])
     atlas = report["projects"]["atlas-api"]
     launch = atlas["sections"][0]
-    assert re.fullmatch(LAST, launch["lines"][0]["parts"][1]["text"]), launch
+    assert launch["lines"][0]["parts"][1]["text"] == last(full_shell, "atlas-api", ui_times), launch
     launch["lines"][0]["parts"][1]["text"] = "<last>"
     # Newest first: planner, then builder-1, each saying it runs. Nothing has a latest
     # message: no `at`, and no `last active` part.
@@ -384,8 +387,9 @@ def test_placed_alone_it_reports_what_runs_in_each_project_and_the_opened_ones_r
     [launch] = kestrel["sections"]
     first, second = launch["lines"]
     assert [part["text"] for part in first["parts"]][0] == KESTREL_PRESETS
-    assert re.fullmatch(LAST, first["parts"][1]["text"]), first
+    assert first["parts"][1]["text"] == last(full_shell, "kestrel-web", ui_times), first
     assert second == {"parts": [{"text": f"names sessions like {OWN_NAME}, its own template"}]}
+    ui_times.check(page)
 
 
 def test_it_keeps_the_component_contract(full_shell, ui_contexts, ui_component_check):
@@ -413,33 +417,36 @@ def test_each_row_counts_what_runs_there_and_draws_no_time_it_was_not_given(
 
 def test_the_opened_project_shows_who_runs_where_its_launch_and_its_running_sessions(
         full_shell, busy, ui_times, ui_contexts):
-    ui_times.apply(full_shell)
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     item = opened(page, "atlas-api")
     expect_labels(page, item, ["Folder", "Agents", "Launch", "Sessions"])
     expect(lines(item, "Agents")).to_have_text(
         ["builder-1 leads · running now in slot 4 · planner and reviewer also work here"])
-    expect(lines(item, "Launch")).to_have_text([re.compile(f"^no preset · {LAST}$"), EVERY])
+    expect(lines(item, "Launch")).to_have_text(
+        [f"no preset · {last(full_shell, 'atlas-api', ui_times)}", EVERY])
     expect(lines(item, "Sessions")).to_have_text(["planner · headless", "builder-1 · slot 4"])
+    ui_times.check(item)
     # The Sessions row has no link of the launcher's.
     expect(item.locator('[data-part="opened"] [data-label="Sessions"] a')).to_have_count(0)
 
     item = opened(page, "harbor-infra")
     expect_labels(page, item, ["Folder", "Agents", "Launch", "Sessions"])
     expect(lines(item, "Agents")).to_have_text(["ops-watch leads · running now in your terminal"])
-    expect(lines(item, "Launch")).to_have_text([re.compile(f"^no preset · {LAST}$"), EVERY])
+    expect(lines(item, "Launch")).to_have_text(
+        [f"no preset · {last(full_shell, 'harbor-infra', ui_times)}", EVERY])
     expect(lines(item, "Sessions")).to_have_text(["ops-watch · terminal"])
+    ui_times.check(item)
 
 
 def test_a_project_with_nothing_running_shows_its_presets_last_launch_and_template(
         full_shell, ui_times, ui_contexts):
-    ui_times.apply(full_shell)
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     item = opened(page, "kestrel-web")
     expect_labels(page, item, ["Folder", "Agents", "Launch"])
     expect(lines(item, "Launch")).to_have_text([
-        re.compile(f"^{KESTREL_PRESETS} · {LAST}$"),
+        f"{KESTREL_PRESETS} · {last(full_shell, 'kestrel-web', ui_times)}",
         f"names sessions like {OWN_NAME}, its own template"])
+    ui_times.check(item)
     # Its lead has no launch running: the launcher says nothing of it.
     expect(lines(item, "Agents")).to_have_text(["builder-2 leads · reviewer also works here"])
 
@@ -447,6 +454,7 @@ def test_a_project_with_nothing_running_shows_its_presets_last_launch_and_templa
     item = opened(page, "reviewer-home")
     expect_labels(page, item, ["Folder", "Agents", "Launch"])
     expect(lines(item, "Launch")).to_have_text(["no preset", EVERY])
+    ui_times.check(item)
 
 
 def test_removes_step_says_the_running_session_keeps_running(full_shell, busy, ui_contexts):
@@ -470,14 +478,14 @@ def test_a_launch_started_and_ended_reaches_the_page_on_the_running_topic(
 
 
 def test_a_failed_presets_read_drops_the_preset_clause_and_nothing_else(full_shell, ui_times, ui_contexts):
-    ui_times.apply(full_shell)
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     page.route(re.compile(r"/m/launcher/api/presets$"),
                lambda route: route.fulfill(status=503, content_type="application/json", body="{}"))
     item = opened(page, "kestrel-web")
     expect_labels(page, item, ["Folder", "Agents", "Launch"])
     expect(lines(item, "Launch")).to_have_text([
-        re.compile(f"^{LAST}$"), f"names sessions like {OWN_NAME}, its own template"])
+        last(full_shell, "kestrel-web", ui_times), f"names sessions like {OWN_NAME}, its own template"])
+    ui_times.check(item)
 
 
 # --- the small install -----------------------------------------------------------------------

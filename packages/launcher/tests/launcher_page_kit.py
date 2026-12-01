@@ -24,8 +24,10 @@ import uuid
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules, proc
@@ -424,6 +426,64 @@ def newest_launch(shell: Any) -> Any:
     """The newest row of the shell's launch log, places seeded ahead of the clock aside."""
     with launch_log(shell) as conn:
         return store.log(conn, limit=1, before=AHEAD)[0]
+
+
+def launched(shell: Any, request_id: str) -> Any:
+    """The row of the launch `request_id` in the shell's launch log."""
+    with launch_log(shell) as conn:
+        row = store.get(conn, request_id)
+    assert row is not None, request_id
+    return row
+
+
+# --- times as a time arrangement shows them -------------------------------------------------
+
+
+def _local(at: Any, times: Any) -> datetime:
+    """`at` (a UTC stamp as the store writes it, epoch seconds or an aware datetime) in the
+    zone of `times`, a `ui_times` arrangement."""
+    if isinstance(at, str):
+        at = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    elif isinstance(at, (int, float)):
+        at = datetime.fromtimestamp(at, timezone.utc)
+    return at.astimezone(ZoneInfo(times.zone))
+
+
+def clock_text(at: Any, times: Any) -> str:
+    """`at`'s time of day as ui's `clock` writes it under the arrangement `times`:
+    `7:12 PM` under `12-hour`, `19:12` under `24-hour`, in its zone."""
+    local = _local(at, times)
+    if times.clock == "12-hour":
+        return f"{local.hour % 12 or 12}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}"
+    return f"{local.hour:02d}:{local.minute:02d}"
+
+
+def moment_text(at: Any, times: Any) -> str:
+    """`at` in full as ui's `moment` writes it under `times`: `2026-11-08 7:12 PM`."""
+    return f"{_local(at, times).date().isoformat()} {clock_text(at, times)}"
+
+
+def started_line(shell: Any, times: Any, lead: str) -> str:
+    """The line under the box for the shell's newest launch under `times`: `lead`, then
+    its time, as `Started in slot 2 · 7:12 PM`."""
+    return f"{lead} · {clock_text(newest_launch(shell).created_at, times)}"
+
+
+def name_stamps(times: Any) -> str:
+    """A pattern for the `<date>-<time>` a launch name made about now carries in the zone
+    of `times`, `20261108-1912`: the minute before this one, this one or the next, for a
+    name made or read as the minute turns."""
+    now = datetime.now(timezone.utc)
+    return "(?:" + "|".join(f"{_local(now + timedelta(minutes=step), times):%Y%m%d-%H%M}"
+                            for step in (-1, 0, 1)) + ")"
+
+
+def day_stamps(times: Any) -> str:
+    """A pattern for the `<date>` a launch name made about now carries in the zone of
+    `times`, `20261108`, either side of a minute that turns the day."""
+    now = datetime.now(timezone.utc)
+    return "(?:" + "|".join(f"{_local(now + timedelta(minutes=step), times):%Y%m%d}"
+                            for step in (-1, 0, 1)) + ")"
 
 
 def home_prompt(page: Any) -> Any:

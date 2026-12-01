@@ -6,7 +6,8 @@ saving through the shell's own settings route, after which the next read names t
 template; a folder inside a project named, and its template kept, as that project's; and
 the save refused on a shell started with the template's key locked.
 
-The shell's clock is real, so a name holding the date is matched by its pattern. The shell
+The shell's clock is real, so a name holding the date is matched by the minutes about now
+in the zone of the test's time arrangement. The shell
 runs the fake slots in slots' place and a fake `claude` first on its `PATH`, so a launch
 from Home starts no real session.
 """
@@ -30,8 +31,6 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 PREVIEW = "/m/launcher/api/preview"
 SAVE = "/m/ui/api/settings/set"
 UNSET = "/m/ui/api/settings/unset"
-#: The shipped template's date and time, as the browser shell's real clock renders them.
-DATE = r"\d{8}-\d{4}"
 SHIPPED = "<date>-<time>-<project>-<agent>"
 TYPE_OVER = "type over it to name this launch yourself."
 LOCKED = "launcher name.template is locked for this run of the shell, so it can't be changed from a page"
@@ -88,8 +87,7 @@ def work_dir_fixture(shell):
 
 @pytest.fixture
 def page(shell, fake, work_dir, ui_times, ui_contexts):
-    ui_times.apply(shell)
-    return ui_contexts(shell).pages[0]
+    return ui_times.context(shell).pages[0]
 
 
 @pytest.fixture
@@ -159,22 +157,24 @@ def saved(page, found) -> dict:
 
 
 def test_the_name_is_the_shipped_templates_and_a_typed_name_is_a_change_until_the_template_is_taken(
-        page, shell, work_dir):
+        page, shell, work_dir, ui_times):
+    stamps = kit.name_stamps(ui_times)
     piece = kit.open_home(page)
     panel = name_row(piece)
     name = field(panel)
     expect(name).to_have_value("")
-    expect(name).to_have_attribute("placeholder", re.compile(rf"^{DATE}-{work_dir.name}$"))
+    expect(name).to_have_attribute("placeholder", re.compile(rf"^{stamps}-{work_dir.name}$"))
     expect(note(panel)).to_have_text(
         f"From the template for every launch. It follows the clock, the project and the seat; {TYPE_OVER}")
     kit.assert_colour(note(panel), "text-dim")
+    ui_times.check(piece)
     # The shipped template holds no model, so a model picked leaves the name as it is.
     pick_model(page, piece, "opus")
-    expect(name).to_have_attribute("placeholder", re.compile(rf"^{DATE}-{work_dir.name}$"))
+    expect(name).to_have_attribute("placeholder", re.compile(rf"^{stamps}-{work_dir.name}$"))
     # A launch with no name typed leaves it out, and takes the template's.
     body = launch(page, piece, "name this launch from its template")
     assert "name" in body["leave_out"] and "name" not in body["values"], body
-    assert re.fullmatch(rf"{DATE}-{work_dir.name}", kit.newest_launch(shell).values["name"])
+    assert re.fullmatch(rf"{stamps}-{work_dir.name}", kit.newest_launch(shell).values["name"])
     # Typed over, it is a change like any row, and the launch takes it.
     name.fill("orders-skeleton")
     expect(note(panel)).to_have_text("Typed for this launch. Use the template")
@@ -186,19 +186,22 @@ def test_the_name_is_the_shipped_templates_and_a_typed_name_is_a_change_until_th
     # `Use the template` lets go of it.
     note(panel).get_by_role("button", name="Use the template").click()
     expect(name).to_have_value("")
-    expect(name).to_have_attribute("placeholder", re.compile(rf"^{DATE}-{work_dir.name}$"))
+    expect(name).to_have_attribute("placeholder", re.compile(rf"^{stamps}-{work_dir.name}$"))
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
     expect(note(panel)).to_contain_text("From the template for every launch.")
+    ui_times.check(piece)
 
 
 def test_an_edited_template_renders_unsaved_is_refused_then_saved_and_the_next_read_names_it(
-        page, work_dir, unsaved):
+        page, work_dir, unsaved, ui_times):
     piece = kit.open_home(page)
     panel = name_row(piece)
     found = editor(panel)
     expect(found.locator(".tok")).to_have_text(["date", "time", "project", "agent"])
     expect(written(found)).to_have_value(SHIPPED)
-    expect(found.get_by_role("button", name=re.compile(r"^Date "))).to_have_text(re.compile(r"^\d{8}▾$"))
+    expect(found.get_by_role("button", name=re.compile(r"^Date "))).to_have_text(
+        re.compile(rf"^{kit.day_stamps(ui_times)}▾$"))
+    ui_times.check(piece)
     # The line names a folder, so there is no project to keep it for.
     expect(found.get_by_role("group", name="Keep for")).to_have_count(0)
     found.get_by_role("button", name="add", exact=True).click()
@@ -228,9 +231,10 @@ def test_an_edited_template_renders_unsaved_is_refused_then_saved_and_the_next_r
     panel = name_row(piece)
     expect(field(panel)).to_have_attribute("placeholder", f"{work_dir.name}-kept")
     expect(written(editor(panel))).to_have_value("<project>-kept")
+    ui_times.check(piece)
 
 
-def test_a_template_kept_for_the_project_names_its_launches_and_says_whose_it_is(page, unsaved):
+def test_a_template_kept_for_the_project_names_its_launches_and_says_whose_it_is(page, unsaved, ui_times):
     piece = kit.open_home(page)
     piece.locator(".where .face").click()
     piece.locator('[data-menu="where"] [data-tab="project"]').click()
@@ -248,10 +252,11 @@ def test_a_template_kept_for_the_project_names_its_launches_and_says_whose_it_is
     assert body == {"module": "launcher", "key": "name.templates", "value": '{proj-a = "<project>-own"}'}, body
     expect(note(panel)).to_have_text(f"From proj-a's template. It follows the project; {TYPE_OVER}")
     expect(field(panel)).to_have_attribute("placeholder", "proj-a-own")
+    ui_times.check(piece)
 
 
 def test_a_dir_inside_a_project_says_the_projects_template_and_keeps_an_edit_for_it(
-        page, shell, unsaved):
+        page, shell, unsaved, ui_times):
     (Path(shell.env["HOME"]) / "work" / "proj-a" / "sub").mkdir(exist_ok=True)
     status, answer = kit.session(shell).post(SAVE, {"module": "launcher", "key": "name.templates",
                                                     "value": '{proj-a = "<project>-own"}'})
@@ -271,17 +276,18 @@ def test_a_dir_inside_a_project_says_the_projects_template_and_keeps_an_edit_for
     expect(keep.get_by_role("button", name="proj-a")).to_have_attribute("aria-pressed", "true")
     written(found).fill("<project>-sub")
     expect(field(panel)).to_have_attribute("placeholder", "proj-a-sub")
+    ui_times.check(piece)
     body = saved(page, found)
     assert body == {"module": "launcher", "key": "name.templates", "value": '{proj-a = "<project>-sub"}'}, body
     expect(note(panel)).to_have_text(f"From proj-a's template. It follows the project; {TYPE_OVER}")
     expect(field(panel)).to_have_attribute("placeholder", "proj-a-sub")
+    ui_times.check(piece)
 
 
 def test_on_a_shell_started_with_the_template_locked_the_save_is_refused_in_the_shells_words(
         locked_shell, fake, ui_times, ui_contexts):
     place_dir = kit.fresh_place(locked_shell)
-    ui_times.apply(locked_shell)
-    page = ui_contexts(locked_shell).pages[0]
+    page = ui_times.context(locked_shell).pages[0]
     piece = kit.open_home(page)
     panel = name_row(piece)
     found = editor(panel)
@@ -295,6 +301,8 @@ def test_on_a_shell_started_with_the_template_locked_the_save_is_refused_in_the_
     # Nothing was written: the name is still the shipped template's.
     found.get_by_role("button", name="Cancel").click()
     expect(panel.locator("[data-editor]")).to_have_count(0)
-    expect(field(panel)).to_have_attribute("placeholder", re.compile(rf"^{DATE}-{place_dir.name}$"))
+    expect(field(panel)).to_have_attribute(
+        "placeholder", re.compile(rf"^{kit.name_stamps(ui_times)}-{place_dir.name}$"))
+    ui_times.check(piece)
     written_file = locked_shell.config_file("launcher")
     assert not written_file.exists() or "<project>-locked" not in written_file.read_text()

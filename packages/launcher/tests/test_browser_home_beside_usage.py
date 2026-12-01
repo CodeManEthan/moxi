@@ -39,8 +39,6 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
 SESSIONS, USAGE, HEALTH = "launcher.running", "usage.row", "ui.health"
 #: Home's Launches row, last of its rows, which the seeded launch puts there.
 LAUNCHES = "launcher.launches"
-#: A time of day as a browser's locale writes it.
-HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: Seconds within which a joiner pass reads a change in a session (`JOIN_EVERY` and a pass).
 PASS_MS = 30_000
 
@@ -151,6 +149,12 @@ def _shown(page) -> list[str]:
              .map((entry) => entry.dataset.row)""")
 
 
+def _check_launchers(page, times) -> None:
+    """No time in the launcher's two rows that the formatter didn't write under `times`."""
+    for key in (SESSIONS, LAUNCHES):
+        times.check(_home(page).locator(f".entry[data-row='{key}']"))
+
+
 def _expect_order(page, keys: list[str]) -> None:
     wait_for(lambda: _shown(page) == keys, WAIT_S, interval=0.05,
              what=lambda: f"the rows {keys}; seen {_shown(page)}")
@@ -165,9 +169,10 @@ def _expect_needs(page, want: dict[str, int]) -> None:
              what=lambda: f"the needs {want}; seen {needs()}")
 
 
-def _home_of(ui_contexts, shell: Shell):
-    """A signed-in page on the shell's Home that keeps what each row reports."""
-    context = ui_contexts(shell.shell)
+def _home_of(times, shell: Shell):
+    """A signed-in page on the shell's Home that keeps what each row reports, in the time
+    arrangement `times`."""
+    context = times.context(shell.shell)
     context.add_init_script(NEEDS)
     page = context.pages[0]
     page.goto("/m/ui/")
@@ -183,30 +188,32 @@ def test_a_row_that_needs_the_user_rises_above_the_row_ordered_first_usage_or_se
     kit.published(filling.shell, "running", lambda data: any(
         entry["request_id"] == request_id and entry["activity"] and entry["waits"] is None
         for entry in data["sessions"]))
-    ui_times.apply(filling.shell)
-    page = _home_of(ui_contexts, filling)
+    page = _home_of(ui_times, filling)
     expect(_line(page, USAGE).locator(".fact .heavy")).to_have_text(
         re.compile(r"^Claude 5-hour limit fills "))
     expect(_line(page, SESSIONS).locator(".fact")).to_have_text("1 running")
     expect(_line(page, SESSIONS).locator(".fact .heavy")).to_have_count(0)
     _expect_needs(page, {"moxi-usage-row": 40, "moxi-launcher-running": 0})
     _expect_order(page, [USAGE, SESSIONS, HEALTH, LAUNCHES])
+    _check_launchers(page, ui_times)
 
     # The other way round: the limits are steady, and the session waits on a subagent
     # while its cache is warm and nothing keeps it warm. The Sessions row needs the user
     # and stays above the Usage row, which needs nothing.
     steady = shells(STEADY)
     request_id = steady.seed("reviewer", waits=True)
-    kit.published(steady.shell, "running", lambda data: any(
+    data = kit.published(steady.shell, "running", lambda data: any(
         entry["request_id"] == request_id and entry["covered"] is False
         and entry["waits"] == {"kind": "subagents", "count": 1}
+        and (entry.get("cache") or {}).get("until")
         for entry in data["sessions"]))
-    ui_times.apply(steady.shell)
-    page = _home_of(ui_contexts, steady)
+    [until] = [entry["cache"]["until"] for entry in data["sessions"] if entry["request_id"] == request_id]
+    page = _home_of(ui_times, steady)
     expect(_line(page, SESSIONS).locator(".fact .heavy")).to_have_text(
-        re.compile(f"^reviewer goes cold at {HOUR}$"), timeout=PASS_MS)
+        f"reviewer goes cold at {kit.clock_text(until, ui_times)}", timeout=PASS_MS)
     expect(_line(page, USAGE).locator(".fact")).to_have_text(
         re.compile(r"^Claude 5-hour 30%, resets .+ · weekly 60%$"))
     expect(_line(page, USAGE).locator(".fact .heavy")).to_have_count(0)
     _expect_needs(page, {"moxi-usage-row": 0, "moxi-launcher-running": 20})
     _expect_order(page, [SESSIONS, USAGE, HEALTH, LAUNCHES])
+    _check_launchers(page, ui_times)

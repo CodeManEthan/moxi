@@ -76,8 +76,7 @@ def work_dir_fixture(shell):
 
 @pytest.fixture
 def context(shell, fake, work_dir, ui_times, ui_contexts):
-    ui_times.apply(shell)
-    return ui_contexts(shell)
+    return ui_times.context(shell)
 
 
 @pytest.fixture
@@ -98,6 +97,14 @@ def entry(menu, name: str):
     return menu.get_by_role("button", name=re.compile(f"^{name}"))
 
 
+def said_started(piece, shell, times, lead: str) -> None:
+    """The started line under the box: `lead`, then the newest launch's time in the zone and
+    clock of `times`; and no time on the piece the formatter didn't write."""
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        kit.started_line(shell, times, lead))
+    times.check(piece)
+
+
 def started(fake, count: int) -> dict:
     """The fake's start once it has had `count` of them."""
     wait_for(lambda: len(fake.starts()) >= count,
@@ -105,7 +112,7 @@ def started(fake, count: int) -> dict:
     return fake.starts()[count - 1]
 
 
-def test_continue_the_last_session_is_not_offered_for_another_actors_session(page, shell, work_dir):
+def test_continue_the_last_session_is_not_offered_for_another_actors_session(page, shell, work_dir, ui_times):
     other = "planner"
     assert other != kit.actor(shell)
     kit.seed(shell, "worker-in-folder", target="slot", cwd=str(work_dir), by=other)
@@ -116,10 +123,11 @@ def test_continue_the_last_session_is_not_offered_for_another_actors_session(pag
     menu = plus_menu(page, piece)
     expect(entry(menu, "Brief from a file")).to_be_visible()
     expect(entry(menu, "Continue the last session")).to_have_count(0)
+    ui_times.check(piece)
 
 
 def test_his_own_last_session_is_offered_and_resumes_in_a_slot_with_the_box_as_its_brief(
-        page, shell, fake, work_dir):
+        page, shell, fake, work_dir, ui_times):
     sid = kit.seed(shell, "his-own-in-folder", target="slot", cwd=str(work_dir), by=kit.actor(shell),
                    posture="go")
     # A newer session of another actor in the same folder is passed over.
@@ -143,13 +151,14 @@ def test_his_own_last_session_is_offered_and_resumes_in_a_slot_with_the_box_as_i
     assert "--resume" in start["argv"] and sid in start["argv"], start["argv"]
     row = kit.newest_launch(shell)
     assert (row.resume_of, row.brief) == ("his-own-in-folder", "Carry on from the login form."), row
+    said_started(piece, shell, ui_times, "Resumed in slot 3")
     # The resume that started with the box's text lets go of it, as a launch does.
     expect(piece.locator("textarea")).to_have_value("")
     expect(piece.locator(".go")).to_be_enabled()
 
 
 def test_his_own_go_session_continued_with_an_empty_box_resumes_with_no_first_turn(
-        page, shell, fake, work_dir):
+        page, shell, fake, work_dir, ui_times):
     sid = kit.seed(shell, "his-go-in-folder", target="slot", cwd=str(work_dir), by=kit.actor(shell),
                    posture="go")
     piece = kit.open_home(page)
@@ -167,10 +176,11 @@ def test_his_own_go_session_continued_with_an_empty_box_resumes_with_no_first_tu
     assert not any(word.startswith("Brief from launcher") for word in start["argv"]), start["argv"]
     row = kit.newest_launch(shell)
     assert (row.resume_of, row.brief) == ("his-go-in-folder", None), row
+    said_started(piece, shell, ui_times, "Resumed in slot 3")
 
 
 def test_his_own_go_session_from_a_terminal_continued_with_an_empty_box_copies_a_plain_resume(
-        context, shell, work_dir):
+        context, shell, work_dir, ui_times):
     _copying.ready_copying(context)
     page = context.pages[0]
     sid = kit.seed(shell, "his-go-in-terminal", target="terminal", cwd=str(work_dir),
@@ -185,9 +195,10 @@ def test_his_own_go_session_from_a_terminal_continued_with_an_empty_box_copies_a
     assert json.loads(sent.value.post_data) == {"session": sid, "plain": True}
     expect(piece.locator('.said [data-line="copied"]')).to_have_text(COPIED)
     assert _copying.copied(page) == f"moxi launcher resume {sid} --plain"
+    ui_times.check(piece)
 
 
-def test_a_brief_from_a_file_turns_the_box_off_and_launches_with_that_file(page, work_dir):
+def test_a_brief_from_a_file_turns_the_box_off_and_launches_with_that_file(page, shell, work_dir, ui_times):
     brief = work_dir / "first-turn.md"
     brief.write_text("Read the notes and start.\n", encoding="utf-8")
     piece = kit.open_home(page)
@@ -209,13 +220,14 @@ def test_a_brief_from_a_file_turns_the_box_off_and_launches_with_that_file(page,
     assert "brief" not in body["values"] and "brief" in body["leave_out"], body
     assert "handoff" not in body["values"], body
     expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started headless · "))
+    said_started(piece, shell, ui_times, "Started headless")
     # The launch that started with the file lets go of it; the box is back with its text.
     expect(line).to_have_count(0)
     expect(piece.locator("textarea")).to_be_enabled()
     expect(piece.locator("textarea")).to_have_value("text the file stands in for")
 
 
-def test_clear_takes_the_brief_file_off_and_the_box_is_back(page, work_dir):
+def test_clear_takes_the_brief_file_off_and_the_box_is_back(page, work_dir, ui_times):
     piece = kit.open_home(page)
     menu = plus_menu(page, piece)
     entry(menu, "Brief from a file").click()
@@ -227,9 +239,11 @@ def test_clear_takes_the_brief_file_off_and_the_box_is_back(page, work_dir):
     expect(piece.locator("[data-brief-file]")).to_have_count(0)
     expect(piece.locator("textarea")).to_be_enabled()
     expect(piece.locator("textarea")).to_be_focused()
+    ui_times.check(piece)
 
 
-def test_a_handoff_from_a_file_is_on_its_line_under_the_box_and_goes_in_the_launch(page, shell, work_dir):
+def test_a_handoff_from_a_file_is_on_its_line_under_the_box_and_goes_in_the_launch(
+        page, shell, work_dir, ui_times):
     handoff = work_dir / "handoff.md"
     handoff.write_text("Where the last session stopped.\n", encoding="utf-8")
     piece = kit.open_home(page)
@@ -259,11 +273,13 @@ def test_a_handoff_from_a_file_is_on_its_line_under_the_box_and_goes_in_the_laun
     expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started headless · "))
     row = kit.newest_launch(shell)
     assert (row.brief, row.handoff_path) == ("carry on from the handoff", str(handoff)), row
+    said_started(piece, shell, ui_times, "Started headless")
     # The launch that started with it lets go of it.
     expect(line).to_have_count(0)
 
 
-def test_a_presets_handoff_shows_as_its_line_and_clear_takes_it_out_of_the_launch(page, shell, work_dir):
+def test_a_presets_handoff_shows_as_its_line_and_clear_takes_it_out_of_the_launch(
+        page, shell, work_dir, ui_times):
     handoff = work_dir / "seat-handoff.md"
     handoff.write_text("The seat's own notes.\n", encoding="utf-8")
     file = presets.path(env=shell.env)
@@ -288,6 +304,7 @@ def test_a_presets_handoff_shows_as_its_line_and_clear_takes_it_out_of_the_launc
         expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started in slot 3 · "))
         row = kit.newest_launch(shell)
         assert row.handoff_path is None, row
+        said_started(piece, shell, ui_times, "Started in slot 3")
     finally:
         file.unlink()
 
@@ -297,9 +314,9 @@ def pick_seat(piece, name: str):
     piece.locator(f'[data-menu="seats"] .pr[data-preset="seat:{name}"]').click()
 
 
-def launch(page, piece, shell, brief: str) -> tuple[dict, object]:
+def launch(page, piece, shell, times, brief: str) -> tuple[dict, object]:
     """Presses the button with `brief` in the box; returns the request it sent and the launch
-    row it started."""
+    row it started, whose time the started line shows in the zone and clock of `times`."""
     piece.locator(".go:not([disabled])").wait_for()
     piece.locator("textarea").fill(brief)
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
@@ -307,11 +324,12 @@ def launch(page, piece, shell, brief: str) -> tuple[dict, object]:
     expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started "))
     wait_for(lambda: kit.newest_launch(shell).brief == brief,
              PROC_WAIT_S, what=f"the launch row of {brief!r}")
+    said_started(piece, shell, times, "Started in slot 3")
     return json.loads(sent.value.post_data), kit.newest_launch(shell)
 
 
 def test_a_clear_covers_one_launch_and_the_next_launch_or_preset_shows_and_sends_its_handoff(
-        page, shell, work_dir):
+        page, shell, work_dir, ui_times):
     alpha, beta, mine = (work_dir / f"{name}-handoff.md" for name in ("alpha", "beta", "mine"))
     for path in (alpha, beta, mine):
         path.write_text(f"{path.name}\n", encoding="utf-8")
@@ -328,13 +346,13 @@ def test_a_clear_covers_one_launch_and_the_next_launch_or_preset_shows_and_sends
         line.get_by_role("button", name="Clear the handoff").click()
         expect(line).to_have_count(0)
         # Cleared, then launched: that launch sends none.
-        body, row = launch(page, piece, shell, "first")
+        body, row = launch(page, piece, shell, ui_times, "first")
         assert body["seat"] == "alpha", body
         assert "handoff" not in body["values"] and "handoff" in body["leave_out"], body
         assert row.handoff_path is None, row
         # The Clear went with that launch: alpha's handoff shows again and the next launch sends it.
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/alpha-handoff.md")
-        body, row = launch(page, piece, shell, "second")
+        body, row = launch(page, piece, shell, ui_times, "second")
         assert (body["seat"], body["values"]["handoff"]) == ("alpha", str(alpha)), body
         assert row.handoff_path == str(alpha), row
         # Cleared, then another preset picked: its handoff shows and is sent.
@@ -342,7 +360,7 @@ def test_a_clear_covers_one_launch_and_the_next_launch_or_preset_shows_and_sends
         expect(line).to_have_count(0)
         pick_seat(piece, "beta")
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/beta-handoff.md")
-        body, row = launch(page, piece, shell, "third")
+        body, row = launch(page, piece, shell, ui_times, "third")
         assert (body["seat"], body["values"]["handoff"]) == ("beta", str(beta)), body
         assert row.handoff_path == str(beta), row
         # The same preset picked again brings its handoff back after a Clear.
@@ -361,7 +379,7 @@ def test_a_clear_covers_one_launch_and_the_next_launch_or_preset_shows_and_sends
         expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_contain_text("alpha")
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/mine-handoff.md")
         # It goes with the next launch and is then let go, so the preset's shows again.
-        body, row = launch(page, piece, shell, "fourth")
+        body, row = launch(page, piece, shell, ui_times, "fourth")
         assert (body["seat"], body["values"]["handoff"]) == ("alpha", str(mine)), body
         assert row.handoff_path == str(mine), row
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/alpha-handoff.md")
@@ -381,7 +399,7 @@ def copy_command(page, piece, brief: str) -> tuple[dict, str]:
 
 
 def test_a_clear_covers_one_copied_command_and_the_next_shows_and_sends_its_handoff(
-        context, shell, work_dir):
+        context, shell, work_dir, ui_times):
     _copying.ready_copying(context)
     page = context.pages[0]
     alpha, mine = (work_dir / f"{name}-handoff.md" for name in ("alpha", "mine"))
@@ -422,5 +440,6 @@ def test_a_clear_covers_one_copied_command_and_the_next_shows_and_sends_its_hand
         body, command = copy_command(page, piece, "third")
         assert body["values"]["handoff"] == str(mine) and str(mine) in command, (body, command)
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/mine-handoff.md")
+        ui_times.check(piece)
     finally:
         file.unlink()

@@ -46,17 +46,17 @@ harness = "claude"
 brief = "{SEAT_BRIEF}"
 """
 STALE = "What you would launch has changed since this preview. Preview again to launch it."
-HOUR = r"\d{1,2}[:.]\d{2}.*"
 
 
-@pytest.fixture(scope="module")
-def harness(tmp_path_factory):
-    return kit.Harness(tmp_path_factory.mktemp("fake-harness"))
+@pytest.fixture
+def harness(tmp_path):
+    """The test's own fake harness, so every run it records is one this test made."""
+    return kit.Harness(tmp_path / "fake-harness")
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def on_path(harness):
-    """The fake harness first on `PATH` for every shell this module starts."""
+    """The fake harness first on `PATH` for every shell the test starts."""
     with kit.first_on_path(harness.bin):
         yield
 
@@ -66,9 +66,9 @@ def module_fake(tmp_path_factory):
     return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def shell(ui_shells, module_fake, on_path):
-    """The full install, with the seat `planner` and its inline brief."""
+    """The full install, with the seat `planner` and its inline brief; the test's own."""
     module_fake.script(placed=2, slots=kit.free(2, 3))
     shell = ui_shells(**module_fake.options())
     file = presets.path(env=shell.env)
@@ -81,8 +81,7 @@ def shell(ui_shells, module_fake, on_path):
 def page(shell, module_fake, ui_times, ui_contexts):
     module_fake.script(placed=2, slots=kit.free(2, 3))
     kit.fresh_place(shell)
-    ui_times.apply(shell)
-    return ui_contexts(shell).pages[0]
+    return ui_times.context(shell).pages[0]
 
 
 def install(base: Path) -> dict[str, Any]:
@@ -92,9 +91,9 @@ def install(base: Path) -> dict[str, Any]:
     return {"site": [str(kit.left_out(base, *gone))], "leave_out": gone}
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def small_shell(ui_shells, tmp_path_factory, on_path):
-    """The small install, with the user's defaults writing a brief inline."""
+    """The small install, with the user's defaults writing a brief inline; the test's own."""
     shell = ui_shells(**install(tmp_path_factory.mktemp("small-install")))
     file = presets.path(env=shell.env)
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -105,8 +104,7 @@ def small_shell(ui_shells, tmp_path_factory, on_path):
 @pytest.fixture
 def small_page(small_shell, ui_times, ui_contexts):
     kit.fresh_place(small_shell)
-    ui_times.apply(small_shell)
-    return ui_contexts(small_shell).pages[0]
+    return ui_times.context(small_shell).pages[0]
 
 
 def open_run(piece):
@@ -139,9 +137,9 @@ def press(page, piece) -> dict:
 
 
 def ran(harness, words: str) -> list[str]:
-    runs = wait_for(lambda: [run for run in harness.runs() if words in " ".join(run["argv"])],
-                    PROC_WAIT_S, what=f"the fake harness's run with {words!r}")
-    return runs[-1]["argv"]
+    [run] = wait_for(lambda: [run for run in harness.runs() if words in " ".join(run["argv"])],
+                     PROC_WAIT_S, what=f"the fake harness's run with {words!r}")
+    return run["argv"]
 
 
 def newest(shell) -> str | None:
@@ -165,7 +163,7 @@ def pick_planner(piece) -> None:
 
 # --- the full install -----------------------------------------------------------------------
 
-def test_preview_is_the_menus_last_entry_and_previews_what_a_press_would_send(page, shell):
+def test_preview_is_the_menus_last_entry_and_previews_what_a_press_would_send(page, shell, ui_times):
     piece = kit.open_home(page)
     piece.locator("textarea").fill(BRIEF)
     pick_run(piece, "Headless")
@@ -174,8 +172,14 @@ def test_preview_is_the_menus_last_entry_and_previews_what_a_press_would_send(pa
     expect(menu.locator('[data-act="preview"]')).to_have_text(re.compile(r"^Preview\s*shows what it runs, without launching$"))
     page.keyboard.press("Escape")
     before = newest(shell)
-    sent, shown = preview(page, piece)
+    with page.expect_response(lambda answer: answer.url.endswith(PREVIEW)) as answered:
+        sent, shown = preview(page, piece)
     assert sent["values"]["target"] == "headless" and sent["values"]["brief"] == BRIEF, sent
+    # Until when it can be launched, in the shown zone and clock.
+    expires = answered.value.json()["expires_at"]
+    expect(shown.locator("p.dim", has_text="can be launched until")).to_have_text(
+        f"This preview can be launched until {kit.moment_text(expires, ui_times)}.")
+    ui_times.check(piece)
     expect(shown).to_have_attribute("data-target", "headless")
     expect(shown.locator('[data-field="argv"]')).to_contain_text(BRIEF)
     expect(shown.locator(".refused")).to_have_count(0)
@@ -193,7 +197,7 @@ def test_preview_is_the_menus_last_entry_and_previews_what_a_press_would_send(pa
     expect(piece.locator('[data-part="preview"]')).to_have_count(0)
 
 
-def test_launch_under_a_preview_launches_with_its_ticket_and_leaves_a_presss_lines(page, shell, harness):
+def test_launch_under_a_preview_launches_with_its_ticket_and_leaves_a_presss_lines(page, shell, harness, ui_times):
     piece = kit.open_home(page)
     words = "launch this one from its preview"
     piece.locator("textarea").fill(words)
@@ -202,14 +206,17 @@ def test_launch_under_a_preview_launches_with_its_ticket_and_leaves_a_presss_lin
     with page.expect_request(lambda request: request.url.endswith(LAUNCH)) as sent:
         shown.locator('button[data-action="launch"]').click()
     assert json.loads(sent.value.post_data)["ticket"], sent.value.post_data
-    expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(f"^Started headless · {HOUR}$"))
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started headless · "))
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        kit.started_line(shell, ui_times, "Started headless"))
+    ui_times.check(piece)
     expect(piece.locator('[data-part="preview"]')).to_have_count(0)
     expect(piece.locator("textarea")).to_have_value("")
     assert ran(harness, words)[1] == "-p"
     assert kit.newest_launch(shell).brief == words
 
 
-def test_a_terminal_launch_previews_its_command_to_copy_and_no_launch(page, shell):
+def test_a_terminal_launch_previews_its_command_to_copy_and_no_launch(page, shell, ui_times):
     piece = kit.open_home(page)
     piece.locator("textarea").fill(BRIEF)
     pick_run(piece, "Your terminal")
@@ -219,10 +226,11 @@ def test_a_terminal_launch_previews_its_command_to_copy_and_no_launch(page, shel
     expect(shown.locator('[data-copy="preview"]')).to_have_text(re.compile(r"^moxi launcher run "))
     expect(shown.locator('button[data-action="copy"]')).to_be_visible()
     expect(shown.locator('button[data-action="launch"]')).to_have_count(0)
+    ui_times.check(piece)
     assert newest(shell) == before
 
 
-def test_a_refused_preview_lists_why_and_a_changed_request_asks_for_another(page):
+def test_a_refused_preview_lists_why_and_a_changed_request_asks_for_another(page, ui_times):
     piece = kit.open_home(page)
     pick_run(piece, "Headless")
     _, shown = preview(page, piece)
@@ -231,6 +239,7 @@ def test_a_refused_preview_lists_why_and_a_changed_request_asks_for_another(page
     piece.locator("textarea").fill(BRIEF)
     _, shown = preview(page, piece)
     expect(shown.locator('button[data-action="launch"]')).to_be_visible()
+    ui_times.check(piece)
     # An edit after the preview: the request is no longer the one previewed.
     piece.locator("textarea").press_sequentially("!")
     expect(shown.locator('[data-line="stale"]')).to_have_text(STALE)
@@ -240,9 +249,10 @@ def test_a_refused_preview_lists_why_and_a_changed_request_asks_for_another(page
     expect(shown.locator('button[data-action="launch"]')).to_be_visible()
     pick_run(piece, "Slot 3")
     expect(shown.locator('[data-line="stale"]')).to_be_visible()
+    ui_times.check(piece)
 
 
-def test_a_seats_inline_brief_is_named_and_sent_only_after_send_it_too(page, harness):
+def test_a_seats_inline_brief_is_named_and_sent_only_after_send_it_too(page, shell, harness, ui_times):
     piece = kit.open_home(page)
     pick_planner(piece)
     expect(line(piece)).to_have_text(re.compile(r"^Seat planner's brief is not sent\s*Send it too$"))
@@ -265,14 +275,17 @@ def test_a_seats_inline_brief_is_named_and_sent_only_after_send_it_too(page, har
     piece.locator("textarea").fill("")
     shown.locator('[data-line="stale"]').wait_for(state="detached")
     shown.locator('button[data-action="launch"]').click()
-    expect(piece.locator('.said [data-line="started"]')).to_be_visible()
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started headless · "))
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        kit.started_line(shell, ui_times, "Started headless"))
+    ui_times.check(piece)
     ran(harness, SEAT_BRIEF)
     # Taken back, the brief is left out again.
     line(piece).get_by_role("button", name="Don't send it").click()
     assert "brief" in press(page, piece)["leave_out"]
 
 
-def test_the_preview_fits_a_phone_wide_page(page, ui_width_check):
+def test_the_preview_fits_a_phone_wide_page(page, ui_times, ui_width_check):
     page.set_viewport_size({"width": 390, "height": 844})
     piece = kit.open_home(page)
     piece.locator("textarea").fill(BRIEF)
@@ -287,12 +300,13 @@ def test_the_preview_fits_a_phone_wide_page(page, ui_width_check):
     box = piece.locator(".box").bounding_box()
     held = shown.bounding_box()
     assert held["y"] > box["y"] + box["height"] and held["x"] + held["width"] <= 390, (box, held)
+    ui_times.check(piece)
 
 
 # --- the small install ----------------------------------------------------------------------
 
 def test_on_the_small_install_preview_and_the_defaults_brief_work_as_on_the_full_one(
-        small_page, harness, ui_width_check):
+        small_page, small_shell, harness, ui_times, ui_width_check):
     page = small_page
     piece = kit.open_home(page)
     expect(piece.locator(".split .go")).to_have_text("Copy command")
@@ -305,7 +319,10 @@ def test_on_the_small_install_preview_and_the_defaults_brief_work_as_on_the_full
     _, shown = preview(page, piece)
     expect(shown.locator('[data-field="argv"]')).to_contain_text(DEFAULT_BRIEF)
     shown.locator('button[data-action="launch"]').click()
-    expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(f"^Started headless · {HOUR}$"))
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(re.compile(r"^Started headless · "))
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        kit.started_line(small_shell, ui_times, "Started headless"))
+    ui_times.check(piece)
     ran(harness, DEFAULT_BRIEF)
     page.set_viewport_size({"width": 390, "height": 844})
     piece.locator("textarea").fill(BRIEF)

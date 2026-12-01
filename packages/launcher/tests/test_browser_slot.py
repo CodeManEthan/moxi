@@ -55,16 +55,32 @@ def own_slots(ui_shell):
         yield socket
 
 
+@pytest.fixture
+def lone(ui_shells, tmp_path):
+    """A shell of the test's own, with its own fake harness first on its `PATH` and slots'
+    server on its own socket: every slot is empty and every run the harness records is one
+    this test made. Yields the shell and the harness."""
+    harness = kit.Harness(tmp_path / "fake-harness", stay=True)
+    turns = kit.FakeTurns(tmp_path / "fake-turns")
+    with kit.first_on_path(harness.bin):
+        shell = ui_shells(**turns.options())
+    with kit.own_slots(shell):
+        yield shell, harness
+
+
 def test_a_past_slot_session_resumes_in_its_slot_and_the_new_row_arrives_by_push(
-        ui_shell, own_slots, ui_page, ui_times, harness, tmp_path):
-    ui_times.apply(ui_shell)
+        lone, ui_times, ui_contexts, tmp_path):
+    ui_shell, harness = lone
+    ui_page = ui_times.context(ui_shell).pages[0]
     work = tmp_path / "work"
     work.mkdir()
-    name = f"past-slot-{ui_times.clock}"
-    sid = kit.seed(ui_shell, name, target="slot", cwd=str(work))
+    sid = kit.seed(ui_shell, "past-slot", target="slot", cwd=str(work))
     panel = kit.open_panel(ui_page)
-    past = panel.locator(f'section.past li[data-request="{name}"]')
+    past = panel.locator('section.past li[data-request="past-slot"]')
     expect(past).to_have_attribute("data-resume", "slot")
+    expect(past.locator("p.dim").first).to_have_text(
+        f"{kit.moment_text(kit.launched(ui_shell, 'past-slot').created_at, ui_times)} · session {sid}")
+    ui_times.check(panel)
     resume = past.locator('button[data-action="resume"]')
     expect(resume).to_have_text("Resume")
     resume.click()
@@ -72,18 +88,20 @@ def test_a_past_slot_session_resumes_in_its_slot_and_the_new_row_arrives_by_push
     expect(said).to_contain_text("Resuming as launch")
     expect(said.locator('[data-follow="row"]')).to_be_visible(timeout=30_000)
     with kit.launch_log(ui_shell) as conn:
-        new = [row for row in store.log(conn) if row.resume_of == name][-1]
+        [new] = [row for row in store.log(conn) if row.resume_of == "past-slot"]
     row = panel.locator(f'section.launches li[data-request="{new.request_id}"]')
     expect(row).to_have_count(1)
-    assert new.target == "slot" and new.slot and new.session_id == sid, new
-    run = wait_for(lambda: [run for run in harness.runs() if run["cwd"] == str(work)], 20,
-                     what="the fake harness's run in the slot")[-1]
+    expect(row.locator("p.dim").first).to_contain_text(kit.moment_text(new.created_at, ui_times))
+    ui_times.check(panel)
+    assert (new.target, new.slot, new.session_id) == ("slot", "3", sid)
+    [run] = wait_for(lambda: [run for run in harness.runs() if run["cwd"] == str(work)], 20,
+                     what="the fake harness's run in the slot")
     assert "--resume" in run["argv"] and sid in run["argv"], run["argv"]
 
 
-def test_a_launch_from_home_starts_in_a_real_slot_and_names_it(ui_shell, own_slots, ui_page, ui_times,
+def test_a_launch_from_home_starts_in_a_real_slot_and_names_it(ui_shell, own_slots, ui_times, ui_contexts,
                                                                harness):
-    ui_times.apply(ui_shell)
+    ui_page = ui_times.context(ui_shell).pages[0]
     piece = kit.open_home(ui_page)
     go = piece.locator(".go")
     expect(go).to_have_attribute("data-target", "slot")
@@ -94,6 +112,10 @@ def test_a_launch_from_home_starts_in_a_real_slot_and_names_it(ui_shell, own_slo
     row = kit.newest_launch(ui_shell)
     assert row.target == "slot" and row.slot, row
     assert f"Started in slot {row.slot} " in started.inner_text()
+    # The time exactly; after it, the words for a slot made because none was free, if one was.
+    shown = kit.started_line(ui_shell, ui_times, f"Started in slot {row.slot}")
+    expect(started).to_have_text(re.compile(rf"^{re.escape(shown)}(?: · .+)?$"))
+    ui_times.check(piece)
     # The fake harness ran in the slot, in the folder the line above the box named.
     wait_for(lambda: [run for run in harness.runs() if run["cwd"] == row.cwd], 20,
              what="the fake harness's run in the slot")
