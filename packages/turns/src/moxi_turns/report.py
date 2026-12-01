@@ -166,7 +166,7 @@ def duty_line(duty: Duty) -> str:
     """The start line telling the agent its report duty."""
     parts = [f"[turns: you are the child {duty.child!r}. Before you stop, run exactly "
              "`moxi turns report '<text>'`; this command is admitted even if another "
-             "Bash call was refused. Put the report in one single-quoted argument; it "
+             "shell call was refused. Put the report in one single-quoted argument; it "
              "cannot contain an apostrophe. Your stop is "
              "refused until a report passes its check."]
     if duty.fields:

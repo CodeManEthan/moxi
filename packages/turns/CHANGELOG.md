@@ -4,7 +4,8 @@
 
 - Claude's runner polls long context asks in requests below the mod API's 30-second HTTP
   limit, so a held prompt keeps its full configured bound and receives the context that
-  ends the hold.
+  ends the hold. An ask the runner abandons is cancelled when its id is known and expires
+  from the endpoint at the outer bound when it is not.
 - Codex's folder and home-variable name come from the core harness table. The default now
   follows `USERPROFILE` when a Windows environment has no `HOME`; a set value still gets
   Codex's `realpath` treatment after resolving. A quoted `CODEX_HOME="~/x"` therefore

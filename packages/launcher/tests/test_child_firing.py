@@ -7,9 +7,13 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from dataclasses import dataclass, field
 
 import pytest
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S
 
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, children, firing, first, fork, listen_children, listeners,
@@ -542,22 +546,34 @@ def test_a_launch_that_fails_revokes_the_grant_it_was_given(conn, start):
     assert comms.calls[-1] == ("revoke", "g-new")
 
 
-def test_a_failed_launch_with_a_process_is_ended(conn, monkeypatch):
+def test_a_failed_launch_with_a_process_is_ended(conn):
     named_parent(conn)
     comms = FakeComms()
-    started = Started(exit_code=1, reason="screen-not-answered", pid=321)
-    ended = []
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 
     def start(session_id, **kw):
         child_launch(conn, kw["request_id"], grant="g-new")
-        return started(session_id, **kw)
+        ident = proc.identity(process.pid)
+        store.set_state(conn, kw["request_id"], "started", pid=process.pid,
+                        pid_started=ident.started)
+        store.set_state(conn, kw["request_id"], "failed", reason="screen-not-answered")
+        result = type("Result", (), {"exit_code": 1, "request_id": kw["request_id"],
+                                     "session_id": CHILD_SID,
+                                     "reason": "screen-not-answered",
+                                     "pid": process.pid, "line": "launch failed"})()
+        return result, session_id
 
-    monkeypatch.setattr(firing, "end_child",
-                        lambda row, **kw: ended.append(row.request_id) or "exited")
-    with pytest.raises(firing.LaunchFailed, match="screen-not-answered"):
-        firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
-    assert ended == [started.calls[0][1]["request_id"]]
-    assert comms.calls == [("grant", "builder@acme", "sub", ended[0], 30.0)]
+    try:
+        with pytest.raises(firing.LaunchFailed, match="screen-not-answered"):
+            firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
+        assert process.wait(timeout=PROC_WAIT_S) is not None
+        assert comms.calls[0][:3] == ("grant", "builder@acme", "sub")
+        assert comms.calls[-1] == ("revoke", "g-new")
+        [ended] = store.exits_log(conn)
+        assert ended.verdict == "exited" and ended.request_id == comms.calls[0][3]
+    finally:
+        if process.poll() is None:
+            process.kill()
 
 
 def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn):

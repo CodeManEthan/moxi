@@ -19,6 +19,7 @@ const usages = (w: World) => w.got.filter(g => g.path === '/report/usage').map(g
 const contextAsks = (w: World) => w.got.filter(g => g.path === '/ask/context').map(g => {
   const body = { ...g.body }
   delete body.wait_ms
+  delete body.abandon_ms
   return body
 })
 const measure = ($: E, tokens: number | undefined, changed: string[], extra: Json = {}) =>

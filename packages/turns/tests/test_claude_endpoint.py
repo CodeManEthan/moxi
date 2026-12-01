@@ -657,6 +657,24 @@ def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):
         SLOW_CONTEXT_RELEASE.set()
 
 
+def test_an_abandoned_context_ask_is_forgotten_at_its_bound(claude):
+    SLOW_CONTEXT_STARTED.clear()
+    SLOW_CONTEXT_RELEASE.clear()
+    registry = Registry((Listener("slow", frozenset({"prompt"}),
+                                  f"{__name__}:_slow_ctx"),))
+    ep, runner = claude(registry=registry)
+    try:
+        first = runner.post(leg.PATH_CONTEXT,
+                            {"event": "prompt", "wait_ms": 1, "abandon_ms": 20})
+        assert first["pending"] is True
+        deadline = time.monotonic() + 1
+        while ep.harness._context_tasks and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ep.harness._context_tasks == {}
+    finally:
+        SLOW_CONTEXT_RELEASE.set()
+
+
 #: The `load` and `ready` rows' calls: (event, session id, harness, env, cwd).
 SEEN: queue.Queue = queue.Queue()
 

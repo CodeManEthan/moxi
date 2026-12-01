@@ -412,7 +412,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.5'
+const MOD_VERSION = '0.3.6'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -656,19 +656,41 @@ async function ask($: Dollar, path: string, body: Json, boundMs: number): Promis
 const CONTEXT_POLL_MS = 20_000
 async function contextAsk($: Dollar, body: Json, boundMs: number): Promise<Json | undefined> {
   let open = true
+  let askId: number | undefined
   const waitMs = Math.min(CONTEXT_POLL_MS, boundMs)
+  const cancel = (): void => {
+    if (askId === undefined || hello === undefined || ended) return
+    const cancelled = askId
+    askId = undefined
+    void post($, hello.sock, '/ask/context', { ask: cancelled, cancel: true }).catch(err => {
+      log($, `/ask/context cancellation failed: ${String(err)}`)
+    })
+  }
   const polling = async (): Promise<Json | undefined> => {
-    let request = body
+    let request = { ...body, abandon_ms: boundMs }
     while (open) {
       const answer = await ask($, '/ask/context', { ...request, wait_ms: waitMs }, waitMs + MARGIN_MS)
-      if (!open || answer === undefined || answer.pending !== true) return answer
-      if (typeof answer.ask !== 'number' || !Number.isInteger(answer.ask)) return undefined
+      if (!open) return undefined
+      if (answer === undefined) {
+        cancel()
+        return undefined
+      }
+      if (answer.pending !== true) {
+        askId = undefined
+        return answer
+      }
+      if (typeof answer.ask !== 'number' || !Number.isInteger(answer.ask)) {
+        cancel()
+        return undefined
+      }
+      askId = answer.ask
       request = { ask: answer.ask }
     }
     return undefined
   }
   const expired = after<Json>($, boundMs).then(answer => {
     open = false
+    cancel()
     return answer
   })
   return Promise.race([polling(), expired])

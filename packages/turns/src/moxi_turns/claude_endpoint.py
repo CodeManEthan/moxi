@@ -718,11 +718,38 @@ class ClaudeHarness(Harness):
     def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
         """Start one context ask or poll it, without holding one HTTP request too long."""
         ask = body.get("ask")
+        if "cancel" in body:
+            if body.get("cancel") is not True:
+                raise leg.BadRequest('a context cancellation needs "cancel": true')
+            if isinstance(ask, bool) or not isinstance(ask, int):
+                raise leg.BadRequest('a context cancellation needs "ask", a whole number')
+            with self._lock:
+                cancelled = self._context_tasks.pop(ask, None) is not None
+            return {"cancelled": cancelled}
         if ask is None:
             ask = next(self._context_ids)
             task = _ContextTask()
             with self._lock:
                 self._context_tasks[ask] = task
+
+            abandon_ms = body.get("abandon_ms")
+            if isinstance(abandon_ms, bool) or (abandon_ms is not None
+                                                and (not isinstance(abandon_ms, int)
+                                                     or abandon_ms < 0)):
+                with self._lock:
+                    self._context_tasks.pop(ask, None)
+                raise leg.BadRequest('a context ask needs "abandon_ms", a non-negative '
+                                     'whole number')
+
+            if abandon_ms is not None:
+                def abandon() -> None:
+                    with self._lock:
+                        if self._context_tasks.get(ask) is task:
+                            self._context_tasks.pop(ask, None)
+
+                timer = threading.Timer(abandon_ms / 1000, abandon)
+                timer.daemon = True
+                timer.start()
 
             def answer() -> None:
                 try:

@@ -255,8 +255,9 @@ def revoke_grant(row: store.LaunchRow, *, turns: Any = None,
 def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
               exit_session: Callable[..., Any] | None = None) -> str:
     """End the child launch `row`: revoke its granted sender, then exit its session once
-    without waiting for its turn to become quiet. Returns the exit's outcome, or why
-    nothing was exited (`not-launched`, `not-live`, ...). Never raises."""
+    without waiting for its turn to become quiet. A child that has not claimed a turns
+    endpoint is ended through its recorded process tree. Returns the exit's outcome, or
+    why nothing was exited (`not-launched`, `not-live`, ...). Never raises."""
     from . import exits, target
     from .catalog import Refused
 
@@ -264,6 +265,9 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
     try:
         with contextlib.closing(store.connect(create=False)) as conn:
             known = store.session_ids(conn, row.request_id)
+            if not row.endpoint:
+                result = exits.end_process_tree(conn, row)
+                return str((result.data or {}).get("outcome") or "exited")
     except Exception:  # noqa: BLE001 -- the row's own id stands in
         known = []
     sid = known[-1][0] if known else row.session_id

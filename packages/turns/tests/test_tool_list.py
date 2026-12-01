@@ -28,12 +28,19 @@ def denied(c) -> str | None:
 
 
 def shell_refusal(entries=LISTED) -> str:
-    forms = ["read (cat, head, tail, wc, cut)", "search (grep, ls)",
-             "command:moxi memory search", "command:moxi sessions read"]
-    if entries != LISTED:
-        forms = [form for form in forms if form.split(" (")[0] in entries or form in entries]
-    return "not in this session's tool list: Bash; admitted shell forms: " \
-        + "; ".join(forms)
+    forms = []
+    for entry in entries:
+        if entry == "read":
+            forms.append("read (cat, head, tail, wc, cut)")
+        elif entry == "search":
+            forms.append("search (grep, ls)")
+        elif entry.startswith("command:"):
+            forms.append(entry)
+    rule = ("plain pipelines only: start each command with the bare words shown, not "
+            "an executable path; use only '|' between commands, never ';', with no "
+            "redirection, substitution, comment, or background operator")
+    return f"not in this session's tool list: Bash; admitted shell forms ({rule}): " \
+        + ("; ".join(forms) if forms else "none")
 
 
 # -- the form ----------------------------------------------------------------------------
@@ -131,9 +138,15 @@ def test_a_shell_refusal_names_every_admitted_command_form():
     entries = ["read", "command:moxi sessions read", "command:moxi turns report"]
     reason = denied(call("Bash", {"command": "/opt/moxi turns report 'found'"},
                          entries=entries))
-    assert reason == ("not in this session's tool list: Bash; admitted shell forms: "
-                      "read (cat, head, tail, wc, cut); command:moxi sessions read; "
-                      "command:moxi turns report")
+    assert reason == shell_refusal(entries)
+    assert "plain pipelines only" in reason and "not an executable path" in reason
+    assert "no redirection" in reason and "use only '|'" in reason
+    assert "never ';'" in reason
+
+
+def test_a_shell_refusal_with_no_shell_entry_says_none_are_admitted():
+    assert denied(call("Bash", {"command": "pwd"}, entries=["edit"])) == \
+        shell_refusal(["edit"])
 
 
 # -- the judge ---------------------------------------------------------------------------

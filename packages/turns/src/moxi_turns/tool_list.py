@@ -361,7 +361,7 @@ def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bo
 
 
 def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
-    """A shell refusal that names each shell form the list admits."""
+    """A shell refusal that names its plain-pipeline rule and admitted forms."""
     forms = []
     for entry in entries:
         kind = entry_kind(entry)
@@ -371,7 +371,11 @@ def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
             forms.append("search (" + ", ".join(SEARCH_COMMANDS) + ")")
         elif kind == "command":
             forms.append(entry)
-    return f"{REFUSAL.format(tool=tool)}; admitted shell forms: " + "; ".join(forms)
+    rule = ("plain pipelines only: start each command with the bare words shown, not "
+            "an executable path; use only '|' between commands, never ';', with no "
+            "redirection, substitution, comment, or background operator")
+    return (f"{REFUSAL.format(tool=tool)}; admitted shell forms ({rule}): "
+            + ("; ".join(forms) if forms else "none"))
 
 
 # -- the judge ---------------------------------------------------------------------------
