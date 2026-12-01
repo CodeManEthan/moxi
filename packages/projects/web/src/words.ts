@@ -7,14 +7,8 @@
 import type { Times } from "/m/ui/client.js";
 
 /** Line one's fact for the newest activity: `last active 19:09`, `last active Fri 22:10`. */
-export function lastActive(at: number, now: number, clock: Times): string {
-  return `last active ${clock.near(at, { now, words: true })}`;
-}
-
-/** The day of `at` against `now`: `today`, `yesterday`, `tomorrow`, a weekday within six
- * days either side (`Fri`), else its date (`Oct 10`). */
-export function dayWord(at: number, now: number, clock: Times): string {
-  return clock.date(at, { now, words: true });
+export function lastActive(at: number, now: number, times: Times): string {
+  return `last active ${times.near(at, { now, words: true })}`;
 }
 
 /** Whether `home` is a Windows path: a drive letter, or a `\\` start. */

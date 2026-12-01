@@ -5,8 +5,10 @@
 - Every time projects shows now follows the core time zone and clock settings:
   `moxi projects show`'s `created` line (`2026-11-08 7:33 PM` or `2026-11-08 19:33`,
   where it printed the stored UTC stamp; `--json` keeps the stamp) and the page's
-  `last active` and `not used since` words, which ui's shared formatter writes. projects
-  needs moxi 0.1.12 or later, and its page moxi-ui 0.2.9 or later.
+  `last active` and `not used since` words, which ui's shared formatter writes. A page
+  time in another year now shows its year: `last active 2025-10-10 08:52` and `not used
+  since 2025-10-10`, where it read `Oct 10 08:52` and `Oct 10`. projects needs moxi
+  0.1.12 or later, and its page moxi-ui 0.2.9 or later.
 - The doctor's `notes root` row, given while notes is not installed and some project
   keeps a notes root, is now `off` where it was `ok`, and says so in a field of its own:
   `moxi doctor --json` writes `"needs": "notes"` on it. Its words are unchanged, and it

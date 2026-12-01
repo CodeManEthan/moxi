@@ -7,7 +7,7 @@ import type { Times } from "/m/ui/client.js";
 import { claimedBelow, inOrder, partText } from "./claims.ts";
 import type { Report } from "./facts.ts";
 import type { Listed } from "./feed.ts";
-import { dayWord, homeForm, kindWord, lastActive } from "./words.ts";
+import { homeForm, kindWord, lastActive } from "./words.ts";
 
 /** Line two's heavy words for a root that is not a directory. */
 export const MISSING = "Its folder doesn't exist";
@@ -31,7 +31,7 @@ export interface ListFacts {
   /** Epoch seconds now, for the day words. */
   now: number;
   /** The formatter a time is worded by: ui's `times` on the page. */
-  clock: Times;
+  times: Times;
 }
 
 /** One project's row: its attributes, its act and what orders it. */
@@ -125,12 +125,12 @@ const joined = (texts: string[]): string | null => (texts.length === 0 ? null : 
  * a missing folder the other heavy parts come after the fix, in the text's colour.
  */
 export function projectRow(project: Listed, facts: ListFacts): ProjectRow {
-  const { reports, home, open, now, clock } = facts;
+  const { reports, home, open, now, times } = facts;
   const kind = kindWord(project.kind);
   const root = homeForm(project.root, home);
   const at = newestAt(reports, project.key);
   let fact: string | null = null;
-  if (at !== null) fact = lastActive(at, now, clock);
+  if (at !== null) fact = lastActive(at, now, times);
   else if (saysUnused(reports)) fact = NOT_USED;
 
   const missing = project.exists === false;
@@ -288,7 +288,7 @@ export interface ListView {
  * fold. Twelve or fewer: no field, no filter, no fold.
  */
 export function listView(projects: readonly Listed[], facts: ListFacts, ask: ListAsk): ListView {
-  const { reports, home, open, now, clock } = facts;
+  const { reports, home, open, now, times } = facts;
   const all = projects.map((project) => ({ project, row: projectRow(project, facts) }));
   const long = projects.length > LONG_PAST;
   const kindsHeld = [...new Set(projects.map((project) => project.kind))].sort(byKey);
@@ -313,7 +313,7 @@ export function listView(projects: readonly Listed[], facts: ListFacts, ask: Lis
   if (earlier.length > 0) {
     const newest = earlier[0].at;
     earlierLine = newest === null ? projectsWord(earlier.length)
-      : `${projectsWord(earlier.length)} not used since ${dayWord(newest, now, clock)}`;
+      : `${projectsWord(earlier.length)} not used since ${times.date(newest, { now, words: true })}`;
   }
   const narrowed = kind !== null || find !== "";
   return {

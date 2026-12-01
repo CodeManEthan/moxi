@@ -29,7 +29,7 @@ const report = (order, projects, extra = {}) => {
   return read.report;
 };
 const row = (project, reports = [], over = {}) =>
-  projectRow(project, { home: HOME, reports, open: null, now: NOW, clock: UTC, ...over });
+  projectRow(project, { home: HOME, reports, open: null, now: NOW, times: UTC, ...over });
 const running = (claims) => ({ text: "", count: { one: "running", many: "running" }, claims });
 const recent = (claims) => ({ text: "", count: { one: "active recently", many: "active recently" }, claims });
 
