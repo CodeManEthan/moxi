@@ -47,7 +47,7 @@ def times_page(ui_times, ui_contexts):
 
     yield open_
     for page in opened:
-        ui_times.check(page)
+        page_kit.check_times(ui_times, page)
 
 
 @pytest.fixture

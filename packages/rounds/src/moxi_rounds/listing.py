@@ -390,7 +390,8 @@ def _wait_lines(rows: Sequence, now: str) -> list[str]:
     for row in rows:
         body = row.body
         lines += [f"  {row.round} {row.id}: {body.get('text')}",
-                  f"    {waits.origin_line(body)}   age: {age(body.get('at'), now)}"]
+                  f"    {waits.origin_line(body, format_times=True)}   "
+                  f"age: {age(body.get('at'), now)}"]
         if waits.is_misfiled(body):
             lines.append(f"    {waits.AGENTS_WORK}   record: {body['misfiled']}")
         lines.append(f"    once done: {waits.mark_line(row.round, row.id)}")
