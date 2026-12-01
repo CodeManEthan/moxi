@@ -2,6 +2,11 @@
 
 ## 0.1.2 (unreleased)
 
+- `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
+  --json`; it says whether the slot's one home pane runs its starting shell or has died.
+  An unnamed start now skips a free or ended slot whose home pane runs another program.
+  Named starts are unchanged.
+
 - The times slots shows follow the core's time settings (`time.zone`, `time.clock`)
   through `moxi.times`: `list`'s and `show`'s hold, last launch, end and creation, and a
   hold's "until" in refusals and launch notices, to the second. The registry and

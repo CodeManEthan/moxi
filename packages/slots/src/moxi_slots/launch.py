@@ -17,12 +17,12 @@ The rule: no slots call kills a live run pane. `respawn` refuses a live one
 (`live-pane`), and `respawn-pane` runs without `-k`: a session ends through its own exit.
 
 The rule for a start that names no slot and may create one: it takes the lowest
-registered slot with no session running that it may use (free or ended and launchable,
-or missing with no hold but the caller's), making a missing one's session again, and
-makes a new number only when no registered slot takes it, and only while the registry
-holds fewer slots than `max_slots` allows (else `no-free-slot`, naming the setting). A
-remade slot keeps its number, so the cap never stops it, and gets a new run window,
-since its old pane went with its session.
+registered slot with no session running that it may use (free or ended, launchable, and
+with its home pane running its shell; or missing with no hold but the caller's), making
+a missing one's session again, and makes a new number only when no registered slot
+takes it, and only while the registry holds fewer slots than `max_slots` allows (else
+`no-free-slot`, naming the setting). A remade slot keeps its number, so the cap never
+stops it, and gets a new run window, since its old pane went with its session.
 
 Each placement is a new run: it records a fresh run token and the server's id in the
 slot's last launch, and sets the run window's ended hook for that token (see `runs`).
@@ -84,9 +84,9 @@ def _taken(found: Slot, number: int, hold: str | None, *, occupied: str) -> None
 
 def _takes(found: Slot, hold: str | None, *, create: bool) -> bool:
     """Whether a start that names no slot may take registered slot `found`: one that is
-    launchable for `hold`, or, with `create`, a missing one whose hold is absent or
-    `hold`'s, which the start makes again."""
-    if launchable(found.state, found.hold, hold):
+    launchable for `hold` and whose home pane runs its shell, or, with `create`, a
+    missing one whose hold is absent or `hold`'s, which the start makes again."""
+    if found.home_runs_shell and launchable(found.state, found.hold, hold):
         return True
     return create and found.state == MISSING and (found.hold is None
                                                    or found.hold.holder == hold)
@@ -193,12 +193,12 @@ def start(slot: int | str | None, argv: Sequence[str], *, env: Mapping[str, str]
     return once it has started, or has not.
 
     `slot=None, create=True`: the lowest registered slot that takes the launch, either
-    launchable or missing with no hold but the caller's (made again, keeping its name,
-    hold and last launch, with a new run window); a new number only when none does, and
-    only under `max_slots` (else refused `no-free-slot`); `Placed.made_new` says a new
-    number was made.
-    `slot=None` alone: the lowest launchable slot, else refused `no-free-slot`; it never
-    makes a session, so it skips missing slots. A number
+    launchable with its home pane running its shell, or missing with no hold but the
+    caller's (made again, keeping its name, hold and last launch, with a new run window);
+    a new number only when none does, and only under `max_slots` (else refused
+    `no-free-slot`); `Placed.made_new` says a new number was made.
+    `slot=None` alone: the lowest launchable slot whose home pane runs its shell, else
+    refused `no-free-slot`; it never makes a session, so it skips missing slots. A number
     or name: that slot only, never created here; refused `no-slot`, `missing`,
     `occupied` (holder: the last launch's label and meta) or `held` (holder: the hold's
     holder and until). `create=True` with a named slot is a usage error: create it
