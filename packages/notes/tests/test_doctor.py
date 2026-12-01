@@ -265,6 +265,7 @@ def test_topics_is_off_without_projects(monkeypatch):
     no_projects(monkeypatch)
     row = rows()["topics"]
     assert row.state == "off" and row.fix == "moxi install projects"
+    assert row.needs == "projects"
 
 
 def test_topics_warns_on_a_missing_dir_and_on_a_git_inside():
@@ -272,7 +273,7 @@ def test_topics_warns_on_a_missing_dir_and_on_a_git_inside():
         code, out, err = moxi_cmd("projects", "add", key, "--kind", "topic", "--create")
         assert code == 0, out + err
     row = rows()["topics"]
-    assert row.state == "ok" and "2 topics" in row.detail
+    assert row.state == "ok" and "2 topics" in row.detail and row.needs is None
     topics = home() / "notes" / "topics"
     (topics / "baking" / ".git").mkdir()
     row = rows()["topics"]

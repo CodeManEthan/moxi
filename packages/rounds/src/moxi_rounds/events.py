@@ -84,12 +84,14 @@ TYPES = _types(
     # brought here from another log also says the record it was there (`moved_from`),
     # what it held up in the round it left (`held`), what a parked one waits for
     # (`until`), the keys that were `retired` from it and every answer `prepared` for
-    # it, each with who recorded it there and when. A question that came up in
-    # a build names that build's `builder`, whom the asker asked it for.
+    # it, each with who recorded it there and when. It also keeps a mark that the
+    # operator answered it (`answered`) or replied in a way that may answer it
+    # (`replied`), and the pointers to the messages that put it (`put`). A question
+    # that came up in a build names that build's `builder`, whom the asker asked it for.
     EventType("question.asked",
               ("id", "text", "from", "blocks", "state", "asked_by", "asked_at", "record",
                "options", "prepared", "until", "retired", "moved_from", "held",
-               "builder"),
+               "builder", "answered", "replied", "put"),
               required=("id", "text", "from", "blocks", "state", "asked_by", "asked_at")),
     # A question changed by something that is no ruling: its state or what it holds
     # up, with who changed it and the operator's pointer when the change needs one;
@@ -101,6 +103,19 @@ TYPES = _types(
               ("id", "state", "blocks", "until", "by", "record", "options",
                "retired", "prepared", "moved_to"),
               required=("id",)),
+    # The operator's answer to a question reached it and an agent is to word it: the
+    # question's `id`, the pointer to the operator's words (`record`), the `words`
+    # themselves when no message carries them, and who was `told` to word it, or None
+    # for nobody. The question stays open until the ruling that words it.
+    EventType("question.answered", ("id", "record", "words", "told"),
+              required=("id", "record")),
+    # The operator replied to a message that put several questions, so the reply may
+    # answer this one: its `id`, the pointer to the reply (`record`) and who was
+    # `told` to pair it. The question stays in the operator's list.
+    EventType("question.replied", ("id", "record", "told"), required=("id", "record")),
+    # A message put a question already recorded to the user: the question's `id` and
+    # the pointer to the message (`record`). The question changes in no other way.
+    EventType("question.put", ("id", "record"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
     # round it stands for, the stages it comes after, and its slices.
     EventType("stage.declared",
@@ -123,26 +138,38 @@ TYPES = _types(
     # and its `steps`, and is the whole of the move. The operator's credit of a
     # fast-forward names the build by its commission's line (`build`) and holds the
     # head it credits (`head`). A ruling of a decision the lead settled names the
-    # settlement's line, `settlement`, which it replaces. A ruling
+    # settlement's line, `settlement`, which it replaces. An answer that an earlier
+    # ruling gives names that ruling, `answered_by`, as `C<n>`, `S<n>` or
+    # `<round>:C<n>`. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
-    # earlier one back in `revokes`; the earlier ruling's line is never changed.
+    # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
+    # holds the operator's words, and the ask they answered, as whoever heard them
+    # wrote them down.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement"),
+               "settlement", "answered_by", "said"),
               required=("id", "record", "kind")),
-    # Rulings of this log were put in front of the operator: their ids, and the pointer
-    # to where the operator was shown them.
+    # An old event kept so logs that recorded it still load. Nothing writes one now.
     EventType("ruling.shown", ("ids", "record"), required=("ids", "record")),
     # A build began: its stage, repo, branch, the commit it was cut from, the branch it
     # is headed for, its worktree and scratch folder, its builder, the go pointer, the
     # machine that made its folders (`host`) and the id their markers carry (`build`),
     # and each private file it copied into the worktree (`brought`: `path`, `from`,
-    # `sha256`), written only when it copied one.
+    # `sha256`), written only when it copied one. `started_in` is the session the
+    # commission ran in, `{harness, session, act, sole}` as a claim records them,
+    # written only when turns found one.
     EventType("build.commissioned",
               ("stage", "repo", "branch", "base", "target", "worktree", "scratch",
-               "builder", "record", "host", "build", "brought")),
+               "builder", "record", "host", "build", "brought", "started_in")),
+    # A worker claimed a build: the stage, the build's id (`build`), the `role` it
+    # works in, the `harness` and `session` turns found above the command (both None
+    # where it found none), the act's id (`act`) and the agents gate's answer at the
+    # act (`sole`: no subagent of the session was busy, by a complete list).
+    EventType("build.claimed",
+              ("stage", "build", "role", "harness", "session", "act", "sole"),
+              required=("stage", "build", "role", "act")),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at
     # its time limit), its duration and the file its output went to. A check by CI's
@@ -153,23 +180,35 @@ TYPES = _types(
     # the free memory read then and the need it met (`available_mib`, `need_mib`). A run
     # on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
+    # `first_commit_at` is when the build's first commit past its base was committed,
+    # written where git gave it.
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pushed", "candidate", "batch", "check_lock", "available_mib",
-               "need_mib", "lane", "lane_host", "lane_check_lock")),
+               "need_mib", "lane", "lane_host", "lane_check_lock", "first_commit_at")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
     # entry's `matrix` patterns and `pick` job, and the packages that job picked), the
     # whole reading, and the remote and CI's own ref the tip was pushed to (`pushed`). A
     # queue member's read, which the lander writes, also names the candidate commit, the
-    # batch, the run ids and the failures excused as the target's own.
+    # batch, the run ids and the failures excused as the target's own. A carried landing
+    # also names `carried`: the head it was carried onto (`onto`), the merge (`commit`)
+    # and, where `ci.local` ran at that merge, its exit code (`local`).
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
-               "workflows", "reading", "pushed", "candidate", "batch", "run", "excused")),
+               "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",
+               "carried")),
+    # The agent of an act (a claim, or a commission's `started_in`) was settled: the
+    # act's id and the agent whose own record held the act's call result, its id as
+    # that record names it, None for the session's main loop.
+    EventType("act.agent", ("act", "agent"), required=("act",)),
     # A finding or a waiting item moved to a new state.
     EventType("finding.marked", ("id", "state", "commits", "record")),
     EventType("wait.marked", ("id", "state", "commits", "record")),
+    # The lead marked a waiting item agents' work, filed wrongly as the operator's: its
+    # key (`id`) and the pointer to where the lead wrote why. The item stays open.
+    EventType("wait.misfiled", ("id", "record"), required=("id", "record")),
     # The lead settled a minor decision that is not the operator's to rule: its key
     # (`id`), what was chosen of it (`accept` or `reject`), the pointer, and `by`, the
     # role, `lead`. It is never the operator's ruling.
@@ -186,8 +225,9 @@ TYPES = _types(
     EventType("finish.action",
               ("stage", "tip", "id", "kind", "state", "landing", "target_before",
                "kept")),
-    # A build's finish completed at this tip.
-    EventType("finish.done", ("stage", "tip")),
+    # A build's finish completed at this tip; `first_commit_at` is when the build's first
+    # commit past its base was committed, written where git gave it.
+    EventType("finish.done", ("stage", "tip", "first_commit_at")),
     # A finish at this tip left one thing behind: `what` it is (`worktree`, `scratch`
     # or `branch`), `where` (the folder, or the branch's name) and `why`, in the words
     # the finish said it with.
@@ -207,9 +247,11 @@ TYPES = _types(
               required=("stage", "batch")),
     # A member landed in its batch, at its landing commit, with the failures its
     # candidate's run had that were the target's own (`excused`); `left_late` when it
-    # left, or joined again, after the candidate reached the target.
+    # left, or joined again, after the candidate reached the target. A carried landing
+    # names `carried`: the head it was carried onto (`onto`), the merge (`commit`) and
+    # the candidate whose run was read (`candidate`).
     EventType("queue.landed", ("stage", "tip", "batch", "landing", "excused",
-                               "left_late"),
+                               "left_late", "carried"),
               required=("stage", "batch")),
     # A member was sent back: a conflict with an earlier member (`blocker`), a commit
     # hook's or the publishing scan's refusal, or a new failure in its batch's CI run.

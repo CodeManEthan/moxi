@@ -21,8 +21,7 @@ from moxi_dev import temp
 from moxi_dev.temp import FENCED_ENV, TEMP_ENV, TEMPROOT_ENV
 from moxi_dev.testing import DURATIONS_ENV
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="the fake machine is a Linux one")
+LINUX = sys.platform.startswith("linux")
 
 
 class FakeMachine:
@@ -207,16 +206,29 @@ def test_a_basetemp_run_is_left_to_pytest(pytester, machine, top_level_run):
     assert base.is_dir()                               # nothing of pytest's removed
 
 
+def test_a_shared_basetemp_stops_before_pytest_deletes_it(pytester, machine,
+                                                          top_level_run):
+    sentinel = machine.system / "another-run" / "sentinel"
+    sentinel.parent.mkdir()
+    sentinel.write_text("still here")
+    pytester.makepyfile(test_one="def test_one():\n    pass\n")
+    result = top_level_run(f"--basetemp={machine.system}")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert f"--basetemp {machine.system} is the shared temp root" in result.stderr.str()
+    assert sentinel.read_text() == "still here"
+
+
 # --- nested runs -------------------------------------------------------------------------
 
 NESTED_TESTS = '''
+import os
 from pathlib import Path
 from moxi_dev import testing
 
 def test_short_dirs_go_in_the_outer_tests(fence):
-    assert Path(fence.short).parent == Path(OUTER)
+    assert os.path.samefile(Path(fence.short).parent, Path(OUTER))
     with testing.short_dir() as where:
-        assert where.parent == Path(fence.short)
+        assert os.path.samefile(where.parent, Path(fence.short))
 '''
 
 
@@ -292,6 +304,7 @@ def _ram_or_skip(lines: list[str]) -> None:
 
 
 @pytest.mark.live
+@pytest.mark.skipif(not LINUX, reason="uses Linux's live RAM temp root")
 def test_live_a_ram_run_uses_shm_and_leaves_nothing(pytester):
     child = _live_child(pytester, "ram")
     basetemp, process_dir, lines = _read_dirs(child)
@@ -304,6 +317,7 @@ def test_live_a_ram_run_uses_shm_and_leaves_nothing(pytester):
 
 
 @pytest.mark.live
+@pytest.mark.skipif(not LINUX, reason="uses Linux's live RAM temp root")
 def test_live_a_killed_run_is_swept_by_the_next(pytester):
     child = _live_child(pytester, "ram", hang=True)
     try:
@@ -324,6 +338,7 @@ def test_live_a_killed_run_is_swept_by_the_next(pytester):
 
 
 @pytest.mark.live
+@pytest.mark.skipif(not LINUX, reason="uses Linux's live disk temp root")
 def test_live_a_disk_runs_short_dirs_are_in_var_tmp_and_go(pytester):
     child = _live_child(pytester, "disk")
     _, process_dir, lines = _read_dirs(child)

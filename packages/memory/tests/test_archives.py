@@ -382,6 +382,20 @@ def test_a_waiting_source_whose_file_is_gone_stops_waiting_once_its_root_answers
     assert recorded()[str(arch / "claude")].answered
 
 
+def test_a_waiting_source_whose_harness_leaves_config_stops_waiting_at_the_next_walk(
+        arch):
+    in_archive(arch, ONE, "words kept in the archive")
+    run()
+    forget_writers()
+    with T.archive_tests(never_answer=True):
+        run("rebuild")
+        assert [w.harness for w in waiting()] == ["claude"]
+        run(config=config(harnesses=["codex", "opencode"]))
+    assert waiting() == []
+    assert "waiting" not in index_row().detail
+    assert "wait on a folder" not in search_row()[1]
+
+
 def test_a_compressed_rollout_keeps_no_writer_never_waits_and_is_never_a_hit(arch):
     from test_connector import search as chat_search
 

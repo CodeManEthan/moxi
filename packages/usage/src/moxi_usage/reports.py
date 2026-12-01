@@ -75,7 +75,7 @@ from typing import TYPE_CHECKING, Any
 
 from moxi_sessions.api import UNKNOWN
 
-from . import cost
+from . import cost, harnesses
 from .cost import Sums
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ if TYPE_CHECKING:
 
 KINDS = ("daily", "monthly", "sessions", "models", "projects", "session", "terms",
          "requests", "status")
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = harnesses.SESSIONS
 
 #: The model a request names: the one asked for, else the one that answered.
 MODEL_SQL = "COALESCE(r.model, r.response_model)"
@@ -1089,40 +1089,116 @@ def reader_calls(harness: str, session_id: str, *, agent: str = "main",
     reader. Raises `moxi.store.StoreTooNew` for an index a newer usage wrote. One read,
     nothing written."""
     from . import store
-    from .thresholds import Call
 
     if not session_id or not readable(env):
         return None
     conn = store.connect(env=env, create=False)
     try:
-        cursor = conn.cursor()
-        cursor.row_factory = None
-        files = cursor.execute(
-            f"SELECT f.id FROM files f WHERE {_SESSION_SQL} = ? AND {_AGENT_SQL} = ?"
-            " AND f.harness = ? ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
-            (session_id, agent, harness)).fetchall()
-        if not files:
-            return None
-        calls = []
-        seen: set[int] = set()
-        for (file_id,) in files:
-            for key, context, read, written, one_hour, model, sidechain in cursor.execute(
-                    "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
-                    " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
-                    " FROM requests r"
-                    " WHERE r.file_id = ? AND r.synthetic = 0 ORDER BY r.seq, r.key",
-                    (file_id,)).fetchall():
-                if key in seen or agent == "main" and sidechain:
-                    continue
-                seen.add(key)
-                if not context or context < 0:
-                    continue
-                five_minutes = (written - one_hour
-                                if written is not None and one_hour is not None else None)
-                calls.append(Call(context, read, five_minutes, one_hour, model or None))
-        return calls
+        return _reader_calls(conn, harness, session_id, agent)
     finally:
         conn.close()
+
+
+def _reader_calls(conn: sqlite3.Connection, harness: str, session_id: str,
+                  agent: str) -> list | None:
+    """`reader_calls` over an open index."""
+    files = _reader_files(conn, [(harness, session_id)], agent).get((harness, session_id))
+    return None if not files else _file_calls(conn, files, agent)
+
+
+#: Session ids `_reader_files` asks for in one query, well under SQLite's least bound on
+#: a statement's parameters.
+_FILES_CHUNK = 400
+
+
+def _reader_files(conn: sqlite3.Connection, keys: Iterable[tuple[str, str]],
+                  agent: str) -> dict[tuple[str, str], list[int]]:
+    """The ids of the files of `agent`'s reader in each `(harness, session id)` of
+    `keys`, in their first request's order; a key the index holds no such file of is
+    left out. The files table is read once for every key (in chunks of `_FILES_CHUNK`
+    session ids), not once a key: the session and agent are worked out per file, so a
+    read scans the whole table."""
+    wanted = set(keys)
+    ids = list(dict.fromkeys(session_id for _, session_id in wanted))
+    out: dict[tuple[str, str], list[int]] = {}
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    for start in range(0, len(ids), _FILES_CHUNK):
+        chunk = ids[start:start + _FILES_CHUNK]
+        marks = ", ".join("?" * len(chunk))
+        for file_id, session_id, harness in cursor.execute(
+                f"SELECT f.id, {_SESSION_SQL}, f.harness FROM files f"
+                f" WHERE {_AGENT_SQL} = ? AND {_SESSION_SQL} IN ({marks})"
+                " ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
+                (agent, *chunk)).fetchall():
+            if (harness, session_id) in wanted:
+                out.setdefault((harness, session_id), []).append(file_id)
+    return out
+
+
+def _file_calls(conn: sqlite3.Connection, files: Iterable[int], agent: str) -> list:
+    """The calls of `files`, one reader's files in order, as `reader_calls` gives them."""
+    from .thresholds import Call
+
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    calls = []
+    seen: set[int] = set()
+    for file_id in files:
+        for key, context, read, written, one_hour, model, sidechain in cursor.execute(
+                "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
+                " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
+                " FROM requests r"
+                " WHERE r.file_id = ? AND r.synthetic = 0 ORDER BY r.seq, r.key",
+                (file_id,)).fetchall():
+            if key in seen or agent == "main" and sidechain:
+                continue
+            seen.add(key)
+            if not context or context < 0:
+                continue
+            five_minutes = (written - one_hour
+                            if written is not None and one_hour is not None else None)
+            calls.append(Call(context, read, five_minutes, one_hour, model or None))
+    return calls
+
+
+def session_points(keys: Iterable[tuple[str, str]], *,
+                   env: Mapping[str, str] | None = None, table: Table | None = None,
+                   ) -> dict[tuple[str, str], Any]:
+    """Each `(harness, session id)` of `keys`'s main reader's live restart point
+    (`moxi_usage.thresholds.point` over `reader_calls`' calls), from the index as it is:
+    one connection, one read of the files table for every key, one read of each key's
+    calls, no pass, and nothing written. A key is None when the index holds no main
+    file of that session; every key is None when there is no index or it is at another
+    version. `table` is the model table the points are priced with; left out, the table
+    in effect, read once. Raises `moxi.store.StoreTooNew` for an index a newer usage
+    wrote."""
+    from . import store, thresholds
+
+    wanted = list(dict.fromkeys(keys))
+    out: dict[tuple[str, str], Any] = dict.fromkeys(wanted)
+    if not wanted or not readable(env):
+        return out
+    if table is None:
+        from moxi.config import ConfigError
+
+        from . import models
+
+        try:
+            table = models.table(env)
+        except ConfigError:
+            table = None            # each point says why, as the route's does
+    conn = store.connect(env=env, create=False)
+    try:
+        held = _reader_files(conn, [key for key in wanted if key[1]], "main")
+        for key in wanted:
+            files = held.get(key)
+            if files:
+                out[key] = thresholds.point(thresholds.fold(_file_calls(conn, files, "main")),
+                                            table=table, env=env)
+    finally:
+        conn.close()
+    return out
 
 
 def session(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,

@@ -1,7 +1,8 @@
-"""comms' interfaces 2, 3 and 4: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 5: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
-plus the teller (all below), so a module for which comms is optional loads comms with
-`interface=3` or `interface=4` to tell an older comms without them.
+plus granted senders and the teller (all below). Interface 5 adds the configured queue
+owner and the teller's owner route, so a module for which comms is optional loads the
+interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -12,7 +13,8 @@ outside comms.
 
 * `send(sender, to, text, *, posture, ...)` sends one message and returns a
   `SendResult`. `check(...)`, with the same arguments, runs every check and posts
-  nothing (`moxi comms send --check`).
+  nothing (`moxi comms send --check`). Both take `ask`, `asks` and `on`, the questions
+  the message puts to the user (`moxi comms send --ask`, `--asks`, `--on`).
 * `send_as(module, name, to, text, *, expires, interrupt)` sends under a send-only name
   reserved for `module`, from that module's own code, outside every session. Given a
   name a program registered, it is refused `not-reserved`.
@@ -58,6 +60,48 @@ roster lists it.
   `can_send`, `reason`, one of `SCOPED_REASONS` when it can't, and `why` in words).
 * Both reads open comms' store read-only and never ask the daemon, so a listener can ask
   at each prompt.
+
+**Granted senders (interface 4).** A granted sender is a name comms forms for one launch,
+the way it forms a scoped sender's name, which sends to one recipient. It is not a
+scoped sender: no module declares its word, and it is not a send-only name in `reserved`.
+
+* `grant_sender(recipient, word, launch, *, unclaimed_s)` records the grant and returns
+  its id. For the recipient `builder@acme` and the word `subconscious` the name is
+  `builder-subconscious@acme`. `unclaimed_s` is how long, in seconds, the grant may stay
+  unclaimed. The id is not a credential. Raises `ValueError` for a recipient that is not
+  a comms name, a word that is not one, a launch that names nothing, or a bound that is
+  not a duration of zero or more. Raises `GrantConflict` (`grant-conflict`) when a live
+  session holds the name, the name is a send-only name, a module declares `word` as a
+  scoped word, or an unrevoked grant holds the name. `holders` names which, and the
+  message names them. Nothing is written on a refusal. While the grant is unrevoked, no
+  session binds the name, no program registers it and nobody mails it.
+* `claim(grant_id)` answers the grant's first claim only. It returns a `Claim`
+  (`grant_id`, `credential`, `name`, `recipient`). The credential is minted for that
+  claim and handed back once; comms stores only its hash, and `repr` leaves the
+  credential out. A second claim, an unknown id, a revoked grant, or a grant still
+  unclaimed past `unclaimed_s` raises `GrantRefused` (`grant-refused`). The late one
+  is revoked, which frees the name. Raises `ValueError` when `grant_id` is not a
+  string.
+* `deliver(claim, invocation, text)` posts one message from the granted sender to
+  its recipient and returns a `Delivery` (`outcome`, `reason`, `message_id`). The
+  message carries `[no reply]` and is handed to the recipient at once; `invocation`
+  goes with that hand-in as `report`, and is not part of the message text. The
+  outcome is posted when the daemon accepted it, a refusal when nothing was posted
+  (a revoked grant, a wrong credential, a claim aimed at anyone but the recipient,
+  or the daemon's own refusal), or unknown when the post left this process and no
+  answer came back, in which case it may have been posted. Raises `ValueError` when
+  `claim` is not a `Claim`, or `invocation` or `text` is not a string, or
+  `invocation` is empty. The group `moxi.turns.report_routes` carries this post:
+  its `session` entry is `moxi_comms.grants:ROUTE`, whose `claim(grant)` answers one
+  string and whose `deliver(claim, invocation, text)` answers None when posted, else
+  the reason, a post with no answer included.
+* `revoke_grant(grant_id)` revokes that grant and frees its name. An unknown id, an
+  empty string, and a grant already revoked do nothing; an empty string does not
+  open the store. Raises `ValueError` when `grant_id` is not a string. The daemon's
+  start, the reconcile of send-only names, and the doctor revoke a grant on their
+  own when its claiming process is gone, its launch has ended, or it stayed
+  unclaimed past the bound it was given. A launch the launcher does not list is
+  left as it is.
 * `delivered_messages(text)` reads a text a session was handed (a delivered digest, with
   whatever its harness put around it) back into the messages comms framed in it: one
   `DeliveredMessage` (`message_id`, and `start` and `end`, where it runs in the text,
@@ -92,16 +136,18 @@ the caller gives. Each try is recorded before its send and its outcome after, in
 JSON-lines file per module in comms' state directory (`STATE/comms/told/<module>.jsonl`),
 so a send goes at most once per try. A send comms couldn't take because it couldn't be
 reached (`offline`, `cache-unread`: `RETRIED`) is tried again until `bound_s` after the
-key's first line; every other refusal, an error and comms' `unknown` end the send.
+key's first line. A sender exception recorded as `error` is retried under the same key;
+every other refusal and comms' `unknown` end the send.
 
-* `tell(module, name, key, to, text, *, to_live_agents, to_directors, split, expires,
+* `tell(module, name, key, to, text, *, to_live_agents, to_directors, to_queue_owner, split, expires,
   interrupt, bound_s, hold_s, retry_reserved, keep_days, fields, why_nobody, dry_run)`
   tells `key` once and returns its `Told`; a key already recorded (and kept) sends
   nothing and returns its record with `already_told`. `key` is a tuple of one or more
   non-empty strings (a bare string is one segment), at most 512 characters together. The
-  recipients are `to`, then every live agent holding a session (`to_live_agents`), then
+  recipients are the configured queue owner (`to_queue_owner`), `to`, then every live agent holding a session (`to_live_agents`), then
   `policy_directors()` (`to_directors`), each once as comms qualifies a name, read at the
-  first try that can read them and kept; `split` sends to each alone. `hold_s` keeps the
+  first try that can read them and kept. The owner is sent alone with no expiry; the
+  remaining recipients share one send unless `split` sends each alone. `hold_s` keeps the
   call trying (waits of 2 s, doubling, up to 60 s), and a hold equal to `bound_s` ends
   what is left before it returns. `retry_reserved` also tries again after
   `name-reserved`. `keep_days` is how long the key is remembered after its last line.
@@ -187,6 +233,7 @@ from .. import machine_line as _machine_line
 from .. import paths as _paths
 from .. import ring as _ring
 from .. import reserved as _reserved_mod
+from .. import grants as _grants
 from .. import scoped as _scoped
 from .. import sending as _sending
 from .. import teller as _teller
@@ -205,8 +252,8 @@ from ..ring import RINGING_STATES, Ringing
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2, 3 and 4).
-INTERFACE = 4
+#: The newest interface this module is (it offers 2 through 5).
+INTERFACE = 5
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -232,7 +279,7 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
          audience=None, held: bool = False, cap=None, no_cap: bool = False,
          timeout_s: float = 30.0, standing: bool = False,
          new_name: bool = False, interrupt: bool = False,
-         expires=None) -> SendResult:
+         expires=None, ask=(), asks=(), on=None) -> SendResult:
     """Send `text` to `to` as `sender`, with every check `moxi comms send` makes.
 
     `to` is a name, a comma-separated list of names, or a sequence of names. With `to`
@@ -242,7 +289,14 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     reply, or the operator). `cap` is a whole number of replies. `standing` and
     `new_name` are the verb's `--standing` and `--new-name`. `interrupt` is
     `--interrupt`. `expires` is `--expires`: a duration (`30m`, `6h`, `3d`), `never`, a
-    whole number of seconds, or None for the config's default. `timeout_s` is seconds,
+    whole number of seconds, or None for the config's default. `ask` (sentences), `asks`
+    (refs of recorded questions) and `on` (a round or a project) are `--ask`, `--asks`
+    and `--on`: the questions this message puts to the user, recorded by the module that
+    answers `moxi.comms.asks`; with `on` None they go to the project of this process's
+    working folder. Refused `asks-off` when no module records questions, `asks-refused`
+    when it refuses them, and `asks-required` for a message to a person that wants an
+    answer (`posture` once, open or optional) and names none, where its target keeps
+    questions. A post whose questions weren't recorded is `sent` with `exit_code` 1. `timeout_s` is seconds,
     passed to every daemon call, to the claim socket and to the record's busy timeout.
 
     The result says whether it posted (`message_id`), and a post either commits or does
@@ -251,25 +305,26 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, check=False)
+                expires=expires, ask=ask, asks=asks, on=on, check=False)
 
 
 def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = False,
           audience=None, held: bool = False, cap=None, no_cap: bool = False,
           timeout_s: float = 30.0, standing: bool = False,
           new_name: bool = False, interrupt: bool = False,
-          expires=None) -> SendResult:
+          expires=None, ask=(), asks=(), on=None) -> SendResult:
     """`send`'s every check, stopping before the post: outcome `would-send`, with the
     recipients and notes the post would have, or the refusal the send would give.
     Posts, nudges and records nothing."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, check=True)
+                expires=expires, ask=ask, asks=asks, on=on, check=True)
 
 
 def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_cap,
-         deadline, standing, new_name, interrupt, expires, check) -> SendResult:
+         deadline, standing, new_name, interrupt, expires, ask, asks, on,
+         check) -> SendResult:
     if not isinstance(sender, Sender):
         raise TypeError(f"sender must be an api.Sender, not {type(sender).__name__}")
     if expires is not None:
@@ -281,6 +336,8 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
                            audience=audience, new=bool(new), held=bool(held),
                            standing=bool(standing), new_name=bool(new_name),
                            interrupt=bool(interrupt), expires=expires,
+                           ask=_texts(ask, "ask"), asks=_texts(asks, "asks"),
+                           on=None if on is None else str(on),
                            check=check, reply_to=None, message_id=None)
     tags = None
     if to is None:
@@ -299,6 +356,21 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
         return _sending.run(ctx, args, tags=tags)
     finally:
         ctx.close()
+
+
+def _texts(value, name: str) -> list:
+    """`ask` or `asks` as a list of strings: one string, or a sequence of them."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    try:
+        items = list(value)
+    except TypeError:
+        raise TypeError(f"{name} takes a string or a sequence of strings") from None
+    if not all(isinstance(v, str) for v in items):
+        raise TypeError(f"{name} takes a string or a sequence of strings")
+    return items
 
 
 def send_as(module: str, name: str, to, text: str, *, expires=None,
@@ -378,7 +450,8 @@ Try = _teller.Try
 
 
 def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = False,
-         to_directors: bool = False, split: bool = False, expires=None,
+         to_directors: bool = False, to_queue_owner: bool = False,
+         split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
          why_nobody: str = "", dry_run: bool = False) -> Told:
@@ -387,10 +460,12 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     key's record.
 
     `to` is a name, a comma-separated string or a sequence of names (may be empty with
-    `to_live_agents` or `to_directors`). `split` gives each name its own send.
-    `expires` and `interrupt` go to every try. `offline` and `cache-unread` are tried
-    again until `bound_s` after the key's first line, `name-reserved` too with
-    `retry_reserved`; `hold_s` (at most `bound_s`) is how long this call keeps trying.
+    `to_live_agents`, `to_directors` or `to_queue_owner`). The queue owner gets a
+    non-expiring send of its own; `split` gives each remaining name its own send.
+    `expires` and `interrupt` go to every try. `offline`, `cache-unread` and a sender
+    exception recorded as `error` are tried again until `bound_s` after the key's first
+    line, `name-reserved` too with `retry_reserved`; `hold_s` (at most `bound_s`) is how
+    long this call keeps trying.
     `keep_days` (at least 1, and at least `bound_s`) is how long the key is remembered
     after its last line. `fields` is a JSON object kept on the record; `why_nobody` the
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
@@ -401,10 +476,16 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     process holds it; nothing is then written or sent. Once the key is recorded it
     raises nothing: what comms said is in the returned record."""
     return _teller.tell(module, name, key, to, text, to_live_agents=to_live_agents,
-                        to_directors=to_directors, split=split, expires=expires,
+                        to_directors=to_directors, to_queue_owner=to_queue_owner,
+                        split=split, expires=expires,
                         interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
                         fields=fields, why_nobody=why_nobody, dry_run=dry_run)
+
+
+def queue_owner() -> str:
+    """The configured queue notice owner, qualified, or an empty string."""
+    return _config.load().policy.queue_owner
 
 
 def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
@@ -515,6 +596,65 @@ def scoped_state(module: str, parent: str, *, word: str | None = None) -> Scoped
     for a word that is not one, and when `word` is None and `module` declares more than
     one word."""
     return _sending._scoped_state(str(module), str(parent), word, dict(os.environ))
+
+
+GrantError = _grants.GrantError
+GrantConflict = _grants.GrantConflict
+GrantRefused = _grants.GrantRefused
+GRANT_CONFLICT = _grants.GRANT_CONFLICT
+GRANT_REFUSED = _grants.GRANT_REFUSED
+Claim = _grants.Claim
+Delivery = _grants.Delivery
+
+
+def grant_sender(recipient: str, word: str, launch: str, *, unclaimed_s: float) -> str:
+    """Grant `recipient` a sender of `word` for the launch `launch`, and return the
+    grant's id.
+
+    The name is formed as a scoped sender's name is: `builder@acme` and `subconscious`
+    give `builder-subconscious@acme`. `unclaimed_s` is how long, in seconds, the grant
+    may stay unclaimed. The id is not a credential. Raises `ValueError` when
+    `recipient` is not a comms name, `word` is not a word, `launch` names nothing, or
+    `unclaimed_s` is not a duration of zero or more. Raises `GrantConflict` when a live
+    session holds the name, the name is a send-only name, a module declares `word` as a
+    scoped word, or an unrevoked grant holds the name.
+    """
+    return _grants.grant_sender(recipient, word, launch, unclaimed_s=unclaimed_s)
+
+
+def claim(grant_id: str) -> Claim:
+    """Claim the grant `grant_id` and return its credential, once.
+
+    A second claim, an unknown id, a revoked grant, or a grant still unclaimed past
+    the bound it was given raises `GrantRefused` and returns nothing. The late grant
+    is revoked. Raises `ValueError` when `grant_id` is not a string. The credential
+    is not stored and is left out of the result's `repr`.
+    """
+    return _grants.claim(grant_id)
+
+
+def deliver(claim: Claim, invocation: str, text: str) -> Delivery:
+    """Post one message from `claim` to its recipient.
+
+    Returns a `Delivery`. The outcome is posted, a refusal, or unknown when the
+    post may have landed and no answer came back. The message carries `[no reply]`
+    and the invocation id goes with the hand-in, not in the text. Raises `ValueError`
+    for a `claim` this function did not hand out, or an `invocation` or `text` that
+    is not a string, or an empty `invocation`.
+    """
+    return _grants.deliver(claim, invocation, text)
+
+
+def revoke_grant(grant_id: str) -> None:
+    """Revoke the grant `grant_id` and free its name.
+
+    An unknown id, an empty string, and a grant already revoked do nothing. An empty
+    string does not open the store. Raises `ValueError` when `grant_id` is not a
+    string. The daemon's start, the reconcile of send-only names, and the doctor
+    revoke a grant whose claiming process is gone, whose launch has ended, or which
+    stayed unclaimed past the bound it was given.
+    """
+    return _grants.revoke_grant(grant_id)
 
 
 def delete(sender: Sender, message_id, *, timeout_s: float = 30.0) -> DeleteResult:
@@ -1045,7 +1185,10 @@ def daemon_socket() -> Path:
 __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-    "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+    "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim", "Delivery",
+    "GrantError", "GrantConflict",
+    "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
+    "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
     "RINGING_STATES",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
@@ -1053,6 +1196,7 @@ __all__ = [
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
     "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
+    "queue_owner",
     "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",

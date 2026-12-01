@@ -76,10 +76,13 @@ said it, `who` being `you`, `agent` or null, `text` cut at 300 bytes; or null), 
 (`{at, text, truncated}`: the newest message of the whole session that its record marks
 as typed by a person, `text` cut at `TEXT_MAX` bytes; null where the session holds no
 such message, and for every Codex and OpenCode session, whose records carry no mark
-sessions reads; a reply, an injected message or one with no mark is never in it) and
+sessions reads; a reply, an injected message or one with no mark is never in it),
 `recent` (true for a
 session not started by a program that changed within the setting `list.recent_s` of
-`now`).
+`now`) and `project` (the key of the project that holds the row's folder, as
+`/api/projects` folds it, from one `for_paths` call per answer; null where the folder
+was not read or no project holds it, and on every row when projects is not installed,
+offers no interface 2 or can't answer, which does not refuse the read).
 
 *`/api/list`*: `now` (the time the answer was cut at), `today` (the server's local date,
 `YYYY-MM-DD`), `home` (the home folder of the account the page server runs as, so the
@@ -150,18 +153,23 @@ null for a harness with no command, and for one whose command must be run in the
 session's folder when that folder was not read), `prompts` (how many messages of the
 whole session have `writer` `person`, as a window's rows give it; null wherever the
 row's `prompt` is not read, so for every Codex and OpenCode session and a session a
-program started), `start_hooks` (the `hook` records before the session's first turn,
-oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+program started), `start_hooks` (the opening `hook` records, in Codex's first turn
+through its first model response, oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
 unknown}` as a window's hook row; `text` is marked `redact` and cut at `TEXT_MAX`; null
-for Codex and OpenCode, since hook records are read from Claude Code only, and when the
-transcript could not be read), and `today` and `home`, as the list's. The count and the start hooks are kept
-with the length of the transcript they were read to, so a read of an unchanged
-transcript reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
+for OpenCode, whose record does not mark hook results, and when the session record could
+not be read), and `today` and `home`, as the list's. The count and the start hooks are
+kept with the length of the session record they were read to, so a read of an unchanged
+record reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
 is working. An id that is not a main session's (a subagent's, a spawned Codex thread's,
 an unknown one) is refused.
 
 *`/api/folders`*: `folders` (`{folder, count, changed}`, newest change first, at most 200,
-`count` of both kinds) and `more`, how many folders were left off.
+`count` of both kinds) and `more`, how many folders were left off; `projects`
+(`{key, count, changed}` for every project that holds one of those folders, as
+`/api/projects` folds them, `count` and `changed` over its folders, newest change first)
+and `projects_detail`. `projects` is null when projects is not installed or offers no
+interface 2, and when it can't answer; `projects_detail` is then the sentence
+`/api/projects` gives for `off` or for `error`, else null. Neither refuses the read.
 
 *`/api/projects`* takes nothing and answers `now`, `today` and `home` as the list does,
 `recently_s` (the setting `list.recent_s` it was cut with), `state` and `detail`,
@@ -281,7 +289,7 @@ LIMIT_WINDOW = lb.Out("table", items={
 #: * `request`: `request_id`, `model`, `response_model`, `provider`, `service_tier`, the
 #:   token counts, `cost_usd`, `context_window`, `sidechain`, `synthetic`, `final`.
 #: * `limits`: `limit_id`, `limit_name`, `plan_type`, `windows`.
-#: * `hook` (Claude Code only): `event` (the hook event), `label` (the harness's name for
+#: * `hook`: `event` (the hook event), `label` (the harness's name for
 #:   the hook run: the event, the event and its matcher such as `PostToolUse:Bash`, or a
 #:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`
 #:   (what the hook added, or the refusal; cut at `TEXT_MAX` bytes), `text_bytes`,
@@ -367,6 +375,7 @@ HEADER = lb.Out("table", items={
 #: read ended: `start`, `limit` or null) and the records, oldest first.
 WINDOW = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "harness": _TEXT,
     "session": _TEXT,
     "agent": _MAYBE,
@@ -457,6 +466,7 @@ _ROW = {
     "activity": SAID,
     "prompt": MESSAGE,
     "recent": _BOOL,
+    "project": _MAYBE,
 }
 
 #: One session of a list (see the module's "A row").
@@ -478,6 +488,7 @@ _GROUPS = lb.Out("list", items=GROUP)
 #: `/api/list` (see the module).
 LIST = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "now": lb.Out("float"),
     "today": _TEXT,
     "home": _MAYBE_PATH,
@@ -546,6 +557,9 @@ WORK_DIRS = {
     "folders": lb.Out("list", items=lb.Out("table", items={
         "folder": _PATH, "count": _INT, "changed": _MAYBE_FLOAT})),
     "more": _INT,
+    "projects": lb.Out("list", nullable=True, items=lb.Out("table", items={
+        "key": _TEXT, "count": _INT, "changed": _MAYBE_FLOAT})),
+    "projects_detail": _MAYBE,
 }
 
 #: `/api/projects` (see the module).

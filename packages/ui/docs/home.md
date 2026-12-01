@@ -1,6 +1,8 @@
 # A module on Home
 
-Home is the shell's first page, at `/m/ui/`. It has one main spot and, under it, a list of
+Home is the shell's first page, at `/m/ui/`. `/m/ui/box/resume/<id>`,
+`/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` open the same page, and the main piece
+reads which one. Home has one main spot and, under it, a list of
 rows: one line per module that has something to say right now. A module gets onto Home by
 announcing a component for it; the shell names no module.
 
@@ -164,3 +166,5 @@ each with its fix to copy, the way to the full list on the modules view, and `Ch
 again`. On the phone it shows the counts and each check's module and name, and no text
 of the check's own. Each path in the name that starts a word, or follows `:` or `=`, with
 `/` or `~` is cut to its last folder name; a path in another form is sent as it is.
+Each kept row also carries `needs`, the part an `off` row is about while it is not
+installed (`projects`, `ui[gateway]`), or null; a value not in that form is kept as null.

@@ -59,14 +59,16 @@ other, so its row says when the stage reads as skipped.
   then ready until the build has work, which is when git reads it `building` or
   `merged`, and done from then on, and once the build is finished. It is read from
   what `Asked.seen` says of the stage's build.
-- `check` of a stage: done once the newest run of the repo's check passed at the
-  build's tip, with the argv the check gives now (`checking.passes`), or, where the
-  repo declares `ci`, once CI's form of the gate is met there apart from the target
-  (`ci.why_not`), and once the build is finished. Where neither is met in a repo with
-  `ci`, `Step.owes` says what each still owes. Until then it waits for the build to have work and for its
-  worktree to be clean. It is read from what `Asked.seen` says of the stage's build;
-  where that is not given the step waits on a read of git. A stage whose repo declares
-  no check has no `check` step, where `Asked.seen` says so.
+- `check` of a stage: done with no open finding once the newest run of the repo's check
+  passed at the build's tip, with the argv the check gives now (`checking.passes`), or,
+  where the repo declares `ci`, once CI's form of the gate is met there apart from the
+  target (`ci.why_not`), and once the build is finished. A report that leaves a finding
+  open after a run makes the check wait for its settlement. Where neither check form is
+  met in a repo with `ci`, `Step.owes` says what each still owes. Until then it waits for
+  the build to have work and for its worktree to be clean. It is read from what
+  `Asked.seen` says of the stage's build; where that is not given the step waits on a
+  read of git. A stage whose repo declares no check has no `check` step, where
+  `Asked.seen` says so.
 
 - `verify-build` of a stage: done once the build's verification counts at its tip
   (`findings.why_not_counted`): its newest build verdict is `publishable` and every
@@ -190,14 +192,19 @@ class Seen:
     when that could not be read; `tree`, the worktree as `finish` reads it: None where
     it no longer exists, else `clean`, `changed` (a tracked change or an untracked path)
     or `elsewhere` (made on another machine); `check_on` and `land`, the repo's settings
-    of those names; `has_generated_files`, whether the repo names `generated_files`; `actions`, the repo's finish actions, each with its `id`; `shares`, a
-    `builds.Share` for each build it shares commits with; `ratify`, the project's
+    of those names; `has_generated_files`, whether the repo names `generated_files`;
+    `actions`, the repo's finish actions, each with its `id`; `shares`, a `builds.Share`
+    for each build it shares commits with; `ratify`, the project's
     setting of that name; `design`, what `commission` refuses on while `design.md`
     holds other bytes than its current version was frozen from (`versions.unchanged`),
     None when it holds the same or that was not read; `private`, each private file of
     the repo some commit finish would bring holds (`private_files.held`);
-    `problem`, what kept the build from being read, in which case nothing else is
-    known. What was read for the round's own steps is kept under no stage (`None`),
+    `first_commit_at`, when the build's first commit past its base was committed;
+    `head_at`, when `head` was; and `check_from_at`, when the first commit after the
+    newest check run at an older tip was committed, each as the log writes a time and
+    None where git did not give it (`checking.first_commit_at`); `problem`, what kept
+    the build from being read, in which case nothing else is known. What was read for
+    the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
     state: str | None = None
@@ -223,6 +230,9 @@ class Seen:
     ratify: str = "majors"
     design: Unmet | None = None
     private: tuple = ()
+    first_commit_at: str | None = None
+    head_at: str | None = None
+    check_from_at: str | None = None
     problem: Unmet | None = None
 
 
@@ -449,6 +459,11 @@ def _check(state: states.State, about: Asked) -> Step:
                          about.name)
     if seen.problem is not None:
         return Step(CHECK, WAITING, stage=stage, waits=(seen.problem,))
+    build = builds.current(state, stage)
+    finding_waits = (() if build is None else
+                     checking.finding_waits(state, build, name=about.name))
+    if finding_waits:
+        return Step(CHECK, WAITING, stage=stage, waits=finding_waits)
     # Read at the head: the tip, or the build's head once its branch is gone, which is
     # where a finish reads it.
     # In a queue project the newest run passing with the full check's argv meets it too.
@@ -730,7 +745,7 @@ def answer(name: str, question: states.Question) -> str:
     `name`: the operator chooses a key where the question offers options, and says a
     sentence where it offers none. Everything that prints the command for a question asks
     here, so the line is one that runs once its placeholders are filled."""
-    how = "--chose K" if question.options else "--text TEXT"
+    how = "--chose K" if question.options else "--text TEXT --said SAID"
     return f"moxi rounds rule {name} {question.id} {how} --record PTR"
 
 
