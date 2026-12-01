@@ -132,9 +132,10 @@ only-include = ["CHANGELOG.md", "LICENSE", "README.md", "conftest.py",
 # `moxi-dev check` runs the same, plus a tier test whose `touches` glob matches a
 # changed path; `moxi-dev check --full` runs every tier but live. Run one by hand with
 # `pytest -m <tier>` (a live test also needs MOXI_TEST_LIVE=1).
-# Under `-n`, a worker with nothing left takes queued tests from a busy one: the browser
-# files sit together in the collection, so xdist's default first share would hand most
-# of them to one worker to run one after another.
+# Under `-n`, the browser tests run in the groups tests/conftest.py deals them into, each
+# on one worker, and every other test goes to whichever worker is free: the browser files
+# sit together in the collection, so xdist's default first share would hand most of them
+# to one worker to run one after another.
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not browser and not slow and not build and not live' --dist worksteal"
+addopts = "-m 'not browser and not slow and not build and not live' --dist loadgroup"

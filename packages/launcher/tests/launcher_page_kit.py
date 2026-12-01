@@ -90,6 +90,18 @@ def first_on_path(bin_dir: Path) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def for_the_test(shell: Any) -> Iterator[Any]:
+    """`shell`, stopped with its page servers when the block ends. `ui_shells` stops the
+    shells it started only when the module ends, so a function-scoped fixture yields its
+    shell from this block: a shell made for each test would otherwise stay up through the
+    module's later tests, on every worker the module's tests reach."""
+    try:
+        yield shell
+    finally:
+        shell.stop()
+
+
 # --- the launch log under the shell's home ------------------------------------------------
 
 

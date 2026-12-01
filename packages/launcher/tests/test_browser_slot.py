@@ -64,7 +64,7 @@ def lone(ui_shells, tmp_path):
     turns = kit.FakeTurns(tmp_path / "fake-turns")
     with kit.first_on_path(harness.bin):
         shell = ui_shells(**turns.options())
-    with kit.own_slots(shell):
+    with kit.for_the_test(shell), kit.own_slots(shell):
         yield shell, harness
 
 

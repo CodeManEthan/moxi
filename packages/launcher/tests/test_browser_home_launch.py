@@ -87,8 +87,9 @@ def lone(ui_shells, module_fake, tmp_path):
     harness = kit.Harness(tmp_path / "fake-harness")
     with kit.first_on_path(harness.bin):
         shell = ui_shells(**module_fake.options())
-    kit.fresh_place(shell)
-    return shell, harness
+    with kit.for_the_test(shell):
+        kit.fresh_place(shell)
+        yield shell, harness
 
 
 def said(piece, line: str):

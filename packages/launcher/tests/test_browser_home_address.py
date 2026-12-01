@@ -61,11 +61,11 @@ def module_fake(tmp_path_factory):
 @pytest.fixture
 def shell(ui_shells, module_fake, on_path):
     module_fake.script(placed=3, slots=kit.free(3))
-    shell = ui_shells(**module_fake.options())
-    file = presets.path(env=shell.env)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(SEATS)
-    return shell
+    with kit.for_the_test(ui_shells(**module_fake.options())) as shell:
+        file = presets.path(env=shell.env)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(SEATS)
+        yield shell
 
 
 @pytest.fixture

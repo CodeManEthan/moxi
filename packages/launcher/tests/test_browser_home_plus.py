@@ -58,7 +58,8 @@ def module_fake(tmp_path_factory):
 @pytest.fixture
 def shell(ui_shells, module_fake, on_path):
     module_fake.script(placed=3, slots=kit.free(3))
-    return ui_shells(**module_fake.options())
+    with kit.for_the_test(ui_shells(**module_fake.options())) as shell:
+        yield shell
 
 
 @pytest.fixture

@@ -57,13 +57,14 @@ def module_fake(tmp_path_factory):
 def shell(ui_shells, module_fake, on_path):
     """A shell with the project `proj-a` among the places."""
     module_fake.script(placed=2, slots=kit.free(2, 3))
-    shell = ui_shells(**module_fake.options())
-    root = Path(shell.env["HOME"]) / "work" / "proj-a"
-    root.mkdir(parents=True, exist_ok=True)
-    done = shell.moxi("projects", "add", "proj-a", "--root", str(root))
-    assert done.returncode == 0, done.stdout + done.stderr
-    kit.place(shell, "place-project", cwd=str(root), project_key="proj-a", at="2001-01-01T09:00:00.000000Z")
-    return shell
+    with kit.for_the_test(ui_shells(**module_fake.options())) as shell:
+        root = Path(shell.env["HOME"]) / "work" / "proj-a"
+        root.mkdir(parents=True, exist_ok=True)
+        done = shell.moxi("projects", "add", "proj-a", "--root", str(root))
+        assert done.returncode == 0, done.stdout + done.stderr
+        kit.place(shell, "place-project", cwd=str(root), project_key="proj-a",
+                  at="2001-01-01T09:00:00.000000Z")
+        yield shell
 
 
 @pytest.fixture
