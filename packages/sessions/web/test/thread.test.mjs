@@ -110,6 +110,8 @@ test("usage's words leave out what usage does not say", () => {
   assert.equal(usagePath("claude", "x"), "api/session?session=x&harness=claude");
   assert.deepEqual(parseUsage({ total: { cost: 1.5 }, context: { tokens: 5, window: 10 } }),
                    { cost: 1.5, tokens: 5, window: 10, resume: null });
+  assert.deepEqual(parseUsage({ total: { requests: 0, cost: 0 }, context: null }),
+                   { cost: null, tokens: null, window: null, resume: null });
   assert.deepEqual(parseUsage({ total: { cost: null }, context: null }), { cost: null, tokens: null, window: null, resume: null });
   assert.deepEqual(parseUsage({ total: { cost: 1 }, context: { tokens: 5, window: 10, resume: {
     dollars: 3.25, write: "1h", model: "model-2", reason: null } } }).resume, { dollars: 3.25, write: "1h", model: "model-2" });

@@ -90,6 +90,9 @@ class Job:
     launch_s: float
     flight_s: float
     failed: str | None = None
+    #: The parent's recent turns for a fresh child that asks for them, oldest first,
+    #: each a `(prompt, answer)` pair or a mapping with `prompt` and `answer`.
+    recent_turns: tuple = ()
 
     @property
     def name(self) -> str:
@@ -133,6 +136,9 @@ def read_job(invocation: str, env: Mapping[str, str] | None = None) -> Job:
     path = job_path(invocation, env)
     raw = json.loads(path.read_text(encoding="utf-8"))
     path.unlink(missing_ok=True)
+    if isinstance(raw.get("recent_turns"), list):
+        raw["recent_turns"] = tuple(
+            tuple(t) if isinstance(t, list) else t for t in raw["recent_turns"])
     return Job(**raw)
 
 
@@ -368,6 +374,103 @@ def _duty(turns: Any, job: Job, grant: str | None) -> dict[str, str]:
     return {str(turns.REPORT_ENV): duty.stamp()}
 
 
+def context_text(job: Job) -> str:
+    """A fresh child's context: nothing, the firing prompt, or the recent turns (each
+    prompt and answer, oldest first) followed by the firing prompt."""
+    settings = job.child
+    kind = str(settings.get("context") or "none")
+    if kind == "prompt":
+        return job.prompt
+    if kind == "recent-turns":
+        parts: list[str] = []
+        for turn in recent_turns(job):
+            if isinstance(turn, Mapping):
+                prompt, answer = turn.get("prompt"), turn.get("answer")
+            elif isinstance(turn, (list, tuple)) and len(turn) >= 2:
+                prompt, answer = turn[0], turn[1]
+            else:
+                continue
+            if prompt:
+                parts.append(f"Person: {prompt}")
+            if answer:
+                parts.append(f"Agent: {answer}")
+        if job.prompt:
+            parts.append(f"Person: {job.prompt}")
+        return "\n\n".join(parts)
+    return ""
+
+
+def recent_turns(job: Job) -> tuple:
+    """The recent turns this child requested, sliced from the shared session read."""
+    if str(job.child.get("context") or "none") != "recent-turns":
+        return ()
+    count = int(job.child.get("context_turns") or 3)
+    return tuple(job.recent_turns or ())[-count:]
+
+
+def first_turn(job: Job, brief: str) -> str:
+    """A fresh child's first turn: its context ahead of its brief, under its heading."""
+    context = context_text(job)
+    if not context:
+        return brief
+    return f"Context from the session that started you:\n{context}\n\n{brief}"
+
+
+def launch_subagent(job: Job, brief: str, *, turns: Any) -> Launched:
+    """Launch the fired child as a subagent in its parent's session: turns' fork request
+    named for the child, a fresh subagent when the child starts fresh, its round's
+    answer checked by the parent's endpoint before it returns. Raises `LaunchFailed`."""
+    if turns is None:
+        raise LaunchFailed("turns can't be loaded, so no subagent can run")
+    settings = job.child
+    report = settings.get("report") or {}
+    session_obj = turns.find(session_id=job.parent)
+    if session_obj is None:
+        raise LaunchFailed("the parent session is gone, so no subagent can run")
+    try:
+        spec = None
+        if report.get("to") == "parent":
+            spec = {"invocation": job.invocation, "child": job.name,
+                    "fields": list(report.get("fields") or ()),
+                    "references": list(report.get("references") or ()),
+                    "tries": int(report.get("tries") or 1),
+                    "nothing_found": str(report.get("nothing_found") or ""),
+                    "deliver_nothing_found": bool(report.get("deliver_nothing_found")),
+                    "cwd": job.cwd}
+        fresh = str(settings.get("start") or "fork") == "fresh"
+        text = first_turn(job, brief) if fresh else brief
+        bound = float(settings.get("hold_cap_s") or settings.get("hold_s") or 120)
+        from . import tool_limit
+
+        entries = tool_limit.entries(children.tool_rows(settings),
+                                     tool_limit.column("claude"))
+        rows = settings.get("rows") or {}
+        model = str(rows.get("model") or "") if fresh else ""
+        delivery = session_obj.fork(text, by=BY, name=job.name, fresh=fresh, report=spec,
+                                    round_timeout_s=bound,
+                                    tools=tuple(entries) if entries else (),
+                                    model=model or None)
+        try:
+            session_obj.launched(job.invocation, delivery.id)
+        except Exception:  # noqa: BLE001 -- the fork runs; its end is told by its check
+            log.info("firing.subagent-launched-tell-failed invocation=%s", job.invocation)
+        ended = delivery.wait_ended(bound + job.launch_s)
+        if ended is None:
+            raise LaunchFailed(
+                f"the subagent did not end within {bound + job.launch_s:g} s")
+        outcome = type(ended).__name__
+        if outcome == "Lost":
+            raise LaunchFailed(str(getattr(ended, "reason", None) or "the subagent was lost"))
+        if outcome == "Refused":
+            raise LaunchFailed(str(getattr(ended, "reason", None)
+                                   or "the subagent was refused"))
+        return Launched(str(delivery.id), None)
+    finally:
+        closer = getattr(session_obj, "close", None)
+        if closer is not None:
+            closer()
+
+
 def _end_failed_launch(result: Any, grant: str | None, turns: Any, comms: Any) -> None:
     """End a failed launch that left a process, or revoke its unused grant."""
     row = None
@@ -386,22 +489,28 @@ def _end_failed_launch(result: Any, grant: str | None, turns: Any, comms: Any) -
 
 
 def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
-                 start: Callable[..., Any] | None = None) -> Launched:
-    """Launch the fired child: a fork of the parent session into a slot, its first turn
-    `brief`. A child that reports to its parent through comms is granted its sender
+                 start: Callable[..., Any] | None = None,
+                 fresh_launch: Callable[..., Any] | None = None) -> Launched:
+    """Launch the fired child into a slot, its first turn `brief` (a fresh child's
+    context ahead of it). A fork copies its parent; a fresh child is a launch of its
+    own, on the harness its preset names or its parent's, whose row's kind reads
+    `child`. A child that reports to its parent through comms is granted its sender
     first, for the new launch's request id; the grant goes in turns' report duty with
     the firing's invocation, which the launch stamps on the child. Its row records
     `child_of`, `child` and `lifetime`. Raises `LaunchFailed` with the reason, the grant
-    revoked, when anything refuses. `start` stands in for `fork.start`."""
+    revoked, when anything refuses. `start` stands in for `fork.start`, `fresh_launch`
+    for `api.launch`."""
     from . import api, fork
 
     settings = job.child
     route = str(settings.get("route") or "session")
     target = str((settings.get("target") or ["slot"])[0])
-    if settings.get("start", "fork") != "fork" or route != "session" or target != "slot":
-        raise LaunchFailed(f"this launcher launches a child as a fork into a slot, not "
-                           f"start {settings.get('start')}, route {route}, target "
-                           f"{target}")
+    start_kind = str(settings.get("start") or "fork")
+    if route == "subagent":
+        return launch_subagent(job, brief, turns=_turns(turns))
+    if route != "session" or target != "slot" or start_kind not in ("fork", "fresh"):
+        raise LaunchFailed(f"this launcher launches a child into a slot, not "
+                           f"start {start_kind}, route {route}, target {target}")
     with contextlib.closing(store.connect(create=False)) as conn:
         parent_row = store.get(conn, job.parent_request)
     if parent_row is None:
@@ -420,8 +529,17 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
             session_name=children.session_name(
                 job.name, str(parent_row.values.get("name") or "")),
             rows=rows, stamps=stamps)
-        result, _ = (start or fork.start)(job.parent, target=target, request_id=request_id,
-                                          child=mark, brief=brief)
+        if start_kind == "fresh":
+            typed = {**rows, "harness": str(rows.get("harness") or parent_row.harness),
+                     "target": target, "cwd": job.cwd, "name": mark.session_name,
+                     "brief": first_turn(job, brief)}
+            request = api.LaunchRequest(typed=typed, cwd=job.cwd,
+                                        request_id=request_id, child=mark)
+            result = (fresh_launch or api.launch)(request)
+        else:
+            result, _ = (start or fork.start)(job.parent, target=target,
+                                              request_id=request_id, child=mark,
+                                              brief=brief)
     except Exception as exc:  # noqa: BLE001 -- every refusal fails this one launch
         _revoke(grant, comms)
         raise LaunchFailed(str(exc) or type(exc).__name__) from exc
@@ -496,7 +614,8 @@ def fire(invocation: str, *, turns: Any = None,
                             if k not in ("preset", "origin")},
                            str(job.child.get("origin") or children.USER))
     facts = children.BriefFacts(prompt=job.prompt, session=job.parent, harness=job.harness,
-                                cwd=job.cwd, child=job.name)
+                                cwd=job.cwd, child=job.name,
+                                recent_turns=recent_turns(job))
     brief = children.build_brief(child, facts)
     if brief.outcome == children.DECLINED:
         _end_word(turns, job, DECLINED, None, deadline=deadline, clock=clock, sleep=sleep)
@@ -527,6 +646,61 @@ def fire(invocation: str, *, turns: Any = None,
     return 0
 
 
+def fire_one(name: str, *, prompt: str = "",
+             env: Mapping[str, str] | None = None) -> str:
+    """Fire one of this session's children by name (`moxi launcher child NAME`): mint
+    its invocation, register it with this session's endpoint, and start its firing.
+    Returns the invocation id. Raises `ValueError` with the reason when this process
+    runs in no launched session, the child is not on for it, or turns can't register
+    it."""
+    from . import listeners
+
+    whole = dict(os.environ if env is None else env)
+    request_id = whole.get(listeners.REQUEST_ENV)
+    if not request_id:
+        raise ValueError("this process runs in no launched session")
+    with contextlib.closing(store.connect(create=False)) as conn:
+        row = store.get(conn, request_id)
+    if row is None:
+        raise ValueError("this session's launch is not in the launch log")
+    found = [c for c in (row.values.get("children") or [])
+             if isinstance(c, Mapping) and (c.get("preset") == name or c.get("name") == name)]
+    if not found:
+        raise ValueError(f"child {name!r} is not on for this session")
+    child = found[0]
+    turns = _turns(None)
+    if turns is None:
+        raise ValueError("turns can't be loaded")
+    session_obj = turns.find(pid=os.getpid())
+    if session_obj is None or not session_obj.session_id:
+        raise ValueError("this process runs in no session turns can reach")
+    invocation = uuid.uuid4().hex
+    flight_s = 10.0
+    try:
+        flight_s = float(turns.report_flight_s(whole))
+    except Exception:  # noqa: BLE001 -- turns' default stands in
+        pass
+    launch_s = flight_s + 90.0
+    child_name = str(child.get("name") or child.get("preset") or name)
+    try:
+        session_obj.register_invocation(
+            invocation, child_name, hold="none",
+            lifetime=str(child.get("lifetime") or "until-report"),
+            delivery=str(child.get("delivery") or "while-running"),
+            late_report=str(child.get("late_report") or "at-once"),
+            launch_s=launch_s)
+    finally:
+        closer = getattr(session_obj, "close", None)
+        if closer is not None:
+            closer()
+    job = Job(invocation=invocation, parent=str(session_obj.session_id),
+              parent_request=row.request_id, harness=row.harness,
+              cwd=str(row.cwd), prompt=prompt, child=dict(child),
+              launch_s=launch_s, flight_s=flight_s)
+    start(job, env=whole)
+    return invocation
+
+
 def end(request_id: str) -> int:
     """`moxi launcher end-child REQUEST_ID`: end one child launch (`end_child`). 0 when
     it ended or had nothing to end; 1 when no child launch has the id."""
@@ -541,6 +715,7 @@ def end(request_id: str) -> int:
 
 __all__ = ["BY", "DECLINED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
            "STEP_S", "duty_of", "end", "end_child", "end_orphaned_children", "fire",
-           "job_path", "launch_child", "orphaned_children",
+           "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
+           "orphaned_children",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
            "tell", "write_job"]
