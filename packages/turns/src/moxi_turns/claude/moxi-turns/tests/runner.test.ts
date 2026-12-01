@@ -432,7 +432,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.6' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.7' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -886,7 +886,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     await sessionStart($)
     expect(w.stateWrites).toContainEqual({ key: 'session', value: RECORD })
     // A fresh start has nothing kept yet, so its session report names no path.
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.6' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.7' })
   })
 
   test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
@@ -909,7 +909,7 @@ describe('the session record: the transcript path kept across a reload', () => {
     const w = world(on)
     w.keptSession = RECORD
     await attached($, w)
-    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.6', transcript_path: '/p/S-1.jsonl' })
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.7', transcript_path: '/p/S-1.jsonl' })
     expect(readies(w)).toEqual([])
   })
 

@@ -2,6 +2,8 @@
 
 ## 0.2.11 (unreleased)
 
+- Claude's runner is 0.3.7 so installing this release replaces the 0.3.6 cache with
+  the runner that enforces launch run limits.
 - Claude's runner polls long context asks in requests below the mod API's 30-second HTTP
   limit, so a held prompt keeps its full configured bound and receives the context that
   ends the hold. An ask the runner abandons is cancelled when its id is known and expires
