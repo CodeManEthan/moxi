@@ -7,12 +7,14 @@ folder; the memory reading is injected."""
 from __future__ import annotations
 
 import sys
-import threading
+import time
 from pathlib import Path
 
+import pytest
 from moxi import proc
 from test_check_run_ends import POSIX, command, ident, leftover, signalled
 from test_check_slots import hold
+from test_lane_check import free_when
 
 from moxi_rounds import check_line, checking, ci, queue_ci
 
@@ -21,27 +23,42 @@ VALUES = {"round": "queue/proj-a", "stage": "b7", "repo": "proj-a"}
 
 
 def local_ci(tmp_path: Path, code: str, *, memory_mib: int | None = None,
-             at_once: int = 1, said: list | None = None) -> queue_ci.QueueCi:
-    """A `QueueCi` whose `ci.local` runs a script holding `code`."""
+             at_once: int = 1, say=None) -> queue_ci.QueueCi:
+    """A `QueueCi` whose `ci.local` runs a script holding `code`, saying its lines to
+    `say`."""
     script = tmp_path / "local.py"
     script.write_text(code, encoding="utf-8")
     found = ci.Declared(workflows=(), local=(PY, str(script)), local_timeout_s=60,
                         remote=None, status=(), ids=(), status_timeout_s=1,
                         local_memory_mib=memory_mib)
     return queue_ci.QueueCi(found, local_log=tmp_path / "local.log", at_once=at_once,
-                            say=None if said is None else said.append)
+                            say=say)
+
+
+@pytest.fixture(params=[0.0, 2.0], ids=["step-now", "step-slow"])
+def before_wait_s(request, monkeypatch):
+    """How long the local run's steps before its wait for a place take: a slow step
+    stands in for a loaded machine."""
+    if request.param:
+        real = checking.fill
+
+        def slow(*args, **kwargs):
+            time.sleep(request.param)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(checking, "fill", slow)
+    return request.param
 
 
 def test_the_local_run_goes_ahead_of_tickets_that_came_first_and_waits_for_a_place(
-        fenced, holder, tmp_path):
+        fenced, holder, tmp_path, before_wait_s):
     lock = checking.lock_file()
     held = holder(lock)
     earlier = check_line.take(lock, {**check_line.me(), "round": "proj-a/earlier",
                                      "stage": "B1", "step": "check"})
     said: list[str] = []
-    threading.Timer(1.0, held.stdin.close).start()
+    say = free_when(held, "waiting for the machine's check lock", said)
 
-    done = local_ci(tmp_path, "print('local ran')", said=said).local(tmp_path, VALUES)
+    done = local_ci(tmp_path, "print('local ran')", say=say).local(tmp_path, VALUES)
 
     assert done.exit_code == 0 and done.held == {"check_lock": 1}
     assert said[0] == (f"waiting for the machine's check lock, held by pid {held.own_pid}; "
@@ -63,13 +80,13 @@ def test_the_local_run_is_admitted_beside_a_check_by_its_own_memory_mib(
 
 
 def test_a_local_run_with_no_memory_mib_waits_until_it_would_be_alone(
-        fenced, holder, tmp_path, monkeypatch):
+        fenced, holder, tmp_path, monkeypatch, before_wait_s):
     held = hold(holder, 1, memory_mib=100)
     monkeypatch.setattr(check_line, "available_mib", lambda: 1_000_000)
     said: list[str] = []
-    threading.Timer(1.0, held.stdin.close).start()
+    say = free_when(held, "check lock 2 of 2 is free", said)
 
-    done = local_ci(tmp_path, "pass", at_once=2, said=said).local(tmp_path, VALUES)
+    done = local_ci(tmp_path, "pass", at_once=2, say=say).local(tmp_path, VALUES)
 
     assert done.held == {"check_lock": 1}
     assert said[0] == ("check lock 2 of 2 is free, but this check declares no memory_mib, "
