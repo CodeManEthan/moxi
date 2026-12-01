@@ -55,6 +55,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from moxi import files
 from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
 from moxi.terminal import TEST_RUN_PID_ENV
 
@@ -285,10 +286,8 @@ class TestShell:
         assert self.kept is not None
         rows = [{"fix": None, "needs": None, **row} for row in self.kept.get("rows", [])]
         at = self.kept.get("at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        path = self.state_dir("ui") / CHECKS_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"at": at, "rows": rows,
-                                    "error": self.kept.get("error")}), encoding="utf-8")
+        files.atomic_write(self.state_dir("ui") / CHECKS_FILE,
+                           json.dumps({"at": at, "rows": rows, "error": self.kept.get("error")}))
 
     def _ready_line(self) -> str:
         assert self._process is not None and self._process.stdout is not None
