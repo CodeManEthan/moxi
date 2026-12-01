@@ -5,6 +5,7 @@
 // a `Feed` reads a route with one of these checks as its `parse`.
 
 import { SHAPE } from "./feed.ts";
+import { setHarnessNames } from "./harness-names.ts";
 
 /** `{at, who, text}`: the newest thing said in a session's last turn, whoever said it.
  * The list draws no line from it. */
@@ -207,6 +208,7 @@ export function parseList(data: unknown): ListAnswer | null {
   if (!isList(data.harnesses)
       || !data.harnesses.every((row) => isTable(row) && isText(row.harness) && isNumber(row.count))) return null;
   if (!isList(data.groups) || !data.groups.every(isGroup) || !orNull(data.home, isText)) return null;
+  setHarnessNames(data.harness_names);
   return { ...(data as unknown as ListAnswer), home: (data.home ?? null) as string | null };
 }
 

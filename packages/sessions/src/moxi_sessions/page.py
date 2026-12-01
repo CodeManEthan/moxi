@@ -10,9 +10,12 @@
     GET  /api/session    one session of the list, opened
     GET  /api/folders    the folders the listed sessions ran in
     GET  /api/projects   the sessions folded into projects, and this week's folders that
-                         no project holds
+                        no project holds
+    GET  /api/shells     one session's background shells, including its subagents' or
+                        spawned threads' shells
 
-All are reads, and none writes anything. A session is named by `harness` and
+All are reads; only `/api/shells` writes, appending an ended Claude Code shell's tail
+to `shell-tails.jsonl` the first time it can be read. A session is named by `harness` and
 `session`, the harness's own id, which `find()` resolves under the harness's root as the
 page server's environment and sessions' config give it. `agent` names a Claude Code
 subagent, which shares its parent's session id. An OpenCode child session and a Codex
@@ -45,8 +48,9 @@ its reasons kept free of paths first.
 
 **The list.** The four list routes read through one catalog the page server keeps for
 its life (`moxi_sessions.catalog.shared()`), so what one request read the next reuses.
-They (and `/api/projects`) list main sessions only: a subagent is counted on its session's row. Their answers
-are stated here, once. `null` stands for a fact that was not read, never for zero or an
+They (and `/api/projects`) list main sessions only: a subagent is counted on its
+session's row. Their answers are stated here, once. `null` stands for a fact that was
+not read, never for zero or an
 empty text; a time is epoch seconds; each answer starts with `shape`.
 
 The filters, each optional, are the same on `/api/list` and `/api/more`: `harness`;
@@ -153,13 +157,13 @@ null for a harness with no command, and for one whose command must be run in the
 session's folder when that folder was not read), `prompts` (how many messages of the
 whole session have `writer` `person`, as a window's rows give it; null wherever the
 row's `prompt` is not read, so for every Codex and OpenCode session and a session a
-program started), `start_hooks` (the `hook` records before the session's first turn,
-oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+program started), `start_hooks` (the opening `hook` records, in Codex's first turn
+through its first model response, oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
 unknown}` as a window's hook row; `text` is marked `redact` and cut at `TEXT_MAX`; null
-for Codex and OpenCode, since hook records are read from Claude Code only, and when the
-transcript could not be read), and `today` and `home`, as the list's. The count and the start hooks are kept
-with the length of the transcript they were read to, so a read of an unchanged
-transcript reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
+for OpenCode, whose record does not mark hook results, and when the session record could
+not be read), and `today` and `home`, as the list's. The count and the start hooks are
+kept with the length of the session record they were read to, so a read of an unchanged
+record reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
 is working. An id that is not a main session's (a subagent's, a spawned Codex thread's,
 an unknown one) is refused.
 
@@ -221,6 +225,7 @@ from __future__ import annotations
 from moxi import modules
 
 from .lists import MAIN, PROGRAM
+from .shells import SHELLS_MAX
 from .shape import HARNESSES
 from .view import TEXT_MAX  # the most of one message's text an answer carries, in bytes
 
@@ -289,7 +294,7 @@ LIMIT_WINDOW = lb.Out("table", items={
 #: * `request`: `request_id`, `model`, `response_model`, `provider`, `service_tier`, the
 #:   token counts, `cost_usd`, `context_window`, `sidechain`, `synthetic`, `final`.
 #: * `limits`: `limit_id`, `limit_name`, `plan_type`, `windows`.
-#: * `hook` (Claude Code only): `event` (the hook event), `label` (the harness's name for
+#: * `hook`: `event` (the hook event), `label` (the harness's name for
 #:   the hook run: the event, the event and its matcher such as `PostToolUse:Bash`, or a
 #:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`
 #:   (what the hook added, or the refusal; cut at `TEXT_MAX` bytes), `text_bytes`,
@@ -375,6 +380,7 @@ HEADER = lb.Out("table", items={
 #: read ended: `start`, `limit` or null) and the records, oldest first.
 WINDOW = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "harness": _TEXT,
     "session": _TEXT,
     "agent": _MAYBE,
@@ -442,6 +448,29 @@ SUBAGENTS = {
     "unreadable_parts": lb.Out("list", items=UNREADABLE_PART),
 }
 
+#: One background shell, from the harness's own records. Agent-written command,
+#: description and output text are redacted on a marked route; a working directory is a
+#: path. An absent fact is null.
+SHELL = lb.Out("table", items={
+    "id": _TEXT,
+    "agent": _MAYBE,
+    "command": _MAYBE_SAYS,
+    "description": _MAYBE_SAYS,
+    "cwd": _MAYBE_PATH,
+    "started_at": _MAYBE_FLOAT,
+    "noted_at": _MAYBE_FLOAT,
+    "status": _TEXT,
+    "ended_at": _MAYBE_FLOAT,
+    "exit_code": _MAYBE_INT,
+    "tail": _MAYBE_SAYS,
+    "tail_cut": _BOOL,
+    "tail_at": _MAYBE_FLOAT,
+})
+
+#: `/api/shells`: at most `SHELLS_MAX` entries, and whether every source and entry was
+#: read.
+SHELLS = {"entries": lb.Out("list", items=SHELL), "complete": _BOOL}
+
 #: `{at, who, text}`: the newest thing said in a session, or null.
 SAID = lb.Out("table", nullable=True,
               items={"at": _MAYBE_FLOAT, "who": _MAYBE, "text": _SAYS})
@@ -488,6 +517,7 @@ _GROUPS = lb.Out("list", items=GROUP)
 #: `/api/list` (see the module).
 LIST = {
     "shape": _INT,
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "now": lb.Out("float"),
     "today": _TEXT,
     "home": _MAYBE_PATH,
@@ -612,6 +642,8 @@ MORE_QUERY = {
 }
 SESSION_QUERY = {"harness": _HARNESS, "session": _ID}
 WORK_DIRS_QUERY = dict(_FILTERS)
+SHELLS_QUERY = {"harness": _HARNESS, "session": _ID, "since": _SECONDS,
+                "until": _SECONDS}
 
 
 def _target(name: str) -> str:
@@ -648,6 +680,8 @@ PAGE = lb.Page(
         lb.Route("/api/folders", "read", _target("work_dirs"), query=WORK_DIRS_QUERY,
                  returns=WORK_DIRS),
         lb.Route("/api/projects", "read", _target("projects"), returns=PROJECT_FACTS),
+        lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
+                 returns=SHELLS),
     ),
 )
 
@@ -655,6 +689,7 @@ __all__ = ["AT", "BUDGET", "FIND_MAX", "WORK_DIRS", "WORK_DIRS_QUERY", "WORK_DIR
            "GROUP_MAX", "HEADER", "ID_MAX", "LIMIT_WINDOW", "LIST", "LIST_QUERY",
            "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "PAGE", "PLACE_MAX",
            "PROJECT_FACTS", "RECORD",
-           "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "START_HOOK",
+           "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "SHELL",
+           "SHELLS", "SHELLS_MAX", "SHELLS_QUERY", "START_HOOK",
            "SUBAGENT", "SUBAGENTS", "SUBAGENTS_QUERY", "TEXT_MAX", "TURNS_DEFAULT",
            "TURNS_MAX", "UNREADABLE_PART", "WINDOW", "WINDOW_QUERY"]

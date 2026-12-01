@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
 - Reads sessions at interface 8: delegates path-to-session mapping to `sessions.session_of`,
   records `held_in` on folder records and indexed rows/tails (schema 3), applies live-root
@@ -11,6 +11,35 @@
   memory`'s `folders` row, and its `ingest` timer's install question says that sessions
   that run no hooks, such as Cowork's, are searched only after a walk (the switch,
   `ingest.timer.enabled`, stays off by default).
+- Every time memory shows a person follows the core's time settings, `time.zone` and
+  `time.clock`: search's hit lines and its "rebuild running since" line, `status`, the
+  doctor's rows, the start lists and a recall's lines, as `2026-11-08 19:12` or
+  `2026-11-08 7:12 PM` in the setting's zone, where they were the process's local time in
+  24 hours. `clock.show` hands each to `moxi.times.moment`. `--json` and stored times
+  keep their form. memory now requires `moxi>=0.1.13`.
+- `moxi memory search --since` and the chat's `search_memory` `since` read a time back
+  through `moxi.times`, so a time memory or any Moxi command prints pastes back in either
+  clock: `2026-11-06 7:12 PM`, `2026-11-06 19:12`, `Nov 4 19:12`, `today 4:27 PM`, and a
+  day (`2026-11-06`, `Nov 5`, `today`) from its start. A time or day with no zone, and a
+  `datetime` with none handed to `search(since=...)`, is read in the zone of the time
+  setting, where it was the process's local time. A weekday with no date (`Wed 23:58`)
+  is refused with the fix to give the date. Ages, epoch seconds and ISO 8601 with a zone
+  read as before.
+- The chat recall's status row counts the recalls opened today from midnight in the zone
+  of the time setting, where it was the process's local midnight.
+- `search_memory`'s text part shows each hit's time in the zone and clock of the time
+  settings, as `moxi memory search` does, where it was the connector's local time in 24
+  hours. Each hit's `at` in the structured answer is ISO 8601 with the shown zone's
+  offset.
+- `moxi doctor memory`'s `links` row splits. Each link to a module that isn't installed
+  (comms, the launcher or notes) is an `off` row of its own, `<m> link`, with the same
+  words as before and `needs` naming the module, so a page that leaves out rows about
+  missing modules leaves it out too. The `links` row keeps the links that load, fail to
+  load, or reach an installed module without memory's interface, and is not given when
+  none of the three is installed. memory's floor on `moxi` rises to 0.1.10, the first
+  core whose rows take `needs`.
+- Setup names harnesses from the core harness table, including names added or changed in
+  Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The recall brief tells a child to send its multi-line report as one single-quoted
   argument and to leave apostrophes out of the report text.
@@ -233,6 +262,9 @@
   reindex kept without reading gets its rows' writers. A rebuild with a folder that
   didn't answer lists and reads that harness once more before it decides. The doctor's
   `index` row and the connector's `search` row count the sessions waiting.
+- After the upgrade that adds the `waiting` table, an older moxi-memory on the same
+  machine refuses the state store as newer than it knows. Installing the newer memory
+  again is the way back.
 - The rows with no writer are told apart in the doctor's `index` row and the `search`
   row: those a `moxi memory reindex` writes again, which alone get that advice, and those
   of compressed Codex rollouts, which sessions can't read, so no reindex gives them a

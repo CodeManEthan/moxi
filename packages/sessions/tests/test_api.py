@@ -34,9 +34,12 @@ def test_the_announcement_offers_interfaces_2_to_8():
     assert module.GATED == {} and module.INTERNAL_ENV == {}
 
 
-def test_the_announcement_declares_its_doctor_and_no_store():
+def test_the_announcement_declares_its_doctor_and_kept_tail_store():
     assert module.ANNOUNCES == 1
-    assert module.STORES == {}
+    assert module.STORES == {
+        "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
+                        "private": True, "retention": "8M", "rebuildable": False,
+                        "lazy": True}}
     assert module.DOCTOR == "moxi_sessions.doctor:rows"
     target, _, name = module.DOCTOR.partition(":")
     assert callable(getattr(importlib.import_module(target), name))

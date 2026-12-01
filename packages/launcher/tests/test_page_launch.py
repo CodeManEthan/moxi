@@ -599,8 +599,11 @@ def _has_other_value(harness: str, name: str) -> bool:
 
 EVERY_ROW = [(harness, name, layer)
              for harness in catalog.HARNESSES
+             if catalog.load(harness).launched_by != "person"
              for name in catalog.offered(harness, _every_module_but_projects)
-             if name not in ("harness", "project") and _has_other_value(harness, name)
+             if name not in ("harness", "project")
+             if name != catalog.EXTRA or catalog.passes_on(harness)
+             if _has_other_value(harness, name)
              for layer in ("defaults", "seat")
              if not (layer == "defaults" and name in presets.PER_SEAT)]
 
@@ -735,13 +738,13 @@ def _presets_names(module) -> set[str]:
             and isinstance(node.value, ast.Name) and node.value.id == "presets"}
 
 
-def test_the_presets_file_is_written_only_through_save_and_remove():
+def test_the_presets_file_is_written_only_through_the_preset_api():
     readers = {"read", "check", "layered", "harness_of", "Request", "Presets", "Preset",
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
                "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
-               "PresetChanged", "PLACE_ROWS"}
-    writers = {"save", "remove"}
+               "PresetChanged", "PLACE_ROWS", "ChildTable", "typed_child_values"}
+    writers = {"save", "remove", "save_child", "remove_child"}
     for module in (page, pagehandlers):
         text = Path(module.__file__).read_text(encoding="utf-8")
         assert "presets.toml" not in text and "presets.path" not in text, module.__name__
@@ -1113,7 +1116,7 @@ def test_a_request_leaving_out_the_only_place_is_refused_no_cwd(work, harness):
 def test_a_launch_past_its_wait_is_recorded_timed_out(work):
     release = threading.Event()
 
-    def slow(request):
+    def slow(request, **kw):
         release.wait(30)
 
     path = request_file(typed={"target": "headless", "cwd": str(work), "brief": BRIEF})
@@ -1136,7 +1139,7 @@ def test_a_request_file_that_cant_be_read_is_recorded(monkeypatch):
 
 
 def test_an_unexpected_failure_names_only_its_class(work):
-    def broken(request):
+    def broken(request, **kw):
         raise RuntimeError("/home/someone/private")
 
     request_file(typed={"target": "headless", "cwd": str(work), "brief": BRIEF})

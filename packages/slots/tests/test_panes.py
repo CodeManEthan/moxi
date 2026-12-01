@@ -74,6 +74,15 @@ def test_idle_needs_no_client_only_the_home_and_a_dead_run_window_and_the_shell(
     assert not panes.facts(1, [run(dead=True)]).idle
 
 
+def test_home_runs_shell_needs_one_home_pane_running_its_starting_shell():
+    assert panes.facts(1, [home()]).home_runs_shell
+    assert panes.facts(1, [home(command="-bash")]).home_runs_shell
+    assert panes.facts(1, [home(dead=True, command="")]).home_runs_shell
+    assert not panes.facts(1, [home(command="vim")]).home_runs_shell
+    assert not panes.facts(1, [home(), home(pane_index=1, pane_id="%9")]).home_runs_shell
+    assert not panes.facts(1, [run(dead=True)]).home_runs_shell
+
+
 def test_two_run_windows_read_occupied_when_either_runs():
     second = pane(window="@3", index=2, run=True, pane_id="%30", command="claude")
     f = panes.facts(1, [home(), run(dead=True), second])

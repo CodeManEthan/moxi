@@ -11,6 +11,7 @@ import struct
 from pathlib import Path
 
 from moxi.paths import Layout
+from moxi_dev.testing import time_settings
 from test_gateway_redact import VALUE, Gate, _rows_body, gateway_policy
 
 from moxi_ui import document as _document
@@ -165,19 +166,21 @@ def test_the_desktops_document_neither_links_the_manifest_nor_marks_the_gateway(
     assert b"manifest" not in body and b"data-gateway" not in body
 
 
-def test_the_gateways_document_carries_the_mode_and_the_theme_before_its_own_marks() -> None:
+def test_the_gateways_document_carries_the_mode_the_theme_and_the_times_before_its_own_marks() -> None:
+    time_settings("Asia/Kolkata", "12-hour")
+    times = b' data-time-zone="Asia/Kolkata" data-clock="12-hour"'
     _status, _headers, body = document(Mount(mounted=True, reason=None), "dark", "midnight-neon")
-    assert (b'<html lang="en" data-theme="dark" data-theme-name="midnight-neon"'
-            b' data-gateway="on" data-gateway-acts="on">') in body
+    assert (b'<html lang="en" data-theme="dark" data-theme-name="midnight-neon"' + times
+            + b' data-gateway="on" data-gateway-acts="on">') in body
     assert body.count(b"<html") == 1
     _status, _headers, body = document(Mount(mounted=False, reason="tcp"))
-    assert (b'<html lang="en" data-theme="system" data-theme-name="plain"'
-            b' data-gateway="on" data-gateway-acts="off" data-gateway-reason="tcp">') in body
+    assert (b'<html lang="en" data-theme="system" data-theme-name="plain"' + times
+            + b' data-gateway="on" data-gateway-acts="off" data-gateway-reason="tcp">') in body
     path = Layout("ui").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('[theme]\nmode = "light"\npalette = "midnight-neon"\n')
     _status, _headers, body = document(Mount(mounted=True, reason=None))
-    assert b'<html lang="en" data-theme="light" data-theme-name="midnight-neon" data-gateway="on"' in body
+    assert b'<html lang="en" data-theme="light" data-theme-name="midnight-neon"' + times + b' data-gateway="on"' in body
     path.write_text("this is not toml = = =\n")
     _status, _headers, body = document(Mount(mounted=True, reason=None))
-    assert b'<html lang="en" data-theme="system" data-theme-name="plain" data-gateway="on"' in body
+    assert b'<html lang="en" data-theme="system" data-theme-name="plain"' + times + b' data-gateway="on"' in body

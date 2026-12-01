@@ -46,7 +46,9 @@ NO_INDEX = ("memory's index isn't built yet; run moxi memory reindex at the mach
 UNREADABLE = "memory's index can't be read right now; moxi doctor memory says why."
 TOO_OLD = ("memory's index is from before this version; it is updated when memory next "
            "writes to it.")
-BAD_SINCE = "since is an age such as 7d or 12h, or an ISO 8601 time."
+BAD_SINCE = ("since is an age such as 7d or 12h, a time as Moxi shows one (2026-11-06 "
+             "7:12 PM, 2026-11-06 19:12, Nov 4 19:12, today 4:27 PM), a day (2026-11-06, "
+             "Nov 5, today) or an ISO 8601 time.")
 NOT_STARTED = "memory's tool hasn't started yet, so nothing was searched."
 NO_SESSIONS = ("memory reads sessions at interface 8, which the sessions installed here "
                "doesn't offer, so nothing was searched. moxi doctor connector says why.")
@@ -73,8 +75,12 @@ INPUT = {
         "project": {"type": "string", "minLength": 1, "maxLength": 200,
                     "description": "Only this project label's sessions."},
         "since": {"type": "string", "minLength": 1, "maxLength": 64,
-                  "description": "Only messages since: an age (30m, 12h, 7d, 2w) or an "
-                                 "ISO 8601 time."},
+                  "description": "Only messages since: an age (30m, 12h, 7d, 2w), a "
+                                 "time as this tool's text shows one (2026-11-06 7:12 "
+                                 "PM, 2026-11-06 19:12, Nov 4 19:12, today 4:27 PM), a "
+                                 "day (2026-11-06, Nov 5, today; from its start) or an "
+                                 "ISO 8601 time (no zone is the zone of Moxi's time "
+                                 "setting)."},
         "harness": {"type": "string", "enum": list(HARNESSES),
                     "description": "Only this harness's sessions."},
         "results": {"type": "boolean", "default": False,
@@ -167,8 +173,6 @@ def render_search_memory(value: Mapping[str, Any]) -> str:
         lines.append("The search stopped at its time limit; there may be more.")
     lines.extend(value["notes"])
     return "\n".join(lines)
-
-
 def _sets(env: Mapping[str, str]) -> list[str] | None:
     """memory's `redact.sets`, or None when its config can't be read."""
     from moxi.config import ConfigError

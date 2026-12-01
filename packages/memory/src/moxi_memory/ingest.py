@@ -117,10 +117,12 @@ what waited before, each source it tried and couldn't read and each source of th
 generation it replaces in a folder that didn't answer that it didn't read. Every later
 walk reads each waiting source again from its start, whatever its time, once its folder
 lists, so a row a rebuild copied with no writer gets one. A source stops waiting when a
-read reaches its end, when the walk finds it and chooses not to read it, or when its
-folder answered and the source is gone. A rebuild with a folder that didn't answer lists
-and reads that harness once more before it decides (`Ingest.walk_again`). A compressed
-Codex rollout, which sessions never reads, never waits: its rows keep no writer.
+read reaches its end, when the walk finds it and chooses not to read it, when its
+folder answered and the source is gone, or when its harness has left config
+`harnesses`, so no walk would read it again. A rebuild with a folder that didn't answer
+lists and reads that harness once more before it decides (`Ingest.walk_again`). A
+compressed Codex rollout, which sessions never reads, never waits: its rows keep no
+writer.
 `writerless` tells the rows with no writer apart by which of these holds.
 
 A failure that stops a child (config memory can't use, a redaction set that can't run) is
@@ -1150,7 +1152,8 @@ class Ingest:
         """Write which sources wait on a folder after this walk: each it couldn't read
         is added, and one waiting is cleared when this run read it from its start to its
         end, found it and chose not to read it, or asked its folder cleanly and the
-        source is gone (its file no longer exists, or `find` no longer names it)."""
+        source is gone (its file no longer exists, or `find` no longer names it), and
+        when its harness has left config `harnesses`, since no walk reads it again."""
         now = time.time()
         add = []
         for (harness, skey), (session, lookup, why) in self.unread.items():
@@ -1164,7 +1167,7 @@ class Ingest:
             key = (w.harness, w.source)
             if key in adding:
                 continue
-            if (self._clean(key) or key in self.passed
+            if (w.harness not in self.harnesses or self._clean(key) or key in self.passed
                     or (not self.subagents and _claude_subagent(w.harness, w.source))):
                 cleared.append(key)
             elif ((w.harness, w.root_dir, w.lookup) in self.asked_waiting

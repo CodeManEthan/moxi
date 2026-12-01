@@ -11,8 +11,8 @@
 
 `on` sets the switch (the core writes and starts the daemon) and prints the next steps.
 `off` revokes every grant, then sets the switch false. `status` shows the address, the
-line for the Claude app's memory while the process serves `startup`, the ports, the
-process, each provider with its tools and rows, the grants, the last call and
+line for an assistant app's instructions while the process serves `startup`, the ports,
+the process, each provider with its tools and rows, the grants, the last call and
 every row of the doctor that isn't ok. `check` is the one networked check: a probe of the
 public address through the edge, run only when typed. `log` prints the call log. `code`
 mints a one-time sign-in code through the running process, behind the mint gate: each
@@ -41,12 +41,14 @@ import json
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any, TextIO
 
 from moxi import exit as codes
+from moxi import times
 from moxi.config import ConfigError
 
-from . import calllog, checks, doctor, probe, startup
+from . import calllog, checks, doctor, instructions, probe, startup
 from . import origin as origins
 
 MODULE = "connector"
@@ -166,7 +168,7 @@ def _status(args, out: TextIO) -> int:
         print(f"URL: none yet; moxi tunnel add {TARGET} gives one", file=out)
     answer = snap.answer
     if answer is not None and _serves_startup(answer):
-        print("For the Claude app's memory, word for word:", file=out)
+        print("For an assistant app's instructions, word for word:", file=out)
         print(f"  {startup.MEMORY_LINE}", file=out)
     print(f"loopback port: {snap.port}", file=out)
     if answer is None:
@@ -192,12 +194,14 @@ def _status(args, out: TextIO) -> int:
             print(f"withheld: {', '.join(withheld)}", file=out)
         for name, level, text in answer.get("rows") or ():
             print(f"  {name}: {level}: {text}", file=out)
+        _print_instruction_status(answer.get("instructions") or (), out)
     if snap.grants is not None:
         print(f"grants: {snap.grants.count}"
               + (f", {snap.grants.stale} stale" if snap.grants.stale else ""), file=out)
     call = snap.last_call
     if call is not None:
-        print(f"last call: {call.get('at')} {call.get('route')} {call.get('status')}"
+        print(f"last call: {times.moment(call.get('at'), show_seconds=True)} "
+              f"{call.get('route')} {call.get('status')}"
               + (f" {call['tool']}" if call.get("tool") else ""), file=out)
     for row in rows:
         if row.state in ("warn", "fail"):
@@ -205,6 +209,26 @@ def _status(args, out: TextIO) -> int:
             if row.fix:
                 print(f"  fix: {row.fix}", file=out)
     return codes.OK
+
+
+def _print_instruction_status(rows, out: TextIO) -> None:
+    """Print active and pending metadata for each instruction target in `rows`."""
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        target = row.get("target")
+        if not isinstance(target, str):
+            continue
+        for state in ("active", "pending"):
+            value = row.get(state)
+            prefix = f"instructions {target} {state}:"
+            if value is None:
+                print(f"{prefix} none", file=out)
+            elif isinstance(value, dict) and isinstance(value.get("error"), str):
+                print(f"{prefix} error {value['error']}", file=out)
+            elif isinstance(value, dict):
+                print(f"{prefix} version {value.get('version')}; modified "
+                      f"{value.get('modified')}; {value.get('chars')} chars", file=out)
 
 
 def _serves_startup(answer: dict[str, Any]) -> bool:
@@ -285,7 +309,8 @@ def _log(args, out: TextIO) -> int:
         if args.json:
             print(json.dumps(row, sort_keys=True), file=out)
         else:
-            print(f"{row.get('at', '?')} {row.get('kind', '?')} {calllog.detail(row)}"
+            print(f"{times.moment(row.get('at', '?'), show_seconds=True)} "
+                  f"{row.get('kind', '?')} {calllog.detail(row)}"
                   .rstrip(), file=out)
     return codes.OK
 
@@ -314,7 +339,6 @@ def _refused_row(**fields: Any) -> None:
 
 def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int:
     import os
-    import time
 
     from moxi import ipc
 
@@ -356,7 +380,7 @@ def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int
         print(f"{name}: the connector answered something that isn't a code.",
               file=sys.stderr)
         return codes.ERROR
-    until = time.strftime("%H:%M:%S", time.localtime(float(got.get("expires") or 0)))
+    until = times.clock(float(got.get("expires") or 0), show_seconds=True)
     print(got["code"], file=out)
     label = f", label {got['label']}" if got.get("label") else ""
     print(f"It works once, until {until}{label}.", file=out)
@@ -365,10 +389,6 @@ def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int
 
 
 # -- grants and revoke -----------------------------------------------------------------------
-
-def _when(t: float | None) -> str:
-    return calllog.stamp(t)[:16].replace("T", " ") if t else "never"
-
 
 def _grants(args, out: TextIO) -> int:
     import time
@@ -388,7 +408,8 @@ def _grants(args, out: TextIO) -> int:
     for r in rows:
         state = r["state"] + (", stale" if r["stale"] else "")
         print(f"{r['id']}  {r['label'] or '-'}  client {r['client_name'] or r['client']}  "
-              f"made {_when(r['made'])}  used {_when(r['used'])}  {state}", file=out)
+              f"made {times.moment(r['made']) if r['made'] else 'never'}  "
+              f"used {times.moment(r['used']) if r['used'] else 'never'}  {state}", file=out)
     if any(r["stale"] for r in rows):
         print(doctor.STALE, file=out)
     return codes.OK
@@ -412,11 +433,112 @@ def _revoke(args, out: TextIO) -> int:
     return codes.OK
 
 
+# -- instructions ---------------------------------------------------------------------------
+
+def _instruction_identifier(args) -> str | None:
+    identifier = getattr(args, "identifier", None)
+    if identifier is not None and instructions.check_identifier(identifier) is None:
+        raise Refused("the identifier is invalid", "use 1 to 64 lowercase ASCII letters, "
+                      "digits and internal hyphens")
+    return identifier
+
+
+def _target_name(identifier: str | None) -> str:
+    return "global" if identifier is None else f"identifier {identifier}"
+
+
+def _instructions_propose(args, out: TextIO) -> int:
+    identifier = _instruction_identifier(args)
+    try:
+        snapshot = instructions.propose(Path(args.file), identifier)
+    except instructions.InstructionError as exc:
+        raise Refused(f"the proposal was refused ({exc.reason})", "save a nonempty UTF-8, "
+                      "LF-only, BOM-free file whose scan is unchanged") from None
+    except OSError as exc:
+        raise Refused(f"the proposal could not be written ({type(exc).__name__})") from None
+    _instruction_event("instructions-proposed", identifier, version=snapshot.version,
+                       chars=snapshot.chars, outcome="pending")
+    print(f"Pending {_target_name(identifier)} instructions: {snapshot.version}", file=out)
+    print(f"modified {snapshot.modified.isoformat()}, {snapshot.chars} characters", file=out)
+    return codes.OK
+
+
+def _instruction_event(kind: str, identifier: str | None, **fields: Any) -> None:
+    """Write a metadata-only instruction event when the call log is available."""
+    try:
+        calllog.event(calllog.CallLog(), kind, **instructions.target_fields(identifier),
+                      **fields)
+    except Exception:  # noqa: BLE001 -- the operation stands without its log row
+        pass
+
+
+def _instructions_accept(args, out: TextIO, *, source_env: dict[str, str] | None = None
+                         ) -> int:
+    import os
+
+    from moxi import ipc
+
+    from . import settings
+
+    identifier = _instruction_identifier(args)
+    env = dict(os.environ if source_env is None else source_env)
+    gates = _local_gates()
+    if not gates:
+        _instruction_event("instructions-refused", identifier, check="gate",
+                           outcome="no-gate")
+        print(f"moxi connector instructions accept: {instructions.NO_GATE_TEXT}",
+              file=sys.stderr)
+        return NOPERM
+    for module, gate in gates:
+        try:
+            said = gate.shell(env)
+        except Exception:  # noqa: BLE001 -- a failed gate always refuses
+            said = f"The activation gate of {module} failed, so instructions stay pending."
+        if said is not None:
+            _instruction_event("instructions-refused", identifier, check="shell",
+                               module=module, outcome="refused")
+            print(f"moxi connector instructions accept: {said}", file=sys.stderr)
+            return NOPERM
+    if not settings.enabled():
+        _instruction_event("instructions-refused", identifier, check="connector",
+                           outcome="off")
+        print("moxi connector instructions accept: the connector is off, so instructions "
+              "cannot be activated.", file=sys.stderr)
+        return codes.TEMPFAIL
+    params = {"identifier": identifier, "version": args.version} if identifier is not None \
+        else {"global": True, "version": args.version}
+    try:
+        got = checks.ask("instructions_accept", params)
+    except ipc.RpcError as exc:
+        print(f"moxi connector instructions accept: {exc.message}", file=sys.stderr)
+        return NOPERM if exc.code in (instructions.REFUSED, instructions.NO_GATE) \
+            else codes.ERROR
+    except ipc.IpcError as exc:
+        _instruction_event("instructions-refused", identifier, check="connector",
+                           outcome="unavailable")
+        print(f"moxi connector instructions accept: the connector's process does not "
+              f"answer ({exc}).", file=sys.stderr)
+        return codes.TEMPFAIL
+    if not isinstance(got, dict) or got.get("version") != args.version:
+        print("moxi connector instructions accept: the connector returned an invalid "
+              "activation result.", file=sys.stderr)
+        return codes.ERROR
+    print(f"Activated {_target_name(identifier)} instructions: {args.version}", file=out)
+    return codes.OK
+
+
+def _instructions(args, out: TextIO) -> int:
+    if args.instructions_verb == "propose":
+        return _instructions_propose(args, out)
+    return _instructions_accept(args, out)
+
+
 # -- the parser and the dispatch -------------------------------------------------------------
 
 VERBS: dict[str, Callable[[argparse.Namespace, TextIO], int]] = {
     "enable": _on, "disable": _off, "status": _status, "check": _check, "log": _log,
     "code": _code, "grants": _grants, "revoke": _revoke,
+    "instructions": _instructions,
 }
 
 
@@ -464,6 +586,26 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "client, so Claude needs the connector added again.")
     p.add_argument("id", nargs="?", help="the grant's id, from moxi connector grants")
     p.add_argument("--all", action="store_true", help="every grant, and every client")
+    p = verbs.add_parser("instructions", help="propose or activate startup instructions",
+                         description="Validate a global or identifier instruction file, "
+                                     "or activate its reviewed pending version.")
+    instruction_verbs = p.add_subparsers(dest="instructions_verb", metavar="VERB")
+    instruction_verbs.required = True
+    p = instruction_verbs.add_parser("propose", help="validate a pending proposal")
+    targets = p.add_mutually_exclusive_group(required=True)
+    targets.add_argument("--global", dest="global_target", action="store_true",
+                         help="the global instruction file")
+    targets.add_argument("--identifier", metavar="IDENTIFIER",
+                         help="one identifier's instruction file")
+    p.add_argument("file", metavar="FILE", help="the source file to validate")
+    p = instruction_verbs.add_parser("accept", help="activate a reviewed pending version")
+    targets = p.add_mutually_exclusive_group(required=True)
+    targets.add_argument("--global", dest="global_target", action="store_true",
+                         help="the global instruction file")
+    targets.add_argument("--identifier", metavar="IDENTIFIER",
+                         help="one identifier's instruction file")
+    p.add_argument("--version", required=True, metavar="SHA256",
+                   help="the pending file's full SHA-256")
     return parser
 
 

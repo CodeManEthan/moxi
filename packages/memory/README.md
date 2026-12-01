@@ -71,9 +71,13 @@ When no row holds every word, the list is just the rows with any word, and there
 line. A search for one word is a single search.
 
 - `--project P`: only sessions whose project label is P (below).
-- `--since TIME`: only rows at or after TIME: an age (`30m`, `12h`, `7d`, `2w`), ISO 8601
-  (`2026-11-06`, `2026-11-06T14:03:22Z`; no zone means local time) or epoch seconds. A
-  bare number of four digits or fewer, such as `2026`, is refused rather than read as a
+- `--since TIME`: only rows at or after TIME: an age (`30m`, `12h`, `7d`, `2w`); a time
+  as Moxi shows one, in either clock (`2026-11-06 7:12 PM`, `2026-11-06 19:12`, `Nov 4
+  19:12`, `today 4:27 PM`), so a time search or `status` printed pastes back; a day
+  (`2026-11-06`, `Nov 5`, `today`), from its start; ISO 8601 (`2026-11-06T14:03:22Z`); or
+  epoch seconds. A time or day with no zone is read in the zone of Moxi's time setting
+  (`time.zone`). A weekday with no date, such as `Wed 23:58`, is refused: give the date.
+  A bare number of four digits or fewer, such as `2026`, is refused rather than read as a
   moment in 1970; give `2026-01-01` for a year.
 - `--harness H`: only `claude`, `codex` or `opencode` sessions.
 - `--results`: search the ends of tool results too.
@@ -83,8 +87,8 @@ line. A search for one word is a single search.
 - `--forks`: search sessions launched as forks of another session too (below).
 - `--limit N`: how many hits, 10 by default.
 
-Each hit is two lines: its number, harness, session id, time (local, to the minute),
-project label and what the row is (`user`, `assistant`, `tool`, or `result` for the end
+Each hit is two lines: its number, harness, session id, time (to the minute, in the
+zone and clock of Moxi's time settings, `time.zone` and `time.clock`), project label and what the row is (`user`, `assistant`, `tool`, or `result` for the end
 of a tool result, with `failed` when the tool failed and `subagent <id>` on a subagent's
 row; a delivered message shows who delivered it in place of `user`: `hook` for a plugin's,
 comms mail among them, or `channel`, `peer`, `coordinator` or `task`), then the matching part of the text with each match marked `«...»`. Under the hits
@@ -180,9 +184,10 @@ index.
 its folder raised waits on that folder, recorded in memory's state store. Every later
 walk reads it again from its start, whether or not the file changed, once the folder
 lists again, so a session a rebuild kept without reading it gets its rows written again
-with their writer. A source stops waiting when a read reaches its end, or when its
-folder answers and the file is gone. One that exists and keeps failing waits on, and
-`moxi doctor memory`'s `index` row counts the sessions waiting. A compressed Codex
+with their writer. A source stops waiting when a read reaches its end, when its
+folder answers and the file is gone, or at the first walk after its harness leaves
+config `harnesses`, which no walk reads again. One that exists and keeps failing waits
+on, and `moxi doctor memory`'s `index` row counts the sessions waiting. A compressed Codex
 rollout never waits: sessions can't read it, at a walk or at a rebuild.
 
 `--relabel` also derives each session's project
@@ -252,7 +257,8 @@ recent sessions in <label>:
 - Both leave out this session, subagents, sessions launched as scratch or as forks, and
   sessions memory hasn't read a model answer of yet (below). An empty list is left out with its
   heading.
-- The time is the newest record memory read of that session, in local time.
+- The time is the newest record memory read of that session, in the zone and clock of
+  Moxi's time settings.
 - `moxi sessions read <session>` opens a listed session, whichever harness ran it.
 
 The lists come from memory's session table alone, never from the index, and work to a
@@ -825,7 +831,8 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `sets` | memory's redaction sets load in secrets | `fail` for a set secrets doesn't have (fix: the `moxi config` line that removes it) or can't run, which stops every ingest; `off` when memory's config can't be read |
 | `start` | memory is on turns' start list for each harness it reads, and its listener rows import | `warn` when it is off the list; `fail` when a row doesn't import |
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
-| `links` | whether comms, the launcher and notes load, and what memory does without each | `warn` when one is installed but fails to load |
+| `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
+| `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
 | `subconscious` | how many live sessions have the subconscious on, and that a recall fork's permission asks are refused; or that none has it on | `warn` for a live session launched with it on where no route can run now, with the reason (fix: `moxi memory subconscious list`); while memory's config is in error, for the recalls it stopped since the config last read cleanly for a recall, with the newest error (fix: `moxi config memory`); for a recall line whose child and taker are gone, with its age, until the next recall child or session end takes it; for a stored line from the retired comms route still `sending`, which can be ended with `moxi memory subconscious discard RECALL_ID`; for recalls in the last day whose child could not start (reason `spawn`), with the newest error; for a recall `starting` or `hurried` 30 seconds on with no fork and no log line naming its child (the child gone before it wrote its line, or with no identity of its own to write); and for one on the subagent route whose holder still runs past its wait for the fork's id, with its state and age. Last, the chat recall: off, or on with the fence's outcome for the `claude` the launcher would start (passed, or not probed yet); `warn` while it is on and none can start, with the reason (`no-launcher`, `no-harness` when the launcher can't find `claude` on its PATH, `refused` with the launcher's refusal, or `fence` with the failed part, which stands until `claude` changes) |
 
@@ -840,7 +847,7 @@ failed ingest child.
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch
   seconds or a
-  `datetime` (no zone is local time). A `Result` holds `hits` (each a `Hit`: `harness`,
+  `datetime` (no zone is the zone of Moxi's time setting). A `Result` holds `hits` (each a `Hit`: `harness`,
   `session_id`, always the main session's, `agent_id` on a subagent's hit, `time`,
   `project`, `kind`, `tier`, `snippet`, `key`, `score`, `failed` and `writer`), `rows` (how
   many rows
@@ -878,17 +885,22 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 
 **`search_memory`** searches past sessions in memory's index. Inputs: `words` (required,
 1 to 500 characters, cut into at most 64 tokens as `moxi memory search` cuts them),
-`project` (a project label), `since` (an age such as `7d` or `12h`, or an ISO 8601 time),
+`project` (a project label), `since` (what `--since` reads: an age such as `7d` or
+`12h`, a time as the tool's text shows one, a day, or an ISO 8601 time),
 `harness` (`claude`, `codex` or `opencode`), `results`, `subagents`, `scratch` and
 `forks` (each off by default, as the flags of `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
-(the subagent's id, or null), `harness`, `at` in UTC, `project`, `kind` (`user`,
+(the subagent's id, or null), `harness`, `at` as ISO 8601 with the shown zone's offset,
+`project`, `kind` (`user`,
 `assistant`, `tool` or `result`), `writer`, `failed`, `snippet` and `every_word` (whether
 it holds every word). Beside the hits,
 `rows` counts the rows the search looked through after its filters, whatever the words;
 `notes` holds memory's lines for an incomplete answer (the index still filling, a rebuild
 running, archive folders not read whole); `cut` says the search stopped at its time
-limit; and `widened` says any-word hits were added to fill the list.
+limit; and `widened` says any-word hits were added to fill the list. The text part, which
+the person reads through their chat, gives each hit's time as `moxi memory search` does,
+in the zone and clock of Moxi's time settings; `at` uses ISO 8601 with that zone's offset
+for the agent to pass on.
 
 **Rows record their writer.** Each row memory stores names who wrote it, from sessions'
 `writer`: `person` (typed at the prompt), `model` (the model's own turn or tool call),
@@ -1034,13 +1046,14 @@ never delays one: two at once, a third waiting up to 5 seconds, each ended at 20
 seconds. Inside that, a call's own work has 5 seconds from its start, and every lock it
 waits for takes at most what is left: a conversation busy past it collects nothing and
 says so, and a start past it is `skipped: busy`. Its status row, `memory recall`, says
-whether it is on, why no recall can start, and how many opened today. The call log
+whether it is on, why no recall can start, and how many opened today (since midnight in
+the zone of Moxi's time setting). The call log
 records `pieces`, `held_back`, `waiting`, `started`, `skipped`, `running`, `redactions`
 and `refusal`, never the words, the context or the label.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.0/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -1073,4 +1086,4 @@ The extra `secrets` names that set, `moxi-secrets[personal-data]`, and adds noth
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.0/packages/memory/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/memory/LICENSE).
