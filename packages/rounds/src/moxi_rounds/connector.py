@@ -822,24 +822,29 @@ class Questions:
     def _recorded_line(self, holder: str, item: str, kind: str, receipt: Mapping) -> str:
         where = f"{holder} {item}"
         state = receipt.get("state")
+        message = receipt.get("message") or {}
         if receipt.get("repeat") or receipt.get("again"):
             if state == pageacts.SENT:
                 lead = receipt.get("to")
                 return (f"{where}: already sent to {lead} by an earlier identical call "
-                        f"at {receipt.get('at') or ''}; nothing sent again and nothing recorded")
+                        f"at {message.get('at') or receipt.get('at') or ''}; nothing sent "
+                        "again and nothing recorded")
             ruled = receipt.get("ruling") or {}
             if ruled.get("id"):
                 return (f"{where}: already recorded by an earlier identical call, as "
                         f"{ruled['id']} at {receipt.get('at') or ''}; nothing new recorded")
             return f"{where}: already recorded by an earlier identical call; nothing new recorded"
         if state == pageacts.NOT_RUN:
+            if receipt.get("to"):
+                return (f"{where}: not run: time ran out before marking it answered; "
+                        f"your words were sent to {receipt['to']}")
             return f"{where}: not run: time ran out; send these again"
         if state == pageacts.SENT:
             lead = receipt.get("to")
             line = f"{where}: not recorded; sent with your words to {lead}"
             if kind == pageacts.ANSWERED_BY:
                 line += f", who closes it as answered by {receipt.get('answered_by') or ''}"
-            if receipt.get("delivery") == "unbound":
+            if message.get("delivery") == "unbound":
                 line += f" (delivered when {lead} next starts)"
             return line
         if kind == pageacts.WORDS and state in (pageacts.RECORDED, pageacts.NOT_TOLD):
@@ -949,7 +954,7 @@ class Questions:
             draft = pageacts.Draft(act, holder, item, kind,
                                    chose=entry.get("choice"),
                                    text=entry.get("words") or entry.get("said"),
-                                   ruling=entry.get("ruling"))
+                                   ruling=entry.get("ruling"), said=entry.get("said"))
             drafts.append(draft)
             try:
                 _name, state, project_lead = answering.read(holder, self._settings())

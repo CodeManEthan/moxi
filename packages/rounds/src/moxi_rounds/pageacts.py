@@ -122,8 +122,9 @@ class Draft:
     project's key), the `item` it answers (`Q<n>`, `P<n>`, `C<n>`, `S<n>`, `B<n>.M<k>`,
     `B<n>.W<k>`), its `kind`, the option it `chose`, the operator's `text` (own words, a
     correction, a done job's note, or what to explain), for a draft sent again its
-    `tell` id, and for `ANSWERED_BY` the earlier `ruling` that answers the question
-    (`C<n>`, `S<n>` or `<project>/<slug>:C<n>`)."""
+    `tell` id, for `ANSWERED_BY` the earlier `ruling` that answers the question
+    (`C<n>`, `S<n>` or `<project>/<slug>:C<n>`), and a separate `said` quotation when
+    the door supplied both text fields."""
 
     act: str
     holder: str
@@ -133,6 +134,7 @@ class Draft:
     text: str | None = None
     tell: str | None = None
     ruling: str | None = None
+    said: str | None = None
 
     @property
     def key(self) -> str:
@@ -428,6 +430,9 @@ def _recorded_line(done: _Done) -> str:
     where = f"{draft.holder} {draft.item}"
     own_words = (f"\n  In the operator's words:\n{quoted(draft.text)}"
                  if draft.text else "")
+    if draft.said and draft.said != draft.text:
+        own_words += ("\n  The operator also supplied this quotation:\n"
+                      f"{quoted(draft.said)}")
     if draft.kind in (PICK, ACCEPT, REJECT, ANSWERED_BY):
         ruled = receipt.get("ruling") or {}
         said = f"recorded as {ruled.get('id')}: {ruled.get('text')}"
@@ -472,6 +477,9 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
                 lines.append(f"- {draft.holder} {draft.item} is not what the operator said, "
                              "who said:")
             lines.append(quoted(draft.text))
+            if draft.said and draft.said != draft.text:
+                lines += ["  The operator also supplied this quotation:",
+                          quoted(draft.said)]
             lines.append(f"  {command(draft, helds.get(draft.holder), THIS_MESSAGE)}")
     if answered_by:
         lines += ["", "In the operator's own words, for you to close as answered by the "
@@ -480,6 +488,9 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
             draft = one.draft
             lines.append(f"- {draft.holder} {draft.item}:")
             lines.append(quoted(draft.text))
+            if draft.said and draft.said != draft.text:
+                lines += ["  The operator also supplied this quotation:",
+                          quoted(draft.said)]
             lines.append(f"  {command(draft, helds.get(draft.holder), THIS_MESSAGE)}")
     if explain:
         lines += ["", "The operator asks you to explain:"]
@@ -493,6 +504,9 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
             lines.append(f"- {draft.holder} {draft.item}{asked}")
             if draft.text:
                 lines += ["  The operator adds:", quoted(draft.text)]
+            if draft.said and draft.said != draft.text:
+                lines += ["  The operator also supplied this quotation:",
+                          quoted(draft.said)]
     if not words and not answered_by:
         lines += ["", NOTHING_TO_RECORD]
     return "\n".join(lines)
@@ -623,13 +637,31 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
             pending = [one for one in fresh
                        if one.chain and (one.recorded or (not one.receipt
                                                          and one.draft.kind not in recorded))]
+            accepted: set[str] = set()
             while pending:
-                depth = max(len(one.chain) for one in pending)
                 by_recipient: dict[str, list[_Done]] = {}
+                later = {recipient for one in pending for recipient in one.chain[1:]}
                 for one in pending:
-                    if len(one.chain) == depth:
+                    if one.chain[0] not in later:
                         by_recipient.setdefault(one.chain[0], []).append(one)
+                if not by_recipient:
+                    first = pending[0].chain[0]
+                    by_recipient[first] = [one for one in pending
+                                           if one.chain[0] == first]
                 for recipient, listed in by_recipient.items():
+                    if recipient in accepted:
+                        for one in listed:
+                            one.tries.append(
+                                f"{recipient}: already accepted another message in this call")
+                            one.chain.pop(0)
+                            if not one.chain:
+                                why = f"comms did not take it ({'; '.join(one.tries)})"
+                                if one.recorded:
+                                    one.receipt.update(state=NOT_TOLD, not_told=why)
+                                else:
+                                    one.receipt = {**_base(one.draft), "state": REFUSED,
+                                                   "reason": why, "fix": None}
+                        continue
                     if can_start is not None and not can_start():
                         for one in listed:
                             if one.recorded:
@@ -644,6 +676,7 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                                 message_text(listed, helds, heading=message_heading), at)
                     messages.append(sent)
                     if sent.get("refused") is None:
+                        accepted.add(recipient)
                         for one in listed:
                             _answered(one, sent, helds.get(one.draft.holder))
                             one.chain.clear()
@@ -717,14 +750,26 @@ def _words_answered(listed: Sequence[_Done], to: str, *, comms: Any, at: str, by
     by_key = {one.draft.key: one for one in listed}
 
     def text(_name: str, keys: list[str]) -> str:
-        return "\n\n".join(
-            answering.answer_text(asked[key][0], asked[key][1], asked[key][2],
-                                  by_key[key].draft.text) for key in keys)
+        messages = []
+        for key in keys:
+            draft = by_key[key].draft
+            message = answering.answer_text(
+                asked[key][0], asked[key][1], asked[key][2], draft.text)
+            if draft.said and draft.said != draft.text:
+                message += ("\n\nThe operator also supplied this quotation:\n"
+                            f"{quoted(draft.said)}")
+            messages.append(message)
+        return "\n\n".join(messages)
 
     told, _tries = answering.tell_each(comms, chains, text, can_send=can_start)
     for key, (name, _question, ptr) in asked.items():
         one = by_key[key]
         draft = one.draft
+        if can_start is not None and not can_start():
+            one.receipt = {**_base(draft), "state": NOT_RUN,
+                           "reason": "time ran out before marking it answered",
+                           "to": told[key]}
+            continue
         try:
             marked = answering.write_marks(
                 name, [{"id": draft.item, "record": ptr, "words": draft.text,

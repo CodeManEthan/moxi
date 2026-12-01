@@ -236,6 +236,29 @@ def test_a_correct_entry_is_sent_to_the_lead_and_records_nothing(kit):  # noqa: 
     assert comms.to("atlas-lead")
 
 
+def test_distinct_words_and_said_both_reach_the_lead(kit):  # noqa: F811
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
+                        record="comms:123", by="atlas-lead")
+    comms = Comms()
+    result = answer(comms, [
+        {"item": f"{ROUND} Q1", "kind": "explain", "words": "Why nightly?",
+         "said": "Explain the holiday exception too."},
+        {"item": f"{ROUND} {ruled.id}", "kind": "correct",
+         "words": "The replacement wording.",
+         "said": "Keep the holiday exception."},
+    ])
+    assert [one["state"] for one in result.structured["receipts"]] == ["sent", "sent"]
+    [message] = comms.to("atlas-lead")
+    for quotation in ("Why nightly?", "Explain the holiday exception too.",
+                      "The replacement wording.", "Keep the holiday exception."):
+        assert quotation in message
+    answer(comms, [{"item": f"{ROUND} Q2", "kind": "words",
+                    "words": "Keep it a year.",
+                    "said": "Yes, with the holiday exception."}])
+    assert "Keep it a year." in comms.to("atlas-lead")[-1]
+    assert "Yes, with the holiday exception." in comms.to("atlas-lead")[-1]
+
+
 def test_a_retry_of_a_pick_repeats_and_park_unpark_park_records_twice(kit):  # noqa: F811
     comms = Comms()
     state, provider = built(comms)
@@ -334,6 +357,30 @@ def test_fallback_entries_join_the_project_leads_own_message(kit):  # noqa: F811
     assert "first" in message and "why two?" in message
 
 
+def test_a_lead_shared_across_project_fallback_chains_gets_one_message(
+        kit, tmp_path):  # noqa: F811
+    assert cli.main(["projects", "set", PROJECT, "--lead", "project-lead"]) == 0
+    other_root = tmp_path / "other-project"
+    other_root.mkdir()
+    assert cli.main(["projects", "add", "other", "--root", str(other_root)]) == 0
+    assert cli.main(["projects", "set", "other", "--notes-root",
+                     str(tmp_path / "other-notes"), "--lead",
+                     "other-project-lead"]) == 0
+    opening.open_round("other/check", description="shared lead", by="builder-1",
+                       flow="fix", lead="project-lead")
+    asking.ask("other/check", "Why this?", by="builder-1", origin="comms:123")
+    comms = Comms(refuse={"atlas-lead"})
+    result = answer(comms, [
+        {"item": f"{ROUND} Q1", "kind": "explain", "words": "first",
+         "said": "first"},
+        {"item": "other/check Q1", "kind": "explain", "words": "second",
+         "said": "second"},
+    ])
+    assert [one["state"] for one in result.structured["receipts"]] == ["sent", "sent"]
+    [message] = comms.to("project-lead")
+    assert "first" in message and "second" in message
+
+
 def test_answered_by_with_no_lead_is_not_sent(kit):  # noqa: F811
     ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
                         record="comms:123", by="atlas-lead")
@@ -388,6 +435,61 @@ def test_pending_sends_stop_at_the_shared_deadline(kit, monkeypatch):  # noqa: F
         "sent", "sent", "not-run", "not-run"]
     assert len(comms.sent) == 2
     assert clock[0] == 16.0
+
+
+def test_a_deferred_words_mark_checks_the_deadline_before_writing(
+        kit, monkeypatch):  # noqa: F811
+    clock = [0.0]
+
+    class SlowComms(Comms):
+        def send_as(self, module_name, name, to, text):
+            clock[0] += 8.0
+            return super().send_as(module_name, name, to, text)
+
+    opening.open_round("atlas/slow", description="slow send", by="builder-1",
+                       flow="fix", lead="slow-lead")
+    asking.ask("atlas/slow", "Why this schedule?", by="builder-1",
+               origin="comms:123")
+    monkeypatch.setattr(connector.time, "monotonic", lambda: clock[0])
+    writes = []
+    original_write = connector.answering.write_marks
+
+    def measured_write(*args, **kwargs):
+        writes.append(clock[0])
+        return original_write(*args, **kwargs)
+
+    monkeypatch.setattr(connector.answering, "write_marks", measured_write)
+    comms = SlowComms()
+    state, _provider = built(comms)
+    result = state._answer({"answers": [
+        {"item": "atlas/slow Q1", "kind": "explain", "words": "why?",
+         "said": "why?"},
+        {"item": f"{ROUND} Q3", "kind": "words", "words": "yes",
+         "said": "yes"},
+    ]}, deadline=20.0)
+    assert [one["state"] for one in result.structured["receipts"]] == ["sent", "not-run"]
+    assert writes == []
+    assert len(comms.sent) == 2 and clock[0] == 16.0
+    assert "your words were sent to atlas-lead" in result.text
+
+
+def test_unbound_send_receipts_render_nested_delivery_and_time(kit):  # noqa: F811
+    class UnboundComms(Comms):
+        def send_as(self, module_name, name, to, text):
+            result = super().send_as(module_name, name, to, text)
+            result.recipients = (SimpleNamespace(qualified=to[0], delivery="unbound"),)
+            return result
+
+    ruled = ruling.rule(ROUND, text="The export is a CSV file.", said="a csv",
+                        record="comms:123", by="atlas-lead")
+    entry = {"item": f"{ROUND} Q2", "kind": "answered-by", "ruling": ruled.id,
+             "said": "that ruling answers it"}
+    comms = UnboundComms()
+    _state, provider = built(comms)
+    first, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
+    repeat, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
+    assert "delivered when atlas-lead next starts" in first.text
+    assert f"earlier identical call at {NOW}" in repeat.text
 
 
 def test_concurrent_identical_agent_entries_send_once(kit):  # noqa: F811
