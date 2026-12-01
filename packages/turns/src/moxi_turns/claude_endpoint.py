@@ -109,8 +109,9 @@ ahead of that turn's end, and the core opens one more turn for it, once
 (`on_steer_held`); that submit carries `note` too, so the runner reads again where the
 note stands.
 
-A fork goes to the runner on a `fork` line, and a fork's further round
-(`fork.continue`) on a `fork.continue` line naming the fork's agent id; neither holds a
+A fork goes to the runner on a `fork` line, a fork's further round (`fork.continue`) on
+a `fork.continue` line, and an ended invocation on a `fork.cancel` line naming the
+fork's agent id; none holds a
 window. It reads `Started`, with
 the fork's agent id, at the runner's `fork.started`; `Ended`, with the answer of the
 fork's task round, at `fork.done`; and `Lost` at `fork.lost`, its reason starting
@@ -180,6 +181,8 @@ LIVE_WAIT_S = 1.0
 PARENT_POLL_S = 0.5
 #: How many closed windows the endpoint remembers, to name a late entry's delivery.
 CLOSED_KEPT = 64
+#: How many ordered report answers are replayed when the runner lost an HTTP response.
+REPORT_REPLIES_KEPT = 128
 #: One long context ask waits this many milliseconds per HTTP request. Claude Code caps
 #: one mod HTTP request at 30 seconds, so the runner polls before that cap.
 CONTEXT_WAIT_MS = 20_000
@@ -254,6 +257,7 @@ class ClaudeHarness(Harness):
         self._window: _Window | None = None
         self._pending: list[Delivery] = []
         self._last_seq = 0
+        self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._asks = itertools.count(1)
         self._live: dict[int, list] = {}
         self._context_ids = itertools.count(1)
@@ -309,9 +313,8 @@ class ClaudeHarness(Harness):
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
-            self.report(body)
-            return {}
-        if path in (leg.PATH_LIVE, leg.PATH_AGENTS):
+            return self.report(body)
+        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
@@ -375,6 +378,16 @@ class ClaudeHarness(Harness):
         answer = self._ask_runner(leg.LINE_AGENTS, "agents")
         return self._judged(answer.get("entries"))
 
+    def recent_turns(self, count: int) -> tuple:
+        """The session's last `count` turns from the runner's messages, each a
+        `(prompt, answer)` pair, oldest first; none when it gives none."""
+        answer = self._ask_runner(leg.LINE_RECENT, "recent turns", count=int(count))
+        turns = answer.get("turns")
+        if not isinstance(turns, list):
+            return ()
+        return tuple((str(t[0]), str(t[1])) for t in turns
+                     if isinstance(t, (list, tuple)) and len(t) >= 2)
+
     def _busy_agents(self, agents: Any) -> bool:
         """What the gate read of the subagents keeps the session busy: its entries, judged,
         hold one pending, running or waiting, or could not be read whole; an older gate's
@@ -423,7 +436,7 @@ class ClaudeHarness(Harness):
         """The core read a floor that changed: the runner gets the whole map."""
         self._lines.write({"op": leg.LINE_FLOORS, "rows": values})
 
-    def _ask_runner(self, op: str, what: str) -> dict:
+    def _ask_runner(self, op: str, what: str, **extra: Any) -> dict:
         """Send the runner a line that asks for a live read and wait `LIVE_WAIT_S` for its
         answer. Raises when the line is closed, the answer is late or it names an error."""
         ask = next(self._asks)
@@ -431,7 +444,7 @@ class ClaudeHarness(Harness):
         with self._lock:
             self._live[ask] = slot
         try:
-            if not self._lines.write({"op": op, "ask": ask}):
+            if not self._lines.write({"op": op, "ask": ask, **extra}):
                 raise OSError("the runner's line is closed")
             if not slot[0].wait(LIVE_WAIT_S):
                 raise TimeoutError(f"the runner did not answer {what} within {LIVE_WAIT_S} s")
@@ -474,11 +487,30 @@ class ClaudeHarness(Harness):
         else:
             line = {"op": leg.LINE_FORK_CONTINUE, "delivery": delivery.id,
                     "agent_id": delivery.agent_id, "text": delivery.text}
+        if delivery.name:
+            line["name"] = delivery.name
+        if delivery.fresh:
+            line["fresh"] = True
+        if delivery.report is not None:
+            line["drop_notice"] = True
+        if delivery.tools:
+            line["tool_list"] = list(delivery.tools)
+        if delivery.model:
+            line["model"] = delivery.model
         if delivery.round_timeout_s is not None:
             line["round_timeout_ms"] = max(1, round(delivery.round_timeout_s * 1000))
         if not self._lines.write(line):
             with self._lock:
                 self._forks.discard(delivery.id)
+            raise OSError("the runner's line is closed")
+
+    def cancel_fork(self, delivery: Delivery) -> None:
+        """Tell the runner to stop a fork whose invocation ended."""
+        if delivery.agent_id is None:
+            return
+        if not self._lines.write({"op": leg.LINE_FORK_CANCEL,
+                                  "delivery": delivery.id,
+                                  "agent_id": delivery.agent_id}):
             raise OSError("the runner's line is closed")
 
     def command(self, request: CommandRequest) -> None:
@@ -564,7 +596,7 @@ class ClaudeHarness(Harness):
 
     # -- reports ------------------------------------------------------------------------
 
-    def report(self, body: dict[str, Any]) -> None:
+    def report(self, body: dict[str, Any]) -> dict[str, Any]:
         kind = body.get("kind")
         if kind not in leg.REPORTS:
             raise leg.BadRequest(f"unknown report kind {kind!r}")
@@ -572,16 +604,22 @@ class ClaudeHarness(Harness):
         with self._lock:
             if isinstance(seq, int) and not isinstance(seq, bool):
                 if seq <= self._last_seq:
-                    return                      # applied already: a resend
+                    return dict(self._report_replies.get(seq, {}))
                 if seq > self._last_seq + 1 and self._window is not None:
                     log.warning("reports %d to %d from the runner were lost; the open "
                                 "submit window fails", self._last_seq + 1, seq - 1)
                     self._close(leg.END_FAIL, "a report from the runner was lost")
                 self._last_seq = seq
-            self._apply(kind, body)
+            answer = self._apply(kind, body) or {}
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                self._report_replies[seq] = answer
+                self._report_replies.move_to_end(seq)
+                while len(self._report_replies) > REPORT_REPLIES_KEPT:
+                    self._report_replies.popitem(last=False)
         self._hand_next()                       # a report may have closed the window
+        return dict(answer)
 
-    def _apply(self, kind: str, body: dict[str, Any]) -> None:
+    def _apply(self, kind: str, body: dict[str, Any]) -> dict[str, Any] | None:
         ep = self.endpoint
         if kind == leg.R_SESSION:
             version = body.get("mod_version")
@@ -641,31 +679,44 @@ class ClaudeHarness(Harness):
                 ep.on_steer_held(delivery)
         elif kind == leg.R_COMMAND_DONE:
             self._command_done(body)
-        elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_LOST):
-            self._fork_report(kind, body)
+        elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_RELEASED,
+                      leg.R_FORK_LOST):
+            return self._fork_report(kind, body)
 
-    def _fork_report(self, kind: str, body: dict[str, Any]) -> None:
+    def _fork_report(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         """Under the lock: a `fork.*` report settles the fork delivery it names."""
         ep, delivery = self.endpoint, body.get("delivery")
+        if kind == leg.R_FORK_RELEASED:
+            if isinstance(delivery, str):
+                ep.fork_released(delivery)
+            return {}
         if not isinstance(delivery, str) or delivery not in self._forks:
+            if kind == leg.R_FORK_LOST:
+                agent_id = body.get("agent_id")
+                if isinstance(agent_id, str) and agent_id:
+                    ep.fork_agent_ended(agent_id)
+                    return {}
             log.info("%s for %r, which is no open fork; it changes nothing", kind, delivery)
-            return
+            return ({"fork": {"delivery": delivery, "decision": "retired"}}
+                    if kind == leg.R_FORK_DONE else {})
         if kind == leg.R_FORK_STARTED:
             agent_id = body.get("agent_id")
             if not isinstance(agent_id, str) or not agent_id:
                 raise leg.BadRequest('fork.started needs "agent_id", a non-empty string')
             ep.fork_started(delivery, agent_id)
-            return
+            return {}
         self._forks.discard(delivery)
         if kind == leg.R_FORK_DONE:
             answer = body.get("answer")
-            ep.fork_ended(delivery, answer if isinstance(answer, str) and answer else None,
-                          outcome=_outcome(body))
-            return
+            decision = ep.fork_ended(
+                delivery, answer if isinstance(answer, str) and answer else None,
+                outcome=_outcome(body), defer_retry=True)
+            return {"fork": {"delivery": delivery, "decision": decision}}
         reason = _opt_str(body, "reason") or "the runner gave no reason"
         if not reason.startswith((LOST_DENIED, LOST_GONE)):
             reason = f"{LOST_GONE}: {reason}"
         ep.lost(delivery, reason)
+        return {}
 
     def _learn(self, session_id: str | None) -> None:
         if not session_id:

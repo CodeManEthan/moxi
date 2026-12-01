@@ -897,6 +897,18 @@ def _fire(args: argparse.Namespace, prog: str) -> int:
     return firing.fire(args.invocation)
 
 
+def _child(args: argparse.Namespace, prog: str) -> int:
+    from . import firing
+
+    try:
+        invocation = firing.fire_one(args.name)
+    except ValueError as exc:
+        print(f"{prog} child: {exc}", file=sys.stderr)
+        return codes.ERROR
+    print(f"child {args.name} fired: {invocation}")
+    return codes.OK
+
+
 def _end_child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
@@ -1100,6 +1112,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "handoffs": _handoffs,
     "deliver": _deliver,
     "fire": _fire,
+    "child": _child,
     "end-child": _end_child,
     "wait": _wait,
     "relaunch": _relaunch,
@@ -1281,6 +1294,11 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                             description="Internal: launch the child of one firing and tell "
                                         "its parent how it went.")
     fire.add_argument("invocation", metavar="INVOCATION", help="the firing's invocation id")
+    child = verbs.add_parser("child", help="fire one of this session's children",
+                             description="Fire the child preset NAME, turned on for this "
+                                         "session, now: it launches as its preset says and "
+                                         "reports as it says.")
+    child.add_argument("name", help="the child preset's name")
     end_child = verbs.add_parser("end-child", help="internal: end a child session",
                                  description="Internal: revoke a child launch's granted "
                                              "sender and exit its session.")

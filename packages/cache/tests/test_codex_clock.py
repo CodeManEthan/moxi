@@ -407,6 +407,17 @@ def test_a_whitelisted_rollout_of_the_launchers_own_thread_is_fresh(tmp_path):
     assert clock.kind == "unknown" and clock.reason == codex.NO_REQUEST
 
 
+def test_a_launchers_new_thread_with_start_hook_context_is_fresh(tmp_path):
+    root = sessions_root(tmp_path)
+    rollout = fresh_rollout()
+    rollout.at(NOW - 9.3).user(
+        "context from the launcher's hooks", role="developer",
+        kinds=["hooks.additional_context"])
+    rollout.write(root)
+
+    assert codex_read(root, turned=False).kind == "fresh"
+
+
 @pytest.mark.parametrize("extra", [
     ("response_item", {"type": "message", "role": "assistant", "content": []}),
     ("response_item", {"type": "reasoning", "summary": []}),
