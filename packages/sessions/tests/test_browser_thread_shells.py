@@ -335,12 +335,15 @@ def test_a_slow_shells_read_still_lands_in_the_open_pane(full_shell, ui_contexts
     page = ui_contexts(full_shell).pages[0]
     stubs = Shells(page)
     stubs.live = [codex_session(names=[PROCESS])]
-    stubs.tails = [{"id": PROCESS, "tail": "initial output\n", "tail_cut": False,
+    stubs.tails = [{"id": PROCESS, "tail": "before open\n", "tail_cut": False,
                     "tail_at": time.time()}]
     open_thread(page, route=CODEX)
+    stubs.tails = [{"id": PROCESS, "tail": "initial output\n", "tail_cut": False,
+                    "tail_at": time.time() + 1}]
     dock_shells(page).first.click()
     view = pane(page)
     tail = view.locator('[data-part="tail"]')
+    # Wait for the pane-open read itself to finish before holding the next 2 s tick.
     expect(tail).to_have_text("initial output\n")
 
     # A sessions-plus-turns round trip slower than the 2 s read interval still lands.
