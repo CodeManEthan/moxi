@@ -23,6 +23,7 @@ import type { Menu, PageState } from "./filter-model.ts";
 import { FIND_MIN, windowWord } from "./frame-model.ts";
 import type { Launch, Launched } from "./launched-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
+import { markTicks, marksTitle, pastLast, pastWords, tickText } from "./marks-model.ts";
 import { placedRow } from "./opened-session.ts";
 import { lastSegment, rowKey, sessionName, TOP_MAX } from "./sessions-model.ts";
 import { cacheState, cacheWords, resumeCell, resumeOf } from "./cache-model.ts";
@@ -342,8 +343,14 @@ export interface TabRow {
   active: string;
   requests: string;
   output: string;
-  /** The context: its tokens in words, drawn against its window when one is known. */
-  context: { words: string; tokens: number; window: number | null; title: string | null } | null;
+  /** The context: its tokens in words, drawn against its window when one is known, with a
+   * tick at each of the session's own marks within the window (`ticks`, as the meter's
+   * `tick` takes them) and `past 2×`, naming the highest mark it is at or over; `warn`
+   * once that is the 2× mark. */
+  context: {
+    words: string; tokens: number; window: number | null; title: string | null;
+    ticks: string | null; past: string | null; warn: boolean;
+  } | null;
   cost: { words: string; fraction: number; why: string | null };
   cache: string | null;
   resume: ResumeCell | null;
@@ -395,6 +402,12 @@ export function tabTable(facts: TableFacts): TabTable {
     const session = row.session_id === null ? null : { harness: row.harness, session: row.session_id };
     const folder = row.folder ?? row.cwd;
     const context = row.context;
+    const marks = row.marks ?? [];
+    const window = context !== null && context.window !== null && context.window > 0 ? context.window : null;
+    const title = [
+      context !== null && window !== null ? `context ${percentWords((context.tokens / window) * 100)} full of ${fmtTokens(window)}` : null,
+      context === null ? null : marksTitle(marks),
+    ].filter((part): part is string => part !== null).join("; ");
     return {
       key: rowKey(row), session, checked: session !== null && isChecked(facts.checked, session),
       name: sessionName(row, facts.today, clock, launch).name,
@@ -406,9 +419,8 @@ export function tabTable(facts: TableFacts): TabTable {
       requests: row.requests.toLocaleString("en-US"),
       output: fmtTokens(row.output),
       context: context === null ? null : {
-        words: fmtTokens(context.tokens), tokens: context.tokens, window: context.window !== null && context.window > 0 ? context.window : null,
-        title: context.window !== null && context.window > 0
-          ? `context ${percentWords((context.tokens / context.window) * 100)} full of ${fmtTokens(context.window)}` : null,
+        words: fmtTokens(context.tokens), tokens: context.tokens, window, title: title === "" ? null : title,
+        ticks: tickText(markTicks(marks, window)), past: pastWords(marks, context.tokens), warn: pastLast(marks, context.tokens),
       },
       cost: { words: costWords(sum), fraction: most > 0 && row.cost !== null ? Math.min(1, row.cost / most) : 0, why: whyNotWhole(sum) },
       cache: state === null ? null : cacheWords(state, facts.now),

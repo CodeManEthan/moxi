@@ -11,8 +11,8 @@ chat to call it unasked. Unlike the read tools, this tool writes, so its hints s
 isn't read-only and a Claude app asks before calling it unless the user set it to always
 allow.
 
-* **Bounds.** `title` is required; `request`, the user's words asking for the handoff or
-  their first 300 characters, is optional; four lists of at most 30 items of at most 300
+* **Bounds.** `identifier` and `title` are required; `request`, the user's words asking
+  for the handoff or their first 300 characters, is optional; four lists of at most 30
   characters, at least one item in all; `projects` up to 5 keys; `notes` up to 1,000
   characters; the whole input at most 12,000 characters (`bad-input`, `empty`).
 * **Redacted before it is written.** Every string goes through `moxi_secrets.chat_redact`
@@ -53,6 +53,8 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from moxi import times
 
 from .. import frontmatter as _fm
 from .. import settings as _settings
@@ -114,8 +116,8 @@ TEXTS = {
                 "connector says why."),
     "too-many": (f"Not filed: {HANDOFFS_PER_HOUR} handoffs were filed in the last "
                  f"hour, the most handoff files in an hour, so a chat may be calling it "
-                 f"in a loop; the call log lists each. The next can be filed at {{at}} "
-                 f"UTC. Nothing is lost by waiting: the next handoff restates "
+                 f"in a loop; the call log lists each. The next can be filed at {{at}}. "
+                 f"Nothing is lost by waiting: the next handoff restates "
                  f"everything."),
     "long-path": ("Not filed: under the notes folder's prefix setting, a handoff's path "
                   "would be too long for the start of a chat to show it whole, or would "
@@ -145,9 +147,12 @@ def _items(description: str) -> dict:
             "default": [], "description": description}
 
 
-def input_schema() -> dict:
+def input_schema(api) -> dict:
     """The tool's input schema."""
     return {"type": "object", "properties": {
+        "identifier": {"type": "string", "minLength": 1,
+                       "maxLength": api.IDENTIFIER_MAX_CHARS,
+                       "pattern": api.IDENTIFIER_PATTERN},
         "request": _string(REQUEST_CHARS, minimum=0,
                            description="the user's own words asking for the handoff, "
                                        "their first 300 characters if longer; empty when "
@@ -170,7 +175,7 @@ def input_schema() -> dict:
                                     "about"},
         "notes": _string(NOTES_CHARS, minimum=0, description="anything else worth "
                                                              "keeping"),
-    }, "required": ["title"], "additionalProperties": False}
+    }, "required": ["identifier", "title"], "additionalProperties": False}
 
 
 OUTPUT = {"type": "object", "properties": {
@@ -230,15 +235,20 @@ def _strings(value: list, key: str, item_chars: int) -> list[str]:
     return list(value)
 
 
-def read_input(args: Mapping[str, Any]) -> dict:
+def read_input(args: Mapping[str, Any], *, api) -> dict:
     """The call's input, checked against its bounds: `BadInput` when it breaks one."""
-    known = {"request", "title", "notes", "projects", "follow_ups"} \
+    known = {"identifier", "request", "title", "notes", "projects", "follow_ups"} \
         | {k for k, _ in LISTS}
     extra = sorted(set(args) - known)
     if extra:
         raise BadInput(f"{extra[0]} isn't an input of handoff.")
+    identifier = args.get("identifier")
+    if api.check_identifier(identifier) is None:
+        raise BadInput("identifier must be 1 to 64 lowercase letters, digits or single "
+                       "hyphens, beginning and ending with a letter or digit.")
     request = _text(args, "request", REQUEST_CHARS, minimum=0)
     got: dict = {
+        "identifier": identifier,
         "request": request,
         "title": _text(args, "title", TITLE_CHARS, minimum=1),
         "notes": _text(args, "notes", NOTES_CHARS, minimum=0),
@@ -261,7 +271,7 @@ def read_input(args: Mapping[str, Any]) -> dict:
     got["follow_ups"] = follow_ups
     got["projects"] = _strings(_list(args, "projects", maximum=PROJECTS_MAX), "projects",
                                PROJECT_CHARS)
-    total = (len(request) + len(got["title"]) + len(got["notes"])
+    total = (len(got["identifier"]) + len(request) + len(got["title"]) + len(got["notes"])
              + sum(len(x) for key in ("decided", "done", "open", "projects")
                    for x in got[key])
              + sum(len(f["what"]) + len(f["who"]) for f in follow_ups))
@@ -301,7 +311,8 @@ def redact_input(got: dict) -> tuple[dict, int]:
     """Every string of `got` redacted, one-line fields with their line breaks made
     spaces first: `(redacted, spans)`. Raises `RedactionOff`, or `_Unscanned`."""
     red = _Redactor()
-    out = {"request": red(got["request"]).strip() if got["request"] else "",
+    out = {"identifier": got["identifier"],
+           "request": red(got["request"]).strip() if got["request"] else "",
            "title": red(got["title"]).strip(),
            "notes": red(got["notes"], single=False).strip() if got["notes"] else ""}
     for key in ("decided", "done", "open", "projects"):
@@ -383,13 +394,14 @@ def body(red: dict, unknown: list[str]) -> str:
 
 def header(red: dict, *, type_name: str, filed: datetime, by: str, digest: str) -> str:
     """The note's header: the notes default keys, then `projects`, `filed_at`,
-    `filed_by`, `request` when given, and `digest`. Every value is
+    `identifier`, `filed_by`, `request` when given, and `digest`. Every value is
     one line, quoted where YAML would read it otherwise."""
     lines = [_fm.FENCE]
     if type_name:
         lines.append(f"type: {_fm.render(one_line(type_name))}")
     projects = red["projects"]
-    lines += [f"project: {_fm.render(projects[0] if projects else '')}",
+    lines += [f"identifier: {_fm.render(red['identifier'])}",
+              f"project: {_fm.render(projects[0] if projects else '')}",
               f"projects: {_fm.render(projects)}",
               f"description: {_fm.render(red['title'])}",
               "tags: [handoff]",
@@ -499,7 +511,9 @@ class Handoffs:
     """`handoff`'s work for one connector process. `result` builds a result (the
     connector's `Result`); `check_redaction()` answers None when every chat set runs."""
 
-    def __init__(self, *, result: Callable, check_redaction: Callable[[], str | None]):
+    def __init__(self, *, api, result: Callable,
+                 check_redaction: Callable[[], str | None]):
+        self.api = api
         self.result = result
         self.check_redaction = check_redaction
         self.lock = threading.Lock()
@@ -515,7 +529,7 @@ class Handoffs:
                  ).replace(microsecond=0)
         deadline = started + HANDOFF_WRITE_S
         try:
-            got = read_input(args)
+            got = read_input(args, api=self.api)
         except BadInput as exc:
             return self.refused("bad-input", exc.text)
         if not any(got[key] for key, _ in LISTS):
@@ -525,7 +539,7 @@ class Handoffs:
         try:
             red, spans = redact_input(got)
             root_dir = pathrules.notes_root()
-            where = chathandoffs.place(root_dir)
+            where = chathandoffs.place(root_dir, got["identifier"], api=self.api)
             name_stem = stem(where, filed, red["title"])
         except BadInput as exc:
             return self.refused("bad-input", exc.text)
@@ -584,7 +598,7 @@ class Handoffs:
             return self._answer(newest.rel, counts, spans, already_filed=True)
         if len(filed_lately) >= HANDOFFS_PER_HOUR:
             at = frees_at([w.filed for w in filed_lately])
-            return self.refused("too-many", TEXTS["too-many"].format(at=f"{at:%H:%M}"))
+            return self.refused("too-many", TEXTS["too-many"].format(at=times.near(at.timestamp())))
         try:
             name = _put(where, name_stem, text, deadline)
         except _TooLate:

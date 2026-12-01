@@ -1,8 +1,12 @@
 """The shell document: the one HTML document a navigation with a valid cookie gets.
 
 It is the web build's `shell.html`, from the shell page's assets, with `data-theme` and
-`data-theme-name` on its root set from the `ui` settings `theme.mode` and `theme.palette`
-each time it is served. The document loads
+`data-theme-name` on its root set from the `ui` settings `theme.mode` and `theme.palette`,
+and `data-time-zone` and `data-clock` from the core's time settings as `moxi.times.read()`
+resolves them (an IANA name and `12-hour` or `24-hour`, never `machine`: the page may be
+on a phone in another zone), each time it is served. `client.js`'s `times` shows every
+time by them. A caller that adds a root attribute of its own (the gateway's document)
+passes it to `body`, never matches `body`'s text. The document loads
 `theme.css`, `shell.css` and `client.js` from `/m/ui/`; `client.js` draws the top line and
 its band of pages and places the panel for the URL. It is static: no module's server starts for it, and it
 holds nothing a request named.
@@ -11,19 +15,25 @@ holds nothing a request named.
 from __future__ import annotations
 
 import functools
+import html
 import importlib.resources
+import re
+from collections.abc import Mapping
 
 from moxi_ui.loopback.api import response_headers
 
 from . import config
 from .session import Static
 
-__all__ = ["TEMPLATE", "answer", "body", "root", "template"]
+__all__ = ["TEMPLATE", "answer", "body", "root", "template", "time_attributes"]
 
 #: The document's asset name in the shell page's assets.
 TEMPLATE = "shell.html"
 #: The root element as the template writes it; it is replaced as the document is served.
 _ROOT = b'<html lang="en" data-theme="system">'
+#: A root attribute's name a caller may add.
+_ATTRIBUTE = re.compile(r"\Adata-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+_THEME_ATTRIBUTES = ("data-theme", "data-theme-name")
 
 _MISSING = (
     b'<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>Moxi</title>'
@@ -42,29 +52,46 @@ def template() -> bytes | None:
     return data if data.count(_ROOT) == 1 else None
 
 
-def root(mode: str, name: str) -> bytes:
+def root(mode: str, name: str, attributes: Mapping[str, str] | None = None) -> bytes:
     """The root element's opening tag for the theme mode `mode` (`system`, `light` or
-    `dark`) and the theme `name`. Raises `ValueError` for a mode or a theme there is not."""
+    `dark`) and the theme `name`, then `attributes` in their order, each value escaped.
+    Raises `ValueError` for a mode or a theme there is not, and for an attribute that is
+    not `data-<words>` or is one of the theme's own."""
     if mode not in config.THEME_MODES:
         raise ValueError(f"{mode!r} is not a theme mode")
     if name not in config.THEME_PALETTES:
         raise ValueError(f"{name!r} is not a theme")
-    return b'<html lang="en" data-theme="%s" data-theme-name="%s">' % (mode.encode("ascii"),
-                                                                     name.encode("ascii"))
+    tag = '<html lang="en" data-theme="%s" data-theme-name="%s"' % (mode, name)
+    for key, value in (attributes or {}).items():
+        if not _ATTRIBUTE.match(key) or key in _THEME_ATTRIBUTES:
+            raise ValueError(f"{key!r} is not a root attribute a caller may add")
+        tag += f' {key}="{html.escape(str(value), quote=True)}"'
+    return (tag + ">").encode("utf-8")
 
 
-def body(mode: str, name: str) -> bytes:
-    """The document with `data-theme` set to `mode` and `data-theme-name` to `name`."""
-    tag = root(mode, name)
+def body(mode: str, name: str, attributes: Mapping[str, str] | None = None) -> bytes:
+    """The document with `data-theme` set to `mode`, `data-theme-name` to `name`, and the
+    root `attributes` after them (`root`)."""
+    tag = root(mode, name, attributes)
     data = template()
     if data is None:
         return _MISSING
     return data.replace(_ROOT, tag)
 
 
+def time_attributes() -> dict[str, str]:
+    """`data-time-zone` and `data-clock`: the zone and clock the core's time settings
+    resolve to now."""
+    from moxi import times
+
+    shown = times.read()
+    return {"data-time-zone": shown.zone_name, "data-clock": shown.clock}
+
+
 def answer(mode: str | None = None, name: str | None = None) -> Static:
-    """The document's answer, its mode and theme read from the settings unless given."""
+    """The document's answer, its mode and theme read from the settings unless given,
+    its zone and clock from the core's time settings as they stand now."""
     data = body(config.theme_mode() if mode is None else mode,
-                config.theme_palette() if name is None else name)
+                config.theme_palette() if name is None else name, time_attributes())
     return 200, response_headers(extra=[("Content-Type", "text/html; charset=utf-8"),
                                         ("Content-Length", str(len(data)))]), data

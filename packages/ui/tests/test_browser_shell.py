@@ -331,13 +331,32 @@ def test_the_band_closes_on_escape_on_a_click_outside_and_when_the_focus_leaves(
     expect(band).to_be_visible()
     ui_page.locator("#moxi-panel").click(position={"x": 5, "y": 300})
     expect(band).to_be_hidden()
-    # The focus moving on into the page: the panel is made focusable to take it, since
-    # what the page holds depends on the modules installed here.
+    # A focus the page moves by itself leaves the band open, and a person's Tab on into the
+    # page closes it: the panel is made focusable, with a button at its end, to take the
+    # focus, since what the page holds depends on the modules installed here.
+    panel = ui_page.locator("#moxi-panel")
+    panel.evaluate("""(node) => {
+      node.tabIndex = -1;
+      const next = document.createElement("button");
+      next.textContent = "Next";
+      node.append(next);
+    }""")
     button.click()
-    band.locator("a").last.focus()
-    ui_page.locator("#moxi-panel").evaluate("(node) => node.tabIndex = -1")
-    ui_page.locator("#moxi-panel").focus()
+    expect(band).to_be_visible()
+    panel.focus()
+    expect(panel).to_be_focused()
+    expect(band).to_be_visible()
+    ui_page.keyboard.press("Tab")
     expect(band).to_be_hidden()
+    assert ui_page.evaluate(_IN_PANEL)
+    # A person's press on the page closes it as the press moves the focus, before any click.
+    button.click()
+    expect(band).to_be_visible()
+    box = panel.bounding_box()
+    ui_page.mouse.move(box["x"] + 5, box["y"] + 300)
+    ui_page.mouse.down()
+    expect(band).to_be_hidden()
+    ui_page.mouse.up()
     # A name picked from the keyboard.
     button.focus()
     ui_page.keyboard.press("Enter")

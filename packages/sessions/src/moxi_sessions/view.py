@@ -495,9 +495,15 @@ def whole(source: Any, redact: Redact | None = None, *,
 
 # --- the text -------------------------------------------------------------------------------
 
-HARNESS_LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
 ROLE_LABELS = {"user": "User", "assistant": "Assistant", "system": "System",
                "developer": "Developer"}
+
+
+def harness_label(name: str) -> str:
+    """Harness `name` as the core's harness table names it."""
+    from moxi.harnesses import display_name
+
+    return display_name(name)
 #: A synthetic message's first line is shown up to this many characters.
 SYNTHETIC_CUT = 200
 #: What a row with no time shows in the time's place.

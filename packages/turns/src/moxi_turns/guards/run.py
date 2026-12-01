@@ -13,11 +13,12 @@ with `decide`.
 **Matching.** A guard covers a call when one of its patterns matches the tool name (the
 whole name; `*` matches any run of characters, every other character only itself), `who`
 matches (`main`: no agent id, `agents`: an agent id, `any`: both; an empty id is the main
-loop's), and every `match` regex finds its input field, which must be a string. The
-decision for a call: no covering guard lets it run with no trip; else the first covering
-data-only guard, in table order, refuses it with its `deny`; else the covering judge
-guards are asked, in table order. Only the entries of the step at hand are matched: a
-call-step entry at a tool call, an ask-step entry at a permission ask.
+loop's), and every `match` regex finds its input field, which must be a string. A field
+named `*` instead finds a matching string at any depth of the input, through table values
+and list items. The decision for a call: no covering guard lets it run with no trip; else
+the first covering data-only guard, in table order, refuses it with its `deny`; else the
+covering judge guards are asked, in table order. Only the entries of the step at hand are
+matched: a call-step entry at a tool call, an ask-step entry at a permission ask.
 
 **The ask step.** An ask is judged the same way, with the call's `permission_mode`. Only a
 refusal reaches the harness: an `Allow` reads as None (logged once per guard), and
@@ -141,6 +142,31 @@ def glob_regex(pattern: str) -> re.Pattern:
                               for part in re.split(r"(\*)", pattern) if part), re.DOTALL)
 
 
+def _any_string(value: object, rx: re.Pattern) -> bool:
+    """Whether `rx` finds a string in `value`, through table values and list items."""
+    pending = [value]
+    seen: set[int] = set()
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if rx.search(item) is not None:
+                return True
+            continue
+        if isinstance(item, Mapping):
+            marker = id(item)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            marker = id(item)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            pending.extend(item)
+    return False
+
+
 @dataclass(frozen=True)
 class Entry:
     """One guard's row in a harness's table."""
@@ -200,6 +226,10 @@ class Entry:
         if self.who == "agents" and not agent_id:
             return False
         for name, rx in self._match.items():
+            if name == "*":
+                if not _any_string(tool_input, rx):
+                    return False
+                continue
             value = tool_input.get(name) if isinstance(tool_input, Mapping) else None
             if not isinstance(value, str) or rx.search(value) is None:
                 return False
@@ -380,6 +410,8 @@ class GuardRunner:
         #: Guards whose doctor record may stand: unknown at start (an earlier endpoint's
         #: record), so the first clean judge of each clears once.
         self._clean: set[str] = set()
+        #: Tool-list stamps keyed by a fork's agent id, for a child fork's list.
+        self._fork_lists: dict[str, str] = {}
         #: Guards whose Allow at the ask step was logged.
         self._allowed_at_ask: set[str] = set()
         #: Each `sessions` function's answer for this session, by target, kept from the
@@ -542,6 +574,23 @@ class GuardRunner:
         self._warm = threading.Thread(target=warm, name="turns-guard-import", daemon=True)
         self._warm.start()
 
+    def set_fork_list(self, agent_id: str, stamp_value: str) -> None:
+        """Key one fork agent's tool list (a `MOXI_TURNS_TOOLS` stamp value) to its id."""
+        with self._cond:
+            self._fork_lists[agent_id] = stamp_value
+
+    def clear_fork_list(self, agent_id: str) -> None:
+        """Drop one fork agent's tool list."""
+        with self._cond:
+            self._fork_lists.pop(agent_id, None)
+
+    def fork_list(self, agent_id: str | None) -> str | None:
+        """One fork agent's tool-list stamp value, or None."""
+        if not agent_id:
+            return None
+        with self._cond:
+            return self._fork_lists.get(agent_id)
+
     # -- asking ------------------------------------------------------------------------
 
     def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call") -> Answer:
@@ -550,6 +599,19 @@ class GuardRunner:
         Never raises."""
         t0 = self._clock()
         wanted = list(dict.fromkeys(i for i in ids if isinstance(i, str)))
+        fork_stamp = self.fork_list(call.agent_id) if step == "call" else None
+        fork_deny: str | None = None
+        if fork_stamp is not None:
+            from .. import tool_list as turns_tool_list
+
+            effective = replace(call, env={**dict(call.env or {}),
+                                           turns_tool_list.TOOLS_ENV: fork_stamp})
+            call = effective
+            verdict = turns_tool_list.judge(effective)
+            if verdict is not None:
+                fork_deny = verdict.reason
+            # The fork's own list is judged here; leave the session's guard out below.
+            wanted = [i for i in wanted if i != turns_tool_list.GUARD_ID]
         with self._cond:
             chosen = [e for e in self._entries if e.id in wanted and e.step == step]
             dead = dict(self._dead)
@@ -598,7 +660,10 @@ class GuardRunner:
             except concurrent.futures.TimeoutError:
                 outcomes[gid] = _Outcome(
                     why=f"it took longer than {by_id[gid].deadline_ms} ms", clean=False)
-        return self._answer(call, chosen, outcomes, step)
+        answer = self._answer(call, chosen, outcomes, step)
+        if fork_deny is not None:
+            return Answer(fork_deny, answer.lines, answer.broken, answer.breaks)
+        return answer
 
     def _start(self, lane: _Lane, e: Entry, call: ToolCall,
                deadline: float) -> concurrent.futures.Future:

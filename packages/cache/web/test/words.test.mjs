@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { dayWord, folderWords, harnessWords, isDay, lifetimeWords, newestDay, sessionName, spanWords,
+import { dayWord, folderWords, harnessWords, isDay, lifetimeWords, newestDay, sessionName, setHarnessWords, spanWords,
          whenWord } from "../src/words.ts";
 
 // A clock in UTC, so the words are the same in any zone and locale.
@@ -9,6 +9,11 @@ const iso = (at) => new Date(at * 1000).toISOString();
 const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slice(11, 19), day: (at) => iso(at).slice(0, 10) };
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
+
+test("harness names are raw until page data supplies them", () => {
+  assert.equal(harnessWords("claude"), "claude");
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+});
 
 test("a day against today, each side of it", () => {
   assert.equal(dayWord("2026-11-10", TODAY), "today");
@@ -92,8 +97,14 @@ test("a session's name: typed, folder and start, and each null part", () => {
 });
 
 test("harness words and a folder under home", () => {
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                    grok: "Grok Build", copilot: "Copilot CLI" });
   assert.equal(harnessWords("claude"), "Claude Code");
+  assert.equal(harnessWords("codex"), "Codex");
   assert.equal(harnessWords("opencode"), "OpenCode");
+  assert.equal(harnessWords("grok"), "Grok Build");
+  assert.equal(harnessWords("copilot"), "Copilot CLI");
+  assert.equal(harnessWords("unlisted"), "unlisted");
   assert.equal(harnessWords("toString"), "toString");
   assert.equal(folderWords("/home/alice/code/proj-a", "/home/alice"), "~/code/proj-a");
   assert.equal(folderWords("/home/alice", "/home/alice/"), "~");

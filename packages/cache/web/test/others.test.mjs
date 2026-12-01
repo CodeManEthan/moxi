@@ -8,6 +8,7 @@ import { parseRates } from "../src/cost.ts";
 import { KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, OtherRead, parseKeepWarms, parseLaunched, UNLESS_KEPT }
   from "../src/launched.ts";
 import { Arrivals, isLoud, keep, NO_OTHERS, openedModel, pageModel, rowModel } from "../src/model.ts";
+import { setHarnessWords } from "../src/words.ts";
 
 const iso = (at) => new Date(at * 1000).toISOString();
 const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slice(11, 19), day: (at) => iso(at).slice(0, 10) };
@@ -15,6 +16,7 @@ const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
 const NOW = at("2026-11-10T19:09:00");
 const SONNET = "claude-sonnet-4-5";
+setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
 
 /** A clock record whose last request was `ago` seconds before now. */
 const row = (session, ago, extra = {}) => ({ session, harness: "claude", kind: "warm", last_request: NOW - ago, ttl: 3600,

@@ -6,6 +6,11 @@
   so its trust screen does not hold the session or write a saved trust choice; an
   explicit no-trust choice is refused for that target. Grok's startup probe found only
   its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
+  and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
+  box on that session without launching anything itself.
+
+- The page names launch harnesses from the core harness table.
 - Harness homes, home-variable names and user agent folders come from the core harness
   table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no
   `HOME`; configured `~` paths follow the launch environment rather than the process.
@@ -16,6 +21,31 @@
 
 ## 0.1.4 (unreleased)
 
+- On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
+  row's kind reads `child`), on the harness its preset names or its parent's, whose context
+  (`none`, the firing `prompt`, or the parent's `recent-turns`) goes ahead of its brief
+  under `Context from the session that started you:`. A child may run on the
+  `subagent` route through turns' fork request, hold `timed` or not at all with a
+  report, deliver `while-running`, place a late report as its `late_report` says, and
+  deliver a nothing-found answer. Library: `api.LaunchRequest.child`,
+  `firing.launch_subagent`, `firing.fire_one`.
+- A subagent child's tool limit is enforced on the subagent by turns' tool-list
+  guard, keyed by the fork's agent id; a fresh subagent may set `model`, which its
+  spawn runs on. Another catalog row on that route is refused, as a subagent has
+  no launch of its own to set it on. Child presets are refused on Codex.
+- `moxi launcher child NAME` fires one of this session's children by name.
+- The launcher can start Antigravity as bare `agy` in a terminal or slot, only from the
+  person's own typed `moxi launcher run --harness antigravity` command or the page's
+  Launch button, with nothing sent into the session. Its catalog offers `model`, `effort`,
+  `mode`, `terminal_sandbox`, `skip_permissions` and `add_dir`; nothing past those rows
+  passes on, and the three permission rows use the posture check. Presets, agents, the
+  queue, replays and other start paths are refused. A turns guard refuses an agent tool
+  call that would start or drive `agy`, and the doctor warns while Moxi placements remain
+  in folders Antigravity reads.
+- New optional `profile_dir` (`--profile-dir`) and `usage_state_home`
+  (`--usage-state-home`) rows set the selected harness's published profile variable and
+  usage's published state root in the launch environment. Both work in presets, replay,
+  forks and nested launches; an empty row inherits the caller's value.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Ending a child because its invocation or parent ended now exits it while its turn is
   still running. Its granted sender remains revoked before the exit starts.
@@ -65,7 +95,8 @@
   session launches, and a module can ship them in the `moxi.launcher.presets` entry point
   group. A seat, project or `[defaults]` turns one on with a nested
   `[<preset>.child.NAME]` table, a launch with `--child NAME`, and `--leave-out
-  child.NAME` takes one out. A child on is checked with the launch (`unknown-child`,
+  child.NAME` takes one out. Every Codex child preset is refused; a child on for Claude
+  Code is checked with the launch (`unknown-child`,
   `child-conflict`, `child-key`, `child-fork-row`, `child-needs`, `child-no-parent`,
   `child-no-caller`, `not-yet`) and recorded under `children` in the launch row's values.
   `presets` lists them with where each came from, `presets show child.NAME` shows one
