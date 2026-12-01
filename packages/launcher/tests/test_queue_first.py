@@ -204,3 +204,32 @@ def test_again_of_a_moved_job_adds_one_in_added_order(brief, capsys):
     copied = added(capsys, "--again", "t")
     assert "first_rank" not in copied["settings"]
     assert "first_rank" in queue.NOT_COPIED
+
+
+def test_an_urgent_job_walks_ahead_of_the_rest_and_ranks_order_each_group(brief, capsys):
+    setup_jobs(brief, capsys)
+    moved_example(capsys)
+    added(capsys, "--brief-file", str(brief), "--id", "late-fix", "--urgent")
+    added(capsys, "--brief-file", str(brief), "--id", "later-fix", "--urgent")
+    assert run("first", "later-fix") == codes.OK
+    capsys.readouterr()
+    assert run("list") == codes.OK
+    waiting = [line.split()[0] for line in waiting_lines(capsys.readouterr().out)]
+    assert waiting == ["cont-1", "later-fix", "late-fix", "flake-hunt-1", "fix-typo-1",
+                       "docs-pass-1", "a", "b"]
+    assert run("list") == codes.OK
+    assert "  late-fix  waiting, urgent, position 3 of" in capsys.readouterr().out
+    assert run("show", "late-fix") == codes.OK
+    assert "  order: position 3 of 7, urgent, added order" in capsys.readouterr().out
+
+
+def test_an_again_copy_of_an_urgent_job_is_urgent(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--id", "plain")
+    first = added(capsys, "--brief-file", str(brief), "--id", "fix-1", "--urgent")
+    assert first["settings"]["urgent"] is True
+    set_state("fix-1", "done")
+    copy = added(capsys, "--again", "fix-1", "--id", "fix-2")
+    assert copy["settings"]["urgent"] is True
+    assert [job.job_id for job in queue_store.walk_order(jobs())] == ["fix-2", "plain"]
+    assert run("add", "--brief-file", str(brief), "--id", "fix-3", "--urgent") == codes.OK
+    assert "urgent); 1 ahead of it" in capsys.readouterr().out

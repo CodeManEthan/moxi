@@ -2,6 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
+- `moxi launcher queue add --urgent` marks a job urgent: the pick takes it ahead of
+  every job in its group that is not urgent, while `queue first` ranks still order the
+  jobs inside each group. `--again` copies the mark, and `queue list` and `queue show`
+  say `urgent`.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

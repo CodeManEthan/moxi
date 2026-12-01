@@ -2011,7 +2011,7 @@ def read_room(env: Mapping[str, str] | None = None) -> dict[str, Any]:
 def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
     with their reasons and positions, and the last ended. Continuations come first, then
-    waiting jobs, each by rank and added order. Writes nothing."""
+    waiting jobs, each urgent first, then by rank and added order. Writes nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
     try:
@@ -2066,6 +2066,7 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
               for j in running] or ["  none"]
     lines.append("waiting:")
     lines += [f"  {j.job_id}  {j.state}"
+              + (", urgent" if j.urgent else "")
               + (", first" if j.first_rank is not None else "")
               + (f", position {pos[j.seq]} of {len(pos)}" if j.seq in pos
                  else ", no position")
@@ -2078,7 +2079,8 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
     data = {"outcome": "listed", "entries": entries_data,
             "running": [j.as_json() for j in running],
             "waiting": [{**j.as_json(), "position": pos.get(j.seq),
-                         "moved_first": j.first_rank is not None} for j in waiting],
+                         "moved_first": j.first_rank is not None,
+                         "urgent": j.urgent} for j in waiting],
             "walked": len(pos),
             "ended": [j.as_json() for j in ended]}
     return queue.Said(tuple(lines), data)

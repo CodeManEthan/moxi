@@ -46,7 +46,8 @@ launched.
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
-                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--json]
+                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--urgent]
+                      [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -99,8 +100,9 @@ and keep-warm state, and whether it needs a look.
 
 `queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
 without a shell, to wait its turn. The brief or argv and settings are kept beside it.
-`queue first` puts the jobs named ahead of the others that wait, in that order, and
-`--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
+`--urgent` marks the job urgent: it is taken ahead of every job in its group that is not.
+`queue first` puts the jobs named ahead of the others that wait, in that order, among the
+urgent jobs or among the rest, and `--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
 `release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
 (`--end` ends a running job's run first).
 
@@ -1115,7 +1117,7 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
             declaration=args.declaration, command=args.command, argv=command_argv,
-            caller_cwd=os.getcwd())
+            caller_cwd=os.getcwd(), urgent=args.urgent)
         return _said(queue.add(asked), args)
     if args.action == "tick":
         from . import tick
@@ -1615,6 +1617,9 @@ def _queue_parsers(verbs) -> None:
                      "settings, then lay the flags given over them")
     add.add_argument("--declaration", metavar="ID",
                      help="the mark moxi launcher declare gave; its first run uses it")
+    add.add_argument("--urgent", action="store_true",
+                     help="mark the job urgent: it is taken ahead of every waiting job "
+                          "that is not urgent; an --again copy of it is urgent too")
     add.add_argument("--json", action="store_true", help="print one JSON object")
     add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
                      help="the command and its arguments after --")
