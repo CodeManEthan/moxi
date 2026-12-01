@@ -26,11 +26,13 @@ import os
 import stat
 import sys
 import textwrap
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 from conftest import wait_until, write_config, write_transcript
+from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_comms import cli, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
@@ -229,9 +231,38 @@ def with_check(argv: list) -> list:
     return ["send", "--check", *argv[1:]]
 
 
-def settle():
-    """Long enough for the daemon's 20 ms pump to have moved anything there was."""
-    wait_until(lambda: False, timeout=0.3)
+def _in_flight(rig) -> bool:
+    """A delivery the daemon has handed a shim that is not in its queue yet: the
+    shim records the id as held before it queues the payload, so the gap between
+    the two is exactly what is still moving. The snapshot alone cannot see it."""
+    for shim in rig.shims:
+        with shim._lock:
+            queued = {p["message_id"] for p in shim.queue}
+            if shim.held_ids - queued:
+                return True
+    return False
+
+
+def settle(rig):
+    """Wait until every delivery in flight has landed: nothing is between the
+    daemon's hand-over and a shim's queue, the daemon's own queue is empty, and
+    the snapshot has stopped changing. A fixed sleep proves none of these, so a
+    message still moving can enter a shim's queue after the before-snapshot."""
+    last = None
+    stable = 0
+    deadline = time.monotonic() + PROC_WAIT_S
+    while time.monotonic() < deadline:
+        now = snapshot(rig)
+        if now == last and not now["daemon"]["queue"] and not _in_flight(rig):
+            stable += 1
+            if stable >= 3:
+                return
+        else:
+            stable = 0
+        last = now
+        time.sleep(0.01)
+    raise AssertionError("deliveries did not settle: the snapshot kept changing "
+                         f"for {PROC_WAIT_S:.0f} s")
 
 
 def sent_ids(out: str) -> list:
@@ -693,13 +724,13 @@ def test_check_refuses_as_send_does(rig, monkeypatch, doors, row):
     """`--check` prints send's own refusal, with send's own exit code, through the same
     site; and it posts, nudges and records nothing."""
     case = row.setup(rig, monkeypatch)
-    settle()
+    settle(rig)
     before = snapshot(rig)
     nposts, nnudge = len(doors["posts"]), len(doors["nudges"])
     nnotify = len(doors["notify"])
     with Tracer() as checked:
         code_c, out_c = rig.cli(with_check(case.argv), **case.who, clock=case.clock)
-    settle()
+    settle(rig)
     assert snapshot(rig) == before
     assert len(doors["posts"]) == nposts and len(doors["nudges"]) == nnudge
     assert "nudge" not in doors["notify"][nnotify:]
@@ -745,7 +776,7 @@ def test_every_refusal_is_data_with_its_code(rig, monkeypatch, row):
     """The verb renders the library's result: each refusal carries its code and the
     verb's own words as data, nothing posted, and the outcome its exit code names."""
     case = row.setup(rig, monkeypatch)
-    settle()
+    settle(rig)
     seen = []
     real = cli._render
 
@@ -765,14 +796,31 @@ def test_every_refusal_is_data_with_its_code(rig, monkeypatch, row):
 
 # --------------------------------------------------------------------------- passing
 
+def test_settle_waits_for_a_delayed_delivery(rig):
+    """The delayed-pump control: a delivery held for 0.6 s must still have landed
+    when `settle` returns. The old fixed 0.3 s sleep returned before it landed, so
+    the before-snapshot missed it and the late arrival broke the comparison."""
+    _planner, reviewer = pair(rig)
+
+    class DelayedQueue(list):
+        def append(self, item):
+            time.sleep(0.6)
+            super().append(item)
+
+    reviewer.queue = DelayedQueue(reviewer.queue)
+    mid = ok(rig, PLANNER, ["send", "reviewer", "held a moment", "--posture", "none"])
+    settle(rig)
+    assert [p["message_id"] for p in reviewer.queue] == [mid]
+
+
 def test_a_passing_check_says_would_send_and_posts_nudges_and_records_nothing(rig, doors):
     _planner, reviewer = pair(rig)
     argv = ["send", "reviewer", "hello there", "--posture", "once"]
-    settle()
+    settle(rig)
     before = snapshot(rig)
     code, out = rig.cli(with_check(argv), **PLANNER)
     assert (code, out) == (0, f"would send 1 message(s) to {R}\n")
-    settle()
+    settle(rig)
     assert snapshot(rig) == before
     assert doors["posts"] == [] and doors["nudges"] == []
     assert "nudge" not in doors["notify"]
@@ -782,7 +830,7 @@ def test_a_passing_check_says_would_send_and_posts_nudges_and_records_nothing(ri
     assert code == 0 and out.startswith("sent ")
     assert len(doors["posts"]) == 1 and doors["nudges"] == []
     wait_until(lambda: reviewer.queue)
-    settle()
+    settle(rig)
     after = snapshot(rig)
     assert after["rooms"] != before["rooms"] and after["queues"] != before["queues"]
     assert after["daemon"]["delivered"] != before["daemon"]["delivered"]
@@ -806,10 +854,10 @@ def test_a_check_held_for_a_cold_recipient_prints_the_held_lines_send_prints(rig
     write_transcript(sid, 2 * HOUR)
     reviewer = rig.shim(**REVIEWER, session_id=sid)
     argv = ["send", "reviewer", "for when you are back", "--posture", "none"]
-    settle()
+    settle(rig)
     before = snapshot(rig)
     code, out = rig.cli(with_check(argv), **PLANNER)
-    settle()
+    settle(rig)
     assert snapshot(rig) == before and doors["posts"] == []
     assert code == 0, out
     lines = out.splitlines()
@@ -827,7 +875,7 @@ def test_a_check_to_several_names_names_them_all(rig):
     critic = rig.shim(name="critic")
     code, out = rig.cli(with_check(["send", "reviewer,critic", "hi", "--posture", "none"]), **PLANNER)
     assert (code, out) == (0, f"would send 1 message(s) to {R}, critic\n")
-    settle()
+    settle(rig)
     assert reviewer.queue == [] and critic.queue == []
 
 
@@ -849,7 +897,7 @@ def test_the_operators_lane_checks_too(rig, doors):
     env = {"MOXI_COMMS_OPERATOR": rig.prov.operator_user_id}
     code, out = rig.cli(["send", "--check", "reviewer", "from the terminal"], env=env)
     assert (code, out) == (0, f"would send 1 message(s) to {R}\n")
-    settle()
+    settle(rig)
     assert doors["posts"] == [] and doors["nudges"] == [] and reviewer.queue == []
 
 
@@ -859,12 +907,12 @@ def test_reply_takes_check(rig, doors):
     assert cli.build_parser().parse_args(["reply", "1", "x", "--check"]).check
     pair(rig)
     ask = ok(rig, PLANNER, ["send", "reviewer", "q?", "--posture", "once"])
-    settle()
+    settle(rig)
     before, nposts, nnudges = snapshot(rig), len(doors["posts"]), len(doors["nudges"])
     code, out = rig.cli(["reply", ask, "a", "--check"], **REVIEWER)
     assert (code, out.splitlines()) == (0, [f"replying to {P} (chosen, verified) in #names",
                                             f"would send 1 message(s) to {P}"])
-    settle()
+    settle(rig)
     assert snapshot(rig) == before and len(doors["posts"]) == nposts
     assert len(doors["nudges"]) == nnudges
 
