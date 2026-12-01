@@ -22,11 +22,12 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
-import { api, components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
+import { api, components, gateway, installed, navigate, subscribe } from "/m/ui/client.js";
 
 import "./home.ts";
 import "./settings.ts";
-import { placeOnceMore, scriptFailure } from "./place-model.ts";
+import { placeBlocks } from "./blocks.ts";
+import type { Block } from "./blocks.ts";
 import { isHomeRoute } from "./shell.ts";
 import { doctorRows, homeBlocks, moduleLines, moduleOrder, moduleState } from "./views.ts";
 import type { DoctorRow, ModuleView } from "./views.ts";
@@ -110,6 +111,18 @@ function readingLine(host: HTMLElement): HTMLElement {
   });
   seen.observe(host);
   return line;
+}
+
+/** The modules view's card for a block: its title, `Reading…` until the block takes up
+ * height, and `host`. */
+function blockCard(block: Block, host: HTMLElement): HTMLElement {
+  const card = document.createElement("section");
+  card.className = "card";
+  card.dataset.block = `${block.module}.${block.name}`;
+  const title = document.createElement("h2");
+  title.textContent = block.title;
+  card.append(title, readingLine(host), host);
+  return card;
 }
 
 export class UiPage extends LitElement {
@@ -239,8 +252,8 @@ export class UiPage extends LitElement {
     this.checks = new Map(this.checks).set(module, result);
   }
 
-  /** Places every block again when the set of them changes: each in the grid at the top,
-   * and `LAST_BLOCK` under the Installed list. */
+  /** Places every block again when the set of them changes: each module's in the grid at
+   * the top, and `LAST_BLOCK` under the Installed list. */
   async #placeHome(): Promise<void> {
     const home = this.renderRoot.querySelector("#home");
     const last = this.renderRoot.querySelector("#last");
@@ -253,28 +266,12 @@ export class UiPage extends LitElement {
     const mine = (this.#placing += 1);
     home.replaceChildren();
     last.replaceChildren();
-    for (const block of blocks) {
-      const card = document.createElement("section");
-      card.className = "card";
-      card.dataset.block = `${block.module}.${block.name}`;
-      const title = document.createElement("h2");
-      title.textContent = block.title;
-      const host = document.createElement("div");
-      card.append(title, readingLine(host), host);
-      (card.dataset.block === LAST_BLOCK ? last : home).append(card);
-      // A script that gave no element and answers fine gets one more try; one with no
-      // script declared has nothing to fetch again.
-      const url = components(block.module).find((comp) => comp.name === block.name)?.url;
-      const load = await placeOnceMore(() => place(host, block.module, block.name),
-                                       async () => (url === undefined ? "no script" : await scriptFailure(block.module, url)),
-                                       () => mine === this.#placing);
-      if (load === null) return;
-      if (!("placed" in load)) {
-        const line = document.createElement("p");
-        line.className = "small warn";
-        line.textContent = `${block.module}'s ${block.name} could not be shown.`;
-        host.append(line);
-      }
+    const how = { current: () => mine === this.#placing, card: blockCard };
+    for (const module of new Set(blocks.map((block) => block.module))) {
+      const own = blocks.filter((block) => block.module === module);
+      const lastOnes = own.filter((block) => `${block.module}.${block.name}` === LAST_BLOCK);
+      if (!await placeBlocks(home, own.filter((block) => !lastOnes.includes(block)), how)) return;
+      if (!await placeBlocks(last, lastOnes, how)) return;
     }
   }
 
