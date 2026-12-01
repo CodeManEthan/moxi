@@ -506,7 +506,7 @@ def _read(path: Path, what: int) -> _Read:
     return _Read(api, owner, dacl, descriptor)
 
 
-def _grants_only_user(owner_ours: bool, entries) -> bool:
+def _grants_only_user(*, owner_ours: bool, entries) -> bool:
     """Whether an owner and an effective access list grant access to no one else.
 
     `entries` is None when the path has no access list, else a list of
@@ -542,7 +542,7 @@ def is_private(path: str | os.PathLike) -> bool:
         owner_ours = bool(api.EqualSid(read.owner, user.pointer)
                           or api.EqualSid(read.owner, default.pointer))
         if not read.dacl:
-            return _grants_only_user(owner_ours, None)
+            return _grants_only_user(owner_ours=owner_ours, entries=None)
         count = ctypes.cast(read.dacl, ctypes.POINTER(api.ACL)).contents.AceCount
         entries = []
         for index in range(count):
@@ -554,7 +554,7 @@ def is_private(path: str | os.PathLike) -> bool:
             is_user = (header.AceType == _ACCESS_ALLOWED_ACE_TYPE
                        and bool(api.EqualSid(ace.value + 8, user.pointer)))
             entries.append((header.AceType, header.AceFlags, mask, is_user))
-        return _grants_only_user(owner_ours, entries)
+        return _grants_only_user(owner_ours=owner_ours, entries=entries)
     finally:
         read.free()
 

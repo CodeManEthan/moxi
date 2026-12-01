@@ -126,7 +126,7 @@ _INHERITED, _INHERIT_ONLY = 0x10, 0x08
     (True, [(_ALLOWED, 0, 0x1F, True), (_DENIED, 0, 0x1F, False)], True),
 ])
 def test_is_private_judges_the_owner_and_each_granting_entry(owner_ours, entries, expected):
-    assert _win._grants_only_user(owner_ours, entries) is expected
+    assert _win._grants_only_user(owner_ours=owner_ours, entries=entries) is expected
 
 
 @WINDOWS
