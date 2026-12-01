@@ -149,9 +149,9 @@ def test_a_green_landing_pushes_nothing_and_the_lander_settles(
 
 @pytest.mark.parametrize("word, others, end", [
     (ci.RED, False, queue_file.LANDED),
-    (ci.GREEN, False, queue_file.EJECTED),
-    (ci.GREEN, True, batching.SPLIT_WHY),
-], ids=["lands", "ejects", "splits"])
+    (ci.GREEN, False, batching.CONFIRM_WHY),
+    (ci.GREEN, True, batching.EACH_ALONE_WHY),
+], ids=["lands", "confirms", "tests-each-alone"])
 def test_a_red_candidate_pushes_m_only_after_its_rerun_and_goes_on_once_ms_run_is_read(
         repo, ready, fake, lander_pass, with_ref, word, others, end):
     head = repo.rev("main")
@@ -171,13 +171,19 @@ def test_a_red_candidate_pushes_m_only_after_its_rerun_and_goes_on_once_ms_run_i
     fake.word = ci.RED
     lander_pass(3.0)
     assert main_pushes(fake) == [head]
-    assert queue().waiting_on["reason"] == f"the full run of main at {head[:12]}"
+    if others:
+        assert queue().batches[0].why == batching.EACH_ALONE_WHY
+    else:
+        assert queue().waiting_on["reason"] == f"the full run of main at {head[:12]}"
     fake.words[head] = word
     lander_pass(4.0)
     lander_pass(4.0 + batching.ABSENT_S)
     assert main_pushes(fake) == [head]
-    if end == batching.SPLIT_WHY:
-        assert queue().batches[0].why == batching.SPLIT_WHY
+    if end in (batching.CONFIRM_WHY, batching.EACH_ALONE_WHY):
+        assert queue().batches[0].why == end
+        roles = {one.role for one in queue().running_batches()}
+        expected = {batching.CONFIRMATION}
+        assert roles == expected
     else:
         assert queue().member(ROUND, "B1").state == end
         assert lander.settled("proj-a", queue())
@@ -215,8 +221,8 @@ def test_a_red_batch_whose_m_was_read_compares_with_it_though_the_target_moved(
     hand_commit(repo, "hand.txt")
     fake.word = ci.RED
     lander_pass(3.0)
-    assert queue().member(ROUND, "B1").state == queue_file.EJECTED
-    assert queue().batches[0].why == batching.RED_WHY
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert queue().batches[0].why == batching.CONFIRM_WHY
     assert main_pushes(fake) == []
 
 
@@ -309,14 +315,16 @@ def test_a_given_up_m_is_still_read_and_a_run_pushed_by_hand_lets_its_batch_go_o
                   f"push {head[:12]} to ci/main by hand and the lander reads that run",
                   "a red batch waiting on it goes on"):
         assert words in notice, words
-    assert "the lander gave up on" in queue().waiting_on["reason"]
-    assert not lander.settled("proj-a", queue())
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    assert any("comparison did not prove" in line for line in
+               queue_view.lines(queue(), lander_runs=False))
+    assert lander.settled("proj-a", queue())
     lander_pass(4.0 + 3 * batching.ABSENT_S)
     assert main_pushes(fake) == [head, head] and len(comms.to("dir-a")) == 1
     fake.words[head] = ci.GREEN
     lander_pass(5.0 + 3 * batching.ABSENT_S)
-    assert queue().member(ROUND, "B1").state == queue_file.EJECTED
-    assert lander.settled("proj-a", queue())
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert queue().running().role == batching.CONFIRMATION
 
 
 @pytest.mark.parametrize("word, said", [
@@ -338,10 +346,11 @@ def test_with_no_ref_a_red_batchs_m_with_no_run_or_a_cancelled_one_is_given_up_a
         told_dir[0])
     assert (f"main's full run at {head[:12]} {said}, and the ci setting names no "
             "ref to push it to") in queue_view.lines(queue(), lander_runs=False)
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
     fake.words[head] = ci.GREEN
     lander_pass(3 * batching.ABSENT_S)
-    assert queue().member(ROUND, "B1").state == queue_file.EJECTED
-    assert lander.settled("proj-a", queue())
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert queue().running().role == batching.CONFIRMATION
 
 
 def test_mains_run_still_running_is_not_rerun_or_read(

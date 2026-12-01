@@ -224,6 +224,13 @@ SCAN_WHY = "the publishing scan refused its push"
 PAUSED_WHY = "paused"
 RED_WHY = "red"
 SPLIT_WHY = "split"
+DIAGNOSING_WHY = "diagnosing"
+EACH_ALONE_WHY = "each-alone"
+CONFIRM_WHY = "confirm"
+HELD_WHY = "held"
+#: Roles of source groups created by the red path.
+REST, SUSPECT, EACH_ALONE, CONFIRMATION, SURVIVORS = (
+    "rest", "suspect", "each-alone", "confirmation", "survivors")
 #: The `run` events' kinds: the push, the local run, a read, a rerun, a push refused
 #: with no member named, a read that failed, a red candidate's failures, and the
 #: failures it lands with as the target's own.
@@ -234,7 +241,7 @@ REACH, CARRY = "reach", "carry"
 PUSH_FAILED, READ_FAILED = "push failed", "read failed"
 #: A local check that kept its batch in place because the check line stalled.
 LOCAL_WAIT = "local wait"
-FAILURES, EXCUSED = "failures", "excused"
+FAILURES, EXCUSED, EVIDENCE, COMPARISON = "failures", "excused", "evidence", "comparison"
 #: A target's head given up: no longer pushed, nor owed a read.
 GAVE_UP = "gave up"
 #: What a local run's event, and the `check.ran` written from it, say of the place of
@@ -332,6 +339,7 @@ class _Pass:
                            "be read by", queue.running())
             return
         try:
+            self.holds()
             self.batches(queue)
         finally:
             self.main_afterwards()
@@ -353,7 +361,9 @@ class _Pass:
             paused = queue_file.read(self.repo, self.env).paused
             members = [one for one in members if paused is None or one.urgent]
             if members:
-                self.build(queue_file.read(self.repo, self.env), members, source=source)
+                fields = queue_file.read(self.repo, self.env).group_fields(source)
+                self.build(queue_file.read(self.repo, self.env), members, source=source,
+                           role=fields.get("role"), group_id=fields.get("group_id"))
                 built = True
         if built:
             return
@@ -368,6 +378,87 @@ class _Pass:
         members = take(now)
         if members:
             self.build(now, members)
+
+    def holds(self) -> None:
+        """Apply member and later-comparison exits to every presence hold."""
+        queue = queue_file.read(self.repo, self.env)
+        for member in queue.held():
+            hold = next((one for one in reversed(queue.events)
+                         if one.get("event") == queue_file.HOLD
+                         and one.get(write.ROUND) == member.name
+                         and one.get("stage") == member.stage
+                         and one.get("tip") == member.tip), None)
+            if hold is None:
+                continue
+            try:
+                self.read_member(member)
+            except _MemberGone as exc:
+                self.end_member(member, exc.kind, reason=exc.why,
+                                batch=hold.get("batch"))
+                continue
+            head = str(hold.get("comparison") or "")
+            if not head:
+                continue
+            known = self.read_hold_head(head)
+            if known is None:
+                continue
+            own = list(known.get("failures") or [])
+            compared = failing.comparison(hold.get("failures") or [], known, own)
+            new = [one["failure"] for one in compared if one["result"] == "new"]
+            uncertain = [one for one in compared if one["result"] == "not compared"]
+            if uncertain and not new:
+                continue
+            if new and hold.get("role") == CONFIRMATION:
+                self.end_member(member, queue_file.EJECTED,
+                                reason=f"CI red: confirmation failed: {failing.said(new)}",
+                                batch=hold.get("batch"), failures=new,
+                                confirmation=hold.get("batch"), comparison=head)
+                continue
+            role = CONFIRMATION if new else "released"
+            group_id = f"{hold.get('batch')}:{role}:{member.line}"
+            queue_file.append(self.repo, {
+                "event": queue_file.RELEASED, write.ROUND: member.name,
+                "stage": member.stage, "tip": member.tip, "batch": hold.get("batch"),
+                "role": role, "group_id": group_id,
+                "why": "a later comparison proved the failure new" if new
+                else "a later comparison showed the target's own failure"}, self.env)
+            self.mirror(member.name, member.stage, queue_log.RELEASED,
+                        {"tip": member.tip, "batch": hold.get("batch"),
+                         "why": "a later comparison proved the failure new" if new
+                         else "a later comparison showed the target's own failure"})
+            self.tell_member(member, "released", f"released:{group_id}:{member.line}",
+                             f"{member.name} {member.stage} was released from its hold "
+                             f"because a later comparison {'proved the failure new' if new else 'showed the target had the failure too'}.")
+
+    def read_hold_head(self, head: str) -> dict | None:
+        """Read a later hand-started full run at a held comparison head."""
+        queue = queue_file.read(self.repo, self.env)
+        before = queue.main_at(head)
+        try:
+            read = self.ci.read_full(self.place, head)
+        except ci.ReadFailed:
+            return None
+        if before is not None and list(before.get("run") or ()) == list(read.runs):
+            return None
+        if read.word == ci.GREEN:
+            return self.main_read(queue_file.GREEN, head, read, [])
+        if read.word != ci.RED:
+            return None
+        runs = [one for one in queue.head_runs if one.get("head") == head]
+        rerun = next((one for one in reversed(runs)
+                      if one.get("kind") == RERUN
+                      and list(one.get("runs") or ()) == list(read.runs)), None)
+        if rerun is None:
+            said = self.ci.rerun(self.place, read.runs, failed=True)
+            queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
+                                          "kind": RERUN, "runs": list(read.runs),
+                                          "at_s": self.clock(), "code": said.code,
+                                          "said": said.said}, self.env)
+            return None
+        if not self.rerun_over(runs, rerun):
+            return None
+        return self.main_read(queue_file.RED, head, read,
+                              self.ci.failures(self.place, head, read))
 
     def cascade(self, queue: queue_file.Queue, batch: queue_file.Batch) -> bool:
         """End stacked `batch` when its batch below ended without landing."""
@@ -427,7 +518,8 @@ class _Pass:
 
     def build(self, queue: queue_file.Queue, members: list[queue_file.Member], *,
               source: tuple[str, int] | None = None, base: str | None = None,
-              target: str | None = None, on: str | None = None) -> None:
+              target: str | None = None, on: str | None = None,
+              role: str | None = None, group_id: str | None = None) -> None:
         """Build a batch of `members` on the target's head, or on `base` when stacked
         on batch `on`; `source` names an ended batch's group."""
         git = QueueGit(self.root)
@@ -502,6 +594,10 @@ class _Pass:
             "members": [{"round": one.name, "stage": one.stage, "tip": one.tip}
                         for one, _build in merged],
             **({} if source is None else {"source": list(source)}),
+            **({} if role is None else {"role": role}),
+            **({} if group_id is None else {"group_id": group_id}),
+            **({} if role not in (REST, SUSPECT, EACH_ALONE, CONFIRMATION)
+                else {"comparison": main, "lone_failures": 0}),
             **({} if on is None else {"on": on})}, self.env)
         for member, _build in merged:
             paths = rebuilt.get(member.line)
@@ -514,6 +610,8 @@ class _Pass:
         batch = queue_file.read(self.repo, self.env).batch(batch_id)
         if batch is not None:
             self.check(batch)
+            if batch.comparison is not None:
+                self.read_said(str(wanted_target), batch.comparison, push=True)
 
     def ready_place(self, branch: str, main: str, *, action: str = "built") -> bool:
         """The lander's worktree, made when missing, on a new branch `branch` at
@@ -656,6 +754,8 @@ class _Pass:
             if found is not None:
                 self.land(batch, target=str(target), resumed=True, **found)
                 return
+        if self.departed(batch):
+            return
         if not any(one.get("kind") == PUSHED for one in batch.runs):
             self.check(batch)
             return
@@ -695,7 +795,7 @@ class _Pass:
             if ended and ended[-1].why == ABSENT_WHY:
                 self.pause("the candidate's run was absent twice", batch)
                 return
-            self.end_batch(batch, ABSENT_WHY)
+            self.end_batch(batch, ABSENT_WHY, groups=self.restart_groups(batch))
             return
         local_red = local is not None and local.get("exit_code") != 0
         if target is None:
@@ -713,6 +813,32 @@ class _Pass:
             self.red(batch, read, target=target, local_red=local_red)
         except ci.ReadFailed as exc:
             self.read_failed(batch, exc)
+
+    def departed(self, batch: queue_file.Batch) -> bool:
+        """End `batch` before any other step when one of its members has gone."""
+        queue = queue_file.read(self.repo, self.env)
+        gone = False
+        for name, stage, tip in batch.members:
+            member = queue.member(name, stage)
+            if (member is None or member.state != queue_file.IN_BATCH
+                    or member.batch != batch.id or member.tip != tip):
+                gone = True
+                continue
+            try:
+                self.read_member(member)
+            except _MemberGone as exc:
+                self.end_member(member, exc.kind, reason=exc.why, batch=batch.id)
+                gone = True
+        if not gone:
+            return False
+        now = queue_file.read(self.repo, self.env)
+        survivors = [[one.name, one.stage, one.tip] for one in now.members.values()
+                     if one.state == queue_file.IN_BATCH and one.batch == batch.id]
+        groups = ([] if not survivors else [{"id": f"{batch.id}:survivors",
+                                             "role": SURVIVORS,
+                                             "members": survivors}])
+        self.end_batch(batch, "a member left", groups=groups)
+        return True
 
     def say_running(self, what: str, last: dict | None, read: queue_ci.Read) -> None:
         """Say in the lander's log, once as a read first finds it, that a run `what`
@@ -796,39 +922,179 @@ class _Pass:
         if below_carried and moved:
             self.end_batch(batch, MOVED_WHY)
             return
+        members = self.batch_members(batch)
+        known_before = queue_file.read(self.repo, self.env).main_at(batch.main)
+        if len(members) >= 2 and known_before is None \
+                and not _main_red(queue_file.read(self.repo, self.env)):
+            self.diagnose(batch, members, failures)
+            return
         own, stalled = self.target_failures(batch, local=local_red, push=not moved)
         if stalled:
             return
         if own is None:
-            if moved:
-                self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
+            head_runs = [one for one in queue_file.read(self.repo, self.env).head_runs
+                         if one.get("head") == batch.main]
+            if _given_up(head_runs):
+                if len(members) == 1:
+                    self.hold(batch, members[0], failures, "unavailable")
+                else:
+                    self.diagnose(batch, members, failures)
+            elif moved and batch.comparison is None:
+                groups = self.restart_groups(batch)
+                self.end_batch(batch, MOVED_WHY,
+                               regroups=None if groups else self.regroups_of(batch),
+                               groups=groups)
             else:
                 self.wait(self.waits_for(target, batch.main), batch)
             return
-        new = failing.new(failures, own)
-        if not new:
+        target_event = dict(queue_file.read(self.repo, self.env).main_at(batch.main) or {})
+        if local_red:
+            target_event["local_reached"] = True
+        compared = failing.comparison(failures, target_event, own)
+        if _newest(batch.runs, COMPARISON) is None:
+            self.run_event(batch, COMPARISON, head=batch.main, state="read",
+                           results=compared)
+        target_own = [one["failure"] for one in compared
+                      if one["result"] == "target-own"]
+        undecided = [one["failure"] for one in compared
+                     if one["result"] != "target-own"]
+        new = [one["failure"] for one in compared if one["result"] == "new"]
+        not_compared = [one["failure"] for one in compared
+                        if one["result"] == "not compared"]
+        if not undecided:
             if _newest(batch.runs, EXCUSED) is None:
-                self.run_event(batch, EXCUSED, failures=failures)
+                self.run_event(batch, EXCUSED, failures=target_own)
             if not self.behind(batch):
                 self.land(batch, target=target)
             return
-        queue = queue_file.read(self.repo, self.env)
-        members = [one for one in (queue.member(name, stage)
-                                   for name, stage, _tip in batch.members)
-                   if one is not None and one.state == queue_file.IN_BATCH
-                   and one.batch == batch.id]
         if len(members) < 2:
-            for member in members:
+            if not members:
+                self.end_batch(batch, "a member left")
+            elif new and batch.role == CONFIRMATION:
+                member = members[0]
                 self.end_member(member, queue_file.EJECTED,
-                                reason=f"CI red: {failing.said(new)}", batch=batch.id,
-                                run=list(read.runs), failures=new)
-            self.end_batch(batch, RED_WHY)
+                                reason=f"CI red: confirmation failed: {failing.said(new)}",
+                                batch=batch.id, run=list(read.runs), failures=new,
+                                initial=batch.source, confirmation=batch.id,
+                                comparison=batch.main)
+                self.end_batch(batch, RED_WHY)
+            elif new:
+                self.confirm(batch, members[0], new)
+            elif not_compared:
+                self.hold(batch, members[0], not_compared, "not compared")
             return
-        first, second = failing.halves(members)
-        self.say(f"lander of {self.repo}: batch {batch.id} has new failures "
-                 f"({failing.said(new)}): split in two")
-        self.end_batch(batch, SPLIT_WHY, regroups=[
-            [[one.name, one.stage, one.tip] for one in half] for half in (first, second)])
+        self.diagnose(batch, members, undecided)
+
+    def batch_members(self, batch: queue_file.Batch) -> list[queue_file.Member]:
+        """The members still in ``batch``, in its merge order."""
+        queue = queue_file.read(self.repo, self.env)
+        return [one for one in (queue.member(name, stage)
+                               for name, stage, _tip in batch.members)
+                if one is not None and one.state == queue_file.IN_BATCH
+                and one.batch == batch.id]
+
+    def confirm(self, batch: queue_file.Batch, member: queue_file.Member,
+                failures: list[dict]) -> None:
+        """End an initial lone failure and name its one confirmation group."""
+        group_id = f"{batch.id}:confirmation"
+        groups = [{"id": group_id, "role": CONFIRMATION,
+                   "members": [[member.name, member.stage, member.tip]]}]
+        self.end_batch(batch, CONFIRM_WHY, groups=groups)
+        self.tell_member(
+            member, "confirmation", f"confirmation:{group_id}:{member.line}",
+            f"{member.name} {member.stage} is being confirmed alone in {self.repo}'s "
+            f"queue because it failed alone twice: {failing.said(failures)}.")
+
+    def hold(self, batch: queue_file.Batch, member: queue_file.Member,
+             failures: list[dict], comparison_state: str) -> None:
+        """End ``batch`` and set its lone member aside under the presence rule."""
+        self.end_batch(batch, HELD_WHY)
+        queue_file.append(self.repo, {
+            "event": queue_file.HOLD, write.ROUND: member.name, "stage": member.stage,
+            "tip": member.tip, "batch": batch.id, "role": batch.role or "initial",
+            "failures": failures, "comparison": batch.main,
+            "comparison_state": comparison_state,
+            "reason": "comparison did not prove the failure new"}, self.env)
+        self.mirror(member.name, member.stage, queue_log.HELD,
+                    {"tip": member.tip, "batch": batch.id,
+                     "reason": "comparison did not prove the failure new"})
+        text = (f"{member.name} {member.stage} is held aside in {self.repo}'s queue: "
+                "the comparison did not prove its failure new; other builds keep "
+                f"landing. Retry it with moxi rounds finish {member.name} {member.stage}, "
+                f"or leave with moxi rounds finish {member.name} {member.stage} --leave.")
+        self.tell_member(member, "held", f"held:{batch.id}:{member.line}", text)
+
+    def diagnose(self, batch: queue_file.Batch, members: list[queue_file.Member],
+                 failures: list[dict]) -> None:
+        """Rank a red group and name the source groups its result requires."""
+        record = self.rank(batch, members, failures)
+        rank = str(record["rank"])
+        if rank == "unique":
+            key = record.get("suspect")
+            suspect = next(one for one in members if [one.name, one.stage] == key)
+            rest = [one for one in members if one is not suspect]
+            groups = []
+            if rest:
+                groups.append(self.group(batch, REST, rest))
+            groups.append(self.group(batch, SUSPECT, [suspect]))
+            self.end_batch(batch, DIAGNOSING_WHY, groups=groups,
+                           extra={"rank": rank, "suspect": key})
+            for member in rest:
+                self.tell_member(member, "diagnosis", f"diagnosis:{batch.id}:rest:{member.line}",
+                                 f"{member.name} {member.stage} is being tested in the rest "
+                                 f"group because {suspect.name} {suspect.stage} is the likely "
+                                 "cause of the recorded failure.")
+            self.tell_member(suspect, "diagnosis",
+                             f"diagnosis:{batch.id}:suspect:{suspect.line}",
+                             f"{suspect.name} {suspect.stage} is being tested alone as the "
+                             "likely cause of the recorded failure.")
+            return
+        groups = [self.group(batch, EACH_ALONE, [one]) for one in members]
+        self.end_batch(batch, EACH_ALONE_WHY, groups=groups, extra={"rank": rank})
+        why = ("several builds may have caused the recorded failure" if rank == "several"
+               else "no recorded failure names one build")
+        for member, group in zip(members, groups, strict=True):
+            self.tell_member(member, "each-alone",
+                             f"each-alone:{group['id']}:{member.line}",
+                             f"{member.name} {member.stage} is being tested alone because "
+                             f"{why}.")
+
+    @staticmethod
+    def group(batch: queue_file.Batch, role: str,
+              members: list[queue_file.Member]) -> dict:
+        """One additive source-group record."""
+        suffix = len(members) if role == REST else members[0].line
+        return {"id": f"{batch.id}:{role}:{suffix}", "role": role,
+                "members": [[one.name, one.stage, one.tip] for one in members]}
+
+    def rank(self, batch: queue_file.Batch, members: list[queue_file.Member],
+             failures: list[dict]) -> dict:
+        """Record and return the evidence rank of ``failures`` over ``members``."""
+        found = _newest(batch.runs, EVIDENCE)
+        if found is not None:
+            return dict(found.get("evidence") or {})
+        git = QueueGit(self.root)
+        read = _newest(batch.runs, READ) or {}
+        workflows = list(read.get("workflows") or [])
+        described = []
+        for member in members:
+            bases = git.merge_bases(batch.main, member.tip)
+            paths = sorted(git.changed_paths(bases[0], member.tip)) if len(bases) == 1 else []
+            reach = None
+            reach_error = None
+            if len(bases) == 1 and self.declared is not None \
+                    and self.declared.reach is not None:
+                self.at_commit(member.tip)
+                reach, reach_error = ci.run_reach(self.declared, cwd=self.place,
+                                                  base=bases[0])
+            described.append({"key": [member.name, member.stage], "tip": member.tip,
+                              "merge_base": bases[0] if len(bases) == 1 else None,
+                              "paths": paths, "reach": reach,
+                              "reach_error": reach_error})
+        record = failing.evidence(failures, git.tracked_paths(str(batch.candidate)),
+                                  workflows, described)
+        self.run_event(batch, EVIDENCE, evidence=record)
+        return record
 
     def rerun_over(self, runs: list[dict], rerun: dict) -> bool:
         """Whether the rerun `rerun` has been read past: it reran nothing, it was
@@ -976,11 +1242,10 @@ class _Pass:
         spell."""
         queue = queue_file.read(self.repo, self.env)
         if not _main_red(queue) and not any(
-                one.main == head and _newest(one.runs, FAILURES) is not None
-                for one in queue.running_batches()):
+                (one.main == head and _newest(one.runs, FAILURES) is not None)
+                or one.comparison == head for one in queue.running_batches()):
             return False
-        target = self.target_name()
-        return target is not None and QueueGit(self.root).branch(target) == head
+        return True
 
     def push_head(self, head: str, runs: list[dict]) -> None:
         """Push `head` to the target's `ci` ref, forced: the one way any caller pushes
@@ -1092,7 +1357,8 @@ class _Pass:
         before = queue.mains[-1] if queue.mains else None
         covers = self.covers(queue, head)
         fields: dict = {"event": kind, "head": head, "run": list(read.runs),
-                        "covers": covers}
+                        "covers": covers,
+                        "workflows": [dict(one) for one in read.workflows]}
         if kind == queue_file.RED:
             fields["failures"] = failures
             if before is not None and before.get("event") == queue_file.RED:
@@ -1299,6 +1565,17 @@ class _Pass:
                  if (one := queue.member(name, stage)) is not None
                  and one.state == queue_file.IN_BATCH and one.batch == batch.id]
         return [group] if group else None
+
+    def restart_groups(self, batch: queue_file.Batch) -> list[dict] | None:
+        """Keep an each-alone or confirmation role across an end with no verdict."""
+        if batch.role not in (EACH_ALONE, CONFIRMATION):
+            return None
+        members = self.batch_members(batch)
+        if not members:
+            return None
+        return [{"id": batch.group_id or f"{batch.id}:{batch.role}:restart",
+                 "role": batch.role,
+                 "members": [[one.name, one.stage, one.tip] for one in members]}]
 
     def wait(self, reason: str, batch: queue_file.Batch, *, on: str | None = None) -> None:
         """Record that the lander waits on `reason`, once while it lasts."""
@@ -1551,7 +1828,9 @@ class _Pass:
 
     def end_moved(self, batch: queue_file.Batch) -> None:
         """End the batch because the target moved, so the next pass builds it again."""
-        self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
+        groups = self.restart_groups(batch)
+        self.end_batch(batch, MOVED_WHY,
+                       regroups=None if groups else self.regroups_of(batch), groups=groups)
 
     def reaches_for(self, commit) -> dict:
         """The `reach` object of the carried `carry` event whose merge is `commit`."""
@@ -1821,7 +2100,8 @@ class _Pass:
                      f"round's log: {exc}")
 
     def end_batch(self, batch: queue_file.Batch, why: str, *,
-                  regroups: list | None = None) -> None:
+                  regroups: list | None = None, groups: list[dict] | None = None,
+                  extra: dict | None = None) -> None:
         """End the batch, naming the groups of its members to build as batches of their
         own (`regroups`), and remove its ref and branch. Each member still in it waits
         again, and its round's log says so."""
@@ -1838,13 +2118,14 @@ class _Pass:
         self.drop_branch(f"{batch.branch}-carry", None)
         queue_file.append(self.repo, {
             "event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
-            "why": why, **({"regroups": regroups} if regroups else {})}, self.env)
+            "why": why, **({"regroups": regroups} if regroups else {}),
+            **({"groups": groups} if groups else {}), **(extra or {})}, self.env)
 
     def pause(self, reason: str, batch: queue_file.Batch | None) -> None:
         paused = queue_file.append(self.repo, {"event": queue_file.PAUSED,
                                                "reason": reason}, self.env)
         if batch is not None:
-            self.end_batch(batch, PAUSED_WHY)
+            self.end_batch(batch, PAUSED_WHY, groups=self.restart_groups(batch))
         self.say(f"lander of {self.repo}: the queue is paused: {reason}")
         self.tell_director(
             "paused", f"paused:{paused['at']}",
@@ -2093,6 +2374,11 @@ class QueueGit(finishing.MergeGit):
         """The paths a stopped merge left unmerged, read with `-z`, so a path is named
         as `changed_paths` names it whatever bytes it holds."""
         return frozenset(rebuilding.unmerged(self))
+
+    def tracked_paths(self, commit: str) -> tuple[str, ...]:
+        """The paths tracked by ``commit``, in tree order."""
+        _code, out = self.run_git("ls-tree", "-r", "--name-only", "-z", commit)
+        return tuple(one for one in out.split("\0") if one)
 
 
 __all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",

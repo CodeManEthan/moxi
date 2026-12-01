@@ -1805,6 +1805,10 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
         if left.rebuilds is not None:
             print(f"it was in batch {left.rebuilds}: the lander builds that batch again "
                   "without it, and its members' CI runs again", file=out)
+        if left.held:
+            started = lander.start(left.repo)
+            print(f"lander: started ({started.how}); it reads the held member's exit "
+                  f"and logs to {started.log}", file=out)
         return codes.OK
     joined = joining.join(name, stage, by=_actor(args), urgent=args.urgent)
     started = lander.start(joined.repo)

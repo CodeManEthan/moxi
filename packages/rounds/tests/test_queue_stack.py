@@ -243,8 +243,9 @@ def test_a_red_stack_compares_its_recorded_base_after_main_moves_again(
     lander_pass(4.0)
 
     assert queue().batch(lower.id).why == batching.LANDED_WHY
-    assert queue().batch(upper.id).why == batching.RED_WHY
-    assert queue().member(OTHER, "B1").state == queue_file.EJECTED
+    assert queue().batch(upper.id).why == batching.CONFIRM_WHY
+    assert queue().member(OTHER, "B1").state == queue_file.IN_BATCH
+    assert queue().running().role == batching.CONFIRMATION
     assert upper.main not in fake.full_reads
     assert not any(ref == "ci/main" for _commit, ref in fake.pushes)
 
