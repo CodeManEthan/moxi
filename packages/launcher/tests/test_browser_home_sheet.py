@@ -214,6 +214,39 @@ def open_group(sheet, key: str):
     expect(sheet.locator(f'[data-body="{key}"]')).to_be_visible()
 
 
+def hold_next_presets_read(page) -> None:
+    """Hold one presets read until the test releases it, and mark its caller's next turn."""
+    page.evaluate("""
+        () => {
+          const fetchNow = window.fetch.bind(window);
+          let release;
+          const gate = new Promise(resolve => { release = resolve; });
+          window.__releasePresetsRead = release;
+          window.__presetsReadSettled = false;
+          let held = false;
+          window.fetch = async (input, init) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            if (!held && request.method === "GET"
+                && new URL(request.url, location.href).pathname.endsWith("/m/launcher/api/presets")) {
+              held = true;
+              await gate;
+              const answer = await fetchNow(input, init);
+              return {
+                status: answer.status,
+                headers: answer.headers,
+                text: async () => {
+                  const body = await answer.text();
+                  setTimeout(() => { window.__presetsReadSettled = true; }, 0);
+                  return body;
+                },
+              };
+            }
+            return fetchNow(input, init);
+          };
+        }
+    """)
+
+
 def open_new(piece, kind: str):
     """The sheet for a new preset of `kind`, opened from the palette foot."""
     menu = open_palette(piece, kind)
@@ -291,6 +324,22 @@ def test_edit_opens_the_sheet_and_save_writes_the_preset(page, shell, preset_fil
     piece.get_by_role("button", name="Options", exact=True).click()
     expect(sheet).to_have_count(0)
     expect(piece.locator("[data-panel]")).to_be_visible()
+
+
+def test_a_completed_save_keeps_focus_in_a_palette_opened_during_its_presets_read(page, preset_file):
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "project", "proj-a")
+    open_group(sheet, "model")
+    sheet.locator('[data-row="model"] input').fill("opus")
+    hold_next_presets_read(page)
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+
+    menu = open_palette(piece, "seat")
+    find = menu.locator(".find")
+    page.evaluate("() => window.__releasePresetsRead()")
+    page.wait_for_function("() => window.__presetsReadSettled === true")
+    expect(find).to_be_focused()
 
 
 def test_a_refusal_sits_under_its_row_and_a_changed_table_offers_reopen(page, preset_file):

@@ -2794,7 +2794,10 @@ export class LauncherPrompt extends LitElement {
         void this.#readForm("");
       }
     }
-    void this.updateComplete.then(() => this.#box()?.focus());
+    // A palette or panel opened while the presets read was pending keeps its focus.
+    void this.updateComplete.then(() => {
+      if (this.menu === "" && !this.panel && this.sheet === null && this.childSheet === null) this.#box()?.focus();
+    });
   }
 
   /** The first press asks. The next press takes the preset out through
