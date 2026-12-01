@@ -2651,6 +2651,29 @@ moxi	packages/moxi/src/moxi/paths.py	"""`path` with a leading `~` expanded from 
 moxi	packages/moxi/src/moxi/paths.py	-	name	ANCHOR_HOME	ANCHOR_HOME_ENV
 moxi	packages/moxi/src/moxi/paths.py	-	name	DEVICE	DEVICE_ENV
 moxi	packages/moxi/src/moxi/paths.py	-	name	HOME	HOME_ENV
+moxi	packages/moxi/src/moxi/_guard.py	if any(name in _OS.environ for name in _RUN_SIGNALS):	keep	environ	environ
+moxi	packages/moxi/src/moxi/_guard.py	return _OS.environ.get(REAL_SUPERVISOR_ENV) == "1"	keep	environ	environ
+moxi	packages/moxi/src/moxi/_guard_impl.py	"""The account's inputs as a mapping the resolvers read: on Linux and macOS `HOME` at	keep	HOME	HOME
+moxi	packages/moxi/src/moxi/_guard_impl.py	env = {"HOME": home}	keep	HOME	HOME
+moxi	packages/moxi/src/moxi/_guard_impl.py	return "HOME" if env.get("HOME") else None	keep	HOME	HOME
+moxi	packages/moxi/src/moxi/_guard_impl.py	if env.get(f"{prefix}HOME"):	keep	HOME	HOME
+moxi	packages/moxi/src/moxi/_guard_impl.py	return f"{prefix}HOME"	keep	HOME	HOME
+moxi	packages/moxi/src/moxi/paths.py	the account's home in the user database (never `HOME`) and, on Linux, logind's	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	DROPPED = frozenset({"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE",	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	return {"HOME": str(home), paths.ANCHOR_HOME_ENV: str(home)}	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	places = _guard.places_of({"HOME": str(home)}, account=False)	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	env = {"HOME": str(tmp_path / "h"), variable: str(value)}	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	xdg = {"HOME": str(tmp_path / "h"), "XDG_CONFIG_HOME": str(tmp_path / "x")}	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	places = _guard.places_of({"HOME": str(tmp_path), "XDG_CONFIG_HOME": "rel",	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	assert env["HOME"] == str(account)	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	assert set(env) <= {"HOME", "XDG_RUNTIME_DIR"}	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	snapshot = {"HOME": str(tmp_path / "other"), paths.ANCHOR_HOME_ENV: str(tmp_path / "a"),	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	account = {"HOME": str(tmp_path / "account")}	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	given = handed({"HOME": str(tmp_path / "standin")})	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	snapshot = {"HOME": str(tmp_path / "own"), paths.REAL_PLACES_ENV: given}	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	places = _guard.places_of({"HOME": str(tmp_path / "link")}, account=False)	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	(Path(env["HOME"]) / ".claude").mkdir()	keep	HOME	HOME
+moxi	packages/moxi/tests/test_unfenced.py	(Path(env["HOME"]) / ".config/systemd/user").mkdir(parents=True)	keep	HOME	HOME
 moxi	packages/moxi/src/moxi/paths.py	-	name	_environ	_env
 moxi	packages/moxi/src/moxi/paths.py	-	name	_windows_folders	_windows_dirs
 moxi	packages/moxi/src/moxi/paths.py	LOCATORS = ("HOME", "DATA_HOME", "STATE_HOME", "CACHE_HOME", "CONFIG_HOME", "RUNTIME_DIR")	keep	HOME	HOME
@@ -3483,6 +3506,16 @@ moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({"UV_CACHE_DIR": "", 
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({"XDG_CACHE_HOME": "/c", "XDG_DATA_HOME": "/d"}, "/h", windows=False) == {	use	windows=	is_windows=
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert dirs({}, "/h", windows=False) == {	use	windows=	is_windows=
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ["HOME"] == str(tmp_path / "home") == str(fence.home)	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/fixtures/copied-no-conftest/test_incident.py	roots = (Path(os.environ["HOME"]), Path(os.environ["MOXI_TEST_FENCED"]))	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ["HOME"] == str(fence.home)	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	monkeypatch.setenv("HOME", "elsewhere")	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	monkeypatch.delenv("HOME")	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	patch.setenv("HOME", "elsewhere")	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	with mock.patch.dict(os.environ, {"HOME": "elsewhere"}, clear=True):	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	assert os.environ == {"HOME": "elsewhere"}	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	_autoload_probe(pytester, os.environ["HOME"])	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	_autoload_probe(pytester, os.environ["HOME"], explicit=True)	keep	HOME	HOME
+moxi-dev	packages/moxi-dev/tests/test_fence.py	"HOME": str(home),	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert recorded["HOME"] == os.environ["HOME"] and recorded["PATH"] == os.environ["PATH"]	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert testing.ANCHOR_HOME not in recorded and "LANG" not in recorded	use	ANCHOR_HOME	ANCHOR_HOME_ENV
 moxi-dev	packages/moxi-dev/tests/test_fence.py	assert uv_env["HOME"] == str(fence.home)	keep	HOME	HOME
@@ -8066,6 +8099,53 @@ turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=Tru
 turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash", "shell")} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
+moxi	packages/moxi/tests/test_win.py	child = job.start([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)	keep	text	text
+moxi	packages/moxi/tests/test_win.py	out, _ = child.communicate(timeout=60)	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.jobs: set[str] = set()	keep	set	set
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.busy += round((other + own + child) * ticks)	keep	round	round
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.idle += round((self.cpus - other - own - child - iowait) * ticks)	keep	round	round
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	for place, package in enumerate(chosen, start=1):	keep	start	start
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	env={**env, TIMED_JOB_ENV: name})	keep	env	env
+moxi-dev	packages/moxi-dev/tests/test_timed.py	self.starts, self.closed = [], False	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	self.closed = True	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	for job, package in zip(jobs.made, LAYOUT, strict=True):	keep	strict	strict
+moxi-dev	packages/moxi-dev/tests/test_timed.py	assert job.closed	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	assert all(job.closed for job in jobs.made)	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	lock.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+moxi	packages/moxi/tests/test_units_task.py	args = dict(at=AT, mark=MARK, cwd=RUN_DIR, limit_minutes=40, runner=fake)	keep	at	at
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:RegistrationInfo/t:Source", N).text == MARK	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:RegistrationInfo/t:Description", N) is None	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	settings = {child.tag.split("}")[1]: child.text for child in root.find("t:Settings", N)}	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	principal = root.find("t:Principals/t:Principal", N)	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:UserId", N).text == "BOX\\ana"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:LogonType", N).text == "InteractiveToken"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:RunLevel", N).text == "LeastPrivilege"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	action = root.find("t:Actions/t:Exec", N)	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:Command", N).text == PY	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:Arguments", N).text == subprocess.list2cmdline(	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:WorkingDirectory", N).text == os.path.join(RUN_DIR, "<dir>")	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:Settings/t:ExecutionTimeLimit", N).text == "PT7M"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert not any(os.path.exists(path) for path, _ in fake.files)	keep	any	any
+moxi	packages/moxi/tests/test_units_task.py	assert parsed(fake.tasks[TASK]).find("t:RegistrationInfo/t:Source", N).text == MARK	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert not any(c[0] in ("/end", "/delete") for c in fake.calls)	keep	any	any
+moxi-dev	packages/moxi-dev/src/moxi_dev/tick.py	proc = job.start(cmd, cwd=settings.tree, env=env, stdout=subprocess.PIPE,	keep	env	env
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	self.start_kw, self.terminated, self.closed = None, 0, False	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	self.closed = True	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert job.closed and job.terminated == 0	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert all(job.closed for job in windows.jobs)	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	clone_run.uv.plan(run={"sleep_s": 60, "ignore_int": True})	keep	run	run
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert job.terminated == 1 and job.closed	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	stdlib = set(sys.stdlib_module_names) | {"__future__"}	keep	set	set
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert any(from_moxi for _, from_moxi, _ in moxi_imports(source))	keep	any	any
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)	keep	text	text
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	out, err = child.communicate(timeout=60)	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	out, err = child.communicate(timeout=120)	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	holder.communicate("\n", timeout=60)	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	while any(is_running(pid) for pid in started.values()):	keep	any	any
+moxi-dev	packages/moxi-dev/tests/test_timed_windows.py	assert child.wait(timeout=60) == 0	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	parser.add_argument("--package", metavar="NAME", action="append", default=[],	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	parser.add_argument("--machine", metavar="NAME", default=None,	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed_record.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
 usage	packages/usage/src/moxi_usage/connector/__init__.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",	keep	NAME	NAME
 usage	packages/usage/src/moxi_usage/connector/answer.py	"folder": {"type": ["string", "null"]},	keep	folder	folder
 usage	packages/usage/src/moxi_usage/connector/answer.py	"required": ["harness", "session", "name", "folder", "cost_usd", "complete",	keep	folder	folder
@@ -8454,6 +8534,7 @@ sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f
 sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in answer["folders"]][:2] == ["/work/moxi",	keep	folders	folders
 sessions	packages/sessions/tests/test_page_projects.py	assert len(answer["folders"]) == 4	keep	folders	folders
 moxi-dev	packages/moxi-dev/tests/test_shown_times.py	@pytest.mark.parametrize("prior", [None, ("UTC", "12-hour")], ids=["unset", "set"])	keep	set	set
+moxi-dev	packages/moxi-dev/tests/fixtures/copied-no-conftest/test_incident.py	config.change_table("launcher", "defaults.effort", "set", "high", by="fixture")	keep	set	set
 moxi	packages/moxi/tests/test_units_path.py	for name in ("HOME", "USERPROFILE", "MOXI_HOME", "MOXI_ANCHOR_HOME",	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"required": ["session", "harness", "agent", "kind", "title", "folder", "heading",	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	if value["folder"]:	keep	folder	folder
@@ -8462,6 +8543,7 @@ sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"changed_shown", "name", "folder"],	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"changed_shown", "folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	newest, _ = fake_newest([{**ROW, "name": "deploy this", "folder": None}])	keep	folder	folder
+machines	packages/machines/src/moxi_machines/cli.py	NAME_METAVAR = "NAME"	keep	NAME	NAME
 memory	packages/memory/src/moxi_memory/ingest.py	source is gone (its file no longer exists, or `find` no longer names it), and	keep	find	find
 notes	packages/notes/src/moxi_notes/connector/search.py	if any(p.search(fold(ln)) for p in found)), None)	keep	any	any
 notes	packages/notes/src/moxi_notes/connector/search.py	in_path = any(p.search(path_folded) for p in found)	keep	any	any
@@ -8531,3 +8613,5 @@ sessions	packages/sessions/tests/test_cowork_roots.py	mac = cowork.desktop_dirs(
 sessions	packages/sessions/tests/test_session_facts.py	"folder": work_dir, "started": started}	keep	folder	folder
 sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in ("harness", "session", "held_in", "name", "folder", "started")}	keep	folder	folder
 memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
+repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME

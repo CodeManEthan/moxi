@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from conftest import write_cache_config
+from moxi_dev.testing import time_settings
 
 from moxi_cache import api, cli, records
 
@@ -160,7 +161,8 @@ TIMERS_JSON = {
 
 @pytest.fixture
 def frozen(monkeypatch, own_roots, tmp_path):
-    """The clock stopped at NOW in UTC, and one subscription in cache's config."""
+    """The clock stopped at NOW, times shown in UTC on a 24-hour clock, and one
+    subscription in cache's config."""
     exe = tmp_path / "bin" / "verb"
     exe.parent.mkdir()
     exe.write_text("#!/bin/sh\nexit 0\n")
@@ -173,18 +175,9 @@ until = 0
 every = 120
 run = ["{exe}", "--session", "{{session}}"]
 """)
-    zone = os.environ.get("TZ")
-    os.environ["TZ"] = "UTC"
-    time.tzset()
+    time_settings("UTC", "24-hour")
     monkeypatch.setattr(cli.time, "time", lambda: NOW)
-    try:
-        yield exe
-    finally:
-        if zone is None:
-            del os.environ["TZ"]
-        else:
-            os.environ["TZ"] = zone
-        time.tzset()
+    return exe
 
 
 def run_timers(capsys, frozen, *argv) -> str:

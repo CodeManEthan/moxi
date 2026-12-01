@@ -1,13 +1,10 @@
-// Rows of `/api/repos` for the web tests, each with every key the route sends, and a clock
-// that reads UTC so the words are the same in any zone.
+// Rows of `/api/repos` for the web tests, each with every key the route sends, and ui's
+// formatter in UTC and the 24-hour clock, so the words are the same in any zone.
 
-const pad = (n) => String(n).padStart(2, "0");
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-/** Hour and minute, and the day, in UTC. */
-export const UTC = {
-  time: (at) => { const d = new Date(at * 1000); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; },
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+/** The shared formatter in UTC, 24-hour. */
+export const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 
 /** Epoch seconds of a UTC time on 2026-11-18 (`"16:40"`), or of a full ISO time. */
 export const T = (hhmm, day = "2026-11-18") => Date.parse(`${day}T${hhmm}:00Z`) / 1000;
