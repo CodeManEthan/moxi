@@ -14,7 +14,8 @@
     GET  /api/shells     one session's background shells, including its subagents' or
                         spawned threads' shells
 
-All are reads, and none writes anything. A session is named by `harness` and
+All are reads; only `/api/shells` writes, appending an ended Claude Code shell's tail
+to `shell-tails.jsonl` the first time it can be read. A session is named by `harness` and
 `session`, the harness's own id, which `find()` resolves under the harness's root as the
 page server's environment and sessions' config give it. `agent` names a Claude Code
 subagent, which shares its parent's session id. An OpenCode child session and a Codex
@@ -47,8 +48,9 @@ its reasons kept free of paths first.
 
 **The list.** The four list routes read through one catalog the page server keeps for
 its life (`moxi_sessions.catalog.shared()`), so what one request read the next reuses.
-They (and `/api/projects`) list main sessions only: a subagent is counted on its session's row. Their answers
-are stated here, once. `null` stands for a fact that was not read, never for zero or an
+They (and `/api/projects`) list main sessions only: a subagent is counted on its
+session's row. Their answers are stated here, once. `null` stands for a fact that was
+not read, never for zero or an
 empty text; a time is epoch seconds; each answer starts with `shape`.
 
 The filters, each optional, are the same on `/api/list` and `/api/more`: `harness`;

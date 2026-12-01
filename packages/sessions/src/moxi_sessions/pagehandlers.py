@@ -2,8 +2,8 @@
 
 Each is a plain function, which loopback's base runs off the event loop on its threads,
 so every file and database read here runs off the loop. All are reads: they call
-`find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`) and write
-nothing.
+`find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`); only
+`shells` writes, keeping an ended Claude Code shell's tail on its first read.
 
 **The list.** `listing`, `more`, `session`, `work_dirs` and `projects` read through the
 process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for

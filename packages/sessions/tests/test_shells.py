@@ -41,7 +41,10 @@ def _claude_start(t: ClaudeTranscript, output: Path, *, task: str = TASK,
     call = request.tool_use("Bash", {"command": command, "description": description})
     t.tool_result(
         call,
-        [{"type": "text", "text": f"Command running. Output is written to {output}"}],
+        [{"type": "text", "text": (
+            f"Command running in background with ID: {task}. Output is being written "
+            f"to: {output}. You will be notified when it completes. To check interim "
+            "output, use Read on that file path.")}],
         toolUseResult={"backgroundTaskId": task},
     )
     return call
@@ -124,6 +127,7 @@ def test_claude_open_shell_and_notification_without_a_start(tmp_path):
     shell = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
         Source(CLAUDE, str(t.path), t.session_id)).entries[0]
     assert shell["status"] == "open" and shell["ended_at"] is None
+    assert shell["tail"] == "still running\n"
     assert len(shell["command"]) == 1000 and len(shell["description"]) == 200
 
 
@@ -232,15 +236,22 @@ def _codex_call(r: CodexRollout, process: str, *, script: bool = False,
                 ordinary: bool = False, output: str = "first\n") -> str:
     if script:
         call = r.tool_call("functions.exec", "await tools.exec_command(...)" )
-        answer = f"Script running with cell ID {process}"
-    else:
-        call = r.tool_call("exec_command", {"cmd": "uv run pytest", "workdir": "/work"},
-                           kind="function_call")
-        answer = json.dumps({"output": output, "wall_time_seconds": 10.0,
-                             **({"exit_code": 0} if ordinary else
-                                {"session_id": int(process)})})
-    r.tool_output(call, answer,
-                  kind="function_call_output" if not script else "custom_tool_call_output")
+        answer = [
+            {"type": "input_text",
+             "text": "Script running with cell ID 3\nWall time 1.0 seconds\nOutput:\n"},
+            {"type": "input_text", "text": json.dumps(
+                {"chunk_id": "c1", "wall_time_seconds": 1.0,
+                 "session_id": int(process), "original_token_count": 2,
+                 "output": output})},
+        ]
+        r.tool_output(call, answer, kind="custom_tool_call_output")
+        return call
+    call = r.tool_call("exec_command", {"cmd": "uv run pytest", "workdir": "/work"},
+                       kind="function_call")
+    answer = json.dumps({"output": output, "wall_time_seconds": 10.0,
+                         **({"exit_code": 0} if ordinary else
+                            {"session_id": int(process)})})
+    r.tool_output(call, answer, kind="function_call_output")
     return call
 
 
@@ -347,6 +358,97 @@ def test_a_grown_source_is_read_from_its_kept_length(tmp_path):
     assert second.entries[0]["status"] == "completed"
     assert catalog.source_bytes - bytes_before == r.path.stat().st_size - size_before
     assert catalog.source_reads == 2
+
+
+def test_codex_script_cell_id_alone_is_not_a_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    call = r.tool_call("functions.exec", "await tools.exec_command(...)")
+    r.tool_output(call, "Script running with cell ID 99\nWall time 1.0 seconds\nOutput:\n",
+                  kind="custom_tool_call_output")
+    r.write()
+    answer = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id))
+    assert answer.entries == ()
+
+
+def test_codex_printed_session_json_is_not_a_shell(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    call = r.tool_call("exec_command", {"cmd": "cat usage.json", "workdir": "/work"},
+                       kind="function_call")
+    printed = json.dumps({"session_id": "7b010074-0000-7000-8000-000000000001",
+                          "harness": "claude"})
+    r.tool_output(call, json.dumps({"output": printed, "exit_code": 0,
+                                    "wall_time_seconds": 1.0}),
+                  kind="function_call_output")
+    other = r.tool_call("read_file", {"path": "usage.json"}, kind="function_call")
+    r.tool_output(other, printed, kind="function_call_output")
+    r.write()
+    answer = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id))
+    assert answer.entries == ()
+
+
+def test_codex_plain_text_answer_form_and_its_tail(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    call = r.tool_call("exec_command", {"cmd": "uv run pytest", "workdir": "/work"},
+                       kind="function_call")
+    r.tool_output(call, f"Process running with session ID {PROCESS}\nOutput:\nfirst\n",
+                  kind="function_call_output")
+    r.write()
+    shell = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id)).entries[0]
+    assert shell["id"] == PROCESS and shell["status"] == "open"
+    assert shell["tail"] == "first" and shell["tail_cut"] is True
+
+
+def test_open_script_shell_uses_its_answer_output_as_tail(tmp_path):
+    r = CodexRollout(tmp_path / "sessions")
+    _codex_call(r, PROCESS, script=True, output="script first\n")
+    r.write()
+    shell = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CODEX, str(r.path), r.thread_id)).entries[0]
+    assert shell["id"] == PROCESS and shell["status"] == "open"
+    assert shell["tail"] == "script first\n" and shell["tail_cut"] is True
+    assert shell["command"] is None
+
+
+def test_link_check_without_no_follow_flag(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    output = tmp_path / f"{TASK}.output"
+    output.write_text("plain\n", encoding="utf-8")
+    t = ClaudeTranscript(tmp_path / "projects")
+    _claude_start(t, output)
+    t.write()
+    shell = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CLAUDE, str(t.path), t.session_id)).entries[0]
+    assert shell["tail"] == "plain\n"
+
+    real = tmp_path / f"real-{TASK}.output"
+    real.write_text("secret\n", encoding="utf-8")
+    linked = tmp_path / "other" / f"{TASK}.output"
+    linked.parent.mkdir()
+    try:
+        linked.symlink_to(real)
+    except OSError:
+        pytest.skip("making a symlink needs a grant on this system")
+    t2 = ClaudeTranscript(tmp_path / "projects", session_id=t.session_id[:-1] + "1")
+    _claude_start(t2, linked)
+    t2.write()
+    shell = ShellCatalog(store=ShellTailStore(tmp_path / "tails-2.jsonl")).read_session(
+        Source(CLAUDE, str(t2.path), t2.session_id)).entries[0]
+    assert shell["tail"] is None
+
+
+def test_kept_sources_are_bounded(tmp_path):
+    from moxi_sessions import catalog as catalog_module
+    store = ShellTailStore(tmp_path / "tails.jsonl")
+    cat = ShellCatalog(store=store)
+    for number in range(catalog_module.OPENED_MAX + 3):
+        r = CodexRollout(tmp_path / "sessions", thread_id=f"0190c000-0000-7000-8000-{number:012d}")
+        _codex_call(r, PROCESS)
+        r.write()
+        cat.read_session(Source(CODEX, str(r.path), r.thread_id))
+    assert len(cat._kept) <= catalog_module.OPENED_MAX
 
 
 def test_compressed_codex_rollout_is_incomplete(tmp_path):

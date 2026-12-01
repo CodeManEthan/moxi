@@ -2,20 +2,21 @@
 
 `ShellCatalog.read_session` reads a session's own file and the files of its subagents or
 spawned threads. Each file is read forward once, then only from its kept byte offset when
-the harness appends complete lines. Claude Code keeps output in a separate temporary file,
+the harness appends complete lines, with the keeping `moxi_sessions.catalog` already has
+(its window, digest and still-bytes check); at most `catalog.OPENED_MAX` sources are kept,
+least recently read dropped. Claude Code keeps output in a separate temporary file,
 so the catalog copies an ended shell's tail into `shell-tails.jsonl` on the first read that
 can see it. Codex writes an ended shell's output into the rollout and needs no copy.
 """
 
 from __future__ import annotations
 
-import copy
-import hashlib
 import json
 import os
 import re
 import stat
 import threading
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,7 @@ from urllib.parse import unquote, urlparse
 from moxi import files
 from moxi.paths import Layout
 
-from . import claude, find as finding
+from . import catalog, claude, find as finding
 from .shape import CLAUDE, CODEX, OPENCODE
 from .source import Source
 
@@ -35,13 +36,11 @@ DESCRIPTION_MAX_CHARS = 200
 SHELLS_MAX = 200
 STORE_MAX_BYTES = 4_000_000
 STORE_NAME = "shell-tails.jsonl"
-_WINDOW = 65_536
 
 _NOTIFICATION = re.compile(r"<task-notification>.*?(?:</task-notification>|\Z)", re.S)
 _TAG = re.compile(r"<(task-id|tool-use-id|output-file|status|summary)>(.*?)</\1>", re.S)
 _EXIT = re.compile(
     r'(?:completed \(exit code|failed with exit code)\s+(-?\d+)(?=[^\d]|\Z)')
-_SCRIPT_PROCESS = re.compile(r"\bScript running with cell ID ([A-Za-z0-9_-]+)\b")
 _TEXT_PROCESS = re.compile(
     r"\b(?:process|command) (?:is )?(?:still )?running (?:with |as )?"
     r"(?:session|process) ID[: ]+([A-Za-z0-9_-]+)\b", re.I)
@@ -180,7 +179,7 @@ def _output_path(text: str, shell_id: str) -> str | None:
     escaped = re.escape(f"{shell_id}.output")
     match = re.search(
         rf"(?:^|[\s\"'=<>])((?:[A-Za-z]:[\\/]|/)[^\r\n<>\"']*?{escaped})"
-        rf"(?=$|[\s<>\"'])", text)
+        rf"(?=$|[\s<>\"'.])", text)
     return match.group(1).strip() if match else None
 
 
@@ -283,35 +282,51 @@ def _decode_tool_input(value: Any) -> Mapping[str, Any]:
     return {}
 
 
-def _answer_objects(value: Any) -> list[Mapping[str, Any]]:
-    out: list[Mapping[str, Any]] = []
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, Mapping):
-            out.append(item)
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
-        elif isinstance(item, str):
-            try:
-                decoded = json.loads(item)
-            except ValueError:
-                continue
-            if decoded != item:
-                stack.append(decoded)
-    return out
+def _answer_blocks(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, Mapping):
+        if "session_id" in value or "exit_code" in value:
+            return [json.dumps(value)]
+        text = _content_text(value)
+        return [text] if text else []
+    if isinstance(value, list):
+        out: list[str] = []
+        for item in value:
+            out.extend(_answer_blocks(item))
+        return out
+    return []
 
 
-def _background_answer(value: Any) -> tuple[str | None, bool, str | None]:
-    text = _content_text(value)
-    for obj in _answer_objects(value):
+def _background_answer(value: Any, call_name: str | None) -> tuple[str | None, bool, str | None]:
+    kind = call_name.rsplit(".", 1)[-1] if call_name else None
+    if kind not in ("exec_command", "exec", "write_stdin", "wait"):
+        return None, False, None
+    for block in _answer_blocks(value):
+        text = block.strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            continue
+        if not isinstance(obj, Mapping):
+            continue
         process = obj.get("session_id")
         if isinstance(process, (str, int)) and not isinstance(process, bool):
             output = obj.get("output")
-            return str(process), "exit_code" in obj, output if isinstance(output, str) else None
-    match = _SCRIPT_PROCESS.search(text) or _TEXT_PROCESS.search(text)
-    return (match.group(1), False, None) if match else (None, False, None)
+            return (str(process), "exit_code" in obj,
+                    output if isinstance(output, str) else None)
+        if "exit_code" in obj:
+            return None, True, None
+    text = _content_text(value)
+    match = _TEXT_PROCESS.search(text)
+    if match:
+        rest = text[match.end():].strip()
+        if rest.startswith("Output:"):
+            rest = rest[len("Output:"):].strip()
+        return match.group(1), False, rest or None
+    return None, False, None
 
 
 def _file_uri(value: Any) -> str | None:
@@ -378,7 +393,8 @@ class _CodexScan:
     def _output(self, payload: Mapping[str, Any], at: float | None) -> None:
         call_id = payload.get("call_id")
         call = self.calls.get(call_id) if isinstance(call_id, str) else None
-        process, exited, output = _background_answer(payload.get("output"))
+        process, exited, output = _background_answer(payload.get("output"),
+                                                     call.name if call else None)
         if process is None or exited:
             return
         active = self.open.get(process)
@@ -429,7 +445,7 @@ class _Kept:
     size: int
     mtime_ns: int
     offset: int
-    digest: bytes
+    digest: bytes | None
     scan: Any
 
     @property
@@ -441,16 +457,6 @@ class _Kept:
 class ShellRead:
     entries: tuple[dict[str, Any], ...]
     complete: bool
-
-
-def _before(fh: Any, offset: int) -> bytes:
-    size = min(offset, _WINDOW)
-    fh.seek(offset - size)
-    return fh.read(size)
-
-
-def _digest(data: bytes) -> bytes:
-    return hashlib.sha256(data).digest()
 
 
 def _command(value: str | None) -> str | None:
@@ -498,7 +504,7 @@ class ShellCatalog:
 
     def __init__(self, *, store: ShellTailStore | None = None):
         self.store = store or ShellTailStore()
-        self._kept: dict[str, _Kept] = {}
+        self._kept: OrderedDict[str, _Kept] = OrderedDict()
         self._lock = threading.RLock()
         self.source_reads = 0
         self.source_bytes = 0
@@ -513,15 +519,17 @@ class ShellCatalog:
             stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
             kept = self._kept.get(path)
             if kept is not None and kept.stamp == stamp:
+                self._kept.move_to_end(path)
                 return kept.scan
             scan = None
             offset = 0
-            if (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
+            before = b""
+            if (kept is not None
+                    and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
                     and kept.offset <= end):
-                held = _before(fh, kept.offset)
-                if len(held) == min(kept.offset, _WINDOW) and _digest(held) == kept.digest:
-                    scan = copy.deepcopy(kept.scan)
-                    offset = kept.offset
+                held = catalog._still(fh, kept.offset, kept.digest)
+                if held is not None:
+                    scan, offset, before = kept.scan, kept.offset, held
             if scan is None:
                 scan = _ClaudeScan() if source.harness == CLAUDE else _CodexScan()
             fh.seek(offset)
@@ -531,14 +539,18 @@ class ShellCatalog:
                 if not line.endswith(b"\n"):
                     break
                 offset += len(line)
+                before = catalog._behind(before, line)
                 entry = claude.parse_line(line)
                 if entry is not None:
                     scan.feed(entry)
-            digest = _digest(_before(fh, offset))
+            digest = catalog._digest(before)
         self.source_reads += 1
         self.source_bytes += offset - start
         self._kept[path] = _Kept(st.st_dev, st.st_ino, end, st.st_mtime_ns, offset,
                                  digest, scan)
+        self._kept.move_to_end(path)
+        while len(self._kept) > catalog.OPENED_MAX:
+            self._kept.popitem(last=False)
         return scan
 
     def _claude_entries(self, scan: _ClaudeScan, source: Source) -> list[dict[str, Any]]:
