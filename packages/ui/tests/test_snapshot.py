@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -138,11 +139,24 @@ def test_the_modules_shape_sends_the_four_fields():
     assert {"home_as", "group", "order", "band_unless"} <= set(_COMPONENT.items)
 
 
-def _fake_run(listing, exports, calls):
+CATALOGUE = {"version": 1, "source": "bundled", "modules": [
+    {"name": "usage", "distribution": "moxi-usage", "summary": "Limits and cost.",
+     "state": "present", "version": "1.2.0", "install": "moxi install usage"},
+    {"name": "comms", "distribution": "moxi-comms", "summary": "Messages between agents.",
+     "state": "absent", "version": "", "install": "moxi install comms"}]}
+
+
+def _answer(out, *, code=0, stderr=b""):
+    return SimpleNamespace(stdout=json.dumps(out).encode(), stderr=stderr, returncode=code)
+
+
+def _fake_run(listing, exports, calls, catalogue=CATALOGUE):
     def run(argv, *, timeout_s, cwd, env=None):
         calls.append((argv, cwd, env))
+        if "--available" in argv:
+            return _answer(catalogue)
         out = listing if argv[3] == "moxi" else {m: exports[m] for m in argv[4:]}
-        return SimpleNamespace(stdout=json.dumps(out), returncode=0)
+        return _answer(out)
     return run
 
 
@@ -160,7 +174,10 @@ def test_a_refresh_reads_both_commands_in_fresh_processes_and_leaves_out_what_it
                           run=_fake_run(listing, {"usage": {"ok": True, "export": export}}, calls))
     view = snap.read()
     assert view.pages == ("usage",) and view.versions == {"usage": "1.2.0"}
-    assert [c[0][1:4] for c in calls] == [["-P", "-m", "moxi"], ["-P", "-m", "moxi_ui.loopback.export"]]
+    assert [c[0][1:] for c in calls] == [
+        ["-P", "-m", "moxi", "modules", "--json"],
+        ["-P", "-m", "moxi", "modules", "--available", "--json"],
+        ["-P", "-m", "moxi_ui.loopback.export", "usage"]]
     assert all(c[1] == str(tmp_path) and c[2] == {"A": "1"} for c in calls)
     names = [m["name"] for m in view.value["modules"]]
     assert names == ["gone", "ui", "usage"]
@@ -175,7 +192,7 @@ def test_a_failed_listing_keeps_the_last_view_and_says_why(tmp_path):
     snap = ModuleSnapshot(cwd=tmp_path, run=_fake_run(good, exports, []))
     snap.current = first = snap.read()
     assert first.exports.errors == {"usage": "its page raised"}
-    snap.run = lambda argv, **kw: SimpleNamespace(stdout="", returncode=1)
+    snap.run = lambda argv, **kw: SimpleNamespace(stdout="", stderr=b"", returncode=1)
     kept = snap.read()
     assert kept.pages == first.pages and "exited 1" in kept.error and kept.value["error"] == kept.error
 
@@ -192,11 +209,13 @@ def test_a_failed_refresh_is_run_again_on_a_look_with_a_growing_wait(tmp_path, m
     answers = []
 
     def run(argv, *, timeout_s, cwd, env=None):
+        if "--available" in argv:
+            return _answer(CATALOGUE)
         answer = answers.pop(0) if answers else "ok"
         if answer == "slow":
             raise snapshot_mod.subprocess.TimeoutExpired(argv, timeout_s)
         out = listing if argv[3] == "moxi" else {"usage": {"ok": True, "export": export}}
-        return SimpleNamespace(stdout=json.dumps(out), returncode=0)
+        return _answer(out)
 
     snap = ModuleSnapshot(cwd=tmp_path, dirs=[str(tmp_path)], every=2.0,
                           clock=lambda: now[0], run=run)
@@ -295,6 +314,12 @@ def test_the_shell_mounts_a_new_module_without_a_restart_and_serves_its_own_rout
         status, body = _get(port, "/m/ui/api/modules", browser)
         listed = {m["name"]: m for m in json.loads(body)["modules"]}
         assert status == 200 and listed["sntwo"]["mounted"] and listed["ui"]["page"]
+        status, body = _get(port, "/m/ui/api/catalogue", browser)
+        answer = json.loads(body)
+        assert status == 200 and answer["error"] is None and answer["at"]
+        rows = {row["name"]: row for row in answer["modules"]}
+        assert rows["ui"] == {**rows["ui"], "state": "present", "install": "moxi install ui"}
+        assert {row["state"] for row in rows.values()} <= {"present", "broken", "absent"}
         # The token routes take the runtime file's token and nothing a browser sends.
         info = read_runtime("ui")
         status, data = call(info, "GET", "/m/ui/api/servers")
@@ -559,7 +584,101 @@ def test_a_refresh_keeps_the_cores_version_from_the_listing(tmp_path):
     assert view.value["core"] == {"version": "0.1.12"}
     assert view.value["modules"][0]["requires"] == ["comms"]
     snap.current = view
-    snap.run = lambda argv, **kw: SimpleNamespace(stdout="", returncode=1)
+    snap.run = lambda argv, **kw: SimpleNamespace(stdout="", stderr=b"", returncode=1)
     assert snap.read().value["core"] == {"version": "0.1.12"}, "a failed listing keeps the last"
     bare = ModuleSnapshot(cwd=tmp_path, run=_fake_run({"modules": []}, {}, []))
     assert bare.read().value["core"] is None
+
+
+# --- the catalogue -----------------------------------------------------------------------
+
+
+def _catalogue_run(answers, calls):
+    """A run whose listing is one module and whose catalogue gives `answers`, in order:
+    a JSON value, an exception to raise, or an `_answer`."""
+    def run(argv, *, timeout_s, cwd, env=None):
+        if "--available" not in argv:
+            return _answer({"modules": [_listed("usage")]})
+        calls.append((argv, timeout_s))
+        answer = answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer if isinstance(answer, SimpleNamespace) else _answer(answer)
+    return run
+
+
+def test_each_refresh_reads_the_local_catalogue_with_the_listings_time_limit(tmp_path):
+    from moxi_ui.snapshot import MODULES_TIMEOUT, catalogue_value
+
+    calls = []
+    snap = ModuleSnapshot(cwd=tmp_path, run=_catalogue_run([CATALOGUE, CATALOGUE], calls))
+    first = snap.read()
+    snap.current = first
+    snap.read()
+    assert len(calls) == 2, "the catalogue runs on every refresh"
+    for argv, timeout_s in calls:
+        assert argv[-3:] == ["modules", "--available", "--json"] and "--refresh" not in argv
+        assert timeout_s == MODULES_TIMEOUT
+    answer = catalogue_value(first)
+    assert answer["error"] is None and answer["at"] == first.value["at"]
+    assert answer["modules"] == [
+        {"name": "comms", "summary": "Messages between agents.", "install": "moxi install comms",
+         "state": "absent"},
+        {"name": "usage", "summary": "Limits and cost.", "install": "moxi install usage",
+         "state": "present"}]
+    assert catalogue_value(None) == {"at": None, "error": None, "modules": []}
+
+
+@pytest.mark.parametrize(("answer", "reason"), [
+    (_answer({}, code=1, stderr=b"\nmoxi: the catalogue cannot be read: bad version\nmore\n"),
+     "the catalogue cannot be read: bad version"),
+    (subprocess.TimeoutExpired(["moxi"], 10.0), "moxi modules --available ran past 10 s"),
+    (OSError("no such file"), "moxi modules --available could not run: no such file"),
+    (_answer({}, code=1), "moxi modules --available exited 1 with no answer"),
+    (SimpleNamespace(stdout=b"not json", stderr=b"", returncode=0),
+     "moxi modules --available exited 0 with no answer"),
+])
+def test_a_failed_catalogue_keeps_its_last_rows_and_says_why_in_its_own_words(
+        tmp_path, answer, reason):
+    from moxi_ui.snapshot import catalogue_value
+
+    snap = ModuleSnapshot(cwd=tmp_path, run=_catalogue_run([CATALOGUE, answer], []))
+    snap.current = good = snap.read()
+    kept = snap.read()
+    assert kept.catalogue_error == reason and kept.error is None
+    assert kept.catalogue == good.catalogue and kept.catalogue_at == good.catalogue_at
+    assert catalogue_value(kept)["error"] == reason
+    fresh = ModuleSnapshot(cwd=tmp_path, run=_catalogue_run([answer], [])).read()
+    assert catalogue_value(fresh) == {"at": None, "error": reason, "modules": []}
+
+
+def test_a_failed_catalogue_is_a_failed_refresh_that_runs_again(tmp_path):
+    now = [100.0]
+    answers = [_answer({}, code=1, stderr=b"moxi: the catalogue cannot be read: x"),
+               CATALOGUE]
+    snap = ModuleSnapshot(cwd=tmp_path, dirs=[str(tmp_path)], every=2.0, clock=lambda: now[0],
+                          run=_catalogue_run(answers, []))
+
+    async def body():
+        snap.start()
+        await snap.ready()
+        assert snap.current.catalogue_error and snap.current.error is None
+        now[0] += 2.0
+        snap.touch()
+        assert snap._task is not None
+        await snap._task
+        assert snap.refreshes == 2 and snap.current.catalogue_error is None
+
+    asyncio.run(asyncio.wait_for(body(), 10))
+
+
+def test_the_catalogue_route_is_the_desks_and_never_the_gateways():
+    from moxi_ui.loopback.routes import export
+
+    from moxi_ui.page import CATALOGUE_SHAPE
+
+    (route,) = [route for route in PAGE.routes if route.path == "/api/catalogue"]
+    assert route.kind == "read" and route.gateway is False
+    assert dict(route.returns) == CATALOGUE_SHAPE
+    exported = {item["path"]: item for item in export(PAGE)["routes"]}
+    assert exported["/api/catalogue"]["gateway"] is False

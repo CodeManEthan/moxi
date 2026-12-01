@@ -1,24 +1,28 @@
 """The module snapshot: which modules this environment holds, read without importing them.
 
-A refresh runs two commands in fresh processes, `[python(), "-P", "-m", ...]` with the
+A refresh runs three commands in fresh processes, `[python(), "-P", "-m", ...]` with the
 shell's runtime dir as their working directory, so the shell imports no module's code and
 an upgraded module is read as it now is:
 
 1. `moxi modules --json`, every module's announcement;
 2. `moxi_ui.loopback.export <module>...` for every present module that declares `PAGE`
-   (the shell's own page is served in process and exported in process).
+   (the shell's own page is served in process and exported in process);
+3. `moxi modules --available --json`, the local catalogue with each row's state, never
+   with `--refresh`, so it touches no network.
 
-From the two the shell builds a new route table, gives the starters each module's
+From the first two the shell builds a new route table, gives the starters each module's
 version (a running server of another version is drained), gives the push each module's
 topics, and publishes the modules view's value as `ui.modules`. The table is used from the
-next request on.
+next request on. The catalogue's rows are kept for `/m/ui/api/catalogue`; a failed run
+keeps the last good rows with its reason.
 
 A refresh runs at the shell's start, and again when a directory modules are installed in
 changes its mtime: the environment's site-packages and each `PYTHONPATH` entry the
 children see. That is looked at on a request that needs the snapshot, at most every 2 s,
 and the request goes on with the table it found; it never waits for the refresh, except
-for the first one after the shell starts. A refresh whose listing or any export failed
-(a command that timed out at a busy logon, a module caught half-written by an upgrade) is
+for the first one after the shell starts. A refresh whose listing, any export or the
+catalogue failed (a command that timed out at a busy logon, a module caught half-written
+by an upgrade) is
 run again on such a look, after 2 s and then twice as long each time, up to 60 s, until
 one succeeds.
 
@@ -60,10 +64,13 @@ __all__ = [
     "ModuleSnapshot",
     "View",
     "budget_of",
+    "catalogue_argv",
+    "catalogue_value",
     "check_components",
     "confirmed_paths",
     "modules_argv",
     "modules_value",
+    "read_catalogue",
     "read_modules",
     "watched_dirs",
 ]
@@ -74,7 +81,7 @@ CONTRACTS = frozenset({1})
 EVERY = 2.0
 #: The longest wait, in seconds, before a failed refresh is run again.
 RETRY_MAX = 60.0
-#: Seconds `moxi modules --json` may run.
+#: Seconds `moxi modules --json`, and `moxi modules --available --json`, may run.
 MODULES_TIMEOUT = 10.0
 #: Seconds a request that needs the snapshot waits for the first one after the start.
 FIRST_WAIT = 15.0
@@ -386,6 +393,54 @@ def read_modules(*, cwd: str | os.PathLike, env: Mapping[str, str] | None = None
             core if isinstance(core, str) and core else None, None)
 
 
+def catalogue_argv() -> list[str]:
+    """`moxi modules --available --json`, in the spawn rule's form: the local catalogue
+    only, since it never passes `--refresh`."""
+    return [str(python()), "-P", "-m", "moxi", "modules", "--available", "--json"]
+
+
+def _first_line(data: bytes | str | None) -> str:
+    """The first line of a command's stderr with text on it, less the `moxi: ` prefix."""
+    if isinstance(data, bytes):
+        data = data.decode("utf-8", errors="replace")
+    for line in (data or "").splitlines():
+        if line.strip():
+            line = line.strip()
+            return line.removeprefix("moxi: ")[:_REASON_CAP]
+    return ""
+
+
+def read_catalogue(*, cwd: str | os.PathLike, env: Mapping[str, str] | None = None,
+                   timeout: float = MODULES_TIMEOUT,
+                   run: Callable[..., subprocess.CompletedProcess] = proc.run
+                   ) -> tuple[list[dict[str, str]] | None, str | None]:
+    """The catalogue `moxi modules --available --json` gives, run in a fresh process from
+    `cwd`: `(rows, None)`, each `{name, summary, install, state}` with a valid module
+    name, by name, or `(None, reason)`. The reason on a non-zero exit is the first line of
+    the command's stderr less its `moxi: ` prefix. Blocking."""
+    command = "moxi modules --available"
+    try:
+        done = run(catalogue_argv(), timeout_s=timeout, cwd=str(cwd), env=env)
+    except subprocess.TimeoutExpired:
+        return None, f"{command} ran past {timeout:g} s"
+    except OSError as exc:
+        return None, f"{command} could not run: {exc}"
+    said = _first_line(done.stderr) if done.returncode != 0 else ""
+    if said:
+        return None, said
+    try:
+        listed = json.loads(done.stdout)["modules"]
+        if done.returncode != 0 or not isinstance(listed, list):
+            raise TypeError("not a list")
+    except (ValueError, KeyError, TypeError):
+        return None, f"{command} exited {done.returncode} with no answer"
+    rows = [{"name": item["name"], "summary": _text(item.get("summary")),
+             "install": _text(item.get("install")), "state": _text(item.get("state"))}
+            for item in listed if isinstance(item, dict)
+            and isinstance(item.get("name"), str) and is_module_name(item["name"])]
+    return sorted(rows, key=lambda row: row["name"]), None
+
+
 def watched_dirs(env: Mapping[str, str] | None = None) -> list[str]:
     """The directories whose mtime starts a refresh: this environment's site-packages
     (pure and platform) and each `PYTHONPATH` entry of `env` (the children's
@@ -423,6 +478,10 @@ class View:
     table; `exports` their exports and export errors; `versions` module to version, for
     the starters; `value` the modules view's value; `error` why `moxi modules` failed, in
     which case the rest is the previous view's.
+
+    `catalogue` is the catalogue's rows and `catalogue_at` when they were read, None
+    before any run read them; `catalogue_error` why this refresh's catalogue run failed,
+    in which case the rows are the last good ones.
     """
 
     listing: tuple[dict[str, Any], ...] = ()
@@ -431,6 +490,19 @@ class View:
     versions: dict[str, str] = field(default_factory=dict)
     value: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    catalogue: tuple[dict[str, str], ...] = ()
+    catalogue_at: str | None = None
+    catalogue_error: str | None = None
+
+
+def catalogue_value(view: View | None, *, error: str | None = None) -> dict[str, Any]:
+    """`/m/ui/api/catalogue`'s answer from `view`: `{at, error, modules}`, each row
+    `{name, summary, install, state}` as the run that read it found it. `error` is said
+    when there is no view to read."""
+    if view is None:
+        return {"at": None, "error": error, "modules": []}
+    return {"at": view.catalogue_at, "error": view.catalogue_error,
+            "modules": [dict(row) for row in view.catalogue]}
 
 
 def _now_text() -> str:
@@ -556,7 +628,7 @@ class ModuleSnapshot:
                 _log.exception("the module snapshot failed")
                 view = None
             self._retry(failed=view is None or view.error is not None
-                        or bool(view.exports.errors))
+                        or bool(view.exports.errors) or view.catalogue_error is not None)
             if view is not None and not self._closed:
                 self.current = view
                 self.refreshes += 1
@@ -587,13 +659,23 @@ class ModuleSnapshot:
         at = _now_text()
         listing, core, error = read_modules(cwd=self.cwd, env=env, run=self.run)
         previous = self.current
+        rows, catalogue_error = read_catalogue(cwd=self.cwd, env=env, run=self.run)
+        if rows is None:
+            _log.warning("the module snapshot kept its last catalogue: %s", catalogue_error)
+            catalogue = previous.catalogue if previous is not None else ()
+            catalogue_at = previous.catalogue_at if previous is not None else None
+        else:
+            catalogue, catalogue_at = tuple(rows), at
+        read = {"catalogue": catalogue, "catalogue_at": catalogue_at,
+                "catalogue_error": catalogue_error}
         if listing is None:
             _log.warning("the module snapshot kept its last view: %s", error)
             if previous is None:
-                return View(value=modules_value((), {}, {}, at=at, error=error), error=error)
+                return View(value=modules_value((), {}, {}, at=at, error=error), error=error,
+                            **read)
             value = dict(previous.value, error=error)
             return View(previous.listing, previous.pages, previous.exports, previous.versions,
-                        value, error)
+                        value, error, **read)
         listing = [item for item in listing if item["name"] not in self.leave_out]
         pages = tuple(item["name"] for item in listing
                       if item.get("state") == "present" and item.get("page")
@@ -610,4 +692,4 @@ class ModuleSnapshot:
         if self.own is not None:
             mounts[OWN_MODULE] = self.own
         value = modules_value(listing, mounts, exports.errors, at=at, core=core)
-        return View(tuple(listing), pages, exports, versions, value)
+        return View(tuple(listing), pages, exports, versions, value, **read)
