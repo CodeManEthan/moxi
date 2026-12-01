@@ -99,6 +99,8 @@ def test_the_start_line_names_the_command_fields_kinds_and_nothing_found():
                              nothing_found="nothing relevant"))
     assert "moxi turns report" in line and "`Found:`" in line and "path" in line
     assert "'nothing relevant'" in line
+    assert "run exactly `moxi turns report '<text>'`" in line
+    assert "admitted even if another Bash call was refused" in line
     assert "single-quoted argument" in line and "cannot contain an apostrophe" in line
 
 

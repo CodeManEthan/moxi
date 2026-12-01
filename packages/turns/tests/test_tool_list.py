@@ -27,6 +27,15 @@ def denied(c) -> str | None:
     return answer.reason if isinstance(answer, Deny) else None
 
 
+def shell_refusal(entries=LISTED) -> str:
+    forms = ["read (cat, head, tail, wc, cut)", "search (grep, ls)",
+             "command:moxi memory search", "command:moxi sessions read"]
+    if entries != LISTED:
+        forms = [form for form in forms if form.split(" (")[0] in entries or form in entries]
+    return "not in this session's tool list: Bash; admitted shell forms: " \
+        + "; ".join(forms)
+
+
 # -- the form ----------------------------------------------------------------------------
 
 def test_the_form_takes_four_kinds_and_refuses_the_rest():
@@ -101,8 +110,7 @@ def test_any_other_report_command_form_is_refused_with_its_form(command):
     "",
 ])
 def test_anything_else_in_the_shell_is_refused(command):
-    assert denied(call("Bash", {"command": command})) == \
-        "not in this session's tool list: Bash"
+    assert denied(call("Bash", {"command": command})) == shell_refusal()
 
 
 def test_a_background_or_timed_shell_call_is_refused():
@@ -112,9 +120,20 @@ def test_a_background_or_timed_shell_call_is_refused():
 
 
 def test_read_and_search_admit_their_own_commands_only():
-    assert denied(call("Bash", {"command": "grep x y"}, entries=["read"])) is not None
-    assert denied(call("Bash", {"command": "cat y"}, entries=["search"])) is not None
+    assert denied(call("Bash", {"command": "grep x y"}, entries=["read"])) == \
+        shell_refusal(["read"])
+    assert denied(call("Bash", {"command": "cat y"}, entries=["search"])) == \
+        shell_refusal(["search"])
     assert denied(call("Bash", {"command": "cat y"}, entries=["read"])) is None
+
+
+def test_a_shell_refusal_names_every_admitted_command_form():
+    entries = ["read", "command:moxi sessions read", "command:moxi turns report"]
+    reason = denied(call("Bash", {"command": "/opt/moxi turns report 'found'"},
+                         entries=entries))
+    assert reason == ("not in this session's tool list: Bash; admitted shell forms: "
+                      "read (cat, head, tail, wc, cut); command:moxi sessions read; "
+                      "command:moxi turns report")
 
 
 # -- the judge ---------------------------------------------------------------------------
