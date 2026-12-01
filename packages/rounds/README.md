@@ -2522,9 +2522,24 @@ item. Its source line says the question text was written by agents, and the answ
 most 6,000 characters.
 
 Every line passes secrets' chat redaction, and each local path in a question is cut to
-its last segment by sessions. While either can't run the section is off and the tool
-refuses `redaction-off`; `moxi connector status` has a `rounds questions` row saying
+its last segment by sessions. While either can't run the section is off and the tools
+refuse `redaction-off` and record nothing; `moxi connector status` has a `rounds questions` row saying
 why.
+
+Rounds also serves the `answer` tool by default, the connector door to the same act
+engine the Rounds page uses. It takes one entry per item, at most ten, each with the
+user's own words in `said`: a pick, accept, reject, park, unpark or done is recorded at
+once with a `page:connector/` pointer, and the user's words on a question mark it
+answered and go to the agent who words it. A correction, an explain request, the user's
+words on an item that is not a question, and an `answered-by` are recorded by nobody
+here: each goes, quoted with the user's words, to the item's lead (its round's own, else
+its project's, and the project's again when comms refuses the round's) with the command
+that records it, and the receipt says whether it was sent and never that it was
+recorded. An `answered-by` needs the user's words and is checked first as the page
+checks it; when it can't be sent the words are kept nowhere and the item stays listed
+until a lead records it. Listing `answer` in the connector's `tools.withheld` turns it
+off; `open_questions`' description names that condition, so its sentence on `answer`
+holds either way.
 
 ## Doctor
 

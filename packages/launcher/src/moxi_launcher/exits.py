@@ -171,6 +171,18 @@ def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
     """End a plain harness's recorded process tree at once with `headless.end_tree`, on
     any target. A plain launch has no turns session, so nothing reads whether it is
     mid-turn."""
+    return end_process_tree(conn, row, dry_run=dry_run, clock=clock, sleep=sleep)
+
+
+def end_process_tree(conn: sqlite3.Connection, row: store.LaunchRow, *,
+                     dry_run: bool = False,
+                     clock: Callable[[], float] = time.monotonic,
+                     sleep: Callable[[float], None] = time.sleep) -> Result:
+    """End a launch's recorded process tree without asking its turns endpoint.
+
+    Plain launches have no endpoint. A child that failed at a startup screen has not
+    claimed its endpoint yet, so its failed launch cleanup takes this path too.
+    """
     rid = row.request_id
     sid = row.newest_session_id or row.session_id or ""
     data = {"session_id": sid or None, "request_id": rid, "slot": row.slot,

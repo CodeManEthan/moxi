@@ -2,6 +2,7 @@
 
 ## 0.1.5 (unreleased)
 
+- The page names launch harnesses from the core harness table.
 - Harness homes, home-variable names and user agent folders come from the core harness
   table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no
   `HOME`; configured `~` paths follow the launch environment rather than the process.
@@ -18,6 +19,18 @@
 - A manual hold writes and attempts an immediate notice and one reminder after the
   existing stall interval. Queue events and the Launcher page expose owner/copy results;
   terminal jobs remain retained while their owner notice is unresolved.
+- The launcher can start Antigravity as bare `agy` in a terminal or slot, only from the
+  person's own typed `moxi launcher run --harness antigravity` command or the page's
+  Launch button, with nothing sent into the session. Its catalog offers `model`, `effort`,
+  `mode`, `terminal_sandbox`, `skip_permissions` and `add_dir`; nothing past those rows
+  passes on, and the three permission rows use the posture check. Presets, agents, the
+  queue, replays and other start paths are refused. A turns guard refuses an agent tool
+  call that would start or drive `agy`, and the doctor warns while Moxi placements remain
+  in folders Antigravity reads.
+- New optional `profile_dir` (`--profile-dir`) and `usage_state_home`
+  (`--usage-state-home`) rows set the selected harness's published profile variable and
+  usage's published state root in the launch environment. Both work in presets, replay,
+  forks and nested launches; an empty row inherits the caller's value.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Ending a child because its invocation or parent ended now exits it while its turn is
   still running. Its granted sender remains revoked before the exit starts.

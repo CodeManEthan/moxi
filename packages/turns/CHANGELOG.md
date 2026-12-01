@@ -2,6 +2,13 @@
 
 ## 0.2.11 (unreleased)
 
+- Claude's runner polls long context asks in requests below the mod API's 30-second HTTP
+  limit, so a held prompt keeps its full configured bound and receives the context that
+  ends the hold. An ask the runner abandons is cancelled when its id is known and expires
+  from the endpoint at the outer bound when it is not.
+- The page names session harnesses from the core harness table.
+- The page declares its harness names as a table whose keys are data, so the `ui`
+  extra asks for moxi-ui 0.2.9 or later.
 - Codex's folder and home-variable name come from the core harness table. The default now
   follows `USERPROFILE` when a Windows environment has no `HOME`; a set value still gets
   Codex's `realpath` treatment after resolving. A quoted `CODEX_HOME="~/x"` therefore
@@ -237,6 +244,10 @@
   later no longer overwrites it.
 
 ## 0.2.9 (unreleased)
+
+- The doctor's `Codex extra` row, `off` while the `codex` extra is not installed, now
+  says so in a field of its own: `moxi doctor --json` writes `"needs": "turns[codex]"`
+  on it. Its words are unchanged. turns needs moxi 0.1.10 or later.
 
 - `start.order`'s default gains `fleet` last: `["launcher", "comms", "notes", "memory",
   "fleet"]`. fleet's start row answers only a fleet lead's session, and an entry with

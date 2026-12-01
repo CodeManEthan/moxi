@@ -94,14 +94,16 @@ def test_the_session_line_names_the_model_and_effort_the_launch_was_started_with
 
     open_agent(root, P)
     expect(opened_line(root, P, "session")).to_have_text("planner's session · claude · opus · high")
-    # The Cache line keeps launcher's words and nothing more.
+    # The Cache line keeps launcher's words and nothing more. A time past midnight
+    # carries its day word.
     expect(opened_line(root, P, "cache")).to_have_text(
-        re.compile(rf"^warm until {T} · kept warm while 1 agent works$"))
+        re.compile(rf"^warm until (?:tomorrow )?{T} · kept warm while 1 agent works$"))
 
     # A launch that gives no model and no effort: neither shows.
     open_agent(root, R)
     expect(opened_line(root, R, "session")).to_have_text("review pass · claude")
-    expect(opened_line(root, R, "cache")).to_have_text(re.compile(rf"^warm until {T}$"))
+    expect(opened_line(root, R, "cache")).to_have_text(
+        re.compile(rf"^warm until (?:tomorrow )?{T}$"))
 
 
 def test_without_launcher_nothing_of_the_launch_shows_and_nothing_asks_it(
