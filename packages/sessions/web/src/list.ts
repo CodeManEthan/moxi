@@ -19,85 +19,90 @@ import { liveOpened, liveRow, pairsOf, unreadRow } from "./live.ts";
 import type { LiveOpened, LiveRead, LiveSession } from "./live.ts";
 import { clockFact, clockLine, clockOf, launchedLine } from "./clocks.ts";
 import type { CacheLine, Clocks } from "./clocks.ts";
+import type { Times } from "/m/ui/client.js";
 
 // -- days and times -------------------------------------------------------------------------
+//
+// Every time and day here is ui's shared formatter's (`Times`), in the shown zone and clock:
+// the page passes the `times` its shell sets, a test `timesFor` a zone and clock. The list
+// is cut into days by the page server in the same zone; the page words each day against
+// the `today` an answer carries.
 
-/** How a time becomes words. The list is cut into days by the page server, in its own
- * zone; the page words each day against the `today` an answer carries, and reads a time's
- * own day and clock time through this. */
-export interface Zone {
-  /** The time of day, as ui shows one. */
-  clock(epoch: number): string;
-  /** The calendar day a time falls on, `YYYY-MM-DD`. */
-  day(epoch: number): string;
-  /** The first moment of a calendar day, epoch seconds. */
-  start(day: string): number;
-}
+const HOUR_S = 3_600;
+const DAY_S = 86_400;
 
-const two = (n: number): string => String(n).padStart(2, "0");
-
-/** A day as its year, month (1 to 12) and day of the month; null when it isn't one. */
-function dayParts(day: string): [number, number, number] | null {
+/** The start of a calendar day in UTC, epoch seconds; null when `day` isn't one. */
+function utcStart(day: string): number | null {
   const found = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  return found === null ? null : [Number(found[1]), Number(found[2]), Number(found[3])];
+  if (found === null) return null;
+  const start = Date.UTC(Number(found[1]), Number(found[2]) - 1, Number(found[3])) / 1000;
+  return Number.isFinite(start) ? start : null;
 }
 
-/** This browser's zone and ui's clock format. The page is read at the desk, where the
- * browser and the page server share a zone. */
-export const LOCAL: Zone = {
-  clock: (epoch) => new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-  day: (epoch) => {
-    const d = new Date(epoch * 1000);
-    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
-  },
-  start: (day) => {
-    const parts = dayParts(day);
-    return parts === null ? NaN : new Date(parts[0], parts[1] - 1, parts[2]).getTime() / 1000;
-  },
-};
+/** A moment inside `day` in the shown zone, epoch seconds, for the formatter's `now`:
+ * noon UTC, or midnight UTC in a zone so far east (UTC+12 and on) that noon UTC is the
+ * next day there. NaN when `day` isn't one. */
+export function inDay(day: string, times: Times): number {
+  const start = utcStart(day);
+  if (start === null) return NaN;
+  return times.day(start + 12 * HOUR_S) === day ? start + 12 * HOUR_S : start;
+}
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** The first moment of a calendar day in the shown zone, epoch seconds; NaN when `day`
+ * isn't one. Every zone's day starts between 15 hours before and 13 hours after the same
+ * day starts in UTC, so it is the first second in that span whose day is `day`. */
+export function dayStart(day: string, times: Times): number {
+  const start = utcStart(day);
+  if (start === null) return NaN;
+  let before = start - 15 * HOUR_S;
+  let from = start + 13 * HOUR_S;
+  while (from - before > 1) {
+    const middle = Math.floor((before + from) / 2);
+    if (times.day(middle) < day) before = middle;
+    else from = middle;
+  }
+  return from;
+}
 
 /** The calendar day `n` days after `day` (before it, for a negative `n`). */
-export function dayAfter(day: string, n: number): string {
-  const parts = dayParts(day);
-  if (parts === null) return day;
-  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + n));
-  return `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`;
+export function dayAfter(day: string, n: number, times: Times): string {
+  const start = dayStart(day, times);
+  return Number.isNaN(start) ? day : times.day(start + 12 * HOUR_S + n * DAY_S);
 }
 
-/** A day as a date: `Nov 6`, with its year (`Nov 6, 2025`) when that is not `today`'s. */
-export function dateWords(day: string, today: string): string {
-  const parts = dayParts(day);
-  if (parts === null) return day;
-  const date = `${MONTHS[parts[1] - 1] ?? parts[1]} ${parts[2]}`;
-  return day.slice(0, 4) === today.slice(0, 4) ? date : `${date}, ${parts[0]}`;
+/** A day as a date: `Nov 6`, or `2025-11-06` in a year that is not `today`'s. */
+export function dateWords(day: string, today: string, times: Times): string {
+  return times.date(day, { now: inDay(today, times) });
 }
 
-/** A day inside a sentence: `today`, `yesterday`, else its date. */
-export function dayWords(day: string, today: string): string {
-  if (day === today) return "today";
-  if (day === dayAfter(today, -1)) return "yesterday";
-  return dateWords(day, today);
+/** A day inside a sentence: `today`, `yesterday`, a weekday in the past week, else its
+ * date. */
+export function dayWords(day: string, today: string, times: Times): string {
+  return times.date(day, { now: inDay(today, times), words: true });
 }
 
 /** A day group's label: `Today`, `Yesterday`, else `Fri Nov 6`. */
-export function dayLabel(day: string, today: string): string {
-  if (day === today) return "Today";
-  if (day === dayAfter(today, -1)) return "Yesterday";
-  const parts = dayParts(day);
-  if (parts === null) return day;
-  const weekday = WEEKDAYS[new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).getUTCDay()];
-  return `${weekday} ${dateWords(day, today)}`;
+export function dayLabel(day: string, today: string, times: Times): string {
+  const words = dayWords(day, today, times);
+  if (words === "today") return "Today";
+  if (words === "yesterday") return "Yesterday";
+  const own = inDay(day, times);
+  if (Number.isNaN(own)) return day;
+  // Seen from three days on, the formatter words a day by its weekday.
+  return `${times.date(day, { now: own + 3 * DAY_S, words: true })} ${dateWords(day, today, times)}`;
 }
 
 /** A time as it stands beside something of the day `on`: its clock time alone when it
  * falls on that day, else with its own day before it (`yesterday 22:50`, `Nov 6 22:10`),
  * so a time never reads as one of a day it was not. */
-export function timeWords(at: number, on: string, today: string, zone: Zone = LOCAL): string {
-  const day = zone.day(at);
-  return day === on ? zone.clock(at) : `${dayWords(day, today)} ${zone.clock(at)}`;
+export function timeWords(at: number, on: string, today: string, times: Times): string {
+  if (times.day(at) === on) return times.clock(at);
+  return times.near(at, { now: inDay(today, times), words: true, sayToday: true });
+}
+
+/** A start as `today 14:00`, `yesterday 22:50`, `Nov 6 22:10`. */
+export function startWords(at: number, today: string, times: Times): string {
+  return times.near(at, { now: inDay(today, times), words: true, sayToday: true });
 }
 
 // -- the filters and the requests -----------------------------------------------------------
@@ -164,15 +169,15 @@ export function findSent(text: string): string | null {
  * first day to the last of its last. The find field's text is sent trimmed, and only once
  * it holds two characters: shorter, the list is asked without it and stays as it is.
  */
-export function queryOf(filters: Filters, today: string, zone: Zone = LOCAL): Query {
+export function queryOf(filters: Filters, today: string, times: Times): Query {
   const when = filters.when;
   let since: number | null = null;
   let until: number | null = null;
-  if (when.kind === "today") since = usable(zone.start(today));
-  if (when.kind === "last") since = usable(zone.start(dayAfter(today, 1 - Math.max(1, when.days))));
+  if (when.kind === "today") since = usable(dayStart(today, times));
+  if (when.kind === "last") since = usable(dayStart(dayAfter(today, 1 - Math.max(1, when.days), times), times));
   if (when.kind === "range") {
-    if (when.from !== null) since = usable(zone.start(when.from));
-    if (when.to !== null) until = usable(zone.start(dayAfter(when.to, 1)));
+    if (when.from !== null) since = usable(dayStart(when.from, times));
+    if (when.to !== null) until = usable(dayStart(dayAfter(when.to, 1, times), times));
   }
   return {
     harness: filters.harness !== null && filters.harness !== "" ? filters.harness : null,
@@ -606,14 +611,13 @@ const count = (n: number, one: string, many: string): string => `${fmtCount(n)} 
  * the folder was not read. Never an id, and never a title a harness made.
  */
 export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project">, today: string,
-                        zone: Zone = LOCAL): { name: string; where: string | null } {
+                        times: Times): { name: string; where: string | null } {
   const folder = typeof row.project === "string" && row.project !== "" ? row.project
     : typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
   if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: folder };
   const what = folder ?? `${harnessWords(row.harness)} session`;
   if (typeof row.started !== "number") return { name: what, where: null };
-  const day = dayWords(zone.day(row.started), today);
-  return { name: `${what} · started ${day} ${zone.clock(row.started)}`, where: null };
+  return { name: `${what} · started ${startWords(row.started, today, times)}`, where: null };
 }
 
 /** `2 subagents`, the phrase leading line two; null when the session has none or they
@@ -669,8 +673,8 @@ export interface RowView {
  * said in it last; a session a program started never has them. `n subagents` leads line
  * two when there are any. A row with neither is one line.
  */
-export function rowView(row: ListRow, on: string, today: string, open = false, zone: Zone = LOCAL): RowView {
-  const { name, where } = rowName(row, today, zone);
+export function rowView(row: ListRow, on: string, today: string, open: boolean, times: Times): RowView {
+  const { name, where } = rowName(row, today, times);
   const prompt = row.by_program === true ? null : row.prompt;
   const text = typeof prompt?.text === "string" ? prompt.text.replace(/\s+/g, " ").trim() : "";
   const said = prompt !== null && prompt !== undefined && text !== "";
@@ -687,7 +691,7 @@ export function rowView(row: ListRow, on: string, today: string, open = false, z
     factHeavy: false,
     lead,
     leadHeavy: false,
-    time: said && typeof prompt.at === "number" ? timeWords(prompt.at, on, today, zone) : null,
+    time: said && typeof prompt.at === "number" ? timeWords(prompt.at, on, today, times) : null,
     saidBy: said ? "you" : null,
     rest: said ? cutAt(text, REST_MAX) : null,
     lines,
@@ -706,15 +710,15 @@ export interface CacheRead {
 }
 
 /** A moment as a cache fact words it, beside today: `19:12`, `yesterday 18:35`. */
-const cacheWhen = (today: string, zone: Zone) => (at: number): string => timeWords(at, today, today, zone);
+const cacheWhen = (today: string, times: Times) => (at: number): string => timeWords(at, today, today, times);
 
 /** A row with what cache's record for its session says: the fact at the right of line one
  * and the opened row's `Cache` line. A row with no record, or one with no clock time, is
  * as it was. */
-export function withClock(view: RowView, cache: CacheRead | null, today: string, zone: Zone = LOCAL): RowView {
+export function withClock(view: RowView, cache: CacheRead | null, today: string, times: Times): RowView {
   const clock = cache === null ? null : clockOf(cache.clocks, view);
   if (clock === null || cache === null) return view;
-  const when = cacheWhen(today, zone);
+  const when = cacheWhen(today, times);
   return { ...view, fact: clockFact(clock, cache.now, when), cache: clockLine(clock, cache.now, when) };
 }
 
@@ -822,12 +826,12 @@ export const WAITING = "Reading the sessions…";
 export const GONE = "sessions is no longer installed.";
 
 /** A group's label. */
-export function groupLabel(key: string, today: string): string | null {
+export function groupLabel(key: string, today: string, times: Times): string | null {
   if (key === "recent") return ACTIVE_RECENTLY;
   if (key === "earlier") return EARLIER;
   if (key === "found") return null;
   if (key === "undated") return UNDATED;
-  return dayLabel(key, today);
+  return dayLabel(key, today, times);
 }
 
 /** The count at the right of the filter line: `N of M sessions` when a filter or the find
@@ -847,8 +851,8 @@ function moreLine(total: number, shown: number, before: string | null): LineView
 }
 
 /** `Earlier`'s line: how many sessions it holds and how far back they go. */
-export function earlierLine(group: GroupState, today: string, zone: Zone = LOCAL): LineView {
-  const back = group.oldest !== null ? `, back to ${dateWords(zone.day(group.oldest), today)}` : "";
+export function earlierLine(group: GroupState, today: string, times: Times): LineView {
+  const back = group.oldest !== null ? `, back to ${dateWords(times.day(group.oldest), today, times)}` : "";
   return { text: `${count(group.count, "session", "sessions")}${back}`, act: SHOW };
 }
 
@@ -895,13 +899,13 @@ function runningKey(entry: RunningEntry): string {
  * launch no cache, they are what cache's record for its session says (`cache`), if any.
  */
 export function runningRowView(entry: RunningEntry, state: ListState,
-                               { zone = LOCAL, turnsPart = null, cache = null }:
-                               { zone?: Zone; turnsPart?: TurnsPart | null; cache?: CacheRead | null } = {})
+                               { times, turnsPart = null, cache = null }:
+                               { times: Times; turnsPart?: TurnsPart | null; cache?: CacheRead | null })
   : RunningRowView {
   const key = runningKey(entry);
-  const fact = factOf(entry, zone.clock);
+  const fact = factOf(entry, (at) => times.clock(at));
   // Launcher's cache fact wins; cache's record speaks only where launcher gives none.
-  const when = cacheWhen(state.today, zone);
+  const when = cacheWhen(state.today, times);
   const clock = fact === null && cache !== null && entry.session_id !== null
     ? clockOf(cache.clocks, { harness: entry.harness, session: entry.session_id }) : null;
   const lead = leadOf(entry);
@@ -929,7 +933,7 @@ export function runningRowView(entry: RunningEntry, state: ListState,
     factHeavy: fact?.heavy ?? false,
     lead: lead ?? words,
     leadHeavy: lead !== null,
-    time: at !== null ? timeWords(at, state.today, state.today, zone) : null,
+    time: at !== null ? timeWords(at, state.today, state.today, times) : null,
     saidBy: activity?.by === "you" && text !== "" ? "you" : null,
     rest: activity === null ? LAUNCHED : text !== "" ? cutAt(text, REST_MAX) : null,
     lines: 2,
@@ -941,7 +945,7 @@ export function runningRowView(entry: RunningEntry, state: ListState,
     leadMore: lead !== null ? words : null,
     note,
     liveLines: turnsPart?.session != null
-      ? liveOpened(turnsPart.session, (when) => timeWords(when, state.today, state.today, zone)) : null,
+      ? liveOpened(turnsPart.session, (when) => timeWords(when, state.today, state.today, times)) : null,
   };
 }
 
@@ -973,8 +977,8 @@ function turnsPartOf(entries: readonly RunningEntry[], turnsRead: LiveRead | nul
  * turns says of its session. `cache` is cache's records, where the list reads them.
  */
 export function runningGroup(state: ListState, read: RunningRead | null,
-                             { zone = LOCAL, turnsRead = null, cache = null }:
-                             { zone?: Zone; turnsRead?: LiveRead | null; cache?: CacheRead | null } = {})
+                             { times, turnsRead = null, cache = null }:
+                             { times: Times; turnsRead?: LiveRead | null; cache?: CacheRead | null })
   : { group: RunningGroupView | null; taken: Set<string> } {
   const taken = new Set<string>();
   if (read === null || state.query.find !== null) return { group: null, taken };
@@ -984,19 +988,19 @@ export function runningGroup(state: ListState, read: RunningRead | null,
   const kept = isFiltered(state.query) ? shownKeys(state.groups) : null;
   const entries = ordered(read.value.sessions).filter((entry) => kept === null || kept.has(runningKey(entry)));
   const partOf = turnsPartOf(entries, turnsRead);
-  const rows = entries.map((entry) => runningRowView(entry, state, { zone, turnsPart: partOf(entry), cache }));
+  const rows = entries.map((entry) => runningRowView(entry, state, { times, turnsPart: partOf(entry), cache }));
   for (const row of rows) taken.add(row.key);
   if (rows.length === 0) return { group: null, taken };
   return { group: { label: `${fmtCount(rows.length)} running`, rows, line: null, reason: null }, taken };
 }
 
-function groupView(group: GroupState, state: ListState, zone: Zone, taken: Set<string>,
+function groupView(group: GroupState, state: ListState, times: Times, taken: Set<string>,
                    cache: CacheRead | null): GroupView | null {
   const today = state.today;
-  const label = groupLabel(group.key, today);
+  const label = groupLabel(group.key, today, times);
   if (group.key === "earlier") {
     if (group.count <= 0) return null;
-    return { key: group.key, label, rows: [], more: null, program: null, earlier: earlierLine(group, today, zone) };
+    return { key: group.key, label, rows: [], more: null, program: null, earlier: earlierLine(group, today, times) };
   }
   const programCount = group.program?.count ?? 0;
   if (group.rows.length === 0 && group.count <= 0 && programCount <= 0) return null;
@@ -1006,7 +1010,7 @@ function groupView(group: GroupState, state: ListState, zone: Zone, taken: Set<s
   // earlier day's rows say nothing of cache, whatever it holds.
   const clocks = group.key === "recent" ? cache : null;
   const view = (row: ListRow): RowView =>
-    withClock(rowView(row, on, today, state.opened.includes(keyOf(row)), zone), clocks, today, zone);
+    withClock(rowView(row, on, today, state.opened.includes(keyOf(row)), times), clocks, today, times);
   // A session the running group holds is drawn there only. It still counts as shown here,
   // so `N more` stays the group's count less the rows read.
   const free = (row: ListRow): boolean => !taken.has(keyOf(row));
@@ -1041,13 +1045,13 @@ function groupView(group: GroupState, state: ListState, zone: Zone, taken: Set<s
  * with a record says what it says (`withClock`), and so does a running launch where
  * launcher gives it no cache. The rows of the other groups say nothing of cache.
  */
-export function listView(state: ListState, { launcher = false, zone = LOCAL, running = null,
+export function listView(state: ListState, { times, launcher = false, running = null,
                                             readsTurns = false, turnsRead = null, cache = null }:
-  { launcher?: boolean; zone?: Zone; running?: RunningRead | null; readsTurns?: boolean;
-    turnsRead?: LiveRead | null; cache?: CacheRead | null } = {}): ListView {
+  { times: Times; launcher?: boolean; running?: RunningRead | null; readsTurns?: boolean;
+    turnsRead?: LiveRead | null; cache?: CacheRead | null }): ListView {
   const shown = runningGroup(state, launcher ? running : null,
-                             { zone, turnsRead: readsTurns ? turnsRead : null, cache });
-  const groups = state.groups.map((group) => groupView(group, state, zone, shown.taken, cache))
+                             { times, turnsRead: readsTurns ? turnsRead : null, cache });
+  const groups = state.groups.map((group) => groupView(group, state, times, shown.taken, cache))
     .filter((group): group is GroupView => group !== null);
   const notices = state.roots.map(noticeOf);
   let empty: EmptyView | null = null;
@@ -1100,7 +1104,7 @@ export interface FilterLine {
   clear: string | null;
 }
 
-const isDay = (day: string | null): day is string => day !== null && dayParts(day) !== null;
+const isDay = (day: string | null): day is string => day !== null && /^\d{4}-\d{2}-\d{2}$/.test(day);
 
 /** The `When` filter with a range's unusable ends dropped; a range with neither end is
  * any time. */
@@ -1112,15 +1116,16 @@ export function whenOf(when: When): When {
 }
 
 /** The `When` filter in words, as the filter line shows its value. */
-export function whenWords(when: When, today: string): string {
+export function whenWords(when: When, today: string, times: Times): string {
   const set = whenOf(when);
   if (set.kind === "today") return "today";
   if (set.kind === "last") return `last ${fmtCount(set.days)} days`;
   if (set.kind === "range") {
     if (set.from !== null && set.to !== null) {
-      return set.from === set.to ? dateWords(set.from, today) : `${dateWords(set.from, today)} to ${dateWords(set.to, today)}`;
+      const [from, to] = [dateWords(set.from, today, times), dateWords(set.to, today, times)];
+      return set.from === set.to ? from : `${from} to ${to}`;
     }
-    return set.from !== null ? `from ${dateWords(set.from, today)}` : `up to ${dateWords(set.to as string, today)}`;
+    return set.from !== null ? `from ${dateWords(set.from, today, times)}` : `up to ${dateWords(set.to as string, today, times)}`;
   }
   return "any time";
 }
@@ -1131,7 +1136,7 @@ export function whenWords(when: When, today: string): string {
  * installed (`projects`) `Project` stands in `Folder`'s place. Null while the list has
  * counted no session: there is nothing to narrow.
  */
-export function filterLine(state: ListState, filters: Filters, { projects = false }: { projects?: boolean } = {})
+export function filterLine(state: ListState, filters: Filters, { times, projects = false }: { times: Times; projects?: boolean })
   : FilterLine | null {
   if (state.all === 0) return null;
   const folder = filters.folder !== null && filters.folder !== "" ? filters.folder : null;
@@ -1145,7 +1150,7 @@ export function filterLine(state: ListState, filters: Filters, { projects = fals
     filters: [
       first,
       { key: "harness", label: "Harness", value: harness !== null ? harnessWords(harness) : "all", set: harness !== null },
-      { key: "when", label: "When", value: whenWords(when, state.today), set: when.kind !== "any" },
+      { key: "when", label: "When", value: whenWords(when, state.today, times), set: when.kind !== "any" },
     ],
     clear: folder !== null || project !== null || harness !== null || when.kind !== "any" ? CLEAR : null,
   };
@@ -1207,7 +1212,7 @@ export interface FolderMenu {
  * time today, else the date.
  */
 export function folderMenu(answer: FoldersAnswer | null, filters: Filters, narrow: string, today: string,
-                           zone: Zone = LOCAL, home: string | null = null): FolderMenu {
+                           times: Times, home: string | null = null): FolderMenu {
   const set = filters.folder !== null && filters.folder !== "" ? filters.folder : null;
   const text = narrow.trim().toLowerCase();
   // The text narrows by the path as it is and as it is drawn, so `~/code` finds a folder too.
@@ -1217,12 +1222,12 @@ export function folderMenu(answer: FoldersAnswer | null, filters: Filters, narro
     const name = lastSegment(row.folder);
     const cut = row.folder.replace(/\/+$/, "");
     const parent = cut.endsWith(name) ? cut.slice(0, cut.length - name.length) : "";
-    const day = typeof row.changed === "number" ? zone.day(row.changed) : null;
+    const day = typeof row.changed === "number" ? times.day(row.changed) : null;
     return {
       value: row.folder,
       label: name,
       dim: parent !== "" && parent !== "/" ? folderWords(parent.replace(/\/+$/, ""), home) : null,
-      tail: day === null ? null : day === today ? zone.clock(row.changed as number) : dateWords(day, today),
+      tail: day === null ? null : day === today ? times.clock(row.changed as number) : dateWords(day, today, times),
       checked: row.folder === set,
     };
   });
@@ -1249,17 +1254,17 @@ export interface ProjectMenu {
  * own sentence).
  */
 export function projectMenu(answer: FoldersAnswer | null, filters: Filters, narrow: string, today: string,
-                            zone: Zone = LOCAL): ProjectMenu {
+                            times: Times): ProjectMenu {
   const set = projectOf(filters);
   const text = narrow.trim().toLowerCase();
   const held = answer?.projects ?? [];
   const items = held.filter((row) => text === "" || row.key.toLowerCase().includes(text)).map((row): MenuItem<string> => {
-    const day = typeof row.changed === "number" ? zone.day(row.changed) : null;
+    const day = typeof row.changed === "number" ? times.day(row.changed) : null;
     return {
       value: row.key,
       label: row.key,
       dim: null,
-      tail: day === null ? null : day === today ? zone.clock(row.changed as number) : dateWords(day, today),
+      tail: day === null ? null : day === today ? times.clock(row.changed as number) : dateWords(day, today, times),
       checked: row.key === set,
     };
   });

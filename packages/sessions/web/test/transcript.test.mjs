@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import { openedStatus, OPENED_WAITING } from "../src/opened.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 import { notLaunched, statePath } from "../src/running.ts";
@@ -12,12 +14,8 @@ setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" })
 
 // -- fixtures -----------------------------------------------------------------------------------
 
-/** A zone the tests can read: UTC, with a 24-hour clock. */
-const UTC = {
-  clock: (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16),
-  day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-  start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000,
-};
+/** The shared formatter in UTC with a 24-hour clock, so the words are the same in any zone. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 
 const TODAY = "2026-11-08";
@@ -34,7 +32,7 @@ const answer = (fields, over = {}) => ({
   shape: 1, ...fields, subagents: [], more: 0, reply: null, resume: null, today: TODAY, home: "/home/alice", ...over,
 });
 const read = (value, over = {}) => ({ loading: false, gone: false, failure: null, refused: null, value, ...over });
-const head = (value, target = TARGET, over = {}) => headView(target, read(value, over), { zone: UTC });
+const head = (value, target = TARGET, over = {}) => headView(target, read(value, over), { times: UTC });
 const WINDOW = {
   shape: 1, harness: "claude", session: ID, agent: null, path: "/home/alice/.claude/projects/p/one.jsonl",
   header: { cwd: "/home/alice/code/proj-a", title: "a title the harness made", version: "2.1.314", unknown: [] },
@@ -92,7 +90,9 @@ test("the span says each end's day, and a part that was not read is left out", (
   assert.equal(over({ started: at("2026-11-07 22:25"), changed: at("2026-11-08 00:10") }),
                "claude · model-1 · yesterday 22:25 to today 00:10");
   assert.equal(over({ started: at("2026-11-06 21:30"), changed: at("2026-11-06 22:10") }),
-               "claude · model-1 · Nov 6 21:30 to 22:10");
+               "claude · model-1 · Fri 21:30 to 22:10");
+  assert.equal(over({ started: at("2026-10-30 21:30"), changed: at("2026-10-30 22:10") }),
+               "claude · model-1 · Oct 30 21:30 to 22:10");
   assert.equal(over({ model: null }), "claude · today 07:40 to 08:55");
   assert.equal(over({ changed: null }), "claude · model-1 · started today 07:40");
   assert.equal(over({ started: null }), "claude · model-1 · last change today 08:55");
@@ -101,15 +101,15 @@ test("the span says each end's day, and a part that was not read is left out", (
 // -- sessions the list does not hold, and the list on its way --------------------------------------
 
 test("where launcher can resume it a session's transcript links Home's box, and a subagent's does not", () => {
-  const view = headView(TARGET, read(answer(row())), { zone: UTC, resumable: true });
+  const view = headView(TARGET, read(answer(row())), { times: UTC, resumable: true });
   assert.deepEqual(view.box, { text: "Resume", route: boxRoute("resume", ID) });
   assert.equal(view.box.route, boxResumeRoute(ID));
   const slash = headView({ ...TARGET, session: "a/b c" }, read(answer(row({ session: "a/b c" }))),
-                         { zone: UTC, resumable: true });
+                         { times: UTC, resumable: true });
   assert.equal(slash.box.route, boxRoute("resume", "a/b c"));
   assert.equal(head(answer(row())).box, null);
-  assert.equal(headView({ ...TARGET, agent: "a1" }, read(answer(row())), { zone: UTC, resumable: true }).box, null);
-  assert.equal(headView(TARGET, null, { zone: UTC, resumable: true }).box.route, boxRoute("resume", ID));
+  assert.equal(headView({ ...TARGET, agent: "a1" }, read(answer(row())), { times: UTC, resumable: true }).box, null);
+  assert.equal(headView(TARGET, null, { times: UTC, resumable: true }).box.route, boxRoute("resume", ID));
 });
 
 test("a subagent keeps the viewer's own header, whatever the list holds", () => {
@@ -135,7 +135,7 @@ test("facts that could not be read leave the viewer's own header", () => {
   assert.equal(head(null, TARGET, { failure: { status: 500, why: "sessions' page server answered 500" } }).mode, "plain");
   assert.equal(head(null, TARGET, { refused: "sessions' config cannot be read" }).mode, "plain");
   assert.equal(head(null, TARGET, { gone: true }).mode, "plain");
-  assert.equal(headView(TARGET, null, { zone: UTC }).mode, "plain");
+  assert.equal(headView(TARGET, null, { times: UTC }).mode, "plain");
 });
 
 test("facts read before a failure still name the session", () => {
@@ -159,7 +159,7 @@ test("the turns' read says it is on its way, why it was refused or failed, and n
 // -- Details --------------------------------------------------------------------------------------
 
 test("Details lists every fact the viewer's header has, the folder worded against the home folder", () => {
-  const fields = detailFields(WINDOW, "/home/alice");
+  const fields = detailFields(WINDOW, UTC, "/home/alice");
   assert.deepEqual(fields.map((one) => one.name),
                    ["harness", "session", "title", "cwd", "last_activity", "version", "path"]);
   const value = (name) => fields.find((one) => one.name === name).value;
@@ -172,7 +172,7 @@ test("Details lists every fact the viewer's header has, the folder worded agains
 });
 
 test("Details shows a folder that is not under the home folder, or with no home folder known, as it is", () => {
-  const cwd = (answer, home) => detailFields(answer, home).find((one) => one.name === "cwd").value;
+  const cwd = (answer, home) => detailFields(answer, UTC, home).find((one) => one.name === "cwd").value;
   assert.equal(cwd(WINDOW, "/home/bob"), "/home/alice/code/proj-a");
   assert.equal(cwd(WINDOW, null), "/home/alice/code/proj-a");
   assert.equal(cwd(WINDOW), "/home/alice/code/proj-a");
@@ -180,7 +180,7 @@ test("Details shows a folder that is not under the home folder, or with no home 
 });
 
 test("Details names a subagent and its parent", () => {
-  const fields = detailFields({ ...WINDOW, agent: "a1", header: { ...WINDOW.header, parent: "s0", entrypoint: "cli" } }, null);
+  const fields = detailFields({ ...WINDOW, agent: "a1", header: { ...WINDOW.header, parent: "s0", entrypoint: "cli" } }, UTC, null);
   assert.deepEqual(fields.map((one) => one.name),
                    ["harness", "session", "agent", "title", "cwd", "last_activity", "version", "parent", "entrypoint", "path"]);
 });
@@ -196,6 +196,16 @@ test("launcher is asked once for the session, and only its not-launched refusal 
                         { status: 404, data: null }, { status: 0, data: null }, { status: 200, data: "x" }]) {
     assert.equal(notLaunched(answer), false, JSON.stringify(answer));
   }
+});
+
+test("the transcript's head and its by-hand line are in the shown zone and clock", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  const facts = headView(TARGET, read(answer(row())), { times: kolkata }).facts;
+  assert.equal(facts, "claude · model-1 · today 1:10 PM to 2:25 PM");
+  noRawTimes(facts, "12-hour");
+  const line = startedLine(TARGET, answer(row({ by_program: false })), true, kolkata);
+  assert.equal(line, "Started today 1:10 PM in proj-a, by hand");
+  noRawTimes(line, "12-hour");
 });
 
 test("a session started by hand says when and where at its start, and nothing else does", () => {

@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
 import {
   AGENT_ONLY_CLAUDE, CUT, charCount, cutAt, entryView, ERROR, ERROR_FLAG, FAILED, failureWord, fmtBytes, fmtCount,
-  fmtDuration, fmtTime, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
+  fmtDuration, headerFields, headingOf, HIDDEN, itemOf, keepEarlier, LIMIT_LINE, listingView, markerLine,
   NO_SUBAGENTS, pages, parentOf, parseRoute, requestLine, routeOf, sentLine, START_LINE, subagentsPath,
   textView, UNKNOWN_ROUTE, unknownLine, windowPath, windowView,
 } from "../src/views.ts";
 
 setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 
 const state = (over) => ({ loading: false, gone: false, failure: null, refused: null, value: null, ...over });
 const at = (offset, line = null) => ({ line, offset });
@@ -81,26 +84,29 @@ test("counts, sizes, durations and times", () => {
   assert.equal(fmtDuration(850), "850 ms");
   assert.equal(fmtDuration(1200), "1.2 s");
   assert.equal(fmtDuration(184_000), "3 min 4 s");
-  const d = new Date(1_700_000_000 * 1000);
-  const two = (n) => String(n).padStart(2, "0");
-  assert.equal(fmtTime(1_700_000_000), `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} `
-    + `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`);
 });
 
 // -- the header ---------------------------------------------------------------------------------
 
 test("the header shows what the harness said, and leaves out what it did not", () => {
-  const fields = headerFields(WINDOW);
+  const fields = headerFields(WINDOW, UTC);
   assert.deepEqual(fields.map((f) => f.name), ["harness", "session", "title", "cwd", "last_activity", "version", "path"]);
   assert.equal(fields[0].value, "Claude Code");
   assert.equal(fields.find((f) => f.name === "cwd").code, true);
-  assert.equal(fields.find((f) => f.name === "last_activity").value, fmtTime(1_700_000_000));
+  assert.equal(fields.find((f) => f.name === "last_activity").value, "2023-11-14 22:13:20");
   const sub = headerFields({ ...WINDOW, agent: "a1", last_activity: null, path: null,
-                             header: { parent: "s0", title: null, unknown: ["cwd"] } });
+                             header: { parent: "s0", title: null, unknown: ["cwd"] } }, UTC);
   assert.deepEqual(sub.map((f) => f.name), ["harness", "session", "agent", "title", "last_activity", "parent", "path"]);
   assert.equal(sub.find((f) => f.name === "title").value, HIDDEN);
   assert.equal(sub.find((f) => f.name === "last_activity").value, "none in these turns");
   assert.equal(sub.find((f) => f.name === "path").value, HIDDEN);
+});
+
+test("the header's last activity is in the shown zone and clock", () => {
+  const shown = headerFields(WINDOW, timesFor({ zone: "Asia/Kolkata", clock: "12-hour" }))
+    .find((f) => f.name === "last_activity").value;
+  assert.equal(shown, "2023-11-15 3:43:20 AM");
+  noRawTimes(shown, "12-hour");
 });
 
 test("the parent is the session itself for a subagent, else the header's parent", () => {

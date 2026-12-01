@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   busyOf, cacheOf, coldCost, coldOf, dollars, headOf, heldWords, launchesOf, launchOf, liveOf, nameOf, nameOfPath, nowWords, parseSenders,
   parseSpans, parseUsage, questionsWords, risen, rosteredOf, sendersPath, turnMark, usagePath, usageWords, workingWords,
 } from "../src/thread.ts";
 
-/** A zone the tests can read: UTC, with a 24-hour clock. */
-const UTC = {
-  clock: (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16),
-  day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-  start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000,
-};
+/** The shared formatter in UTC with a 24-hour clock, so the words are the same in any zone. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 const TODAY = "2026-11-08";
 const ID = "0190b000-0000-7000-8000-000000000001";
@@ -52,6 +50,13 @@ test("the name is the newest span's, bound while that span is open", () => {
   assert.deepEqual(nameOf([{ qualified: "a", from: 1, until: 2 }]), { name: "a", bound: false });
   assert.equal(nameOf([]), null);
   assert.equal(nameOf(null), null);
+});
+
+test("the head's start is in the shown zone and clock", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  const { session } = headOf({ answer: answer(), spans: [], launch: null, usage: null }, FALLBACK, kolkata);
+  assert.equal(session, "claude · model-1 · started today 1:10 PM · 3 prompts");
+  noRawTimes(session, "12-hour");
 });
 
 test("a session comms never bound heads with the list's name and where", () => {

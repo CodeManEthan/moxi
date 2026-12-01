@@ -7,6 +7,11 @@
   clock set (`2026-11-06 2:03:22 PM`), not UTC, and the list's days are cut in that
   zone. `list --since`, `read --around` and the connector tools' `since` and `around`
   take that form back in either clock, and read a time with no zone in that zone.
+- The page's times and days follow the same settings through ui's shared formatter: the
+  list's day groups and the `When` filter's days are cut in the zone set, and each time
+  shows in the clock set. A day in the past week reads as its weekday (`Fri 22:10`), and a
+  day of another year as its ISO date (`2025-11-06`). The `ui` extra now needs
+  `moxi-ui>=0.2.9`.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.

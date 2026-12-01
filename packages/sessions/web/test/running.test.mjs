@@ -2,18 +2,16 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { listView, NO_FILTERS, queryOf, refresh, runningGroup, runningRowView } from "../src/list.ts";
 import {
   canResume, caseOf, countedKinds, factOf, leadOf, ordered, parseRunning, pastPath, runningKey, runningRead, WAITED_KINDS,
   whereText,
 } from "../src/running.ts";
 
-// Times in UTC as `HH:MM`, so the words are the same in any zone.
-const UTC = {
-  clock: (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16),
-  day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-  start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000,
-};
+/** The shared formatter in UTC with a 24-hour clock, so the words are the same in any zone. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const iso = (hhmm) => `2026-11-08T${hhmm}:00Z`;
 const at = (hhmm) => Date.parse(iso(hhmm)) / 1000;
 const TODAY = "2026-11-08";
@@ -73,7 +71,7 @@ test("the loud waiting sessions lead, the soonest cold first; then the latest ac
 
 test("a running row is named and worded as Home's running rows: where, the fact, the lead, the time and message", () => {
   const state = stateOf(listAnswer([], []));
-  const loud = runningRowView(parseRunning(running([uncovered("b")])).sessions[0], state, { zone: UTC });
+  const loud = runningRowView(parseRunning(running([uncovered("b")])).sessions[0], state, { times: UTC });
   assert.equal(loud.name, "b-Nov-08-2026 12:45");
   assert.equal(loud.where, "slot 3 · atlas-api");
   assert.deepEqual([loud.fact, loud.factHeavy, loud.lead, loud.leadHeavy], ["goes cold at 19:52", true, "waiting on 2 agents", true]);
@@ -81,7 +79,7 @@ test("a running row is named and worded as Home's running rows: where, the fact,
   assert.deepEqual([loud.key, loud.route, loud.act, loud.note], ["claude/s-b", "claude/s-b", "Open", null]);
 
   const quiet = (fields) => runningRowView(parseRunning(running([entry("a", fields)])).sessions[0], state,
-                                           { zone: UTC });
+                                           { times: UTC });
   const terminal = quiet({ where: { target: "terminal", slot: null, project_key: null, folder: "reviewer-home" },
                            cache: { state: "cold", until: null, estimated: false },
                            activity: { at: iso("17:20"), by: "you", text: "Run  the\nsuite." } });
@@ -96,21 +94,21 @@ test("a running row is named and worded as Home's running rows: where, the fact,
 
 test("a running session shows in the running group only, and the rest keep their groups", () => {
   const answer = listAnswer([row("s-a", at("19:00")), row("hand", at("18:50"))], [row("s-b", at("15:00")), row("old", at("09:00"))]);
-  const view = listView(stateOf(answer), { launcher: true, running: up([entry("a"), uncovered("b"), entry("c")]), zone: UTC });
+  const view = listView(stateOf(answer), { launcher: true, running: up([entry("a"), uncovered("b"), entry("c")]), times: UTC });
   assert.equal(view.running.label, "3 running");
   assert.deepEqual(view.running.rows.map((one) => one.request), ["b", "a", "c"]);
   assert.deepEqual(view.groups.map((group) => [group.key, group.rows.map((one) => one.session)]),
                    [["recent", ["hand"]], [TODAY, ["old"]]]);
   // A group whose every row runs is not drawn.
   const all = listView(stateOf(listAnswer([row("s-a", at("19:00"))], [row("old", at("09:00"))])),
-                       { launcher: true, running: up([entry("a")]), zone: UTC });
+                       { launcher: true, running: up([entry("a")]), times: UTC });
   assert.deepEqual(all.groups.map((group) => group.key), [TODAY]);
 });
 
 test("without launcher, or before its read, nothing of the running group is drawn and no row moves", () => {
   const state = stateOf(listAnswer([row("s-a", at("19:00"))], []));
   for (const options of [{ launcher: false, running: up([entry("a")]) }, { launcher: true, running: null }]) {
-    const view = listView(state, { ...options, zone: UTC });
+    const view = listView(state, { ...options, times: UTC });
     assert.equal(view.running, null);
     assert.deepEqual(view.groups[0].rows.map((one) => one.session), ["s-a"]);
   }
@@ -118,26 +116,26 @@ test("without launcher, or before its read, nothing of the running group is draw
 
 test("nothing running draws no group; a failed read says why; a filter keeps the launches its list holds; find draws none", () => {
   const state = stateOf(listAnswer([row("s-a", at("19:00"))], [row("old", at("09:00"))]));
-  assert.deepEqual(runningGroup(state, up([])), { group: null, taken: new Set() });
-  const view = listView(state, { launcher: true, running: up([]), zone: UTC });
+  assert.deepEqual(runningGroup(state, up([]), { times: UTC }), { group: null, taken: new Set() });
+  const view = listView(state, { launcher: true, running: up([]), times: UTC });
   assert.equal(view.running, null);
   assert.deepEqual(view.groups.map((group) => group.key), ["recent", TODAY]);
-  assert.deepEqual(runningGroup(state, runningRead({ status: 0, data: null })).group,
+  assert.deepEqual(runningGroup(state, runningRead({ status: 0, data: null }), { times: UTC }).group,
                    { label: "Running", rows: [], line: "Moxi couldn't read the running sessions", reason: "no answer from the shell" });
   const filtered = stateOf(listAnswer([row("s-a", at("19:00"))], []), { ...NO_FILTERS, harness: "claude" });
-  const kept = runningGroup(filtered, up([entry("a"), entry("z")]), { zone: UTC });
+  const kept = runningGroup(filtered, up([entry("a"), entry("z")]), { times: UTC });
   assert.deepEqual(kept.group.rows.map((one) => one.request), ["a"]);
-  assert.equal(runningGroup(filtered, up([entry("z")])).group, null);
+  assert.equal(runningGroup(filtered, up([entry("z")]), { times: UTC }).group, null);
   const found = stateOf(listAnswer([row("s-a", at("19:00"))], []), { ...NO_FILTERS, find: "atlas" });
-  assert.deepEqual(runningGroup(found, up([entry("a")])), { group: null, taken: new Set() });
+  assert.deepEqual(runningGroup(found, up([entry("a")]), { times: UTC }), { group: null, taken: new Set() });
 });
 
 test("with no session on the machine, the empty state stands unless a launch runs", () => {
   const empty = refresh(null, { ...listAnswer([], []), all: 0, total: 0, groups: [] }, queryOf(NO_FILTERS, TODAY, UTC)).state;
-  const none = listView(empty, { launcher: true, running: up([]), zone: UTC });
+  const none = listView(empty, { launcher: true, running: up([]), times: UTC });
   assert.equal(none.running, null);
   assert.equal(none.empty.line, "No sessions yet.");
-  const one = listView(empty, { launcher: true, running: up([entry("a", { session_id: null })]), zone: UTC });
+  const one = listView(empty, { launcher: true, running: up([entry("a", { session_id: null })]), times: UTC });
   assert.equal(one.empty, null);
   assert.equal(one.running.label, "1 running");
 });

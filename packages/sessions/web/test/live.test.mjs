@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   agentsLines, BOX_NOT_KNOWN, busyWords, DRAFT_NOT_SENT, EMPTY_BOX, LABELS, LIST_NOT_WHOLE, LIVE_READ_FAILED, liveOpened,
   liveRead, liveRow, NO_ANSWER_IN_TIME, NOT_KNOWN, nowLine, pairsOf, parseLive, problemsOf, promptBoxLine, TROUBLE_LEAD,
@@ -180,8 +182,7 @@ test("the words and rules are turns' own, where its source sits beside sessions'
 
 // --- the running rows -------------------------------------------------------------------------
 
-const UTC = { clock, day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-              start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000 };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-08";
 const iso = (hhmm) => `${TODAY}T${hhmm}:00Z`;
 // One running launch as launcher's `/api/running` sends it.
@@ -197,7 +198,7 @@ const listAnswer = { shape: 1, now: at("19:10"), today: TODAY, all: 1, total: 1,
 const state = refresh(null, listAnswer, queryOf(NO_FILTERS, TODAY, UTC)).state;
 const turnsUp = (sessions) => liveRead({ status: 200, data: list(sessions) });
 const rowsOf = (turnsRead, entries, options = {}) =>
-  listView(state, { launcher: true, running: up(entries), zone: UTC, readsTurns: true, turnsRead, ...options }).running.rows;
+  listView(state, { launcher: true, running: up(entries), times: UTC, readsTurns: true, turnsRead, ...options }).running.rows;
 
 test("a running row leads line two with turns' words, its trouble on the third line", () => {
   const turnsRead = turnsUp([

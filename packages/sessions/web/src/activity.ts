@@ -307,7 +307,7 @@ export interface Named {
   questions: Question[];
 }
 
-const isoOf = (at: number): string => new Date(at * 1000).toISOString();
+const isoOf = (at: number): string => new Date(at * 1000).toISOString(); // noqa: MX7 -- a query value for rounds' route
 const timeOf = (value: unknown): number | null => {
   if (!isText(value) || value === "") return null;
   const ms = Date.parse(value);
@@ -533,7 +533,7 @@ function activityItems(facts: ThreadFacts, from: number): Timed[] {
   // An event's key is what it says, never its place among those read, so reading earlier
   // events keeps each card's key; one said twice is one item.
   const keyed = new Map<string, RoundEvent>();
-  for (const event of events) keyed.set(`round:${event.round}:${event.stage ?? ""}:${event.at}:${event.words}`, event);
+  for (const event of events) keyed.set(`round:${event.round}:${event.stage ?? ""}:${event.at}:${event.words}`, event); // noqa: MX7 -- a key
   const newest = new Map<string, RoundEvent>();
   for (const event of keyed.values()) newest.set(event.round, event);
   for (const [key, event] of keyed) {

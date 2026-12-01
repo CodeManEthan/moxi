@@ -3,6 +3,7 @@
 
 import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.ts";
 import { displayName } from "./harness-names.ts";
+import type { Times } from "/m/ui/client.js";
 
 /** The harnesses whose sessions the page reads. */
 export const HARNESSES = ["claude", "codex", "opencode"] as const;
@@ -114,15 +115,6 @@ export function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const two = (n: number): string => String(n).padStart(2, "0");
-
-/** Epoch seconds as this browser's local `YYYY-MM-DD HH:MM:SS`. */
-export function fmtTime(epoch: number): string {
-  const d = new Date(epoch * 1000);
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} `
-    + `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
-}
-
 /** A duration in milliseconds: `850 ms`, `1.2 s`, `3 min 4 s`. */
 export function fmtDuration(ms: number): string {
   if (ms < 1000) return `${ms} ms`;
@@ -148,7 +140,7 @@ export interface Field {
 /** The header's lines for an answer: harness, id, agent, title, directory, last activity,
  * version, parent, entrypoint and the file read. A value the harness did not say is left
  * out. */
-export function headerFields(answer: WindowAnswer): Field[] {
+export function headerFields(answer: WindowAnswer, times: Times): Field[] {
   const header: Header = answer.header;
   const fields: Field[] = [
     { name: "harness", label: "Harness", value: isHarness(answer.harness) ? HARNESS_LABELS[answer.harness] : answer.harness, code: false },
@@ -163,7 +155,7 @@ export function headerFields(answer: WindowAnswer): Field[] {
   text("title", "Title", false);
   text("cwd", "Directory", true);
   fields.push({ name: "last_activity", label: "Last activity",
-                value: answer.last_activity !== null ? fmtTime(answer.last_activity) : "none in these turns", code: false });
+                value: answer.last_activity !== null ? times.moment(answer.last_activity, { showSeconds: true }) : "none in these turns", code: false });
   text("version", "Version", false);
   text("parent", "Parent session", true);
   text("entrypoint", "Entrypoint", false);

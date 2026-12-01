@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   CACHE_LABEL, CACHE_LINK, clockFact, clockLine, clockOf, CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, coldAt,
   isCold, isOld, launchedLine, nextCold, parseClocks, READ_TAIL, serverNow, timed,
@@ -10,12 +12,8 @@ import { listView, NO_FILTERS, queryOf, refresh, rowView, withClock } from "../s
 import { openedView } from "../src/opened.ts";
 import { runningRead } from "../src/running.ts";
 
-// Times in UTC as `HH:MM`, so the words are the same in any zone.
-const UTC = {
-  clock: (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16),
-  day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-  start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000,
-};
+/** The shared formatter in UTC with a 24-hour clock, so the words are the same in any zone. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (hhmm, day = "2026-11-08") => Date.parse(`${day}T${hhmm}:00Z`) / 1000;
 const TODAY = "2026-11-08";
 const NOW = at("19:10");
@@ -181,7 +179,7 @@ test("a row takes the record of its own harness and session: the fact, and the o
                                     row("s3", at("18:07")), row("s4", at("18:06"), { harness: "codex" })], []));
   const cache = cacheOf([clock("s1"), clock("s3", { kind: "cold", last_request: at("15:07") }), clock("s4"),
                          clock("s9")]);
-  const view = listView(state, { zone: UTC, cache });
+  const view = listView(state, { times: UTC, cache });
   assert.deepEqual(rowsOf(view).map((one) => [one.session, one.fact, one.cache?.value ?? null]), [
     ["s1", "warm until 19:12", "warm until 19:12"],
     ["s2", null, null],
@@ -198,7 +196,7 @@ test("cache speaks on Active recently's rows only; a day's rows and a find's say
   // `Active recently`'s fold of sessions started by a program, opened.
   state.groups[0].program = { count: 1, open: true, rows: [program], before: null, pages: 1 };
   const cache = cacheOf([clock("s1"), clock("p1"), clock("s3"), clock("s5", { kind: "cold", last_request: at("14:07") })]);
-  const view = listView(state, { zone: UTC, cache });
+  const view = listView(state, { times: UTC, cache });
   const facts = (group) => group.rows.concat(group.program?.rows ?? [])
     .map((one) => [one.session, one.fact, one.cache?.value ?? null]);
   assert.deepEqual(view.groups.map((group) => [group.key, facts(group)]), [
@@ -209,32 +207,32 @@ test("cache speaks on Active recently's rows only; a day's rows and a find's say
   // A day's row opened has no Cache line.
   const opened = stateOf(listAnswer([], [row("s3", at("15:07"))]));
   opened.opened = ["claude/s3"];
-  const shown = listView(opened, { zone: UTC, cache: cacheOf([clock("s3")]) }).groups[0].rows[0];
+  const shown = listView(opened, { times: UTC, cache: cacheOf([clock("s3")]) }).groups[0].rows[0];
   assert.equal(shown.open, true);
-  assert.equal(openedView(shown, null, { today: TODAY, zone: UTC, cacheLink: true }).cache, null);
+  assert.equal(openedView(shown, null, { today: TODAY, times: UTC, cacheLink: true }).cache, null);
   // A find's matches say nothing of cache either.
   const query = queryOf({ ...NO_FILTERS, find: "build" }, TODAY, UTC);
   const found = refresh(null, { ...listAnswer([], []), all: 1, total: 1,
                                groups: [{ key: "found", count: 1, rows: [row("s1", at("19:07"))], before: null }] },
                         query).state;
-  assert.deepEqual(rowsOf(listView(found, { zone: UTC, cache })).map((one) => [one.fact, one.cache]), [[null, null]]);
+  assert.deepEqual(rowsOf(listView(found, { times: UTC, cache })).map((one) => [one.fact, one.cache]), [[null, null]]);
 });
 
 test("without cache's records nothing of them is drawn, and the rows are as they were", () => {
   const state = stateOf(listAnswer([row("s1", at("19:07"))], []));
-  const bare = listView(state, { zone: UTC });
-  assert.deepEqual(listView(state, { zone: UTC, cache: null }), bare);
+  const bare = listView(state, { times: UTC });
+  assert.deepEqual(listView(state, { times: UTC, cache: null }), bare);
   assert.deepEqual(rowsOf(bare).map((one) => [one.fact, one.cache]), [[null, null]]);
   // A record with no clock time says nothing either.
-  const untimed = listView(state, { zone: UTC, cache: cacheOf([clock("s1", { kind: "fresh", last_request: null })]) });
+  const untimed = listView(state, { times: UTC, cache: cacheOf([clock("s1", { kind: "fresh", last_request: null })]) });
   assert.deepEqual(untimed, bare);
   // An empty read, as a read of an error leaves, says nothing.
-  assert.deepEqual(listView(state, { zone: UTC, cache: { clocks: read([], { state: "error" }), now: NOW } }), bare);
+  assert.deepEqual(listView(state, { times: UTC, cache: { clocks: read([], { state: "error" }), now: NOW } }), bare);
 });
 
 test("a row turns cold at its time, on the server's clock", () => {
   const state = stateOf(listAnswer([row("s1", at("19:07"))], []));
-  const fact = (now) => rowsOf(listView(state, { zone: UTC, cache: cacheOf([clock("s1")], now) }))[0].fact;
+  const fact = (now) => rowsOf(listView(state, { times: UTC, cache: cacheOf([clock("s1")], now) }))[0].fact;
   assert.equal(fact(at("19:11")), "warm until 19:12");
   assert.equal(fact(at("19:12")), "cold");
 });
@@ -252,7 +250,7 @@ test("on a running launch launcher's fact wins; cache's speaks only where launch
     launch({ request_id: "r2", session_id: "s2", name: "builder-1-Nov-08-2026 11:00", cache: null }),
   ] } });
   const cache = cacheOf([clock("s1", { kind: "cold", last_request: at("17:00") }), clock("s2")]);
-  const view = listView(state, { zone: UTC, launcher: true, running, cache });
+  const view = listView(state, { times: UTC, launcher: true, running, cache });
   assert.deepEqual(view.running.rows.map((one) => [one.session, one.fact, one.cache]), [
     ["s1", "warm until 20:04", { value: "warm until 20:04", tail: null }],
     ["s2", "warm until 19:12", { value: "warm until 19:12", tail: null }],
@@ -260,7 +258,7 @@ test("on a running launch launcher's fact wins; cache's speaks only where launch
   // The running sessions are drawn there only.
   assert.deepEqual(rowsOf(view), []);
   // Without cache, the launch launcher gives no cache has no fact.
-  const alone = listView(state, { zone: UTC, launcher: true, running });
+  const alone = listView(state, { times: UTC, launcher: true, running });
   assert.deepEqual(alone.running.rows.map((one) => [one.fact, one.cache?.value ?? null]),
                    [["warm until 20:04", "warm until 20:04"], [null, null]]);
 });
@@ -268,9 +266,9 @@ test("on a running launch launcher's fact wins; cache's speaks only where launch
 test("the opened row's Cache line is the row's, there before the session's answer, linked where cache's page is", () => {
   const base = rowView(row("s1", at("19:07")), TODAY, TODAY, true, UTC);
   const opened = withClock(base, cacheOf([clock("s1")]), TODAY, UTC);
-  assert.deepEqual(openedView(opened, null, { today: TODAY, zone: UTC, cacheLink: true }).cache,
+  assert.deepEqual(openedView(opened, null, { today: TODAY, times: UTC, cacheLink: true }).cache,
                    { label: "Cache", value: "warm until 19:12", tail: null, link: "Cache" });
-  assert.equal(openedView(opened, null, { today: TODAY, zone: UTC }).cache.link, null);
-  assert.equal(openedView(base, null, { today: TODAY, zone: UTC, cacheLink: true }).cache, null);
+  assert.equal(openedView(opened, null, { today: TODAY, times: UTC }).cache.link, null);
+  assert.equal(openedView(base, null, { today: TODAY, times: UTC, cacheLink: true }).cache, null);
   assert.deepEqual(clockOf(null, base), null);
 });

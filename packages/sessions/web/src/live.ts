@@ -335,7 +335,7 @@ export function nowLine(session: LiveSession, when: (at: number) => string): str
   const facts = session.facts;
   if (facts === null) return null;
   const since = sinceOf(session);
-  const sinceWords = since === null ? "" : ` since ${when(since)}`;
+  const sinceWords = since === null ? "" : ` since ${when(since)}`; // noqa: MX7 -- when is the caller's times text
   if (facts.turn_open) return `working on turn ${facts.turn_number}${sinceWords}`;
   return facts.turn_number === 0 ? `idle${sinceWords}` : `idle${sinceWords} · turn ${facts.turn_number}`;
 }

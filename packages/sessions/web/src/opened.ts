@@ -18,8 +18,9 @@ import { charCount, cutAt } from "./views.ts";
 import type { FeedState } from "./views.ts";
 import type { ListRow, Message, Root, SessionAnswer, SessionSubagent } from "./list-feed.ts";
 import { CACHE_LABEL, CACHE_LINK } from "./clocks.ts";
-import { dayWords, folderWords, GONE, LOCAL, noticeOf, timeWords } from "./list.ts";
-import type { RowView, StatusLine, Zone } from "./list.ts";
+import { folderWords, GONE, noticeOf, startWords, timeWords } from "./list.ts";
+import type { RowView, StatusLine } from "./list.ts";
+import type { Times } from "/m/ui/client.js";
 
 /** A message is shown up to this many characters; the transcript has the rest. */
 export const OPENED_MAX = 600;
@@ -119,14 +120,14 @@ export function saidText(message: Message | null | undefined): string | null {
   if (message === null || message === undefined || typeof message.text !== "string") return null;
   const text = message.text.replace(/\s+/g, " ").trim();
   if (text === "") return null;
-  if (charCount(text) > OPENED_MAX) return `${cutAt(text, OPENED_MAX).trimEnd()}…`;
+  if (charCount(text) > OPENED_MAX) return `${cutAt(text, OPENED_MAX).trimEnd()}…`; // noqa: MX7 -- cutAt cuts text
   return message.truncated === true ? `${text}…` : text;
 }
 
-function said(label: string, message: Message | null | undefined, on: string, today: string, zone: Zone): SaidView | null {
+function said(label: string, message: Message | null | undefined, on: string, today: string, times: Times): SaidView | null {
   const text = saidText(message);
   if (text === null || message === null || message === undefined) return null;
-  return { label, time: typeof message.at === "number" ? timeWords(message.at, on, today, zone) : null, text };
+  return { label, time: typeof message.at === "number" ? timeWords(message.at, on, today, times) : null, text };
 }
 
 /**
@@ -136,12 +137,11 @@ function said(label: string, message: Message | null | undefined, on: string, to
  * read, the other alone: `started 07:58`, `last change 08:01`. Null with neither.
  */
 export function spanWords(start: number | null, end: number | null, on: string, today: string,
-                          zone: Zone = LOCAL): string | null {
-  const from = typeof start === "number" ? timeWords(start, on, today, zone) : null;
+                          times: Times): string | null {
+  const from = typeof start === "number" ? timeWords(start, on, today, times) : null;
   if (typeof end !== "number") return from !== null ? `started ${from}` : null;
-  if (typeof start !== "number" || from === null) return `last change ${timeWords(end, on, today, zone)}`;
-  const day = zone.day(end);
-  const to = day === zone.day(start) ? zone.clock(end) : `${dayWords(day, today)} ${zone.clock(end)}`;
+  if (typeof start !== "number" || from === null) return `last change ${timeWords(end, on, today, times)}`;
+  const to = times.day(end) === times.day(start) ? times.clock(end) : startWords(end, today, times);
   return `${from} to ${to}`;
 }
 
@@ -149,10 +149,10 @@ const label = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value.replace(/\s+/g, " ").trim() : null;
 
 /** One subagent's lines. */
-export function subagentView(sub: SessionSubagent, on: string, today: string, zone: Zone = LOCAL): SubagentView {
+export function subagentView(sub: SessionSubagent, on: string, today: string, times: Times): SubagentView {
   const description = label(sub.description);
   const type = label(sub.agent_type);
-  const span = spanWords(sub.started ?? null, sub.last_at ?? null, on, today, zone);
+  const span = spanWords(sub.started ?? null, sub.last_at ?? null, on, today, times);
   const facts = [description !== null ? type : null, span].filter((one): one is string => one !== null);
   return {
     name: description ?? type ?? "Subagent",
@@ -164,12 +164,12 @@ export function subagentView(sub: SessionSubagent, on: string, today: string, zo
 /** The `Session` line: the harness as its id and the model, then from the start to the
  * last change, each with its day. A part that was not read is left out. */
 export function sessionLine(answer: Pick<ListRow, "harness" | "model" | "started" | "changed">, today: string,
-                            zone: Zone = LOCAL): { lead: string; rest: string | null } {
+                            times: Times): { lead: string; rest: string | null } {
   const model = label(answer.model);
   return {
     lead: model !== null ? `${answer.harness} · ${model}` : answer.harness,
     // No day stands beside this line, so both ends say theirs.
-    rest: spanWords(answer.started ?? null, answer.changed ?? null, "", today, zone),
+    rest: spanWords(answer.started ?? null, answer.changed ?? null, "", today, times),
   };
 }
 
@@ -203,8 +203,8 @@ export function openedStatus(feed: FeedState<unknown> | null): StatusLine | null
  * read the line that says so stands under the subagents.
  */
 export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
-                           { today, roots = [], zone = LOCAL, cacheLink = false, resumable = false }:
-                           { today: string; roots?: Root[]; zone?: Zone; cacheLink?: boolean; resumable?: boolean }):
+                           { today, times, roots = [], cacheLink = false, resumable = false }:
+                           { today: string; times: Times; roots?: Root[]; cacheLink?: boolean; resumable?: boolean }):
                            OpenedView {
   const answer = feed?.value ?? null;
   const view: OpenedView = {
@@ -221,8 +221,8 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
     copyId: { text: COPY_ID, id: row.session },
   };
   if (answer === null) return view;
-  view.prompt = answer.by_program === true ? null : said(YOU, answer.prompt, row.on, today, zone);
-  view.reply = said(REPLY, answer.reply, row.on, today, zone);
+  view.prompt = answer.by_program === true ? null : said(YOU, answer.prompt, row.on, today, times);
+  view.reply = said(REPLY, answer.reply, row.on, today, times);
   if (answer.subagents !== null && answer.subagents.length > 0) {
     const unread = answer.harness === "codex"
       ? roots.find((root) => root.harness === "codex" && root.reason === null
@@ -230,11 +230,11 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
       : undefined;
     view.subagents = {
       label: SUBAGENTS,
-      items: answer.subagents.map((sub) => subagentView(sub, row.on, today, zone)),
+      items: answer.subagents.map((sub) => subagentView(sub, row.on, today, times)),
       notice: unread !== undefined ? noticeOf(unread).line : null,
     };
   }
-  view.session = { label: SESSION, ...sessionLine(answer, today, zone) };
+  view.session = { label: SESSION, ...sessionLine(answer, today, times) };
   if (answer.resume !== null && answer.resume.command !== "") {
     const folder = label(answer.resume.folder);
     view.resume = {

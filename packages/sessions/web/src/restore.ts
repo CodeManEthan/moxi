@@ -22,10 +22,11 @@ import type { Wait } from "./feed.ts";
 import { parseList, parseMore } from "./list-feed.ts";
 import type { ListAnswer, ListRow, MoreAnswer } from "./list-feed.ts";
 import {
-  addMore, listPath, LOCAL, morePath, queryOf, refresh, showMore, showMoreProgram, shownRow, statusLine,
+  addMore, listPath, morePath, queryOf, refresh, showMore, showMoreProgram, shownRow, statusLine,
   toggleProgram,
 } from "./list.ts";
-import type { Filters, ListState, MoreRequest, Query, StatusLine, Zone } from "./list.ts";
+import type { Filters, ListState, MoreRequest, Query, StatusLine } from "./list.ts";
+import type { Times } from "/m/ui/client.js";
 import { addressText, LIST_PATH, NO_DEPTH, queryWords, RESTORE_READS } from "./address.ts";
 import type { Address, Depth } from "./address.ts";
 
@@ -233,7 +234,8 @@ export interface ReaderOptions {
   read: (path: string) => Promise<Answered>;
   /** Called after each change of what the reader holds. */
   onChange: (change: Change) => void;
-  zone?: Zone;
+  /** The shared time formatter: the page's `times`, a test's `timesFor`. */
+  times: Times;
   /** Waits before a 503 is asked again. */
   wait?: Wait;
 }
@@ -258,7 +260,7 @@ export class ListReader {
 
   #read: (path: string) => Promise<Answered>;
   #onChange: (change: Change) => void;
-  #zone: Zone;
+  #times: Times;
   #wait: Wait;
   /** Counts query changes; a read carries the one it was asked under. */
   #generation = 0;
@@ -272,10 +274,10 @@ export class ListReader {
   #standing: Depth = NO_DEPTH;
   #closed = false;
 
-  constructor({ read, onChange, zone = LOCAL, wait = sleep }: ReaderOptions) {
+  constructor({ read, onChange, times, wait = sleep }: ReaderOptions) {
     this.#read = read;
     this.#onChange = onChange;
-    this.#zone = zone;
+    this.#times = times;
     this.#wait = wait;
     this.filters = { folder: null, project: null, harness: null, when: { kind: "any" }, find: "" };
     this.list = new Feed<Asked>(() => this.#askList(), (data) => this.#parseList(data), () => this.#listRead());
@@ -300,7 +302,7 @@ export class ListReader {
   /** The query the filters make now. `When` is in days of the server's `today`, so it is
    * worked out again before each read. */
   query(): Query {
-    return queryOf(this.filters, this.state?.today ?? this.#zone.day(Date.now() / 1000), this.#zone);
+    return queryOf(this.filters, this.state?.today ?? this.#times.day(Date.now() / 1000), this.#times);
   }
 
   /** Whether an `/api/more` read is running or waiting. */

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   ACTIVE_RECENTLY, addMore, CLEAR, countLine, filterLine, FIND_PLACEHOLDER, folderMenu, GONE, harnessMenu, statusLine,
-  unlistedLine, WAITING, whenMenu, whenOf, whenWords, dateWords, dayAfter, dayLabel, dayWords, EARLIER, earlierLine, FIND_MAX,
-  foldersPath, folderWords, groupLabel, harnessWords, HIDE, isFiltered, keyOf, lastSegment, listPath, listView, LOCAL, morePath,
+  unlistedLine, WAITING, whenMenu, whenOf, whenWords, dateWords, dayAfter, dayLabel, dayStart, dayWords, EARLIER, earlierLine, FIND_MAX,
+  foldersPath, folderWords, groupLabel, harnessWords, HIDE, isFiltered, keyOf, lastSegment, listPath, listView, morePath,
   NO_FILTERS, NO_MATCH, NO_SESSIONS, NO_SESSIONS_SENTENCE, noticeOf, projectMenu, projectsPath, queryOf, refresh, REST_MAX,
   rowName, rowView,
   sessionPath, SHOW, showMore, showMoreProgram, shownRow, START_ONE, subagentsLead, timeWords, toggleOpen, toggleProgram,
@@ -14,12 +16,8 @@ import { setHarnessNames } from "../src/harness-names.ts";
 
 // -- fixtures -----------------------------------------------------------------------------------
 
-/** A zone the tests can read: UTC, with a 24-hour clock. */
-const UTC = {
-  clock: (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16),
-  day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-  start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000,
-};
+/** The shared formatter in UTC with a 24-hour clock, so the words are the same in any zone. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 
 const TODAY = "2026-11-08";
@@ -44,7 +42,7 @@ const answer = (groups, over = {}) => ({
   harnesses: [{ harness: "claude", count: 62 }], groups, ...over,
 });
 const stateOf = (groups, over = {}, query = NONE) => refresh(null, answer(groups, over), query).state;
-const draw = (state, options = {}) => listView(state, { zone: UTC, ...options });
+const draw = (state, options = {}) => listView(state, { times: UTC, ...options });
 const names = (rows) => rows.map((one) => one.session);
 
 /**
@@ -147,51 +145,83 @@ const run = (name, key, n, over = {}) => Array.from({ length: n }, (_, i) =>
 // -- days and times -----------------------------------------------------------------------------
 
 test("a day group is labelled Today, Yesterday, then by weekday and date", () => {
-  assert.equal(dayLabel("2026-11-08", TODAY), "Today");
-  assert.equal(dayLabel("2026-11-07", TODAY), "Yesterday");
-  assert.equal(dayLabel("2026-11-06", TODAY), "Fri Nov 6");
-  assert.equal(dayLabel("2026-11-02", TODAY), "Mon Nov 2");
-  assert.equal(dayLabel("2026-09-27", TODAY), "Sun Sep 27");
+  assert.equal(dayLabel("2026-11-08", TODAY, UTC), "Today");
+  assert.equal(dayLabel("2026-11-07", TODAY, UTC), "Yesterday");
+  assert.equal(dayLabel("2026-11-06", TODAY, UTC), "Fri Nov 6");
+  assert.equal(dayLabel("2026-11-02", TODAY, UTC), "Mon Nov 2");
+  assert.equal(dayLabel("2026-09-27", TODAY, UTC), "Sun Sep 27");
+  assert.equal(dayLabel("soon", TODAY, UTC), "soon");
 });
 
-test("a day of another year than the server's today carries its year", () => {
-  assert.equal(dayLabel("2025-12-31", TODAY), "Wed Dec 31, 2025");
-  assert.equal(dateWords("2025-09-27", TODAY), "Sep 27, 2025");
-  assert.equal(dateWords("2026-09-27", TODAY), "Sep 27");
-  assert.equal(dayLabel("2025-12-31", "2026-01-01"), "Yesterday");
+test("a day of another year than the server's today is its ISO date", () => {
+  assert.equal(dayLabel("2025-12-31", TODAY, UTC), "Wed 2025-12-31");
+  assert.equal(dateWords("2025-09-27", TODAY, UTC), "2025-09-27");
+  assert.equal(dateWords("2026-09-27", TODAY, UTC), "Sep 27");
+  assert.equal(dayLabel("2025-12-31", "2026-01-01", UTC), "Yesterday");
 });
 
 test("the day words are taken against the server's day, not the browser's clock", () => {
   // The same day reads differently as the server's today moves.
-  assert.equal(dayWords("2026-11-08", "2026-11-08"), "today");
-  assert.equal(dayWords("2026-11-08", "2026-11-09"), "yesterday");
-  assert.equal(dayWords("2026-11-08", "2026-11-10"), "Nov 8");
-  assert.equal(dayWords("2026-11-09", "2026-11-08"), "Nov 9");
+  assert.equal(dayWords("2026-11-08", "2026-11-08", UTC), "today");
+  assert.equal(dayWords("2026-11-08", "2026-11-09", UTC), "yesterday");
+  assert.equal(dayWords("2026-11-08", "2026-11-10", UTC), "Sun");
+  assert.equal(dayWords("2026-11-08", "2026-11-20", UTC), "Nov 8");
+  assert.equal(dayWords("2026-11-09", "2026-11-08", UTC), "tomorrow");
 });
 
 test("the day before and after crosses months and years", () => {
-  assert.equal(dayAfter("2026-11-01", -1), "2026-10-31");
-  assert.equal(dayAfter("2026-01-01", -1), "2025-12-31");
-  assert.equal(dayAfter("2028-02-28", 1), "2028-02-29");
-  assert.equal(dayAfter("2026-11-08", -6), "2026-11-02");
+  assert.equal(dayAfter("2026-11-01", -1, UTC), "2026-10-31");
+  assert.equal(dayAfter("2026-01-01", -1, UTC), "2025-12-31");
+  assert.equal(dayAfter("2028-02-28", 1, UTC), "2028-02-29");
+  assert.equal(dayAfter("2026-11-08", -6, UTC), "2026-11-02");
+  assert.equal(dayAfter("soon", 1, UTC), "soon");
 });
 
 test("a time is its clock time on its group's day, and says its own day on another", () => {
   assert.equal(timeWords(at("2026-11-08 19:09"), TODAY, TODAY, UTC), "19:09");
   assert.equal(timeWords(at("2026-11-07 22:50"), TODAY, TODAY, UTC), "yesterday 22:50");
   assert.equal(timeWords(at("2026-11-07 22:50"), "2026-11-07", TODAY, UTC), "22:50");
-  assert.equal(timeWords(at("2026-11-06 22:10"), "2026-11-07", TODAY, UTC), "Nov 6 22:10");
+  assert.equal(timeWords(at("2026-11-06 22:10"), "2026-11-07", TODAY, UTC), "Fri 22:10");
+  assert.equal(timeWords(at("2026-10-30 22:10"), "2026-11-07", TODAY, UTC), "Oct 30 22:10");
   assert.equal(timeWords(at("2026-11-08 00:10"), "2026-11-07", TODAY, UTC), "today 00:10");
 });
 
-test("the browser's zone formats a time as ui does, and cuts days at local midnight", () => {
-  const epoch = at("2026-11-08 19:09");
-  assert.equal(LOCAL.clock(epoch), new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
-  const its = LOCAL.day(epoch);
-  assert.match(its, /^\d{4}-\d{2}-\d{2}$/);
-  assert.ok(LOCAL.start(its) <= epoch && epoch < LOCAL.start(dayAfter(its, 1)));
-  assert.equal(LOCAL.day(LOCAL.start(its)), its);
-  assert.ok(Number.isNaN(LOCAL.start("soon")));
+test("days and times are the shown zone's, in its clock", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  // 17:00 UTC is 22:30 in Kolkata, on the day before the server's today.
+  const late = timeWords(at("2026-11-07 17:00"), TODAY, TODAY, kolkata);
+  assert.equal(late, "yesterday 10:30 PM");
+  noRawTimes(late, "12-hour");
+  const started = rowName(row("s1", NOW, { started: at("2026-11-08 13:15") }), TODAY, kolkata).name;
+  assert.equal(started, "proj-a · started today 6:45 PM");
+  noRawTimes(started, "12-hour");
+  assert.equal(dayStart(TODAY, kolkata), at("2026-11-07 18:30"));
+  assert.equal(queryOf({ ...NO_FILTERS, when: { kind: "today" } }, TODAY, kolkata).since, at("2026-11-07 18:30"));
+});
+
+test("a day starts at the shown zone's midnight, on a day of 25 hours too", () => {
+  const york = timesFor({ zone: "America/New_York", clock: "24-hour" });
+  assert.equal(dayStart("2026-11-01", york), at("2026-11-01 04:00"));
+  assert.equal(dayStart("2026-11-02", york), at("2026-11-02 05:00"));
+  assert.equal(dayAfter("2026-11-01", 1, york), "2026-11-02");
+  assert.equal(dayAfter("2026-11-02", -1, york), "2026-11-01");
+  const range = queryOf({ ...NO_FILTERS, when: { kind: "range", from: "2026-11-01", to: "2026-11-01" } }, TODAY, york);
+  assert.deepEqual([range.since, range.until], [at("2026-11-01 04:00"), at("2026-11-02 05:00")]);
+  assert.ok(Number.isNaN(dayStart("soon", UTC)));
+});
+
+test("the day words hold in a zone where noon UTC is already the next day", () => {
+  // Auckland is UTC+13 in December: noon UTC on Dec 1 is 01:00 on Dec 2 there.
+  const auckland = timesFor({ zone: "Pacific/Auckland", clock: "24-hour" });
+  const today = "2026-12-01";
+  assert.equal(dayLabel(today, today, auckland), "Today");
+  assert.equal(dayLabel("2026-11-30", today, auckland), "Yesterday");
+  assert.equal(dayLabel("2026-11-29", today, auckland), "Sun Nov 29");
+  assert.equal(dayWords("2026-12-02", today, auckland), "tomorrow");
+  // 01:00 UTC on Dec 1 is 14:00 on Dec 1 there.
+  assert.equal(timeWords(at("2026-12-01 01:00"), "2026-11-30", today, auckland), "today 14:00");
+  assert.equal(timeWords(at("2026-11-30 01:00"), today, today, auckland), "yesterday 14:00");
+  assert.equal(dayStart(today, auckland), at("2026-11-30 11:00"));
 });
 
 // -- the filters and the requests ---------------------------------------------------------------
@@ -286,12 +316,13 @@ test("a row is named for every combination of a name, a folder and a start that 
   for (const [over, want] of cases) assert.deepEqual(name(over), want, JSON.stringify(over));
 });
 
-test("a start is worded against the server's day: today, yesterday, then its date", () => {
+test("a start is worded against the server's day: today, yesterday, a weekday, then its date", () => {
   const name = (started, today = TODAY) => rowName(row("s1", NOW, { started }), today, UTC).name;
   assert.equal(name(at("2026-11-08 18:45")), "proj-a · started today 18:45");
   assert.equal(name(at("2026-11-07 22:25")), "proj-a · started yesterday 22:25");
-  assert.equal(name(at("2026-11-06 21:30")), "proj-a · started Nov 6 21:30");
-  assert.equal(name(at("2025-11-06 21:30")), "proj-a · started Nov 6, 2025 21:30");
+  assert.equal(name(at("2026-11-06 21:30")), "proj-a · started Fri 21:30");
+  assert.equal(name(at("2026-10-30 21:30")), "proj-a · started Oct 30 21:30");
+  assert.equal(name(at("2025-11-06 21:30")), "proj-a · started 2025-11-06 21:30");
   assert.equal(name(at("2026-11-08 18:45"), "2026-11-09"), "proj-a · started yesterday 18:45");
 });
 
@@ -366,7 +397,8 @@ test("the time before line two's text is the typed message's own, with its day w
   const view = (when, on) => rowView(row("s1", NOW, { prompt: typed(when, "hello") }), on, TODAY, false, UTC).time;
   assert.equal(view(at("2026-11-08 19:09"), TODAY), "19:09");
   assert.equal(view(at("2026-11-07 23:58"), TODAY), "yesterday 23:58");
-  assert.equal(view(at("2026-11-05 14:10"), "2026-11-06"), "Nov 5 14:10");
+  assert.equal(view(at("2026-11-05 14:10"), "2026-11-06"), "Thu 14:10");
+  assert.equal(view(at("2026-10-29 14:10"), "2026-10-30"), "Oct 29 14:10");
   assert.equal(view(null, TODAY), null);
   // A message with no time read still shows, without one.
   const untimed = rowView(row("s1", NOW, { prompt: typed(null, "hello") }), TODAY, TODAY, false, UTC);
@@ -473,7 +505,7 @@ test("Earlier reads N sessions, back to the oldest one's date, with Show", () =>
   assert.deepEqual(line({}), { text: "37 sessions, back to Sep 27", act: "Show" });
   assert.equal(line({ count: 1 }).text, "1 session, back to Sep 27");
   assert.equal(line({ count: 4610 }).text, "4,610 sessions, back to Sep 27");
-  assert.equal(line({ oldest: at("2025-03-02 10:00") }).text, "37 sessions, back to Mar 2, 2025");
+  assert.equal(line({ oldest: at("2025-03-02 10:00") }).text, "37 sessions, back to 2025-03-02");
   assert.equal(line({ oldest: null }).text, "37 sessions");
   const view = draw(stateOf([{ key: "earlier", count: 37, oldest: at("2026-09-27 10:00"), before: "p" }])).groups[0];
   assert.deepEqual([view.label, view.rows, view.more, view.program, view.earlier],
@@ -481,8 +513,8 @@ test("Earlier reads N sessions, back to the oldest one's date, with Show", () =>
 });
 
 test("the find field's results are one group with no label, and the days with no change time have their own", () => {
-  assert.equal(groupLabel("found", TODAY), null);
-  assert.equal(groupLabel("undated", TODAY), UNDATED);
+  assert.equal(groupLabel("found", TODAY, UTC), null);
+  assert.equal(groupLabel("undated", TODAY, UTC), UNDATED);
   const query = queryOf({ ...NO_FILTERS, find: "proj" }, TODAY, UTC);
   const found = { key: "found", count: 31, before: "p",
                   rows: [row("p1", at("2026-11-06 12:00"), { by_program: true }),
@@ -629,7 +661,7 @@ test("an answer to a read of an older list, or from a place the group has moved 
 
 test("Show on Earlier adds its next older days whole, above it, and its line counts what is left", () => {
   const sessions = [];
-  for (let n = 0; n < 12; n += 1) sessions.push(...run(`d${String(n).padStart(2, "0")}-`, dayAfter("2026-11-07", -n), 12));
+  for (let n = 0; n < 12; n += 1) sessions.push(...run(`d${String(n).padStart(2, "0")}-`, dayAfter("2026-11-07", -n, UTC), 12));
   const routes = server(sessions);
   let state = refresh(null, routes.list(), NONE).state;
   let view = draw(state);
@@ -809,7 +841,7 @@ test("opened program sessions are read again when one was replaced by another an
 
 test("the days Earlier opened stand over a refresh that moved neither its count nor its start", () => {
   const sessions = [];
-  for (let n = 0; n < 12; n += 1) sessions.push(...run(`d${String(n).padStart(2, "0")}-`, dayAfter("2026-11-07", -n), 12));
+  for (let n = 0; n < 12; n += 1) sessions.push(...run(`d${String(n).padStart(2, "0")}-`, dayAfter("2026-11-07", -n, UTC), 12));
   const routes = server(sessions);
   let kept = show(refresh(null, routes.list(), NONE).state, "earlier", routes);
   kept = show(kept, "2026-10-30", routes);
@@ -830,7 +862,7 @@ test("the days Earlier opened stand over a refresh that moved neither its count 
 
 test("a session that changes in a day Earlier opened drops those days, and Earlier is read again as far", () => {
   const sessions = [];
-  for (let n = 0; n < 12; n += 1) sessions.push(...run(`d${String(n).padStart(2, "0")}-`, dayAfter("2026-11-07", -n), 12));
+  for (let n = 0; n < 12; n += 1) sessions.push(...run(`d${String(n).padStart(2, "0")}-`, dayAfter("2026-11-07", -n, UTC), 12));
   const routes = server(sessions);
   let kept = show(show(refresh(null, routes.list(), NONE).state, "earlier", routes), "earlier", routes);
   assert.equal(held(kept).get("d08-01"), 1);
@@ -894,10 +926,10 @@ test("in the find field's results a row's time says its day unless that is today
                   rows: [said("a", "2026-11-08 19:09"), said("b", "2026-11-07 22:50"), said("c", "2026-11-06 22:10"),
                          said("d", "2025-11-06 22:10")] };
   const rows = draw(stateOf([found], { total: 4 }, query)).groups[0].rows;
-  assert.deepEqual(rows.map((one) => one.time), ["19:09", "yesterday 22:50", "Nov 6 22:10", "Nov 6, 2025 22:10"]);
+  assert.deepEqual(rows.map((one) => one.time), ["19:09", "yesterday 22:50", "Fri 22:10", "2025-11-06 22:10"]);
   assert.deepEqual(rows.map((one) => one.name), [
-    "proj-a · started today 18:59", "proj-a · started yesterday 22:40", "proj-a · started Nov 6 22:00",
-    "proj-a · started Nov 6, 2025 22:00"]);
+    "proj-a · started today 18:59", "proj-a · started yesterday 22:40", "proj-a · started Fri 22:00",
+    "proj-a · started 2025-11-06 22:00"]);
 });
 
 // -- compressed Codex sessions -------------------------------------------------------------------
@@ -917,52 +949,53 @@ test("compressed Codex sessions left out of the list get one line, and none at z
 
 test("the filter line reads Folder all, Harness all, When any time, and has no Clear until one is set", () => {
   const state = stateOf([day("2026-11-07", [row("b1", at("2026-11-07 22:50"))])]);
-  assert.deepEqual(filterLine(state, NO_FILTERS), {
+  assert.deepEqual(filterLine(state, NO_FILTERS, { times: UTC }), {
     filters: [{ key: "folder", label: "Folder", value: "all", set: false },
               { key: "harness", label: "Harness", value: "all", set: false },
               { key: "when", label: "When", value: "any time", set: false }],
     clear: null,
   });
   // The find field is not a filter of the line.
-  assert.equal(filterLine(state, { ...NO_FILTERS, find: "proj" }).clear, null);
+  assert.equal(filterLine(state, { ...NO_FILTERS, find: "proj" }, { times: UTC }).clear, null);
 });
 
 test("a set filter shows its value and the line gains Clear", () => {
   const state = stateOf([day("2026-11-07", [row("b1", at("2026-11-07 22:50"))])]);
-  const line = filterLine(state, { folder: "/work/proj-a/", harness: "codex", when: { kind: "last", days: 7 }, find: "" });
+  const line = filterLine(state, { folder: "/work/proj-a/", harness: "codex", when: { kind: "last", days: 7 }, find: "" },
+                          { times: UTC });
   assert.deepEqual(line.filters.map((one) => [one.value, one.set]), [["proj-a", true], ["Codex", true], ["last 7 days", true]]);
   assert.equal(line.clear, CLEAR);
-  assert.equal(filterLine(state, { ...NO_FILTERS, harness: "codex" }).clear, "Clear");
+  assert.equal(filterLine(state, { ...NO_FILTERS, harness: "codex" }, { times: UTC }).clear, "Clear");
 });
 
 test("with projects installed the line reads Project in Folder's place, and a set project shows its key", () => {
   const state = stateOf([day("2026-11-07", [row("b1", at("2026-11-07 22:50"))])]);
-  const line = filterLine(state, NO_FILTERS, { projects: true });
+  const line = filterLine(state, NO_FILTERS, { times: UTC, projects: true });
   assert.deepEqual(line.filters.map((one) => [one.key, one.label, one.value, one.set]),
                    [["project", "Project", "all", false], ["harness", "Harness", "all", false],
                     ["when", "When", "any time", false]]);
   assert.equal(line.clear, null);
-  const set = filterLine(state, { ...NO_FILTERS, project: "atlas" }, { projects: true });
+  const set = filterLine(state, { ...NO_FILTERS, project: "atlas" }, { times: UTC, projects: true });
   assert.deepEqual(set.filters[0], { key: "project", label: "Project", value: "atlas", set: true });
   assert.equal(set.clear, CLEAR);
   // Without projects the line is as it was, whatever the filters hold.
-  assert.equal(filterLine(state, { ...NO_FILTERS, project: "atlas" }).filters[0].key, "folder");
+  assert.equal(filterLine(state, { ...NO_FILTERS, project: "atlas" }, { times: UTC }).filters[0].key, "folder");
 });
 
 test("there is no filter line while no session was counted", () => {
-  assert.equal(filterLine(stateOf([recent([])], { all: 0, total: 0, harnesses: [] }), NO_FILTERS), null);
+  assert.equal(filterLine(stateOf([recent([])], { all: 0, total: 0, harnesses: [] }), NO_FILTERS, { times: UTC }), null);
 });
 
 test("When is worded as today, the last N days, or a range with either end open", () => {
-  assert.equal(whenWords({ kind: "any" }, TODAY), "any time");
-  assert.equal(whenWords({ kind: "today" }, TODAY), "today");
-  assert.equal(whenWords({ kind: "last", days: 30 }, TODAY), "last 30 days");
-  assert.equal(whenWords({ kind: "range", from: "2026-11-03", to: "2026-11-06" }, TODAY), "Nov 3 to Nov 6");
-  assert.equal(whenWords({ kind: "range", from: "2026-11-03", to: "2026-11-03" }, TODAY), "Nov 3");
-  assert.equal(whenWords({ kind: "range", from: "2025-12-30", to: null }, TODAY), "from Dec 30, 2025");
-  assert.equal(whenWords({ kind: "range", from: null, to: "2026-11-06" }, TODAY), "up to Nov 6");
-  assert.equal(whenWords({ kind: "range", from: null, to: null }, TODAY), "any time");
-  assert.equal(whenWords({ kind: "range", from: "", to: "nonsense" }, TODAY), "any time");
+  assert.equal(whenWords({ kind: "any" }, TODAY, UTC), "any time");
+  assert.equal(whenWords({ kind: "today" }, TODAY, UTC), "today");
+  assert.equal(whenWords({ kind: "last", days: 30 }, TODAY, UTC), "last 30 days");
+  assert.equal(whenWords({ kind: "range", from: "2026-11-03", to: "2026-11-06" }, TODAY, UTC), "Nov 3 to Nov 6");
+  assert.equal(whenWords({ kind: "range", from: "2026-11-03", to: "2026-11-03" }, TODAY, UTC), "Nov 3");
+  assert.equal(whenWords({ kind: "range", from: "2025-12-30", to: null }, TODAY, UTC), "from 2025-12-30");
+  assert.equal(whenWords({ kind: "range", from: null, to: "2026-11-06" }, TODAY, UTC), "up to Nov 6");
+  assert.equal(whenWords({ kind: "range", from: null, to: null }, TODAY, UTC), "any time");
+  assert.equal(whenWords({ kind: "range", from: "", to: "nonsense" }, TODAY, UTC), "any time");
   assert.deepEqual(whenOf({ kind: "range", from: "", to: "2026-11-06" }), { kind: "range", from: null, to: "2026-11-06" });
 });
 

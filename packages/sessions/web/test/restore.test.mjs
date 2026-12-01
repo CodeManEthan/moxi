@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { addressText, readAddress } from "../src/address.ts";
 import { NO_FILTERS, queryOf, refresh } from "../src/list.ts";
 import { depthOf, isAct, ListReader, mayWrite, nextRead, SavedScroll, unreadOpened, writeOf } from "../src/restore.ts";
 
 // -- a stand-in for the list's two routes ---------------------------------------------------------
 
-const UTC = {
-  clock: (epoch) => new Date(epoch * 1000).toISOString().slice(11, 16),
-  day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-  start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000,
-};
+/** The shared formatter in UTC with a 24-hour clock, so the words are the same in any zone. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-08";
 const DAY = "2026-11-07";
 const NOW = Date.parse("2026-11-08T19:10:00Z") / 1000;
@@ -91,7 +90,7 @@ function reader(fake, search = "", opened = []) {
   const changes = [];
   let at = search;
   const list = new ListReader({
-    read: fake.read, zone: UTC,
+    read: fake.read, times: UTC,
     onChange: (change) => {
       changes.push(change);
       const address = list.address();
@@ -338,7 +337,7 @@ test("an opened row in a group the restore pages in is read once the page that s
   const fake = server({ recent: 50 });
   const changes = [];
   const shown = [];
-  const list = new ListReader({ read: fake.read, zone: UTC, onChange: (change) => {
+  const list = new ListReader({ read: fake.read, times: UTC, onChange: (change) => {
     changes.push(change);
     if (list.state !== null) shown.push(unreadOpened(list.state, new Set()).map((one) => one.session));
   } });
@@ -384,7 +383,7 @@ test("a 503 asked again counts toward the 40, and no call is made past the 40th"
     calls += 1;
     return calls === 11 || calls >= 40 ? 503 : null;
   });
-  const list = new ListReader({ read: fake.read, zone: UTC, wait: () => Promise.resolve(), onChange: () => {} });
+  const list = new ListReader({ read: fake.read, times: UTC, wait: () => Promise.resolve(), onChange: () => {} });
   list.place(readAddress("?more=earlier:9999"), []);
   await settle();
   assert.equal(fake.more().length, 40, "the eleventh call's retry and the fortieth's failure are counted; nothing after");
@@ -406,7 +405,7 @@ test("at the cap, an opened row the 40th read shows has its read started before 
   const fake = server({ earlier: 100000 });
   const started = new Set();
   let landing = null;
-  const list = new ListReader({ read: fake.read, zone: UTC, onChange: (change) => {
+  const list = new ListReader({ read: fake.read, times: UTC, onChange: (change) => {
     // As the view does: start the reads of the opened rows a page showed, then, at the
     // first stop, gather the reads the scroll's landing waits for.
     if (change === "more") for (const one of unreadOpened(list.state, started)) started.add(`${one.harness}/${one.session}`);

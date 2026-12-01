@@ -29,8 +29,8 @@
 // Every string here goes into the page as text.
 
 import type { SessionAnswer } from "./list-feed.ts";
-import { dayWords, lastSegment, LOCAL } from "./list.ts";
-import type { Zone } from "./list.ts";
+import { lastSegment, startWords } from "./list.ts";
+import type { Times } from "/m/ui/client.js";
 import { clockLine, isCold, launchedLine, timed } from "./clocks.ts";
 import type { CacheLine, ClockRow } from "./clocks.ts";
 import { runningRead, whereText } from "./running.ts";
@@ -219,7 +219,7 @@ export interface HeadFacts {
  * (`rowName`), drawn where comms holds no name for it, with its own where.
  */
 export function headOf({ answer, spans, launch, usage }: HeadFacts, fallback: { name: string; where: string | null },
-                       zone: Zone = LOCAL): Head {
+                       times: Times): Head {
   const named = nameOf(spans);
   const place = typeof answer.project === "string" && answer.project !== "" ? answer.project
     : typeof answer.folder === "string" && answer.folder !== "" ? lastSegment(answer.folder) : null;
@@ -229,7 +229,7 @@ export function headOf({ answer, spans, launch, usage }: HeadFacts, fallback: { 
   if (typeof model === "string" && model !== "") parts.push(model);
   if (typeof launch?.effort === "string" && launch.effort !== "") parts.push(`effort ${launch.effort}`);
   if (typeof answer.started === "number") {
-    parts.push(`started ${dayWords(zone.day(answer.started), answer.today)} ${zone.clock(answer.started)}`);
+    parts.push(`started ${startWords(answer.started, answer.today, times)}`);
   }
   if (typeof answer.prompts === "number") {
     parts.push(`${fmtCount(answer.prompts)} ${answer.prompts === 1 ? "prompt" : "prompts"}`);
