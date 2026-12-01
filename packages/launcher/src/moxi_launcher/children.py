@@ -74,45 +74,72 @@ _ENUM, _INT, _STR, _LIST, _BOOL = "enum", "int", "string", "list", "bool"
 @dataclass(frozen=True)
 class KeySpec:
     """One key a child preset takes: its type, default, the values an enum takes or a
-    list's items may be, and an int's bounds."""
+    list's items may be, an int's bounds, and the form text that presents it."""
 
     kind: str
     default: object
     values: tuple[str, ...] = ()
     low: int | None = None
     high: int | None = None
+    doc: str = ""
+    label: str | None = None
+    group: str | None = None
+    items: str | None = None
 
 
 KEYS: Mapping[str, KeySpec] = MappingProxyType({
-    "from": KeySpec(_STR, ""),
-    "start": KeySpec(_ENUM, "fork", ("fork", "fresh")),
-    "context": KeySpec(_ENUM, "none", ("none", "prompt", "recent-turns")),
-    "context_turns": KeySpec(_INT, 3, low=1, high=20),
-    "route": KeySpec(_ENUM, "session", ("session", "subagent")),
-    "target": KeySpec(_LIST, ["headless"], ("slot", "headless")),
-    "brief": KeySpec(_STR, ""),
-    "brief_file": KeySpec(_STR, ""),
-    "brief_from": KeySpec(_STR, ""),
-    "trigger": KeySpec(_ENUM, "none", ("prompt-submit", "none")),
-    "trigger_prompts": KeySpec(_ENUM, "own", ("own", "own-and-deliveries")),
-    "hold": KeySpec(_ENUM, "none", ("none", "timed", "until-report")),
-    "hold_s": KeySpec(_INT, 10, low=1, high=600),
-    "hold_cap_s": KeySpec(_INT, 120, low=1, high=3600),
-    "delivery": KeySpec(_ENUM, "while-running", ("with-prompt", "while-running")),
-    "late_report": KeySpec(_ENUM, "at-once", ("at-once", "next-prompt", "log")),
-    "name": KeySpec(_STR, ""),
-    "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent")),
-    "requires": KeySpec(_LIST, []),
-    "run_limit_s": KeySpec(_INT, 0, low=0),
-    "run_limit_calls": KeySpec(_INT, 0, low=0),
+    "from": KeySpec(_STR, "", doc="Start with another child preset's saved values.",
+                    label="Start from"),
+    "start": KeySpec(_ENUM, "fork", ("fork", "fresh"),
+                     doc="Start by forking the parent session, or as a fresh session."),
+    "context": KeySpec(_ENUM, "none", ("none", "prompt", "recent-turns"),
+                       doc="Context copied into a fresh child."),
+    "context_turns": KeySpec(_INT, 3, low=1, high=20,
+                             doc="Recent turns copied when context uses recent turns."),
+    "route": KeySpec(_ENUM, "session", ("session", "subagent"),
+                     doc="How the child is started."),
+    "target": KeySpec(_LIST, ["headless"], ("slot", "headless"),
+                      doc="Places tried for the child, in order.", items="target"),
+    "brief": KeySpec(_STR, "", doc="The child's inline first turn."),
+    "brief_file": KeySpec(_STR, "", doc="A file holding the child's first turn.",
+                          label="Brief file"),
+    "brief_from": KeySpec(_STR, "", doc="A module brief builder, as module.name.",
+                          label="Brief builder"),
+    "trigger": KeySpec(_ENUM, "none", ("prompt-submit", "none"),
+                       doc="The parent event that starts this child."),
+    "trigger_prompts": KeySpec(_ENUM, "own", ("own", "own-and-deliveries"),
+                               doc="Which submitted prompts trigger the child."),
+    "hold": KeySpec(_ENUM, "none", ("none", "timed", "until-report"),
+                    doc="How long the parent waits after starting the child."),
+    "hold_s": KeySpec(_INT, 10, low=1, high=600,
+                      doc="Seconds the parent waits for a timed hold."),
+    "hold_cap_s": KeySpec(_INT, 120, low=1, high=3600,
+                          doc="Most seconds the parent waits for a report."),
+    "delivery": KeySpec(_ENUM, "while-running", ("with-prompt", "while-running"),
+                        doc="When the child receives its work."),
+    "late_report": KeySpec(_ENUM, "at-once", ("at-once", "next-prompt", "log"),
+                           doc="What happens when a report arrives after the hold."),
+    "name": KeySpec(_STR, "", doc="The name used for the child session."),
+    "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent"),
+                        doc="How long the child session may live."),
+    "requires": KeySpec(_LIST, [], doc="Modules this child needs.", items="module"),
+    "run_limit_s": KeySpec(_INT, 0, low=0, doc="Maximum run time in seconds."),
+    "run_limit_calls": KeySpec(_INT, 0, low=0, doc="Maximum number of child runs."),
 })
 REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
-    "to": KeySpec(_ENUM, "none", ("parent", "caller", "none")),
-    "fields": KeySpec(_LIST, []),
-    "references": KeySpec(_LIST, []),
-    "tries": KeySpec(_INT, 3, low=1, high=10),
-    "nothing_found": KeySpec(_STR, ""),
-    "deliver_nothing_found": KeySpec(_BOOL, default=False),
+    "to": KeySpec(_ENUM, "none", ("parent", "caller", "none"),
+                  doc="Where the child sends its report.", group="Report"),
+    "fields": KeySpec(_LIST, [], doc="Fields included in the report.", group="Report",
+                      items="field"),
+    "references": KeySpec(_LIST, [], doc="Reference kinds included in the report.",
+                          group="Report", items="reference"),
+    "tries": KeySpec(_INT, 3, low=1, high=10,
+                     doc="Attempts made to deliver the report.", group="Report"),
+    "nothing_found": KeySpec(_STR, "", doc="Report text when the child finds nothing.",
+                             group="Report"),
+    "deliver_nothing_found": KeySpec(_BOOL, default=False,
+                                     doc="Deliver a report when nothing is found.",
+                                     group="Report"),
 })
 #: The catalog rows a fork takes though their `fork` class is not `own`: the tool-limit
 #: rows, which compose over the copied permission rows.
@@ -791,9 +818,24 @@ def show(cat: Catalogue, name: str) -> dict[str, object]:
     return {"name": name, "origin": saved.origin, "values": settings}
 
 
+def customization(cat: Catalogue, name: str) -> dict[str, object]:
+    """Valid seeds for customizing one shipped child.
+
+    `copy` links a root preset through `from`; an already-derived preset becomes a
+    self-contained sparse snapshot because a second inheritance level is refused.
+    `edit` always uses that same sparse snapshot without `from`, so saving it under the
+    shipped name shadows the shipped table without starting from itself. Neither seed
+    fills implicit `KeySpec` defaults."""
+    own = cat.saved(name)
+    resolved = _plain(cat.resolved(name).values)
+    snapshot = {key: value for key, value in resolved.items() if key != "from"}
+    copy = {"from": name} if own.values.get("from") in (None, "") else snapshot
+    return {"copy": copy, "edit": snapshot}
+
+
 __all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
            "REPORT_KEYS", "FORK_ROWS", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
            "Child", "shipped", "Catalogue", "merge", "check_child", "needs", "nested",
-           "resolve_on", "show", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
+           "resolve_on", "show", "customization", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
            "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
            "build_brief", "session_name", "codex_hook_bounds"]

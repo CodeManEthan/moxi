@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -460,8 +461,14 @@ def check(file: str | os.PathLike | None = None, *, env: Mapping[str, str] | Non
 
 
 def _child_problems(found: Presets, base_harness: str, avail) -> list[Problem]:
-    """The child presets of the file checked: each saved one alone, then the children
-    `[defaults]` and each preset turn on, as a launch of that preset resolves them."""
+    """The file's child definitions and attachments checked in their launch contexts.
+
+    A definition attached under defaults is checked for the defaults harness and every
+    preset harness. A definition attached to one preset is checked for that preset's
+    harness. Those contexts also reach a definition named by one level of `from`; an
+    unattached definition is checked for the defaults harness. Each effective attachment
+    is then resolved with defaults below the preset, exactly as a launch resolves it.
+    An attachment may not contain `from`, including one written by hand."""
     from . import children
 
     if not (found.children or found.default_children
@@ -469,28 +476,58 @@ def _child_problems(found: Presets, base_harness: str, avail) -> list[Problem]:
         return []
     cat = children.Catalogue.of(found.children)
     out: list[Problem] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str, str]] = set()
 
     def add(where: str, exc: children.ChildRefused) -> None:
-        # One problem once: a `[defaults]` child's is not told again for each preset.
-        if str(exc) not in seen:
-            seen.add(str(exc))
+        mark = (exc.child, exc.code, exc.problem)
+        if mark not in seen:
+            seen.add(mark)
             out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code))
 
-    def conditions(name: str) -> bool:
-        return catalog.CONDITIONS[name](base_harness) is None
-
-    for name in found.children:
+    contexts: dict[str, set[str]] = {name: set() for name in found.children}
+    preset_contexts = [
+        (p.where, dict(p.children), str(p.values.get("harness") or base_harness))
+        for p in found.all()
+    ]
+    for name in found.default_children:
+        contexts.setdefault(name, set()).update(
+            {base_harness, *(harness for _, _, harness in preset_contexts)})
+    for _, attached, harness in preset_contexts:
+        for name in attached:
+            contexts.setdefault(name, set()).add(harness)
+    for name, harnesses in list(contexts.items()):
         try:
-            saved = cat.resolved(name)
-            children.check_child(name, saved.values, base_harness, available=avail,
-                                 conditions=conditions, origin=saved.origin)
+            base = cat.saved(name).values.get("from")
         except children.ChildRefused as exc:
             add(f"child.{name}", exc)
-    for where, nested_preset, harness in (
-            [("defaults", {}, base_harness)]
-            + [(p.where, dict(p.children), str(p.values.get("harness") or base_harness))
-               for p in found.all()]):
+            continue
+        if isinstance(base, str) and base:
+            contexts.setdefault(base, set()).update(harnesses)
+
+    for name in found.children:
+        for harness in sorted(contexts.get(name) or {base_harness}):
+            try:
+                saved = cat.resolved(name)
+                conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
+                    catalog.CONDITIONS[condition](h) is None)
+                children.check_child(name, saved.values, harness, available=avail,
+                                     conditions=conditions, origin=saved.origin)
+            except children.ChildRefused as exc:
+                add(f"child.{name}", exc)
+
+    effective = [("defaults", {}, base_harness), *preset_contexts]
+    for where, nested_preset, harness in effective:
+        conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
+            catalog.CONDITIONS[condition](h) is None)
+        attached = {**found.default_children, **nested_preset}
+        bad_from = next((name for name, values in attached.items() if "from" in values),
+                        None)
+        if bad_from is not None:
+            add(where, children.ChildRefused(
+                "child-key", bad_from,
+                f"an attachment for child.{bad_from} cannot set from",
+                f"set from in [child.{bad_from}], or remove it from the attachment"))
+            continue
         try:
             children.resolve_on(cat, harness=harness, defaults=found.default_children,
                                 preset=nested_preset, available=avail,
@@ -985,7 +1022,8 @@ class PresetExists(Refused):
     code = "preset-exists"
 
     def __init__(self, kind: str, name: str):
-        what = "seat" if kind == "seat" else "project preset"
+        what = {"seat": "seat", "project": "project preset",
+                "child": "user child preset"}.get(kind, f"{kind} preset")
         super().__init__(None, f"a {what} named {name!r} already exists",
                          "pick another name, or edit that one")
 
@@ -1039,6 +1077,46 @@ class Saved:
     is_new: bool = False
 
 
+@dataclass(frozen=True)
+class ChildTable:
+    """One writable child table. `parent` is `child` for a top-level definition,
+    `defaults` for a default attachment, or `seat`/`project` for an attachment under
+    `preset`."""
+
+    parent: str
+    child: str
+    preset: str | None = None
+
+    @classmethod
+    def definition(cls, name: str) -> "ChildTable":
+        return cls("child", name)
+
+    @classmethod
+    def attachment(cls, parent: str, child: str, preset: str | None = None
+                   ) -> "ChildTable":
+        return cls(parent, child, preset)
+
+    @property
+    def where(self) -> str:
+        if self.parent == "child":
+            return f"child.{self.child}"
+        if self.parent == "defaults":
+            return f"defaults.child.{self.child}"
+        return f"{self.parent}.{self.preset}.child.{self.child}"
+
+
+@dataclass(frozen=True)
+class ChildSaved:
+    """What a child-table save left: its reference, own structured values, whether the
+    file changed, whether the table was made, and the candidate file's warnings."""
+
+    table: ChildTable
+    values: Mapping[str, object]
+    changed: bool
+    warnings: tuple[Problem, ...] = ()
+    is_new: bool = False
+
+
 class _Unchanged(Exception):
     """Raised inside the edit block when a save would change nothing."""
 
@@ -1046,7 +1124,11 @@ class _Unchanged(Exception):
 def save(kind: str, name: str, values: Mapping[str, object],
          cleared: Sequence[str] = (), was: Mapping[str, object] | None = None, *,
          create: bool = False, old_name: str | None = None,
-         start_from: str | None = None, env: Mapping[str, str] | None = None,
+         start_from: str | None = None,
+         child_values: Mapping[str, Mapping[str, object]] | None = None,
+         detached_children: Sequence[str] = (),
+         was_children: Mapping[str, Mapping[str, object]] | None = None,
+         env: Mapping[str, str] | None = None,
          available: Callable[[str], bool] | None = None) -> Saved:
     """Write the `[<kind>.<name>]` table: the rows in `values` set, the rows in `cleared`
     removed with their lines, every other key the table holds kept as it is, an inline
@@ -1075,8 +1157,12 @@ def save(kind: str, name: str, values: Mapping[str, object],
     row when that would take it out of the file, is refused `dotted-preset`, since it
     can't be done in its place; Start from copies its keys into the new table.
 
-    The new table is checked as `check` checks a preset; an error refuses the save
-    (`Unsaved`) and nothing is written; the warnings come back. The write is one
+    `child_values` gives complete nested attachment tables to save with the flat rows;
+    a child it does not name is preserved, and `detached_children` removes only the
+    named attachments. `was_children` applies the optimistic check to the nested map.
+
+    The complete candidate file is reloaded and checked; an error refuses the save
+    (`Unsaved`) and nothing is written. The write is one
     `moxi.files.edit_toml` block under `presets.toml.lock`, which reads the file again
     inside the lock and keeps every other byte: a changed key keeps its place and
     comment, a new key goes after the table's last key, a new preset goes at the file's
@@ -1086,7 +1172,14 @@ def save(kind: str, name: str, values: Mapping[str, object],
     _known_kind(kind)
     avail = _avail(available)
     cleared = list(dict.fromkeys(cleared))
+    child_values = dict(child_values or {})
+    detached_children = list(dict.fromkeys(detached_children))
     _given_ok(values, cleared)
+    overlap = set(child_values) & set(detached_children)
+    if overlap:
+        child = sorted(overlap)[0]
+        raise BadValue(f"child.{child}", f"child.{child} is both saved and detached",
+                       "save it or detach it")
     source = name if old_name is None else old_name
     renamed = source != name
     if create and (was is not None or renamed):
@@ -1101,6 +1194,7 @@ def save(kind: str, name: str, values: Mapping[str, object],
     try:
         with files.edit_toml(file) as doc:
             entered = True
+            before = doc.as_string()
             found = read(file, env=env)
             table = found.table(kind)
             held = None if create else table.get(source)
@@ -1112,6 +1206,10 @@ def save(kind: str, name: str, values: Mapping[str, object],
                 raise UnknownPreset(kind, source)
             if held is not None and was is not None:
                 differ = _differ(held.values, was, _harness_of(held.values, found))
+                if differ:
+                    raise PresetChanged(held.where, differ)
+            if held is not None and was_children is not None:
+                differ = _child_differ(held.children, was_children, "child")
                 if differ:
                     raise PresetChanged(held.where, differ)
             origin = _start(found, start_from) if start_from is not None else held
@@ -1126,13 +1224,23 @@ def save(kind: str, name: str, values: Mapping[str, object],
                                     available=avail)
             if any(problem.level == ERROR for problem in problems):
                 raise Unsaved(problems)
-            kept[:] = [preset, problems, held is None]
-            if held is not None and not renamed and _same_table(held.values, new):
-                raise _Unchanged
             if held is not None:
                 _edit_table(doc, kind, source, name, held.values, typed, cleared)
             else:
                 _add_table(doc, kind, name, origin, typed, cleared)
+            _save_attachments(doc, kind, name, held.children if held is not None else {},
+                              child_values, detached_children)
+            if doc.as_string() == before:
+                kept[:] = [held or preset, problems, False]
+                raise _Unchanged
+            candidate, all_problems = _candidate(doc, env=env, available=avail)
+            if any(problem.level == ERROR for problem in all_problems):
+                raise Unsaved(all_problems)
+            saved = candidate.get(kind, name)
+            warnings = [problem for problem in all_problems
+                        if problem.level == WARNING and problem.where in
+                        (saved.where, "defaults")]
+            kept[:] = [saved, warnings, held is None]
     except _Unchanged:
         return Saved(kept[0], changed=False, warnings=tuple(kept[1]), is_new=False)
     except files.LockTimeout as exc:
@@ -1146,7 +1254,8 @@ def save(kind: str, name: str, values: Mapping[str, object],
 
 
 def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
-           env: Mapping[str, str] | None = None) -> Preset:
+           env: Mapping[str, str] | None = None,
+           available: Callable[[str], bool] | None = None) -> Preset:
     """Take the `[<kind>.<name>]` table out of the file whole, keeping every other byte,
     and return the preset as it was. The comments under its last key stay where they
     were, since they sit above the next table's header; a preset written as dotted keys
@@ -1154,6 +1263,7 @@ def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
     `preset-changed` as `save` does. A preset the file lacks refuses `no-preset`. The
     edit, the lock and the errors are `save`'s."""
     _known_kind(kind)
+    avail = _avail(available)
     file = path(env)
     entered = False
     try:
@@ -1170,6 +1280,9 @@ def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
                 if differ:
                     raise PresetChanged(held.where, differ)
             _drop_table(doc, kind, name)
+            _, problems = _candidate(doc, env=env, available=avail)
+            if any(problem.level == ERROR for problem in problems):
+                raise Unsaved(problems)
     except files.LockTimeout as exc:
         raise PresetsBusy(exc.holder) from None
     except ValueError as exc:
@@ -1178,6 +1291,282 @@ def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
         raise ConfigError(file, None, f"is not valid TOML ({exc})",
                           "correct the file's TOML syntax") from None
     return held
+
+
+def _save_attachments(doc, kind: str, name: str,
+                      held: Mapping[str, Mapping[str, object]],
+                      saved: Mapping[str, Mapping[str, object]],
+                      detached: Sequence[str]) -> None:
+    """Apply complete attachment tables and explicit detaches under one preset."""
+    from . import children
+
+    table = ChildTable.attachment(kind, "", name)
+    owner = _child_owner(doc, table, create=bool(saved))
+    for child, values in saved.items():
+        if "from" in values:
+            raise children.ChildRefused(
+                "child-key", child, f"an attachment for child.{child} cannot set from",
+                f"set from in [child.{child}], or remove it from the attachment")
+        if child in held:
+            _edit_child_values(owner[child], held[child], values)
+        else:
+            owner[child] = _mapping_copy(values)
+    if owner is not None:
+        for child in detached:
+            if child in owner:
+                del owner[child]
+
+
+def _known_child_table(table: ChildTable) -> None:
+    from . import children
+
+    if table.parent not in (children.TABLE, "defaults", *KINDS):
+        raise BadValue(None, f"no child-table parent is named {table.parent!r}",
+                       "give child, defaults, seat or project")
+    if not _NAME.fullmatch(table.child):
+        raise BadValue(None, f"{table.child!r} is not a child preset's name",
+                       "start with a letter or digit and use letters, digits, dot, "
+                       "underscore or hyphen")
+    if table.parent in KINDS and not table.preset:
+        raise BadValue(None, f"a {table.parent} child table names no preset",
+                       f"name the {table.parent} preset")
+    if table.parent not in KINDS and table.preset is not None:
+        raise BadValue(None, f"{table.parent} child tables have no preset name",
+                       "drop the preset name")
+
+
+def _child_held(found: Presets, table: ChildTable) -> Mapping[str, object] | None:
+    if table.parent == "child":
+        return found.children.get(table.child)
+    if table.parent == "defaults":
+        return found.default_children.get(table.child)
+    preset = found.table(table.parent).get(str(table.preset))
+    if preset is None:
+        raise UnknownPreset(table.parent, str(table.preset))
+    return preset.children.get(table.child)
+
+
+def _child_owner(doc, table: ChildTable, *, create: bool):
+    """The TOML mapping that owns `table.child`, making its ancestor tables when
+    `create`. The named seat or project already exists when this is called."""
+    if table.parent == "child":
+        keys = ("child",)
+    elif table.parent == "defaults":
+        keys = ("defaults", "child")
+    else:
+        keys = (table.parent, str(table.preset), "child")
+    owner = doc
+    for key in keys:
+        if key not in owner:
+            if not create:
+                return None
+            owner[key] = {}
+        owner = owner[key]
+    return owner
+
+
+def _mapping_copy(values: Mapping[str, object]) -> dict[str, object]:
+    return {key: (_mapping_copy(value) if isinstance(value, Mapping)
+                  else list(value) if isinstance(value, list) else value)
+            for key, value in values.items()}
+
+
+def _child_differ(held: Mapping[str, object], was: Mapping[str, object],
+                  prefix: str = "") -> list[str]:
+    out: list[str] = []
+    for key in [*held, *(key for key in was if key not in held)]:
+        name = f"{prefix}.{key}" if prefix else key
+        if (key in held) != (key in was):
+            out.append(name)
+        elif isinstance(held[key], Mapping) and isinstance(was[key], Mapping):
+            out.extend(_child_differ(held[key], was[key], name))
+        elif not _same(held[key], was[key]):
+            out.append(name)
+    return out
+
+
+def _clear_child_value(values: dict[str, object], name: str) -> None:
+    group, dot, key = name.partition(".")
+    if not dot:
+        values.pop(group, None)
+        return
+    nested = values.get(group)
+    if isinstance(nested, dict):
+        nested.pop(key, None)
+        if not nested:
+            values.pop(group, None)
+
+
+def _merge_child_values(held: Mapping[str, object], values: Mapping[str, object],
+                        cleared: Sequence[str]) -> dict[str, object]:
+    new = _mapping_copy(held)
+    for name in cleared:
+        _clear_child_value(new, name)
+    for key, value in values.items():
+        if key == "report" and isinstance(value, Mapping):
+            report = new.setdefault("report", {})
+            if isinstance(report, dict):
+                report.update(_mapping_copy(value))
+            else:
+                new[key] = _mapping_copy(value)
+        else:
+            new[key] = (_mapping_copy(value) if isinstance(value, Mapping)
+                        else list(value) if isinstance(value, list) else value)
+    return new
+
+
+def _edit_child_values(table, old: Mapping[str, object], new: Mapping[str, object]) -> None:
+    """Edit one child table to `new`, preserving every unchanged item and comment."""
+    for key in old:
+        if key not in new and key in table:
+            del table[key]
+    for key, value in new.items():
+        before = old.get(key)
+        if key == "report" and isinstance(before, Mapping) and isinstance(value, Mapping):
+            _edit_child_values(table[key], before, value)
+        elif key not in old or not _same(before, value):
+            table[key] = value
+
+
+def _candidate(doc, *, env: Mapping[str, str] | None,
+               available: Callable[[str], bool]) -> tuple[Presets, list[Problem]]:
+    """Reload and check the complete TOML candidate without replacing the user's file."""
+    text = doc.as_string()
+    with tempfile.TemporaryDirectory(prefix="moxi-presets-") as candidate_dir:
+        candidate = Path(candidate_dir) / FILE
+        files.atomic_write(candidate, text)
+        found = read(candidate, env=env)
+        return found, check(presets=found, env=env, available=available)
+
+
+def save_child(table: ChildTable, values: Mapping[str, object],
+               cleared: Sequence[str] = (), was: Mapping[str, object] | None = None, *,
+               create: bool = False, env: Mapping[str, str] | None = None,
+               available: Callable[[str], bool] | None = None) -> ChildSaved:
+    """Save one top-level child definition or nested attachment in one locked edit.
+
+    `values` is structured: booleans, integers and lists are already typed, and report
+    values sit under `report`. Submitted values replace their keys, `cleared` removes
+    dotted keys such as `report.to`, and unmentioned keys stay. `was` is the table the
+    caller read and supplies the optimistic check. `create` refuses an existing user
+    table. Attachments refuse `from`.
+
+    The complete candidate is reloaded through `read` and checked through `check` before
+    the editor replaces any bytes. A failed parse, stale table or child problem leaves
+    the presets file unchanged."""
+    _known_child_table(table)
+    avail = _avail(available)
+    cleared = list(dict.fromkeys(cleared))
+    for key in cleared:
+        if key in values:
+            raise BadValue(key, f"{key} is both set and cleared", "set it or clear it")
+    file = path(env)
+    entered = False
+    outcome: list[object] = []
+    try:
+        with files.edit_toml(file) as doc:
+            entered = True
+            before = doc.as_string()
+            found = read(file, env=env)
+            held = _child_held(found, table)
+            if create and held is not None:
+                raise PresetExists("child" if table.parent == "child" else table.parent,
+                                   table.child)
+            if held is None and was is not None:
+                raise PresetChanged(table.where, list(was), gone=True)
+            if held is not None and was is not None:
+                differ = _child_differ(held, was)
+                if differ:
+                    raise PresetChanged(table.where, differ)
+            old = held or {}
+            new = _merge_child_values(old, values, cleared)
+            if table.parent != "child" and "from" in new:
+                from . import children
+
+                raise children.ChildRefused(
+                    "child-key", table.child,
+                    f"an attachment for child.{table.child} cannot set from",
+                    f"set from in [child.{table.child}], or remove it from the attachment")
+            owner = _child_owner(doc, table, create=True)
+            if held is None:
+                owner[table.child] = new
+            else:
+                _edit_child_values(owner[table.child], held, new)
+            if doc.as_string() == before:
+                outcome[:] = [MappingProxyType(_mapping_copy(old)), [], False, False]
+                raise _Unchanged
+            candidate, problems = _candidate(doc, env=env, available=avail)
+            errors = [problem for problem in problems if problem.level == ERROR]
+            if errors:
+                raise Unsaved(problems)
+            saved = _child_held(candidate, table)
+            assert saved is not None
+            changed = doc.as_string() != before
+            outcome[:] = [MappingProxyType(_mapping_copy(saved)), problems,
+                          held is None, changed]
+            if not changed:
+                raise _Unchanged
+    except _Unchanged:
+        return ChildSaved(table, outcome[0], changed=False,
+                          warnings=tuple(outcome[1]), is_new=False)
+    except files.LockTimeout as exc:
+        raise PresetsBusy(exc.holder) from None
+    except ValueError as exc:
+        if entered:
+            raise
+        raise ConfigError(file, None, f"is not valid TOML ({exc})",
+                          "correct the file's TOML syntax") from None
+    return ChildSaved(table, outcome[0], changed=bool(outcome[3]),
+                      warnings=tuple(outcome[1]), is_new=bool(outcome[2]))
+
+
+def remove_child(table: ChildTable, *, was: Mapping[str, object] | None = None,
+                 env: Mapping[str, str] | None = None,
+                 available: Callable[[str], bool] | None = None) -> Mapping[str, object]:
+    """Remove one user child definition or detach one nested child table. The complete
+    candidate passes the same check as `save_child` before any bytes are replaced."""
+    _known_child_table(table)
+    avail = _avail(available)
+    file = path(env)
+    entered = False
+    removed: Mapping[str, object] | None = None
+    try:
+        with files.edit_toml(file) as doc:
+            entered = True
+            found = read(file, env=env)
+            held = _child_held(found, table)
+            if held is None and was is not None:
+                raise PresetChanged(table.where, list(was), gone=True)
+            if held is None:
+                if table.parent == "child":
+                    from . import children
+
+                    raise children.ChildRefused("unknown-child", table.child,
+                                                f"no user child preset is named "
+                                                f"{table.child!r}",
+                                                "moxi launcher presets list child shows "
+                                                "the user child presets")
+                raise BadValue(None, f"{table.where} is not attached",
+                               "attach it before detaching it")
+            if was is not None:
+                differ = _child_differ(held, was)
+                if differ:
+                    raise PresetChanged(table.where, differ)
+            removed = MappingProxyType(_mapping_copy(held))
+            owner = _child_owner(doc, table, create=False)
+            del owner[table.child]
+            candidate, problems = _candidate(doc, env=env, available=avail)
+            if any(problem.level == ERROR for problem in problems):
+                raise Unsaved(problems)
+    except files.LockTimeout as exc:
+        raise PresetsBusy(exc.holder) from None
+    except ValueError as exc:
+        if entered:
+            raise
+        raise ConfigError(file, None, f"is not valid TOML ({exc})",
+                          "correct the file's TOML syntax") from None
+    assert removed is not None
+    return removed
 
 
 def spelling(row: catalog.Row | None, value: object) -> tuple[str | None, list[str] | None]:
@@ -1227,6 +1616,71 @@ def _typed_text(row: catalog.Row, value: str) -> object:
                            "give the whole list as one TOML value, such as "
                            "'[\"a\", \"b\"]'") from None
     return value
+
+
+def _typed_child_spec(name: str, spec, value: str) -> object:
+    """CLI text read through one child `KeySpec`. Candidate validation applies its
+    bounds, enum choices and cross-key rules."""
+    import tomllib
+
+    if spec.kind == "bool":
+        word = value.strip().lower()
+        if word in _TRUE + _FALSE:
+            return word in _TRUE
+        raise BadValue(name, f"cannot be {value!r}, which is not a bool",
+                       "give true or false (yes/no, on/off and 1/0 also do)")
+    if spec.kind == "int":
+        try:
+            return int(value)
+        except ValueError:
+            raise BadValue(name, f"cannot be {value!r}, which is not an int",
+                           "give an int") from None
+    if spec.kind == "list":
+        try:
+            found = tomllib.loads(f"v = {value}")["v"]
+        except tomllib.TOMLDecodeError:
+            raise BadValue(name, f"cannot be {value!r}, which is not one TOML list",
+                           "give the whole list as one TOML value, such as "
+                           "'[\"a\", \"b\"]'") from None
+        if not isinstance(found, list):
+            raise BadValue(name, f"cannot be {value!r}, which is not one TOML list",
+                           "give the whole list as one TOML value")
+        return found
+    return value
+
+
+def typed_child_values(values: Mapping[str, str], *,
+                       found: Presets | None = None) -> dict[str, object]:
+    """Dotted command-line child values parsed to the structured write contract.
+
+    Child and report keys use `children.KeySpec`; catalog rows use the defaults harness'
+    authoritative row type. `report.to=x` becomes `{"report": {"to": "x"}}`."""
+    from . import children
+
+    current = found if found is not None else read()
+    harness = _harness_of({}, current)
+    out: dict[str, object] = {}
+    report: dict[str, object] = {}
+    for name, value in values.items():
+        group, dot, key = name.partition(".")
+        if dot:
+            if group != "report" or "." in key or key not in children.REPORT_KEYS:
+                raise BadValue(name, f"{name} is no key a child's report takes",
+                               "the report keys are " + ", ".join(children.REPORT_KEYS))
+            report[key] = _typed_child_spec(name, children.REPORT_KEYS[key], value)
+            continue
+        spec = children.KEYS.get(name)
+        if spec is not None:
+            out[name] = _typed_child_spec(name, spec, value)
+            continue
+        row = _row_of(harness, name)
+        if row is None or row.retired is not None:
+            raise BadValue(name, f"{name} is no key a child takes",
+                           "moxi launcher catalog lists the rows a child may set")
+        out[name] = _typed_text(row, value)
+    if report:
+        out["report"] = report
+    return out
 
 
 def _known_kind(kind: str) -> None:
@@ -2567,7 +3021,7 @@ __all__ = [
     "COMMS_INTERFACE", "ERROR", "FILLED", "HEADLESS_EXIT", "KINDS",
     "INBOX", "LEFT_OUT", "PER_SEAT", "PLACE", "PLACE_ROWS", "Layered", "NeedsProjects",
     "NotesUnreadable", "NotYet", "OffPosture", "PostureBrief",
-    "Preset", "Presets",
+    "Preset", "Presets", "ChildTable", "ChildSaved",
     "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "UNSPELLED", "Unsaved",
     "Problem", "ProjectsBusy", "ProjectsUnreadable", "Request", "Resolved", "ScratchNotes",
     "UnknownPreset", "UnknownProject", "WARNING", "check", "check_preset",
@@ -2576,6 +3030,7 @@ __all__ = [
     "comms_codex", "comms_codex_resume", "comms_ends_on_bind_timeout", "comms_has_policy",
     "comms_headless", "defaults_problems", "harness_of",
     "layered", "mode_of", "needed", "off_posture_rows", "path", "project_agents",
-    "projects_api", "read", "remove",
-    "resolve", "roles", "save", "schema", "spelling",
+    "projects_api", "read", "remove", "remove_child",
+    "resolve", "roles", "save", "save_child", "schema", "spelling",
+    "typed_child_values",
 ]

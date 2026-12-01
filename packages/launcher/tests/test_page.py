@@ -38,6 +38,7 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
           "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
           "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
+          "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
           "/api/running", "/api/queue", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
@@ -147,7 +148,8 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
     routes = {route["path"]: route for route in exported["routes"]}
     assert list(routes) == ROUTES
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
-        "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove"}
+        "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
+        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment"}
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
     assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running",
@@ -316,8 +318,11 @@ def test_a_presets_file_that_is_not_toml_is_one_problem():
 
 def test_no_presets_file_reads_empty():
     status, said, _ = get("/api/presets")
-    assert (status, said) == (200, {"state": "up", "detail": None, "presets": [],
-                                    "problems": []})
+    assert status == 200 and said["state"] == "up" and said["presets"] == []
+    assert said["default_children"] == [] and said["problems"] == []
+    subconscious = next(child for child in said["children"]
+                        if child["name"] == "subconscious")
+    assert subconscious["origin"] == "memory" and subconscious["user"] is False
 
 
 # --- /api/form ----------------------------------------------------------------------------
