@@ -15,7 +15,9 @@ import re
 import socket
 import threading
 import time
+from datetime import datetime
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -618,26 +620,72 @@ def test_code_holding_a_real_session_gets_a_404_on_every_act_path(gw, phones):
     assert page.evaluate(ACT_PATHS) == [200, 404, 404, 404, 404, 404]
 
 
+#: Waits until the offline page the worker makes carries the zone and clock given, which
+#: it keeps from the gateway's documents it passes on.
+KEEPS = """async ([zone, clock]) => {
+  const until = Date.now() + 15000;
+  while (Date.now() < until) {
+    try {
+      const text = await (await fetch("/offline")).text();
+      if (text.includes(`data-time-zone="${zone}"`) && text.includes(`data-clock="${clock}"`)) {
+        return true;
+      }
+    } catch {
+      // Asked again below.
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  return false;
+}"""
+
+
+def _clocks(times, start: float, end: float) -> set[str]:
+    """Each clock time from `start` to `end` (epoch seconds), as `times`' zone and clock
+    word it."""
+    shown = set()
+    for at in range(int(start), int(end) + 1):
+        when = datetime.fromtimestamp(at, ZoneInfo(times.zone))
+        shown.add(f"{when.hour:02d}:{when.minute:02d}" if times.clock == "24-hour" else
+                  f"{when.hour % 12 or 12}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'}")
+    return shown
+
+
+def _expect_answered(page, times, start: float, said: str) -> None:
+    """The offline page says `said`, then when the gateway last answered, a time since
+    `start` in `times`' zone and clock, and holds no other time."""
+    offline = page.locator("main#moxi-offline")
+    expect(offline).to_contain_text(said)
+    expect(offline).to_contain_text("Moxi last answered at ")
+    shown = re.search(r"Moxi last answered at (.+?)\.", offline.inner_text()).group(1)
+    assert shown in _clocks(times, start, time.time()), shown
+    times.check(page)
+
+
 def test_the_offline_page_for_a_stopped_shell_the_off_answer_and_no_answer(
-        tmp_path_factory, fixture_site, phones):
+        tmp_path_factory, fixture_site, phones, ui_times):
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     try:
-        context = phones(bridge)
+        ui_times.apply(shell)
+        context = phones(bridge, **ui_times.context_args)
+        start = time.time()
         page = pair_page(context, shell)
         assert page.evaluate(WORKER) == ORIGIN + "/sw.js"
+        # A document the worker passes on gives it the shell's zone and clock.
+        page.goto("/m/ui/")
+        assert page.evaluate(KEEPS, [ui_times.zone, ui_times.clock]) is True
         set_gateway(shell, enabled=False)  # the entry stays: the off answer
         assert page.evaluate(OFF) == 503  # the shell's next tick turns the gateway off
         page.goto("/m/ui/")
-        expect(page.locator("main#moxi-offline")).to_contain_text(DOWN)
+        _expect_answered(page, ui_times, start, DOWN)
         shell.stop()
         page.goto("/m/ui/")
-        expect(page.locator("main#moxi-offline")).to_contain_text(DOWN)
+        _expect_answered(page, ui_times, start, DOWN)
         # Nothing answers: the bridge, the phone's way to the computer, is gone. Firefox's
         # offline mode leaves a worker's own fetches on the network, so it can't stand in.
         bridge.stop()
         page.goto("/m/ui/")
-        expect(page.locator("main#moxi-offline")).to_contain_text(AWAY)
+        _expect_answered(page, ui_times, start, AWAY)
     finally:
         bridge.stop()
         shell.stop()
