@@ -8,6 +8,7 @@ import dataclasses
 import importlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from moxi import modules
-from moxi.paths import Layout
+from moxi.paths import Layout, script
 
 from moxi_memory import recall_fence as fence
 
@@ -49,6 +50,7 @@ if plan.get("stderr"):
 if plan.get("exit") is not None:
     sys.exit(plan["exit"])
 print(json.dumps({{"type": "system", "subtype": "session_title_changed"}}), flush=True)
+time.sleep(plan.get("init_after_s", 0))
 if plan.get("init") is not None:
     print(json.dumps(dict(type="system", subtype="init", **plan["init"])), flush=True)
 time.sleep(plan.get("sleep_s", 120))
@@ -68,7 +70,10 @@ class Claude:
         self.path.write_text(FAKE.format(python=sys.executable))
         self.path.chmod(0o755)
         self.plan(init=PASSING)
-        monkeypatch.setenv("PATH", f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}")
+        test_bin_dir = script("moxi").parent
+        monkeypatch.setenv(
+            "PATH", os.pathsep.join((str(self.bin), str(test_bin_dir),
+                                      os.environ.get("PATH", ""))))
 
     def plan(self, **plan) -> None:
         (self.root / "fake.json").write_text(json.dumps(plan))
@@ -270,6 +275,11 @@ def test_the_expected_init_passes_and_is_recorded_for_the_binary(claude):
 
 
 @POSIX
+def test_the_fake_runs_with_this_moxi_ahead_of_the_callers(claude):
+    assert shutil.which("moxi") == str(script("moxi"))
+
+
+@POSIX
 @pytest.mark.parametrize("plan,part,named", [
     ({"init": {"tools": [*PASSING["tools"], "Bash"], "mcp_servers": []}}, "tools", "Bash"),
     ({"init": {"tools": ["Read", "Grep", "EndConversation"], "mcp_servers": []}},
@@ -345,6 +355,19 @@ def test_a_waiting_child_waits_out_a_probes_longest_run(monkeypatch):
     v = fence.ensure(api, spec())
     assert waited == [fence.PROBE_MAX_S]
     assert v.reason == fence.NO_OUTCOME and f"{fence.PROBE_MAX_S:.0f} s" in v.detail
+
+
+@POSIX
+def test_the_probe_waits_for_an_init_that_comes_late(claude):
+    from moxi import proc
+
+    claude.plan(init=PASSING, init_after_s=1.5)
+    v = fence.ensure(api, spec())
+    assert v.ok and v.outcome.passed, v.detail
+    assert fence.recorded(v.binary) == v.outcome
+    [run] = claude.runs()
+    found = proc.identity(run["pid"])
+    assert found is None or not proc.alive(found)   # ended, not left running
 
 
 @POSIX

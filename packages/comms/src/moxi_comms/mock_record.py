@@ -224,6 +224,31 @@ class MockRecord:
         the name's token."""
         return self._post(AUTHOR_RESERVED, name, channel_id, content)
 
+    def post_as_granted(self, name: str, channel_id: str, content: str, *,
+                        grant_id: str, invocation: str) -> Message:
+        """Write a granted sender's post and keep its invocation id with the message."""
+        if not isinstance(invocation, str) or not invocation:
+            raise RecordError("a granted post names its invocation")
+        if len(content) > self.max_content_length:
+            raise RecordError(
+                f"content is {len(content)} characters, "
+                f"over the {self.max_content_length}-character cap on one message")
+        with self._txn(write=True) as st:
+            msg = Message(
+                id=self._next_id(st), channel_id=channel_id, author_id=name,
+                author_kind=AUTHOR_RESERVED, author_display=name,
+                content=content, timestamp=self._now(),
+            )
+            st.messages.append(msg.to_dict())
+            st.grant_posts[str(msg.id)] = invocation
+        self._fanout()
+        return msg
+
+    def report_of(self, message_id) -> str | None:
+        """The invocation id stored with `message_id`, or None when it has none."""
+        with self._txn() as st:
+            return st.grant_posts.get(str(message_id))
+
     def _post(self, kind: str, author: str, channel_id: str, content: str) -> Message:
         if len(content) > self.max_content_length:
             raise RecordError(

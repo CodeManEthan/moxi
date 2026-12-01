@@ -75,7 +75,7 @@ from typing import TYPE_CHECKING, Any
 
 from moxi_sessions.api import UNKNOWN
 
-from . import cost
+from . import cost, harnesses
 from .cost import Sums
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ if TYPE_CHECKING:
 
 KINDS = ("daily", "monthly", "sessions", "models", "projects", "session", "terms",
          "requests", "status")
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = harnesses.SESSIONS
 
 #: The model a request names: the one asked for, else the one that answered.
 MODEL_SQL = "COALESCE(r.model, r.response_model)"

@@ -371,19 +371,17 @@ const STYLES = css`
   svg.ch .bar.now { fill-opacity: 1; }
   /* A stacked bar's parts: the theme's series colours 1 to 4, then lines of series 5 and
      6 at two angles (the plain theme's series 4 to 6 are near one grey, and the angle
-     tells them apart), then the border's shade; today's at full weight and the other
-     periods' at about half. */
-  svg .seg { fill-opacity: 0.55; } svg .seg.now { fill-opacity: 1; }
+     tells them apart), then the border's shade. */
   svg .seg.s1 { fill: var(--moxi-series-1); } svg .seg.s2 { fill: var(--moxi-series-2); }
   svg .seg.s3 { fill: var(--moxi-series-3); } svg .seg.s4 { fill: var(--moxi-series-4); }
   svg .seg.s5 { fill: url(#seg-lines-a); } svg .seg.s6 { fill: url(#seg-lines-b); }
   svg .seg.s7 { fill: var(--moxi-border-strong); }
   svg pattern path { stroke-width: 1.5; }
   svg #seg-lines-a path { stroke: var(--moxi-series-5); } svg #seg-lines-b path { stroke: var(--moxi-series-6); }
-  /* The heat map's five steps: the text colour from faint to full; an unused day is a
-     border's shade. */
+  /* The heat map's five steps: the text colour from faint to full; an unused day uses
+     the quiet track. */
   svg .hc { fill: var(--moxi-text); }
-  svg .hc.h0 { fill: var(--moxi-border); fill-opacity: 1; }
+  svg .hc.h0 { fill: var(--moxi-track); fill-opacity: 1; }
   svg .hc.h1 { fill-opacity: 0.16; } svg .hc.h2 { fill-opacity: 0.32; } svg .hc.h3 { fill-opacity: 0.5; }
   svg .hc.h4 { fill-opacity: 0.72; } svg .hc.h5 { fill-opacity: 1; }
   svg.ch.hm { margin: 6px 0 2px; }
@@ -402,7 +400,7 @@ const STYLES = css`
             font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
   .legend svg { display: inline-block; margin-right: 6px; vertical-align: -1px; }
   svg.ch .ax { stroke: var(--moxi-border-strong); stroke-width: 1; }
-  svg.ch .gr { stroke: var(--moxi-border); stroke-width: 1; }
+  svg.ch .gr { stroke: var(--moxi-track); stroke-width: 1; }
   svg.ch .dash { fill: none; stroke: var(--moxi-text-dim); stroke-width: 1; stroke-dasharray: 3 3; }
   svg.ch .hit { fill: none; pointer-events: all; }
   svg.ch .ln { fill: none; stroke: var(--moxi-text); stroke-width: 1.5; stroke-linejoin: round; }

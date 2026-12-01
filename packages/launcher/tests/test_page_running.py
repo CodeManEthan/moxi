@@ -19,7 +19,7 @@ SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 CWD = "/srv/work/proj-a"
 #: The keys of every entry, in the order they are declared.
 ENTRY = ["request_id", "harness", "session_id", "name", "identity", "seat", "where", "started_at",
-         "model", "effort", "cache", "waits", "covered", "coverable", "activity",
+         "model", "effort", "cache", "waits", "covered", "activity",
          "next_keep_alive_at"]
 
 
@@ -213,22 +213,6 @@ def test_the_seat_goes_to_the_gateway_as_a_plain_nullable_name():
     exported = route["returns"]["sessions"]["items"]["items"]
     assert exported["seat"] == {"type": "string", "mark": None, "nullable": True,
                                 "items": None}
-
-
-def test_coverable_is_a_nullable_cap_the_gateway_sends_the_phone_as_it_is():
-    entry = page.RUNNING["sessions"].items.items
-    coverable = entry["coverable"]
-    assert coverable.type == "table" and coverable.nullable
-    assert set(coverable.items) == {"cap"} and coverable.items["cap"].type == "int"
-    # The gateway cuts only what the exported shape marks: neither the table nor its cap
-    # is marked, so the phone gets `coverable` as the desk does.
-    [route] = [r for r in loopback().export(page.PAGE)["routes"]
-               if r["path"] == "/api/running"]
-    exported = route["returns"]["sessions"]["items"]["items"]
-    assert route["gateway"] is True
-    assert exported["coverable"]["mark"] is None and exported["coverable"]["nullable"]
-    assert exported["coverable"]["items"] == {
-        "cap": {"type": "int", "mark": None, "nullable": False, "items": None}}
 
 
 def test_next_keep_alive_at_is_a_plain_nullable_time_the_gateway_sends_as_it_is():

@@ -24,12 +24,12 @@ const entry = (request, fields = {}) => ({
   request_id: request, harness: "claude", session_id: null, name: `${request}-session`, identity: null,
   where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" }, started_at: iso("12:00"),
   model: null, effort: null,
-  cache: { state: "warm", until: iso("19:22"), estimated: false }, waits: null, covered: false, coverable: null,
+  cache: { state: "warm", until: iso("19:22"), estimated: false }, waits: null, covered: false,
   activity: null, ...fields,
 });
 const running = (sessions, fields = {}) => ({ state: "up", detail: null, count: sessions.length, sessions, ...fields });
 const uncovered = (request, fields = {}) =>
-  entry(request, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 }, ...fields });
+  entry(request, { waits: { kind: "agents", count: 2 }, ...fields });
 
 test("the route's value: an entry that is not one is left out; anything else is null", () => {
   const got = parseRunning(running([entry("r1"), { request_id: 5 }, null, entry("r2", { cache: { state: "hot" } })]));
@@ -65,13 +65,11 @@ test("the join: by session id, else by identity; bound rows only; one entry to o
 
 test("launcher's words: where, the three cases, the fact with est., the lead", () => {
   const one = (fields) => joinRunning(running([entry("r1", { identity: "a", ...fields })]), [bound("a")], when).get("a");
-  const loud = one({ waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } });
+  const loud = one({ waits: { kind: "agents", count: 2 } });
   assert.deepEqual([loud.where, loud.fact, loud.uncovered, loud.waits], [
     "slot 4 · atlas-api", { text: "goes cold at 19:22", heavy: true }, true, "waiting on 2 agents",
   ]);
-  // What launcher says a press would do is not read: the loud row is the same without it.
-  assert.deepEqual(one({ waits: { kind: "agents", count: 2 } }), loud);
-  assert.equal("coverable" in loud || "title" in loud || "request_id" in loud, false);
+  assert.equal("title" in loud || "request_id" in loud, false);
   const bare = one({ waits: { kind: "subagents", count: 1 }, cache: { state: "warm", until: iso("19:22"), estimated: true } });
   assert.deepEqual([bare.fact.text, bare.uncovered, bare.waits],
                    ["goes cold at 19:22, est.", true, "waiting on 1 subagent"]);
@@ -152,7 +150,7 @@ test("the words are launcher's own", async () => {
   const launcher = await import(theirs.href);
   // The cases, the facts (worded by launcher's clock) and the leads, over the same entries.
   const clock = (at) => launcher.clock(new Date(at * 1000).toISOString());
-  const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }), uncovered("d", { coverable: null }),
+  const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }),
                    entry("e", { cache: { state: "cold", until: null, estimated: false } }), entry("f", { cache: null }),
                    uncovered("g", { waits: { kind: "subagents", count: 1 }, cache: { state: "warm", until: null, estimated: true } }),
                    uncovered("h", { covered: true, waits: { kind: "subagents", count: 2 } }),

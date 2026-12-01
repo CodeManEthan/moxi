@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { boxRoute } from "../../../launcher/web/src/address-model.ts";
 import { inTurn, turnWord } from "../src/claims.ts";
 import { readReport } from "../src/facts.ts";
 import {
   addBackBody, agentPhrase, agentsLine, emptySentence, folderAsk, folderGroup, GOES, joinNames, MAY_BE_REMOVED, mintJob,
   MISSING_SAYS, moreFolders, NO_PROJECTS, NOTHING_CHANGED, openedRows, pressedOf, refusedRows, refusedTitle,
-  removedIndex, removedLine, removeStep,
+  removedIndex, removedLine, removeStep, sessionRoute,
 } from "../src/opened-model.ts";
 
 const UTC = {
@@ -496,4 +497,10 @@ test("a folder row's Add fills the folder in its ~ form and the name from its la
   assert.deepEqual(folderAsk(elsewhere), { mode: "add", folder: "/srv/tools", name: "tools" });
   assert.equal(folderAsk({ ...elsewhere, folder: "C:\\work\\wren", name: "C:\\work\\wren" }).name, "wren");
   assert.equal(folderAsk({ ...elsewhere, folder: "/", name: "/" }).name, "");
+});
+
+test("Start a session opens Home's box on the project", () => {
+  assert.equal(sessionRoute("billing-export"), "box/project/billing-export");
+  assert.equal(sessionRoute("a/b c"), boxRoute("project", "a/b c"));
+  assert.equal(sessionRoute("a/b c"), "box/project/a%2Fb%20c");
 });

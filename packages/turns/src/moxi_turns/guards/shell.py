@@ -47,7 +47,8 @@ delimiter it is data; with an unquoted one the reader reads it as the shell expa
 where only `$`, backticks and a backslash act, and each substitution in it goes on the
 redirect's `subs`.
 
-**Words.** A word's `text` has its quotes taken off; each substitution in it stands as
+**Words.** A word's `text` has its quotes taken off; `quote` is `single` when the whole
+word was one single-quoted string, otherwise None; each substitution in it stands as
 one NUL, and its text is kept in `subs`, in order. `is_sub` is true when the word is
 exactly one substitution, bare or alone in double quotes. A value (`$name`, `${...}`,
 `$env:NAME`, `%NAME%`, a glob, a brace, a tilde) and arithmetic are kept as written. In
@@ -113,6 +114,7 @@ class ShellWord:
     _: KW_ONLY
     is_sub: bool
     fields: tuple[str, ...] = ()
+    quote: str | None = None
     #: Whether the word holds an escape the reader keeps as written.
     _kept_escape: bool = field(default=False, init=False, repr=False, compare=False)
 
@@ -255,8 +257,9 @@ class _Command:
 
 
 def _shell_word(text: str, position: int, subs, *, is_sub: bool,
-                kept: bool = False, fields: tuple[str, ...] = ()) -> ShellWord:
-    w = ShellWord(text, position, tuple(subs), is_sub=is_sub, fields=fields)
+                kept: bool = False, fields: tuple[str, ...] = (),
+                quote: str | None = None) -> ShellWord:
+    w = ShellWord(text, position, tuple(subs), is_sub=is_sub, fields=fields, quote=quote)
     if kept:
         object.__setattr__(w, "_kept_escape", True)
     return w
@@ -293,8 +296,10 @@ class _Reader:
         w, self.word = self.word, None
         if w is None:
             return None
+        raw = self.t[w.position:end]
         sw = _shell_word("".join(w.chars), w.position, w.subs,
-                         is_sub=self.is_sub_word(w, end), kept=w.kept, fields=w.fields())
+                         is_sub=self.is_sub_word(w, end), kept=w.kept, fields=w.fields(),
+                         quote=self.word_quote(raw))
         if self.target_for is not None:
             r, self.target_for = self.target_for, None
             r.target = sw
@@ -305,6 +310,10 @@ class _Reader:
 
     def took_target(self, r: _Redir, w: _Word) -> None:
         pass
+
+    def word_quote(self, raw: str) -> str | None:
+        """The quote enclosing the whole word, where the dialect exposes one."""
+        return None
 
     def add_word(self, sw: ShellWord, *, plain: bool, end: int | None = None) -> None:
         self.cur.words.append(sw)
@@ -385,6 +394,12 @@ class _Sh(_Reader):
             raw = raw[1:-1]
         return ((raw.startswith("$(") and raw.endswith(")") and not raw.startswith("$(("))
                 or (len(raw) >= 2 and raw.startswith("`") and raw.endswith("`")))
+
+    def word_quote(self, raw: str) -> str | None:
+        if len(raw) >= 2 and raw.startswith("'") and raw.endswith("'") \
+                and "'" not in raw[1:-1]:
+            return "single"
+        return None
 
     def command_position(self) -> bool:
         """Whether the next word of the command being read names what it runs."""

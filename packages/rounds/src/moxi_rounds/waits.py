@@ -22,6 +22,20 @@ sentence names the same item, and adds no second one. A new item takes an id tha
 earlier report of its stage used, a dropped build's included, as a new finding does.
 An item keeps its key when its build is dropped: what waits on the operator still does.
 
+**Misfiled.** A waiting item is work only the operator can do. An agent's own owed
+work is a finding, fixed before the build finishes, so a report that files it as a
+waiting item filed it wrongly. Once that report's build has ended, the lead repairs it:
+
+    moxi rounds mark ROUND B2.W1 --misfiled --record PTR
+
+`misfile(...)` appends one `wait.misfiled` event: the item's key and the pointer to where
+the lead wrote why. The item stays open and still holds the round's close until it is
+marked done, but it is agents' work from then on: every reader of what waits on the
+operator lists it apart, never among the operator's jobs, and `show` and the round note
+say `misfiled: agents' work` on it. A wait of a build still open is refused: that
+build's own check fixes its report. A mark run again for an item already misfiled finds
+it and writes nothing.
+
 **The pointer** that shows an item done is one of the five shapes, or the id of a
 commit (7 to 40 hex digits) that the repo of its stage's build holds; the mark records
 that commit's whole id.
@@ -48,6 +62,12 @@ from .gitreads import Git
 
 #: The event of a mark of a waiting item.
 MARKED = "wait.marked"
+#: The event of the lead's repair of a waiting item that is agents' work.
+MISFILED = "wait.misfiled"
+#: The note a verdict prints under a report that lists a waiting item.
+NOTE = "A wait is work only the user can do. An agent's own work is a finding."
+#: What a misfiled item is said to be, wherever it is shown.
+AGENTS_WORK = "misfiled: agents' work"
 #: The states a waiting item is in.
 OPEN = "open"
 DONE = "done"
@@ -66,7 +86,8 @@ class Wait:
     that declared it (`report`, `by` its author, `raised` the line of its verdict and
     `at` when that was recorded), its `state`, and once done the mark's pointer
     (`record`), who marked it (`done_by`), when (`done_at`) and its line
-    (`set_by`)."""
+    (`set_by`). Once the lead marked it agents' work, `misfiled` is that mark's
+    pointer, with who marked it (`misfiled_by`) and when (`misfiled_at`)."""
 
     stage: str
     id: str
@@ -80,6 +101,9 @@ class Wait:
     done_by: str | None = None
     done_at: str | None = None
     set_by: int | None = None
+    misfiled: str | None = None
+    misfiled_by: str | None = None
+    misfiled_at: str | None = None
 
     @property
     def key(self) -> str:
@@ -95,7 +119,8 @@ class Wait:
                 "state": self.state, "report": self.report, "by": self.by,
                 "at": self.at, "raised": self.raised, "record": self.record,
                 "done_by": self.done_by, "done_at": self.done_at,
-                "set_by": self.set_by}
+                "set_by": self.set_by, "misfiled": self.misfiled,
+                "misfiled_by": self.misfiled_by, "misfiled_at": self.misfiled_at}
 
 
 def of_round(state: states.State) -> tuple[Wait, ...]:
@@ -122,6 +147,13 @@ def of_round(state: states.State) -> tuple[Wait, ...]:
                     **{**was.__dict__, "state": DONE, "record": event.get("record"),
                        "done_by": event.get("actor"), "done_at": event.get("at"),
                        "set_by": event.get("n")})
+        elif event.get("type") == MISFILED and event.get("id") in found:
+            was = found[event["id"]]
+            if was.misfiled is None:
+                found[event["id"]] = Wait(
+                    **{**was.__dict__, "misfiled": event.get("record"),
+                       "misfiled_by": event.get("actor"),
+                       "misfiled_at": event.get("at")})
     for decision in decisions.of_round(state):
         if decision.chose != decisions.REJECT or decision.ruled is None:
             continue
@@ -156,10 +188,26 @@ def open_of(state: states.State) -> tuple[Wait, ...]:
 def items(state: states.State) -> Iterator[tuple[str, Mapping]]:
     """The open waiting items of `state`, each as `(key, body)` for the index: the
     stage, the sentence, the report that declared it, its author and when it was
-    recorded."""
+    recorded, and for one marked agents' work the pointer of that mark, `misfiled`."""
     for one in open_of(state):
-        yield one.key, {"stage": one.stage, "text": one.text, "report": one.report,
-                        "by": one.by, "at": one.at}
+        body = {"stage": one.stage, "text": one.text, "report": one.report,
+                "by": one.by, "at": one.at}
+        if one.misfiled is not None:
+            body["misfiled"] = one.misfiled
+        yield one.key, body
+
+
+def is_job(item_id: str) -> bool:
+    """Whether a waiting item's id is a job for the operator (`B1.W1`), not the fix a
+    rejected decision owes (`B1.M1`), which is the lead's."""
+    found = KEY.fullmatch(str(item_id))
+    return found is not None and found.group(2).startswith("W")
+
+
+def is_misfiled(one: Mapping) -> bool:
+    """Whether a waiting item, as its data or index body gives it, is marked agents'
+    work."""
+    return one.get("misfiled") is not None
 
 
 def origin_line(one: Mapping) -> str:
@@ -250,6 +298,94 @@ def done(target: str, key: str, *, record: str | None, by: str, settings=None,
     return Done(name=name, wait=after, event=written.events[0], failed=written.failed)
 
 
+def misfile(target: str, key: str, *, record: str | None, by: str, settings=None,
+            wait_s: float = write.WAIT_S, at: str | None = None) -> Done:
+    """Mark the waiting item `key`, `B<n>.W<k>`, of the round `target` agents' work,
+    with `record` the pointer to where the lead wrote why.
+
+    Raises `BadArgument` for a key that is not a report's waiting item (a rejected
+    decision's fix, `B<n>.M<k>`, is agents' work already); `UnknownProject`, `NoFolder`
+    or `NoRound` for a round that can't be found; and `Refused` when the round has
+    ended, it holds no such item, the item is done, the build whose report declared it
+    is still open, or the pointer is missing or has no known shape. A refusal leaves
+    the log as it was. An item misfiled already is returned with `found` set, and
+    nothing is written."""
+    found_key = KEY.fullmatch(key or "")
+    if found_key is None or not found_key.group(2).startswith("W"):
+        raise BadArgument(f"{key!r} is not the key of a report's waiting item",
+                          "name the waiting item as show lists it, B<n>.W<k>; a "
+                          "rejected decision's fix, B<n>.M<k>, is agents' work already")
+    project, slug = folders.split(target)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = f"{home.project}/{slug}"
+    again = f"moxi rounds mark {name} {key} --misfiled --record PTR"
+
+    def find(view) -> Wait | None:
+        return next((one for one in of_round(view.state) if one.key == key), None)
+
+    def held(view):
+        if find(view) is None:
+            return Unmet(f"{name} holds no waiting item {key}",
+                         f"moxi rounds show {name}")
+        return None
+
+    def is_open(view):
+        one = find(view)
+        if one is None or one.open:
+            return None
+        return Unmet(f"{key} is done already, so it waits on no one and there is "
+                     "nothing to repair", f"moxi rounds show {name}")
+
+    def build_ended(view):
+        one = find(view)
+        if one is None:
+            return None
+        build = _declared_by(view.state, one)
+        if build is None or build.ended is not None:
+            return None
+        return Unmet(f"{key} is a waiting item of {one.stage}'s open build, whose own "
+                     "check fixes its report: there, an agent's own work is a finding; "
+                     "a waiting item is marked misfiled only once its build has ended",
+                     f"moxi rounds show {name}")
+
+    def has_a_pointer(view):
+        if record is None:
+            return Unmet("a waiting item is marked misfiled with a pointer to where "
+                         f"the lead wrote why; PTR below is one token: "
+                         f"{pointers.SHAPES}", again)
+        return pointers.unmet(record, again, names="where the lead wrote why")
+
+    def marked(view, result):
+        if find(view).misfiled is not None:
+            return None
+        return write.Entry(MISFILED, {"id": key, "record": record})
+
+    try:
+        written = write.record(
+            write.Where(home.project, home.rounds_dir, slug), by=by,
+            gates=[ending.takes_new_work(name, "a mark"), held, is_open, build_ended,
+                   has_a_pointer],
+            event=marked, wait_s=wait_s, at=at)
+    except NoLog:
+        raise NoRound(name) from None
+    after = next(one for one in of_round(states.fold(written.round_events))
+                 if one.key == key)
+    if not written.events:
+        return Done(name=name, wait=after, event=None, found=True, failed=written.failed)
+    return Done(name=name, wait=after, event=written.events[0], failed=written.failed)
+
+
+def _declared_by(state: states.State, one: Wait) -> builds.Build | None:
+    """The build whose report declared the waiting item `one`, None for one no report
+    declared."""
+    if one.report is None:
+        return None
+    return next((build for build in builds.builds(state) if build.stage == one.stage
+                 and any(verdict.n == one.raised
+                         for verdict in findings.verdicts_of(state, build))), None)
+
+
 def _commit(state: states.State, key: str, given: str) -> str | Unmet:
     """The whole id of the commit `given` names in the repo of the build of the stage
     of the item `key`, or what is unmet when that repo holds no such one commit."""
@@ -270,5 +406,6 @@ def _commit(state: states.State, key: str, given: str) -> str | Unmet:
     return whole
 
 
-__all__ = ["MARKED", "OPEN", "DONE", "COMMIT", "KEY", "Wait", "of_round", "of_build",
-           "open_of", "items", "origin_line", "mark_line", "Done", "done"]
+__all__ = ["MARKED", "MISFILED", "NOTE", "AGENTS_WORK", "OPEN", "DONE", "COMMIT", "KEY",
+           "Wait", "of_round", "of_build", "open_of", "items", "is_misfiled",
+           "is_job", "origin_line", "mark_line", "Done", "done", "misfile"]

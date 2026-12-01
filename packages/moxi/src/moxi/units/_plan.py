@@ -10,7 +10,10 @@ are refused, cause `locator`, while this process's environment sets any of that 
 own locators (`MOXI_<M>_HOME` and the rest), in any home: they would move the module's
 stores under a name that doesn't say so, and in the default home rewrite its units. A
 second store is made with `MOXI_HOME`. The names, the variables a unit runs with and this
-check read this process's environment; `env` is for the module's settings alone.
+check read this process's environment; `env` is for the module's settings alone. A unit's
+`PATH` comes from the terminal record (`recorded_path`) where the backend's `path_source`
+is None, is not written where that method names another source, and, while that source
+cannot be read, is each written unit's own line kept as it is.
 
 A daemon's sockets. On a backend that writes them as units of their own (systemd), they
 are one `socket` change over the whole set: `add` when none is written, `keep` when the
@@ -58,7 +61,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace as _replaced
 from pathlib import Path
 
-from . import _backend
+from . import _backend, _path
 from ._backend import RenderError, Schedule, Socket, Spec, UnitRef
 from ._declare import digest, merge, switch_problem, switch_value
 from ._home import unit_env, locators_set
@@ -121,8 +124,15 @@ def plan(module: str, *, only: Iterable[str] | None = None,
                   "environment")
         return _refuse_all(module, declared, marked, wanted, "editable", reason)
 
+    source = impl.path_source()
+    path, carry = None, False
+    if source is None:
+        path = _path.recorded_path().value
+    elif source.problem is not None:
+        carry = True
     own = frozenset(path for refs in marked.values() for ref in refs for path in ref.paths)
-    planner = _Planner(found, impl, env, unit_env(module), own)
+    planner = _Planner(found, impl, env, unit_env(module), own,
+                       path=path, carry_path=carry)
     out: list[UnitChange] = []
     for kind, name, entry in declared:
         refs = marked.pop(name, [])
@@ -160,7 +170,8 @@ def _refuse_all(module, declared, marked, wanted, cause, reason) -> list[UnitCha
 class _Planner:
     """The per-unit half of `plan`, holding what one module's units share."""
 
-    def __init__(self, found, impl, env, unit_env=None, own=frozenset()):
+    def __init__(self, found, impl, env, unit_env=None, own=frozenset(), *,
+                 path: str | None = None, carry_path: bool = False):
         self.found = found
         #: The files `marked()` gives this module here: this home's own.
         self.own = frozenset(own)
@@ -168,6 +179,8 @@ class _Planner:
         self.impl = impl
         self.env = env
         self.unit_env = tuple(sorted((unit_env or {}).items()))
+        self.path = path
+        self.carry_path = carry_path
         self._schema: list = []
         self._ipv6: list[bool] = []
         self._socket_files: list = []
@@ -245,7 +258,7 @@ class _Planner:
                     memory_high=entry.get("memory_high"),
                     memory_swap_max=entry.get("memory_swap_max"),
                     schedule=_schedule(entry) if kind == "timer" else None, socket=socket,
-                    env=self.unit_env)
+                    env=self._env_for(kind, name))
         try:
             rendered = self.impl.render(spec)
         except RenderError as exc:
@@ -268,6 +281,30 @@ class _Planner:
         out += [_remove(module, ref, entry, "no longer declared")
                 for ref in refs if ref.kind not in kinds]
         return out
+
+    def _env_for(self, kind: str, name: str) -> tuple[tuple[str, str], ...]:
+        """The unit variables, with a new or carried PATH where this plan needs one."""
+        env = dict(self.unit_env)
+        path = self.path
+        if path is None and self.carry_path:
+            path = self._written_path(kind, name)
+        if path is not None:
+            env["PATH"] = path
+        return tuple(sorted(env.items()))
+
+    def _written_path(self, kind: str, name: str) -> str | None:
+        """The PATH this unit's written primary file carries, or None."""
+        path = self.impl.files(self.module, name, kind)[0]
+        try:
+            text = path.read_bytes().decode(self.impl.encoding, errors="replace")
+        except OSError:
+            return None
+        if self.impl.mark(text) != f"{self.module}/{name}":
+            return None
+        try:
+            return self.impl.split_path(text)[0]
+        except ValueError:
+            return None
 
     # -- one port, one home ---------------------------------------------------------------
 

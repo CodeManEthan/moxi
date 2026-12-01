@@ -103,8 +103,8 @@ ABSENT = "absent"
 BROKEN = "broken"
 
 #: The newest announcement schema this moxi reads. Schema 2 adds the switch form of a
-#: socket daemon's `start`.
-ANNOUNCES = 2
+#: socket daemon's `start`; schema 3 adds a timer's `stop`.
+ANNOUNCES = 3
 
 _EMPTY: Mapping = MappingProxyType({})
 
@@ -166,7 +166,7 @@ _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _DAEMON_KEYS = frozenset({"command", "args", "doc", "stop", "upgrade", "memory_high",
                           "memory_swap_max", "platforms", "switch", "socket"})
 _TIMER_KEYS = frozenset({"command", "args", "doc", "every", "at", "days", "switch",
-                         "platforms"})
+                         "platforms", "stop"})
 #: A daemon's `socket` keys, and what may start such a daemon: its sockets at the first
 #: connection (the default), or a login as for any daemon, with the sockets still held.
 #: `start` may also be `{"login": "<key>"}`, naming a bool setting of the module: `login`
@@ -175,6 +175,8 @@ _SOCKET_KEYS = frozenset({"setting", "addresses", "start"})
 _SOCKET_STARTS = ("connection", "login")
 #: The first schema whose `start` may be the switch form.
 _START_SWITCH_SCHEMA = 2
+#: The schema that brought a timer's `stop`.
+_TIMER_STOP_SCHEMA = 3
 #: Keys a run-time declaration (from `UNITS_FROM`) may carry beside the others.
 _RUNTIME_KEYS = frozenset({"argv", "cwd", "enabled"})
 _STORE_KEYS = frozenset({"root", "path", "kind", "private", "retention", "rebuildable",
@@ -938,6 +940,10 @@ def _across(values: Mapping[str, object], fields: dict, module: str | None) -> l
         problem = start_schema_problem(f"DAEMONS[{name!r}]", entry, announces)
         if problem:
             problems.append(problem)
+    for name, entry in timers.items():
+        problem = timer_stop_schema_problem(f"TIMERS[{name!r}]", entry, announces)
+        if problem:
+            problems.append(problem)
     # With UNITS_FROM, a HEALTH key may name a daemon declared only at run time; those
     # are read through `moxi.units.declarations`, never here, so the key is judged there.
     if fields["units_from"] is None:
@@ -1210,6 +1216,19 @@ def start_schema_problem(where: str, entry: object, announces: object) -> str | 
             f"ANNOUNCES = {_START_SWITCH_SCHEMA}; the module announces {announces!r}")
 
 
+def timer_stop_schema_problem(where: str, entry: object, announces: object) -> str | None:
+    """Why a timer entry's `stop` is refused under schema `announces`: a timer's `stop`
+    came with schema 3, so a module that announces less can't mean it. None when the entry
+    has no `stop` or the schema reads it."""
+    if not isinstance(entry, Mapping) or "stop" not in entry:
+        return None
+    if isinstance(announces, int) and not isinstance(announces, bool) \
+            and announces >= _TIMER_STOP_SCHEMA:
+        return None
+    return (f"has {where} stop = {entry['stop']!r}, a timer key that comes with "
+            f"ANNOUNCES = {_TIMER_STOP_SCHEMA}; the module announces {announces!r}")
+
+
 def stem_clashes(daemons: Mapping, timers: Mapping) -> list[tuple[str, str, str]]:
     """The pairs of units whose systemd files would share a name, as `(daemon, kind,
     other)`: a daemon with a `socket` of n addresses writes a socket unit per address,
@@ -1243,6 +1262,8 @@ def clash_line(daemon: str, kind: str, other: str) -> str:
 
 def _timer(where: str, entry: Mapping, *, is_runtime: bool) -> None:
     get = entry.get
+    if "stop" in entry and get("stop") not in ("group", "process"):
+        raise _Bad(f"has {where} stop = {get('stop')!r}; it must be 'group' or 'process'")
     if "switch" not in entry and not is_runtime:
         raise _Bad(f"has {where} with no switch; a timer starts behind a switch")
     if ("every" in entry) == ("at" in entry):

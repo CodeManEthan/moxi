@@ -308,6 +308,38 @@ class LocalRecord:
         the name's token."""
         return self._post(AUTHOR_RESERVED, str(name), channel_id, content)
 
+    def post_as_granted(self, name: str, channel_id: str, content: str, *,
+                        grant_id: str, invocation: str) -> Message:
+        """Write a granted sender's post, and the invocation id with it, in one
+        transaction. The daemon has already checked the credential and the recipient."""
+        self._writable()
+        if not isinstance(invocation, str) or not invocation:
+            raise RecordError("a granted post names its invocation")
+        if len(content) > self.max_content_length:
+            raise RecordError(
+                f"content is {len(content)} characters, "
+                f"over the {self.max_content_length}-character cap on one message")
+        with self._write() as conn:
+            msg = self._insert(conn, channel_id=str(channel_id), author_id=str(name),
+                               author_kind=AUTHOR_RESERVED, author_display=str(name),
+                               content=content)
+            conn.execute("INSERT INTO grant_posts(message_id, grant_id, invocation) "
+                         "VALUES (?,?,?)", (int(msg.id), str(grant_id), invocation))
+        self._announce()
+        return msg
+
+    def report_of(self, message_id) -> str | None:
+        """The invocation id stored with `message_id`, or None when it has none."""
+        try:
+            row = self._conn().execute(
+                "SELECT invocation FROM grant_posts WHERE message_id = ?",
+                (int(message_id),)).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return None
+            raise
+        return None if row is None else row[0]
+
     def _post(self, kind: str, author: str, channel_id: str, content: str) -> Message:
         self._writable()
         if len(content) > self.max_content_length:
