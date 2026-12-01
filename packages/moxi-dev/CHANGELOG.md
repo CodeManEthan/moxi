@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (unreleased)
 
+- `moxi-dev timed show` names a machine's newest tick and each result's run in the
+  core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
+  and `--json` keep their UTC stamps.
+- The test kit derives built-in harness home variables, relative default folders and tool
+  marks from the core harness table. `GROK_HOME` now points under each test's fenced home,
+  and the run-level clear removes every built-in row's home variable and mark in addition
+  to the kit's broader harness prefixes.
+- The contract check counts the core's public `harnesses` module among the modules another
+  package may import.
+
+- The contract check counts the core's `harnesses` module among the public core modules,
+  so modules can read the core's published harness facts, including `own_dir_env`.
 - `moxi-dev check` refuses a package whose classifiers omit Linux, macOS or Windows
   unless its own metadata records a one-line reason and a pointer to the work that ends
   the exception. The check prints every exception, and `moxi-dev new` gives new packages
@@ -86,6 +98,8 @@
 - The test kit gains `time_settings(zone, clock)`, `far_zone()`, `far_clock()` and
   `assert_no_raw_times(text, clock)`, for a test that checks a shown time under settings
   opposite the machine's. moxi-dev requires `moxi>=0.1.12`.
+- The contract check counts the core's `times` among the core modules another module
+  may import, so a module shows its times through `moxi.times`.
 - The contract check counts the core's `catalogue` among the core modules another module
   may import, so a module can read the catalogue's names (`catalogue.load()`).
 - `moxi-dev check` bounds each package's test run at 900 s of wall clock, or the

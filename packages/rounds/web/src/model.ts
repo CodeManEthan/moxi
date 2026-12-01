@@ -9,7 +9,7 @@
 
 import type {
   Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
-  Unreadable,
+  Since, Unreadable,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -160,19 +160,31 @@ export function cellAt(line: Line | Recent, columns: readonly Column[], column: 
 
 // --- phrases -------------------------------------------------------------------------------
 
-/** How many of a phrase's parts the board shows. */
-export const PHRASE_SHOWN = 3;
-
-/** A phrase's parts as the board shows them: the first three. A round's own line with
- * none reads `nothing owed`; a stage's line with none reads nothing, its markers say it. */
-export function phraseShown(phrase: readonly PhrasePart[], { roundLine = true } = {}): PhrasePart[] {
-  if (phrase.length === 0) return roundLine ? [{ text: "nothing owed", weight: "quiet" }] : [];
-  return phrase.slice(0, PHRASE_SHOWN);
+/** A phrase's parts as the board shows them: every part. A round's own line with none
+ * reads `nothing owed`; a stage's line with none reads nothing, its markers say it. */
+export function phraseParts(phrase: readonly PhrasePart[], { roundLine = true } = {}): PhrasePart[] {
+  if (phrase.length === 0) return roundLine ? [{ text: "nothing owed", code: "-", weight: "quiet" }] : [];
+  return [...phrase];
 }
 
-/** A phrase as one line of text. */
-export function phraseText(phrase: readonly PhrasePart[]): string {
-  return phraseShown(phrase).map((one) => one.text).join(", ");
+/** What a part shows: its code, or its words where it has none. */
+export function partCode(part: PhrasePart): string {
+  return part.code || part.text;
+}
+
+/** How many characters a name or a branch keeps on one line. */
+export const ONE_LINE = 40;
+
+/** A name or a branch as the board writes it: whole on one line up to `ONE_LINE`
+ * characters; longer, on two lines, broken after the hyphen nearest its middle. A text
+ * with no hyphen stays on one line. */
+export function lineBreak(text: string): string[] {
+  if (text.length <= ONE_LINE) return [text];
+  let best = -1;
+  for (let at = text.indexOf("-"); at !== -1 && at < text.length - 1; at = text.indexOf("-", at + 1)) {
+    if (best === -1 || Math.abs(at + 1 - text.length / 2) < Math.abs(best + 1 - text.length / 2)) best = at;
+  }
+  return best === -1 ? [text] : [text.slice(0, best + 1), text.slice(best + 1)];
 }
 
 // --- groups, filters and folds -------------------------------------------------------------
@@ -944,6 +956,21 @@ export function holdsWords(item: { blocks?: string[]; blocks_word?: string | nul
   return "";
 }
 
+/** The rulings made since a question was asked, in words: `Ruled since it was asked:
+ * ui-pages C36, C38 (and 4 more).`, a holder named once for rulings of it in a row;
+ * empty when none was. */
+export function sinceWords(since: Since | null | undefined): string {
+  if (!since || !since.count) return "";
+  let last: string | null = null;
+  const said = since.newest.map((one) => {
+    const named = one.holder === last ? one.id : `${slugOf(one.holder)} ${one.id}`;
+    last = one.holder;
+    return named;
+  });
+  const more = since.count - said.length;
+  return `Ruled since it was asked: ${said.join(", ")}${more > 0 ? ` (and ${more} more)` : ""}.`;
+}
+
 /** The lines said under a ruling's sentence: the operator's words kept with it, then the
  * question or decision it answers, and the option it chose by key and line. */
 export function rulingWords(said: string | null | undefined, answers: Answered | null | undefined): string[] {
@@ -965,6 +992,9 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
   let passage: ItemView["passage"] = null;
   if (kind === "question") {
     lines.push([holdsWords(item), asked("asked")].filter(Boolean).join("; ") + ".");
+    if (item.replied) lines.push(`You replied (${item.replied.record}); not yet paired.`);
+    const since = sinceWords(item.since);
+    if (since) lines.push(since);
     options = (item.options ?? []).map((one) => ({ key: one.key, text: one.text }));
     if (record.passage && item.from) passage = { from: `From ${pointerPath(item.from)}`, text: passageText(record.passage) };
   } else if (kind === "decision") {
@@ -1159,6 +1189,29 @@ export const KEY_COLUMNS = "Columns: the round's own steps, each stage's steps, 
   + "One line per build in flight; landed and unstarted stages are folded.";
 export const KEY_TITLE = "Key";
 
+/** The where-it-is codes and their words, as the key lists them. A code's own words are
+ * its hover title on the board. */
+export const KEY_CODES_HEAD = "Where it is";
+export const KEY_CODES: readonly { code: string; words: string }[] = [
+  { code: "21Q", words: "21 questions wait on you." },
+  { code: "2D", words: "2 decisions for you to accept or reject." },
+  { code: "9J", words: "9 jobs for you." },
+  { code: "design back", words: "The design was sent back." },
+  { code: "design changed", words: "The design changed since the version its builds were cut from." },
+  { code: "B2 CI red", words: "CI is red on B2." },
+  { code: "B2 back", words: "B2's build was sent back." },
+  { code: "B2 check failed", words: "B2's check failed; any other step that failed reads the same way." },
+  { code: "B2 waits", words: "B2's finish waits on something; hover for what." },
+  { code: "B7 start L", words: "B7 is ready to start, by the lead." },
+  { code: "3 start L", words: "3 stages are ready to start, by the lead." },
+  { code: "check B", words: "A check is owed, by the builder." },
+  { code: "B3 verify C", words: "B3's verify is owed, by the checker." },
+  { code: "3 check", words: "3 checks are owed." },
+  { code: "-", words: "Nothing is owed." },
+];
+export const KEY_CODES_FOOT = "Roles: L the lead, B the builder, C the checker; any other role in full. "
+  + "On a stage's own line, its codes leave out its stage id.";
+
 // --- the strip -----------------------------------------------------------------------------
 
 export const STRIP_HEAD = "Last acted on";
@@ -1179,13 +1232,40 @@ export function stripKey(entry: Recent): string {
   return `${entry.round}#${entry.build}`;
 }
 
-/** A strip card's words: the slug and stage, its age, and the act. */
-export function stripCard(entry: Recent, now: number | null): { slug: string; stage: string; age: string; act: string;
+/** How a strip card says the state of the step its build is on. */
+const ON_STATES: Record<string, string> = { ready: "owed", waiting: "waits", "not-due": "not due" };
+
+/** The step a strip card's build is on, in words: the step and what it waits for, such as
+ * `check owed` or `verify waits`; `landed` or `dropped` once the build has ended. */
+export function onWords(on: Recent["on"]): string {
+  if (!on) return "";
+  const step = on.step === "verify-build" || on.step === "verify-design" ? "verify" : on.step;
+  const state = ON_STATES[on.state];
+  return state ? `${step} ${state}` : step;
+}
+
+/** What a strip card says of its build's first step that failed, in its stage's order:
+ * `CI red`, `sent back`, or the step and `failed`, such as `check failed`; null while no
+ * step of an open build has failed. */
+export function failedWords(entry: Recent): string | null {
+  if (entry.on?.state === "done") return null;
+  const at = entry.cells.findIndex((cell) => cell?.state === "failed");
+  if (at < 0) return null;
+  const word = entry.cells[at]!.word;
+  if (word === "red") return "CI red";
+  if (word === "back") return "sent back";
+  return `${entry.steps[at]} failed`;
+}
+
+/** A strip card's words: the slug and stage, its age, and the step its build is on, or
+ * the step that failed in its place. */
+export function stripCard(entry: Recent, now: number | null): { slug: string; stage: string; age: string; on: string;
                                                                    label: string } {
   const slug = slugOf(entry.round);
   const age = ageWord(entry.act_at, now);
-  return { slug, stage: entry.stage, age, act: entry.act,
-           label: `${slug} ${entry.stage}, ${entry.act}${age ? `, ${age} ago` : ""}` };
+  const on = failedWords(entry) ?? onWords(entry.on);
+  return { slug, stage: entry.stage, age, on,
+           label: `${slug} ${entry.stage}${on ? `, ${on}` : ""}${age ? `, ${age} ago` : ""}` };
 }
 
 /** A strip card's tabs: each of its stage's steps, with its cell. */

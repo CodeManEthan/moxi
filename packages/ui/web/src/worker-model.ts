@@ -4,9 +4,11 @@
 
 import { type Reach, reachOf } from "./gateway-model.ts";
 import { PUSH_URL } from "./push.ts";
+import { checkedClock, checkedZone } from "./times.ts";
 
-/** The worker's one cache, which holds only when the gateway last answered. Any other
- * cache on the origin is deleted when the worker starts. */
+/** The worker's one cache, which holds only what the worker noted: when the gateway last
+ * answered, and the zone and clock of the last document it passed on. Any other cache on
+ * the origin is deleted when the worker starts. */
 export const CACHE = "moxi-gateway";
 
 /** The offline page, and its script. The worker answers both from its own bytes, on
@@ -39,6 +41,36 @@ export function ownHeaders(type: string): Headers {
 /** The cache key under which the worker keeps when the gateway last answered. Nothing
  * serves this path; it is only a key, and what it holds is read only as a number. */
 export const ANSWERED = "/offline/answered";
+
+/** The cache keys of the zone and the clock the gateway's document last carried. As with
+ * `ANSWERED`, nothing serves them, and each is read only in its closed form. */
+export const ZONE = "/offline/zone";
+export const CLOCK = "/offline/clock";
+
+/** Every key the worker keeps in its cache; it deletes any other. */
+export const KEPT = Object.freeze([ANSWERED, ZONE, CLOCK]);
+
+/** A zone and a clock a document carries, each null when absent or not in its closed
+ * form (`checkedZone`, `checkedClock`). */
+export interface RootTimes {
+  zone: string | null;
+  clock: string | null;
+}
+
+const ROOT_TAG = /<html\b[^>]*>/i;
+
+/** The value of the root attribute `name` in `tag`, or null. */
+function attributeOf(tag: string, name: string): string | null {
+  const found = new RegExp(`\\s${name}="([^"]*)"`).exec(tag);
+  return found === null ? null : found[1];
+}
+
+/** The zone and clock on the root of a document's text, each in its closed form or null:
+ * what the shell wrote as `data-time-zone` and `data-clock`. */
+export function rootTimes(html: string): RootTimes {
+  const tag = ROOT_TAG.exec(html)?.[0] ?? "";
+  return { zone: checkedZone(attributeOf(tag, "data-time-zone")), clock: checkedClock(attributeOf(tag, "data-clock")) };
+}
 
 /** The header the worker adds to a navigation it sends on. Sent with `cache: "reload"`,
  * a navigation reaches the gateway as a plain same-origin GET, and this marks it as the
@@ -100,10 +132,16 @@ export function answeredAt(text: string | null | undefined, now: number): number
 }
 
 /** The offline page from the worker's own copy: its root says which case the worker saw
- * and, when it knows, when the gateway last answered, in milliseconds since the epoch. */
-export function offlineDocument(html: string, reach: Reach, last: number | null): string {
+ * and, when it knows, when the gateway last answered, in milliseconds since the epoch, and
+ * the zone and clock the gateway's document last carried, so the page shows times as the
+ * desk's settings do. A zone or clock not in its closed form is left off. */
+export function offlineDocument(html: string, reach: Reach, last: number | null,
+                                times: RootTimes = { zone: null, clock: null }): string {
   const when = last === null ? "" : ` data-last-answered="${Math.trunc(last)}"`;
-  return html.replace(/<html\b/i, `<html data-reach="${reach === "down" ? "down" : "away"}"${when}`);
+  const zone = checkedZone(times.zone);
+  const clock = checkedClock(times.clock);
+  const shown = (zone === null ? "" : ` data-time-zone="${zone}"`) + (clock === null ? "" : ` data-clock="${clock}"`);
+  return html.replace(/<html\b/i, `<html data-reach="${reach === "down" ? "down" : "away"}"${when}${shown}`);
 }
 
 /** What the offline page says, read from its root. A page the worker didn't make reads as

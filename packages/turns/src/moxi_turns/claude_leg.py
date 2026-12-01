@@ -278,15 +278,21 @@ read: the list is then not complete, which counts as busy. Answer `{"ok": true}`
 `classic.Stop`. Answer `{"ok": true, "reason": "<text>" | null}`: a reason holds the turn
 open (`block`), null lets it end. The endpoint answers within `stop_handler.wait_ms`.
 
-`/ask/context` — `{event: "ready" | "prompt", source, session_id}` at
+`/ask/context` — `{event: "ready" | "prompt", source, session_id, wait_ms}` at
 `classic.SessionStart` (`ready`) and `classic.UserPromptSubmit` (`prompt`). A `ready` also
 carries `transcript_path`, the file Claude writes the session's records to (the hook
 input's); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
 origin's kind as the runner's `prompt.submit` hook recorded it, or null when the runner
 can't tie the two, and `opens`, true when no main-loop turn was open in the runner as the
-hook ran. Answer `{"ok": true, "context": "<text>" | null}`, the event's
-`additionalContext`. The endpoint answers a `ready` within `listen.wait_ms`, a `prompt` within
-`prompt_wait_ms`.
+hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint
+runs the event once. While it is unfinished, it answers
+`{"ok": true, "ask": <id>, "pending": true}`; the runner polls with
+`{ask: <id>, wait_ms}`. If the runner abandons an ask after receiving its id, it sends
+`{ask: <id>, cancel: true}` and the endpoint answers `{cancelled: true | false}`. The
+final answer is `{"ok": true, "context": "<text>" | null}`, the event's
+`additionalContext`. One request waits no more than 20 seconds, below Claude Code's
+30-second mod HTTP limit. The whole ready wait stays inside `listen.wait_ms`, and the
+whole prompt wait inside `prompt_wait_ms`.
 
 `/ask/after-tool` — `{call: {tool, tool_use_id, agentId, is_error}, rows: [id, ...]}` after
 a tool call ran (`next(e)` resolved with a result or an error, not a deny), naming the

@@ -24,7 +24,12 @@ async function attached($: E, w: World): Promise<void> {
 const startAs = ($: E, isInteractive: unknown) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive })
 const sessionStart = ($: E) => $.classic.SessionStart({ source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' })
 const READY = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
-const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => g.body)
+const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => {
+  const body = { ...g.body }
+  delete body.wait_ms
+  delete body.abandon_ms
+  return body
+})
 const DROPPED = 'moxi-turns: the ready context was dropped: SessionStart ran out its 1 s hold before session.start'
 const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: a guards-only endpoint, and every hook but the guards passes'
 /** A headless session's endpoint command. */
@@ -500,7 +505,7 @@ describe('the context asks', () => {
     await w.hello()
     const out = await r
     expect(out.additionalContext).toEqual(['ROSTER'])
-    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl' })
+    expect(w.got.find(g => g.path === '/ask/context')?.body).toEqual({ event: 'ready', source: 'startup', session_id: expect.any(String), transcript_path: '/home/u/.claude/projects/p/S-1.jsonl', abandon_ms: 3000, wait_ms: 3000 })
   })
 
   test('SessionStart gives up on the first line after 2 s', async ($: E, on) => {
@@ -550,6 +555,42 @@ describe('the context asks', () => {
     await w.clock.advance(1)
     await w.clock.settle()
     expect(readyDone).toBe(true)
+  })
+
+  test('a prompt ask polls one context operation past the mod HTTP limit', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await w.hello({ prompt_wait_ms: 90000 })
+    let polls = 0
+    w.answers['/ask/context'] = body => {
+      polls += 1
+      if (polls < 3) return { ask: 7, pending: true }
+      return { context: 'HELD' }
+    }
+    const out = await $.classic.UserPromptSubmit({ prompt: 'hi' })
+    expect(out.additionalContext).toEqual(['HELD'])
+    expect(w.got.filter(g => g.path === '/ask/context').map(g => g.body)).toEqual([
+      { event: 'prompt', source: null, session_id: expect.any(String), text: 'hi', origin: null, opens: true, abandon_ms: 91000, wait_ms: 20000 },
+      { ask: 7, wait_ms: 20000 },
+      { ask: 7, wait_ms: 20000 },
+    ])
+  })
+
+  test('a context poll abandoned at the outer bound is cancelled', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    let polls = 0
+    w.answers['/ask/context'] = body => {
+      if (body.cancel === true) return {}
+      polls += 1
+      if (polls === 1) return { ask: 7, pending: true }
+      return new Promise(() => {})
+    }
+    const result = $.classic.UserPromptSubmit({ prompt: 'hi' })
+    await w.clock.advance(3000)
+    expect((await result).additionalContext ?? []).toEqual([])
+    await w.clock.settle()
+    expect(w.got.filter(g => g.path === '/ask/context').at(-1)?.body).toEqual({ ask: 7, cancel: true })
   })
 
   test('a prompt ask says whether it opens a turn or joins the running one', async ($: E, on) => {

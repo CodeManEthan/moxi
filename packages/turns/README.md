@@ -48,7 +48,7 @@ experimental: no real run has confirmed it yet.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
-[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.10/packages/turns/contracts/socket-protocol.md).
+[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.11/packages/turns/contracts/socket-protocol.md).
 `moxi_turns.find` and `moxi_turns.wait_ready` each take one lookup: `session_id` names a
 session, `pid` walks up from a process to the nearest harness, and `harness_pid` matches
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
@@ -125,9 +125,10 @@ true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. It fails closed: a broken judge refuses, and a stamped session whose guard
-  table lacks it refuses every call. Codex's column is written but not yet live, so a
-  tool list on Codex is refused at launch.
+  <tool>`. A refused shell call also names the plain-pipeline rule and every admitted
+  shell form, or says that there are none. It fails closed: a broken judge refuses, and
+  a stamped session whose guard table lacks it refuses every call. Codex's column is
+  written but not yet live, so a tool list on Codex is refused at launch.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
@@ -574,4 +575,4 @@ the other modules give them.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.10/packages/turns/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.11/packages/turns/LICENSE).

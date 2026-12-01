@@ -3,7 +3,7 @@
     "The shared guard-matching cases. The Python matcher (moxi_turns.guards.run, the Codex host's) and the Claude runner's matcher both run every case, so the two can't drift.",
     "guards: each guard as the endpoint declares it, in table order, with calls per harness and deadline_ms before the clamp. A harness's table entry is the guard with calls replaced by calls[harness] and deadline_ms by min(deadline_ms, max_wait_ms); a guard with no calls for the harness is not in that table.",
     "cases: harness, tool, agent (null or empty for the main loop), input, on (the ids in the table, kept in table order). Expected: covering (ids in table order), decision 'next' (no trip), 'deny' (a data-only guard refused; deny is its text) or 'ask' (ask holds the judge ids sent on /ask/guard).",
-    "Rules: a pattern matches the whole tool name, * any run of characters, every other character only itself. who main: no agent; agents: an agent; any: both. Every match regex must find its input field, which must be a string; match_flags 'i' is case-blind; regexes compile without Unicode classes (Python re.ASCII, JavaScript with no u flag). The first covering data-only guard denies with no trip, even when judge guards also cover. Codex names are canonical only."
+    "Rules: a pattern matches the whole tool name, * any run of characters, every other character only itself. who main: no agent; agents: an agent; any: both. Every match regex must find its input field, which must be a string; the field * instead finds a string at any depth through table values and list items. match_flags 'i' is case-blind; regexes compile without Unicode classes (Python re.ASCII, JavaScript with no u flag). The first covering data-only guard denies with no trip, even when judge guards also cover. Codex names are canonical only."
   ],
   "max_wait_ms": 3000,
   "guards": [
@@ -38,7 +38,10 @@
      "judge": true, "deny": "", "wants": [], "on_error": "allow", "deadline_ms": 500},
     {"id": "t.patch", "calls": {"claude": ["Write", "Edit"], "codex": ["apply_patch"]},
      "who": "any", "match": {"file_path": "\\.env$"}, "match_flags": "", "judge": false,
-     "deny": "no .env writes", "wants": [], "on_error": "allow", "deadline_ms": 500}
+     "deny": "no .env writes", "wants": [], "on_error": "allow", "deadline_ms": 500},
+    {"id": "t.any-string", "calls": {"claude": ["*"], "codex": ["*"], "opencode": ["*"]},
+     "who": "any", "match": {"*": "\\bagy\\b"}, "match_flags": "i", "judge": true,
+     "deny": "", "wants": [], "on_error": "deny", "deadline_ms": 500}
   ],
   "cases": [
     {"name": "no guard on: nothing covers", "harness": "claude", "tool": "Bash", "agent": null,
@@ -132,6 +135,19 @@
     {"name": "one match field not found", "harness": "claude", "tool": "Read", "agent": null,
      "input": {"file_path": "/home/x/secret.txt", "mode": "rawer"}, "on": ["t.two"],
      "covering": [], "decision": "next"},
+    {"name": "star match: a string in a nested table", "harness": "claude", "tool": "McpCall",
+     "agent": null, "input": {"request": {"arguments": {"command": "AGY --help"}}},
+     "on": ["t.any-string"], "covering": ["t.any-string"], "decision": "ask",
+     "ask": ["t.any-string"]},
+    {"name": "star match: a string in a nested list", "harness": "codex", "tool": "write_stdin",
+     "agent": null, "input": {"parts": [7, [false, "agy"]]}, "on": ["t.any-string"],
+     "covering": ["t.any-string"], "decision": "ask", "ask": ["t.any-string"]},
+    {"name": "star match: non-string leaves do not match", "harness": "opencode", "tool": "bash",
+     "agent": null, "input": {"count": 7, "ready": true, "nothing": null},
+     "on": ["t.any-string"], "covering": [], "decision": "next"},
+    {"name": "star match: no string anywhere matches", "harness": "opencode", "tool": "bash",
+     "agent": null, "input": {"command": "muse", "nested": {"argv": ["--help"]}},
+     "on": ["t.any-string"], "covering": [], "decision": "next"},
     {"name": "two patterns of one guard", "harness": "claude", "tool": "Edit", "agent": null,
      "input": {"file_path": "/w/.env", "old_string": "a"}, "on": ["t.patch"],
      "covering": ["t.patch"], "decision": "deny", "deny": "no .env writes"},

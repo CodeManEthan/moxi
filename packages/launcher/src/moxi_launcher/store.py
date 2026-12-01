@@ -92,7 +92,7 @@ FILE = "launcher.db"
 CAP = 64 * 1024
 
 #: Harnesses the launch command offers.
-HARNESSES = ("claude", "codex", "grok", "muse")
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity")
 #: Harness-shaped run kinds the launch log can keep in addition to current agent
 #: harnesses. `command` is the run queue's headless command process, not a harness the
 #: launch command offers.

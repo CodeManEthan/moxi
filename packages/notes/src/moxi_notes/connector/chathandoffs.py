@@ -1,9 +1,10 @@
 """The `chat-handoffs` folder and what makes a file in it a handoff: the pieces `handoff`
 files with and the `last-handoff` section reads with.
 
-The folder is `chat-handoffs` under notes' base folder
-(`moxi_notes.settings.CHAT_HANDOFFS`), beside `topics` and `inbox`; the resolver reserves
-it, so no session's computed notes folder lands there. A handoff's name is
+The active folders are `chat-handoffs/by-identifier/id-<identifier>` under notes' base
+folder (`moxi_notes.settings.CHAT_HANDOFFS`); old files directly in `chat-handoffs` are
+legacy. The resolver reserves the whole tree, so no session's computed notes folder lands
+there. A handoff's name is
 `<YYYY-MM-DD>-<HHMM>Z-<slug>.md`, the time in UTC, or `<YYYY-MM-DD>-<HHMM>Z.md` with no
 slug, with `-2`, `-3` and on for a name already taken (`NAME`).
 
@@ -107,14 +108,16 @@ class Handoff:
     changed_ns: int = 0
 
 
-def check(rel: str, text: str) -> Handoff | None:
-    """`text`, the file at `rel`, as a handoff, or None when it doesn't check out."""
+def check(rel: str, text: str, *, identifier: str | None = None) -> Handoff | None:
+    """`text`, the file at `rel`, as a handoff, or None when it doesn't check out.
+    When `identifier` is given, its header must name that exact identifier."""
     header = _fm.parse(text)
     if not header.present or not header.ok:
         return None
     filed = filed_at(header.get("filed_at"))
     stated = header.get("digest")
-    if filed is None or not isinstance(stated, str):
+    if (filed is None or not isinstance(stated, str)
+            or (identifier is not None and header.get("identifier") != identifier)):
         return None
     body = "".join(text.splitlines(keepends=True)[header.end:])
     if digest(body) != stated:
@@ -130,10 +133,11 @@ class Place:
     root_dir: str
     rel: str
     path: str
+    identifier: str | None = None
 
 
-def place(root_dir: str) -> Place:
-    """The chat-handoffs folder under the resolved notes root `root_dir`, whether or not it
+def place(root_dir: str, identifier: str | None = None, *, api=None) -> Place:
+    """The legacy folder, or `identifier`'s active folder, under `root_dir`, whether or not it
     exists. `Refused` (`write-failed`'s cases: `outside-root` or `blocked`) when it
     resolves outside the root or a part of it is one the read tools keep out of the chat.
     Raises `RedactionOff`."""
@@ -144,7 +148,20 @@ def place(root_dir: str) -> Place:
                   if p and p != ".")
     if pathrules.blocked(parts):
         raise Refused("blocked")
-    return Place(root_dir, "/".join(parts), handoffs_dir)
+    rel = "/".join(parts)
+    if identifier is None:
+        return Place(root_dir, rel, handoffs_dir)
+    if api is None or api.check_identifier(identifier) is None:
+        raise ValueError("identifier is invalid")
+    component = api.identifier_component(identifier)
+    if component is None:
+        raise ValueError("identifier is invalid")
+    path = os.path.join(handoffs_dir, "by-identifier", component)
+    resolved = os.path.realpath(path)
+    if not resolved.startswith(root_dir.rstrip(os.sep) + os.sep):
+        raise Refused("outside-root")
+    keyed_rel = "/".join(part for part in (rel, "by-identifier", component) if part)
+    return Place(root_dir, keyed_rel, resolved, identifier)
 
 
 def candidates(chat_handoffs_path: str, *, since: datetime, until: datetime) -> list[str]:
@@ -175,7 +192,7 @@ def open_checked(where: Place, name: str) -> Handoff | None:
                                      cap_bytes=HANDOFF_CAP_BYTES)
     except Refused:
         return None
-    got = check(judged.rel, pathrules.decode(data))
+    got = check(judged.rel, pathrules.decode(data), identifier=where.identifier)
     return None if got is None else replace(got, changed_ns=judged.st.st_mtime_ns)
 
 

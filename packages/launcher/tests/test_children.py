@@ -292,11 +292,16 @@ context_turns = 4
 
 [seat.planner]
 harness = "claude"
+identity = "planner"
 
 [seat.planner.child.probe]
 hold_cap_s = 90
 
 [seat.plain]
+harness = "claude"
+identity = "plain"
+
+[seat.nameless]
 harness = "claude"
 """
 
@@ -336,6 +341,25 @@ def test_leave_out_takes_a_child_out_and_leaves_rows_alone(slots_run):
     got = launch(seat="planner", left_out=("child.probe",))
     assert got.children == ()
     assert "children" not in got.values_json()
+
+
+def test_a_reporting_child_needs_its_parent_launch_to_have_a_comms_name(slots_run):
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(seat="nameless", children=("probe",))
+    assert caught.value.code == "child-no-parent-name"
+    assert "child.probe" in caught.value.problem
+    assert "--identity NAME" in caught.value.hint
+    assert "--leave-out child.probe" in caught.value.hint
+
+
+def test_a_typed_comms_name_lets_a_reporting_child_pass(slots_run):
+    got = launch(seat="nameless", children=("probe",), typed={"identity": "parent"})
+    assert got.identity == "parent" and [child.preset for child in got.children] == ["probe"]
+
+
+def test_a_preset_comms_name_lets_a_reporting_child_pass(slots_run):
+    got = launch(seat="plain", children=("probe",))
+    assert got.identity == "plain" and [child.preset for child in got.children] == ["probe"]
 
 
 def test_an_unknown_typed_child_is_refused(slots_run):

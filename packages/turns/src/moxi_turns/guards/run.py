@@ -13,11 +13,12 @@ with `decide`.
 **Matching.** A guard covers a call when one of its patterns matches the tool name (the
 whole name; `*` matches any run of characters, every other character only itself), `who`
 matches (`main`: no agent id, `agents`: an agent id, `any`: both; an empty id is the main
-loop's), and every `match` regex finds its input field, which must be a string. The
-decision for a call: no covering guard lets it run with no trip; else the first covering
-data-only guard, in table order, refuses it with its `deny`; else the covering judge
-guards are asked, in table order. Only the entries of the step at hand are matched: a
-call-step entry at a tool call, an ask-step entry at a permission ask.
+loop's), and every `match` regex finds its input field, which must be a string. A field
+named `*` instead finds a matching string at any depth of the input, through table values
+and list items. The decision for a call: no covering guard lets it run with no trip; else
+the first covering data-only guard, in table order, refuses it with its `deny`; else the
+covering judge guards are asked, in table order. Only the entries of the step at hand are
+matched: a call-step entry at a tool call, an ask-step entry at a permission ask.
 
 **The ask step.** An ask is judged the same way, with the call's `permission_mode`. Only a
 refusal reaches the harness: an `Allow` reads as None (logged once per guard), and
@@ -141,6 +142,31 @@ def glob_regex(pattern: str) -> re.Pattern:
                               for part in re.split(r"(\*)", pattern) if part), re.DOTALL)
 
 
+def _any_string(value: object, rx: re.Pattern) -> bool:
+    """Whether `rx` finds a string in `value`, through table values and list items."""
+    pending = [value]
+    seen: set[int] = set()
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if rx.search(item) is not None:
+                return True
+            continue
+        if isinstance(item, Mapping):
+            marker = id(item)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            marker = id(item)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            pending.extend(item)
+    return False
+
+
 @dataclass(frozen=True)
 class Entry:
     """One guard's row in a harness's table."""
@@ -200,6 +226,10 @@ class Entry:
         if self.who == "agents" and not agent_id:
             return False
         for name, rx in self._match.items():
+            if name == "*":
+                if not _any_string(tool_input, rx):
+                    return False
+                continue
             value = tool_input.get(name) if isinstance(tool_input, Mapping) else None
             if not isinstance(value, str) or rx.search(value) is None:
                 return False

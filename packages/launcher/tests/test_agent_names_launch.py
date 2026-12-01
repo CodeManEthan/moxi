@@ -15,8 +15,8 @@ from test_page import post, write_presets
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi import exit as codes
-from moxi_launcher import (api, cli, first, identity, job, pagehandlers, presets, slots,
-                           store)
+from moxi_launcher import (api, catalog, cli, first, identity, job, pagehandlers, presets,
+                           slots, store)
 
 
 def _fake_comms(states: dict[str, str]):
@@ -82,6 +82,22 @@ def test_resolve_fills_next_free_name_into_identity_as_filled(with_comms, work):
     assert resolved.values["identity"] == "kestrel-helper"
     assert resolved.sources["identity"] == presets.FILLED
     assert "comms" in resolved.links
+
+
+def test_a_sequence_filled_identity_lets_a_reporting_child_pass(
+        with_comms, work, monkeypatch):
+    monkeypatch.setattr(catalog, "CONDITIONS",
+                        {**catalog.CONDITIONS, "slots-here": lambda harness: None})
+    write_presets(
+        '[child.reporter]\ntarget = ["slot"]\ntrigger = "prompt-submit"\n'
+        'hold = "until-report"\ndelivery = "with-prompt"\n'
+        'lifetime = "until-report"\n[child.reporter.report]\nto = "parent"\n\n'
+        '[project.kestrel]\nproject = "kestrel"\nharness = "claude"\n'
+        '[project.kestrel.child.reporter]\n')
+    resolved = presets.resolve(presets.Request(project_preset="kestrel"),
+                               available=lambda name: True)
+    assert resolved.identity == "kestrel-lead"
+    assert [child.preset for child in resolved.children] == ["reporter"]
 
 
 def test_resolve_fills_no_name_for_a_plain_harness(with_comms, work):
