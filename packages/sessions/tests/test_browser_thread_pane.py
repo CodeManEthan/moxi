@@ -75,8 +75,8 @@ def box(locator: Any) -> dict:
 
 @pytest.mark.skipif(not (has("comms") and has("rounds") and has("turns") and has("launcher")),
                     reason="comms, rounds, turns and launcher are not all installed")
-def test_a_busy_subagent_opens_its_transcript_in_the_pane_beside_the_thread(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_busy_subagent_opens_its_transcript_in_the_pane_beside_the_thread(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Switch(page)
     two_running(stubs)
     stubs.live[0] = turns_session(sid(1), agents=[subagent(AGENT, "running", "Read the deploy logs"),
@@ -141,11 +141,12 @@ def test_a_busy_subagent_opens_its_transcript_in_the_pane_beside_the_thread(full
     expect(pane(page)).to_have_count(0)
     expect(panel.locator('[data-part="head"]')).to_be_visible()
     expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
+    ui_times.check(page)
 
 
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
-def test_a_subagents_address_opens_its_parents_page_with_the_pane_on_it(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_subagents_address_opens_its_parents_page_with_the_pane_on_it(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Around(page)
     bound(stubs)
     panel = opened(page, route=f"claude/{sid(1)}/{AGENT}")
@@ -171,12 +172,13 @@ def test_a_subagents_address_opens_its_parents_page_with_the_pane_on_it(full_she
     page.keyboard.press("Escape")
     expect(panel.locator('[data-part="head"]')).to_be_visible()
     expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
+    ui_times.check(page)
 
 
 @pytest.mark.skipif(not all(has(name) for name in ("launcher", "comms", "rounds")),
                     reason="launcher, comms and rounds are not all installed")
-def test_questions_opens_the_one_answer_place_grouped_by_session(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_questions_opens_the_one_answer_place_grouped_by_session(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Switch(page)
     two_running(stubs)
     stubs.questions = {NAME: 1, OTHER: 2}
@@ -221,13 +223,14 @@ def test_questions_opens_the_one_answer_place_grouped_by_session(full_shell, ui_
     expect(place.locator("section.qgroup")).to_have_count(2)
     expect(panel.locator('[data-part="head"]')).to_be_hidden()
     ui_width_check(page, width=PHONE)
+    ui_times.check(page)
 
 
 @pytest.mark.skipif(not all(has(name) for name in ("launcher", "comms", "rounds")),
                     reason="launcher, comms and rounds are not all installed")
 def test_a_question_arriving_in_another_session_raises_a_toast_whose_show_opens_the_answers(
-        full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+        full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Switch(page)
     two_running(stubs)
     stubs.questions = {NAME: 1, OTHER: 1}
@@ -258,10 +261,11 @@ def test_a_question_arriving_in_another_session_raises_a_toast_whose_show_opens_
     ui_width_check(page, width=PHONE)
     toasts.first.get_by_role("button", name="Show").click()
     expect(pane(page).locator('[data-part="questions"]')).to_be_visible()
+    ui_times.check(page)
 
 
-def test_a_small_install_opens_a_subagent_in_the_pane_and_has_no_questions(small_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(small_shell).pages[0]
+def test_a_small_install_opens_a_subagent_in_the_pane_and_has_no_questions(small_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(small_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     for width in (DESK, {"width": PHONE, "height": 844}):
@@ -280,3 +284,4 @@ def test_a_small_install_opens_a_subagent_in_the_pane_and_has_no_questions(small
         expect(pane(page)).to_have_count(0)
     others = [url for url in asked if re.search(r"/m/(comms|launcher|usage|cache|rounds|turns)/", url)]
     assert others == []
+    ui_times.check(page)

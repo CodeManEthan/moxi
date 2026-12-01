@@ -152,10 +152,11 @@ def seed(env: dict[str, str]) -> None:
     changed_at(rollout.write(), now - 1800)
 
 
-def open_with(shell, ui_contexts, sessions: list[dict], route: str = "") -> tuple[Any, Any, LauncherStub]:
-    """A signed-in page on `shell` whose launcher runs `sessions`: the page, the list and
-    the stub."""
-    page = ui_contexts(shell).pages[0]
+def open_with(shell, ui_contexts, sessions: list[dict], route: str = "",
+              times=None) -> tuple[Any, Any, LauncherStub]:
+    """A signed-in page on `shell` whose launcher runs `sessions`, in the time arrangement
+    `times` when one is given: the page, the list and the stub."""
+    page = ui_contexts(shell).pages[0] if times is None else times.context(shell).pages[0]
     stub = LauncherStub(page, sessions)
     return page, open_list(page, route), stub
 
@@ -168,9 +169,9 @@ def launched_row(view, request_id: str):
     return running(view).locator(f'moxi-ui-row[data-request="{request_id}"]')
 
 
-def test_a_loud_row_is_a_plain_warning_with_open_alone(full_shell, ui_contexts):
+def test_a_loud_row_is_a_plain_warning_with_open_alone(full_shell, ui_contexts, ui_times):
     _, view, _ = open_with(full_shell, ui_contexts, [
-        launch("r-1", sid(1), "builder-1", waits=2)])
+        launch("r-1", sid(1), "builder-1", waits=2)], times=ui_times)
     row = launched_row(view, "r-1")
     # Loud: the heavy fact and lead, no note.
     expect(row).to_have_attribute("fact", re.compile(rf"^goes cold at {T}$"))
@@ -186,6 +187,7 @@ def test_a_loud_row_is_a_plain_warning_with_open_alone(full_shell, ui_contexts):
     expect(row).to_have_attribute("open", "")
     row.get_by_role("button", name="Close").click()
     expect(row).not_to_have_attribute("open", re.compile(""))
+    ui_times.check(view)
 
 
 def state_reads(page) -> list[str]:
@@ -219,8 +221,8 @@ def test_a_session_started_by_hand_says_so_at_its_start_from_one_read_of_launche
     assert len(reads) == 1, reads
 
 
-def test_a_session_a_launch_holds_keeps_the_plain_start_line(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_session_a_launch_holds_keeps_the_plain_start_line(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     held = {"state": "up", "detail": None, "refused": None,
             "sessions": [{"session_id": sid(1), "request_id": "r-1", "harness": "claude"}]}
     page.route("**/m/launcher/api/state?*", lambda route: route.fulfill(
@@ -230,10 +232,11 @@ def test_a_session_a_launch_holds_keeps_the_plain_start_line(full_shell, ui_cont
     page.unroute("**/m/launcher/api/state?*")
     page.route("**/m/launcher/api/state?*", lambda route: route.fulfill(status=502, body="down"))
     expect(start_line(page, f"claude/{sid(2)}")).to_have_text(START_LINE)
+    ui_times.check(page)
 
 
-def test_a_codex_session_launcher_refuses_keeps_the_plain_start_line(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_codex_session_launcher_refuses_keeps_the_plain_start_line(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     reads = state_reads(page)
     # The real launcher, whose log holds no launch, refuses every id as not launched; a
     # Codex record says nothing of who started it, so the page doesn't ask.
@@ -241,6 +244,7 @@ def test_a_codex_session_launcher_refuses_keeps_the_plain_start_line(full_shell,
     line = page.locator(PANEL).locator('[data-line="start"]')
     expect(line).to_have_text(START_LINE)
     assert reads == [], reads
+    ui_times.check(page)
 
 
 @pytest.fixture(scope="module")
@@ -256,10 +260,10 @@ def labels(view):
     return view.locator('section [data-line="label"]')
 
 
-def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, ui_contexts):
+def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, ui_contexts, ui_times):
     _, view, _ = open_with(full_shell, ui_contexts, [
         launch("r-1", sid(1), "builder-1", waits=2),
-        launch("r-9", None, "planner", slot="4", project="kestrel-web", said=None)])
+        launch("r-9", None, "planner", slot="4", project="kestrel-web", said=None)], times=ui_times)
     expect(labels(view)).to_have_text(["2 running", "Active recently"])
     rows = running(view).locator("moxi-ui-row")
     expect(rows).to_have_count(2)
@@ -284,10 +288,11 @@ def test_the_running_group_comes_first_and_holds_its_sessions_alone(full_shell, 
     first.get_by_role("button", name="Open").click()
     expect(first).to_have_attribute("open", "")
     expect(first.get_by_role("button", name="Close")).to_be_visible()
+    ui_times.check(view)
 
 
-def test_a_value_of_launchers_topic_alone_draws_the_group(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_value_of_launchers_topic_alone_draws_the_group(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     value = {"state": "up", "detail": None, "count": 1,
              "sessions": [launch("r-t", sid(1), "from-topic", waits=2)]}
     page.add_init_script(running_topic(value))
@@ -302,10 +307,11 @@ def test_a_value_of_launchers_topic_alone_draws_the_group(full_shell, ui_context
     expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
     assert page.evaluate("() => window.runningEvents") >= 1
     assert len(held) >= 1
+    ui_times.check(page)
 
 
-def test_nothing_running_draws_no_group_and_a_failed_read_says_why(full_shell, ui_contexts):
-    page, view, stub = open_with(full_shell, ui_contexts, [])
+def test_nothing_running_draws_no_group_and_a_failed_read_says_why(full_shell, ui_contexts, ui_times):
+    page, view, stub = open_with(full_shell, ui_contexts, [], times=ui_times)
     expect(labels(view)).to_have_text(["Active recently"])
     expect(running(view)).to_have_count(0)
     expect(view.get_by_text("Nothing is running")).to_have_count(0)
@@ -318,11 +324,12 @@ def test_nothing_running_draws_no_group_and_a_failed_read_says_why(full_shell, u
     line = running(failed).locator('[data-line="running-unread"]')
     expect(line).to_contain_text("Moxi couldn't read the running sessions: ")
     expect(line.locator('[data-line="reason"]')).to_have_text("launcher's page server answered 502")
+    ui_times.check(view)
 
 
-def test_a_filter_keeps_the_launches_its_list_holds_and_find_draws_no_group(full_shell, ui_contexts):
+def test_a_filter_keeps_the_launches_its_list_holds_and_find_draws_no_group(full_shell, ui_contexts, ui_times):
     _, view, _ = open_with(full_shell, ui_contexts, [
-        launch("r-1", sid(1), "builder-1"), launch("r-c", tid(1), "codex-run", harness="codex", slot="5")])
+        launch("r-1", sid(1), "builder-1"), launch("r-c", tid(1), "codex-run", harness="codex", slot="5")], times=ui_times)
     expect(labels(view)).to_have_text(["2 running", "Active recently"])
     button = filter_button(view, "harness")
     button.click()
@@ -338,10 +345,11 @@ def test_a_filter_keeps_the_launches_its_list_holds_and_find_draws_no_group(full
     expect(count_line(view)).to_have_text("1 of 3 sessions")
     expect(running(view)).to_have_count(0)
     expect(view.locator("moxi-ui-row")).to_have_attribute("data-key", f"claude/{sid(1)}")
+    ui_times.check(view)
 
 
-def test_a_small_install_draws_no_running_group_and_no_gap(small_shell, ui_contexts):
-    page = ui_contexts(small_shell).pages[0]
+def test_a_small_install_draws_no_running_group_and_no_gap(small_shell, ui_contexts, ui_times):
+    page = ui_times.context(small_shell).pages[0]
     assert page.evaluate("async () => (await import('/m/ui/client.js')).installed('launcher')") is False
     view = open_list(page)
     expect(labels(view)).to_have_text(["Active recently"])
@@ -357,3 +365,4 @@ def test_a_small_install_draws_no_running_group_and_no_gap(small_shell, ui_conte
     page.goto(f"/m/sessions/claude/{sid(2)}")
     expect(page.locator(PANEL).locator('[data-line="start"]')).to_have_text(START_LINE)
     assert reads == []
+    ui_times.check(page)

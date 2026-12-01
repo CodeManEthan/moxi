@@ -167,8 +167,8 @@ def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell
 
 
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
-def test_a_session_comms_never_bound_keeps_the_lists_name_and_offers_resume(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_session_comms_never_bound_keeps_the_lists_name_and_offers_resume(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     Stubs(page)
     panel = open_page(page)
     top = head(panel)
@@ -182,10 +182,11 @@ def test_a_session_comms_never_bound_keeps_the_lists_name_and_offers_resume(full
     expect(top.locator('[data-part="state"] > *')).to_have_count(0)
     at_phone(page, ui_width_check)
     expect(top.locator('[data-line="session"]')).to_contain_text(" · 7 prompts")
+    ui_times.check(page)
 
 
-def test_a_session_with_no_count_of_prompts_leaves_the_count_out(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_session_with_no_count_of_prompts_leaves_the_count_out(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     Stubs(page)
 
     def no_count(route: Any) -> None:
@@ -201,21 +202,23 @@ def test_a_session_with_no_count_of_prompts_leaves_the_count_out(full_shell, ui_
         re.compile(rf"^claude · claude-model-x · started (?:today|yesterday) {T}$"))
     at_phone(page, ui_width_check)
     expect(top.locator('[data-line="session"]')).not_to_contain_text("prompt")
+    ui_times.check(page)
 
 
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
-def test_a_failed_name_read_drops_only_the_name(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_failed_name_read_drops_only_the_name(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Stubs(page)
     stubs.name_status = 500
     panel = open_page(page)
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
     expect(head(panel).locator('[data-line="session"]')).to_be_visible()
     expect(panel.locator('li.msg[data-role="user"]')).to_have_count(5)
+    ui_times.check(page)
 
 
-def test_a_small_install_reads_no_other_module_and_draws_none_of_their_facts(small_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(small_shell).pages[0]
+def test_a_small_install_reads_no_other_module_and_draws_none_of_their_facts(small_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(small_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     panel = open_page(page)
@@ -231,3 +234,4 @@ def test_a_small_install_reads_no_other_module_and_draws_none_of_their_facts(sma
     at_phone(page, ui_width_check)
     expect(top.locator('[data-line="session"]')).to_contain_text(" · 7 prompts")
     assert not [url for url in asked if any(f"/m/{name}/api/" in url for name in OTHERS)]
+    ui_times.check(page)

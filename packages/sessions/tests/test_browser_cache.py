@@ -203,10 +203,10 @@ def test_the_opened_row_has_the_cache_line_and_links_caches_page(full_shell, ui_
     expect(page.locator("#moxi-panel > moxi-cache-page")).to_be_attached()
 
 
-def test_a_row_turns_cold_at_its_time_with_no_read(full_shell, ui_contexts):
+def test_a_row_turns_cold_at_its_time_with_no_read(full_shell, ui_contexts, ui_times):
     # The page's clock is Playwright's, so the record stays warm however slowly the page
     # opens, and goes cold when the clock is moved past its time.
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     page.clock.install()
     LauncherStub(page, [])
     warm_one = record(sid(1), cold_in=10 * 60)
@@ -218,6 +218,7 @@ def test_a_row_turns_cold_at_its_time_with_no_read(full_shell, ui_contexts):
     page.clock.fast_forward("10:30")
     expect(first).to_have_attribute("fact", "cold")
     assert stub.reads == reads
+    ui_times.check(page)
 
 
 @pytest.fixture(scope="module")
@@ -233,9 +234,10 @@ def days_shell(ui_shells, tmp_path_factory):
     return shell
 
 
-def test_a_days_rows_say_nothing_of_cache(days_shell, ui_contexts):
+def test_a_days_rows_say_nothing_of_cache(days_shell, ui_contexts, ui_times):
     warm_one = record(sid(1))
-    _, view, stub = open_with(days_shell, ui_contexts, [warm_one, record(sid(10)), record(sid(11), cold_in=-300)])
+    _, view, stub = open_with(days_shell, ui_contexts, [warm_one, record(sid(10)), record(sid(11), cold_in=-300)],
+                              times=ui_times)
     expect(group(view, "recent").locator(f'moxi-ui-row[data-key="claude/{sid(1)}"]')).to_have_attribute(
         "fact", warm_until(cold_at(warm_one)))
     day = group(view, day_key(2))
@@ -248,6 +250,7 @@ def test_a_days_rows_say_nothing_of_cache(days_shell, ui_contexts):
     expect(warm.locator('[data-line="session"]')).to_be_visible()
     expect(warm.locator('[data-line="cache"]')).to_have_count(0)
     assert stub.reads >= 1
+    ui_times.check(view)
 
 
 def test_on_a_running_launch_launchers_fact_wins(full_shell, ui_contexts, ui_times):
@@ -273,8 +276,8 @@ def test_on_a_running_launch_launchers_fact_wins(full_shell, ui_contexts, ui_tim
     ui_times.check(view)
 
 
-def test_a_failed_read_draws_nothing(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_failed_read_draws_nothing(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     LauncherStub(page, [])
     stub = CacheStub(page, [record(sid(1))])
     stub.status = 502
@@ -286,6 +289,7 @@ def test_a_failed_read_draws_nothing(full_shell, ui_contexts):
     expect(first).not_to_have_attribute("fact", re.compile(""))
     expect(first.locator('[data-line="cache"]')).to_have_count(0)
     assert stub.reads >= 1
+    ui_times.check(page)
 
 
 def test_a_small_install_reads_nothing_of_cache_and_draws_none_of_it(small_shell, ui_contexts):  # noqa: F811

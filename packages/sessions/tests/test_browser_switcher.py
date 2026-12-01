@@ -119,9 +119,9 @@ def open_session(page: Any, session: str, width: dict = DESK):
 
 @pytest.mark.skipif(not all(has(name) for name in ("launcher", "comms", "rounds", "turns")),
                     reason="launcher, comms, rounds and turns are not all installed")
-def test_the_running_column_lists_each_launch_with_its_facts_and_opens_its_page(full_shell, ui_contexts,
+def test_the_running_column_lists_each_launch_with_its_facts_and_opens_its_page(full_shell, ui_contexts, ui_times,
                                                                                 ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     stubs = Switch(page)
     two_running(stubs)
     panel = open_session(page, sid(1))
@@ -166,12 +166,13 @@ def test_the_running_column_lists_each_launch_with_its_facts_and_opens_its_page(
     picker.select_option(label="builder-1 · slot 2 · atlas · question")
     expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
     ui_width_check(page, width=PHONE)
+    ui_times.check(page)
 
 
 @pytest.mark.skipif(not has("launcher"), reason="launcher is not installed")
 def test_a_session_no_launch_runs_keeps_its_own_name_in_the_picker_and_a_failed_read_draws_none(
-        full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+        full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Switch(page)
     stubs.sessions = [{**launch(sid(2)), "name": "kestrel"}]
     panel = open_session(page, sid(1), {"width": PHONE, "height": 844})
@@ -189,11 +190,12 @@ def test_a_session_no_launch_runs_keeps_its_own_name_in_the_picker_and_a_failed_
     expect(switcher(page)).to_have_count(0)
     expect(panel.locator('[data-part="picker"]')).to_have_count(0)
     expect(panel.locator('section[data-part="window"]')).to_have_attribute("data-state", "up")
+    ui_times.check(page)
 
 
 @pytest.mark.skipif(not all(has(name) for name in ("launcher", "comms")), reason="launcher and comms are not installed")
-def test_the_lists_running_rows_show_launchers_state_and_the_held_mail(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_the_lists_running_rows_show_launchers_state_and_the_held_mail(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Switch(page)
     two_running(stubs)
     for width in (DESK, {"width": PHONE, "height": 844}):
@@ -215,10 +217,11 @@ def test_the_lists_running_rows_show_launchers_state_and_the_held_mail(full_shel
             expect(switcher(page)).to_be_visible()
         else:
             ui_width_check(page, width=PHONE)
+    ui_times.check(page)
 
 
-def test_a_small_install_draws_no_running_column_and_reads_no_other_module(small_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(small_shell).pages[0]
+def test_a_small_install_draws_no_running_column_and_reads_no_other_module(small_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(small_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     for width in (DESK, {"width": PHONE, "height": 844}):
@@ -233,3 +236,4 @@ def test_a_small_install_draws_no_running_column_and_reads_no_other_module(small
     ui_width_check(page, width=PHONE)
     others = ("comms", "launcher", "rounds", "turns", "usage", "cache")
     assert not [url for url in asked if any(f"/m/{one}/" in url for one in others)]
+    ui_times.check(page)

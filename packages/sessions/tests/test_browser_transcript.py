@@ -140,8 +140,9 @@ def texts(panel, role: str = "user"):
     return panel.locator(f'li.msg[data-role="{role}"][data-reasoning="false"] [data-line="text"]')
 
 
-def test_a_named_session_has_the_way_back_its_name_and_its_facts_on_two_lines(seeded, ui_page):
-    panel = open_route(ui_page, f"claude/{sid(1)}")
+def test_a_named_session_has_the_way_back_its_name_and_its_facts_on_two_lines(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    panel = open_route(page, f"claude/{sid(1)}")
     expect(window(panel)).to_have_attribute("data-state", "up")
     top = head(panel)
     expect(top.get_by_role("link", name="Sessions")).to_have_attribute("href", "/m/sessions/")
@@ -160,6 +161,7 @@ def test_a_named_session_has_the_way_back_its_name_and_its_facts_on_two_lines(se
     expect(panel.locator('[data-part="header"]')).to_have_count(0)
     expect(panel.locator('[data-action="another"]')).to_have_count(0)
     expect(texts(panel)).to_have_text([f"turn {n}" for n in range(TURNS - 5, TURNS)])
+    ui_times.check(page)
 
 
 def test_an_unnamed_session_is_named_by_its_dir_and_when_it_started(seeded, ui_shell, ui_contexts, ui_times):
@@ -199,28 +201,31 @@ def test_details_shows_and_hides_what_the_header_leaves_out(seeded, ui_shell, ui
     expect(other.locator('[data-field="cwd"]')).to_have_text("/work/proj-b")
 
 
-def test_earlier_pages_back_under_the_header(seeded, ui_page):
-    panel = open_route(ui_page, f"claude/{sid(1)}")
+def test_earlier_pages_back_under_the_header(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    panel = open_route(page, f"claude/{sid(1)}")
     expect(texts(panel)).to_have_text([f"turn {n}" for n in range(TURNS - 5, TURNS)])
     panel.get_by_role("button", name="Earlier turns").click()
     expect(texts(panel)).to_have_text([f"turn {n}" for n in range(TURNS)])
     # With launcher installed, whose log holds no launch, the start says the session was
     # started by hand.
-    launcher = ui_page.evaluate("async () => (await import('/m/ui/client.js')).installed('launcher')")
+    launcher = page.evaluate("async () => (await import('/m/ui/client.js')).installed('launcher')")
     expect(panel.locator('[data-line="start"]')).to_have_text(
         re.compile(r"^Started (?:today|yesterday) \d{1,2}:\d\d(?: [AP]M)? in proj-a, by hand$") if launcher
         else "This is the start of the session.")
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
+    ui_times.check(page)
 
 
-def test_refresh_reads_the_turns_and_the_header_again(seeded, ui_page, ui_shell):
-    panel = open_route(ui_page, f"claude/{sid(1)}")
+def test_refresh_reads_the_turns_and_the_header_again(seeded, ui_contexts, ui_times, ui_shell):
+    page = ui_times.context().pages[0]
+    panel = open_route(page, f"claude/{sid(1)}")
     expect(texts(panel).last).to_have_text(f"turn {TURNS - 1}")
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
     root = Path(ui_shell.env["CLAUDE_CONFIG_DIR"]) / "projects"
     was = time.time() - 300
     asked: list[str] = []
-    ui_page.on("request", lambda request: asked.append(request.url)
+    page.on("request", lambda request: asked.append(request.url)
                if WINDOW_API.search(request.url) or SESSION_API.search(request.url) else None)
     try:
         named(root, ui_shell.env["HOME"], time.time() - 5, turns=TURNS + 1)
@@ -232,18 +237,22 @@ def test_refresh_reads_the_turns_and_the_header_again(seeded, ui_page, ui_shell)
     finally:
         named(root, ui_shell.env["HOME"], was)
         time.sleep(2.1)
+    ui_times.check(page)
 
 
-def test_the_way_back_goes_to_the_list(seeded, ui_page):
-    panel = open_route(ui_page, f"claude/{sid(1)}")
+def test_the_way_back_goes_to_the_list(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    panel = open_route(page, f"claude/{sid(1)}")
     head(panel).get_by_role("link", name="Sessions").click()
-    expect(ui_page).to_have_url(re.compile(r"/m/sessions/$"))
+    expect(page).to_have_url(re.compile(r"/m/sessions/$"))
     expect(count_line(panel.locator("moxi-sessions-list"))).to_have_text("3 sessions")
     expect(panel.locator('[data-part="head"]')).to_have_count(0)
+    ui_times.check(page)
 
 
-def test_a_dir_under_the_home_dir_is_written_with_a_tilde_in_the_list(seeded, ui_page):
-    view = open_route(ui_page, "").locator("moxi-sessions-list")
+def test_a_dir_under_the_home_dir_is_written_with_a_tilde_in_the_list(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    view = open_route(page, "").locator("moxi-sessions-list")
     one = view.locator(f'moxi-ui-row[data-key="claude/{sid(1)}"]')
     one.get_by_role("button", name="Open").click()
     resume = one.locator('[data-line="resume"]')
@@ -253,12 +262,14 @@ def test_a_dir_under_the_home_dir_is_written_with_a_tilde_in_the_list(seeded, ui
     menu = view.locator('[data-menu="folder"]')
     expect(menu.get_by_role("menuitemradio", name="proj-a").locator(".d")).to_have_text("~/code")
     expect(menu.get_by_role("menuitemradio", name="proj-b").locator(".d")).to_have_text("/work")
+    ui_times.check(page)
 
 
-def test_a_subagent_opens_in_the_pane_with_the_views_own_heading_and_its_facts(seeded, ui_page):
-    panel = open_route(ui_page, f"claude/{sid(1)}")
+def test_a_subagent_opens_in_the_pane_with_the_views_own_heading_and_its_facts(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    panel = open_route(page, f"claude/{sid(1)}")
     panel.locator(f'li[data-agent="{AGENT}"]').get_by_role("button", name="Explore").click()
-    expect(ui_page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}/{AGENT}$"))
+    expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}/{AGENT}$"))
     # The parent's page stays, under its name; the subagent reads in the pane.
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
     pane = panel.locator("moxi-sessions-pane")
@@ -269,13 +280,15 @@ def test_a_subagent_opens_in_the_pane_with_the_views_own_heading_and_its_facts(s
     expect(window(pane).locator('[data-field="agent"]')).to_have_text(AGENT)
     expect(texts(pane)).to_have_text(["look"])
     pane.get_by_role("button", name="Open the parent session").click()
-    expect(ui_page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
+    expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
     expect(panel.locator("moxi-sessions-pane")).to_have_count(0)
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
+    ui_times.check(page)
 
 
-def test_a_thread_another_one_started_keeps_the_views_own_heading(seeded, ui_page):
-    panel = open_route(ui_page, f"codex/{tid(2)}")
+def test_a_thread_another_one_started_keeps_the_views_own_heading(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    panel = open_route(page, f"codex/{tid(2)}")
     expect(texts(panel)).to_have_text(["Survey it."])
     top = head(panel)
     expect(top.locator('[data-line="heading"]')).to_have_text(f"Codex session {tid(2)}")
@@ -287,8 +300,9 @@ def test_a_thread_another_one_started_keeps_the_views_own_heading(seeded, ui_pag
     field_link = window(panel).locator('[data-field="parent"]').get_by_role("link", name=tid(1))
     expect(field_link).to_have_attribute("href", f"/m/sessions/codex/{tid(1)}")
     head_link.click()
-    expect(ui_page).to_have_url(re.compile(rf"/m/sessions/codex/{tid(1)}$"))
+    expect(page).to_have_url(re.compile(rf"/m/sessions/codex/{tid(1)}$"))
     expect(texts(panel)).to_have_text(["Do the thing."])
+    ui_times.check(page)
 
 
 @pytest.fixture(scope="module")
@@ -310,9 +324,9 @@ def opencode_child_shell(ui_shells, tmp_path_factory):
     return shell, parent.id, kid.id
 
 
-def test_an_opencode_child_names_its_parent_as_a_link_in_the_head(opencode_child_shell, ui_contexts):
+def test_an_opencode_child_names_its_parent_as_a_link_in_the_head(opencode_child_shell, ui_contexts, ui_times):
     shell, parent_id, child_id = opencode_child_shell
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     panel = open_route(page, f"opencode/{child_id}")
     expect(texts(panel)).to_have_text(["Look into it."])
     top = head(panel)
@@ -323,10 +337,12 @@ def test_an_opencode_child_names_its_parent_as_a_link_in_the_head(opencode_child
     field_link.click()
     expect(page).to_have_url(re.compile(rf"/m/sessions/opencode/{parent_id}$"))
     expect(texts(panel)).to_have_text(["Do the parent thing."])
+    ui_times.check(page)
 
 
-def test_a_session_that_is_not_there_says_why(seeded, ui_page):
-    panel = open_route(ui_page, "claude/nosuch")
+def test_a_session_that_is_not_there_says_why(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    panel = open_route(page, "claude/nosuch")
     view = window(panel)
     expect(view).to_have_attribute("data-state", "refused")
     expect(view.get_by_role("status")).to_have_text(
@@ -337,12 +353,14 @@ def test_a_session_that_is_not_there_says_why(seeded, ui_page):
     expect(top.locator('[data-line="heading"]')).to_have_text("claude session nosuch")
     expect(top.locator('[data-line="unread"]')).to_have_count(0)
     expect(panel.locator('[data-part="records"]')).to_have_count(0)
+    ui_times.check(page)
 
 
-def test_the_turns_say_they_are_being_read_and_why_a_read_failed(seeded, ui_page):
+def test_the_turns_say_they_are_being_read_and_why_a_read_failed(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
     held = []
-    ui_page.route(WINDOW_API, lambda route: held.append(route))
-    panel = open_route(ui_page, f"claude/{sid(1)}")
+    page.route(WINDOW_API, lambda route: held.append(route))
+    panel = open_route(page, f"claude/{sid(1)}")
     view = window(panel)
     expect(view.get_by_role("status")).to_have_text("Reading the session…")
     expect(view).to_have_attribute("data-state", "loading")
@@ -353,16 +371,17 @@ def test_the_turns_say_they_are_being_read_and_why_a_read_failed(seeded, ui_page
     expect(view.get_by_role("status")).to_have_text("Moxi couldn't read the session: sessions' page server answered 500")
     expect(view).to_have_attribute("data-state", "failed")
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
-    ui_page.unroute(WINDOW_API)
+    page.unroute(WINDOW_API)
     head(panel).get_by_role("button", name="Refresh").click()
     expect(view).to_have_attribute("data-state", "up")
     expect(view.get_by_role("status")).to_have_count(0)
     expect(texts(panel)).to_have_count(5)
+    ui_times.check(page)
 
 
-def test_a_transcript_says_only_its_own_reason_when_its_harness_was_not_all_read(broken_shell, ui_contexts,
+def test_a_transcript_says_only_its_own_reason_when_its_harness_was_not_all_read(broken_shell, ui_contexts, ui_times,
                                                                                  ui_width_check):
-    page = ui_contexts(broken_shell).pages[0]
+    page = ui_times.context(broken_shell).pages[0]
     # A session of a root that could not be listed: the reason the turns give, and no
     # line of the list's.
     panel = open_route(page, f"codex/{tid(1)}")
@@ -380,6 +399,7 @@ def test_a_transcript_says_only_its_own_reason_when_its_harness_was_not_all_read
     expect(texts(panel)).to_have_count(5)
     expect(panel).not_to_contain_text("the counts leave them out")
     expect(panel.locator('[data-line="unread"]')).to_have_count(0)
+    ui_times.check(page)
 
 
 @pytest.fixture(scope="module")
@@ -399,8 +419,8 @@ def cold_shell(ui_shells, tmp_path_factory):
     return shell
 
 
-def test_a_transcript_opened_cold_is_named_with_its_turns_and_asks_for_no_list(cold_shell, ui_contexts):
-    page = ui_contexts(cold_shell).pages[0]
+def test_a_transcript_opened_cold_is_named_with_its_turns_and_asks_for_no_list(cold_shell, ui_contexts, ui_times):
+    page = ui_times.context(cold_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url) if "/api/" in request.url else None)
     panel = open_route(page, f"claude/{sid(1)}")
@@ -411,18 +431,21 @@ def test_a_transcript_opened_cold_is_named_with_its_turns_and_asks_for_no_list(c
     # The name comes from the session's own answer, not from a list of every session.
     assert any(SESSION_API.search(url) and f"session={sid(1)}" in url for url in asked)
     assert not any(LIST_API.search(url) for url in asked)
+    ui_times.check(page)
 
 
-def test_the_header_fits_a_phone(seeded, ui_page, ui_width_check):
-    ui_width_check(ui_page, module="sessions", route=f"claude/{sid(1)}")
-    panel = ui_page.locator(PANEL)
+def test_the_header_fits_a_phone(seeded, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context().pages[0]
+    ui_width_check(page, module="sessions", route=f"claude/{sid(1)}")
+    panel = page.locator(PANEL)
     expect(head(panel).locator('[data-line="session"]')).to_have_text(FACTS)
     head(panel).get_by_role("button", name="Details").click()
     expect(panel.locator('[data-field="cwd"]')).to_have_text("~/code/proj-a")
-    ui_width_check(ui_page)
-    ui_width_check(ui_page, module="sessions", route=f"claude/{sid(1)}/{AGENT}")
+    ui_width_check(page)
+    ui_width_check(page, module="sessions", route=f"claude/{sid(1)}/{AGENT}")
     expect(panel.locator("moxi-sessions-pane h2")).to_contain_text("Subagent")
-    ui_width_check(ui_page)
-    ui_width_check(ui_page, module="sessions", route="claude/nosuch")
+    ui_width_check(page)
+    ui_width_check(page, module="sessions", route="claude/nosuch")
     expect(window(panel)).to_have_attribute("data-state", "refused")
-    ui_width_check(ui_page)
+    ui_width_check(page)
+    ui_times.check(page)

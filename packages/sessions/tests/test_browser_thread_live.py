@@ -32,8 +32,8 @@ from moxi import modules
 from moxi_sessions.testing import ClaudeTranscript
 from playwright.sync_api import expect
 
-from test_browser_list import changed_at, env_of, sid
-from test_browser_thread import DESK, PANEL, PHONE, SMALL, T as CLOCK
+from test_browser_list import changed_at, clock_pattern, env_of, in_zone, sid
+from test_browser_thread import DESK, PANEL, PHONE, SMALL
 from test_browser_thread_activity import NAME, T, Activity, bound, iso, message, open_thread
 from test_browser_thread_activity import seed as seed_one
 
@@ -150,6 +150,8 @@ def subagent(agent_id: str, state: str, description: str) -> dict:
 @pytest.fixture(scope="module")
 def full_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("full")))
+    # Times are shown in the zone the shell's time setting names.
+    in_zone(shell)
     seed_one(shell.env)
     seed_long(shell.env)
     return shell
@@ -159,6 +161,7 @@ def full_shell(ui_shells, tmp_path_factory):
 def small_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(leave_out=[found.name for found in modules.scan() if found.name not in SMALL],
                       **env_of(tmp_path_factory.mktemp("small")))
+    in_zone(shell)
     seed_one(shell.env)
     return shell
 
@@ -173,9 +176,9 @@ def chips(page: Any) -> list[str]:
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_the_activity_line_counts_each_kind_and_just_the_chat_hides_them_for_every_session(full_shell, ui_contexts,
+def test_the_activity_line_counts_each_kind_and_just_the_chat_hides_them_for_every_session(full_shell, ui_contexts, ui_times,
                                                                                            ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     stubs = Around(page)
     bound(stubs)
     thread = open_thread(page)
@@ -214,6 +217,7 @@ def test_the_activity_line_counts_each_kind_and_just_the_chat_hides_them_for_eve
     head(page).get_by_role("button", name="Show everything").click()
     expect(thread.locator('li[data-kind="hook"][data-level="shown"]')).to_have_count(2)
     expect(thread.locator('li[data-kind="mail"] .card')).to_have_count(1)
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(head(page).get_by_role("button", name="Just the chat")).to_be_visible()
 
@@ -223,8 +227,8 @@ def levels(page: Any):
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_the_levels_row_sets_each_kind_and_shows_or_hides_one_alone(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_the_levels_row_sets_each_kind_and_shows_or_hides_one_alone(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Around(page)
     bound(stubs)
     thread = open_thread(page)
@@ -275,7 +279,7 @@ def test_the_levels_row_sets_each_kind_and_shows_or_hides_one_alone(full_shell, 
     expect(head(page).get_by_role("button", name="Levels", exact=True)).to_have_attribute("aria-expanded", "false")
 
     # At 390 px the row starts closed, and a chip opens it at its kind.
-    narrow = ui_contexts(full_shell).pages[0]
+    narrow = ui_times.context(full_shell).pages[0]
     stubs = Around(narrow)
     bound(stubs)
     open_thread(narrow, {"width": PHONE, "height": 844})
@@ -285,12 +289,13 @@ def test_the_levels_row_sets_each_kind_and_shows_or_hides_one_alone(full_shell, 
     expect(levels(narrow).locator(".lvrow")).to_have_count(5)
     expect(levels(narrow).get_by_role("radiogroup", name="Hooks level").get_by_role("radio", name="Minimal")
            ).to_be_focused()
+    ui_times.check(narrow.locator(PANEL))
     ui_width_check(narrow, width=PHONE)
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds") and has("turns")), reason="comms, rounds and turns are not installed")
-def test_now_says_the_turn_and_the_open_question_that_does_not_block_it(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_now_says_the_turn_and_the_open_question_that_does_not_block_it(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Around(page)
     bound(stubs)
     stubs.named["rounds"] = [{"round": "atlas/tooltips", "project": "atlas", "leads": False, "stages": ["B1"],
@@ -299,20 +304,21 @@ def test_now_says_the_turn_and_the_open_question_that_does_not_block_it(full_she
     open_thread(page)
     top = head(page)
     expect(top.locator('[data-line="now"]')).to_have_text(
-        re.compile(rf"^working on turn 2 since {CLOCK} · 1 question open, not blocking$"))
+        re.compile(rf"^working on turn 2 since {clock_pattern(ui_times)} · 1 question open, not blocking$"))
     expect(top.locator('[data-line="round"]')).to_have_text("atlas/tooltips B1 · build, waiting")
     expect(page.locator(PANEL).locator('[data-line="working"]')).to_have_text(f"{NAME} is working…")
     # rounds' read of the name covers its whole span, whatever the records reach.
     asked = [url for url in stubs.asked if "/m/rounds/api/name?" in url]
     assert asked and all("since=" in url and "until=" not in url for url in asked)
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(top.locator('[data-line="now"]')).to_be_visible()
 
 
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
-def test_mail_from_counts_who_mailed_the_name_and_a_name_reads_earlier_to_its_latest_message(full_shell, ui_contexts,
+def test_mail_from_counts_who_mailed_the_name_and_a_name_reads_earlier_to_its_latest_message(full_shell, ui_contexts, ui_times,
                                                                                             ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     page.add_init_script("localStorage.setItem('moxi-sessions-levels', JSON.stringify({ mail: 'hidden' }))")
     stubs = Around(page)
     stubs.spans = [{"qualified": NAME, "from": LONG[0] - 60, "until": None}]
@@ -336,13 +342,14 @@ def test_mail_from_counts_who_mailed_the_name_and_a_name_reads_earlier_to_its_la
     expect(latest).to_be_in_viewport()
     expect(thread.locator("li").filter(has_text="Step 1.")).not_to_have_count(0)
     assert chips(page)[0].startswith("Agent mail 1 minimal")
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(strip).to_be_visible()
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_earlier_keeps_a_cards_fold_and_tints_none_of_what_it_brings_in(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_earlier_keeps_a_cards_fold_and_tints_none_of_what_it_brings_in(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Around(page)
     stubs.spans = [{"qualified": NAME, "from": LONG[0] - 60, "until": None}]
     stubs.messages = [message(21, LONG[1] + 5, "lead@atlas", [NAME], "Before the first records read.")]
@@ -375,14 +382,15 @@ def test_earlier_keeps_a_cards_fold_and_tints_none_of_what_it_brings_in(full_she
     expect(rounds.nth(0).locator(".card-head")).to_have_attribute("aria-expanded", "false")
     brought = {"mail:21", rounds.nth(0).get_attribute("data-key")}
     assert brought.isdisjoint(page.evaluate("window.tinted"))
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(rounds.nth(1).locator(".card-head")).to_have_attribute("aria-expanded", "false")
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_mail_and_rounds_there_at_their_first_read_are_not_new_and_what_a_later_read_adds_is(full_shell, ui_contexts,
+def test_mail_and_rounds_there_at_their_first_read_are_not_new_and_what_a_later_read_adds_is(full_shell, ui_contexts, ui_times,
                                                                                              ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     stubs = Around(page)
     bound(stubs)
     # comms' mail and rounds' read are held back until the thread has drawn its records.
@@ -425,13 +433,14 @@ def test_mail_and_rounds_there_at_their_first_read_are_not_new_and_what_a_later_
     page.wait_for_function("keys => keys.every(key => window.tinted.includes(key))",
                            arg=["mail:5", added.get_attribute("data-key")])
     assert set(page.evaluate("window.tinted")) == {"mail:5", added.get_attribute("data-key")}
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds") and has("turns")), reason="comms, rounds and turns are not installed")
-def test_the_dock_holds_the_answers_the_busy_agents_and_the_message_box_while_bound(full_shell, ui_contexts,
+def test_the_dock_holds_the_answers_the_busy_agents_and_the_message_box_while_bound(full_shell, ui_contexts, ui_times,
                                                                                     ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     stubs = Around(page)
     bound(stubs)
     stubs.live = [turns_session(sid(1), agents=[subagent("a1", "running", "Read the deploy logs"),
@@ -460,13 +469,14 @@ def test_the_dock_holds_the_answers_the_busy_agents_and_the_message_box_while_bo
     expect(dock.locator('[data-part="answers"] .ab')).to_be_hidden()
     dock.get_by_role("button", name="Unfold").click()
     expect(dock.locator('[data-part="answers"] .ab')).to_be_visible()
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_an_ended_name_keeps_its_answers_with_no_message_box_held_mail_or_round(full_shell, ui_contexts,
+def test_an_ended_name_keeps_its_answers_with_no_message_box_held_mail_or_round(full_shell, ui_contexts, ui_times,
                                                                                 ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     stubs = Around(page)
     bound(stubs)
     stubs.spans = [{"qualified": NAME, "from": T["ask"] - 60, "until": T["end"] + 30}]
@@ -484,12 +494,13 @@ def test_an_ended_name_keeps_its_answers_with_no_message_box_held_mail_or_round(
     expect(top.locator('[data-line="senders"]')).to_have_count(0)
     expect(top.locator('[data-line="round"]')).to_have_count(0)
     expect(top.locator('[data-line="now"]')).to_have_text(re.compile(r"1 question open, not blocking$"))
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
 
 
-def test_a_small_install_has_the_activity_line_of_its_own_kinds_and_none_of_the_rest(small_shell, ui_contexts,
+def test_a_small_install_has_the_activity_line_of_its_own_kinds_and_none_of_the_rest(small_shell, ui_contexts, ui_times,
                                                                                      ui_width_check):
-    page = ui_contexts(small_shell).pages[0]
+    page = ui_times.context(small_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     open_thread(page)
@@ -508,13 +519,15 @@ def test_a_small_install_has_the_activity_line_of_its_own_kinds_and_none_of_the_
     expect(page.locator(PANEL).locator('li[data-kind="bg"]')).to_have_count(0)
     expect(page.locator(PANEL).locator('li[data-kind="hook"]')).to_have_count(2)
     assert chips(page) == ["Hooks 2 minimal", "Background 1 hidden"]
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(top.locator('[data-part="activity"]')).to_be_visible()
     # Opened at 390 px, the row starts closed.
-    narrow = ui_contexts(small_shell).pages[0]
+    narrow = ui_times.context(small_shell).pages[0]
     open_thread(narrow, {"width": PHONE, "height": 844})
     expect(head(narrow).locator('[data-part="activity"] .kchip')).to_have_count(2)
     expect(levels(narrow)).to_have_count(0)
     head(narrow).locator('.kchip[data-kind="bg"]').click()
     expect(levels(narrow).locator(".lvrow")).to_have_count(2)
+    ui_times.check(narrow.locator(PANEL))
     ui_width_check(narrow, width=PHONE)

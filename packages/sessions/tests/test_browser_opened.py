@@ -167,8 +167,9 @@ def test_an_opened_row_shows_every_piece_and_is_read_only_once_opened(seeded, ui
     expect(opened(one)).to_have_count(0)
 
 
-def test_a_piece_whose_fact_was_not_read_is_not_drawn(seeded, ui_page):
-    view = open_list(ui_page)
+def test_a_piece_whose_fact_was_not_read_is_not_drawn(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    view = open_list(page)
     # No folder, no typed message, no reply, no subagents, no model: the session line and the foot.
     _, det = open_row(view, "claude", sid(3))
     expect(det.locator('[data-line="session"]')).to_have_text(re.compile(r"^Session\s*claude\s*· (?:today|yesterday) .+ to .+$"))
@@ -184,10 +185,12 @@ def test_a_piece_whose_fact_was_not_read_is_not_drawn(seeded, ui_page):
     expect(det.locator('[data-line="reply"]')).to_have_count(0)
     expect(det.locator('[data-line="subagents"]')).to_have_count(0)
     expect(det.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {sid(4)}")
+    ui_times.check(page)
 
 
-def test_a_one_line_row_opens_to_its_reply_its_session_line_and_its_command(seeded, ui_page):
-    view = open_list(ui_page)
+def test_a_one_line_row_opens_to_its_reply_its_session_line_and_its_command(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    view = open_list(page)
     one = row(view, "claude", sid(2))
     expect(one.locator(".l2")).to_be_hidden()
     expect(one.locator('[slot="acts"]')).to_have_count(0)
@@ -197,6 +200,7 @@ def test_a_one_line_row_opens_to_its_reply_its_session_line_and_its_command(seed
     expect(det.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {sid(2)}")
     expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     expect(one.locator('[slot="acts"]')).to_have_count(0)
+    ui_times.check(page)
 
 
 def test_a_codex_sessions_subagent_is_listed(seeded, ui_shell, ui_contexts, ui_times):
@@ -210,10 +214,10 @@ def test_a_codex_sessions_subagent_is_listed(seeded, ui_shell, ui_contexts, ui_t
     ui_times.check(det)
 
 
-def test_each_harness_has_its_own_resume_command_and_copy_copies_it(seeded, ui_contexts, ui_browser):
+def test_each_harness_has_its_own_resume_command_and_copy_copies_it(seeded, ui_contexts, ui_times, ui_browser):
     if ui_browser.browser_type.name != "chromium":
         pytest.skip("only Chromium grants a test the clipboard")
-    page = ui_contexts(permissions=["clipboard-read", "clipboard-write"]).pages[0]
+    page = ui_times.context(permissions=["clipboard-read", "clipboard-write"]).pages[0]
     view = open_list(page)
     opencode = view.locator('moxi-ui-row[data-key^="opencode/"]')
     expect(opencode).to_have_count(1)
@@ -242,28 +246,32 @@ def test_each_harness_has_its_own_resume_command_and_copy_copies_it(seeded, ui_c
     expect(det.locator('[data-action="copy-resume"]')).to_have_text("Copy")
     # `Copied` gives way to the act again.
     expect(det.locator('[data-action="copy-id"]')).to_have_text("Copy id")
+    ui_times.check(page)
 
 
-def test_read_the_transcript_goes_to_the_sessions_view_and_back_returns_to_the_list(seeded, ui_page):
-    view = open_list(ui_page)
+def test_read_the_transcript_goes_to_the_sessions_view_and_back_returns_to_the_list(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    view = open_list(page)
     _, det = open_row(view, "claude", sid(1))
     det.get_by_role("link", name="Open", exact=True).click()
-    expect(ui_page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
-    panel = ui_page.locator("#moxi-panel > moxi-sessions-page")
+    expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
+    panel = page.locator("#moxi-panel > moxi-sessions-page")
     expect(panel.locator("moxi-sessions-list")).to_have_count(0)
     expect(panel).to_contain_text(PROMPT)
     expect(panel).to_contain_text(REPLY)
-    ui_page.go_back()
-    expect(ui_page).to_have_url(re.compile(r"/m/sessions/$"))
-    expect(count_line(ui_page.locator("#moxi-panel > moxi-sessions-page moxi-sessions-list"))).to_have_text(
+    page.go_back()
+    expect(page).to_have_url(re.compile(r"/m/sessions/$"))
+    expect(count_line(page.locator("#moxi-panel > moxi-sessions-page moxi-sessions-list"))).to_have_text(
         f"{ALL} sessions")
+    ui_times.check(page)
 
 
-def test_an_opened_row_says_it_is_reading_and_says_why_when_the_read_fails(seeded, ui_page):
-    view = open_list(ui_page)
+def test_an_opened_row_says_it_is_reading_and_says_why_when_the_read_fails(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    view = open_list(page)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     held = []
-    ui_page.route(SESSION_API, lambda route: held.append(route))
+    page.route(SESSION_API, lambda route: held.append(route))
     one = row(view, "claude", sid(1))
     one.get_by_role("button", name="Open").click()
     det = opened(one)
@@ -271,28 +279,30 @@ def test_an_opened_row_says_it_is_reading_and_says_why_when_the_read_fails(seede
     expect(det.locator(".r")).to_have_count(0)
     expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     expect(det.get_by_role("button", name="Copy id")).to_be_visible()
-    expect(ui_page.get_by_text("Reading the session…")).to_have_count(1)
+    expect(page.get_by_text("Reading the session…")).to_have_count(1)
     assert len(held) == 1
     held[0].fulfill(status=500, content_type="application/json", body="{}")
     expect(det.get_by_role("status")).to_have_text("Moxi couldn't read the session: sessions' page server answered 500")
     expect(det.locator(".r")).to_have_count(0)
     expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     # Closed and opened again, the session is asked for again.
-    ui_page.unroute(SESSION_API)
+    page.unroute(SESSION_API)
     one.get_by_role("button", name="Close").click()
     one.get_by_role("button", name="Open").click()
     expect(opened(one).locator('[data-line="reply"]')).to_contain_text(REPLY)
     expect(opened(one).get_by_role("status")).to_have_count(0)
+    ui_times.check(page)
 
 
-def test_an_opened_row_is_read_again_only_when_the_list_shows_its_session_changed(seeded, ui_page, ui_shell):
-    view = open_list(ui_page)
+def test_an_opened_row_is_read_again_only_when_the_list_shows_its_session_changed(seeded, ui_contexts, ui_times, ui_shell):
+    page = ui_times.context().pages[0]
+    view = open_list(page)
     one, det = open_row(view, "claude", sid(1))
     open_row(view, "claude", sid(2))
-    reads = session_reads(ui_page)
+    reads = session_reads(page)
     again = "document.dispatchEvent(new Event('visibilitychange'))"
-    with ui_page.expect_response(re.compile(r"/api/list")):
-        ui_page.evaluate(again)
+    with page.expect_response(re.compile(r"/api/list")):
+        page.evaluate(again)
     expect(det.locator('[data-line="reply"]')).to_contain_text(REPLY)
     assert reads == []
 
@@ -301,44 +311,49 @@ def test_an_opened_row_is_read_again_only_when_the_list_shows_its_session_change
     try:
         full(root, time.time() - 5, reply="A newer reply.")
         # The page server reuses a listing for two seconds.
-        ui_page.wait_for_timeout(2100)
-        ui_page.evaluate(again)
+        page.wait_for_timeout(2100)
+        page.evaluate(again)
         expect(det.locator('[data-line="reply"]')).to_contain_text("A newer reply.")
         expect(one).to_have_attribute("open", "")
         assert len(reads) == 1 and f"session={sid(1)}" in reads[0]
     finally:
         full(root, was)
         time.sleep(2.1)
+    ui_times.check(page)
 
 
-def test_an_opened_row_fits_a_phone(seeded, ui_page, ui_width_check):
-    ui_width_check(ui_page, module="sessions")
-    view = ui_page.locator("#moxi-panel > moxi-sessions-page moxi-sessions-list")
+def test_an_opened_row_fits_a_phone(seeded, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context().pages[0]
+    ui_width_check(page, module="sessions")
+    view = page.locator("#moxi-panel > moxi-sessions-page moxi-sessions-list")
     for harness, session in (("claude", sid(1)), ("claude", sid(3)), ("codex", tid(1))):
         _, det = open_row(view, harness, session)
         expect(det.get_by_role("link", name="Open", exact=True)).to_be_visible()
     expect(opened(row(view, "claude", sid(1))).locator('[data-line="resume"] code')).to_be_visible()
-    ui_width_check(ui_page)
+    ui_width_check(page)
+    ui_times.check(page)
 
 
-def test_a_row_is_opened_read_and_left_for_its_transcript_by_keyboard(seeded, ui_page):
-    view = open_list(ui_page)
+def test_a_row_is_opened_read_and_left_for_its_transcript_by_keyboard(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    view = open_list(page)
     one = row(view, "claude", sid(1))
     line = one.get_by_role("button", name=re.compile(r"^proj-a · started (?:today|yesterday) "))
     line.focus()
-    ui_page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
     det = opened(one)
     expect(det.locator('[data-line="session"]')).to_be_visible()
     expect(line).to_have_attribute("aria-expanded", "true")
     # From the line: the row's act, then what the opened row offers, in the order drawn.
     for name in ("Close", "Copy", "Open", "Copy id"):
-        ui_page.keyboard.press("Tab")
+        page.keyboard.press("Tab")
         focused = one.get_by_role("link" if name == "Open" else "button", name=name, exact=True)
         expect(focused).to_be_focused()
         ring = focused.evaluate("el => { const s = getComputedStyle(el); return [el.matches(':focus-visible'),"
                                 " s.outlineStyle, s.outlineWidth]; }")
         assert ring == [True, "solid", "2px"]
-    ui_page.keyboard.press("Shift+Tab")
-    ui_page.keyboard.press("Enter")
-    expect(ui_page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
-    expect(ui_page.locator("#moxi-panel > moxi-sessions-page")).to_contain_text(REPLY)
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
+    expect(page.locator("#moxi-panel > moxi-sessions-page")).to_contain_text(REPLY)
+    ui_times.check(page)
