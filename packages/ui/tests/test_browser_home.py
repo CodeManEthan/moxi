@@ -18,8 +18,6 @@ import time
 
 import pytest
 from moxi import modules
-from moxi_ui.checks import CHECKS_FILE
-from moxi_ui.testing.shell import TestShell
 from playwright.sync_api import expect
 
 import fixture_kit
@@ -86,13 +84,6 @@ def _expect_shown(page, keys: list[str]) -> None:
     assert _shown(page) == keys
 
 
-def _kept(home, run: dict) -> None:
-    """Write `run` as the doctor run the shell under `home` kept."""
-    state = TestShell(home).state_dir("ui")
-    state.mkdir(parents=True, exist_ok=True)
-    (state / CHECKS_FILE).write_text(json.dumps(run))
-
-
 def _others() -> list[str]:
     """Every installed module but ui. A shell that leaves them out shows Home as ui and
     the fixture make it, whatever else this environment holds: another module's main
@@ -119,13 +110,12 @@ def ui_contexts(ui_contexts):
 
 
 @pytest.fixture(scope="module")
-def kept_shell(ui_shells, fixture_site, tmp_path_factory):
+def kept_shell(ui_shells, fixture_site):
     """A shell over the fixture that kept a run with one failing check, one warning and
     one that passes, and runs no doctor. It leaves the other installed modules out too: a
     main piece of theirs could take the focus as it arrives, after a test gave it to a row."""
-    home = tmp_path_factory.mktemp("kept")
-    _kept(home, {"at": _now(), "rows": [PASS, WARN, FAIL], "error": None})
-    return ui_shells(home=home, site=[fixture_site], leave_out=_others())
+    return ui_shells(kept={"at": _now(), "rows": [PASS, WARN, FAIL]}, site=[fixture_site],
+                     leave_out=_others())
 
 
 # --- the spot and the rows ---------------------------------------------------------------
@@ -290,7 +280,7 @@ def test_a_bare_row_held_open_has_no_line_and_its_component_takes_the_full_width
     expect(_line(ui_page, ONE).locator(".fact")).to_have_text("two running")
 
 
-def test_a_row_whose_script_does_not_load_shows_nothing_and_stays_on_the_modules_view(ui_page):
+def test_a_row_whose_script_does_not_load_shows_nothing_and_stays_on_the_modules_page(ui_page):
     ui_page.route(re.compile(r"/m/fixture/.*row-two\.js"), lambda route: route.abort())
     ui_page.reload()
     home = _home(ui_page)
@@ -298,9 +288,9 @@ def test_a_row_whose_script_does_not_load_shows_nothing_and_stays_on_the_modules
     _expect_shown(ui_page, [ONE, HEALTH])
     expect(home.locator("moxi-fixture-row-two")).to_have_count(0)
     expect(home.get_by_text("could not")).to_have_count(0)
-    ui_page.goto("/m/ui/modules")
-    card = ui_page.locator("#moxi-panel > moxi-ui-page .card[data-module=fixture]")
-    expect(card).to_contain_text("Fixture two")
+    ui_page.goto("/m/ui/modules/fixture")
+    row = ui_page.locator("#moxi-panel moxi-ui-modules [data-module=fixture]")
+    expect(row.locator("[data-line=Components]")).to_contain_text("Fixture two")
 
 
 def test_a_main_piece_takes_the_spot_in_place_of_the_sentence(ui_shells, ui_contexts,
@@ -316,9 +306,9 @@ def test_a_main_piece_takes_the_spot_in_place_of_the_sentence(ui_shells, ui_cont
     _say(page, "row-one", {"parts": [{"text": "waits"}], "needs": 20})
     _expect_shown(page, [ONE, HEALTH])
     expect(piece).to_be_visible()
-    # The modules view places blocks only, not the piece and not the rows.
-    page.goto("/m/ui/modules")
-    blocks = page.locator("#moxi-panel > moxi-ui-page #home section[data-block]")
+    # The Modules page's Components `Show` places blocks only, not the piece and not the rows.
+    page.goto("/m/ui/modules/fixture/components")
+    blocks = page.locator("#moxi-panel moxi-ui-modules .blocks section[data-block]")
     expect(blocks.and_(page.locator("[data-block='fixture.block']"))).to_be_visible()
     named = blocks.evaluate_all("all => all.map((one) => one.dataset.block)")
     assert not {"fixture.main", "fixture.row-one", "fixture.row-two", "ui.health"} & set(named)
@@ -464,11 +454,8 @@ def test_under_1100_px_of_window_a_side_panel_moves_nothing(main_shell, ui_conte
     _expect_centre(page, 1099 / 2)
 
 
-def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(ui_shells, ui_contexts,
-                                                                    tmp_path_factory):
-    home_dir = tmp_path_factory.mktemp("small")
-    _kept(home_dir, {"at": _now(), "rows": [PASS], "error": None})
-    page = ui_contexts(ui_shells(home=home_dir, leave_out=_others())).pages[0]
+def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(ui_shells, ui_contexts):
+    page = ui_contexts(ui_shells(kept={"at": _now(), "rows": [PASS]}, leave_out=_others())).pages[0]
     home = _home(page)
     expect(home.get_by_text(SENTENCE)).to_be_visible()
     _expect_shown(page, [HEALTH])
@@ -481,7 +468,7 @@ def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(ui_shells, u
     expect(page.locator("#moxi-pages a")).to_have_text(["Home", "Modules"])
     page.keyboard.press("Escape")
     home.get_by_role("link", name=re.compile("Health")).click()
-    expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=ui]")).to_be_visible()
+    expect(page.locator("#moxi-panel moxi-ui-modules [data-module=ui]")).to_be_visible()
     assert page.url.endswith("/m/ui/modules")
 
 
@@ -522,7 +509,7 @@ def test_health_says_what_fails_and_opens_to_only_the_failing_and_warning_checks
     expect(foot).to_contain_text(re.compile(r"checked \d\d?:\d\d"))
     expect(foot.get_by_role("button", name="Check again")).to_be_visible()
     foot.get_by_role("link", name="All checks on Modules").click()
-    expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=ui]")).to_be_visible()
+    expect(page.locator("#moxi-panel moxi-ui-modules [data-module=ui]")).to_be_visible()
     assert page.url.endswith("/m/ui/modules")
 
 
@@ -612,11 +599,9 @@ _SHOW = """(hidden) => {
 
 
 def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_new_one(
-        ui_shells, ui_contexts, fixture_site, tmp_path_factory):
-    home_dir = tmp_path_factory.mktemp("old")
+        ui_shells, ui_contexts, fixture_site):
     old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
-    _kept(home_dir, {"at": old, "rows": [PASS], "error": None})
-    shell = ui_shells(home=home_dir, site=[fixture_site], checks=True)
+    shell = ui_shells(kept={"at": old, "rows": [PASS]}, site=[fixture_site], checks=True)
     fixture_kit.fail_check(shell)
     context = ui_contexts(shell, sign_in=False)
     # The read Health makes when it is placed does not arrive, so the old run stays kept.
@@ -645,12 +630,10 @@ def test_health_asks_again_when_the_document_is_shown_and_an_old_run_starts_a_ne
     assert status == 200 and kept["at"] == answer["at"] and kept["running"] is False
 
 
-def test_a_run_that_could_not_run_says_why_and_offers_check_again(ui_shells, ui_contexts,
-                                                                  tmp_path_factory):
-    home_dir = tmp_path_factory.mktemp("failed")
+def test_a_run_that_could_not_run_says_why_and_offers_check_again(ui_shells, ui_contexts):
     why = "the doctor gave no answer within 60 s"
-    _kept(home_dir, {"at": _now(), "rows": [], "error": why})
-    page = ui_contexts(ui_shells(home=home_dir, leave_out=_others())).pages[0]
+    page = ui_contexts(ui_shells(kept={"at": _now(), "rows": [], "error": why},
+                                 leave_out=_others())).pages[0]
     home = _home(page)
     row = home.get_by_role("button", name=re.compile("Health"))
     expect(row.locator(".fact")).to_have_text(f"The checks could not run · {why}")

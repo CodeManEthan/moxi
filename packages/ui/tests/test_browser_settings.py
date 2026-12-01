@@ -11,7 +11,7 @@ More's words, a sentence for a key another page edits, a change that can hurt co
 gone back from; a value changed behind the page, and a change held while the shell sends the
 modules again; ui's Phone group on a gateway-mode shell, with its phones, Activity, a revoke,
 the pairing code a phone redeems, a stale phone, Phone access read-only, and no Gateway
-section left in the modules view; the small install; each width and theme, with no heading
+section on the Modules page; the small install; each width and theme, with no heading
 and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
 with catalog rows; and the core's zone and clock, saved here, on the shell's root, a page's
 time, the gateway's document and the offline page."""
@@ -965,9 +965,9 @@ def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_o
         assert status == 200 and state["installed"] and state["switch"] and state["on"], state
         assert state["exposure"] == "internet", state
         page = ui_contexts(shell).pages[0]
-        # The modules view holds no Gateway section: pairing is on Settings › ui.
-        page.goto("/m/ui/modules")
-        expect(page.locator("#moxi-panel moxi-ui-page .card[data-module=ui]")).to_be_visible()
+        # The Modules page holds no Gateway section: pairing is on Settings › ui.
+        page.goto("/m/ui/modules/ui")
+        expect(page.locator("#moxi-panel moxi-ui-modules [data-module=ui] [data-part=opened]")).to_be_visible()
         expect(page.locator("moxi-ui-gateway")).to_have_count(0)
         view = _settings(page, "settings/ui")
         pane = view.locator("[data-part=pane][data-module=ui]")

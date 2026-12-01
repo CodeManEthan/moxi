@@ -13,8 +13,8 @@ import roster_kit
 from roster_kit import holding, put_clock, wait_for
 from test_reply_enforcement import REVIEWER, R
 
-#: The shell's modules view, which places the roster block.
-MODULES = "/m/ui/modules"
+#: The Modules page with comms' row open and its blocks shown, the roster among them.
+MODULES = "/m/ui/modules/comms/components"
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),

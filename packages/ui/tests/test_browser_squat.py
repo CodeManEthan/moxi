@@ -123,7 +123,7 @@ def test_a_full_jar_still_signs_in_and_the_sign_in_clears_the_cached_page_and_st
     expect(page).not_to_have_title("squatter cached")
     # The full jar rides on every request, and the routes still answer.
     page.goto("/m/ui/modules")
-    expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=fixture]")).to_be_visible()
+    expect(page.locator("#moxi-panel moxi-ui-modules [data-module=fixture]")).to_be_visible()
     if not cached:
         pytest.skip("the sign-in completed with the full jar and cleared the storage, but this "
                     "WebKit fetched the year-cached page again before the sign-in, so the "

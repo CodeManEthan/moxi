@@ -1,4 +1,9 @@
-"""The modules view in a browser: a late page servers list moves nothing already drawn.
+"""The Modules page in a browser: what a late fact or a late block may move.
+
+ui's opened row draws its lines in one step once `ui.servers`' first value is in, so nothing
+drawn above it moves when the servers come. A `Show`'s blocks are placed out of sight in an
+area held at least a screen tall and shown together once they are in, so nothing a person
+could press moves under a late block.
 
 The test shell serves `ui` and the `fixture` module (tests/conftest.py)."""
 
@@ -7,9 +12,23 @@ from __future__ import annotations
 import re
 
 import pytest
+from moxi_dev.testing import wait_for
+from moxi_ui.testing import WAIT_S
+from moxi_ui.testing.browser import settled
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
+
+#: The page's element, under the shell's panel.
+PAGE = "#moxi-panel moxi-ui-modules"
+#: The fixture's block script, which a test holds to make its block late.
+BLOCK_JS = re.compile(r"/m/fixture/[^?]*block\.js(\?.*)?$")
+#: How long after the press a test lets the held block's script go.
+RELEASE_MS = 500
+#: The hold's cap: the area lets go by then whatever is still out.
+CAP_MS = 3000
+#: The widths each test runs at: the desk's, and a phone's.
+WIDTHS = pytest.mark.parametrize("width", [1280, 400], ids=["desk", "phone"])
 
 # Holds back every `ui.servers` event the push stream brings, keeping the last one, until
 # `releaseServers()` passes it on.
@@ -59,62 +78,161 @@ _HOLD_SERVERS = """(() => {
   };
 })()"""
 
-# The page box of every block, card, heading, line, link and button on the modules view,
-# through each placed block's shadow root, leaving out the page servers block; and whether
-# those boxes have held still for half a second.
+# `pressables()`: the page box of every link and button on the screen, through shadow
+# roots, keyed by the module row it is in, its tag and its name (a count after a name met
+# twice). `still()`: whether those boxes have held still for half a second. `watchHold()`:
+# notes `pressedAt` at a press of `Show` and `letGoAt` when the held area lets go.
 _BOXES = """(() => {
-  const boxes = window.modulesBoxes = () => {
-    const out = [];
+  const page = () => document.querySelector("#moxi-panel > moxi-ui-page")?.shadowRoot
+    ?.querySelector("moxi-ui-modules") ?? null;
+  const rowOf = (el) => {
+    for (let at = el; at; at = at.parentElement ?? at.getRootNode().host) {
+      if (at.dataset?.module) return at.dataset.module;
+    }
+    return "";
+  };
+  const boxes = window.pressables = () => {
+    const out = {};
     const walk = (root) => {
       for (const el of root.querySelectorAll("*")) {
-        if (el.closest("[data-block='ui.servers']")) continue;
-        if (el.matches("section, .card, h1, h2, h3, p, a, button, li")) {
+        if (el.matches("a, button")) {
           const box = el.getBoundingClientRect();
-          out.push([`${el.tagName.toLowerCase()} ${el.textContent.trim().slice(0, 40)}`,
-                    box.x + scrollX, box.y + scrollY, box.width, box.height]);
+          const shown = box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight
+            && getComputedStyle(el).visibility !== "hidden";
+          if (shown) {
+            const name = el.getAttribute("aria-label") ?? el.textContent.trim().slice(0, 40);
+            let key = `${rowOf(el)}|${el.tagName.toLowerCase()}|${name}`;
+            for (let n = 2; key in out; n += 1) key = `${key.replace(/#\\d+$/, "")}#${n}`;
+            out[key] = [box.x + scrollX, box.y + scrollY, box.width, box.height];
+          }
         }
         if (el.shadowRoot) walk(el.shadowRoot);
       }
     };
-    const view = document.querySelector("#moxi-panel > moxi-ui-page");
-    if (view?.shadowRoot) walk(view.shadowRoot);
+    if (page()?.shadowRoot) walk(page().shadowRoot);
     return out;
   };
   let last = "", since = 0;
-  window.modulesStill = () => {
-    const now = JSON.stringify(boxes().map((box) => box.slice(1)));
+  window.still = () => {
+    const now = JSON.stringify(boxes());
     if (now !== last) [last, since] = [now, performance.now()];
     return performance.now() - since > 500;
   };
+  window.watchHold = () => {
+    const root = page().shadowRoot;
+    window.pressedAt = null;
+    window.letGoAt = null;
+    root.addEventListener("click", (event) => {
+      if (event.composedPath()[0]?.dataset?.action === "show-components") window.pressedAt = performance.now();
+    }, true);
+    new MutationObserver(() => {
+      const area = root.querySelector(".blocks");
+      if (window.pressedAt !== null && window.letGoAt === null && area !== null && !area.hasAttribute("data-held")) {
+        window.letGoAt = performance.now();
+      }
+    }).observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-held"] });
+  };
 })()"""
 
-
-def _moved(before, after):
-    """The boxes in `after` not where `before` had them, to half a pixel."""
-    assert len(after) == len(before), (before, after)
-    return [(old, new) for old, new in zip(before, after)
-            if max(abs(a - b) for a, b in zip(old[1:], new[1:])) > 0.5]
+_FRAMES = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
 
 
-@pytest.mark.parametrize("width", [1280, 360], ids=["desk", "phone"])
-def test_a_late_servers_list_moves_nothing_already_drawn_on_the_modules_view(ui_page, width):
-    ui_page.set_viewport_size({"width": width, "height": 800})
+def _box(locator) -> list[float]:
+    """`locator`'s box on the page, as `pressables()` gives boxes: scrolling moves none."""
+    box = locator.bounding_box()
+    assert box is not None, locator
+    x, y = locator.page.evaluate("() => [scrollX, scrollY]")
+    return [box["x"] + x, box["y"] + y, box["width"], box["height"]]
+
+
+def _moved(before: dict, after: dict) -> list:
+    """Each key of `before` that `after` lacks or holds more than half a pixel away."""
+    return [(key, box, after.get(key)) for key, box in before.items()
+            if key not in after or max(abs(a - b) for a, b in zip(box, after[key])) > 0.5]
+
+
+def _still(page) -> None:
+    page.wait_for_function("() => window.still()", polling="raf")
+
+
+def _open(page, width: int, path: str) -> None:
+    page.set_viewport_size({"width": width, "height": 800})
+    page.add_init_script(_BOXES)
+    page.goto(path)
+
+
+@WIDTHS
+def test_uis_opened_row_draws_in_one_step_when_the_servers_come_and_moves_nothing_above(
+        ui_shell, ui_page, width):
+    # A read starts the fixture's page server, so the servers have a row to list.
+    assert ui_shell.session().get("/m/fixture/api/summary")[0] == 200
     ui_page.add_init_script(_HOLD_SERVERS)
-    ui_page.add_init_script(_BOXES)
-    ui_page.goto("/m/ui/modules")
-    view = ui_page.locator("#moxi-panel > moxi-ui-page")
-    servers = view.locator("[data-block='ui.servers'] moxi-ui-servers")
-    expect(servers).to_have_text("Waiting for the shell…")
-    expect(view.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(
-        re.compile(r"^Count: \d+$"))
-    expect(view.locator(".list .card[data-module='fixture']")).to_be_visible()
-    # The fixture block's read starts its page server, so the held value comes to list it.
-    ui_page.wait_for_function(
-        """() => (window.heldServers.frame ?? "").includes('"fixture"')""")
-    # Every other block draws its own data as it comes; the servers list is the one late.
-    ui_page.wait_for_function("() => window.modulesStill()", polling="raf")
-    before = ui_page.evaluate("() => window.modulesBoxes()")
+    _open(ui_page, width, "/m/ui/modules/ui")
+    row = ui_page.locator(f"{PAGE} .item[data-module=ui]")
+    opened = row.locator("[data-part=opened]")
+    expect(opened).to_have_attribute("data-waiting", "")
+    ui_page.wait_for_function("""() => (window.heldServers.frame ?? "").includes('"fixture"')""")
+    # ui's row may sit below the screen: bring it up, as a person would scroll to it.
+    row.locator("moxi-ui-row").scroll_into_view_if_needed()
+    _still(ui_page)
+    # While the servers are held, none of the opened row's lines is drawn.
+    for line in ("Servers", "Requires", "Used by"):
+        expect(row.locator(f"[data-line='{line}']")).to_have_count(0)
+    expect(row.locator("[data-part=foot]")).to_have_count(0)
+    top = _box(opened)[1]
+    before = {key: box for key, box in ui_page.evaluate("() => window.pressables()").items()
+              if box[1] + box[3] <= top}
+    assert any(key.startswith("ui|") for key in before), before
     assert ui_page.evaluate("() => window.releaseServers()")
-    expect(servers.locator("li[data-module='fixture']")).to_be_visible()
-    ui_page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    assert _moved(before, ui_page.evaluate("() => window.modulesBoxes()")) == []
+    # Then all of them at once.
+    expect(row.locator("[data-line=Servers]")).to_be_visible()
+    expect(opened).not_to_have_attribute("data-waiting", "")
+    expect(row.locator("[data-line='Used by']")).to_be_visible()
+    expect(row.locator("[data-part=foot]")).to_be_visible()
+    _still(ui_page)
+    assert _moved(before, ui_page.evaluate("() => window.pressables()")) == []
+
+
+@WIDTHS
+def test_a_late_block_moves_nothing_pressable_and_the_hold_lets_go_when_it_is_in(ui_page, width):
+    _open(ui_page, width, "/m/ui/modules/fixture")
+    row = ui_page.locator(f"{PAGE} .item[data-module=fixture]")
+    line = row.locator("[data-line=Components]")
+    expect(line).to_be_visible()
+    settled(ui_page)
+    _still(ui_page)
+    ui_page.evaluate("() => window.watchHold()")
+    top = _box(line)[1]
+    first = {key: box for key, box in ui_page.evaluate("() => window.pressables()").items()
+             if box[1] + box[3] <= top}
+    first_line = _box(line)
+    held = []
+    ui_page.route(BLOCK_JS, lambda route: held.append(route))
+    row.locator("[data-action=show-components]").click()
+    ui_page.evaluate(_FRAMES)
+    area = row.locator(".blocks")
+    expect(area).to_have_attribute("data-held", "")
+    after_press = ui_page.evaluate("() => window.pressables()")
+    wait_for(lambda: ui_page.wait_for_timeout(20) or held, WAIT_S,
+             what="the fixture block's script to be asked for")
+    ui_page.wait_for_function(f"() => performance.now() - window.pressedAt >= {RELEASE_MS}")
+    released = ui_page.evaluate("() => performance.now()")
+    held.pop(0).continue_()
+    ui_page.unroute(BLOCK_JS)
+    # The let-go comes once the block is in, well before the cap.
+    ui_page.wait_for_function("() => window.letGoAt !== null")
+    pressed, let_go = ui_page.evaluate("() => [window.pressedAt, window.letGoAt]")
+    assert released <= let_go < pressed + CAP_MS, (pressed, released, let_go)
+    block = area.locator("section[data-block='fixture.block']")
+    expect(block.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(
+        re.compile(r"^Count: \d+$"))
+    expect(block).to_be_visible()
+    settled(ui_page)
+    _still(ui_page)
+    now = ui_page.evaluate("() => window.pressables()")
+    assert _moved(after_press, now) == []
+    assert _moved(first, now) == []
+    assert _box(line) == first_line
+    # The held space is gone: the area is the block's own height.
+    expect(area).not_to_have_attribute("data-held", "")
+    assert _box(area)[3] < _box(block)[3] + 40

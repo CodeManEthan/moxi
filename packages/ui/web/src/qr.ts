@@ -1,6 +1,6 @@
 // A QR code encoder for the pairing URL: byte mode, error correction level M, the smallest
 // version from 1 to 40 that holds the text, and the mask with the lowest penalty. It needs
-// no document; the modules view draws its result as an SVG path.
+// no document; the Settings page draws its result as an SVG path.
 
 /** A QR code: `size` modules a side, `dark[y][x]` true for a dark module. */
 export interface QrCode {

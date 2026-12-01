@@ -48,6 +48,18 @@ def _servers_row(page, module="fixture"):
     return page.locator(f"#moxi-panel moxi-ui-servers li[data-module={module}]")
 
 
+def _servers(page) -> None:
+    """Open the Modules page at ui's row with its blocks shown, the servers block among
+    them, and take the fixture's `count` topic in the page, as the fixture's block does:
+    that starts the fixture's page server, and its stream comes back after a crash. The
+    last count it brings is `window.fixtureCount`."""
+    page.goto("/m/ui/modules/ui/components")
+    page.evaluate("""async () => {
+      const client = await import("/m/ui/client.js");
+      client.subscribe("fixture", "count", (value) => { window.fixtureCount = value.n; });
+    }""")
+
+
 def _hide(page, *, hidden=True):
     """Make the tab report itself hidden (or shown again), as switching tabs would."""
     page.evaluate("""(hidden) => {
@@ -82,8 +94,8 @@ def _in_thread(fn):
 
 def test_a_fixture_act_changes_its_topic_and_its_components_show_it(ui_shell, ui_page):
     n = _count(ui_shell)
-    ui_page.goto("/m/ui/modules")
-    block = ui_page.locator("#home moxi-fixture-block").get_by_test_id("count")
+    ui_page.goto("/m/ui/modules/fixture/components")
+    block = ui_page.locator("#moxi-panel moxi-ui-modules .blocks moxi-fixture-block").get_by_test_id("count")
     expect(block).to_have_text(f"Count: {n}")
     ui_page.goto("/m/fixture/")
     panel = _panel(ui_page)
@@ -99,6 +111,9 @@ def test_a_fixture_act_changes_its_topic_and_its_components_show_it(ui_shell, ui
     panel.get_by_role("button", name="Read").click()
     expect(panel.get_by_test_id("summary")).to_have_text(f"Summary: {n + 3} from afar")
     panel.get_by_role("button", name="Modules").click()
+    row = ui_page.locator("#moxi-panel moxi-ui-modules [data-module=fixture]")
+    row.locator("[data-action=open]").click()
+    row.locator("[data-action=show-components]").click()
     expect(block).to_have_text(f"Count: {n + 3}")
 
 
@@ -222,9 +237,9 @@ def test_the_servers_block_follows_a_running_server_a_crash_and_a_failed_start(
         ui_shells, fixture_site, ui_contexts):
     shell = ui_shells(site=[fixture_site])
     page = ui_contexts(shell).pages[0]
-    page.goto("/m/ui/modules")
+    _servers(page)
     row = _servers_row(page)
-    # The modules view's fixture block subscribes to a fixture topic, which starts its server.
+    # The page's fixture topic starts the fixture's server.
     expect(row.locator(".state")).to_have_text("running")
     expect(row).to_have_class("ok")
     expect(row).to_contain_text(re.compile(r"pid \d+, version 0\.1\.0, over (a private socket|TCP)"))
@@ -254,7 +269,7 @@ def test_the_servers_block_says_when_no_page_server_has_run(ui_shells, fixture_s
              if found.ok and found.page and found.name != "ui"]
     shell = ui_shells(site=[fixture_site], leave_out=["fixture", *paged])
     page = ui_contexts(shell).pages[0]
-    page.goto("/m/ui/modules")
+    page.goto("/m/ui/modules/ui/components")
     block = page.locator("#moxi-panel moxi-ui-servers")
     expect(block).to_contain_text("No page server has run since the shell started.")
 
@@ -288,7 +303,7 @@ def test_three_failed_starts_in_a_row_turn_the_servers_row_to_fail(ui_shells, fi
     shell = ui_shells(site=[fixture_site], failed_for=SHORT_WINDOW)
     fixture_kit.fail_start(shell)
     page = ui_contexts(shell).pages[0]
-    page.goto("/m/ui/modules")
+    _servers(page)
     row = _servers_row(page)
     session = shell.session()
     # The row shows each failed start only for the short window, between samples of the
@@ -312,7 +327,7 @@ def test_a_version_change_drains_the_server_and_the_next_request_starts_the_new_
     site = fixture_kit.install(tmp_path_factory.mktemp("drain-site"))
     shell = ui_shells(site=[site])
     page = ui_contexts(shell).pages[0]
-    page.goto("/m/ui/modules")
+    _servers(page)
     row = _servers_row(page)
     expect(row.locator(".state")).to_have_text("running")
     old = shell.wait_server("fixture", "running")
@@ -343,10 +358,10 @@ def test_a_version_change_drains_the_server_and_the_next_request_starts_the_new_
     assert new["pid"] == data["pid"]
     expect(row.locator(".state")).to_have_text("running")
     expect(row).to_contain_text("version 0.2.0")
-    card = page.locator("#moxi-panel > moxi-ui-page .card[data-module=fixture]")
-    expect(card).to_contain_text("0.2.0")
+    version = page.locator("#moxi-panel moxi-ui-modules [data-module=fixture] [data-line=version]")
+    expect(version).to_have_text("0.2.0")
     # The page's stream came back on the new server.
     n = _count(shell)
     shell.session().post("/m/fixture/api/add", {"by": 1})
-    expect(page.locator("#home moxi-fixture-block").get_by_test_id("count")).to_have_text(
-        f"Count: {n + 1}")
+    wait_for(lambda: page.evaluate("window.fixtureCount") == n + 1, PROC_WAIT_S,
+             what="the fixture's count over the new server's stream")

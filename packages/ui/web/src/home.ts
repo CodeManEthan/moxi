@@ -274,7 +274,7 @@ export class UiHome extends LitElement {
       return html`<button type="button" class="row" aria-expanded=${open ? "true" : "false"}
         @click=${() => this.#toggle(row)}>${cells}</button>`;
     }
-    // The shell's own rows lead to the modules view: its page at "" is this one.
+    // The shell's own rows lead to the Modules page: its page at "" is this one.
     const route = row.module === "ui" ? "modules" : "";
     if (mode === "held" || !components(row.module).some((comp) => comp.name === "page")) {
       return html`<div class="row">${cells}</div>`;

@@ -1,4 +1,4 @@
-"""The shell document in a browser: sign-in, the modules view, the top line, the band of
+"""The shell document in a browser: sign-in, the Modules page, the top line, the band of
 pages and panels, the contract check, a cookie with no key, the page policy, and the
 layout at 900 and 360 px.
 
@@ -22,6 +22,11 @@ DOCTOR_MS = 20_000
 
 def _modules(page):
     return page.locator("#moxi-panel > moxi-ui-page")
+
+
+def _row(page, name: str):
+    """`name`'s row on the Modules page."""
+    return _modules(page).locator(f"moxi-ui-modules .item[data-module={name}]")
 
 
 def _open_home(page) -> None:
@@ -110,36 +115,33 @@ def test_a_used_ticket_url_does_not_sign_in(ui_shell, ui_contexts):
     assert page.evaluate("localStorage.getItem('moxi-ui-key')") is None
 
 
-def test_the_modules_view_lists_ui_and_fixture_and_check_shows_doctor_rows(ui_page):
-    ui_page.goto("/m/ui/modules")
-    view = _modules(ui_page)
+def test_the_modules_page_lists_ui_and_fixture_and_check_fixture_shows_its_rows(ui_page):
+    ui_page.goto("/m/ui/modules/fixture")
     for name in ("ui", "fixture"):
-        card = view.locator(f".card[data-module={name}]")
-        expect(card.locator(".head .tag")).to_have_text("installed")
-    fixture = view.locator(".card[data-module=fixture]")
+        expect(_row(ui_page, name)).to_be_visible()
+    fixture = _row(ui_page, "fixture")
+    expect(fixture).to_have_attribute("data-open", "true")
     expect(fixture).to_contain_text("A page module the UI's tests install")
     # The component written for a later contract is listed with the upgrade it needs.
-    expect(fixture).to_contain_text("later")
-    expect(fixture).to_contain_text(re.compile("upgrade moxi-ui", re.I))
-    fixture.get_by_role("button", name="Check").click()
-    rows = fixture.locator("ul.rows > li")
-    expect(rows.first).to_be_visible(timeout=DOCTOR_MS)
-    tones = rows.evaluate_all("items => items.map((li) => li.className)")
-    assert tones and set(tones) <= {"ok", "off", "warn", "fail"}
-    order = {"fail": 0, "warn": 1, "off": 2, "ok": 3}
-    assert [order[t] for t in tones] == sorted(order[t] for t in tones), tones
-    expect(rows.first.locator("code").first).not_to_be_empty()
+    components = fixture.locator("[data-line=Components]")
+    expect(components).to_contain_text("later")
+    expect(components).to_contain_text(re.compile("upgrade moxi-ui", re.I))
+    fixture.locator("[data-action=check-one]").click()
+    expect(fixture.locator("[data-line=own]")).to_have_text("Checked on its own", timeout=DOCTOR_MS)
+    expect(fixture.locator("[data-line=own-error]")).to_have_count(0)
 
 
-def test_the_modules_view_holds_the_servers_block_and_the_fixture_block(ui_page):
-    ui_page.goto("/m/ui/modules")
-    view = _modules(ui_page)
-    expect(view.locator("#last section[data-block='ui.servers'] moxi-ui-servers")).to_be_attached()
-    expect(view.locator("#home section[data-block='ui.servers']")).to_have_count(0)
-    block = view.locator("#home section[data-block='fixture.block']")
-    expect(block.locator("h2")).to_have_text("Fixture count")
+def test_the_modules_page_places_the_servers_block_and_the_fixture_block(ui_page):
+    ui_page.goto("/m/ui/modules/fixture/components")
+    blocks = _row(ui_page, "fixture").locator(".blocks")
+    block = blocks.locator("section[data-block='fixture.block']")
+    expect(block.locator(".bt")).to_have_text("Fixture count")
     expect(block.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(
         re.compile(r"^Count: \d+$"))
+    expect(blocks.locator("section[data-block='ui.servers']")).to_have_count(0)
+    ui_page.goto("/m/ui/modules/ui/components")
+    servers = _row(ui_page, "ui").locator(".blocks section[data-block='ui.servers']")
+    expect(servers.locator("moxi-ui-servers")).to_be_attached()
 
 
 def test_the_band_opens_the_fixture_panel_in_the_same_document_and_back_returns(ui_shell, ui_page):
@@ -180,10 +182,10 @@ def test_the_band_opens_the_fixture_panel_in_the_same_document_and_back_returns(
     # panel below is the shell not showing the entry it went forward to.
     expect(ui_page).to_have_url(ui_shell.url + "/m/fixture/")
     expect(panel).to_be_attached()
-    # The modules view's own link uses navigate(), with no reload either.
+    # The Modules page's own link uses navigate(), with no reload either.
     panel.get_by_role("button", name="Modules").click()
-    _modules(ui_page).locator(".card[data-module=fixture]").get_by_role(
-        "link", name="Open its panel").click()
+    _row(ui_page, "fixture").locator("[data-action=open]").click()
+    _row(ui_page, "fixture").locator("[data-part=foot] a[href='/m/fixture/']").click()
     expect(panel).to_be_attached()
     assert ui_page.evaluate("window.__sameDocument") is True
 
@@ -230,7 +232,7 @@ def test_a_page_that_holds_is_asked_before_every_move_off_it(ui_shell, ui_page):
     # Go: the hold is released and the move asked last is made.
     ui_page.evaluate("window.__go()")
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/modules")
-    expect(_modules(ui_page).locator(".card[data-module=fixture]")).to_be_visible()
+    expect(_row(ui_page, "fixture")).to_be_visible()
     # Back from there finds the fixture's page at its own address, and the hold gone.
     ui_page.go_back()
     expect(ui_page).to_have_url(ui_shell.url + "/m/fixture/deep")
@@ -381,7 +383,9 @@ def test_the_top_line_names_the_page_on_every_route(ui_shell, ui_page):
     _pick(ui_page, "ui", "modules")
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/modules")
     shows("Modules", "Modules - Moxi", "Modules")
-    expect(_modules(ui_page).locator(".card[data-module=fixture]")).to_be_visible()
+    expect(_row(ui_page, "fixture")).to_be_visible()
+    ui_page.goto("/m/ui/modules/fixture/components")
+    shows("Modules", "Modules - Moxi", "Modules")
     _pick(ui_page, "fixture")
     shows("Fixture", "Fixture - Moxi", "Fixture")
     # On the settings no name in the band is current, and the top line hides its Settings.
@@ -412,17 +416,18 @@ def test_the_shells_own_views_carry_no_title_of_their_own(ui_page):
     expect(_modules(ui_page).locator("moxi-ui-home .rows")).to_be_visible()
     expect(_modules(ui_page).locator("h1")).to_have_count(0)
     ui_page.goto("/m/ui/modules")
-    expect(_modules(ui_page).locator(".card[data-module=ui]")).to_be_visible()
-    expect(_modules(ui_page).locator("h1")).to_have_count(0)
+    expect(_row(ui_page, "ui")).to_be_visible()
+    expect(_modules(ui_page).locator("h1, h2")).to_have_count(0)
     ui_page.goto("/m/ui/settings/ui")
     view = _modules(ui_page)
     expect(view.locator("moxi-ui-settings [data-part=foot]")).to_be_visible()
     expect(view.locator("h1, h2")).to_have_count(0)
-    # ui's settings link to the modules view, and the modules view to the settings.
+    # ui's settings link to the Modules page, and ui's row there to its settings.
     view.locator("moxi-ui-settings [data-part=foot]").get_by_role("link", name="Modules").click()
     expect(ui_page).to_have_url(re.compile(r"/m/ui/modules$"))
-    _modules(ui_page).get_by_role("link", name="Settings").click()
-    expect(ui_page).to_have_url(re.compile(r"/m/ui/settings$"))
+    _row(ui_page, "ui").locator("[data-action=open]").click()
+    _row(ui_page, "ui").get_by_role("link", name="Settings › ui").click()
+    expect(ui_page).to_have_url(re.compile(r"/m/ui/settings/ui$"))
 
 
 def test_a_module_that_is_not_installed_says_so(ui_shell, ui_page):
@@ -504,7 +509,9 @@ def test_the_pages_run_under_the_policy_with_no_violation_or_error(ui_shell, ui_
     expect(ui_page.locator("#moxi-reads")).to_be_hidden()
     expect(_modules(ui_page).locator("moxi-ui-home moxi-fixture-row-two")).to_be_attached()
     _pick(ui_page, "ui", "modules")
-    expect(_modules(ui_page).locator("#home moxi-fixture-block")).to_be_attached()
+    _row(ui_page, "fixture").locator("[data-action=open]").click()
+    _row(ui_page, "fixture").locator("[data-action=show-components]").click()
+    expect(_row(ui_page, "fixture").locator(".blocks moxi-fixture-block")).to_be_attached()
     _pick(ui_page, "fixture")
     expect(ui_page.locator("moxi-fixture-page moxi-fixture-tag")).to_have_text("on the page")
     ui_page.locator("#moxi-settings").click()

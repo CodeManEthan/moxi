@@ -23,6 +23,7 @@
 // changes), and `ui.servers` only while ui's row is open.
 
 import { css, html, LitElement, nothing } from "lit";
+import { repeat } from "lit/directives/repeat.js";
 import { api, gateway, navigate, setAddress, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { placeBlocks } from "./blocks.ts";
@@ -148,8 +149,10 @@ const STYLES = css`
   .det .pair { display: grid; grid-template-columns: minmax(6em, max-content) minmax(0, 1fr); gap: 0 14px; }
   .det .pair > :first-child { overflow-wrap: anywhere; }
   .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 84px; font-size: 13px; }
-  .det .blocks { display: grid; gap: 10px; padding: 6px 0 0; }
-  .det .blocks[data-held] > section { visibility: hidden; }
+  .det .blocks { padding: 6px 0 0; }
+  .det .blocks .placed { display: grid; gap: 10px; }
+  .det .blocks[data-held] { min-height: 100vh; }
+  .det .blocks[data-held] .placed { visibility: hidden; }
   .det .blocks .bt { color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; margin-bottom: 4px; }
   .det .blocks p.reading { color: var(--moxi-text-dim); }
   .add { padding: 5px 0; }
@@ -466,7 +469,9 @@ export class ModulesPage extends LitElement {
   protected updated(): void {
     const showing = this.showing;
     if (showing === null || showing.placed) return;
-    const area = this.renderRoot.querySelector<HTMLElement>(".blocks");
+    // The blocks go in an element of their own: the `Reading…` part beside it is Lit's, and
+    // what Lit draws there never reaches past it.
+    const area = this.renderRoot.querySelector<HTMLElement>(".blocks > .placed");
     if (area === null) return;
     showing.placed = true;
     const blocks = componentsView(showing.module, this.value)?.blocks ?? [];
@@ -537,6 +542,8 @@ export class ModulesPage extends LitElement {
     </div>`;
   }
 
+  /** Installed's rows, keyed by name: a row that a new verdict moves keeps its element, so
+   * its opened lines and the blocks a `Show` placed in it stay. */
   #installed() {
     const value = this.value as ModulesValue;
     const rows = installedRows(value, this.checks);
@@ -544,7 +551,7 @@ export class ModulesPage extends LitElement {
         data-line="count">${installedCount(value)}</small></div><div class="gl">
       ${value.error ? html`<p class="state" data-line="error">${value.error}</p>` : nothing}
       ${rows.length === 0 ? html`<p class="state">No module is listed.</p>` : nothing}
-      ${rows.map((row) => this.#row(row))}
+      ${repeat(rows, (row) => row.name, (row) => this.#row(row))}
     </div></section>`;
   }
 
@@ -647,9 +654,8 @@ export class ModulesPage extends LitElement {
           @click=${() => this.#toggleShown("components")}>${showing !== null ? "Hide" : "Show"}</button>` : nothing}</div>
         ${comps.refused.map((text) => html`<p class="d">${text}</p>`)}
       </div></div>
-      ${showing !== null ? html`<div class="blocks" ?data-held=${held}
-          style=${held ? "min-height: 100vh" : ""}>${held && showing.waited.waitedMs() >= READING_AFTER_MS
-          ? html`<p class="reading" data-line="reading">Reading…</p>` : nothing}</div>` : nothing}`;
+      ${showing !== null ? html`<div class="blocks" ?data-held=${held}>${held && showing.waited.waitedMs() >= READING_AFTER_MS
+          ? html`<p class="reading" data-line="reading">Reading…</p>` : nothing}<div class="placed"></div></div>` : nothing}`;
   }
 
   #couldAdd() {

@@ -30,7 +30,7 @@ export interface ComponentInfo {
     /** Whether the shell's own views may place it. */
     home: boolean;
     /** Where Home places a `home` block: its one main spot or a row under it. Null for a
-     * block of the modules view and for a component that is no home block. */
+     * block placed on the Modules page and for a component that is no home block. */
     home_as: "main" | "row" | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;

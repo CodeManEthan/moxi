@@ -200,8 +200,7 @@ export function ownHolds(own: OwnCheck | null, checks: Checks | null): boolean {
   return own !== null && !own.busy && own.at === (checks?.at ?? null);
 }
 
-/** What the page says when `GET /api/doctor` got no 200, as the modules view always said
- * it. */
+/** What the page says when `GET /api/doctor` got no 200. */
 export function doctorFailure(status: number, data: unknown): string {
   if (status === 0) return "No answer from the shell, so the doctor could not be read.";
   if (status === 403) return "This browser is signed out.";

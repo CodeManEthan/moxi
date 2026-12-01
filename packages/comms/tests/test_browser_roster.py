@@ -1,4 +1,4 @@
-"""comms' roster in a browser, placed by the shell's modules view, through a real shell that
+"""comms' roster in a browser, placed by the Modules page's Show, through a real shell that
 starts comms' and cache's real page servers, comms' asking the rig's daemon: the contract
 check of the roster and of the page, the rows and the states, cache's chip on each live
 row, push updates, every failure state, and the 360 px width check.
@@ -38,8 +38,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 HELP = "An identity is a name only one session can hold at a time."
 OFFLINE = "The comms daemon isn't answering. moxi doctor comms says why."
 FAILED = "Can't reach the comms panel's server."
-#: The shell's modules view, which places the roster block.
-MODULES = "/m/ui/modules"
+#: The Modules page with comms' row open and its blocks shown, the roster among them.
+MODULES = "/m/ui/modules/comms/components"
 #: The shell's Home.
 HOME = "/m/ui/"
 

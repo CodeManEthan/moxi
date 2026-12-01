@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ago, doctorRows, failurePanel, homeBlocks, homeRows, mainPiece, moduleLines, moduleOrder, serverView, serverViews } from "../src/views.ts";
+import { ago, failurePanel, homeBlocks, homeRows, mainPiece, serverView, serverViews } from "../src/views.ts";
 
 const NOW = Date.parse("2026-10-30T12:00:00Z");
 
@@ -79,23 +79,17 @@ const mod = (name, extra = {}) => ({
   export_error: null, components: [], refused: [], ...extra,
 });
 
-test("the modules view: the shell first, present modules, then the rest", () => {
-  const order = moduleOrder([mod("zeta"), mod("broken", { state: "broken", reason: "no module" }), mod("alpha"), mod("ui")]);
-  assert.deepEqual(order.map((item) => item.name), ["ui", "alpha", "zeta", "broken"]);
-});
-
 const block = (name, extra = {}) => ({ name, title: name, doc: "", place: "block", home: true, contract: 1,
                                       home_as: null, order: null, ...extra });
 
-test("the modules view's blocks: those that ask for home and have no seat on Home, the shell's first", () => {
+test("a module's blocks: those that ask for home and have no seat on Home, by name", () => {
   const blocks = homeBlocks([
-    mod("fixture", { components: [block("page", { home: false, place: "page" }), block("today"),
+    mod("fixture", { components: [block("page", { home: false, place: "page" }), block("today"), block("later"),
                                   block("one", { place: "inline" }), block("line", { home_as: "row", order: 100 }),
                                   block("box", { home_as: "main", order: 10 })] }),
-    mod("ui", { components: [block("page", { home: false, place: "page" }), block("servers")] }),
     mod("gone", { state: "broken", components: [block("x")] }),
   ]);
-  assert.deepEqual(blocks.map((item) => `${item.module}.${item.name}`), ["ui.servers", "fixture.today"]);
+  assert.deepEqual(blocks.map((item) => `${item.module}.${item.name}`), ["fixture.later", "fixture.today"]);
 });
 
 test("Home's rows: present modules' row components by order, then module and name", () => {
@@ -123,27 +117,6 @@ test("the main piece: the lowest order among present modules, ties by module nam
   assert.deepEqual([piece.module, piece.name, piece.order], ["alpha", "box", 10]);
 });
 
-
-test("a module's lines name a failed export and each refused component with its reason", () => {
-  const lines = moduleLines(mod("fixture", {
-    export_error: "export exited 1", components: [{ name: "today", title: "Today" }],
-    refused: [{ name: "chip", reason: "it is written for contract 2, and this shell places contract 1; upgrade moxi-ui" }],
-  }));
-  assert.deepEqual(lines.map((line) => [line.tone, line.text]), [
-    ["fail", "Its page can't be served: export exited 1"],
-    [null, "Components: Today"],
-    ["warn", "chip is not shown: it is written for contract 2, and this shell places contract 1; upgrade moxi-ui"],
-  ]);
-});
-
-test("doctor rows: the worst first, an unknown state as warn", () => {
-  const rows = doctorRows([
-    { module: "ui", name: "shell", state: "ok", detail: "running", fix: null },
-    { module: "ui", name: "page:fixture", state: "fail", detail: "the last three starts failed", fix: null },
-    { module: "ui", name: "x", state: "odd", detail: "", fix: null },
-  ]);
-  assert.deepEqual(rows.map((item) => [item.name, item.tone]), [["page:fixture", "fail"], ["x", "warn"], ["shell", "ok"]]);
-});
 
 test("the error panel for a start that failed names the exit and the log", () => {
   const panel = failurePanel("fixture", 502, { error: "start", module: "fixture", exit: 3, log: "/state/ui/log/shell.log" });

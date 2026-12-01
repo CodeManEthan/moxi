@@ -1,4 +1,4 @@
-// The words the modules view, the servers block and the shell's error panel show, worked
+// The words for a module of `ui.modules`, the servers block and the shell's error panel, worked
 // out with no DOM so the tests can read them. Every line here is put into the page as
 // text, never as HTML.
 
@@ -138,7 +138,7 @@ export function serverViews(value: unknown, now: number): ServerView[] {
     .map((row) => serverView(row, now));
 }
 
-/** One module of the topic `ui.modules`, as the modules view reads it. */
+/** One module of the topic `ui.modules`, as the shell reads it. */
 export interface ModuleView {
   name: string;
   state: string;
@@ -160,40 +160,12 @@ export interface ModuleView {
   has_settings: boolean;
 }
 
-/** A module's state in words, with its tone. */
-export function moduleState(mod: ModuleView): { tone: Tone; text: string } {
-  if (mod.state === "present") return { tone: "ok", text: "installed" };
-  return { tone: "fail", text: mod.reason ? `${mod.state}: ${mod.reason}` : mod.state };
-}
-
-/** What the modules view says of a module's page and components, one line each. */
-export function moduleLines(mod: ModuleView): Array<{ tone: Tone | null; text: string }> {
-  const lines: Array<{ tone: Tone | null; text: string }> = [];
-  if (mod.page && mod.export_error) {
-    lines.push({ tone: "fail", text: `Its page can't be served: ${mod.export_error}` });
-  } else if (mod.page && !mod.mounted && mod.state === "present") {
-    lines.push({ tone: "warn", text: "Its page is not mounted yet." });
-  }
-  const placed = mod.components.map((comp) => comp.title || comp.name);
-  if (placed.length) lines.push({ tone: null, text: `Components: ${placed.join(", ")}` });
-  for (const item of mod.refused) {
-    lines.push({ tone: "warn", text: `${item.name} is not shown: ${item.reason}` });
-  }
-  return lines;
-}
-
-/** The modules view's list: present modules first, the shell's own first of those. */
-export function moduleOrder(modules: readonly ModuleView[]): ModuleView[] {
-  const rank = (mod: ModuleView): number => (mod.name === "ui" ? 0 : mod.state === "present" ? 1 : 2);
-  return [...modules].sort((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-}
-
-/** The blocks the modules view places: each present module's `block` components that ask
- * for home and name no seat on Home (`home_as`), the shell's own first, then by module and
- * name. */
+/** The blocks a module's Components `Show` places on the Modules page: each present
+ * module's `block` components that ask for home and name no seat on Home (`home_as`), in
+ * the modules' order given, each module's by name. */
 export function homeBlocks(modules: readonly ModuleView[]): Array<{ module: string; name: string; title: string }> {
   const out: Array<{ module: string; name: string; title: string }> = [];
-  for (const mod of moduleOrder(modules)) {
+  for (const mod of modules) {
     if (mod.state !== "present") continue;
     for (const comp of [...mod.components].sort((a, b) => (a.name < b.name ? -1 : 1))) {
       if (comp.home && comp.place === "block" && !comp.home_as) out.push({ module: mod.name, name: comp.name, title: comp.title });
@@ -248,14 +220,6 @@ export interface DoctorRow {
   fix: string | null;
   /** The module the row is about when it was not installed, on an `off` row; else null. */
   needs?: string | null;
-}
-
-const ORDER: Record<string, number> = { fail: 0, warn: 1, off: 2, ok: 3 };
-
-/** The doctor's rows, the worst first; a state the view doesn't know reads as warn. */
-export function doctorRows(rows: readonly DoctorRow[]): Array<DoctorRow & { tone: Tone }> {
-  return rows.map((row) => ({ ...row, tone: (row.state in ORDER ? row.state : "warn") as Tone }))
-    .sort((a, b) => ORDER[a.tone] - ORDER[b.tone]);
 }
 
 /**

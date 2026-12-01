@@ -201,6 +201,17 @@ def test_a_left_out_module_is_not_in_the_snapshot(ui_shells, fixture_site):
     assert shell.session().get("/m/cache/")[0] == 404
 
 
+def test_a_kept_run_given_before_the_start_is_what_the_shell_answers(ui_shells, fixture_site):
+    row = {"module": "fixture", "name": "today", "state": "warn", "detail": "late"}
+    shell = ui_shells(site=[fixture_site], kept={"rows": [row], "at": "2026-01-02T03:04:05Z"})
+    status, kept = shell.session().get("/m/ui/api/checks")
+    assert status == 200 and kept["at"] == "2026-01-02T03:04:05Z" and kept["error"] is None
+    assert kept["rows"] == [{**row, "fix": None, "needs": None}] and not kept["running"]
+    status, now = ui_shells(site=[fixture_site], kept={"rows": [], "error": "no doctor"}).session().get(
+        "/m/ui/api/checks")
+    assert status == 200 and now["error"] == "no doctor" and now["at"] is not None
+
+
 @pytest.mark.browser
 @IN_PAGE
 def test_the_fixture_components_keep_the_contract_and_fit_a_phone(ui_page, ui_component_check,

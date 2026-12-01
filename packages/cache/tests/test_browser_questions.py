@@ -356,9 +356,11 @@ def test_the_small_install_holds_ui_cache_and_sessions_and_the_full_one_every_mo
     for name, shell in installs.items():
         page = ui_contexts(shell).pages[0]
         page.goto("/m/ui/modules")
-        cards = page.locator("#moxi-panel > moxi-ui-page [data-module]")
-        expect(cards.first).to_be_visible()
-        held[name] = sorted(set(cards.evaluate_all("all => all.map((one) => one.dataset.module)")))
+        rows = page.locator("#moxi-panel moxi-ui-modules [data-group=installed] .item[data-module]")
+        expect(rows.first).to_be_visible()
+        # The core has a row of its own, which is no module of the scan.
+        named = rows.evaluate_all("all => all.map((one) => one.dataset.module)")
+        held[name] = sorted(set(named) - {"moxi"})
     assert held["small"] == sorted(SMALL)
     assert set(held["full"]) == {found.name for found in modules.scan()}
     assert len(held["full"]) > len(held["small"])

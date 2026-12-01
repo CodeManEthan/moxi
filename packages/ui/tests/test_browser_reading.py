@@ -94,18 +94,27 @@ def test_a_press_on_a_page_that_never_settles_fails_naming_the_mark(ui_page, ui_
         route.continue_()
 
 
-def test_the_modules_view_counts_a_block_still_being_placed(ui_page):
+def test_the_modules_page_counts_its_first_reads_and_a_block_its_show_places(ui_page):
+    panel = ui_page.locator("#moxi-panel")
+    checks = []
+    ui_page.route(re.compile(r"/m/ui/api/checks$"), lambda route: checks.append(route))
+    ui_page.goto("/m/ui/modules/fixture")
+    # The page's own first read of the kept run is counted while it is out.
+    wait_for(lambda: ui_page.wait_for_timeout(20) or checks, WAIT_S,
+             what="the page's read of the kept run")
+    expect(panel).to_have_attribute(READING_MARK, re.compile(r"^[1-9]\d*$"))
+    checks.pop(0).continue_()
+    ui_page.unroute(re.compile(r"/m/ui/api/checks$"))
+    row = panel.locator("moxi-ui-modules .item[data-module=fixture]")
+    expect(row).to_have_attribute("data-open", "true")
+    settled(ui_page)
+    # A block that `Show` places is counted while its script is held.
     held = []
     ui_page.route(re.compile(r"/m/fixture/[^?]*block\.js(\?.*)?$"), lambda route: held.append(route))
-    ui_page.goto("/m/ui/modules")
-    panel = ui_page.locator("#moxi-panel")
-    view = panel.locator("moxi-ui-page")
-    expect(view.locator(".list .card[data-module='fixture']")).to_be_visible()
-    # The card shows before the block's script is asked for; the route's handler runs as
-    # Playwright's events are read, which the short waits let happen.
+    row.locator("[data-action=show-components]").click()
     wait_for(lambda: ui_page.wait_for_timeout(20) or held, WAIT_S,
              what="the fixture block's script to be asked for")
     expect(panel).to_have_attribute(READING_MARK, re.compile(r"^[1-9]\d*$"))
     held.pop(0).continue_()
-    expect(view.locator("moxi-fixture-block")).to_be_attached()
+    expect(row.locator(".blocks moxi-fixture-block")).to_be_attached()
     settled(ui_page)

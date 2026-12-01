@@ -1,8 +1,8 @@
 // One more try at placing a component whose script did not load, used by the shell for a
-// module's panel and by the modules view for each home block. A browser that replaces the
-// page's worker during a load can drop the script's fetch while nothing is wrong with the
-// script. A failed module fetch is not kept, for the script or for one it imports, so the
-// next import fetches it again at the same URL.
+// module's panel and by the Modules page for each block it places. A browser that replaces
+// the page's worker during a load can drop the script's fetch while nothing is wrong with
+// the script. A failed module fetch is not kept, for the script or for one it imports, so
+// the next import fetches it again at the same URL.
 
 import { failurePanel } from "./views.ts";
 

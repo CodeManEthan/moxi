@@ -184,7 +184,11 @@ class TestShell:
     `gateway` runs the shell with its gateway, in gateway mode (see the module doc).
     `checks` lets the shell run the doctor for its kept run. Without it (the default)
     `/m/ui/api/checks` and its run act answer with what is kept and start no doctor, so
-    no test starts a process it did not ask for.
+    no test starts a process it did not ask for. `kept` is a doctor run to keep before the
+    shell starts, `{"rows": [...], "at": ..., "error": ...}` as `/m/ui/api/checks` answers
+    it: `start()` writes it to ui's `checks.json`, `at` the time it is written unless given
+    (`YYYY-MM-DDTHH:MM:SSZ`), `error` None unless given; each row is a doctor row, `fix`
+    and `needs` None unless given.
     """
 
     __test__ = False  # pytest: not a test class
@@ -194,7 +198,7 @@ class TestShell:
                  failed_for: float | None = None, port: int = 0,
                  env: Mapping[str, str] | None = None,
                  start_timeout: float = START_TIMEOUT, gateway: bool = False,
-                 checks: bool = False):
+                 checks: bool = False, kept: Mapping[str, Any] | None = None):
         self.home = Path(home)
         self.site = tuple(Path(path) for path in site)
         self.child_args = tuple(str(arg) for arg in child_args)
@@ -204,6 +208,7 @@ class TestShell:
         self.start_timeout = start_timeout
         self.gateway = bool(gateway)
         self.checks = bool(checks)
+        self.kept = None if kept is None else dict(kept)
         self.env = shell_env(self.home, self.site, env, gateway=self.gateway)
         self.port: int | None = None
         self.info: Any = None
@@ -242,6 +247,8 @@ class TestShell:
         os.chmod(self.home / "run", 0o700)
         if self.gateway:
             write_stand_ins(self.home)
+        if self.kept is not None:
+            self._write_kept()
         cwd = Layout("ui").runtime_dir(self.env, create=True)
         given: dict[str, Any] = {"child_args": list(self.child_args),
                                  "leave_out": list(self.leave_out), "port": self.bind_port,
@@ -270,6 +277,18 @@ class TestShell:
             raise ShellError(f"the test shell's modules view answered {status}"
                              + self._stderr_text())
         return self
+
+    def _write_kept(self) -> None:
+        """Write `kept` to ui's `checks.json`, as the shell keeps a run."""
+        from moxi_ui.checks import CHECKS_FILE
+
+        assert self.kept is not None
+        rows = [{"fix": None, "needs": None, **row} for row in self.kept.get("rows", [])]
+        at = self.kept.get("at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        path = self.state_dir("ui") / CHECKS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"at": at, "rows": rows,
+                                    "error": self.kept.get("error")}), encoding="utf-8")
 
     def _ready_line(self) -> str:
         assert self._process is not None and self._process.stdout is not None
