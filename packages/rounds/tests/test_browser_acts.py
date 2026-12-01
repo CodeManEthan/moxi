@@ -31,12 +31,13 @@ def ui_shell_options():
     return {"leave_out": [found.name for found in modules.scan() if found.name not in SMALL]}
 
 
-@pytest.fixture(scope="module")
-def shell(ui_shell):
+@pytest.fixture
+def shell(ui_shells, ui_shell_options):
     """The shell, with one round of six questions under its home, the fourth parked, and
     a ruling that answers the sixth (`EARLIER`)."""
-    with page_kit.under(ui_shell):
-        notes = page_kit.shell_home(ui_shell) / "notes"
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        notes = page_kit.shell_home(own) / "notes"
         page_kit.add_project("kestrel", notes)
         page_kit.write_config(page_kit.FLOWS)
         opening.open_round(ROUND, description="billing export", by="planner", flow="staged",
@@ -51,10 +52,19 @@ def shell(ui_shell):
         asking.ask(ROUND, "Which archive does the export use?", by="scout", origin=page_kit.PTR,
                    options=("cold=the cold archive", "warm=the warm archive"))
         ruling.rule(ROUND, item="park:Q4", record=page_kit.PTR, by="lead")
+        EARLIER.clear()
         EARLIER.append(ruling.rule(ROUND, text="Exports keep the old names.",
                                    said="the operator's words", record=page_kit.PTR, by="lead"))
         EARLIER.append(asking.ask(ROUND, "Does the ledger export keep its name?", by="scout", origin=page_kit.PTR))
-    return ui_shell
+    return own
+
+
+@pytest.fixture
+def ui_page(shell, ui_times, ui_contexts):
+    """A page with the browser and root in opposite time arrangements."""
+    page = ui_times.context(shell).pages[0]
+    yield page
+    ui_times.check(page)
 
 
 def open_panel(page, route=""):

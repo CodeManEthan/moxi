@@ -57,7 +57,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from moxi import store
+from moxi import store, times
 
 from . import (builds, checking, decisions, export, folders, index, leads, log,
                open_builds, questions, steps, waits)
@@ -268,9 +268,9 @@ def rounds_as_text(listing: Rounds) -> str:
         how = one.status
         if one.ended is not None and one.status == states.CLOSED:
             # Closing is nobody's act and carries no pointer.
-            how = f"{one.status} at {one.ended.get('at')}"
+            how = f"{one.status} at {times.moment(one.ended.get('at'))}"
         elif one.ended is not None:
-            how = (f"{one.status} by {one.ended.get('by')} at {one.ended.get('at')}, "
+            how = (f"{one.status} by {one.ended.get('by')} at {times.moment(one.ended.get('at'))}, "
                    f"record {one.ended.get('record')}")
         design = "" if one.standing is None else f"   design: {one.standing}"
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
@@ -318,7 +318,7 @@ def _decision_lines(entries: Sequence, now: str) -> list[str]:
         weight = entry.weight + (", forecloses" if entry.forecloses else "")
         lines += [f"  {entry.holder} {entry.id}: {entry.text}",
                   f"    from: {entry.origin}   {weight}   by: {entry.by}   at: "
-                  f"{entry.at}   age: {age(entry.at, now)}",
+                  f"{times.moment(entry.at)}   age: {age(entry.at, now)}",
                   "    " + decisions.open_line(entry.holder, entry.id,
                                                  weight=entry.weight, why=entry.not_put,
                                                  ended=False)]
@@ -334,7 +334,7 @@ def _question_lines(entries: Sequence, now: str) -> list[str]:
     for entry in entries:
         said = [f"from: {entry.origin}", f"blocks: {questions.said(entry.blocks)}",
                 f"state: {entry.state}",
-                f"by: {questions.asker(entry.by, entry.builder)}", f"at: {entry.at}"]
+                f"by: {questions.asker(entry.by, entry.builder)}", f"at: {times.moment(entry.at)}"]
         if entry.state == questions.PARKED:
             said.append(f"until: {entry.until or 'nothing named'}")
         else:
@@ -543,7 +543,7 @@ def waiting_as_text(listing: Waiting) -> str:
     kinds = {kind.key: kind for kind in WAITING}
     found = dict(listing.found)
     where = "" if listing.project is None else f" in {listing.project}"
-    lines = [f"waiting on the operator{where}, computed {listing.computed}"]
+    lines = [f"waiting on the operator{where}, computed {times.moment(listing.computed)}"]
     for heading, parts in SECTIONS:
         lines += ["", f"{heading}:"]
         for key, title, keep in parts:

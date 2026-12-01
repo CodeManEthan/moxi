@@ -2,6 +2,8 @@
 
 ## 0.1.6 (unreleased)
 
+- Reader-facing times in rounds commands, refusals, connector prose and the page follow
+  the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` marks a waiting item from
   an ended build as agents' work while leaving it open and holding the close. The
   verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts

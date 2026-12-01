@@ -1681,7 +1681,7 @@ class _Pass:
                         "event": queue_file.WAITING, "reason": reason, "batch": batch.id},
                         self.env)
                     self.tell_director(
-                        "waiting", f"waiting:{waited['at']}",
+                        "waiting", f"waiting:{waited['at']}",  # noqa: MX7 -- at is part of a message key
                         f"{self.repo}'s queue waits to land batch {batch.id}: {reason} "
                         f"(it must be clean and at {expected[:12]}). The lander tries "
                         "again each minute.")
@@ -1847,7 +1847,7 @@ class _Pass:
             self.end_batch(batch, PAUSED_WHY)
         self.say(f"lander of {self.repo}: the queue is paused: {reason}")
         self.tell_director(
-            "paused", f"paused:{paused['at']}",
+            "paused", f"paused:{paused['at']}",  # noqa: MX7 -- at is part of a message key
             f"{self.repo}'s queue is paused: {reason}. Only urgent members land until "
             f"it is resumed: moxi rounds queue --repo {self.repo} --resume, once that "
             "is dealt with.")

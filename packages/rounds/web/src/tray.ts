@@ -10,9 +10,9 @@
 // correction and a request to explain go in the message to the chosen agent, who words
 // and records them. A draft whose round has no recipient stays in the tray.
 
-import { rulingWords, timeWord } from "./model.ts";
-import type { Clock } from "./model.ts";
+import { pointerWord, rulingWords, timeWord } from "./model.ts";
 import type { RecordValue, RulingFields } from "./feed.ts";
+import type { Times } from "/m/ui/client.js";
 
 /** The kinds of draft, as the answers route takes them. */
 export type Kind = "pick" | "accept" | "reject" | "done" | "park" | "unpark"
@@ -513,7 +513,7 @@ export class Tray {
 
 /** A message a send made, for Sent: who it went to, when and its comms id, or comms'
  * refusal. */
-export function messageWords(message: Message, { today, clock }: { today: string; clock?: Clock }): string {
+export function messageWords(message: Message, { today, clock }: { today: string; clock: Times }): string {
   const at = message.at ? ` at ${timeWord(message.at, today, clock)}` : "";
   if (message.refused) return `Message to ${message.to}${at} not sent: ${message.refused}`;
   return `Message to ${message.to}${at}, comms ${message.id ?? ""}`.trim();
@@ -542,7 +542,7 @@ export interface ReceiptLine {
 }
 
 /** The receipt's lines, for the popover and the tray's row alike. */
-export function receiptLines(draft: Draft, { today, clock }: { today: string; clock?: Clock }): ReceiptLine[] {
+export function receiptLines(draft: Draft, { today, clock }: { today: string; clock: Times }): ReceiptLine[] {
   const receipt = draft.receipt;
   if (receipt === null) return [];
   const time = (at: string | null | undefined) => (at ? timeWord(at, today, clock) : "");
@@ -559,7 +559,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   if (isPageKind(draft.kind)) {
     lines.push({ text: `${kindWords(draft)}${draft.text && draft.kind === "done" ? `: "${draft.text}"` : ""}` });
     lines.push({ text: `Recorded by this page at ${time(receipt.at)}`, tone: "dim" });
-    if (receipt.record) lines.push({ text: receipt.record, mono: true });
+    if (receipt.record) lines.push({ text: pointerWord(receipt.record, today, clock), mono: true });
     if (state === "recorded-not-told") {
       lines.push({ text: `Not told: ${receipt.not_told ?? ""}`.trim(), tone: "failed", offer: "send-again" });
     } else if (message) {
@@ -593,7 +593,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   if (draft.kind === "words" && receipt.answered) {
     lines.push({ text: `"${draft.text ?? ""}"` });
     lines.push({ text: `${receipt.answered} marked answered at ${time(receipt.at)}`, tone: "done" });
-    if (receipt.record) lines.push({ text: receipt.record, mono: true });
+    if (receipt.record) lines.push({ text: pointerWord(receipt.record, today, clock), mono: true });
     lines.push({ text: receipt.to ? `Sent to ${receipt.to} to word and record` : (receipt.nobody ?? "recorded; nobody to tell"),
                  tone: "dim" });
     return lines;
@@ -608,7 +608,8 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
     lines.push(...rulingWords(found.said, found.answers).map((text) => ({ text, tone: "dim" as const, keepsBreaks: true })));
     if (found.actor) lines.push({ text: `by ${found.actor}`, tone: "dim" });
   } else if (found) {
-    lines.push({ text: `Ruled as ${found.id} from ${found.record ?? "no pointer"}, not from this message`,
+    lines.push({ text: `Ruled as ${found.id} from ${found.record
+      ? pointerWord(found.record, today, clock) : "no pointer"}, not from this message`,
                  offer: "correct" });
   } else {
     lines.push({ text: `With ${to}, not recorded yet` });

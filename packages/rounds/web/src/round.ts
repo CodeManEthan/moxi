@@ -17,14 +17,14 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, navigate, subscribe } from "/m/ui/client.js";
+import { api, navigate, subscribe, times } from "/m/ui/client.js";
 
 import { Feed, parseBoard, readRecord } from "./feed.ts";
 import type { Board, RecordRead, Round } from "./feed.ts";
 import { attributes, labelsRow, LINE_STYLES, phraseView, roundLines } from "./lines.ts";
 import type { LineHost } from "./lines.ts";
 import {
-  addressRoute, CANT_READ, LOCAL, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
+  addressRoute, CANT_READ, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
   stepHead, stepSections,
 } from "./model.ts";
 import type { Context, Section } from "./model.ts";
@@ -201,7 +201,7 @@ export class RoundsRound extends LitElement {
   }
 
   #ctx(value: Board): Context {
-    return { today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: LOCAL };
+    return { today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: times };
   }
 
   render(): TemplateResult | typeof nothing {
@@ -284,5 +284,4 @@ declare global {
     [TAG]: RoundsRound;
   }
 }
-
 
