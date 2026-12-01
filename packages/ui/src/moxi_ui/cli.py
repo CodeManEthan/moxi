@@ -711,8 +711,14 @@ def cmd_gateway(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
 
 
 def cmd_serve(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
+    """Run the shell in this process. A `TZ` in the `moxi` command's environment is for
+    that command's own output; the shell serves pages for as long as it runs, so it shows
+    times by the settings, as a shell started any other way does."""
+    from moxi import times
+
     from . import serve
 
+    times.use_run_zone(None)
     return serve.main([])
 
 

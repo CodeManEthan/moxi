@@ -1,5 +1,182 @@
 # Changelog
 
+## 0.1.13 (unreleased)
+
+- One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
+  variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
+  Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in
+  `moxi._harness_rows`, and the `harnesses` setting's rows join them: a new name adds a
+  harness; a shipped name's row may rename it and add programs and tool marks, and its
+  home variable and folder are not read. A program or mark another shipped harness has is
+  not read from any row. `built_in()`, `table()`, `known()`, `display_name()` and
+  `own_dir()` read it; `known()` falls back to the shipped rows when the settings can't be
+  read.
+- The agent test and the walk read the table's programs and tool marks, the setting's
+  rows' too. Grok, Muse and Antigravity are named: `grok`, `muse` and, for an `agy`
+  process, `antigravity`. `walk()` and `agent()` read the core config once per call.
+  `moxi._mark` keeps the names of the start environment (`start_names`) in place of
+  `TOOL_MARKS` and `tool_marks`, and `Run.here()` takes the table's rows. `_walk.HARNESSES`
+  is gone.
+- The terminal record's set takes its harness names from the shipped rows' home
+  variables, so `GROK_HOME` joins it; a record written before lacks it, and on a machine
+  where it is set the next typed command records again. The doctor's terminal words name
+  an agent by its display name from the table.
+- `paths.claude_home` is the folder rule (`paths._own_dir`) over the `claude` row; the
+  placer's built-in claude and codex folders come from `moxi.harnesses.own_dir`.
+- The `harnesses` setting is labelled Harnesses, and its doc and comment say what a row
+  may hold. The doctor warns of each row or key the harness table skips, a row of yours
+  with no program and no tool mark, and a program or mark of yours this process's tree or
+  start environment holds; one `ok` row lists the harnesses it knows.
+
+## 0.1.12 (unreleased)
+
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- On Windows, a named pipe's name now includes its home's runtime directory, so two
+  homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
+  and daemons that were already running; they still serve under the old name.
+- A unit's PATH. On macOS each plist Moxi writes carries `PATH` in `EnvironmentVariables`,
+  and on Linux each `.service` an `Environment="PATH=..."` line, taken from the terminal
+  record: each folder on its PATH that is a full path, exists, isn't a virtual
+  environment's scripts folder and holds no control character, in order, once each, at
+  most 65,536 bytes in all. On Linux no line is written while your own environment.d sets
+  PATH, so your units keep the user manager's PATH, and while that folder can't be read a
+  written unit keeps the line it has. Task Scheduler tasks don't change: they read your
+  registry PATH at each start. Each module's next `moxi install` rewrites its units with
+  PATH on macOS, and on Linux unless your environment.d sets PATH. A changed unit follows
+  its existing upgrade policy: a kept daemon takes the PATH at its next start, and a
+  disabled unit is not started. `moxi doctor` gains the `units PATH` row, and a unit row
+  names a change only in PATH. `moxi.units` exports `path_source`, `recorded_path` and
+  `search_path`.
+- `moxi doctor`'s clear hint for a record quotes the key for this system's shell: double
+  quotes on Windows, which cmd.exe and PowerShell both read, and POSIX quotes elsewhere.
+  A key with a space, such as a repo record under a folder with a space, used to split
+  when pasted into cmd.exe.
+- The config writer keeps a list of tables as an array of tables. A list whose items are
+  all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the
+  file holds no value for the key yet or holds it empty (`key = []`, what removing the
+  last row leaves), where it was written as one inline array. A key the file holds as
+  `[[key]]` tables is changed row by row: a row that stays keeps its comments and layout
+  (3 and 3.0 match as one number); a row changed where it stands keeps its table and
+  comments, its keys changed in place, unless a row beside it changed, came in or went
+  too, when it is written as a new table; a new row is written as a new table, after the
+  last row's own comments; a removed row goes with its own comments (for the first row,
+  not the comments above the array); and the text around the array stays. `add_item` on
+  such a key, which raised `ConfigError` ("cannot be written as TOML"), now adds the
+  row, and `set_many` and `draft_text` no longer rewrite the tables inline. A key
+  written inline stays inline.
+- `moxi.config.add_item` and `remove_item` take `base=`, as `set_many` does: given, they
+  raise `ConfigChanged` and write nothing when the file has changed since the stamp was
+  taken.
+- `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
+  list written inline, so a module writes an inline table without the core's vendored
+  tomlkit. An array inside an inline table now stays on one line, as TOML requires.
+- A timer takes `stop`, as a daemon does: with `stop = "process"` what its run starts
+  detached (`moxi.proc.spawn(detached=True)`) outlives the run. systemd writes
+  `KillMode=process` on the timer's service, launchd `AbandonProcessGroup`, and Task
+  Scheduler's gate runs with `--stop process`. The key comes with announcement schema 3
+  (`moxi.modules.ANNOUNCES`); a module that announces less and gives a timer `stop` is
+  broken with the reason.
+- Codex's built-in skills folder in the harness table is `$CODEX_HOME/skills`, else
+  `~/.codex/skills`, beside its agents folder; it was `~/.agents/skills`, which other
+  harnesses (Antigravity among them) read too. The next `moxi install` places each
+  module's Codex skills in the new folder and removes its own placements from
+  `~/.agents/skills`; a file there that Moxi didn't place is left alone, and a `codex`
+  row whose `skills` folder you set yourself keeps it.
+  A link the ledger held in place there, made before Moxi placed it (as in a project's
+  `.agents/skills`), is dropped from the ledger but stays on disk: remove it by hand if
+  Antigravity should not read it.
+- The placer takes over a link or junction at a target that no owner's ledger names, that
+  git doesn't track, and that already points at the item's source: `plan` reads it `keep`
+  (or `update` when its form or link text differs from the one resolved now) where it
+  read a refused occupant, and `apply` records it as the owner's. So placements moved by
+  hand from `~/.agents/skills` to Codex's folder are taken over at the next install, and
+  their old ledger entries, gone from the disk, are dropped. A link elsewhere, a file
+  and an unmarked folder are refused as before.
+- A module's announcement may name `QUESTIONS_YES`: the `QUESTIONS` keys whose install
+  question suggests yes. `moxi install` asks those `[Y/n]`, where an empty answer, `y` or
+  `yes` turns the key on and anything else turns it off with the line that turns it on.
+  A key `QUESTIONS_YES` names that `QUESTIONS` doesn't makes the announcement broken.
+  `moxi.modules.Found` gains `questions_yes`.
+- An install with no one at the keyboard (no terminal on standard input, or the agent test
+  names a harness) no longer sets an install question's key off or records it: nothing is
+  written or recorded, the defaults apply, and the install ends with one line for all its
+  modules, "N install choices left at their defaults (no one at the keyboard); review
+  them on the Settings page, or set one with: moxi config set MODULE KEY true". A later
+  install at a terminal asks them. A key an earlier install recorded stays recorded.
+- The agent test (`moxi.terminal.agent()`) stops at the pytest run a test kit names, by
+  its pid, in `MOXI_TEST_RUN_PID`, and nowhere else: a process of that run names no
+  harness, so a test run started in an agent's session answers as one in CI. A process
+  called `pytest` that no such value names, a value naming no pytest run, and a run that
+  doesn't load a kit answer as before. `moxi.terminal` exports the name as
+  `TEST_RUN_PID_ENV`, and `Run` gains `test_run_pid` and `test_run_pid_now`.
+- `moxi.proc.run` takes three options that name a run and end all of it, each off unless
+  given, so every existing call behaves as before. `tag` puts a string in the command's
+  environment as `MOXI_RUN_TAG` (the new constant `moxi.proc.RUN_TAG_ENV`), so every
+  process that inherits the environment carries it, one that left the process group
+  included. `on_start` is called with the first process as a `ProcId` once it has started
+  (on Windows, once it is in its job); one that raises ends the run and is raised.
+  `end_leftovers=True` ends everything the run started before `run` returns or raises:
+  on a normal end, a timeout and an interrupt, the process group and every process
+  carrying the tag get `first_signal`, then `grace_s`, then SIGKILL, and a second
+  interrupt during the grace kills at once. On Windows the run's job is made
+  kill-on-close, so the tree also ends when the caller dies, and it is terminated on
+  every end. A caller that passes them needs `moxi>=0.1.12`.
+- The ending of a set of processes is one piece of code, shared by the watchdog of
+  `spawn(..., lifeline="watch")` and `run`'s `end_leftovers`.
+- Two core settings say how Moxi shows a time: `time.zone` (an IANA name, or `machine`)
+  and `time.clock` (`12-hour`, `24-hour` or `machine`), both `machine` by default and
+  shown first in Settings > core. `machine` is read from the machine's own settings, not
+  the process's environment: on Linux `/etc/localtime` and the locale files, on macOS
+  `/etc/localtime` and the global preferences, on Windows the registry, with CLDR's
+  Windows zone map and hour-cycle regions kept in the core (`moxi._cldr`, written by
+  `tools/cldr.py` from a CLDR release and a tz release). The map gives IANA's own name
+  for each Windows zone (`Asia/Kolkata`, not CLDR's `Asia/Calcutta`), so it loads on a
+  system whose tz database leaves out the old names' links, and keeps the zone's other
+  names to try where that name doesn't load. The core depends on `tzdata` on Windows
+  only.
+- New `moxi.times`, the formatter every time Moxi shows a person goes through: `clock`,
+  `near`, `moment`, `day` and `date`, with `show_seconds` and `say_today`, built from one
+  set of fields in the zone with English month and weekday names and ISO dates in both
+  clocks; `time_of_day` and `parse_time_of_day` for a schedule's time of day; `read()`
+  for the zone and clock in use and where each came from; `zone()` for cutting days. The
+  zone and clock are resolved at each call, so a long-running process follows a change.
+  `tests/time_cases.json` holds the cases it is tested against.
+- `moxi.times.duration(length_s)` or `duration(start=, end=)` shows a length of time the
+  same in every zone and clock, each length cut down to the unit shown: `0m` for zero or
+  less, `<1m`, `14m`, `3h 05m` (minutes kept below ten hours), `13h`, `2d 4h` (hours
+  kept below ten days), `12d`.
+- `moxi.times.read_local` and `read_day` read back what the formatter prints, in either
+  clock, so a time a command shows pastes back into one that takes a time: a `moment`,
+  `near` or `clock` text, ISO 8601 (a zone-less one in the zone) and epoch seconds; a
+  day as `2026-11-08`, `Nov 5` or `today`. A text with no year reads in the year that
+  puts it nearest now across the year's end; a weekday with no date is refused.
+- `moxi.times.near` and `date` take `words`, for a line or a page that words a day:
+  `yesterday 21:34`, `tomorrow 00:10`, and `Wed 23:58` for another day within six days
+  either side of today; `date` gives `today`, `yesterday`, `tomorrow` or `Wed`. Further
+  off, each is the form as it is without `words`. A caller that starts a sentence with
+  one capitalises it. `read_local` reads `yesterday` and `tomorrow` with a time, and
+  `read_day` reads `yesterday` and `tomorrow`, in any case; a bare weekday is refused by
+  both, with the fix to give the date. `tests/time_cases.json` gains the cases, which
+  ui's page formatter is held to as well.
+- `moxi config set moxi time.zone` refuses a zone the zone database doesn't know and
+  leaves the file as it was: the core has a `CONFIG_CHECK` of its own,
+  `moxi.times.check_config`, which `moxi config moxi check` runs too (both take a
+  module's check from `moxi.config._check_target`). A file edited by hand to a bad zone
+  still reads: times fall back to the machine's zone and the doctor's new `time` row
+  fails, naming the key, the value and the fix. A bad key elsewhere in the file leaves
+  the time settings in use. The row says which zone and clock times
+  are shown in and where each came from, and warns on a fixed-offset fallback, an
+  ignored `TZ`, or a macOS clock forced against its locale.
+- The core's own shown times follow the time settings: `moxi doctor`'s unit "since",
+  a timer's last run and a held record's time, `moxi config <module>`'s "last set at",
+  and the settle text's schedule times (`time_of_day`), which add "machine time" when
+  times are shown in another zone (`moxi.times.in_machine_zone`). The README gains a
+  "Times" section.
+- A `TZ` in the `moxi` console script's own environment sets that run's zone
+  (`moxi.times.use_run_zone`): `TZ=UTC moxi ...` prints its times in UTC. A value the
+  zone database can't load is ignored. No other process reads `TZ` for shown times.
+- The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
+
 ## 0.1.11 (unreleased)
 
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the

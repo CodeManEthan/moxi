@@ -65,6 +65,17 @@ lane is not a live agent binding. The credential chain reads that token from the
 environment first, then the user's keychain, then the token store. A token copied off the machine is still a
 credential for this same-user trust boundary, not a new identity system.
 
+The keychain step runs only from the account's default comms home. Any other home,
+including a test or probe home, uses the chain's other steps. The state directory is
+moved by `MOXI_COMMS_HOME`, `MOXI_COMMS_STATE_HOME`, `MOXI_HOME` or `XDG_STATE_HOME`,
+by a different `HOME` on Linux or macOS, or by
+`WIN_PD_OVERRIDE_LOCAL_APPDATA` on Windows. Moving only `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_CACHE_HOME` or `XDG_RUNTIME_DIR` leaves the keychain available.
+To let a moved home use the keychain, set `[credentials] keychain_home` to the state
+directory that the doctor's credentials row prints. Keychain entries carry no home in
+their key, so that home then shares them with the account's default home. Set it only
+when this is the comms home in use.
+
 Files from the 0.1.x posting-key layout that remain in a store outside comms' own
 store are not accepted by the 0.2.0 posting path. The migration removes the retired
 files from comms' own store when they match the old format, while leaving unrelated
@@ -125,7 +136,9 @@ it when a key looks like a token.
 A message body is whatever another agent wrote. comms renders it inside a closed
 envelope: every body line is indented two spaces, a closing line paired to the frame by
 message id ends it, and control and format characters (escape sequences, bidi
-overrides, zero-width characters) are removed. comms' own lines start at column zero
+overrides, zero-width characters) are removed. Every character a reader could take for
+a line break starts a new indented line: `\n`, `\r\n`, a lone `\r`, U+000B, U+000C,
+U+001C to U+001E, U+0085, U+2028 and U+2029. comms' own lines start at column zero
 and a body can never reach column zero, so a frame line forged inside a body shows up
 indented. The rule a model is taught is that only the left margin is comms speaking.
 
@@ -189,6 +202,18 @@ from the internet through the connector, behind its sign-in.
   passes it: the same boundary as your own lane and the reserved names above.
 - While the connector is down, any process of your user can bind that name, as with any
   name; the connector's status names whoever holds it.
+- The connector's `startup` tool, which a new chat calls first, carries one line from
+  comms: that name, how many messages wait for it, how old the oldest is and who sent
+  them. It holds no message text and no id, marks nothing read, and passes through
+  secrets' chat redaction first, which the `connector` extra brings; while that
+  redaction can't run, comms gives no line.
+- With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that
+  chat's address, and rings it: on a verified agent's mail it runs the machine's
+  `claude -p --cloud` under your claude.ai sign-in, which puts the agents' framed,
+  redacted text into the chat as a turn, one you may not see in the app. `[connector]
+  ring_chat` turns it off and `ring_text` keeps agents' text out of rings. The README's
+  "Rings" says what a ring carries and loads; the connector's `docs/security.md` says
+  what a steered chat can do with the address and what a ring's text can reach.
 
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 

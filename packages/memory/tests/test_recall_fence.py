@@ -8,6 +8,7 @@ import dataclasses
 import importlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from moxi import modules
-from moxi.paths import Layout
+from moxi.paths import Layout, script
 
 from moxi_memory import recall_fence as fence
 
@@ -49,6 +50,7 @@ if plan.get("stderr"):
 if plan.get("exit") is not None:
     sys.exit(plan["exit"])
 print(json.dumps({{"type": "system", "subtype": "session_title_changed"}}), flush=True)
+time.sleep(plan.get("init_after_s", 0))
 if plan.get("init") is not None:
     print(json.dumps(dict(type="system", subtype="init", **plan["init"])), flush=True)
 time.sleep(plan.get("sleep_s", 120))
@@ -68,7 +70,10 @@ class Claude:
         self.path.write_text(FAKE.format(python=sys.executable))
         self.path.chmod(0o755)
         self.plan(init=PASSING)
-        monkeypatch.setenv("PATH", f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}")
+        test_bin_dir = script("moxi").parent
+        monkeypatch.setenv(
+            "PATH", os.pathsep.join((str(self.bin), str(test_bin_dir),
+                                      os.environ.get("PATH", ""))))
 
     def plan(self, **plan) -> None:
         (self.root / "fake.json").write_text(json.dumps(plan))
@@ -209,6 +214,54 @@ def test_every_other_settable_row_is_left_out():
     assert flag_values(words, "--add-dir") == ["/notes"]
 
 
+# -- a refusal, reported as what it is -----------------------------------------------------
+
+def raised(req, env=None) -> BaseException:
+    """What the real launcher raises when it previews and prepares `req`."""
+    try:
+        api.prepare(req, api.preview(req, env=env), env=env)
+    except Exception as exc:  # noqa: BLE001 - the refusal is what the test reads
+        return exc
+    raise AssertionError("the launcher took the launch")
+
+
+def test_refusal_verdict_names_each_refusal_by_its_code(tmp_path):
+    from moxi.store import StoreError
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    missing = raised(fence.request(api, spec()), env={**os.environ, "PATH": str(empty)})
+    assert getattr(missing, "code", None) == "not-found"
+    v = fence.refusal_verdict(missing)
+    assert v.reason == fence.NO_HARNESS and "claude is not found on PATH" in v.detail
+
+    no_brief = raised(fence.request(api, spec(brief="")))
+    v = fence.refusal_verdict(no_brief)
+    assert v.reason == fence.REFUSED
+    assert v.detail.startswith("the launcher refused this launch (no-brief): ")
+    assert "PATH" not in v.detail
+
+    too_large = raised(fence.request(api, spec(brief="k" * 70_000)))
+    assert isinstance(too_large, StoreError) and getattr(too_large, "code", None) is None
+    v = fence.refusal_verdict(too_large)
+    assert v.reason == fence.REFUSED
+    assert v.detail.startswith("the launcher refused this launch: ")
+    assert "past the launch log's cap" in v.detail
+
+    plain = fence.refusal_verdict(api.Refusal(None, "a row is refused", "change it"))
+    assert plain.detail == "the launcher refused this launch: a row is refused; change it"
+
+    unread = fence.refusal_verdict(PermissionError(13, "Permission denied", "/x/claude"))
+    assert unread.reason == fence.NO_HARNESS
+    assert unread.detail.startswith("the launcher found /x/claude but can't read it: ")
+
+
+def test_verdict_reports_a_refusal_as_what_it_is_not_as_a_missing_claude():
+    v = fence.verdict(api, spec(brief=""))
+    assert v.reason == fence.REFUSED and "(no-brief)" in v.detail
+    assert "PATH" not in v.detail
+
+
 # -- the probe ----------------------------------------------------------------------------
 
 @POSIX
@@ -219,6 +272,11 @@ def test_the_expected_init_passes_and_is_recorded_for_the_binary(claude):
     assert v.binary.path == os.path.realpath(claude.path)
     assert fence.ensure(api, spec()).outcome == v.outcome
     assert len(claude.runs()) == 1          # the second read the record
+
+
+@POSIX
+def test_the_fake_runs_with_this_moxi_ahead_of_the_callers(claude):
+    assert shutil.which("moxi") == str(script("moxi"))
 
 
 @POSIX
@@ -251,6 +309,35 @@ def test_an_exit_with_no_init_for_another_reason_records_nothing(claude):
     assert len(claude.runs()) == 2          # the next recall probed again
 
 
+class TurnsDown(api.Refusal):
+    code = "turns-additions"
+
+
+class RefusesTheProbe:
+    """The real launcher, but its preview refuses the probe's own request, as it would
+    when turns' additions fail between the check and the probe."""
+
+    def __getattr__(self, name):
+        return getattr(api, name)
+
+    def preview(self, req, **kw):
+        if req.typed.get("brief") == fence.PROBE_PROMPT:
+            raise TurnsDown(None, "turns could not give the launch its additions",
+                            "run moxi doctor")
+        return api.preview(req, **kw)
+
+
+@POSIX
+def test_a_refusal_of_the_probes_request_is_refused_not_a_crash(claude):
+    v = fence.ensure(RefusesTheProbe(), spec())
+    assert v.reason == fence.REFUSED
+    assert v.detail == ("the launcher refused this launch (turns-additions): turns could "
+                        "not give the launch its additions; run moxi doctor")
+    assert v.binary == fence.verdict(api, spec()).binary
+    assert fence.recorded(v.binary) is None
+    assert claude.runs() == []
+
+
 def test_a_waiting_child_waits_out_a_probes_longest_run(monkeypatch):
     from moxi import files
 
@@ -268,6 +355,19 @@ def test_a_waiting_child_waits_out_a_probes_longest_run(monkeypatch):
     v = fence.ensure(api, spec())
     assert waited == [fence.PROBE_MAX_S]
     assert v.reason == fence.NO_OUTCOME and f"{fence.PROBE_MAX_S:.0f} s" in v.detail
+
+
+@POSIX
+def test_the_probe_waits_for_an_init_that_comes_late(claude):
+    from moxi import proc
+
+    claude.plan(init=PASSING, init_after_s=1.5)
+    v = fence.ensure(api, spec())
+    assert v.ok and v.outcome.passed, v.detail
+    assert fence.recorded(v.binary) == v.outcome
+    [run] = claude.runs()
+    found = proc.identity(run["pid"])
+    assert found is None or not proc.alive(found)   # ended, not left running
 
 
 @POSIX

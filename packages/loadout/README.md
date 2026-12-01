@@ -15,10 +15,20 @@ and `moxi loadout status` says what has drifted.
    folder's place, how many backups to keep and each harness's project folders.
 3. `moxi loadout install` plans the whole manifest through the core's one placer and
    applies what is in scope (`--user`, `--project P`, or one item's verb). Skills and
-   agent files go to each harness; a project's own copies are placed from where they
-   are; Codex and OpenCode agent files are generated from the Markdown one, and a hand
-   edit to a generated file is kept and reported. An item it can't resolve this run
-   keeps its placements; only an item you drop or disable is removed.
+   agent files go to each harness: at user scope to each row of the core's harness
+   table, in a project to the folders `project_folders` names (Codex's are
+   `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
+   too); a project's own copies are placed from where they are; Codex and OpenCode agent
+   files are generated from the Markdown one, and a hand
+   edit to a generated file is kept and reported. An agent can instead be a Codex agent's
+   own file, `agents/<name>.toml`, or a project's own `.codex/agents/<name>.toml`: Codex
+   gets it as it is, and no other harness gets it, since none of them reads a `.toml`
+   agent; its row for each other harness reads `off` and says so. An item's
+   `[agent.<name>.codex]` keys are laid over the file's top-level keys in a generated
+   copy, which is what Codex gets; your file is never changed. A project's own file is
+   read where it is, so those keys aren't used there, and a note says so. An agent in
+   both forms is `bad-source`. An item it can't resolve this run keeps its placements;
+   only an item you drop or disable is removed.
 4. It writes hooks, permission rules and MCP servers into each harness's own files,
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
@@ -94,8 +104,10 @@ and `moxi loadout status` says what has drifted.
     the harness's or the tools' own. It is information; the exit code doesn't change, and
     `--json` gives them as `strays` (`path`, `harness`, `kind`). `moxi loadout take PATH
     [--user | --project P]` copies one into the folder as a source (`skills/<name>/`, or
-    `agents/<name>.md`), lists it in its own section unless you name one, and installs
-    it, keeping the original under `displaced/` first. `moxi loadout move-aside PATH`
+    `agents/<name>.md`, or `agents/<name>.toml` for a Codex agent taken from a Codex
+    agents folder), lists it in its own section unless you name one, and installs it,
+    keeping the original under `displaced/` first. A `.toml` agent in another harness's
+    agents folder is refused, since only Codex reads one; move it aside instead. `moxi loadout move-aside PATH`
     moves one under `displaced/` and prints the command that puts it back; a move across
     volumes that copies it whole but removes it only partly says so, naming the copy.
 13. `status --json` also gives the skills Codex brings itself, as `codex_skills`: each
@@ -132,9 +144,9 @@ the `moxi` command and lists the other modules.
 The loadout folder is the `source` setting (`moxi config set loadout source DIR`); empty,
 it is a folder in loadout's data directory (`moxi paths loadout`). Setup writes an example
 manifest into an empty folder, every item commented out; the same file is
-[`example/loadout.toml`](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.4/packages/loadout/src/moxi_loadout/example/loadout.toml)
+[`example/loadout.toml`](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.6/packages/loadout/src/moxi_loadout/example/loadout.toml)
 in the package. Take the `#` off an item, put the item's files in the folder
-(`skills/<name>/SKILL.md`, `agents/<name>.md`, `global.md`), then run
+(`skills/<name>/SKILL.md`, `agents/<name>.md` or `agents/<name>.toml`, `global.md`), then run
 `moxi loadout install`.
 
 ## What a write keeps
@@ -287,4 +299,4 @@ shell's gateway, so the phone doesn't reach it.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.4/packages/loadout/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-loadout-v0.1.6/packages/loadout/LICENSE).

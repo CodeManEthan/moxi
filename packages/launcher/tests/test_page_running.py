@@ -18,8 +18,8 @@ from moxi_launcher import api, first, page, pagehandlers, slots, store
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 CWD = "/srv/work/proj-a"
 #: The keys of every entry, in the order they are declared.
-ENTRY = ["request_id", "harness", "session_id", "name", "identity", "where", "started_at",
-         "model", "effort", "cache", "waits", "covered", "coverable", "activity",
+ENTRY = ["request_id", "harness", "session_id", "name", "identity", "seat", "where", "started_at",
+         "model", "effort", "cache", "waits", "covered", "activity",
          "next_keep_alive_at"]
 
 
@@ -81,6 +81,26 @@ def test_a_live_launch_is_sent_with_its_dir_and_nothing_joined(conn):
     assert (entry["cache"], entry["waits"], entry["covered"], entry["activity"]) == (
         None, None, False, None)
     assert entry["next_keep_alive_at"] is None
+    assert entry["seat"] is None
+
+
+def test_the_seat_is_the_seat_preset_the_launch_was_made_from_and_null_for_any_other(conn):
+    launched(conn, "seated", identity="planner", preset_kind="seat", preset_name="planner",
+             at="2026-03-01T10:00:00.000000Z")
+    launched(conn, "renamed", identity="reviewer", preset_kind="seat", preset_name="planner",
+             at="2026-03-01T09:30:00.000000Z")
+    launched(conn, "project", identity="atlas-lead", preset_kind="project",
+             preset_name="atlas", at="2026-03-01T09:00:00.000000Z")
+    launched(conn, "plain", identity="planner", at="2026-03-01T08:00:00.000000Z")
+    by_id = {entry["request_id"]: entry for entry in pagehandlers.gather_running()["sessions"]}
+    assert by_id["seated"]["seat"] == "planner"
+    # The seat is the preset's name, whatever comms name the launch took.
+    assert (by_id["renamed"]["seat"], by_id["renamed"]["identity"]) == ("planner", "reviewer")
+    assert by_id["project"]["seat"] is None
+    # A launch that typed the seat's name holds it by its identity, not by a seat.
+    assert (by_id["plain"]["seat"], by_id["plain"]["identity"]) == (None, "planner")
+    assert {launch.request_id: launch.seat for launch in api.running()} == {
+        "seated": "planner", "renamed": "planner", "project": None, "plain": None}
 
 
 def test_the_model_and_effort_are_the_launchs_own_and_null_where_it_set_none(conn):
@@ -184,20 +204,15 @@ def test_the_model_and_effort_go_to_the_gateway_as_plain_nullable_names():
                                  "items": None}
 
 
-def test_coverable_is_a_nullable_cap_the_gateway_sends_the_phone_as_it_is():
+def test_the_seat_goes_to_the_gateway_as_a_plain_nullable_name():
     entry = page.RUNNING["sessions"].items.items
-    coverable = entry["coverable"]
-    assert coverable.type == "table" and coverable.nullable
-    assert set(coverable.items) == {"cap"} and coverable.items["cap"].type == "int"
-    # The gateway cuts only what the exported shape marks: neither the table nor its cap
-    # is marked, so the phone gets `coverable` as the desk does.
+    assert entry["seat"].type == "string" and entry["seat"].nullable
+    assert entry["seat"].mark is None
     [route] = [r for r in loopback().export(page.PAGE)["routes"]
                if r["path"] == "/api/running"]
     exported = route["returns"]["sessions"]["items"]["items"]
-    assert route["gateway"] is True
-    assert exported["coverable"]["mark"] is None and exported["coverable"]["nullable"]
-    assert exported["coverable"]["items"] == {
-        "cap": {"type": "int", "mark": None, "nullable": False, "items": None}}
+    assert exported["seat"] == {"type": "string", "mark": None, "nullable": True,
+                                "items": None}
 
 
 def test_next_keep_alive_at_is_a_plain_nullable_time_the_gateway_sends_as_it_is():

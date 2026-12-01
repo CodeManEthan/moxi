@@ -25,11 +25,11 @@ What a pass reads, each only when its module is installed:
   window read again only when the transcript's size or modification time changed since
   the last pass. `at` is when it was written, `by` is `you` for a message the person at
   the prompt sent and `agent` for the model's own, and `text` its first line.
-* `waits`, `covered` and `coverable` (`read_waits`), with turns, only while the launch's
+* `waits` and `covered` (`read_waits`), with turns, only while the launch's
   own turn is closed. The session is found as an act finds it (`target.find`), but slots is never
   asked. `waits` counts its live subagents as keep-warm counts them (`keepwarm.signal_of`);
   with none, and comms installed, the agents its comms name directs that work; with
-  neither, the open holds of its chain, read as a press reads them. The pass
+  neither, the open holds of its chain. The pass
   joins where keep-warm's ask would (`keepwarm.joins`): unless a live subagent's case is
   under its cap, so with the subagent case spent the directed agents still count toward
   `covered`. It reads them as
@@ -39,9 +39,7 @@ What a pass reads, each only when its module is installed:
   asks comms nothing more. A join that raised, or one through a comms that is installed
   and does not load, counts no agents (only open holds, if any, are waited on), and one that met the deadline leaves the launch
   unpublished in this pass. `covered` is `keepwarm.would_nudge` over what the pass read,
-  the directed join included, and is false without cache. `coverable`, set only on a launch that waits and is not covered, is the
-  cap of the case a press would nudge for, when `keepwarm.reading` with `pressed` passes
-  every step; else null. None of them writes anything.
+  the directed join included, and is false without cache. Neither read writes anything.
 
 After its reads a launch's worker sets `next_keep_alive_at` (`next_keep_alive`): when
 `covered` is true and `cache.until` is set, the moment keep-warm's window opens on that
@@ -221,12 +219,13 @@ def _epoch(iso: str) -> float:
 def cache_fact(harness: str, clock: Any, now: float,
                kept: float | None = None) -> dict[str, Any] | None:
     """The `cache` fact of a cache read made at `now` (epoch seconds), or None for a kind
-    but `warm` or `cold`. `until` is `now − age + lifetime` to the nearest second, or
-    `kept` (the `until` last published, epoch seconds) when within `UNTIL_SAME_S` of it;
-    None for a cold cache with no lifetime. `estimated`: a Claude lifetime from the
+    but `warm` or `cold`, or a plain harness's session (`catalog.plain`). `until` is
+    `now − age + lifetime` to the nearest second, or `kept` (the `until` last published,
+    epoch seconds) when within `UNTIL_SAME_S` of it; None for a cold cache with no
+    lifetime. `estimated`: a Claude lifetime from the
     setting, no request having named a tier, or a Codex lifetime measured, not
     documented."""
-    if clock is None or clock.kind not in CACHE_KINDS:
+    if clock is None or clock.kind not in CACHE_KINDS or catalog.plain(harness):
         return None
     until = None
     if clock.ttl_s is not None and clock.age_s is not None:
@@ -282,7 +281,10 @@ def transcripts_root(sessions: Any, row: store.LaunchRow,
                      env: Mapping[str, str]) -> Any | None:
     """The root a launch's transcripts are under, as cache reads it for the same row:
     for Claude, sessions' projects root over the row's recorded `CLAUDE_CONFIG_DIR` (None,
-    sessions' own root, when it recorded none); for Codex, its sessions directory."""
+    sessions' own root, when it recorded none); for Codex, its sessions directory; for a
+    plain harness (`catalog.plain`), None, whose transcripts the launcher doesn't read."""
+    if catalog.plain(row.harness):
+        return None
     if row.harness == "codex":
         return recycle.codex_sessions(row, env)
     return recycle.claude_projects(sessions, row)
@@ -310,14 +312,12 @@ def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
 
 
 def read_waits(each: Pass, launch: Launch) -> dict[str, Any]:
-    """`waits`, `covered` and `coverable`, while the launch's own turn is closed: the
+    """`waits` and `covered`, while the launch's own turn is closed: the
     session found as an act finds it but without asking slots, its facts, then its live
     subagents counted as keep-warm counts them, else the agents it directs that work
-    (`waits.directed`), else its chain's open holds; whether keep-warm's next ask would nudge it, on the launch or its
-    cover (`keepwarm.would_nudge`); and, for a launch that waits and is not covered,
-    whether a press would cover it (`coverable`). Nothing without turns; no `waits`,
-    `covered` false and `coverable` null for a session not found live, or whose turn is
-    open."""
+    (`waits.directed`), else its chain's open holds; and whether keep-warm's next ask
+    would nudge it (`keepwarm.would_nudge`). Nothing without turns; no `waits` and
+    `covered` false for a session not found live, or whose turn is open."""
     if each.turns is None:
         return {}
     with each.call(store.reading) as conn:
@@ -352,10 +352,7 @@ def _waits_and_cover(each: Pass, launch: Launch, conn: Any, found: Any) -> dict[
     nudges = each.call(keepwarm.run_of_nudges, conn, found.row.request_id,
                        getattr(facts, "session_id", None) or sid, number)
     now_sid = getattr(facts, "session_id", None) or sid
-    # The holds are read as a press reads them, so a launch a press would cover reads the
-    # open holds of its chain as what it waits on.
-    signal = each.call(keepwarm.signal_now, conn, found.row, listed, nudges, sid=now_sid,
-                       pressed=True)
+    signal = each.call(keepwarm.signal_now, conn, found.row, listed, nudges, sid=now_sid)
     joined = None
     if each.comms is not None and keepwarm.joins(
             signal, has_room=_subagent_room(each, conn, found.row, now_sid, nudges)):
@@ -369,7 +366,7 @@ def _waits_and_cover(each: Pass, launch: Launch, conn: Any, found: Any) -> dict[
         fact = {"kind": "agents", "count": len(joined.names)}
     elif signal.holds:
         fact = {"kind": "holds", "count": len(signal.holds)}
-    return {"waits": fact, **_covered(each, launch, conn, found, sid, facts, listed, fact,
+    return {"waits": fact, **_covered(each, launch, conn, found, sid, facts, listed,
                                       joined)}
 
 
@@ -385,9 +382,8 @@ def _subagent_room(each: Pass, conn: Any, row: Any, sid: str, nudges: Any) -> bo
     return keepwarm.subagent_room(conn, row, sid, nudges, current)
 
 
-#: `covered` and `coverable` where keep-warm's next ask would not nudge and a press would
-#: not change that.
-UNCOVERED: Mapping[str, Any] = MappingProxyType({"covered": False, "coverable": None})
+#: `covered` where keep-warm's next ask would not nudge.
+UNCOVERED: Mapping[str, Any] = MappingProxyType({"covered": False})
 
 
 def proc_gone(job: str) -> bool:
@@ -399,12 +395,9 @@ def proc_gone(job: str) -> bool:
 
 
 def _covered(each: Pass, launch: Launch, conn: Any, found: Any, sid: str, facts: Any,
-             listed: Any | None, fact: Mapping[str, Any] | None,
-             joined: waits.Directed | None) -> dict[str, Any]:
-    """`covered`, `keepwarm.would_nudge` over what the pass read, and `coverable`: for a
-    launch that waits (`fact`) and is not covered, `{"cap": n}` when the same reading
-    with `pressed` passes every step, `n` the cap of the case it found; else None.
-    `joined` is the directed join the pass read for `waits`, None when it was not made."""
+             listed: Any | None, joined: waits.Directed | None) -> dict[str, Any]:
+    """`covered`, `keepwarm.would_nudge` over what the pass read. `joined` is the
+    directed join the pass read for `waits`, None when it was not made."""
     read = each.clocks.get(launch.request_id)
     if each.cache is None or read is None:
         return dict(UNCOVERED)
@@ -420,14 +413,8 @@ def _covered(each: Pass, launch: Launch, conn: Any, found: Any, sid: str, facts:
     reads = (conn, found.row, sid, clock, facts, listed, current, records)
     options = {"gone": proc_gone, "now": now, "tick_s": tick_s, "directed": joined}
     if each.call(keepwarm.would_nudge, *reads, **options):
-        return {"covered": True, "coverable": None}
-    if fact is None:
-        return dict(UNCOVERED)
-    pressed = each.call(keepwarm.reading, *reads, **options, pressed=True)
-    if pressed.step is not None:
-        return dict(UNCOVERED)
-    return {"covered": False,
-            "coverable": {"cap": int(current[keepwarm.CAPS[pressed.case]])}}
+        return {"covered": True}
+    return dict(UNCOVERED)
 
 
 #: A launch's reads, in the order a worker makes them. Each takes the pass and the launch
@@ -452,9 +439,9 @@ def next_keep_alive(facts: Mapping[str, Any]) -> str | None:
 def work(each: Pass, launch: Launch) -> dict[str, Any]:
     """One launch's facts: every read of `READS`, in order, then `next_keep_alive_at` from
     what they read. Raises `Late` when a read asks for a call past the deadline. A launch
-    with no session id has no fact."""
+    with no session id, or a plain harness's (`catalog.plain`), has no fact."""
     facts: dict[str, Any] = {}
-    if launch.session_id is None:
+    if launch.session_id is None or catalog.plain(launch.row.harness):
         return facts
     for read in READS:
         try:

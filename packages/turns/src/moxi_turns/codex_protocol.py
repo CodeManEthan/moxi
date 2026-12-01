@@ -150,28 +150,48 @@ def compact_params(thread_id: str) -> dict:
     return {"threadId": str(thread_id)}
 
 
-def terminals_params(thread_id: str) -> dict:
-    return {"threadId": str(thread_id)}
+def terminals_params(thread_id: str, cursor: str | None = None) -> dict:
+    params = {"threadId": str(thread_id)}
+    if cursor is not None:
+        params["cursor"] = cursor
+    return params
 
 
 def terminate_params(thread_id: str, process_id: str) -> dict:
     return {"threadId": str(thread_id), "processId": process_id}
 
 
-def terminal_ids(result) -> list[str]:
-    """The process ids of a `thread/backgroundTerminals/list` answer, in its order. An
-    answer of any other shape raises `ValueError`: a list turns cannot read is not an
-    empty one."""
+def terminal_entries(result) -> list[tuple[str, str | None]]:
+    """One `thread/backgroundTerminals/list` page as `(process id, item id)` pairs. The
+    item id is optional for callers that only need the process. An answer of any other
+    shape raises `ValueError`: a page turns cannot read is not an empty one."""
     data = result.get("data") if isinstance(result, dict) else None
     if not isinstance(data, list):
         raise ValueError("the background terminal list has no data list")
-    ids = []
+    entries = []
     for entry in data:
         process_id = entry.get("processId") if isinstance(entry, dict) else None
         if not isinstance(process_id, (str, int)) or isinstance(process_id, bool):
             raise ValueError("a background terminal has no process id")
-        ids.append(str(process_id))
-    return ids
+        item_id = entry.get("itemId")
+        if item_id is not None and not isinstance(item_id, str):
+            item_id = None
+        entries.append((str(process_id), item_id))
+    return entries
+
+
+def terminal_page(result) -> tuple[list[str], str | None]:
+    """One terminal list page's process ids and next cursor."""
+    ids = [process_id for process_id, _item_id in terminal_entries(result)]
+    cursor = result.get("nextCursor")
+    if cursor is not None and (not isinstance(cursor, str) or not cursor):
+        raise ValueError("the background terminal list has an unreadable next cursor")
+    return ids, cursor
+
+
+def terminal_ids(result) -> list[str]:
+    """The process ids on one `thread/backgroundTerminals/list` page, in order."""
+    return terminal_page(result)[0]
 
 
 #: A collab agent's status (`CollabAgentStatus`) as turns' state, and whether it is a
@@ -263,7 +283,9 @@ __all__ = [
     "request", "notification",
     "text_input", "initialize_params", "resume_params", "fork_params", "start_thread_params",
     "steer_params", "start_params", "inject_params", "method_missing", "compact_params",
-    "terminals_params", "terminate_params", "terminal_ids", "COLLAB_STATES", "COLLAB_ITEM", "AGENT_MESSAGE_ITEM",
+    "terminals_params", "terminate_params", "terminal_entries", "terminal_page",
+    "terminal_ids",
+    "COLLAB_STATES", "COLLAB_ITEM", "AGENT_MESSAGE_ITEM",
     "SUBAGENT_ACTIVITY_ITEM",
     "read_params", "collab_state", "collab_notices", "thread_items", "thread_is_active",
     "no_turns", "active_turn_id",

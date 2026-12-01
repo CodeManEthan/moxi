@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
-from moxi import files, modules, names, paths
+from moxi import files, harnesses, modules, names, paths
 
 from .. import catalog, store
 from ..catalog import TAKES_POLICY
@@ -40,6 +40,9 @@ from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
+#: The first line of the launch lines, the values new at each launch, which close the
+#: system prompt so the text before them is the same across launches of one seat.
+LAUNCH_HEADER = "--- THIS LAUNCH (new at each launch) ---"
 _WIDTH = len("start posture: ")
 
 #: The commands every launch with turns grants; `commands(values)` adds those its
@@ -173,6 +176,10 @@ ENV_CLASS = MappingProxyType({
 })
 #: Provider names classed recorded by their start: Vertex's region for one model.
 RECORDED_PREFIXES = ("VERTEX_REGION_",)
+#: The profile variables the core's harness rows publish. A selected `profile_dir` sets
+#: one of these, and replay records it like the built-in Claude and Codex names.
+PROFILE_ENVS = frozenset(row.own_dir_env for row in harnesses.built_in().values()
+                         if row.own_dir_env)
 #: The switches that send Claude Code to another provider, whose sign-in then comes from
 #: that provider's names.
 PROVIDER_SWITCHES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
@@ -263,7 +270,7 @@ class Context:
     the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
-    identity block shows in place of the values' own (a relaunch's), which the values,
+    launch lines show in place of the values' own (a relaunch's), which the values,
     and so the new row's `values_json`, never carry; None keeps the values' posture.
     `resume` says the session id is one the launch resumes, not one minted for it.
     `fork_of` is the session id a fork launch forks: the harness starts the launch's
@@ -316,7 +323,8 @@ class Context:
 
 @dataclass(frozen=True)
 class PromptFile:
-    """The system prompt file a Claude launch appends: where it goes and what it holds."""
+    """A run file a launch's harness reads: Claude's system prompt file, or a plain
+    launch's first turn. Where it goes and what it holds."""
 
     path: str
     text: str
@@ -343,8 +351,11 @@ class Composition:
     launch log keeps for the sender. `values` are the launch's values as the launch
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
-    settings file a bypass slot launch passes, each written before the start. `warnings`
-    are one line each.
+    settings file a bypass slot launch passes, each written before the start;
+    `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
+    in a file, also written before the start. `unset_env` names the variables taken out of
+    the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
+    one line each.
     """
 
     harness: str
@@ -358,7 +369,9 @@ class Composition:
     brief: str | None = None
     prompt_file: PromptFile | None = None
     settings_file: SettingsFile | None = None
+    brief_file: PromptFile | None = None
     not_applied: tuple[str, ...] = ()
+    unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
 
@@ -393,28 +406,44 @@ def cwd_of(values: Mapping[str, object]) -> str:
 
 # -- the identity block and the system prompt file --------------------------------------
 
-def identity_block(*, session_id: str | None, cwd: str, posture: str,
-                   project_key: str | None = None, identity: str | None = None,
-                   scope: str | None = None, handoff_dir: str | Path | None = None,
-                   agent_role: str | None = None, keep_warm: bool = False) -> str:
-    """The identity block a launched session starts with. A line appears only when it
-    carries a value; `keep warm:` only on a keep-warm launch."""
-    lines = [("session id:", session_id), ("project cwd:", cwd),
-             ("project key:", project_key),
+def identity_block(*, cwd: str, project_key: str | None = None,
+                   identity: str | None = None, scope: str | None = None,
+                   handoff_dir: str | Path | None = None, agent_role: str | None = None,
+                   keep_warm: bool = False) -> str:
+    """The identity block a launched session starts with: the lines the same at every
+    launch of one seat. A line appears only when it carries a value; `keep warm:` only on
+    a keep-warm launch. The values new at each launch are the launch lines
+    (`launch_lines`), which `seat_text` puts last."""
+    lines = [("project cwd:", cwd), ("project key:", project_key),
              ("identity:", f"{identity}@{scope}"
               if identity and scope and "@" not in identity else identity),
-             ("handoff dir:", handoff_dir), ("start posture:", posture),
-             ("agent role:", agent_role),
+             ("handoff dir:", handoff_dir), ("agent role:", agent_role),
              ("keep warm:", KEEP_WARM_LINE if keep_warm else None)]
-    return "\n".join([HEADER, *(f"{label:<{_WIDTH}}{value}" for label, value in lines
-                                if value)])
+    return "\n".join([HEADER, *_labelled(lines)])
 
 
-def seat_text(block: str, instructions: str | None) -> str:
-    """The identity block, then the seat's instructions when there are any."""
+def launch_lines(*, session_id: str | None, posture: str) -> str:
+    """The launch lines: the session id and the start posture, the values a launch of a
+    seat does not share with the seat's other launches, under `LAUNCH_HEADER`; empty when
+    neither has a value."""
+    lines = _labelled([("session id:", session_id), ("start posture:", posture)])
+    return "\n".join([LAUNCH_HEADER, *lines]) if lines else ""
+
+
+def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
+    return [f"{label:<{_WIDTH}}{value}" for label, value in lines if value]
+
+
+def seat_text(block: str, instructions: str | None, launch: str = "") -> str:
+    """A launched session's system prompt text: the identity block, the seat's
+    instructions when there are any, then the launch lines. What changes from one launch
+    of a seat to the next comes last, so a harness's prompt cache can reuse the rest."""
+    parts = [block]
     if instructions and instructions.strip():
-        return f"{block}\n\n{instructions.strip()}"
-    return block
+        parts.append(instructions.strip())
+    if launch:
+        parts.append(launch)
+    return "\n\n".join(parts)
 
 
 def agent_role(role: str | None, *, found: bool | None) -> str | None:
@@ -431,7 +460,8 @@ def prompt_path(runs_dir: str | os.PathLike, request_id: str) -> str:
 
 
 def write_prompt(prompt_file: PromptFile) -> None:
-    """Write a launch's system prompt file, readable by its owner only, its folder 0700."""
+    """Write a launch's prompt run file (Claude's system prompt, or a plain launch's first
+    turn), readable by its owner only, its folder 0700."""
     files.private_dir(Path(prompt_file.path).parent)
     files.atomic_write(prompt_file.path, prompt_file.text, mode=0o600)
 
@@ -528,7 +558,7 @@ def write_settings(settings: SettingsFile) -> None:
 
 def first_turn(by: str, *, brief: str | None = None, handoff: str | None = None,
                handoff_text: str | None = None, posture: str | None = None,
-               relaunched: bool = False) -> str | None:
+               relaunched: bool = False, handoff_to: str | None = None) -> str | None:
     """The text of a launch's first turn, or None when it owes none: the first turn's own
     text (one header line, then the handoff's text and the brief), with the posture line
     second when `posture` is given. The header begins every first turn, so the text is
@@ -537,7 +567,7 @@ def first_turn(by: str, *, brief: str | None = None, handoff: str | None = None,
 
     text = first.text(by=by, brief=brief, handoff=handoff or None,
                       handoff_text=(handoff_text or "") if handoff else None,
-                      relaunched=relaunched)
+                      relaunched=relaunched, handoff_to=handoff_to)
     if text is None or not posture:
         return text
     header, _, rest = text.partition("\n")
@@ -648,6 +678,51 @@ def scrub(env: Mapping[str, str], session_env: frozenset[str] | set[str] = froze
     return {name: value for name, value in env.items() if not scrubbed(name)}
 
 
+def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
+               is_windows: bool = os.name == "nt") -> dict[str, str]:
+    """`env` with the launch's profile and usage roots applied under their owners'
+    published names. An unset row inherits the caller's value.
+
+    Raises `NotYet` when a set root's owner does not publish its variable here (a harness
+    with no profile variable, or usage lacking interface 7).
+
+    Windows environment names compare without case. Replacing a name there removes the
+    caller's spelling before adding the owner's spelling, so the child receives one
+    value for that name.
+    """
+    out = dict(env)
+
+    def replace(name: str, value: object) -> None:
+        if is_windows:
+            folded = name.upper()
+            for old in tuple(out):
+                if old.upper() == folded:
+                    out.pop(old)
+        out[name] = str(value)
+
+    profile_dir = values.get("profile_dir")
+    if profile_dir:
+        harness = str(values.get("harness") or "claude")
+        facts = harnesses.built_in().get(harness)
+        if facts is None or not facts.own_dir_env:
+            raise NotYet("profile_dir",
+                         f"profile_dir needs {harness} to publish a profile variable",
+                         "leave profile_dir out")
+        replace(facts.own_dir_env, profile_dir)
+
+    usage_state_home = values.get("usage_state_home")
+    if usage_state_home:
+        name = catalog.usage_state_home_env()
+        if name is None:
+            raise NotYet("usage_state_home",
+                         "usage_state_home needs a newer usage that publishes its "
+                         "state-home variable",
+                         f"upgrade {names.distribution('usage')}, or leave "
+                         "usage_state_home out")
+        replace(name, usage_state_home)
+    return out
+
+
 def headless_words(values: Mapping[str, object], brief: str) -> list[str]:
     """The flags of comms' wrapper for a headless launch: `--headless`, one `--exit` per
     `headless_exit` value, in order, and `--brief` with the launch's first turn."""
@@ -693,7 +768,8 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
     it warns at a mark. A stop (`stop_holds`) stamps its mark and the launch's handoff
     folder under usage's variables. The subconscious row stamps its mode under memory's
     variable, and with it the route row its route (`subagent` when the row is unset). A
-    subconscious at `off` stamps neither."""
+    subconscious at `off` stamps neither. The lead_fleet row, on, stamps 1 under fleet's
+    variable, which makes the session the fleet lead."""
     env: dict[str, str] = {}
     if values.get("keep_warm") == "on":
         env[KEEP_WARM_ENV] = "on"
@@ -714,6 +790,8 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
         _stamp(env, "memory", 1, "SUBCONSCIOUS_ENV", str(values["subconscious"]))
         _stamp(env, "memory", 1, "SUBCONSCIOUS_ROUTE_ENV",
                str(values.get("subconscious_route") or "subagent"))
+    if values.get("lead_fleet") is True:
+        _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     return env
 
 
@@ -780,9 +858,15 @@ def child_env(caller_env: Mapping[str, str], composition: Composition,
                 session_env: frozenset[str] | set[str] = frozenset(), *,
                 is_windows: bool = os.name == "nt") -> dict[str, str]:
     """The whole environment the child gets: `environ` scrubbed, then the launch's
-    stamps."""
-    env = scrub(caller_env, session_env, is_windows=is_windows)
+    stamps, less every name the composition takes out (`unset_env`), compared as the
+    scrub compares, case-blind on Windows."""
+    configured = launch_env(composition.values, caller_env, is_windows=is_windows)
+    env = scrub(configured, session_env, is_windows=is_windows)
     env.update(composition.env)
+    if composition.unset_env:
+        norm = str.upper if is_windows else (lambda name: name)
+        dropped = {norm(name) for name in composition.unset_env}
+        env = {name: value for name, value in env.items() if norm(name) not in dropped}
     return env
 
 
@@ -832,6 +916,8 @@ def env_class(name: str) -> str | None:
     `RECORDED_PREFIXES`), or None for a name of neither."""
     if (found := ENV_CLASS.get(name)) is not None:
         return found
+    if name in PROFILE_ENVS:
+        return RECORDED
     return RECORDED if name.startswith(RECORDED_PREFIXES) else None
 
 
@@ -939,7 +1025,8 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
 
 __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "COMMANDS",
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
-           "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES", "RECYCLE_ON_EXPIRY_ENV",
+           "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
+           "RECYCLE_ON_EXPIRY_ENV",
            "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV", "SCRUB_NAMES", "SCRUB_PREFIXES",
            "TERMINAL_NAMES",
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
@@ -948,9 +1035,10 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
            "director_words", "encode",
            "env_class", "child_env", "first_turn", "headless_words", "identity_block",
+           "LAUNCH_HEADER", "launch_lines",
            "limit_mark", "locator", "no_credentials", "option_stamps",
            "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
-           "replay_env", "scratch_dir", "scratch_name", "scratch_root",
+           "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
            "scratch_root_problem", "scrub", "seat_text", "settings_file", "settings_path",
            "settings_value", "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]

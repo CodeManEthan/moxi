@@ -14,7 +14,8 @@ import textwrap
 
 import pytest
 
-from moxi import _mark
+import moxi.config
+from moxi import _mark, harnesses, paths
 from moxi.terminal import Evidence, Run, Undecided, walk
 from moxi.terminal import _view, _walk
 from moxi.terminal._view import Gone, Proc, Unread
@@ -25,6 +26,9 @@ WIN_SCRIPTS = r"C:\Users\ada\.local\bin"
 WIN_EXE = r"C:\Users\ada\AppData\Roaming\uv\tools\moxi\Scripts\python.exe"
 WIN_BASE = r"C:\Users\ada\AppData\Roaming\uv\python\cpython-3.12\python.exe"
 WIN_MOXI = WIN_SCRIPTS + r"\moxi.exe"
+#: Each shipped program with the harness the agent test names for it.
+PROGRAMS = [(program, name) for name, row in harnesses.built_in().items()
+            for program in row.programs]
 
 
 class Table:
@@ -166,13 +170,13 @@ def test_a_windows_moxi_exe_is_e1():
 
 # -- E2 ------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("harness", _walk.HARNESSES)
-def test_an_agent_above_the_run_stops_it(harness):
-    by_program = found(ME, SHELL, p([f"/home/ada/.local/bin/{harness}", "--resume"]),
+@pytest.mark.parametrize(("program", "harness"), PROGRAMS)
+def test_an_agent_above_the_run_stops_it(program, harness):
+    by_program = found(ME, SHELL, p([f"/home/ada/.local/bin/{program}", "--resume"]),
                        *PERSON[1:])
-    by_title = found(ME, SHELL, p([f"{harness} --resume x"]), *PERSON[1:])
+    by_title = found(ME, SHELL, p([f"{program} --resume x"]), *PERSON[1:])
     for got in (by_program, by_title):
-        assert got == Evidence("E2", RUN + 2, harness, harness)
+        assert got == Evidence("E2", RUN + 2, program, harness)
 
 
 def test_an_undumpable_codex_is_still_an_agent():
@@ -236,10 +240,10 @@ def test_a_helpers_line_names_its_harness():
 
 
 @pytest.mark.parametrize("suffix", ["", "-", "-x", "-linux-sandbox"])
-@pytest.mark.parametrize("harness", _walk.HARNESSES)
-def test_a_harness_alone_or_followed_by_a_dash_is_an_agent(harness, suffix):
-    got = found(ME, SHELL, p([f"/usr/local/bin/{harness}{suffix}", "x"]), *PERSON[1:])
-    assert got == Evidence("E2", RUN + 2, f"{harness}{suffix}", harness)
+@pytest.mark.parametrize(("program", "harness"), PROGRAMS)
+def test_a_harness_alone_or_followed_by_a_dash_is_an_agent(program, harness, suffix):
+    got = found(ME, SHELL, p([f"/usr/local/bin/{program}{suffix}", "x"]), *PERSON[1:])
+    assert got == Evidence("E2", RUN + 2, f"{program}{suffix}", harness)
 
 
 @pytest.mark.parametrize("name", ["codexx", "codexfoo", "claudette", "opencoder", "xcodex",
@@ -311,7 +315,7 @@ def test_a_file_descriptor_path_elsewhere_records(procs):
 def test_a_tool_mark_in_the_runs_start_env_stops_it_before_any_read(value):
     from moxi import _mark
 
-    marks = _mark.present({"CLAUDECODE": value}, _mark.TOOL_MARKS)
+    marks = _mark.present({"CLAUDECODE": value}, ["CLAUDECODE"])
     view = Table(chain(ME, *PERSON))
     got = walk(view, run(tool_marks=marks))
     assert got == Evidence("E2", RUN, "moxi", "CLAUDECODE")
@@ -342,14 +346,14 @@ def test_a_run_with_neither_mark_records():
 def test_which_tool_marks_an_env_holds(env, fold, marks):
     from moxi import _mark
 
-    assert _mark.present(env, _mark.TOOL_MARKS, fold=fold) == marks
+    assert _mark.present(env, ["CLAUDECODE"], fold=fold) == marks
 
 
-def test_the_run_carries_the_tool_marks_noted_at_import(monkeypatch):
-    from moxi import _mark
-
-    monkeypatch.setattr(_mark, "tool_marks", ("CLAUDECODE",))
+def test_the_run_carries_the_table_s_tool_marks_its_start_env_held(monkeypatch):
+    monkeypatch.setattr(_mark, "start_names", frozenset({"CLAUDECODE", "PATH", "CODEX_RUN"}))
     assert Run.here().tool_marks == ("CLAUDECODE",)
+    monkeypatch.setattr(_mark, "start_names", frozenset({"PATH"}))
+    assert Run.here().tool_marks == ()
 
 
 @pytest.mark.parametrize(("procs", "marks"), [
@@ -366,11 +370,36 @@ def test_under_claude_codes_sandbox_a_typed_moxi_records_nothing(monkeypatch, pr
     assert not outcome.path.exists()
 
 
-def test_each_sign_has_its_own_line():
-    from moxi import _mark
+def test_an_agent_s_words_name_it_by_the_table_s_display_name():
     from moxi.terminal import _lines
 
-    assert _lines.TOOL_MARKS == _mark.TOOL_MARKS
+    for program, words in [("claude", "Claude Code"), ("codex", "Codex"),
+                           ("opencode", "OpenCode"), ("grok", "Grok Build"),
+                           ("muse", "Muse Code"), ("agy", "Antigravity")]:
+        what, step = _lines.found_words(found(ME, SHELL, p([program]), *PERSON[1:]))
+        assert what == (f"this command runs under {words} (pid {RUN + 2}), an agent, and "
+                        "nothing an agent runs records")
+        assert step == "type it in a terminal of your own"
+
+
+def test_the_words_for_a_row_of_yours_and_its_mark():
+    from moxi.terminal import _lines
+
+    moxi.config.add_item("moxi", "harnesses", {
+        "name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"],
+        "tool_marks": ["COPILOT_RUN"]}, by="test")
+    what, _ = _lines.found_words(found(ME, SHELL, p(["copilot"]), *PERSON[1:]))
+    assert what.startswith("this command runs under Copilot CLI (pid 102), an agent")
+    what, _ = _lines.found_words(Evidence("E2", RUN, "moxi", "COPILOT_RUN"))
+    assert what.startswith("this command runs in a Copilot CLI tool command (its "
+                           "environment carries COPILOT_RUN)")
+    what, _ = _lines.found_words(Evidence("E2", RUN, "moxi", "nobody"))
+    assert what.startswith("this command runs under nobody (pid 100)")
+
+
+def test_each_sign_has_its_own_line():
+    from moxi.terminal import _lines
+
     by_fd, _ = _lines.found_words(found(ME, SANDBOX_TOOL, FD_TOP))
     by_mark, _ = _lines.found_words(found(ME, *PERSON, tool_marks=("CLAUDECODE",)))
     assert by_fd.startswith("this command runs under a program started from a file "
@@ -1005,11 +1034,116 @@ def test_a_persons_terminal_names_no_harness():
     assert agent_found(ME, *PERSON) is None
 
 
-@pytest.mark.parametrize("harness", _walk.HARNESSES)
-def test_a_harness_above_the_run_is_named(harness):
-    assert agent_found(ME, SHELL, p([f"/home/ada/.local/bin/{harness}", "x"]),
+@pytest.mark.parametrize(("program", "harness"), PROGRAMS)
+def test_a_harness_above_the_run_is_named(program, harness):
+    assert agent_found(ME, SHELL, p([f"/home/ada/.local/bin/{program}", "x"]),
                        *PERSON[1:]) == harness
-    assert agent_found(ME, SHELL, p([f"{harness} --resume x"]), *PERSON[1:]) == harness
+    assert agent_found(ME, SHELL, p([f"{program} --resume x"]), *PERSON[1:]) == harness
+    assert agent_found(ME, SHELL, p([f"/opt/{program}-helper"]), *PERSON[1:]) == harness
+
+
+@pytest.mark.parametrize(("program", "harness"), PROGRAMS)
+def test_on_windows_a_harness_is_named_without_its_exe_and_case(program, harness):
+    view_kw = dict(is_windows=True)
+    upper = p([rf"C:\Tools\{program.upper()}.EXE", "x"])
+    assert agent_found(ME, upper, view_kw=view_kw) == harness
+    title = p([rf"C:\Tools\{program.title()}-Helper.exe"])
+    assert agent_found(ME, title, view_kw=view_kw) == harness
+    assert agent_found(ME, p([rf"C:\Tools\{program}x.exe"]), view_kw=view_kw) is None
+
+
+def test_an_agy_process_is_named_antigravity():
+    assert agent_found(ME, SHELL, p(["agy"]), *PERSON[1:]) == "antigravity"
+    assert agent_found(ME, SHELL, p(["/usr/local/bin/agy", "acp"]), *PERSON[1:]) == (
+        "antigravity")
+    assert agent_found(ME, SHELL, p(["antigravity"]), *PERSON[1:]) is None
+
+
+def test_grok_and_muse_shells_are_named():
+    assert agent_found(ME, SHELL, p(["/home/ada/.grok/bin/grok-linux-x86_64"]),
+                       *PERSON[1:]) == "grok"
+    assert agent_found(ME, SHELL, p(["muse-bin-1.4.2"]), *PERSON[1:]) == "muse"
+
+
+# The tool marks each harness was seen to set on every tool command, sandbox on and off.
+# Muse's Linux sandbox runs the command in its own pid namespace under `/proc/self/exe`,
+# so its mark is the only sign there.
+@pytest.mark.parametrize(("mark", "harness"), [
+    ("CODEX_THREAD_ID", "codex"), ("OPENCODE", "opencode"), ("GROK_SESSION_ID", "grok"),
+    ("MUSE_SESSION_ID", "muse"), ("MUSE_THREAD_ID", "muse")])
+def test_a_shipped_tool_mark_names_its_harness_with_no_tree_above(mark, harness):
+    sandbox_top = p(["/proc/self/exe", "__tbh_internal_bwrap", "--", "bash"])
+    assert _walk.agent(Table(chain(ME, SANDBOX_TOOL, sandbox_top)),
+                       run(tool_marks=(mark,))) == harness
+    assert _walk.agent(Table(chain(ME, SANDBOX_TOOL, sandbox_top)), run()) is None
+
+
+def test_a_row_of_yours_names_its_program_and_its_mark(monkeypatch):
+    moxi.config.add_item("moxi", "harnesses", {
+        "name": "copilot", "programs": ["copilot"], "tool_marks": ["COPILOT_RUN"]}, by="test")
+    assert agent_found(ME, SHELL, p(["copilot", "x"]), *PERSON[1:]) == "copilot"
+    assert found(ME, SHELL, p(["copilot"]), *PERSON[1:]) == Evidence(
+        "E2", RUN + 2, "copilot", "copilot")
+    monkeypatch.setattr(_mark, "start_names", frozenset({"COPILOT_RUN"}))
+    monkeypatch.delenv(_mark.TEST_RUN_PID_ENV, raising=False)
+    view = Table(chain(ME, *PERSON))
+    here = Run.here()
+    assert _walk.agent(view, here) == "copilot" and view.reads == [here.pid]
+    import dataclasses
+
+    assert walk(view, dataclasses.replace(here, started_by=None)).detail == (
+        "COPILOT_RUN")
+
+
+def test_a_program_and_mark_a_row_adds_to_a_shipped_harness_name_it(monkeypatch):
+    moxi.config.set_value("moxi", "harnesses", [
+        {"name": "codex", "programs": ["cx"], "tool_marks": ["CX_RUN"]}], by="test")
+    assert agent_found(ME, SHELL, p(["cx"]), *PERSON[1:]) == "codex"
+    assert agent_found(ME, SHELL, p(["codex"]), *PERSON[1:]) == "codex"
+    monkeypatch.setattr(_mark, "start_names", frozenset({"CX_RUN"}))
+    monkeypatch.delenv(_mark.TEST_RUN_PID_ENV, raising=False)
+    assert _walk.agent(Table(chain(ME, *PERSON)), Run.here()) == "codex"
+
+
+def test_a_persons_tool_mark_does_not_relabel_a_shipped_harness():
+    moxi.config.add_item("moxi", "harnesses", {
+        "name": "copilot", "programs": ["copilot"], "tool_marks": ["CODEX_RUN"]},
+        by="test")
+    marked = run(tool_marks=("CODEX_RUN",))
+    assert _walk.agent(Table(chain(ME, SHELL, p(["codex"]), *PERSON[1:])), marked) == (
+        "codex")
+    assert _walk.agent(Table(chain(ME, *PERSON)), marked) == "copilot"
+
+
+def test_a_row_can_t_take_another_harness_s_program():
+    moxi.config.set_value("moxi", "harnesses", [{"name": "claude", "programs": ["agy"]}],
+                          by="test")
+    assert agent_found(ME, SHELL, p(["agy"]), *PERSON[1:]) == "antigravity"
+
+
+def test_an_unreadable_config_leaves_the_shipped_rows():
+    moxi.config.add_item("moxi", "harnesses", {"name": "copilot", "programs": ["copilot"]},
+                         by="test")
+    assert agent_found(ME, SHELL, p(["copilot"]), *PERSON[1:]) == "copilot"
+    paths.core().config_file().write_text("harnesses = [\n", encoding="utf-8")
+    assert agent_found(ME, SHELL, p(["copilot"]), *PERSON[1:]) is None
+    assert agent_found(ME, SHELL, p(["grok"]), *PERSON[1:]) == "grok"
+    assert found(ME, SHELL, p(["muse"]), *PERSON[1:]).kind == "E2"
+
+
+def test_the_walk_reads_the_table_once_per_call(monkeypatch):
+    calls = []
+    real = harnesses.known
+
+    def counted(env=None):
+        calls.append(env)
+        return real(env)
+
+    monkeypatch.setattr(harnesses, "known", counted)
+    _walk.agent(Table(chain(ME, *PERSON)))
+    assert len(calls) == 1
+    walk(Table(chain(ME, *PERSON)))
+    assert len(calls) == 2
 
 
 def test_the_agent_test_climbs_past_what_stops_the_walk():
@@ -1065,3 +1199,165 @@ def test_on_macos_a_launchd_job_does_not_hide_the_harness():
 def test_where_the_walk_cant_go_on_no_harness_is_named(error):
     procs = chain(ME, SHELL, p(["claude"]), *PERSON[1:])
     assert _walk.agent(Table(procs, errors={102: error}), run()) is None
+
+
+# -- the agent test inside a pytest run a test kit names -----------------------------------
+
+CLAUDE = p(["claude"])
+#: Processes that call themselves pytest, each with whether it is a pytest run.
+PYTEST_FORMS = {
+    "exec-a": (p(["pytest", "tests"]), True),
+    "copied-interpreter-c": (p(["/home/ada/tmp/pytest", "-c", "import os"]), True),
+    "python-script": (p([f"{VENV}/python", "/home/ada/tmp/pytest"]), True),
+    "shell-script": (p(["/bin/sh", "/home/ada/tmp/pytest"]), False),
+    "python-m": (p(["python3", "-m", "pytest", "-q"]), True),
+    "python-mpytest": (p(["python3", "-mpytest"]), True),
+    "py.test-script": (p([f"{VENV}/python", f"{VENV}/py.test"]), True),
+}
+NAMED = str(RUN + 1)
+
+
+@pytest.mark.parametrize("form", PYTEST_FORMS)
+def test_a_process_called_pytest_alone_passes_nothing(form):
+    proc, _ = PYTEST_FORMS[form]
+    assert agent_found(ME, proc, CLAUDE, *PERSON[1:]) == "claude"
+
+
+@pytest.mark.parametrize("form", PYTEST_FORMS)
+def test_the_pytest_run_the_value_names_stops_the_climb(form):
+    proc, is_run = PYTEST_FORMS[form]
+    got = agent_found(ME, proc, CLAUDE, *PERSON[1:], test_run_pid=NAMED)
+    assert got == (None if is_run else "claude")
+
+
+def test_on_windows_a_pytest_exe_is_a_pytest_run_without_case():
+    procs = (p([WIN_EXE, WIN_MOXI], image=WIN_EXE), p([r"C:\Users\ada\bin\PYTEST.EXE"]),
+             p([r"C:\Users\ada\bin\claude.exe"]), p([r"C:\WINDOWS\explorer.exe"]))
+    kw = dict(executable=WIN_EXE, argv0=WIN_MOXI)
+    assert _walk.agent(Table(chain(*procs), is_windows=True), run(**kw)) == "claude"
+    assert _walk.agent(Table(chain(*procs), is_windows=True),
+                       run(test_run_pid=NAMED, **kw)) is None
+
+
+def test_a_pytest_run_with_a_tool_mark_names_its_harness_without_the_value():
+    pytest_run = ("python3", "-m", "pytest")
+    assert agent_found(p(list(pytest_run)), *PERSON, orig_argv=pytest_run,
+                       tool_marks=("CLAUDECODE",)) == "claude"
+
+
+@pytest.mark.parametrize("value", ["999", "abc", "", "-101", "101x", " 101", "１０１"])
+def test_a_value_naming_no_pytest_run_in_the_chain_changes_nothing(value):
+    pytest_run = PYTEST_FORMS["python-m"][0]
+    assert agent_found(ME, pytest_run, CLAUDE, *PERSON[1:], test_run_pid=value) == "claude"
+
+
+def test_a_value_naming_a_process_that_is_no_pytest_run_changes_nothing():
+    assert agent_found(ME, SHELL, CLAUDE, *PERSON[1:], test_run_pid=NAMED) == "claude"
+
+
+def test_a_harness_below_the_named_run_is_named_first():
+    pytest_run = PYTEST_FORMS["python-m"][0]
+    above = str(RUN + 2)
+    assert agent_found(ME, CLAUDE, pytest_run, *PERSON[1:], test_run_pid=above) == "claude"
+    # A fake harness a test started, between the run and the named pytest run.
+    fake = p(["/home/ada/tmp/claude", "--print"])
+    assert agent_found(ME, fake, pytest_run, *PERSON[1:], test_run_pid=above) == "claude"
+
+
+def test_a_tool_mark_below_the_named_run_is_named():
+    pytest_run = PYTEST_FORMS["python-m"][0]
+    assert agent_found(ME, pytest_run, *PERSON[1:], test_run_pid=NAMED,
+                       tool_marks=("CLAUDECODE",)) == "claude"
+
+
+def test_the_named_run_itself_names_no_harness_before_its_tool_marks():
+    pytest_run = ("python3", "-m", "pytest")
+    view = Table(chain(p(list(pytest_run)), CLAUDE, *PERSON[1:]))
+    own = dict(orig_argv=pytest_run, tool_marks=("CLAUDECODE",))
+    assert _walk.agent(view, run(test_run_pid_now=str(RUN), **own)) is None
+    assert view.reads == []
+    # Named only in its start environment, it is never met on the climb.
+    assert _walk.agent(view, run(test_run_pid=str(RUN), **own)) == "claude"
+    # Named now, but its command line is no pytest run.
+    assert _walk.agent(view, run(test_run_pid_now=str(RUN), tool_marks=("CLAUDECODE",))) == (
+        "claude")
+    assert agent_found(ME, CLAUDE, *PERSON[1:], test_run_pid_now=str(RUN)) == "claude"
+
+
+def test_an_xdist_worker_stops_at_the_run_that_started_it():
+    worker = ("/usr/bin/python3", "-c", "import sys;exec(eval(sys.stdin.readline()))")
+    pytest_run = PYTEST_FORMS["python-m"][0]
+    assert agent_found(p(list(worker)), pytest_run, CLAUDE, *PERSON[1:], orig_argv=worker,
+                       test_run_pid=NAMED) is None
+    assert agent_found(p(list(worker)), pytest_run, CLAUDE, *PERSON[1:],
+                       orig_argv=worker) == "claude"
+
+
+@pytest.mark.parametrize("procs", [(ME, *PERSON), (ME, PYTEST_FORMS["python-m"][0], CLAUDE,
+                                                   *PERSON[1:]),
+                                   (ME, PYTEST_FORMS["python-m"][0], *PERSON[1:])],
+                         ids=["person", "under-claude", "pytest-alone"])
+def test_the_value_never_changes_the_walk(procs):
+    assert walk(Table(chain(*procs)), run(test_run_pid=NAMED, test_run_pid_now=str(RUN))) == (
+        walk(Table(chain(*procs)), run()))
+
+
+def test_the_run_carries_the_value_noted_at_import_and_the_value_now(monkeypatch):
+    monkeypatch.setattr(_mark, "test_run_pid", "42")
+    monkeypatch.setenv(_mark.TEST_RUN_PID_ENV, "43")
+    here = Run.here()
+    assert (here.test_run_pid, here.test_run_pid_now) == ("42", "43")
+    monkeypatch.delenv(_mark.TEST_RUN_PID_ENV)
+    assert Run.here().test_run_pid_now is None
+
+
+def test_the_terminal_exports_the_cores_copy_of_the_kits_name():
+    from moxi import terminal
+
+    assert terminal.TEST_RUN_PID_ENV == _mark.TEST_RUN_PID_ENV == "MOXI_TEST_RUN_PID"
+
+
+_PRINT_AGENT = "import moxi.terminal as t; print(t.agent())"
+_START = textwrap.dedent("""\
+    import subprocess, sys
+    sys.exit(subprocess.run(sys.argv[1:], timeout=120).returncode)
+    """)
+
+
+def test_live_a_script_named_pytest_under_a_harness_passes_nothing(tmp_path):
+    """A process named `claude` (an interpreter whose first argument says so, as a
+    harness sets its title) starts a Python script named `pytest`, which starts a child
+    that asks the agent test: it names `claude`, whatever value of the test kit's this
+    process passes on."""
+    pytest_script = tmp_path / "pytest"
+    pytest_script.write_text(_START)
+    claude = os.path.join(os.path.dirname(sys.executable), "claude")
+    done = subprocess.run(
+        [claude, "-c", _START, sys.executable, str(pytest_script), sys.executable, "-c",
+         _PRINT_AGENT], executable=sys.executable, env=dict(os.environ),
+        capture_output=True, text=True, timeout=150)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().splitlines()[-1] == "claude", done.stdout
+
+
+# -- the programs a process tree holds ---------------------------------------------------------
+
+def test_held_programs_names_the_programs_above_a_process_as_the_agent_test_matches():
+    view = Table(chain(ME, p(["bash"]), p(["tmux: server (/tmp/tmux-1/default)"]),
+                       p(["copilot-helper", "x"]), *PERSON))
+    assert _walk.held_programs(["zsh", "copilot", "tmux", "bash"], view, pid=RUN) == (
+        "copilot", "tmux", "bash")
+    assert _walk.held_programs([], view, pid=RUN) == ()
+
+
+def test_held_programs_on_windows_drops_exe_and_case():
+    view = Table(chain(ME, p([r"C:\Tools\Copilot.EXE"]), p([r"C:\Windows\explorer.exe"])),
+                 is_windows=True)
+    assert _walk.held_programs(["copilot", "Explorer", "cmd"], view, pid=RUN) == (
+        "copilot", "Explorer")
+
+
+def test_held_programs_stops_where_the_walk_cannot_read():
+    view = Table(chain(ME, p(["bash"]), p(["copilot"])), errors={102: Unread(102, "x", "no")})
+    assert _walk.held_programs(["bash", "copilot"], view, pid=RUN) == ("bash",)
+    assert _walk.held_programs(["bash"], Table([]), pid=RUN) == ()

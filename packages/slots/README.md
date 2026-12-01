@@ -3,7 +3,8 @@
 Moxi's slots module keeps numbered tmux sessions, called slots, on one tmux server of its
 own. You attach a terminal to a slot once, and sessions come and go in it while your
 attachment stays. Other code, Moxi's launcher above all, starts a command in a free slot
-and gets back whether it started. slots is a module of
+whose home pane runs its starting shell or has died, and gets back whether it started.
+slots is a module of
 [Moxi](https://github.com/CodeManEthan/moxi), a harness for running many AI coding-agent
 sessions as one system.
 
@@ -61,15 +62,27 @@ The first line installs `moxi`, the core. The repository lists the other modules
 ## Slots
 
 A slot is tmux session `slot-<n>`, n from 1 to 999, with an optional name. Its first
-window is a shell of its own; a launch runs in one run window. A window you open yourself
-is yours, and slots ignores it. A slot is `free` (no run window), `occupied` (the run
-pane is live), `ended` (the run pane is dead and its last screen stays), or `missing`
+window is a shell of its own; a launch runs in one run window, and when that run ends
+the slot switches to its shell window instead of showing the dead run pane. A window
+you open yourself is yours, and slots ignores it. A slot is `free` (no run window),
+`occupied` (the run pane is live), `ended` (the run pane is dead and its last screen
+stays), or `missing`
 (registered, but the session is gone, as after a reboot).
+
+`moxi slots list --json` and `moxi slots show --json` include `home_runs_shell`: whether
+the slot's one home pane runs its starting shell or has died. An unnamed start skips a
+free or ended slot whose home pane runs another program; a named start is unchanged.
 
 A **hold** reserves a slot for a holder, a word you choose, for up to a day or until the
 holder releases it. A held slot takes a launch only from its holder, and a start by the
 holder ends the hold. A missing slot can be held too: the hold reserves the number, and
 stays when the slot is made again.
+
+**How many.** `max_slots` (default 999) is the most slots there may be. A launch that
+finds no slot free, `moxi slots create`, and `moxi slots attach` of a number that isn't a
+slot each refuse (`no-free-slot`) a slot that would pass it, naming the setting. A
+missing slot made again keeps its number, so the cap never stops it. Lowering the cap
+removes no slot: new slots are refused until there are fewer than it allows.
 
 A **job** is a command that outlives its caller. It runs in its own window of session
 `moxi-jobs`, and the window goes when the job ends.
@@ -78,7 +91,7 @@ A **job** is a command that outlives its caller. It runs in its own window of se
 
 | command | what it does |
 |---|---|
-| `moxi slots list [--json]` | every slot: state, hold, label, attached clients, last launch, and drift between the registry and tmux |
+| `moxi slots list [--json]` | every slot: state, `home_runs_shell`, hold, label, attached clients, last launch, and drift between the registry and tmux |
 | `moxi slots show N\|NAME [--json]` | one slot, with its run pane, its command and its exit status |
 | `moxi slots create [N ...] [--count K] [--name NAME]` | makes the slots named, or the K lowest free numbers |
 | `moxi slots remove N\|NAME ... [--force] [--holder H]` | kills idle slots. `--force` takes a slot that isn't idle, never an occupied or held one |
@@ -104,6 +117,7 @@ isn't answering yet.
 |---|---|---|
 | `tmux` | `tmux` | the tmux binary. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept |
 | `tmux_conf` | empty | a tmux config file for the slots server. Empty reads your usual one |
+| `max_slots` | 999 | the most slots there may be, from 1 to 999. A value below 1 is read as 1 and one above 999 as 999, and `moxi doctor slots` warns of it |
 
 ## The Python API
 
@@ -118,7 +132,8 @@ isn't answering yet.
 - `start(slot, argv, env=, cwd=, label=, ...)` and `respawn` place a launch in a slot,
   and `run_job(name, argv, env=, cwd=)` runs a detached one. The environment goes through
   a private file the pane's first command reads, never through tmux. Each returns once the
-  command has started or hasn't. `wait_ended` waits for a run pane to end. The slot's
+  command has started or hasn't. `Placed.made_new` is true when a `start` with
+  `create=True` made a new slot number for the launch. `wait_ended` waits for a run pane to end. The slot's
   `last` records each run's token, the tmux server it was placed under and, once its
   pane dies, how it ended (`ended`: when, and its exit status or signal), which `moxi
   slots show` prints. `status_trusted=False` records that a command's exit status
@@ -127,8 +142,10 @@ isn't answering yet.
   no end was seen, or the run ended within 120 s before the server did, and it didn't
   end by itself with status 0 and a trusted status. `moxi slots list` shows it in the
   state column, as `missing, crashed`. slots never acts on it; `settle(slot, why)` ends
-  the reading without a run. The reading needs Linux's boot id
-  (`/proc/sys/kernel/random/boot_id`), so on macOS no slot reads crashed. A run end the
+  the reading without a run. The reading needs the boot's id:
+  `/proc/sys/kernel/random/boot_id` on Linux, `sysctl kern.bootsessionuuid` on macOS.
+  macOS keeps no journal of an earlier boot's end, so there only a run with no end
+  recorded reads crashed after a reboot. A run end the
   `pane-died` hook fails to write, or could not write because the hook did not start or
   a signal ended it, is logged to `hooks.log` in the state directory, and `moxi doctor` warns of it: that run
   reads crashed after the next server start.
@@ -145,4 +162,4 @@ server of its own by setting `MOXI_HOME`.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-slots-v0.1.1/packages/slots/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-slots-v0.1.2/packages/slots/LICENSE).

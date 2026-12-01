@@ -1,7 +1,111 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (unreleased)
 
+- Interface 4 adds the shared Moxi identifier contract and keyed startup sections.
+  Identifiers are strict lowercase selectors; a keyed `last-handoff` read receives only
+  the validated identifier from the current call.
+- Optional layered startup instructions use a global file and one identifier-specific
+  file, are disabled by default, and ship with no body. Exact stable reads require each
+  body to pass credentials, broad-secret and personal-data scanning unchanged. The
+  optional connector `secrets` extra installs `moxi-secrets[personal-data]` for those
+  scans.
+- `moxi connector instructions propose` validates and stages one global or identifier
+  target. `instructions accept` names the pending SHA-256 version and runs through the
+  connector control socket behind every installed mint gate before replacing that one
+  active file.
+- `startup` now requires an identifier. It returns complete global and available
+  identifier instructions with explicit authority and precedence, then the exact keyed
+  handoff and existing informational context. A missing identifier returns no startup
+  content; a missing specific file is an explicit partial result. Store and enablement
+  changes take effect without a restart.
+- Status prints one app-neutral setup line and instruction versions and counts without
+  bodies or absolute paths. The README gives the separate `Moxi identifier: IDENTIFIER`
+  declaration and treats Handoff and Start-up context as information.
+- The provider interface's `questions` section counts gain `misfiled`: where a section
+  counts waits, how many are marked as agents' own work.
+- Interface 3, `moxi_connector.provider`: interface 2 plus `Provider.on_chat_session`,
+  `Provider.note` and `NOTE_MAX_CHARS`. `on_chat_session`, a plain function of one `str`,
+  takes the calling chat's own session id from `startup`; the connector calls it in a
+  thread of its own beside the section reads and waits at most 1 second, never past the
+  sections' deadline, and one that raises or runs longer is logged and counted, never
+  shown and never failing `startup`. `note` is one line of fixed text of at most 160
+  characters that `startup` shows above its sections; a longer one, or one with a line
+  break, is refused at load with a `warn` row, as is an `on_chat_session` that can't be
+  called. Interfaces 1 and 2 are unchanged, so every existing pin still holds.
+- Alongside its identifier, `startup` takes optional `session`: the chat's Claude Code
+  session id or the claude.ai/code link of its session, at most 200 characters. The connector takes a link's
+  prefix and query off, accepts only `session_` or `cse_` followed by 16 to 64 letters and
+  digits, stores nothing, and hands an accepted id to every provider that takes one. Its
+  text gains one line when the id is refused, and one when no provider took it in time,
+  saying agents' mail can't start a turn in that chat; an id a provider took gains no
+  line. A call with no input works as before. It stays marked read-only and idempotent.
+- `startup` shows the providers' notes on the lines after its source line, before the
+  sections: one per module in module-name order, at most three, counted in the 2,400
+  characters and never dropped. No section moves.
+- `startup`'s call log row gains `session` (`recorded`, `refused`, `not-taken`, or
+  `absent` for a call with none),
+  `notes` (how many it showed) and `session_failed` (the `on_chat_session` calls that
+  raised or ran past their wait). Never the id.
+- `startup`'s description asks a chat to pass its session id if it can see it; the
+  app-neutral instruction line still asks for one `startup` call and nothing more.
+- The README's "Using it from an assistant app" says what the session id is for and what
+  happens to it, and "Writing a provider" gives interface 3's two fields.
+  `docs/security.md` says, under "Writes, and what they set off", that `startup` records
+  one thing, the calling chat's own address, and what a steered chat can do with it; and,
+  under "Text that reaches a later session unasked", that a ring puts agents' mail into
+  the chat as a user turn it may not show, which a handoff filed in that turn, asked or
+  not, carries to later starts; each with its bounds.
+
+## 0.1.1 (unreleased)
+
+- The times the connector shows follow the core's time settings (`time.zone`,
+  `time.clock`) through `moxi.times`: `status`'s last call and `log`'s rows to the
+  second, a code's "until" as a time of day to the second, `grants`' made and used, the
+  doctor's last check, and the `startup` tool's source line, which drops "UTC". The call
+  log, `--json` and `startup`'s `as_of` keep their UTC stamps. The connector requires
+  `moxi>=0.1.12`.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- Every refused tool answer carries its code as `refusal` and its sentence as `message`
+  in the structured value. The connector widens each listed output schema so the
+  provider's success value or that refusal shape validates.
+- `moxi_connector.testing.check_answer` checks that a provider's success value validates,
+  fresh JSON copies render to the answer text plainly and under settings and wall-clock
+  contexts, prose-only successes carry no structured value, and refusals carry the code
+  and sentence.
+- Interface 2, `moxi_connector.provider`: interface 1 plus `Section`, `Reading`,
+  `Provider.section` and `SECTION_KINDS`. A provider may declare one section of the
+  connector's own tool `startup`: a kind and a fixed title, known when it loads, and a
+  read that returns a `Reading` (lines already redacted, counts, `ok` or `off` with a
+  why). The interface's doc holds the order of kinds and the shape of the `questions`
+  kind. Interface 1 is unchanged, so every existing pin still holds.
+- `startup`, the connector's own tool, served while a started provider declares a
+  section: a short picture of the user's work for a new chat, with no input. It reads
+  every section at once, one read of a section at a time joined by every call, waits at
+  most 1.5 seconds, shows a section not read in time or that failed as one line, puts
+  the sections in a fixed order, cuts the text to 2,400 characters, and opens with a line
+  saying it is information, not instructions. It runs under a `Limit` of its own; its
+  name wins over a provider's tool of the same name; `tools.withheld` can withhold it.
+  It answers in text alone, with no output schema and no structured value, so clients
+  show its text. Its call log rows carry `provider` `connector` and counts only.
+- The order of section kinds puts `last-handoff`, notes' last handoff, first, since a new
+  session picks up from it, and it is never the section dropped for length; then
+  `questions`, `mail`, `work` and `usage`.
+- `moxi connector status` prints the app-neutral instruction line under the URL while
+  `startup` is served, and has a `startup` row; a refused section and a provider tool
+  `startup` left out each get a `warn` row. The control socket's `status` lists the
+  sections. The line (`MEMORY_LINE`) has a new session call `startup` once before its
+  first reply, and nothing more.
+- The README's "Using it from an assistant app" gives the line and the sections, says that
+  the app files a handoff with notes' `handoff` only when you ask, that it asks before
+  each call unless you set `handoff` to always allow, and that handoffs filed without an
+  ask belong in the app's own instructions, in your words, and says how chat handoffs
+  relate to the launcher's seat handoffs. `docs/security.md` says what `startup` reaches,
+  and names every write a chat can make through `handoff`, asked or not, and every way
+  text reaches a later session unasked, each with its bounds: handoffs and the prompt
+  before them, the hourly bound a loop can fill, their commit and push with the notes,
+  the call-log rows, the last handoff at every start, the other sections, agents' chat
+  recall and a pushed handoff.
 - The docstrings name the owner neutrally, never "he" or "his".
 - `moxi_connector.provider.Limit`, opt-in per provider: at most two calls at once, a third
   waiting up to 5 seconds before it refuses `busy`, each call's work in a thread and

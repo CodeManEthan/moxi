@@ -207,6 +207,7 @@ def view(call: Any) -> dict[str, Any]:
     (`harness.present`) and those the page draws (`harness.shown`), the sections (each path section with the project it is in), the
     items as `/api/list` gives them, the global file as `/api/global` does, and the
     skills Codex brings itself as `status` gives them."""
+    from moxi.harnesses import display_name
     from moxi_loadout import doctor, harness, homes, install
     from moxi_loadout import view as view_mod
 
@@ -226,6 +227,7 @@ def view(call: Any) -> dict[str, Any]:
             "folder": os.fspath(plan.loadout_dir),
             "manifest": os.fspath(found.path),
             "harnesses": list(plan.harnesses),
+            "harness_names": {name: display_name(name) for name in plan.harnesses},
             "present": harness.present(plan.harnesses),
             "shown": harness.shown(plan.harnesses,
                                    [(r["harness"], r["state"], r["target"])
@@ -243,7 +245,8 @@ def view(call: Any) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - a read says what failed, it never raises
         return {"problem": _problem(exc, "the status"), "lines": [], "notes": [],
                 "counts": {}, "note": None, "home": None, "folder": None, "manifest": None,
-                "harnesses": [], "present": [], "shown": [], "resolved_all": False, "sections": [], "items": [],
+                "harnesses": [], "harness_names": {},
+                "present": [], "shown": [], "resolved_all": False, "sections": [], "items": [],
                 "rows": [],
                 "item_notes": [],
                 "global": {"source": None, "mode": "off", "chosen": False, "files": []},

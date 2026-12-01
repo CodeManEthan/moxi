@@ -121,6 +121,7 @@ export function flags(row: Sums & { unpriced_models?: string[] }): string[] {
 }
 
 export const UNKNOWN_MODEL = "unknown model";
+export const NO_MODEL = "(no model)";
 
 // --- models ---------------------------------------------------------------------------------
 
@@ -395,6 +396,8 @@ export interface Meter {
   key: string;
   title: string;
   state: string;
+  /** The state as words: normally `state`, or `not reported since <time>`. */
+  status: string;
   /** The bar's fill, 0 to 1. */
   fill: number;
   percent: string;
@@ -412,25 +415,28 @@ export interface Meter {
 /** Where a meter turns to warn and to error, in percent. */
 export const WARN_AT = 75;
 export const ERROR_AT = 90;
+const NOT_REPORTED = "not reported since the last reading: newer readings of this limit name no such window";
 
 export function meter(row: Window, now: number): Meter {
   const used = row.used_percent;
   const fresh = row.state === "fresh" && used !== null;
   const tone: Tone = !fresh ? "muted" : used >= ERROR_AT ? "error" : used >= WARN_AT ? "warn" : "ok";
   const resets = isoSeconds(row.resets_at);
-  const observed = isoSeconds(row.observed_at);
+  const reported = isoSeconds(row.seen_at) ?? isoSeconds(row.observed_at);
   const full = isoSeconds(row.full_at);
-  const reason = [row.reason, row.note].filter((line): line is string => !!line).join("; ");
+  const notReported = row.reason === NOT_REPORTED;
+  const reason = [notReported ? null : row.reason, row.note].filter((line): line is string => !!line).join("; ");
   return {
     key: `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`,
     title: `${row.harness} ${row.label}`,
     state: row.state,
+    status: notReported && reported !== null ? `not reported since ${fmtMoment(reported)}` : row.state,
     fill: used === null ? 0 : Math.min(1, Math.max(0, used / 100)),
     percent: fmtPercent(used),
     tone,
-    reset: resets === null ? null
+    reset: notReported || resets === null ? null
       : resets > now ? `resets in ${fmtSpan(resets - now)} (${fmtMoment(resets)})` : `reset ${fmtAgo(resets, now)}`,
-    age: observed === null ? null : `read ${fmtAgo(observed, now)}`,
+    age: notReported || reported === null ? null : `read ${fmtAgo(reported, now)}`,
     full: full !== null ? `full in ${fmtSpan(full - now)} (${fmtMoment(full)})`
       : fresh && row.projection ? `no fill time: ${row.projection}` : null,
     reason: reason || null,

@@ -1,8 +1,9 @@
 # moxi-usage
 
-Moxi's usage module answers four questions about the coding-agent sessions on a machine:
+Moxi's usage module answers five questions about the coding-agent sessions on a machine:
 
 - how much of each plan window is used, and when it will run out (limits);
+- whether a harness has room under a limit rule (room);
 - how full a session's context is, and whether it has passed its mark (context and marks);
 - whether a subagent should stop (the worker ceiling), and whether a session is past the
   stop mark its launch set (the stop);
@@ -20,30 +21,47 @@ moxi install usage
 
 `moxi install usage` brings sessions with it and asks about usage's optional extras:
 `turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
-worker ceiling and the stop), `projects` (a session's project in the reports) and `ui` (the page). Add
+worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
+`connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
+`refresh_usage` names today's dearest sessions through, which `connector` brings), and
+`comms` (delivery of configured limit notices). Add
 one later with `moxi install usage --with <extra>`. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
 
 ## Requirements
 
-- Linux and Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install.
+- Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install, on Windows, macOS
+  and Linux. usage keeps times in UTC. Its commands show them in the machine's zone, and its
+  page in the browser's. A live
+  reading comes through sessions and turns, which find the harness's files on that
+  system. The core's README treats macOS and Windows as untested.
 - `moxi`, Moxi's core, 0.1.6 or later, and `moxi-sessions` 0.2.8 or later.
-- The live parts need turns and the harness it reaches: Claude limits, the warn-at mark
-  and the worker ceiling need Claude Code (or Codex) sessions running under turns, and a
-  pulled Codex limits reading needs `codex` on PATH. The token index, the reports, the
-  prices and the stored limits need no harness running.
+- The live parts need turns 0.2.10 or later and the harness it reaches: Claude limits,
+  the warn-at mark and the worker ceiling need Claude Code (or Codex) sessions running
+  under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
+  the reports, the prices and the stored limits need no harness running.
 - `moxi usage prices update` fetches LiteLLM's price file from GitHub; nothing else in
   usage fetches from the web unless turns pulls a Codex reading (see Commands).
 
 ## Where its files live
 
-usage writes under Moxi's per-module directories, named here by their root: `CONFIG/` is
-`~/.config/moxi/`, `DATA/` is `~/.local/share/moxi/` and `STATE/` is
-`~/.local/state/moxi/` on Linux (each follows `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and
-`XDG_STATE_HOME`), or `$MOXI_HOME/config/`, `$MOXI_HOME/data/` and `$MOXI_HOME/state/`
-with `MOXI_HOME` set. So `STATE/usage/index.db` is `~/.local/state/moxi/usage/index.db` by
+usage writes under Moxi's per-module directories, named here by their root. On Linux and
+macOS, `CONFIG/` is `$XDG_CONFIG_HOME/moxi/` or `~/.config/moxi/`, `DATA/` is
+`$XDG_DATA_HOME/moxi/` or `~/.local/share/moxi/` and `STATE/` is `$XDG_STATE_HOME/moxi/`
+or `~/.local/state/moxi/`.
+On Windows, config is under the roaming application data folder
+(`<Roaming>\moxi\config\`) and data and state under the local one
+(`<Local>\moxi\data\`, `<Local>\moxi\state\`). With `MOXI_HOME` set, all three are
+`$MOXI_HOME/config/`, `$MOXI_HOME/data/` and `$MOXI_HOME/state/` on every system. So
+`STATE/usage/index.db` is `~/.local/state/moxi/usage/index.db` on Linux and macOS by
 default. `moxi paths usage` prints the real paths.
+
+`MOXI_USAGE_STATE_HOME=/path/to/state` replaces `STATE/` for usage alone. The index,
+readings, fired marks, worker-ceiling markers, stop latches and restart point then live
+under `/path/to/state/usage/`; usage's data and config roots do not move. Usage publishes
+this name as `STATE_HOME_ENV` through module interface 7 so callers do not need to spell
+it themselves.
 
 ## Model facts
 
@@ -93,7 +111,7 @@ A model id is looked up in this order, the first match winning:
 1. `<synthetic>`, a harness's own stand-in for a request no model made, is free;
 2. the id as it is;
 3. the id under a provider prefix the table uses (the request's provider, `anthropic/`,
-   `openai/`);
+   `openai/`, `xai/`, `meta/`);
 4. an id with a bracket suffix such as `[1m]`: the supplement's variant for that suffix
    over the base model's facts, or the base model's facts when the supplement has none;
 5. the id with a date suffix (`-20251001`, `-2025-10-01`) taken off;
@@ -130,18 +148,30 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
 `reset` or `unavailable` with the reason. Claude's row takes the reading with the latest
-future reset time (on a tie the highest percent), so an idle session's old number never
-passes for fresh; Codex's takes the newest reading. When a window has three or more
+future reset time, so an idle session's old number never passes for fresh; on a tie the
+newest reading, or the highest percent among readings observed within 15 minutes of it,
+so a counter cleared before its reset shows its new number. Codex's takes the newest
+reading. When a window has three or more
 readings of its current period in the last `limits.projection_minutes` (60), a straight
 line through them says when it reaches 100%, given only when that comes after now and
 before the reset. Of what else a reading says, the line prints only a spend limit's
 dollars; `--json` keeps all of it.
+
+After a window resets, it reads `not reported` when a newer reading of the same harness
+and limit no longer names that window. Its last-report time says since when, but does not
+make the harness's limits line look older; for room rules it remains a reset window and
+counts as 0% used.
 
 A row also says when its window opened (`opened` in `--json` and from Python): the reset
 time less the window's duration. It is null when either is unknown, when that time is
 not earlier than the first reading of the period, and for a window at 0% with one
 reading: a window is not said to have opened at a time it had already been read at, nor
 from one reading that shows no use.
+
+A reading's age counts from the last report of its figures. The store keeps that time
+on the row (`seen_at`). The same Claude figures reported again leave the row in place
+and move that time to the later report. Codex stores each report as its own row, so
+the newest one's time is the last report.
 
 usage also offers a Claude status line segment, `moxi_usage.segment`. It reads the
 `rate_limits` that Claude Code hands its status line command and shows each window by the
@@ -150,6 +180,92 @@ same rules, such as `5h:42% 7d:61%`: green under 50%, yellow from 50%, red from 
 limit shows as `spend_limit:<percent>`, which can pass 100%. It reads no file and records
 nothing, so with no `rate_limits` (an API key, or before Claude's first reply) it shows
 nothing.
+
+## Room
+
+`room()` says whether a harness has room under a limit rule. You keep the rule. usage
+checks its shape.
+
+A mark names a window and either a percent or a pace. A percent mark is over when the
+used percent is at or past the mark. A pace mark is over when the used percent is
+strictly above its line, `pace` times the fraction of the window already passed, times
+100. A window that has reset counts as 0% used, however old the reading, so it is under
+either mark. A wrap mark is a percent mark judged by that same test. It sets `wrap` on
+the answer when it is over, and the room decision stays with the marks.
+
+`when_unknown` is `wait` or `go`. Left out, it is `wait`. It decides only when a mark
+cannot be told. That is a reading older than `limits.max_age_s` (900 seconds) that was
+under its mark, a window with no reading in the last `limits.history_days`, or a window
+with no percent. A reading at or over its mark, with the reset still ahead, is no room
+however old it is.
+
+No marks is room. The reason is `no-rule`. A harness with no reader, or a main window
+(`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
+such as `7d opus` or `60m` is read from the store, and with no reading the answer says
+the harness has not reported it in the history it keeps. `windows(harness)` names the
+main windows a reader gives. Claude and Codex each give `5h` and `7d`.
+
+The first match decides. A mark that is over means no room, and `room_at` is when that
+mark stops being over if only the clock moves. Two marks over take the later `room_at`,
+and a tie takes the first mark in the rule. A mark that cannot be told leaves the
+reason as its state (`stale`, `unread` or `unavailable`), and room follows
+`when_unknown`. Otherwise there is room, and the deciding mark is the one with the least
+left under it. A known no beats a window that cannot be told. usage schedules nothing
+from `room_at`.
+
+`check_rule(harness, rule)` lists every problem with the rule's shape, then a harness
+with no reader or a main window that reader does not give. It reads no reading.
+`rule(rule)` reads the same shape and raises `RuleError` at the first problem. `room()`
+checks a rule the same way whether it gets a mapping or a `Rule`.
+
+`moxi usage room` prints the answer. See Commands.
+
+## Notices
+
+The `notice` timer checks configured window marks and resets every five minutes, outside
+agent sessions. Turn it on and add one or more rows in `CONFIG/usage/config.toml`:
+
+```toml
+[notices]
+enabled = true
+
+[[notice]]
+harness = "claude"
+window = "7d"
+kind = "mark"
+percent = 95
+max_age_s = 21600
+to = ["operator"]
+interrupt = true
+expires = "12h"
+copy_to = ["observer"]
+copy_text = "{harness} {window} usage reached {percent}%. Told {told}."
+```
+
+A `mark` fires once per window period when a current reading is at or past `percent` and
+its reset is still ahead. It can fire on its first check. `max_age_s` overrides
+`limits.max_age_s` for that row; a missing or older reading fires nothing. A `reset`
+row has no `percent`: its first check records the time and fires nothing, then it fires
+for the newest period whose reset passed since the previous check, provided the period
+was used and its readings establish when it opened. That leaves out unused windows and
+Codex's moving zero-percent reset.
+
+`to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
+and `tell_directors` adds comms' policy directors; at least one of the three is required.
+Each recipient is sent separately, so one refusal does not stop the rest. `text` may use
+`{harness}`, `{window}`, `{percent}` and `{reset}`. `copy_to`, when set, receives
+`copy_text` after every first send has an outcome; it may also use `{told}`, the names
+comms reached, and never interrupts. The shipped mark and reset texts are used when the
+row leaves either text out.
+
+Firings are kept for eight days in `STATE/usage/notices.json`, keyed by the harness,
+window, kind, percent and period reset. A firing is written before delivery, then its
+comms outcomes are added. A process that stops between those writes leaves a firing with
+no outcome and does not send it again. Before each check the timer asks comms' teller to
+retry sends it recorded as offline or cache-unread, for up to an hour. Without the
+`comms` extra, a firing is still recorded with its text and sent to no one.
+
+`moxi-usage-notice --dry-run` prints comms' delivery check and writes and sends nothing.
 
 ## The token index
 
@@ -256,33 +372,45 @@ through sessions alone, so it needs no turns.
 
 The restart point is where carrying on with a session costs more than restarting it. It
 is Wilson's economic order quantity: a restart costs one cache write of the settled
-context, and each call costs a cache read of a context that keeps growing. `moxi usage
-restart-point --measure` measures it from the token index (no transcript is read again):
-the last `restart_point.days` (21) of sessions, or the last N with `--days N` for that one
-measure, with 5 requests or more, per model and per
-population (main sessions; subagents and workflow agents). Main sessions count only when
-the harness marked a person at the keyboard: Claude Code's `cli` entrypoint, Codex's `cli`
-source or an originator in `restart_point.interactive_originators`; set
-`restart_point.interactive_only = false` to take every main session. A population needs
-20 files for a row; a model's subagents with no row of their own use its main row, and say
-so. A model named in the borrow table (`thresholds.BORROWED_ROW`: `claude-fable-5-2`
-borrows `claude-opus-5-5`'s row) uses the named model's row for a population until it has
-20 files of its own, with its own prices for `r` and `w`, and `restart-point` says which
-row it borrowed. A restart's write cost `w` is each model's own, from the model table:
-its cache-write
-price over its input price. A model priced for both 5-minute and 1-hour writes (Claude's)
-weighs the two by how much of that population's writes were for an hour; a model with one
-write price takes it, and one with none (OpenAI bills writes as input) takes 1.0. So
-Codex and OpenCode sessions get rows on their own, never Claude's `w`. A model the table
-doesn't know, or gives no input price or one of 0, has no row, and the measure names it
-with the reason. So OpenCode's free models, priced at 0, never get a row or a warn-at
-mark: restarting a free session saves nothing. The result goes to
-`STATE/usage/restart-point.json`. `moxi usage
-restart-point` prints
-the rows and each warn-at mark (1x, 1.5x, 2x) in tokens. A mark the measure or the model
-table can't support (no row, no cache-read price) is shown as unavailable with the reason,
-never guessed. Turn on `restart_point.measure_weekly` to measure once a week on a timer
-(`moxi-usage-measure`, Mondays at 04:30).
+context, and each call costs a cache read of a context that keeps growing. Each reader
+(the main session, and each of its agents) works its own out from its own calls as they
+come, so a fresh install has marks from its first session and every reader is warned at
+its own point. A reader's calls are the requests on its own chain, in file order:
+sidechain and synthetic ones are left out of the main session's. They fall into cycles: a
+cycle starts at the first call, and again at a call whose context is under 60% of the
+call before (a compaction, or a clear that keeps the session). From them:
+
+- S, the settled context, is the context of the cycle's fourth call, and before it the
+  newest call's.
+- P, the prefix a fresh start would read from cache, is the cycle's first call's cache
+  read when that call read at least a tenth of its context, else half that context; never
+  more than S.
+- g, the growth a call, blends a starting growth of 1,500 tokens, counted as 10 calls,
+  with the differences between the reader's calls (not the one that starts a cycle), so
+  the reader's own numbers take over as they come in.
+- w, the write cost, is the newest call's model's cache-write price over its input price.
+  A model priced for both 5-minute and 1-hour writes (Claude's) weighs the two by the
+  1-hour share of the first call that wrote to the cache and said which; one with a single
+  write price takes it, and one with none (OpenAI bills writes as input) takes 1.0.
+- r, the read cost, is that model's cache-read price over its input price.
+
+The starting growth, its weight and the half are fixed in `thresholds.py`, each with the
+measurement it came from; none is a setting. From these, the restart interval is
+`N* = sqrt(2W / (rg))` calls, `W = w(S - P) + rP` being what a restart costs, and the
+marks sit at `S + gN*` (1x), `S + g(1.5 + sqrt(1.25))N*` (1.5x) and
+`S + g(2 + sqrt(3))N*` (2x). A mark is unavailable, with the reason and never guessed,
+when the model table can't price the model (it doesn't know it, has no input price or one
+of 0, or no cache-read price of the row's own), when no call names a model or states its
+cache read (a harness that never says it may not cache at all), or when the numbers give
+no restart point. So OpenCode's free models, priced at 0, never get a warn-at mark:
+restarting a free session saves nothing.
+
+`moxi usage restart-point SESSION` prints a session's restart point, or with `--agent ID`
+one of its agents': its context, call and cycle, its own numbers, the restart interval and
+each mark. It finds the session as `context` does, with the same flags, refusals and exit
+codes, and `--json` gives the same as one object. Without SESSION it prints how a restart
+point is worked out and the starting growth. Nothing is measured over past sessions, and
+nothing is written.
 
 ## The warn-at mark
 
@@ -294,10 +422,15 @@ stamp gets no notice, and no config setting stands in for one. The launcher stam
 `warn_at` row, `2x` unless the launch sets another; a seat launch or a Codex launch is
 stamped only with a mark it sets, so set `warn_at` on such a launch, its preset or
 `[defaults]` to be warned. The main session and each of its agents are measured against
-their own context; an agent's line also reaches its parent at the parent's next tool
+their own context and their own restart point, worked out afresh as their calls come in
+(see "Context and the restart point"); an agent's line also reaches its parent at the parent's next tool
 call. A mark fires once per rise past it: after a compaction brings the context below it,
 the next rise past it warns again. A floor tells turns the context below which the main session's calls
-have nothing for usage to do, so they skip the listener. The mark reads Claude Code,
+have nothing for usage to do, so they skip the listener. It sits halfway from S to the
+lowest armed mark, which a run of skipped calls can't bring the mark under until it has
+nearly stopped growing; it is 0 (every call runs the listener) while the session is
+catching up on a long file, before its cycle's fourth call, and from a compaction or a
+clear until the next read after it. The mark reads Claude Code,
 Codex and OpenCode sessions alike, and a Codex or OpenCode subagent's own record; on
 OpenCode, turns hears tool calls but has no way to hand the model a line, so there the
 notice reaches only turns' log.
@@ -311,12 +444,21 @@ notice is appended to it after `. `, so the model sees one line; on a call with 
 it is a line of its own. Each rise fires the crossing again: a reading below its mark arms
 it once more, so a launch told at its mark is told again at every rise. usage itself
 does nothing on a crossing. The wait is per handler, and turns bounds the whole listener
-call by its own `after_tool.wait_ms` (300): two handlers that each take most of their
-200 ms outlast it, and turns then drops the call's answer, the notice with it. A handler
-should return at once and start any slow work on its own.
+call by its own `after_tool.wait_ms` (300). A handler should return at once and start any
+slow work on its own.
 
-Fired marks are kept in `STATE/usage/marks/`, so a restarted endpoint doesn't say one
-twice; a session's file goes when its endpoint ends. `moxi usage marks SESSION` prints a
+A line counts as said only once it is back in turns' hands inside that bound. turns hands
+the listener the bound's end, and with less than 50 ms of it left the listener answers
+nothing: the notice stays armed and is said on the next call, and lines that are waiting
+(an agent's line for its parent, the handlers' lines, the stop text) wait on. A crossing
+still counts once its handlers have run, and a stop once its latch is written, so neither
+acts twice; only their lines wait. With a turns too old to hand the bound's end, every
+answer counts as in time.
+
+Fired marks and waiting lines are kept in `STATE/usage/marks/`, so a restarted endpoint
+doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. At
+most 4,000 characters of waiting lines are kept, the newest; when older ones are dropped,
+the answer that sends the rest starts with a line saying how many. `moxi usage marks SESSION` prints a
 session's marks, thresholds and states; `moxi usage marks` lists the fired marks on disk.
 
 ## The stop
@@ -405,19 +547,37 @@ therefore run git's status, diff, add and commit forms in a repository outside i
 working directory and `ceiling.work_roots`. It can't push or run any other command that
 way. If a later Codex passes the directory, the guard holds it to the same rule.
 
+## Settings
+
+| Key | Default | What reads it |
+|---|---:|---|
+| `limits.max_age_s` | `900` | How long a reading stays current for room, and for a notice row without `max_age_s` |
+| `notices.enabled` | `false` | Whether the core installs and runs the five-minute `notice` timer |
+| `notice` | `[]` | The `[[notice]]` rows described above, and the notices doctor row |
+
 ## Commands
 
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
+    moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
+        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
-    moxi usage restart-point [--measure [--days N]] [--json]
+    moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage index [--rebuild] [--force] [--no-wait] [--check] [--json]
+    moxi-usage-notice [--dry-run]
 
 `limits` prints one line per harness: each window's percent used (used, not left), when
 it resets, when it fills at the recent rate, and the age of the oldest reading on the line.
+The age counts from the last report of that reading's figures.
 `--no-pull` never asks Codex for a new reading.
+
+`room HARNESS` prints whether that harness has room under the marks you give, and `wrap`
+on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there is
+not, and 2 when the rule's shape is refused. No marks is room. `--json` prints the answer
+as one object and exits the same way. `--no-pull` answers from the store as it is. The
+rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
 layers in effect. `prices update` is the only thing in usage that fetches from the web, and
@@ -445,173 +605,337 @@ drive is offline is refused (exit 3) until the drive is back, or until `--rebuil
 drops them. `--check` compares the stored claims with the claimed view and exits 1 naming
 the keys that differ.
 
+`moxi-usage-notice` runs one pass of the configured limit notices. The core's timer runs
+it every five minutes when `notices.enabled` is true. `--dry-run` prints what comms would
+send and records and sends nothing.
+
 ## The page
 
 With the `ui` extra (`moxi-ui`, Moxi's browser UI shell), usage shows a page there, at
-`/m/usage/`. It shows how much of each plan window is used and what the sessions on
-this machine cost, from usage's own index and readings, and names sessions through the
-sessions module. Top to bottom:
+`/m/usage/`. It shows how much of each plan window is used and when it fills, and what the
+sessions on this machine cost, from usage's own index and readings, and names sessions
+through the sessions module. It is a row of tabs: Overview, Windows, Sessions, Projects
+(Folders where the projects module is not installed) and Prices, then a tab for each
+session you open and a Compare tab for two of them.
 
-- **Limits.** A group per harness with a plan window read, Claude then Codex, the one that
-  fills soonest first. A row per window says how much is used in words, in whole percents
-  rounded down, so it never says more is used than is; a thin line, with a tick at how
-  much of the window has passed when its start is known; when it resets; and when it
-  fills, if the readings say it runs out first. Such a row sits first in its group, and a
-  warning line above the page names it. A window whose last reading is from a period that
-  has ended is one dim row, `5-hour · reset 21:34`. A row opens in place: the window's
-  start and reset, its readings and the session the last one came from, why it has no
-  fill time, and, on a harness's main limit, this machine's sessions of that harness since
-  the window opened (the ten dearest, under a total that counts them all).
-- **Cost.** Today, the last 7 days and the last 30, each beside the period before it; the
-  two sessions that cost most today; when the sessions were last read; and `Prices`. It
-  sits above the filter line and does not follow it.
-- **The filter line.** Range (Today, Last 7 days, Last 30 days by default, Last 90 days,
-  From … to …, All time), each range with its figure under the filters set; Project, or
-  Folder where the projects module is not installed, which picks any number of them
-  (the button counts them: `1 project`, `2 projects`), and `All projects` (`All folders`),
-  which the button reads with none picked, to clear them; Harness
-  and Model, each drawn only when there is more than one to choose or one is set; and
-  Cost / Tokens; and By class / By model, which says what the chart by cost is stacked by
-  and is off under Tokens. Everything under it follows them. While its new reads are out,
-  after the range or a filter changes (a day picked on the heat map too) or a pass
-  finishes, everything under the line stays drawn as it was, faded, and each part is
-  drawn anew as its read answers.
-- **The chart.** One bar a day, or a month for All time and a range over 92 days, with a
-  sentence over it, each bar's value on hover, a dashed outline on a period whose figures
-  are not whole, and `Table` beside its name, its rows as a table under the name, and
-  `Chart` back. By cost and By class each bar is
-  stacked by token class (Input, Cache create, Cache read, Output), each part that class's
-  own dollars from the cost terms; By model it is stacked by model, the six that cost most
-  in the range each in a shade or a line fill of its own and the rest as one, `Other`.
-  Either way a legend names the parts, the hover gives every part, and the table, oldest
-  first, has the day (`2026-11-08`) and a column for each part, `$0.00` where a part had
-  nothing that day. The chart is named `Daily estimated cost — by class` or `— by model`
-  (`Monthly` where its bars are months), and By model the line under it says `Per-model
-  dollars, straight from the index.` By tokens there are two charts: `Cache reads` alone,
-  with its share of all tokens, and `Billable work`, input, cache writes and output
-  stacked; each has its own `Table` beside its name, which switches that chart alone to its
-  table, `Cache reads` with a `Cache read` column and `Billable work` with `Input`, `Cache
-  create` and `Output`. Every chart, and the heat map, shows its chart again, not its
-  table, each time the page draws it again: on a new address, range, filter, Cost /
-  Tokens or split, and after a pass. A table's
-  column of dollars reads `Est. cost`.
-- **The heat map.** `Daily estimated cost — trailing 53 weeks`: each day's estimated cost
-  over the 53 weeks to today, whatever the range, under the project (or folder) filter
-  alone, and drawn even when no day of them was used. Weeks are columns 13 px apart (on a
-  narrow page its box scrolls), each month is named over its first column, and the five
-  shades sit on the quantiles of the days that cost something. Every day is a button: a
-  click or Enter sets the range to it. A day is named by its date (`2026-11-03: 1.75
-  USD`); each day says its cost and tokens on hover, and its token classes (at 0 on a day
-  nothing was used) when it is in the range. `Table` lists the days that cost something,
-  and a used day whose cost is not whole, by date, oldest first.
-- **The sections**, each one row stating its answer, with the count that opens it:
-  - Sessions. Opened, a table of every session of the range, dearest first, read 500 at
-    a time, the next 500 read as the rows drawn near the end or on `Load more` (a next
-    page that failed is read again only on a scroll that moves the rows drawn, or on
-    `Load more`). Its columns are the project (or the folder, without the projects
-    module), the session's name (with a `codex` badge on a Codex session), its start, how
-    long it was active (its first to its last request; the header's hover says so), its
-    turns (for Claude every prompt in its main transcript, one that drew no request
-    included; for Codex and OpenCode the turns its requests name; 0 where none is
-    recorded; the header's hover: `Prompts in the main session file; never summed with
-    subagents`), its Input, Cache create, Cache read and Output
-    tokens, each with a bar against the most of its column among the rows read, its
-    subagents' share of its cost as a meter, and its estimated cost. A click on a header
-    sorts by it, highest first, and again the other way, rows of one value by session id
-    then harness. Its rows sit in a box of their own, 40 px each, only those in view
-    drawn; the arrow keys move a row cursor. A press on a row, or Enter on it, opens its
-    session first in the section, over the table, as its address does. A session opens in
-    its row: its requests, its context, a chart of its requests with its turns and
-    compactions, where its cost went, its subagents (a map, a row each, and one opened
-    with its own requests), its harness, model and start, the restart point when one is
-    measured, and `Open in Sessions`, `Table`, `Check against a bill` and `Copy id`.
-  - Projects, or Folders where the projects module is not installed, by cost. A row
-    filters the page to it and opens Sessions. Files with no project are one `no
-    project` row, and the sentence under the list names the dearest three of their
-    folders and counts the rest as `N more`, which opens the table that lists them all.
-  - Models, by cost.
-  - Token kinds: how much input was read from cache, the four classes, and what caching
-    saved, as an estimate.
-  - Prices: how many of the range's models are priced, and the price table's date.
-    Opened, their prices per million tokens; `Find a model`, a search over the whole
-    table; `Check against a bill`, every term of each price group, with how it was
-    priced and any rule applied to it, a subtotal per model of several groups and the
-    total; and `Details`, where each rate came from, its
-    tiers and periods, your own `[[model]]` rows and any rows skipped.
+**The tab strip** runs under the shell's top line, with `+ Open…` after the tabs. `Prices`
+carries a mark, `Prices ●`, while a model with tokens in the last 30 days has no price,
+and its name then says so (`Prices, one model has no price`). At the strip's right end,
+on every tab but Overview, a meter shows the leading window: `Claude 38% left`, a bar with
+a tick at how much of the window's time has gone, and `resets 11:00 PM`, with the time to
+the reset on hover. While that window fills before it resets, the bar takes the theme's
+warning colour and the reset is left off.
 
-  Each opened section but Token kinds and Prices ends with `Table`: every figure its rows
-  carry, the harness's own cost where it reported one, and a mark on a cost that is not
-  whole.
-- **The foot.** When the sessions were read, how many files each harness holds, and `Read
-  new sessions` (`Reading new sessions…` while a pass runs). Under it, one dim line each
-  while it holds: a harness the last pass could not read and why, files held back and
-  why, a range whose total is not whole and why, the limits' notes, a window that could
-  not be read, a read or a pass that failed or was refused, and an address the page does
-  not have.
+The leading window belongs to the harness whose readings are the newest: its weekly
+window while that one is fresh, else its 5-hour window. No harness is put first by name,
+so someone who mostly runs Codex is led by Codex, never by a days-old Claude reading. With
+no fresh window at all (no turns and no Codex reading, or only old readings) there is no
+meter and Overview leads with cost. The meter and Overview's head always show the same
+window, and "left" is 100 less the used percent shown, which is rounded down, so the two
+add to 100.
+
+**The band** above the strip holds one line at a time, when there is something to say.
+Trouble with the index comes first: a pass that could not start or was refused, what the
+last pass had to say, a harness the pass could not read and why, or files held back and
+why. The band says it in the index's own words, adds `The plan limits are still current.`
+while a window has a fresh reading, and offers `Read again`. With nothing wrong there, the
+band holds the fill line for the window that fills soonest before it resets: `Claude's
+week fills at 6:20 PM at the last hour's pace, 4 h 40 m before the 11:00 PM reset`, with
+`See the pace`, which opens Overview, on every tab but Overview. While the band holds an
+index line, the fill line moves into Overview, under its head.
+
+**The status line** at the foot of every tab says when the sessions were last read and how
+many files usage holds (`Sessions read today 6:08 AM, 15,452 files`; the hover gives each
+harness's count), then `Read new sessions` (`Reading new sessions…` while a pass runs),
+`Costs are API list prices, not a bill`, and the keys. Above it, one dim line each while
+it holds: the index's other troubles, past the one in the band; on Sessions, a list whose
+total is not whole, and why (`These sessions' total is not whole: …`); the limits' notes;
+a window that could not be read; a read that failed or was refused; and an address the
+page does not have (`There is no such view here.`).
+
+**`+ Open…`** (or `/`) opens `Open a session as a tab`: a field that finds a session by
+name, folder or project, over the sessions of the last 90 days once it holds two
+characters; with it empty, the sessions running now come first (marked `running`), then
+the dearest since the leading window opened, or over the last 7 days without one. Enter
+opens the first. A session's tab is named as the session is (below), with its full name
+and folder on hover. Its `×`, or `w` while it is shown, closes it, and the next session
+tab takes its place, else Sessions. The open session tabs, Compare, and each tab's own
+state (its sort, filters, basis and switches) are kept until the shell's page is reloaded.
+
+**Overview** runs top to bottom in this order: the plan limits, the fill line when the
+band holds something else, the cost of this window, what needs a look, what the rest of
+the window buys, then the history. Nothing sits between the limits and the cost but the
+limits' own pieces.
+
+- The head names the leading window, `38% left of Claude's week`, then `Resets today at
+  11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace. Read today 6:06 AM from
+  <session>.` (the fill clause only when its row has a fill time before the reset; `Read`
+  is when those figures were last reported), and
+  `how this is worked out`, which opens the window's working under it: its start and
+  reset, its readings and the session the last one came from, why it has no fill time,
+  and, on a harness's main limit, this machine's sessions that used it (the ten dearest,
+  under a total that counts them all).
+- The burn-up curve: each reading of the period, the even pace, a gap named where there
+  were no readings, the percent used now and the reset. Over it a fan of paces, each
+  ending at the reset with where it lands, or at the time it fills. A switch, `Pace from`,
+  picks the pace the curve stresses and the sentence beside it speaks of: `Last hour`,
+  `Last 24 hours` or `Whole window`. The sentence says where that pace ends (`At the last
+  24 hours' pace you end near 74%. 26% would go unused.`), or when it fills, and the rate
+  that would use the rest by the reset, or make it last until then. While the last hour
+  alone would fill the window, a line says so, with `Show that pace`.
+- A line for each other window read (the leading harness's other window, the other
+  harness's, any other limit): `Codex 42% left of the week, resets 10:50 PM, fills at 9:10
+  PM · flat since Sat`, with a small bar. The fill clause shows exactly when the window's
+  row has a fill time, and `flat since` when the percent has not moved for longer than the
+  recent pace runs. Each line opens its window's working, as the head's link does.
+- The cost of this window: `This window so far, Claude` over `$4,178`, its trend against the
+  last window at the same point (`▲ 54% on last window at this point`), and a sparkline of
+  each of the last windows to that point.
+- `Needs a look`: first, where the launcher module is installed, the sessions running now
+  that are past their own 2× restart mark, their names heavy (`builder-1 and planner are
+  running past their 2× restart mark`); where the cache module says one went cold, it says
+  so and what resuming it costs (`builder-1 went cold. Resuming it costs $3.25.`); a cold
+  session with no price is named as having none (`Resuming builder-1 costs $3.25; planner
+  has no price.`), so one session's figure never reads as the others'. For exactly two,
+  `Compare them` opens them side by side. Then a model with tokens and no price in the
+  last 30 days, and what that does to the totals, with `Price it`, which opens Prices with
+  the price form open for it.
+- `What the rest buys`: `38% left buys about 31.0M output, about $2,560 at API prices, at
+  this window's rate; $840 to $5,430 at the rates its climbs ran at.`, with `how this is
+  worked out`, which lists the window's sums and each climb. It is drawn once the window
+  has climbed at least 3 points.
+- The history: `Dearest session` since the window opened, which opens its tab; `Each day,
+  last 30`, a bar a day, with `Chart shows` (Cost or Tokens) and `Split` (`By kind`,
+  `By model`, or `By project`, `By folder` without projects; off under Tokens, which always
+  splits by kind), a dashed line where a window reset, `+?` over a day whose cost is not
+  whole, each bar's parts on hover and `Table` beside it; `Token kinds`, one line (how much
+  of the input was read from cache, and the dearest kinds) that opens the four kinds with
+  their tokens and cost and what caching saved, as an estimate; `13 windows, a column
+  each`; and `Dearest this window`, the window's sessions dearest first, each opening its
+  tab, with `All sessions`.
+
+With no fresh window, Overview leads with cost: today, the last 7 days and the last 30,
+each beside the period before, today's two dearest sessions, and when the sessions were
+read, with any window read shown above as a row; the history follows.
+
+**`13 windows, a column each`**, on Overview and Windows alike, is a weekly window's last
+13 periods: a column a window and a cell a day, each day in
+the column of the window that holds its local noon, so a day the reset cuts in two sits
+in one column. Each row names its weekday, each month is named over the column where it
+starts, `now` sits under the open column, and today is outlined. `Table` lists every day
+to today, oldest first, with its window (`Nov 14 to Nov 20`) and estimated cost. On
+Windows a column picks its window.
+
+**Windows** cuts time at a weekly window: the leading harness's, else the next one read
+whose start is known. Its heading names the cut, `Weekly windows, Saturday to
+Friday, cut at the 11:00 PM reset`. Under it a bar a window, Claude and Codex stacked,
+with `Bars show` (Cost or Output tokens), the usual window dashed, `62% so far` over the
+open one, and `Table`; a line says how far back the plan percent goes (`Plan percent only
+for this window: readings are kept 8 days.`). The bars are in the palette's full series
+colours, and the picked window's bar is outlined in the accent. Then the 13-window
+calendar. A bar or a column picks its window for the inspector beside them, a framed
+panel that opens on the current one:
+`Nov 14 to Nov 20`, `Open now. Claude at 62%.` (or when it closed and at what), each
+harness's cost against the usual and against the window before, output and requests,
+today's, the 7 days' and the 30 days' cost, the models used, and the dearest sessions,
+each opening its tab. The window picked and the measure are kept as you move between tabs.
+Under them `Daily estimated cost — trailing 53 weeks`: each day's cost over the 53 weeks
+to today, in five shades set by the days that cost something, a month named over its
+first column; every day is a button that opens Sessions over that day, and `Table` lists
+the days. Without a window to cut, Windows shows the cost rows and the 53-week map alone.
+
+**Sessions** lists sessions in a table. Chips pick which: `This window 54` (since the
+leading window opened; the tab opens on it), `Running now 2` (where the launcher module is
+installed), and `Last 30 days 212`; a range menu after them (Today, Last 7 days, Last 30
+days, Last 90 days, All time, From … to) sets any other range and lets go of the chip.
+Then a harness switch (`All`, then each harness), a project select
+(`Every project`, or `Every folder`) and a model select (`Every model`), each drawn only
+when there is more than one to choose or one is set, and `Find a session`, which keeps the
+sessions whose name, folder or project holds what you type (2 to 200 characters), over
+every session of the range. A sentence says what is listed (`54 sessions since Claude's
+week opened Mon 11:00 PM, dearest first.`; `The 2 sessions running now.`).
+
+Its columns: Session (its name, with a `codex` badge on a Codex session, set in from the
+box's edge so its check box and the row cursor sit inside it), Project or Folder, Started,
+Active, Requests, Output, Context (a bar with a tick at each of the
+session's own 1×, 1.5× and 2× restart marks that falls within its window, how full it is
+and the marks on hover, and `past 2×` beside it naming the highest mark it is at or over,
+in the warning colour past 2×) and Cost (a bar); Running now leaves out Active and Output.
+Where the cache module is
+installed, two more: Cache (`warm for 56 m more`, `cold 9 h`) and To resume, what a cold
+resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
+it is warm). A header sorts by it, highest first, and again the other way. The rows sit in
+a box of their own that draws only those in view. They are read 500 at a time: the next
+500 are read as you scroll near the end of those read, or on `Load more`. A row opens its
+session as a tab; check two rows and `Compare` opens them side by side. `j` and `k`, or the
+arrow keys on a row, move a row cursor, `x` checks its row and Enter opens it.
+
+**Projects** (Folders without the projects module) follows its range select (This window,
+the tab opens on it, Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to).
+First a small chart for each of the range's dearest projects (or folders), all on one
+scale, by day, or by month past 92 days and for All time. The heading names the range
+(`Projects, each day, Last 7 days`), and each chart's figure gives its cost over it and
+this window (`$3,603 in the last 30 days · $423 this window`), this window's days shaded;
+on This window a chart shows the window alone. Then `This window, dearest first`, named
+for the range, a table of each project (or folder), its cost and output; a name too long
+for its column is cut, never a figure. A chart or a row opens Sessions filtered to it. A
+folder is written under your home folder, as `~/…`, as the answer's `home` gives it.
+
+**Prices** covers a range of its own, the last 30 days until you pick another from its
+range menu (Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to). It has a
+line for each model of the range with no price, saying what its tokens count as and what
+that does to the range's total; `Dollars per million tokens`, the rates of the range's
+models (Model, Input, Cache read, Write 5 min, Write 1 h, Output, and From, where each
+came from), with `not in the table` for an unknown model and `priced at nothing` for a row
+priced 0; and `Models, last 30 days` (or the range picked), each model's cost and how it
+was priced. Three acts open under them, one at a time: `Find a model`, a search over the
+whole table; `Check against a bill`, every term of each price group of the range, with how
+it was priced and any rule applied, a subtotal per model of several groups and the total;
+and `Details`, where each rate came from, its tiers and periods, your own `[[model]]` rows
+and any rows skipped. The strip's `Prices ●` keeps to the last 30 days whatever the range.
+
+`Add a price for it` beside the line (`Add a price for <model>` on each when the line names
+several) opens the price form: a box for each price in dollars per million tokens (Input,
+Cache read, Cache write 5 min, Cache write 1 h, Output), and `Save the price`, which adds
+one exact `[[model]]` row of your own to usage's config, kept apart from the shipped table
+and the snapshot so a price update never overwrites it. Every box needs a number; use
+0 for a class the model never bills. Saving for a model that already has an exact row
+of yours in effect today replaces the prices of the row its price comes from (a dated
+row whose period covers today before an undated one), keeping that row's other keys and
+its period; with none, a row whose period does not cover today or a prefix row is left as it is
+and the save adds a new undated row. `Fill with <model>'s prices` puts in the prices of
+the priced model with the most tokens in the last 30 days, and a select beside it those
+of another priced model of the range; filling saves nothing. A refused save shows the
+page server's words under the box they name, or under the form: a box left empty, a
+price that is not a number of 0 or more, a config that can't be read, or `the config
+changed; try again` when the file changed between the read and the write. Once a price
+is saved the page reads its figures again, so the model shows priced by `your row`.
+
+**A session's tab** names the session, its cost, and a line with its folder (where the
+name doesn't carry it), its models, the effort a launch set, its span and its requests
+(`proj-a · <model> · Tue 8:23 PM to Wed 3:16 PM (18 h 52 m) · 5,355 requests, 666 by the
+main agent`), with `Compare with…` and, where the Sessions page is in
+the shell, `Open in Sessions`. Under it `Each request, and the context it carried`, the
+main agent's requests as bars over its context, the context window and its compactions,
+and a line at each of the session's own marks (`1× 116k`, `1.5× 220k`, `2× mark 279k`)
+with `passed 2×` where the context last went over the highest mark it passed; its restart
+point (`Restart point 116k · 1.5x 220k · 2x 279k for this session`, and the highest mark it
+is past); where its context ended (`Ended at 766k of 1.00M: 6.6× the restart point (116k
+for this session).`, adding, past the 2× mark, that a call's read cost is over twice the
+least it can be); `Went to`, its cost by class; and its subagents (`2 subagents,
+$260 of $334`), a map with a cell each, named by its model and start time, which opens
+that subagent's requests, and `Show` for their rows. Where the cache module is installed,
+a line says whether its cache is warm or cold. At its foot, `Table`, `Check against a
+bill` and `Copy id`. A session usage holds no requests for says so.
+
+**Compare** puts two sessions side by side: each side's requests and context on shared
+scales (hours since each started, the same cost and context scales), each side's marks on
+its curve, each side's subagents, and `On one scale`: Cost, Cost an hour, Active,
+Requests, Output, Context at the end, Subagents and, with the cache module, To resume, the
+larger of each in bold. Under it a sentence says which of the two is past its 2× restart
+mark (`Both are past their 2× restart mark.`, `builder-1 is past its 2× restart mark and
+cold.`, cold only where cache says so), and there is none when neither is. A side's name
+opens its own tab.
+
+A session's marks are its own restart point's (see "Context and the restart point"),
+worked out from its main agent's requests in the index; a session whose point gives none
+has no marks, ticks or sentence, and nothing stands in for them.
 
 A session is shown by the name typed for it in its harness, else by its folder's last
 segment and when it started (`proj-a · started today 09:14`, `proj-a · started Nov 3
 08:52`: the start's day is worded as the Sessions page words it), never by its id; `Copy id`
 copies the id. A sum that is not whole reads `at least $19.54`, and one nothing in which
-could be priced, `no price`. In a table such a cost carries a dim `*` in its own cell,
-why on hover and, for a screen reader, in the cell's text (`no price, not whole: nothing
-here could be priced`); no table has a column for it. The chart's table puts the mark in
-the day's (or month's) cell, as its cost is spread over the parts. A time is the hour and minute, and its day is worded against
-the page server's date: nothing for the same day, `yesterday` or `tomorrow`, the weekday
-within six days, else the date. With no request counted yet the page says so and offers
-`Read new sessions`; with no index, or one an older usage wrote, it gives the command
-`moxi usage index` to copy instead. A range that holds nothing says `Nothing was used in
-this range.` in the chart's place. A piece is drawn once its read has answered: until the
-first answers, `Reading…` stands where the page will be, and inside an opened row or
-section a read still out shows `Reading…` in its place.
+could be priced, `no price`. Some tables, Sessions' among them, also put a dim `*` after
+such a cost, with why on hover and, for a screen reader, in the cell's text (`no price,
+not whole: nothing here could be priced`); no table has a column for it. A time is shown in the browser's
+zone and its way of writing a time, and its day is worded against the page server's date:
+nothing for the same day, `yesterday` or `tomorrow`, the weekday within six days, else the
+date. A range that holds nothing says `Nothing was used in this range.` A piece is drawn
+once its read has answered: until the first answers, `Reading…` stands where the page will
+be; while a tab's new reads are out, what it showed stays, faded, until they answer.
 
-Where the launcher module is installed, the page also reads the launcher's
-`/api/running` when it opens and when its tab is shown again, and follows the launcher's
-`running` topic. A session one of those running launches holds (the same harness and
-session id) is shown, where no name was typed for it, by the launch's name as the
-launcher gives it (`builder-1`), with its folder or project beside it. Where it runs
-leads that: `slot 4 · atlas-api`, `terminal · kestrel-web`. Opened, its harness, model
-and start line also gives the effort it was launched with (`claude · <model> · high ·
-started today 12:45`), where the launch set one. A session that no running launch holds,
-an ended one among them, reads as before. Without the launcher, or while its read fails,
-none of this shows, nothing stands in its place, and no line at the foot names it.
+**Empty and failed states.** With no index, or one an older usage wrote, Overview is the
+only tab: under any limits read it says `Nothing counted yet`, what usage does, and gives
+`moxi usage index` to copy, and offers no pass. With an index that holds no request yet,
+it says `Usage hasn't read any sessions yet`, what it reads, naming the harnesses the index
+lists (`It reads the sessions Claude, Codex and OpenCode keep on this machine.`), when it
+last looked if it has, and `Read sessions now`; once a pass counts a request, the other
+tabs come in. When the index fails (a harness not read, files held back, a pass that
+failed or was refused), the band says so with `Read again`, and the plan limits stay
+current.
+
+**Another module's read.** Where the launcher module is installed, the page reads the
+launcher's `/api/running` when it opens and when its tab is shown again, and follows the
+launcher's `running` topic. A session one of those running launches holds (the same
+harness and session id) is shown, where no name was typed for it, by the launch's name as
+the launcher gives it (`builder-1`), in its rows, its tab and `+ Open…`; Sessions' `Running
+now` lists them, and Overview reads each one's session for its `Needs a look` row. Where
+the cache module is installed, the page reads cache's `/api/clocks` and follows its
+`clocks` topic for the Cache and To resume columns and the cold or warm words. Each fails alone: while the launcher's or cache's read fails, only its pieces are
+gone, nothing stands in their place and no line names it, and the next good answer puts
+them back.
+
+**A small install.** Without turns there are no Claude readings, so Codex leads when it
+has one, else cost does. Without projects the tab, the select and the split are by folder.
+Without the launcher there is no `Running now`, no launch's name and no `Needs a look` row
+for running sessions past their 2× mark; without cache, no Cache or To resume and no cold
+or warm words or resume cost; without the Sessions page, no `Open in
+Sessions`. Nothing says why, and the page reads nothing from a module that is not there.
+
+**Phone width.** Nothing on any tab scrolls the page sideways at 390 px. Below 880 px of
+page width the meter moves out of the strip onto its own line under it, and the tabs
+scroll inside the strip; every tab stays reachable by swipe, the arrow keys, 1 to 5 and a
+tap. At 720 px and narrower, Overview stacks in its order (the head, the curve, the pace
+and its switch, the other windows' lines, then the cost and the rest); Sessions leaves out
+Started, Active, Requests and Output and wraps the session's name and project, so each row
+shows the session and its cost; and a session's tab stacks its head. The bars on Windows
+and the 53-week map are wider than a phone: each scrolls in its own box, which opens at
+its newest end.
+
+**Themes.** The page draws only in the shell theme's colours, in both palettes (`plain` and
+`midnight-neon`, ui's `theme.palette`) and in each by day and by night (`theme.mode`). The
+accent marks only what a click or key acts on: buttons and links, the selected tab and
+switch segment, and focus. Bad news (the band, a meter whose window fills early, a model
+with no price, a cold cache) takes the theme's warning colours, which in `plain` are the
+text colour and a grey, so there it is told by its place and its words. Cost classes and
+models take the theme's series colours: greys in `plain`, its hues in `midnight-neon`.
+Fields, selects and check boxes take the theme's colours too.
 
 Its addresses, after `/m/usage/`:
 
 | address | opens |
 |---|---|
-| none | the page, nothing opened |
-| `limit/<harness>/<limit_id>/<minutes>` | that limit row |
-| `sessions` | the Sessions section |
-| `sessions/<harness>/<id>` | that session, opened first in the section, with its whole figures whatever range is set |
-| `sessions/<harness>/<id>/<agent>` | the same, with that subagent's requests opened |
-| `projects`, `folders` | the Projects or the Folders section, whichever the install has |
-| `models`, `kinds`, `prices` | that section |
-| `project/<key>` | the page with the Project filter at that project, the range as it was, nothing opened |
+| none | Overview |
+| `limit/<harness>/<limit_id>/<minutes>` | Overview, with that window's working open |
+| `kinds` | Overview, with the Token kinds line open |
+| `windows` | Windows |
+| `sessions` | Sessions |
+| `sessions/<harness>/<id>` | that session's tab |
+| `sessions/<harness>/<id>/<agent>` | the same, with that subagent's requests open |
+| `projects`, `folders` | Projects or Folders, whichever the install has |
+| `prices` | Prices |
+| `models` | Prices, with the Models table in view |
+| `compare/<harness>/<id>/<harness>/<id>` | Compare, with both sessions' tabs |
+| `project/<key>` | Sessions over the last 30 days, filtered to that project |
 
-One piece is open at a time, and the address names it. A move to another view of the
-page adds a history entry at its address, so Back returns to the view that was open
-before: from a session opened from the table, to the table, and from the table to the
-page. The views are the page itself, Sessions, one session, a session's subagents,
-Projects (or Folders) and Prices. A limit row, Models and Kinds are the page itself:
-opening or closing one rewrites the address in place and adds no entry, as does opening
-another subagent of the same session. A reload, or Back and Forward, places the page
-again and opens the piece the address names, though not the scroll or how far it was
-shown. The range, the filters and Cost / Tokens are not part of the
-address: they are kept until the shell's page is reloaded, which starts again on the last
-30 days with no filter. An address the page does not have opens it with nothing opened
-and a line at the foot. So does `project/<key>` for a key usage holds no cost under,
-with the Project filter at `all`; a key it knows sets the filter and is then written as
-`/m/usage/`, since the filter is not part of the address.
+The keys: 1 to 5 the fixed tabs, `/` opens `+ Open…`, `w` closes the session's tab that is
+shown, and `j`, `k`, `x` and Enter on Sessions (the arrow keys move the cursor too from a
+row). None works while a field has the focus.
 
-What it leaves out: a heading of its own (the shell's top line names the page); colour
-for bad news (it draws in the theme's text, border and background colours, with no
-accent, warning or error colour); a group for a harness with no plan window read
-(OpenCode, Claude without the turns module, Codex with no rollout); a title the harness
-made up, as a session's name; a decimal on a percent; a line for a harness whose folder
-was never on the machine; and the tabs and the `daily`,
-`terms` and `session/<id>` addresses of the page before it. It has no screen of its own
-for a phone, and fits a window 360 px wide.
+A move to another tab, or into a session's subagents, adds a history entry at its address,
+so Back returns to where you were, and Forward goes on again. Opening a window's working,
+the Token kinds line or the Models table, or another subagent of the same session,
+rewrites the address in place and adds no entry. A reload, or Back and Forward, opens
+what the address names, though not the scroll. The range, the filters and each tab's own
+state are not part of the address. An address the page does not have opens Overview with
+a line at the foot. So does `project/<key>` for a key usage holds no cost under, or on an
+install without projects; a key it knows sets the filter and is then written as
+`/m/usage/sessions`.
+
+What it leaves out: a heading of its own (the shell's top line names the page); a title
+the harness made up, as a session's name; a decimal on a percent; a line for a harness
+whose folder was never on the machine; and the `daily`, `terms` and `session/<id>`
+addresses of the page before it.
 
 Two blocks go on the shell's modules view: the limits, one meter per window, and the cost
 of today and the last 7 days, with how old the index behind it is, flagged once its last
@@ -644,38 +968,45 @@ usage has one row on the shell's Home, `Usage`, which is a link to the page. It 
 | today's cost, no window read | `today $19.54` |
 | neither | no row |
 
-The windows are the main 5-hour and weekly ones of the harness read last, each only while
-its reading is fresh; a window with no fresh reading is left out with its ` · `. With both
-windows filling early, the one that fills first leads and the other follows it
+The windows are the main 5-hour and weekly ones of the harness reported last, each only
+while its reading is fresh; a window with no fresh reading is left out with its ` · `.
+With both windows filling early, the one that fills first leads and the other follows it
 (`, 5-hour fills 20:40`). `today $19.54+` means a model of today's has no price, so the sum
 is short. A time today is the time alone, on the next day `tomorrow 17:51`, and later
-the weekday (`Wed 23:58`), in the browser's zone and its way of writing a time. Without
-turns there are no Claude readings, so the row shows Codex's, or the cost alone.
+the weekday (`Wed 23:58`), in the browser's zone and its way of writing a time. `read
+19:08` is when those figures were last reported. Without turns there are no Claude
+readings, so the row shows Codex's, or the cost alone.
 
 The row shows on the phone as at the desk: `summary` is the one route of usage the
 gateway serves.
 
-The page server's reads, each a `GET` under `/api`:
+The page server's reads and acts, each a route under `/api`:
 
-| route | query | answers |
+| route | input | answers |
 |---|---|---|
 | `limits` | none | each plan window now, from the stored readings, with `opened` |
 | `window` | `harness`, `limit_id`, `minutes` | one fresh window: when it opened, the first and last reading of its period with the session the last came from, and the sessions that used it |
+| `readings` | `harness`, `limit_id`, `minutes` | one fresh window's current period: its readings, oldest first, the newest percent and when it was reached, three paces (`recent`, `day`, `window`) and the percent an hour that would use what is left by the reset |
+| `per-percent` | `harness`, `limit_id`, `minutes` | what a point of one fresh window cost on this machine: typical, and the climbs that ran at the lowest and the highest output a point, each with its own cost a point, and what the points left buy at each, in output tokens and dollars |
+| `periods` | `harness`, `limit_id`, `minutes`, `count` (1 to 53, 13 unless asked) | the last periods of one fresh window, the current first: each harness's cost, output and requests over each, whole and up to the point the current one has reached, the last percent of each, and each harness's usual |
 | `daily` | `by` (`day`, `month`), filters | tokens and cost by day or month and model |
-| `sessions` | `top` (1 to 500, 200 unless asked), `skip`, `sort`, `order` (`asc`, `desc`), filters | sessions, dearest first unless `sort` names another column: the `top` after `skip`, `count` of them all, `more` after those sent, each with its `context`, `turns`, `subagent_share` and what names it |
-| `session` | `session`, filters | one session by agent and model, with its `context` and what names it (`ref`) |
+| `sessions` | `top` (1 to 500, 200 unless asked), `skip`, `sort`, `order` (`asc`, `desc`), `q`, filters | sessions, dearest first unless `sort` names another column: the `top` after `skip`, `count` of them all, `more` after those sent, each with its `context`, `marks`, `turns`, `subagent_share` and what names it |
+| `session` | `session`, filters | one session by agent and model, with its `context`, its `marks` and what names it (`ref`) |
 | `projects` | `by` (`project`, `folder`), filters | tokens and cost by project, or by folder alone, with the account's `home` folder |
 | `models` | filters | tokens and cost by model, with where each price came from |
 | `terms` | `by` (`model`, `day`, `month`, `agent`), `session`, filters | every term of each cost, and `saving` on the total |
 | `requests` | `session`, `agent`, filters | one row per request of a session's agent |
 | `prices` | `models`, `providers`, `q` | the model table's rates, for some models or a search; it reads no index |
-| `restart-point` | `model` | `{model, tokens, reason}`: the context size past which carrying on with a main session of that model costs more than restarting it, or null with the reason |
+| `model-price` | POST body: `id` and every price (`input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output`), each a string | `{model, saved}`: writes one exact `[[model]]` row to your usage config (replacing the prices of the exact row in effect today that the model's price comes from, a dated one before an undated one, and else adding an undated row), prices in dollars per million tokens; a 422 `{refused}` with the reason for a box left empty, a price that is not a number of 0 or more or a config that can't be read, and a 409 `{conflict}` when the config changed between its read and its write; a refusal writes nothing |
+| `restart-point` | `harness`, `session`, `agent` | `{harness, session, model, marks, reason}`: the session's restart point (or its agent's), worked out from its own requests in the index, each of `marks` a `{mark, tokens, reason}` for `1x`, `1.5x` and `2x`, with `reason` when there is none |
 | `status` | none | the index: its lanes, held rows and last pass |
 | `cost` | none | today and the six days before it, by day and model |
-| `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness read last (`harness`, `observed_at`, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
+| `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness reported last (`harness`, `observed_at` the first read, `seen_at` the last report, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
 
-The filters are `since`, `until` (dates, both included), `harness`, `project`, `folder`,
-`model` and `utc`. `folder` is a folder's whole path and keeps the sessions run in it,
+The filters are `since`, `until`, `harness`, `project`, `folder`, `model` and `utc`.
+`since` and `until` each take a date (`YYYY-MM-DD`, the whole day included) or a time
+(ISO 8601 with its offset, such as `2026-10-01T09:00:00+02:00`), which cuts at that
+instant, `since` included and `until` not; a time with no offset is refused. `folder` is a folder's whole path and keeps the sessions run in it,
 whatever project they were recorded under; a folder above matches nothing under it.
 Every answer but `prices` and `restart-point` carries `today`, the page server's local
 date. `POST /api/pass` starts a pass, and `GET /api/events` is the stream, with the
@@ -683,14 +1014,51 @@ topics `limits` and `index`.
 
 `limits` and `summary` make no Codex pull, so neither waits on turns or starts a Codex
 app-server: the stream's poller pulls and publishes the `limits` topic. `window` and `restart-point` write nothing: `window` opens
-the readings store only when it exists, and `restart-point` reads the measure's file and
-the model table. A session's `context` is the whole prompt of the newest request of its
-main file and the window it ran against, null when that is not known. Its `turns` is how
+the readings store only when it exists, and `restart-point` reads the index and the
+model table. It reads every request of the session's main file (or its agent's files), in
+order, whether the index counts its tokens to that file or to another one: a fork's
+requests carried over from its parent count toward the fork's restart point, as they
+do for its warn-at marks. A session's `context` is the whole prompt of the newest request of its
+main file and the window it ran against, null when that is not known, and `resume`, what
+a cold resume would pay to write that context to the cache again: `{dollars, write, model,
+reason}`, the tokens at the cache-write price of the newest request's model, at that
+request's time and in its tier. `write` is `1h`, the 1-hour price, when more than half
+of the main file's cache writes were at the hour, else `5m`; `dollars` is null with a
+`reason` when the model has no such price. A session's `marks` are its own restart
+point's marks, worked out as `restart-point` works out its main agent's: a `{mark,
+tokens}` for each of `1x`, `1.5x` and `2x` it gives, or none, and then `marks_reason`
+says why (too few calls, no cache reads stated, a model the table can't price). They are
+read for the rows sent only, one read a row. Its `turns` is how
 many distinct turns its main file's requests carry, whatever the range, 0 when none
 says its turn; its `subagent_share` is the part of its cost in the range that its
 subagents ran up, from 0 to 1. `window`'s sessions
 are given for the harness's main limit when its start is known and there is an index to
 read, else null.
+
+`sessions` sorts by any sum of its rows, or `started`, `active`, `turns`,
+`subagent_share`, `project` or `context` (the whole prompt of the newest request), a row
+with no value last either way. `q`, 2 to 200 characters, keeps the sessions whose typed
+name, folder or project key holds it, whatever the case; the total, the unpriced models
+and the rules are then those of the sessions it keeps, and `filters` names it. `q` and the
+`context` sort work over every session of the range, not only the rows sent.
+
+`readings`, `per-percent` and `periods` read one window, picked as `window` picks it, and
+refuse (422) one with no fresh reading. They write nothing and make no pull. Each pace of
+`readings` says where it runs from: `recent` is the row's projection over the last
+`limits.projection_minutes`, run from now; `day` and `window` are the rise over the last
+day and since the window opened, run forward from the newest reading, since no reading
+says where the window stands after it. Each gives its rate an hour, where it lands at the
+reset, when it fills if that comes first, and the reason for a figure it can't give.
+`per-percent` cuts the window's readings into climbs, from a reading to the next at least
+3 points higher, and sums the harness's requests between them from the index; `typical`
+is the window so far over its newest percent, and `low` and `high` need two climbs. The
+plan's percent counts the whole account and the index this machine alone, and the answer
+says so. Spend is summed only against a harness's main limit, and only with an index to
+read; elsewhere the figures are null with the reason. `periods` steps back from the
+window's start by its duration; `usual` is each harness's median over the closed periods,
+null under three, and `projected` marks a period that ended before the oldest stored
+reading, whose cut is worked out rather than read. `periods` also refuses a window whose
+start is unknown.
 
 Wherever an answer names a session it carries `harness`, `session_id`, `name`, `folder`,
 `started` and `known`. The page server asks the sessions module for them once per answer,
@@ -705,21 +1073,89 @@ asked), and then `name` and `started` are null too. The id is there for the page
 addresses and requests; the page shows a session by its name, or by its folder and start.
 
 The page reads the index as it is: no view runs a pass, so none waits on the index's lock.
-"Read new sessions" runs one in the page server, which the page also asks for when it opens
-and the last pass is over 10 minutes old. With no index yet, or one an older usage wrote,
-the page says to run `moxi usage index`, and it builds or migrates nothing itself. Days are
-the page server's local days, or UTC when asked. The page only reads and shows; it changes
-no setting and runs no command but the pass.
+`Read new sessions` (and `Read again` and `Read sessions now`) runs one in the page server,
+which the page also asks for when it opens and the last pass is over 10 minutes old. With
+no index yet, or one an older usage wrote, the page says to run `moxi usage index`, and it
+builds or migrates nothing itself. Days are the page server's local days, or UTC when
+asked. The page only reads and shows; it changes no setting and runs no command but the
+pass.
+
+## In the Claude apps
+
+With its `connector` extra (`moxi install usage --with connector`), usage gives the
+connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
+answers from usage's own records on this machine:
+
+- each plan window of Claude and Codex, as `moxi usage limits --no-pull` shows it: the
+  percent used, when it resets, when it fills at the recent rate if that comes first,
+  and when those figures were last reported. A reading over 10 minutes old is marked stale, and a window that
+  has reset since its reading says so;
+- today's estimated cost at API prices, as the `daily` report gives it, with the day's
+  bounds, whether every model in it was priced, and how long ago the index behind it was
+  brought up to date. When the index's last pass is over 10 minutes old, the tool first
+  runs usage's index pass, as the Usage page does, from this machine's harness files only.
+  The pass runs in one child process the tool starts from the connector's own Python
+  and waits for, with no worker processes, so none of the pass's memory stays in the
+  connector. It is cut off 12 seconds after the call began, and a child still running
+  2 seconds after that is ended: a cut pass keeps what it read, and the answer says
+  today's figure may be short. When another pass is already running, in the Usage page,
+  `moxi usage index` or another call, the tool doesn't wait for it: it reads the index as
+  it is and says so. There is no pass when there is no index yet or an older usage wrote
+  it; `moxi usage index` builds or brings it up;
+- the three sessions that cost most today, as the `sessions` report gives them: each
+  one's harness, id, cost, requests, first and last request today, name and the last part
+  of its folder. The name and folder go through secrets' chat redaction, as
+  `list_sessions` sends them: a path in a name and the folder are cut to their last part.
+  A session the index holds with no session id, or with an id other than 1 to 64 letters,
+  digits, `_` and `-`, is left out.
+
+A Claude window is read from Claude Code sessions, so use since its last reading, the
+chat's own included, isn't counted. The structured answer gives every time in UTC and
+names the time zone at its top level: `zone`, the IANA name of the zone every Moxi time
+is shown in (the core's `time.zone`, this machine's own by default), such as
+`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `own_zone`
+says whether the caller used that default, and `history_days` carries the configured
+limits history. Where the machine names no zone, `zone` is the name the system gives its
+own (such as `CST`). The text is rendered from this structured answer alone: it reads no
+clock, setting or machine zone. It gives each time in the answer's zone at its own
+offset, in 24-hour form. The day is that zone's day. Where `zone` has no IANA name,
+or names one whose offset at `now` is not the value's `utc_offset`, every time uses the
+value's `utc_offset`; no daylight-saving rules are inferred.
+
+What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
+limits readings store (creating it on first use), copies in the readings the newest Codex
+rollout holds that the store lacks, and prunes readings past `limits.history_days` once an
+hour. When the pass above runs, it writes the token index, as opening the Usage page
+does. These are usage's own records of files already on the machine. It never asks Codex
+for a new reading and starts no harness, app-server or network request: the one process
+it starts is the pass's own child above, which reads this machine's files only, so it
+reaches nothing off the machine.
+
+What it sends: numbers, times, fixed words, the time zone's name, a limit's id (1 to 32
+lowercase letters, digits and underscores, else `other`), session ids, and the redacted
+session names and folders above. No reason text, exception, full path or model id from
+usage's records goes out, and the connector's own scrub still runs over the answer. The
+redaction is opened for each call: when secrets can't redact, the session rows are left
+out (`sessions_off` is `redaction-off`, and the text says so and that `moxi doctor
+secrets` says why) and the rest of the answer still goes out. The `connector` extra brings
+usage's `secrets` extra, which installs secrets with its `personal-data` set for this.
+When usage's config can't be read, the tool refuses and says to run `moxi doctor usage`.
+`moxi connector status` shows usage's two rows, `limits` (each harness's newest reading)
+and `index` (the last pass); neither writes a file. The connector's `docs/security.md`
+covers the door itself.
 
 ## Stores and the doctor
 
 usage keeps its files in Moxi's roots (see "Where its files live"), each made by its first
 write and readable only by you: the token index `STATE/usage/index.db` and the lock a pass holds on it,
 `STATE/usage/index.lock`, the limits readings `STATE/usage/readings.db`
-(kept 8 days), the restart-point measure `STATE/usage/restart-point.json` and the model
+(kept 8 days, a row's age counted from its last report), the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
-`STATE/usage/marks/`, and the worker ceiling's markers `STATE/usage/ceiling/`.
-`moxi paths usage` lists them all.
+`STATE/usage/marks/`, the worker ceiling's markers `STATE/usage/ceiling/`, and notice
+firings `STATE/usage/notices.json` (kept 8 days).
+`moxi paths usage` lists them all. An older usage kept a measure of past sessions in
+`STATE/usage/restart-point.json`; nothing reads or writes it now, you may delete it, and
+`moxi uninstall --purge` still removes it.
 
 `moxi doctor usage` checks each store and adds usage's own rows; only `marks` deletes:
 
@@ -730,18 +1166,20 @@ snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
   (each lane's reasons) or a last pass more than 7 days old.
 - `codex.imports`: a warning when the last pass couldn't read Codex's imports file, or
   counted rollouts whose only import mark is the desktop app's originator.
-- `restart_point`: a warning naming each model and population that measuring now would
-  give a row (20 files or more by the measure's own rules) but the measure in effect has
-  none for (so no warn-at mark), or when the measure is over 14 days old; the fix is
-  `moxi usage restart-point --measure`. Models and populations seen in the last 30 days
-  that the measure gives no row (too few files, headless or short sessions, or no usable
-  input price: unknown, missing or 0) are counted, not warned on.
 - `marks`: deletes fired-mark files older than `marks.max_age_days` (7) and the worker
   ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; a
   warning when the worker ceiling is on but a threshold is 0, so it allows every call.
 - `turns`: off when turns is not installed, since Claude limits, Codex limits from the
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.
+- `notices`: off with the timer; otherwise warns when comms is absent, the cache module
+  is absent and a cold session may be woken, a send was refused, a firing has no outcome,
+  or a configured row names a window outside its harness reader.
+- `windows`: each main window a reader gives, and whether the readings store has read it
+  within `limits.history_days`. It is ok whichever have been read, and with no store
+  yet, since a harness you don't run or a window your account never reports is no
+  fault. A warning only when the config or the store cannot be read. It does not create
+  the store.
 
 ## From Python
 
@@ -757,7 +1195,9 @@ api.models()                                   # every row, with provenance
 now = api.limits()                             # api.limits(harness="codex", pull=False)
 for row in now.rows:
     row.label, row.state, row.used_percent, row.resets_at   # api.UNKNOWN when not read
+    row.age_s, row.seen_at                     # age from the last report of the figures
     row.full_at                                # None when there is no projection
+
 report = api.report("daily", since="2026-10-01", tz="UTC")
 for row in report.rows:
     row["day"], row["model"], row["tokens"], row["cost"]   # cost may be api.UNKNOWN
@@ -766,8 +1206,6 @@ report.unpriced_models, report.total["unknown_rows"]
 ctx = api.context(session_id)                  # api.context(sid, agent_id="a...")
 state = api.mark(session_id)                   # MarkState: purposes, tokens, agents
 ctx.tokens, ctx.window, ctx.percent, ctx.text()
-point = api.restart_point()                    # rows per model and population, marks
-api.threshold("claude-opus-5-5", "1.5x", "main").tokens   # None when unavailable
 status = api.report("status", fresh=False)    # the index itself, one row per lane
 
 # interface 2: modules.load("usage", interface=2)
@@ -775,21 +1213,53 @@ row.opened                                     # when the window started, or Non
 api.report("daily", folder="/work/app")        # the sessions run in one folder
 api.report("projects", by="folder")            # by folder alone, whatever the project
 api.report("terms").total["saving"]            # what caching saved, or None
+
+# interface 4: modules.load("usage", interface=4)
+found = api.session_restart_point(session_id)  # agent_id="a...", harness="claude"
+found.point.marks["2x"].tokens                 # None when unavailable, with its reason
+found.as_dict()                                # what `restart-point SESSION --json` prints
+
+# interface 5: modules.load("usage", interface=5)
+api.readings("codex", "codex", 300)            # a window's period and paces, or None
+api.per_percent("codex", "codex", 300)         # what a point of it cost here, or None
+api.periods("codex", "codex", 300, count=13)   # its last periods, or None
+api.session_resume(session_id)                 # Resume: dollars, write, model, reason
+
+# interface 6: modules.load("usage", interface=6)
+answer = api.room("codex", {"marks": [{"window": "5h", "percent": 90}],
+                            "wrap_marks": [{"window": "5h", "percent": 92}]})
+answer.has_room, answer.reason, answer.room_at, answer.wrap, answer.why
+api.windows("claude")                         # ("5h", "7d"); () with no reader
+api.check_rule("claude", {"marks": [{"window": "5h", "percent": 90}]})
+
+# interface 7: modules.load("usage", interface=7)
+api.STATE_HOME_ENV                            # "MOXI_USAGE_STATE_HOME"
 ```
 
-usage offers interfaces 1 and 2. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 7. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
-on a `terms` total. A module that needs one of them loads usage with `interface=2`.
+on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
+and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
+restart point. Interface 5 is interface 4 plus the page's reads: `readings`,
+`per_percent`, `periods` and `session_resume`, each answering as its route does.
+Interface 6 is interface 5 plus the room answer: `room`, `rule`, `check_rule`, `windows`,
+and the types `Room`, `WindowRoom`, `Rule`, `LimitMark` and `RuleError`.
+Interface 7 is interface 6 plus `STATE_HOME_ENV`, the name that moves usage's state
+root.
+Interface 1's `threshold(model, mark, population)` and `restart_point()`
+answered from the measure of past sessions, which is retired: `threshold` is always
+unavailable with that reason, and `restart_point()` has no measure and no rows. A module
+that needs one of the later additions loads usage with that interface.
 
 Every result has `as_dict()` for JSON: an unknown fact is left out and named in the
 object's `"unknown"` list.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.1/packages/usage/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.2/packages/usage/LICENSE).
 
 The shipped model table, `data/models.json`, is derived from LiteLLM's
 `model_prices_and_context_window.json` (MIT, Copyright (c) 2023 Berri AI). LiteLLM's
 license notice ships beside it as
-[`data/LICENSE-litellm`](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.1/packages/usage/src/moxi_usage/data/LICENSE-litellm),
+[`data/LICENSE-litellm`](https://github.com/CodeManEthan/moxi/blob/moxi-usage-v0.2.2/packages/usage/src/moxi_usage/data/LICENSE-litellm),
 in the wheel and the source distribution.

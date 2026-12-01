@@ -9,7 +9,7 @@ An internal entry, spawned and never typed: a launcher spawns it (or execs it in
 terminal pane), and comms' Codex wrapper execs it once it has bound its name and forked
 its adapter, so every Codex launch takes this one path. It runs `turns.codex.launch()`
 with the keywords `launch_args` reads from the flags, and the session is the host
-process itself: a caller finds it with `turns.wait_ready(pid=<the host's pid>)`, which
+process itself: a caller finds it with `turns.wait_ready(harness_pid=<the host's pid>)`, which
 returns the `Session` once the first load is accepted, with Codex's thread id as its
 `session_id`. With `--fork` that thread is a new one, forked from THREAD_ID with
 `thread/fork`: a copy of its conversation, live or not, which every later load resumes.

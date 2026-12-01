@@ -7,9 +7,12 @@ each with its link), the foot's `Edit` and `Remove`, each with its address, and
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -79,9 +82,11 @@ def small_page(small_shell, ui_contexts):
 
 
 @pytest.fixture
-def fixture_page(fixture_shell, ui_contexts):
+def fixture_page(fixture_shell, ui_contexts, ui_times):
+    """The fixture install's page in one of the two time arrangements: every test here
+    draws the fixture's times in the list."""
     kit.reset(fixture_shell)
-    yield ui_contexts(fixture_shell).pages[0]
+    yield ui_times.context(fixture_shell).pages[0]
     kit.reset(fixture_shell)
 
 
@@ -105,8 +110,8 @@ def test_the_small_install_opens_a_project_to_its_root_and_who_leads(small_page,
 
 
 def test_the_fixtures_sections_join_the_opened_project_ranked_first_with_their_links(
-        fixture_shell, fixture_page):
-    kit.say(fixture_shell, kit.full_report(fixture_shell))
+        fixture_shell, fixture_page, ui_times):
+    kit.say(fixture_shell, kit.full_report(fixture_shell, clock=ui_times.clock))
     item = opened(fixture_page, "atlas-api")
     deadline = time.monotonic() + 10
     while labels(item)[0] != "Services" and time.monotonic() < deadline:
@@ -115,8 +120,9 @@ def test_the_fixtures_sections_join_the_opened_project_ranked_first_with_their_l
     # order the report lists them, then the notes folder.
     assert labels(item) == ["Services", "Folder", "Agents", "Sessions", "Cost", "Notes"]
     services = words(item, "Services")
-    expect(services).to_have_text("queue-worker failed at 18:31 · api-server running")
-    expect(services.locator("strong")).to_have_text("queue-worker failed at 18:31")
+    failed = f"queue-worker failed at {kit.clock_word('18:31', ui_times.clock)}"
+    expect(services).to_have_text(f"{failed} · api-server running")
+    expect(services.locator("strong")).to_have_text(failed)
     expect(words(item, "Folder")).to_have_text("~/code/atlas-api · a code project")
     expect(words(item, "Agents")).to_have_text(
         "builder-1 leads · running now in slot 4 · planner and reviewer also work here")
@@ -124,6 +130,7 @@ def test_the_fixtures_sections_join_the_opened_project_ranked_first_with_their_l
     expect(words(item, "Cost")).to_contain_text("$8.49 today")
     expect(words(item, "Notes")).to_have_text("~/notes/code/atlas-api")
     expect(item.locator('[data-label="Cost"] a')).to_have_count(0)
+    ui_times.check(panel_of(fixture_page))
 
     # A section's link shows the module's page at the route the report gave.
     link = item.locator('[data-label="Services"] a')
@@ -155,9 +162,10 @@ _LOOK = """item => {
 }"""
 
 
-def test_the_opened_project_draws_each_lines_tail_dim_in_a_76_px_column(fixture_shell, fixture_page):
+def test_the_opened_project_draws_each_lines_tail_dim_in_a_76_px_column(fixture_shell, fixture_page,
+                                                                         ui_times):
     fixture_page.set_viewport_size({"width": 1280, "height": 800})
-    kit.say(fixture_shell, kit.full_report(fixture_shell))
+    kit.say(fixture_shell, kit.full_report(fixture_shell, clock=ui_times.clock))
     item = opened(fixture_page, "atlas-api")
     expect(words(item, "Sessions")).to_contain_text("3 more this week")
     look = item.evaluate(_LOOK)
@@ -185,13 +193,15 @@ def test_the_opened_project_draws_each_lines_tail_dim_in_a_76_px_column(fixture_
     expect(item.locator('[data-part="remove"]')).to_be_visible()
     look = item.evaluate(_LOOK)
     assert [colour for _, _, colour in look["acts"]] == [by["Folder"]["dim"], by["Folder"]["text"]]
+    ui_times.check(panel_of(fixture_page))
 
 
-def test_an_agent_that_isnt_running_says_so_after_its_name(fixture_shell, fixture_page):
-    kit.say(fixture_shell, kit.full_report(fixture_shell))
+def test_an_agent_that_isnt_running_says_so_after_its_name(fixture_shell, fixture_page, ui_times):
+    kit.say(fixture_shell, kit.full_report(fixture_shell, clock=ui_times.clock))
     item = opened(fixture_page, "kestrel-web")
     expect(words(item, "Agents")).to_have_text(
         "builder-2 leads · not running now · reviewer also works here")
+    ui_times.check(panel_of(fixture_page))
 
 
 # --- the foot ------------------------------------------------------------------------------
@@ -211,6 +221,48 @@ def test_the_foots_edit_and_remove_each_have_their_address(small_page):
     expect(item.locator('[data-part="remove"]')).to_be_visible()
     item.locator('[slot="acts-one"]').click()
     expect_path(small_page, "/m/projects/")
+
+
+def test_start_a_session_opens_the_box_on_that_project(ui_shells, ui_contexts):
+    shell = ui_shells()
+    root = Path(shell.env["HOME"]) / "work" / "billing-export"
+    root.mkdir(parents=True, exist_ok=True)
+    done = shell.moxi("projects", "add", "billing-export", "--root", str(root))
+    assert done.returncode == 0, done.stdout + done.stderr
+    page = ui_contexts(shell).pages[0]
+    item = opened(page, "billing-export")
+    foot = item.locator('[data-part="foot"]')
+    expect(foot.get_by_role("button")).to_have_text(["Edit", "Remove"])
+    link = foot.get_by_role("link", name="Start a session", exact=True)
+    expect(link).to_have_attribute("href", "/m/ui/box/project/billing-export")
+    launches: list[str] = []
+    page.on("request", lambda request: launches.append(request.url)
+            if request.method == "POST" and request.url.endswith("/m/launcher/api/launch") else None)
+    link.click()
+    expect(page).to_have_url("/m/ui/box/project/billing-export")
+    expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
+    piece = page.locator("moxi-launcher-prompt")
+    expect(piece.locator("[data-box=project]")).to_be_visible()
+    piece.locator(".go:not([disabled])").wait_for()
+    expect(piece.locator(".go")).to_have_text(re.compile(r"^(Launch|Copy command)"))
+    expect(piece.locator(".where")).to_have_attribute("data-word", "Project")
+    expect(piece.locator(".where .face")).to_contain_text("billing-export")
+    expect(piece.locator("[data-line=seat]")).to_have_count(0)
+    with page.expect_request(lambda request: request.url.endswith("/m/launcher/api/preview")) as posted:
+        piece.locator(".go").click()
+    body = json.loads(posted.value.post_data)
+    assert body["values"]["project"] == "billing-export" and "cwd" not in body["values"], body
+    assert "seat" not in body and "project_preset" not in body, body
+    assert launches == []
+
+
+def test_without_launcher_the_foot_draws_no_start(small_page):
+    item = opened(small_page, "atlas-api")
+    foot = item.locator('[data-part="foot"]')
+    expect(foot.get_by_role("button")).to_have_text(["Edit", "Remove"])
+    expect(foot.get_by_role("link")).to_have_count(0)
+    expect(foot.locator('[data-action="start"]')).to_have_count(0)
+    expect(panel_of(small_page).locator("moxi-launcher-prompt")).to_have_count(0)
 
 
 # --- a folder that doesn't exist --------------------------------------------------------------

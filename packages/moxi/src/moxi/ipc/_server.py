@@ -869,9 +869,9 @@ async def serve(address: str, handler: Handler, *, hello: Hello | None = None,
     module's runtime directory or the short hashed directory `moxi.paths.socket_path`
     uses. Any other directory that exists is left as it is: one that isn't this user's,
     is a symbolic link, or is writable by group or others raises `OSError` naming it.
-    On Windows `address` is a pipe address `moxi.ipc.address` made (any other string
-    raises `ValueError`), and the module's runtime directory, where the lock is, is made
-    private.
+    On Windows `address` is a pipe address `moxi.ipc.address` made for this process's
+    runtime directory (any other string or runtime hash raises `ValueError`), and that
+    runtime directory, where the lock is, is made private.
 
     On Windows each pipe instance admits only this user and SYSTEM, and no client on
     another machine. There is no fallback to Windows' default list for a pipe.
@@ -901,9 +901,9 @@ async def serve(address: str, handler: Handler, *, hello: Hello | None = None,
         raise TypeError(f"hello is a moxi.ipc.Hello, not {hello!r}")
     address = os.fspath(address)
     if _PLATFORM == "win32":
-        from . import _pipe_parts
+        from . import _local_pipe_parts
 
-        module, _name = _pipe_parts(address)
+        module, _name = _local_pipe_parts(address)
         _paths._layout(module).runtime_dir(create=True)
     else:
         _socket_dir(os.path.dirname(os.path.abspath(address)))

@@ -289,7 +289,8 @@ def test_a_commit_after_the_verdict_owes_verification_until_a_mark_names_it(buil
     found = numbers.step_time_s(events)
 
     assert found["verify-build B1"] == 20 + 30
-    assert "check B1" not in found
+    # The open finding makes the check due again until the lead's mark settles it.
+    assert found["check B1"] == 50
 
 
 STAGING = """
