@@ -28,7 +28,7 @@ from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 from moxi_launcher import store
-from moxi_ui.testing.days import Days
+Days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days
 
 pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
 
