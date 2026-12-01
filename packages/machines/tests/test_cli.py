@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -238,7 +239,28 @@ def test_a_record_that_does_not_read_is_an_error(capsys):
 def test_asked_wrongly_exits_2(capsys):
     assert run(capsys, "add")[0] == 2
     assert run(capsys, "add", "box-a", "--connect-timeout-s", "0")[0] == 2
+    assert run(capsys, "add", "box-a", "--no-check", "--os", "linux",
+               "--connect-timeout-s", "86401")[0] == 2
     assert run(capsys, "add", "box-a", "--os", "plan9")[0] == 2
+
+
+def test_connect_timeout_at_the_bound_round_trips_and_runs_in_check(capsys, fake):
+    write_record(f'[machines.box-a]\nos = "linux"\n{fake.toml()}')
+    for given, expected in (("86400", 86400), ("86399.5", 86399.5)):
+        code, _, err = run(capsys, "set", "box-a", "--connect-timeout-s", given)
+        assert code == 0, err
+        raw = tomllib.loads(config_file().read_text())["machines"]["box-a"]["connect_timeout_s"]
+        assert raw == expected and raw < 2**63
+        assert api.machine("box-a").connect_timeout_s == expected
+        code, out, err = run(capsys, "check", "box-a")
+        assert code == 0, err
+        assert out.startswith("box-a: answers in ")
+
+    before = config_file().read_bytes()
+    for bad in ("86400.1", "86401", "1e12", "1e300", "inf", "nan"):
+        code, _, err = run(capsys, "set", "box-a", "--connect-timeout-s", bad)
+        assert code == 2, bad
+        assert config_file().read_bytes() == before
 
 
 # --- check -----------------------------------------------------------------------------

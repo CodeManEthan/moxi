@@ -9,7 +9,9 @@ A machine's table holds these keys, each checked by `machines(file, value)`:
 - `host`, the ssh destination as the ssh client takes it; the machine's name by default.
 - `ssh`, the words that run the ssh client here, a list used as given and never split;
   `["ssh"]` by default.
-- `connect_timeout_s`, how long reaching it may take, in seconds, above 0; 10 by default.
+- `connect_timeout_s`, how long reaching it may take, in seconds, above 0 and at most
+  `TIMEOUT_MAX_S`; 10 by default. Every finite value the record or `moxi machines set`
+  accepts runs in `moxi machines check` and round-trips in TOML.
 - `moxi`, the command line that runs Moxi there; `"moxi"` by default.
 - `shell`, the shell an ssh session lands in there: `posix`, `powershell` or `cmd`; `cmd`
   on Windows (Windows OpenSSH's own default) and `posix` elsewhere by default.
@@ -51,6 +53,10 @@ TEST = "test"
 NAME_MAX_CHARS = 64
 DEFAULT_SSH = ("ssh",)
 DEFAULT_TIMEOUT_S = 10
+#: The longest `connect_timeout_s`, in seconds (one day): every finite value accepted
+#: here runs in `moxi machines check` (within subprocess's wait bound) and round-trips in
+#: TOML.
+TIMEOUT_MAX_S = 86400
 DEFAULT_MOXI = "moxi"
 _ROLE = re.compile(r"[a-z0-9-]+")
 
@@ -193,10 +199,11 @@ def machine(file, name: str, table: object) -> Machine:
                       "leave it out")
     timeout_s = table.get("connect_timeout_s", DEFAULT_TIMEOUT_S)
     if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
-            or timeout_s <= 0
-            or (isinstance(timeout_s, float) and not math.isfinite(timeout_s))):
+            or (isinstance(timeout_s, float) and not math.isfinite(timeout_s))
+            or timeout_s <= 0 or timeout_s > TIMEOUT_MAX_S):
         raise _refuse(file, f"{where}.connect_timeout_s",
-                      f"is {timeout_s!r}, not a number of seconds above 0",
+                      f"is {timeout_s!r}, not a number of seconds above 0 and at most "
+                      f"{TIMEOUT_MAX_S}",
                       f"moxi machines set {name} --connect-timeout-s 10, or leave it out")
     shell = table.get("shell")
     if "shell" in table and shell not in SHELLS:
@@ -256,6 +263,7 @@ def machines(file, value: object) -> list[Machine]:
 
 __all__ = ["MACHINE_KEYS", "SSH_KEYS", "SSH", "NONE", "REACHES", "LINUX", "MACOS",
            "WINDOWS", "SYSTEMS", "POSIX", "POWERSHELL", "CMD", "SHELLS", "PATH_FORMS",
-           "TEST", "NAME_MAX_CHARS", "DEFAULT_SSH", "DEFAULT_TIMEOUT_S", "DEFAULT_MOXI",
+           "TEST", "NAME_MAX_CHARS", "DEFAULT_SSH", "DEFAULT_TIMEOUT_S", "TIMEOUT_MAX_S",
+           "DEFAULT_MOXI",
            "RecordError", "Machine", "command_line", "words_line", "default_shell", "default_path_form", "check_name",
            "machine", "machines"]

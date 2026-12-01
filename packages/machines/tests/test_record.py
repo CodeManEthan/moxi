@@ -99,6 +99,10 @@ def test_an_ssh_key_on_a_machine_not_reached_is_refused(key):
     ('os = "linux"\nconnect_timeout_s = nan\n', "machines.m.connect_timeout_s", "above 0"),
     ('os = "linux"\nconnect_timeout_s = inf\n', "machines.m.connect_timeout_s", "above 0"),
     ('os = "linux"\nconnect_timeout_s = 0\n', "machines.m.connect_timeout_s", "above 0"),
+    ('os = "linux"\nconnect_timeout_s = 86400.1\n', "machines.m.connect_timeout_s", "at most 86400"),
+    ('os = "linux"\nconnect_timeout_s = 1e12\n', "machines.m.connect_timeout_s", "at most 86400"),
+    (f'os = "linux"\nconnect_timeout_s = {"1" + "0" * 300}\n', "machines.m.connect_timeout_s",
+     "at most 86400"),
     ('os = "linux"\nconnect_timeout_s = true\n', "machines.m.connect_timeout_s", "above 0"),
     ('os = "linux"\nconnect_timeout_s = "5"\n', "machines.m.connect_timeout_s", "above 0"),
     ('os = "linux"\nshell = "fish"\n', "machines.m.shell", "not a shell"),
@@ -131,6 +135,12 @@ def test_a_name_outside_the_rule_is_refused_with_the_cores_fault(name):
 
 def test_a_name_of_64_characters_passes():
     check(f'[machines.{"a" * 64}]\nos = "linux"\n')
+
+
+@pytest.mark.parametrize("raw, expected", [("86400", 86400), ("86400.0", 86400.0)])
+def test_a_connect_timeout_at_the_bound_passes(raw, expected):
+    write_record(f'[machines.box-a]\nos = "linux"\nconnect_timeout_s = {raw}\n')
+    assert api.machine("box-a").connect_timeout_s == expected
 
 
 def test_two_names_equal_ignoring_case_are_refused():

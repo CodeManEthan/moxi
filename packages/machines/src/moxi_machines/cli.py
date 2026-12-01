@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Sequence
 
@@ -41,12 +42,15 @@ NAME_METAVAR = "NAME"
 
 
 def _timeout_s(text: str) -> float:
+    """Parse `--connect-timeout-s` to the same bound the record holds: every accepted value
+    runs in `moxi machines check` and round-trips in TOML."""
     try:
         value = float(text)
     except ValueError:
         raise argparse.ArgumentTypeError("is not a number of seconds") from None
-    if not value > 0:
-        raise argparse.ArgumentTypeError("is not above 0")
+    if not math.isfinite(value) or value <= 0 or value > record.TIMEOUT_MAX_S:
+        raise argparse.ArgumentTypeError(
+            f"must be above 0 and at most {record.TIMEOUT_MAX_S}")
     return int(value) if value.is_integer() else value
 
 
@@ -66,7 +70,8 @@ def _fields(p: argparse.ArgumentParser) -> None:
                    help="a word of the command that runs the ssh client here, once per "
                         "word (replaces the list)")
     p.add_argument("--connect-timeout-s", type=_timeout_s, metavar="N",
-                   help="how long reaching it may take, in seconds")
+                   help="how long reaching it may take, in seconds "
+                        f"(above 0, at most {record.TIMEOUT_MAX_S})")
     p.add_argument("--moxi", type=_word, metavar="COMMAND",
                    help="the command line that runs Moxi there")
     p.add_argument("--os", choices=record.SYSTEMS, help="its system")

@@ -43,7 +43,7 @@ os = "windows"
 | `reach` | how Moxi reaches it from here: `ssh`, or `none` | `ssh` |
 | `host` | the ssh destination as your ssh client takes it: a `Host` of your ssh config, or `user@host` | the machine's name |
 | `ssh` | the words that run the ssh client here, a list used as given and never split, so a Windows path keeps its backslashes | `["ssh"]` |
-| `connect_timeout_s` | how long reaching the machine may take before it counts as not answering, in seconds, above 0 | 10 |
+| `connect_timeout_s` | how long reaching the machine may take before it counts as not answering, in seconds, above 0 and at most 86400 | 10 |
 | `moxi` | the command line that runs Moxi there, as that machine's login shell reads it | `"moxi"` |
 | `os` | its system: `linux`, `macos` or `windows` | required |
 | `shell` | the shell an ssh session lands in there: `posix` (sh, bash, zsh and the like), `powershell` or `cmd` | `posix` on Linux and macOS, `cmd` on Windows (Windows OpenSSH's own default) |
