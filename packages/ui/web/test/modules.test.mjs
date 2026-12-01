@@ -3,8 +3,9 @@ import test from "node:test";
 
 import { healthEntries, healthLine, healthRest } from "../src/health-model.ts";
 import {
-  BlockHold, HOLD_CAP_MS, checksView, componentsView, doctorFailure, footItems, healthView, installedCount, installedRows,
-  joinAnd, moduleWords, ownHolds, phoneCounts, pressFailure, requiresLine, serversView, usedByLine, verdictOf,
+  BlockHold, HOLD_CAP_MS, catalogueFailure, checksView, componentsView, couldAdd, doctorFailure, footItems, healthView,
+  installedCount, installedRows, joinAnd, missingLine, moduleWords, openedBy, ownHolds, phoneCounts, pressFailure,
+  requiresLine, routeOf, serversView, usedByLine, verdictOf,
 } from "../src/modules-model.ts";
 import { timesFor } from "../src/times.ts";
 
@@ -355,4 +356,82 @@ test("the hold lets go when every block has ended and the mark is zero, at the c
   closed.reading(0);
   timers[2].fn();
   assert.deepEqual(stopped, ["stopped"]);
+});
+
+// --- Could add and addresses ---------------------------------------------------------------
+
+const catalogue = (rows, error = null) => ({ at: TODAY_AT, error, modules: rows });
+const entry = (name, state) => ({ name, summary: `${name}'s line`, install: `moxi install ${name}`, state });
+
+test("Could add: absent modules by name with each installer's sentence whole; extras but testing and module-named ones", () => {
+  const value = modules([
+    mod("ui", { optional: [{ extra: "gateway", sentence: "Serves pages to a phone.", installed: false },
+                           { extra: "testing", sentence: "A kit for module authors.", installed: false },
+                           { extra: "tunnel", sentence: "Reaches the shell from away.", installed: true }] }),
+    mod("comms", { optional: [{ extra: "sessions", sentence: "Names each message's session, and more.", installed: false }] }),
+    mod("cache", { optional: [{ extra: "sessions", sentence: "Reads session lengths.", installed: false }] }),
+  ]);
+  const cat = catalogue([entry("usage", "absent"), entry("sessions", "absent"), entry("comms", "present"), entry("ui", "present")]);
+  const view = couldAdd(cat, value);
+  assert.deepEqual(view.modules.map((m) => m.name), ["sessions", "usage"]);
+  assert.deepEqual(view.modules[0], {
+    name: "sessions", summary: "sessions's line", install: "moxi install sessions",
+    with: ["With cache: Reads session lengths.", "With comms: Names each message's session, and more."],
+  });
+  assert.deepEqual(view.modules[1].with, []);
+  assert.deepEqual(view.extras, [{ module: "ui", extra: "gateway", title: "gateway, an extra for ui",
+                                   sentence: "Serves pages to a phone.", install: "moxi install ui --with gateway" }]);
+  assert.equal(view.line, "2 more modules, and 1 extra for ui");
+});
+
+test("Could add's count words, and the group hidden when both lists are empty", () => {
+  const one = modules([mod("ui")]);
+  assert.equal(couldAdd(catalogue([entry("usage", "absent")]), one).line, "1 more module");
+  const extras = modules([mod("ui", { optional: [{ extra: "gateway", sentence: "", installed: false },
+                                                 { extra: "tunnel", sentence: "", installed: false }] }),
+                          mod("turns", { optional: [{ extra: "codex", sentence: "", installed: false }] })]);
+  assert.equal(couldAdd(catalogue([]), extras).line, "3 extras for turns and ui");
+  assert.equal(couldAdd(catalogue([entry("ui", "present")]), one), null);
+  assert.equal(couldAdd(null, one), null);
+  assert.equal(couldAdd(catalogue([entry("usage", "absent")]), null), null);
+});
+
+test("a catalogue that can't be read leaves the group out and says why at the foot", () => {
+  const failed = catalogue([entry("usage", "absent")], "moxi modules --available ran past 10 s");
+  assert.equal(couldAdd(failed, modules([mod("ui")])), null);
+  assert.equal(catalogueFailure(failed), "Could add can't be shown: moxi modules --available ran past 10 s");
+  assert.equal(catalogueFailure(catalogue([])), "");
+  assert.equal(catalogueFailure(null), "");
+});
+
+test("addresses: each route opens what it names; add unless a module is named add; the core; servers is ui's", () => {
+  const listed = new Set(["ui", "cache"]);
+  const none = { wait: false, open: null, shown: null, add: false, missing: null };
+  assert.deepEqual(openedBy("modules", listed), none);
+  assert.deepEqual(openedBy("modules/", listed), none);
+  assert.deepEqual(openedBy("modules/cache", listed), { ...none, open: "cache" });
+  assert.deepEqual(openedBy("modules/moxi", listed), { ...none, open: "moxi" });
+  assert.deepEqual(openedBy("modules/cache/checks", listed), { ...none, open: "cache", shown: "checks" });
+  assert.deepEqual(openedBy("modules/cache/components", listed), { ...none, open: "cache", shown: "components" });
+  assert.deepEqual(openedBy("modules/ui/servers", listed), { ...none, open: "ui", shown: "servers" });
+  assert.deepEqual(openedBy("modules/cache/servers", listed), { ...none, open: "cache" });
+  assert.deepEqual(openedBy("modules/add", listed), { ...none, add: true });
+  assert.deepEqual(openedBy("modules/add", new Set(["ui", "add"])), { ...none, open: "add" }, "a module named add wins");
+  assert.deepEqual(openedBy("modules/turns", listed), { ...none, missing: "turns" });
+  assert.equal(missingLine("turns"), "turns isn't installed here.");
+});
+
+test("an address naming a module waits for the first ui.modules", () => {
+  assert.equal(openedBy("modules/turns", null).wait, true);
+  assert.equal(openedBy("modules/cache/components", null).wait, true);
+  assert.equal(openedBy("modules", null).wait, false);
+  assert.deepEqual(openedBy("modules/turns", new Set(["turns"])).open, "turns", "its row opens once listed");
+});
+
+test("the route the page writes for what it has open", () => {
+  assert.equal(routeOf(null, null, false), "modules");
+  assert.equal(routeOf(null, null, true), "modules/add");
+  assert.equal(routeOf("cache", null, false), "modules/cache");
+  assert.equal(routeOf("cache", "components", false), "modules/cache/components");
+  assert.equal(routeOf("ui", "servers", false), "modules/ui/servers");
 });

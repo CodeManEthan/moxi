@@ -1,6 +1,7 @@
 // The Modules page's words, worked out with no DOM so the tests can read them: Health from
 // the kept doctor run; Installed's rows, their verdicts and each opened row's lines from
-// the kept run, `ui.modules` and `ui.servers`; and the hold on the blocks a `Show` places.
+// the kept run, `ui.modules` and `ui.servers`; the hold on the blocks a `Show` places;
+// Could add from the catalogue; and what an address opens.
 // Every line here is put into the page as text, never as HTML.
 //
 // The rule for a row about a part that is not installed: a kept row that carries the
@@ -474,4 +475,117 @@ export class BlockHold {
     this.held = false;
     this.#onEnd(why);
   }
+}
+
+// --- Could add -----------------------------------------------------------------------------
+
+/** `/m/ui/api/catalogue`'s answer. */
+export interface CatalogueValue {
+  at: string | null;
+  error: string | null;
+  modules: Array<{ name: string; summary: string; install: string; state: string }>;
+}
+
+/** A module Could add offers: its line, each installed module's sentence about it, and
+ * the line that installs it. */
+export interface AddModule {
+  name: string;
+  summary: string;
+  with: string[];
+  install: string;
+}
+
+/** An extra of an installed module that is not installed. */
+export interface AddExtra {
+  module: string;
+  extra: string;
+  title: string;
+  sentence: string;
+  install: string;
+}
+
+/** The extra for module authors, which Could add never offers. */
+const AUTHORS_EXTRA = "testing";
+
+/**
+ * Could add, from the catalogue joined with `ui.modules`: the catalogue's absent modules,
+ * by name, and each installed module's extras that are not installed, but `testing` and
+ * an extra named for a catalogue module, which that module's own entry carries. Null
+ * when neither list has an item, or before both values are in.
+ */
+export function couldAdd(catalogue: CatalogueValue | null, value: ModulesValue | null): {
+  line: string; modules: AddModule[]; extras: AddExtra[];
+} | null {
+  if (catalogue === null || value === null || catalogue.error) return null;
+  const known = new Set(catalogue.modules.map((row) => row.name));
+  const modules = catalogue.modules.filter((row) => row.state === "absent").sort((a, b) => byName(a.name, b.name))
+    .map((row): AddModule => ({
+      name: row.name, summary: row.summary, install: row.install,
+      with: [...value.modules].sort((a, b) => byName(a.name, b.name)).flatMap((mod) => (mod.optional ?? [])
+        .filter((extra) => extra.extra === row.name).map((extra) => `With ${mod.name}: ${extra.sentence}`)),
+    }));
+  const extras: AddExtra[] = [];
+  for (const mod of [...value.modules].sort((a, b) => byName(a.name, b.name))) {
+    for (const extra of mod.optional ?? []) {
+      if (extra.installed || extra.extra === AUTHORS_EXTRA || known.has(extra.extra)) continue;
+      extras.push({ module: mod.name, extra: extra.extra, title: `${extra.extra}, an extra for ${mod.name}`,
+                    sentence: extra.sentence, install: `moxi install ${mod.name} --with ${extra.extra}` });
+    }
+  }
+  if (modules.length === 0 && extras.length === 0) return null;
+  const owners = joinAnd([...new Set(extras.map((extra) => extra.module))]);
+  const extraWords = extras.length ? `${count(extras.length, "extra", "extras")} for ${owners}` : "";
+  const moduleCount = modules.length ? count(modules.length, "more module", "more modules") : "";
+  const line = moduleCount && extraWords ? `${moduleCount}, and ${extraWords}` : moduleCount || extraWords;
+  return { line, modules, extras };
+}
+
+/** The dim line at the page's foot when the catalogue can't be read, else "". */
+export function catalogueFailure(catalogue: CatalogueValue | null): string {
+  return catalogue?.error ? `Could add can't be shown: ${catalogue.error}` : "";
+}
+
+// --- addresses -----------------------------------------------------------------------------
+
+/** What the part of an address after `modules/<name>/` shows in the opened row. */
+export type Shown = "checks" | "components" | "servers" | null;
+
+/** What an address opens. `wait` while the address names a module and no `ui.modules` has
+ * come; `missing` names a module the listing does not hold, opening nothing. */
+export interface Opened {
+  wait: boolean;
+  open: string | null;
+  shown: Shown;
+  add: boolean;
+  missing: string | null;
+}
+
+/**
+ * What the page's `route` (after `/m/ui/`) opens, given the modules the current
+ * `ui.modules` lists, or null before the first value. `modules/add` shows Could add unless
+ * a module named `add` is listed; `moxi` is the core; `servers` is ui's alone.
+ */
+export function openedBy(route: string, listed: ReadonlySet<string> | null): Opened {
+  const none: Opened = { wait: false, open: null, shown: null, add: false, missing: null };
+  const parts = route.replace(/^\/+|\/+$/g, "").split("/");
+  if (parts[0] !== "modules" || parts.length < 2 || parts[1] === "") return none;
+  const name = parts[1];
+  if (listed === null) return { ...none, wait: true };
+  if (name === "add" && parts.length === 2 && !listed.has(name)) return { ...none, add: true };
+  if (name !== CORE && !listed.has(name)) return { ...none, missing: name };
+  const part = parts[2] ?? "";
+  const shown: Shown = part === "checks" || part === "components" ? part
+    : part === "servers" && name === "ui" ? "servers" : null;
+  return { ...none, open: name, shown };
+}
+
+/** The route the page writes for what it has open, as `setAddress("ui", …)` takes it. */
+export function routeOf(open: string | null, shown: Shown, add: boolean): string {
+  if (open === null) return add ? "modules/add" : "modules";
+  return shown === null ? moduleRoute(open) : `${moduleRoute(open)}/${shown}`;
+}
+
+/** The dim line at the page's foot for an address naming a module not listed. */
+export function missingLine(name: string): string {
+  return `${name} isn't installed here.`;
 }
