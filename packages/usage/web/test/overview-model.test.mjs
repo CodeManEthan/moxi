@@ -226,6 +226,14 @@ test("a needs-a-look row for each model with tokens and no price", () => {
   assert.deepEqual(unpricedLooks(null), []);
 });
 
+test("each needs-a-look row offers `Price it` for its model, but the one of requests that named none", () => {
+  const models = report([sumsOf({ model: "local-7b", unpriced_tokens: 900, provenance: [] }),
+                         sumsOf({ model: null, unpriced_tokens: 40, provenance: [] })],
+                        { unpriced_models: ["local-7b", "unknown model"] });
+  assert.deepEqual(unpricedLooks(models).map((look) => [look.lead, look.price]),
+                   [["local-7b", "local-7b"], ["unknown model", null]]);
+});
+
 const rate = (output, cost, complete = true) => ({ output, cost, complete });
 const perPercent = (extra = {}) => ({ now: NOW, harness: "claude", limit_id: "plan", window_minutes: 10080,
   opened: "2026-11-13T23:00:00Z", used_percent: 40, at: "2026-11-20T06:00:00Z", spent: rate(20_000_000, 2000),

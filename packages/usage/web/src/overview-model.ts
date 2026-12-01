@@ -13,11 +13,17 @@ import { countWords, sumRows } from "./cost-model.ts";
 import { atWords, dayPart, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
-  DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report, SessionRow, Window,
+  AgentRow, DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report,
+  SessionMark, SessionRow, Window,
 } from "./feed.ts";
 import { SPLIT_OFF, tilde } from "./filter-model.ts";
 import { leftOf, recentWords, windowWord } from "./frame-model.ts";
+import type { SessionKey } from "./address-model.ts";
+import { resumeOf } from "./cache-model.ts";
+import type { CacheState } from "./cache-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
+import { priceable } from "./price-form-model.ts";
+import { LAST_MARK, markName, pastLast } from "./marks-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
 
 const HOUR = 3600;
@@ -527,21 +533,93 @@ export function costFigure(periods: Periods | null): CostFigure | null {
 
 // --- needs a look -----------------------------------------------------------------------
 
-/** A row that needs a look: its heavy start and the rest of its sentence. */
+/** A row that needs a look: its heavy start and the rest of its sentence, and the two
+ * sessions `Compare them` opens side by side where it has the act. */
 export interface Look {
   key: string;
   lead: string;
   rest: string;
+  /** The model `Price it` opens the price form for; absent or null on another row. */
+  price?: string | null;
+  compare?: [SessionKey, SessionKey] | null;
 }
 
-/** A row for each model of the last 30 days that has tokens and no price. */
+/** One running session past its 2× mark, as the needs-a-look row words it: its name, and
+ * with cache installed whether cache says it is cold and what a resume would pay (usage's
+ * figure, null with no price). */
+export interface PastSession {
+  key: SessionKey;
+  name: string;
+  /** Null without cache's word on it. */
+  cold: boolean | null;
+  resume: number | null;
+  /** Its context over its 2× mark: 1.4 is 40% past it. */
+  over: number;
+}
+
+export const COMPARE_THEM = "Compare them";
+
+/** A running session as the needs-a-look row takes it, from its `/api/session` read:
+ * null unless its context is at or over its 2× mark. `cache` is cache's word on it, null
+ * without cache or with no word; the resume cost is kept only where cache says cold. */
+export function pastSession(key: SessionKey, name: string, report: Report<AgentRow> | null,
+                            cache: CacheState | null): PastSession | null {
+  const context = report?.context ?? null;
+  const marks = report?.marks ?? [];
+  if (report === null || context === null || !pastLast(marks, context.tokens)) return null;
+  const last = marks.find((mark) => mark.mark === LAST_MARK) as SessionMark;
+  const cold = cache === null ? null : cache.cold;
+  return { key: { ...key }, name, cold, resume: cold === true ? resumeOf(context)?.dollars ?? null : null,
+           over: context.tokens / last.tokens };
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function listWords(items: readonly string[]): string {
+  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * The row for the running sessions past their 2× mark, first among the rows since it asks
+ * for an act: their names, heavy, the furthest past first, then `is running past its 2× restart mark` and, where
+ * cache says one is cold, that it went cold and what resuming it costs, naming the cold
+ * sessions that have no price when some have one. With exactly two,
+ * `Compare them` opens them side by side. Null with none.
+ */
+export function pastLook(given: readonly PastSession[]): Look | null {
+  if (given.length === 0) return null;
+  const sessions = [...given].sort((a, b) => b.over - a.over);
+  const one = sessions.length === 1;
+  const mark = `${markName(LAST_MARK)} restart mark`;
+  let rest = one ? ` is running past its ${mark}` : ` are running past their ${mark}`;
+  const cold = sessions.filter((session) => session.cold === true);
+  const priced = cold.filter((session) => session.resume !== null);
+  const unpriced = cold.filter((session) => session.resume === null);
+  const costs = listWords(priced.map((session) => fmtCost(session.resume as number)));
+  // One session's figure never stands for the others': with some unpriced, the sentence
+  // names whose cost it is and which have none.
+  const resume = priced.length === 0 ? ""
+    : unpriced.length === 0 ? ` Resuming ${cold.length === 1 ? "it" : "them"} costs ${costs}.`
+    : ` Resuming ${listWords(priced.map((session) => session.name))} costs ${costs}; `
+      + `${listWords(unpriced.map((session) => session.name))} ${unpriced.length === 1 ? "has" : "have"} no price.`;
+  if (cold.length === 0) rest += ".";
+  else if (cold.length === sessions.length) rest += ` and went cold.${resume}`;
+  else rest += `; ${listWords(cold.map((session) => session.name))} went cold.${resume}`;
+  return {
+    key: "past", lead: listWords(sessions.map((session) => session.name)), rest,
+    compare: sessions.length === 2 ? [{ ...sessions[0].key }, { ...sessions[1].key }] : null,
+  };
+}
+
+/** A row for each model of the last 30 days that has tokens and no price, each with
+ * `Price it` but the model of requests that named none. */
 export function unpricedLooks(models: Report<ModelRow> | null): Look[] {
   if (models === null) return [];
   return models.unpriced_models.map((model) => {
     const row = models.rows.find((one) => one.model === model);
     const tokens = row === undefined || row.unpriced_tokens <= 0 ? "Its tokens" : `${fmtTokens(row.unpriced_tokens)} tokens`;
     return { key: `unpriced:${model}`, lead: model,
-             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".` };
+             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".`,
+             price: priceable(model) ? model : null };
   });
 }
 
