@@ -12,10 +12,11 @@ import pytest
 from moxi.config import Schema
 from moxi.paths import Layout
 from moxi_sessions import api as sessions_api
-from moxi_sessions import cowork
-from moxi_sessions.testing import ClaudeTranscript, CoworkAudit
 
 from moxi_memory import cli, doctor, index, ingest, links, module, roots, search
+
+ClaudeTranscript = sessions_api.testing.ClaudeTranscript
+CoworkAudit = sessions_api.testing.CoworkAudit
 
 SID_LIVE = "0190b000-0000-7000-8000-00000000a001"
 SID_CW_TRANS = "0190b000-0000-7000-8000-00000000a002"
@@ -38,7 +39,7 @@ def cowork_env(tmp_path, monkeypatch):
     home = tmp_path / "own-home"
     home.mkdir()
     xdg_config = home / ".config"
-    cw_root = xdg_config / "Claude" / cowork.COWORK_SESSIONS_DIR
+    cw_root = xdg_config / "Claude" / "local-agent-mode-sessions"
     cw_root.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))
