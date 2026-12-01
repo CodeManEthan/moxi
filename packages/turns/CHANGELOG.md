@@ -109,6 +109,15 @@
   Windows. A run started with `--pure` loads no plugin and is unguarded.
   `moxi uninstall turns` takes the two files out and leaves OpenCode's own files
   (`opencode_plugin.place`, `opencode_plugin.remove`).
+- The OpenCode plugin records each refusal it throws under turns' state, by session, for
+  the Sessions page. Text is cut at 8,000 characters; a session keeps two 128 KiB
+  generations, and a daily background sweep keeps the harness folder under 64 MiB by
+  removing the least recently written sessions. A failed write never stops the refusal,
+  and settings from before the store was added write nothing (`hookresults`,
+  `opencode_plugin.write_settings`).
+- The desk-only `/m/turns/api/hooks` read serves one OpenCode session's kept results,
+  oldest first and optionally after `since`; only the refusal text is marked `redact`
+  (`page`, `pagehandlers`).
 - turns' OpenCode plugin loads on OpenCode 2 as well as OpenCode 1: it is one default
   export with the id `moxi.turns.guards`, which OpenCode 1 loads through `server` and
   OpenCode 2 through `setup`. OpenCode 2 refused the named export it was, with one
