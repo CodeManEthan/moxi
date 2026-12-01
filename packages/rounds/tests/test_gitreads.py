@@ -4,7 +4,10 @@ every time, because it moves."""
 
 from __future__ import annotations
 
+import shutil
+
 import pytest
+from conftest import GitRepo
 
 from moxi import proc
 from moxi_rounds import gitreads
@@ -48,3 +51,16 @@ def test_a_branch_position_is_read_fresh(git_repo, counted):
     assert git.branch("main") == head != first
     reads = [c for c in counted if "refs/heads/main^{commit}" in " ".join(c)]
     assert len(reads) == 2, counted
+
+
+def test_a_commit_the_repo_lacks_is_asked_again_once_it_arrives(git_repo, counted):
+    base = git_repo.rev()
+    other = GitRepo(git_repo.root.parent / "other")
+    shutil.copytree(git_repo.root, other.root, symlinks=True)
+    later = other.commit("later.txt")
+    git = Git(git_repo.root)
+    assert git.present([base, later]) == (base,)
+    assert git.oldest_past(base, later) is None
+    git_repo.git("fetch", "-q", str(other.root), "main")
+    assert git.present([base, later]) == (base, later)
+    assert git.oldest_past(base, later) == later

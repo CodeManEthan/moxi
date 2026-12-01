@@ -6,7 +6,8 @@
   graph decides (a commit's tree, parents and date; ranges, ancestries and merge
   bases): commits are immutable, so a kept answer cannot go stale, and the
   queue's passes no longer start a git process for each re-read. A branch's
-  position is still read fresh every time.
+  position is still read fresh every time, and so is whether the repo holds a
+  commit it lacked before, since a fetch or an unbundle can bring it.
 
 - A finish lock whose holder's process this account can't read (another user's, where
   the system hides other users' processes) is no longer cleared as dead on Linux and

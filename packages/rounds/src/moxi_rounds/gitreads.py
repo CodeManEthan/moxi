@@ -61,7 +61,8 @@ def is_id(value: object) -> bool:
 #: Answers only the commit graph decides: a commit's tree, parents and date, and
 #: what ranges and ancestries hold. Commits are immutable and addressed by their
 #: content, so an answer, once read, holds for the life of the process, in any
-#: repo that holds the commit. Branch positions are not kept: they move. The
+#: repo that holds the commit. Branch positions are not kept: they move. Nor is an
+#: answer about a commit the repo lacks: a fetch or an unbundle can bring it. The
 #: queue's passes re-read the same graph many times over, and on Windows each
 #: read is a git process the suite's bound pays for.
 _MEMO: dict = {}
@@ -156,10 +157,19 @@ class Git:
         wanted = list(dict.fromkeys(one for one in commits if is_id(one)))
         if not wanted:
             return ()
-        return _memo((str(self.root), "present", tuple(wanted)),
-                     lambda: self._present(wanted))
+        # Only "git has it" is kept: a commit git lacks now can arrive with a fetch or
+        # an unbundle, so an absent one is asked again every time.
+        root = str(self.root)
+        have = {one for one in wanted if (root, "held", one) in _MEMO}
+        asked = [one for one in wanted if one not in have]
+        if asked:
+            found = self._present(asked)
+            for one in found:
+                _memo((root, "held", one), lambda: True)
+            have |= found
+        return tuple(one for one in wanted if one in have)
 
-    def _present(self, wanted: list[str]) -> tuple[str, ...]:
+    def _present(self, wanted: list[str]) -> set[str]:
         _, out = self._run("cat-file", "--batch-check",
                            stdin_data="".join(f"{one}^{{commit}}\n" for one in wanted))
         have = set()
@@ -167,7 +177,7 @@ class Git:
             parts = line.split()
             if len(parts) == 3 and parts[1] == "commit":
                 have.add(parts[0])
-        return tuple(one for one in wanted if one in have)
+        return have
 
     def tree(self, commit: str) -> str:
         """The tree of `commit`."""
@@ -199,12 +209,12 @@ class Git:
         """The oldest commit on the first-parent line from `head` that `base` does not
         reach: the first commit made on a branch cut at `base`. None when there is none,
         or when `base` or `head` is a commit git does not have."""
+        if set(self.present([base, head])) != {base, head}:
+            return None
         return _memo((str(self.root), "oldest_past", base, head),
                      lambda: self._oldest_past(base, head))
 
     def _oldest_past(self, base: str, head: str) -> str | None:
-        if set(self.present([base, head])) != {base, head}:
-            return None
         found = self._lines("rev-list", "--first-parent", f"{base}..{head}")
         return found[-1] if found else None
 
