@@ -181,8 +181,11 @@
   times, priority and limit; on a failure it puts the earlier task back (or deletes the
   new one) and raises `OSError` with `schtasks`' text, and it returns `Registered(task,
   earlier_mark)`. `remove_task` ends and deletes the task only when its mark is the one
-  given. Both raise `NotImplementedError` off Task Scheduler. Its XML is written by the
-  same code as a declared unit's, whose XML is unchanged, and the fence gains one read,
+  given. Both raise `NotImplementedError` off Task Scheduler. Pipe bytes that are not
+  UTF-8 are read in the machine's OEM code page, which is what `schtasks` writes through
+  a pipe, so a mark or path with non-ASCII characters reads back as written. Its XML is
+  written by the same code as a declared unit's, whose XML is unchanged, and the fence
+  gains one read,
   `schtasks /query /tn <task> /xml`.
 - `moxi._win.Job` takes `name=`, made under that name so another process can open it,
   and raises `FileExistsError` for a name a job already has. `Job.start(args,
