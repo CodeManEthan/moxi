@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, fake_site, get, moxi, seed, stored, written
+from browser_kit import MARKS, fake_site, get, moxi, removed, seed, stored, written
 
 pytestmark = MARKS
 
@@ -46,15 +46,21 @@ def seeded(ui_shell) -> None:
 
 
 @pytest.fixture
-def ui_page(seeded, ui_shell, ui_times):
+def ui_page(seeded, ui_browser, ui_shell, ui_times):
     """The shell's document in one of the two time arrangements, since the list beside the
     panel has times in it; after the test, the services page's text holds no time the
-    formatter didn't write under the root's clock."""
+    formatter didn't write under the root's clock. It asks for `ui_browser` so the session's
+    browser starts before the test's home is fenced; `ui_times.context` alone would start
+    it after. The rows the test added are removed after it, files and all, as the shell
+    outlasts it and the test runs again in the other arrangement."""
+    before = set(stored(ui_shell))
     page = ui_times.context(ui_shell).pages[0]
     yield page
     services = page_of(page)
     if services.count():
         ui_times.check(services)
+    for name in sorted(set(stored(ui_shell)) - before):
+        assert removed(ui_shell, name)["state"] == "done", name
 
 
 def page_of(page):
@@ -280,7 +286,7 @@ def test_where_the_system_cant_tell_the_kind_it_is_asked_with_none_chosen_and_re
 def test_a_timers_times_are_asked_and_taken_in_the_shown_clock(seeded, ui_shell, ui_page, ui_times):
     """The `At` field gives its examples in the root's clock, says `machine time` when the
     shown zone isn't the machine's, takes a 12-hour time, and sends `HH:MM`."""
-    elsewhere = not get(ui_shell, "/m/services/api/rows")["in_machine_zone"]
+    elsewhere = not get(ui_shell, "api/rows")["in_machine_zone"]
     aside = opened(ui_page)
     aside.get_by_label("Command", exact=True).fill("/usr/bin/true")
     aside.get_by_label("Name", exact=True).fill("nightly")

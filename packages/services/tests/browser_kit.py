@@ -26,6 +26,8 @@ import json
 import subprocess
 import sys
 import textwrap
+import time
+import uuid
 import weakref
 from pathlib import Path
 from typing import Any
@@ -162,6 +164,14 @@ _NAMES = textwrap.dedent('''\
 ''')
 
 
+_FORGET = textwrap.dedent('''\
+    import sys
+    from moxi_services import store
+
+    for name in sys.argv[1:]:
+        store.write(lambda conn: store.delete(conn, name))
+''')
+
 def python(shell, code: str, *args: str) -> str:
     """Runs `code` with the shell's environment, as a terminal under its home would, and
     returns what it printed."""
@@ -179,6 +189,11 @@ def seed(shell, *rows: dict[str, Any]) -> None:
     `stopped` (a time) and `removing`."""
     python(shell, _SEED, json.dumps(list(rows)))
 
+
+def forget(shell, *names: str) -> None:
+    """Deletes the rows named `names` from services' store, so a module's shell, which
+    outlasts a test, holds none of the rows that test added."""
+    python(shell, _FORGET, *names)
 
 def stored(shell) -> list[str]:
     """The names of the rows in services' store."""
@@ -216,6 +231,21 @@ def get(shell, path: str) -> Any:
     assert status == 200, (path, status, data)
     return data
 
+
+def removed(shell, name: str) -> dict:
+    """Removes the row `name` through services' page, as its Remove does, so the page
+    server's supervisor lets go of the unit too; returns the job's end."""
+    status, body = session(shell).request(
+        "POST", "/m/services/api/act",
+        {"act": "remove", "id": f"services/{name}", "job": uuid.uuid4().hex})
+    assert status == 202, (status, body)
+    deadline = time.monotonic() + 30
+    while True:
+        found = get(shell, body["status"].lstrip("/"))
+        if found["state"] != "running":
+            return found
+        assert time.monotonic() < deadline, found
+        time.sleep(0.05)
 
 def shown_clock(at: float, zone: str, clock: str) -> str:
     """The time of day of `at` as the page shows it with the shell's root at `zone` and

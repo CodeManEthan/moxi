@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from browser_kit import MARKS, fake_site, python, seed, shown_clock, written
+from browser_kit import MARKS, fake_site, forget, python, seed, shown_clock, written
 
 pytestmark = MARKS
 
@@ -86,6 +86,17 @@ def seeded(ui_shell) -> None:
          written("other", project="gone"))
 
 
+#: The rows the test adds, deleted after each arrangement so the next starts from `seeded`.
+ADDED = ("api", "late")
+
+
+@pytest.fixture
+def added(seeded, ui_shell):
+    """`seeded`, and after the test no row of `ADDED`: the shell lasts the module, and
+    the test runs in each time arrangement."""
+    yield
+    forget(ui_shell, *ADDED)
+
 def _store_version(shell, version: int | None) -> int:
     """Services' store's schema version; with `version`, set to it first."""
     code = ("import sqlite3, sys\n"
@@ -128,7 +139,8 @@ def _atlas_section(report: dict) -> dict:
 
 
 def test_it_reports_services_verdicts_for_the_given_projects_and_follows_the_topic(
-        seeded, ui_shell, ui_times):
+        added, ui_browser, ui_shell, ui_times):
+    # ui_browser starts the session's browser before the test's home is fenced.
     page = ui_times.context(ui_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))

@@ -26,6 +26,7 @@ from playwright.sync_api import expect
 from browser_kit import MARKS, fake_site, get, moxi, seed, shown_clock, slots_said, stored, written
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+_times = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed")
 copied, press, ready_copying = _copying.copied, _copying.press, _copying.ready_copying
 
 pytestmark = MARKS
@@ -76,9 +77,29 @@ SHELL = "ui/shell"
 GONER_CWD = "/srv/goner"
 
 
+@pytest.fixture(scope="module", params=["12-hour", "24-hour"])
+def shell_clock(request) -> str:
+    """The clock of the `ui_times` arrangement the module's shell serves. Each has a
+    shell of its own, since the acts' tests change their rows for good."""
+    return request.param
+
+
+@pytest.fixture
+def ui_times(request, shell_clock):
+    """The arrangement for `shell_clock`, opening contexts as the ui kit's own does."""
+    def open_context(shell, arrangement, **context_args):
+        shell = shell if shell is not None else request.getfixturevalue("ui_shell")
+        arrangement.apply(shell)
+        return request.getfixturevalue("ui_contexts")(
+            shell, **{**arrangement.context_args, **context_args})
+
+    return _times.TimeArrangement(shell_clock, open_context)
+
+
 @pytest.fixture(scope="module")
-def units_base(tmp_path_factory) -> Path:
-    """Where the fake supervisor's units and the fake slots API's answer are kept."""
+def units_base(tmp_path_factory, shell_clock) -> Path:
+    """Where the fake supervisor's units and the fake slots API's answer are kept, one
+    for each arrangement's shell."""
     return tmp_path_factory.mktemp("services-units")
 
 
@@ -157,10 +178,12 @@ def clock(at: float, arrangement) -> re.Pattern:
 
 
 @pytest.fixture
-def ui_page(seeded, ui_shell, ui_times):
+def ui_page(seeded, ui_browser, ui_shell, ui_times):
     """The shell's document in one of the two time arrangements, since every list this
     module draws has times in it; after the test, the services page's text holds no time
-    the formatter didn't write under the root's clock."""
+    the formatter didn't write under the root's clock. It asks for `ui_browser` so the
+    session's browser starts before the test's home is fenced; `ui_times.context` alone
+    would start it after."""
     page = ui_times.context(ui_shell).pages[0]
     yield page
     panel = page.locator("#moxi-panel > moxi-services-page")
