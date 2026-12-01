@@ -73,7 +73,7 @@ var yt=globalThis,kt=yt.ShadowRoot&&(yt.ShadyCSS===void 0||yt.ShadyCSS.nativeSha
   .buildlink, .buildplain { display: inline-flex; flex-wrap: wrap; gap: 0 6px; align-items: center; color: inherit; }
   .buildlink { text-decoration: underline; text-decoration-color: var(--moxi-text-dim); text-underline-offset: 2px; }
   .stagecell .stage { color: var(--moxi-text-dim); }
-  .cardlink { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; }
+  .cardlink { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; text-align: left; }
   .more { background: none; border: 0; padding: 0 2px; cursor: pointer; color: var(--moxi-text-dim); }
   .w-yours { font-weight: 600; }
   .w-bad { font-weight: 600; color: var(--moxi-state-failed); }
