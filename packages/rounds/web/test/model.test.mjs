@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressRoute, ageWord, arrange, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recordQuery, revealing, rulingQuery, sessionAt, sinceWords, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
+import { duration, timesFor } from "../../../ui/web/src/times.ts";
 
 /** A clock in UTC that writes `HH:MM`. */
 const UTC = {
@@ -15,6 +16,9 @@ const UTC = {
   day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
 };
 const NOW = Date.parse("2026-11-21T12:00:00Z") / 1000;
+/** The shared formatter's forms, in UTC on a 24-hour clock, as the page passes them. */
+const FORMS = { times: timesFor({ zone: "UTC", clock: "24-hour" }), duration };
+const LENGTHS = { now: NOW, duration };
 
 const COLUMNS = [
   { id: "design", label: "design", part: "round" }, { id: "verify-design", label: "verify", part: "round" },
@@ -53,17 +57,13 @@ function board(more = {}) {
   };
 }
 
-test("times: a clock time today, a date before, and ages in m, h and d", () => {
+test("times: a clock time today, a date before, and ages in the shared form", () => {
   assert.equal(timeWord("2026-11-21T11:40:00Z", "2026-11-21", UTC), "11:40");
   assert.equal(timeWord("2026-11-03T08:52:00Z", "2026-11-21", UTC), "Nov 3 08:52");
   assert.equal(timeWord(null, "2026-11-21", UTC), "-");
-  assert.equal(ageWord("2026-11-21T11:53:00Z", NOW), "7m");
-  assert.equal(ageWord("2026-11-21T12:00:30Z", NOW), "0m");
-  assert.equal(ageWord("2026-11-21T05:00:00Z", NOW), "7h");
-  assert.equal(ageWord("2026-11-19T13:00:00Z", NOW), "47h");
-  assert.equal(ageWord("2026-11-19T12:00:00Z", NOW), "2d");
-  assert.equal(ageWord(null, NOW), "");
-  assert.equal(ageWord("2026-11-21T11:00:00Z", null), "");
+  assert.equal(ageWord("2026-11-21T11:53:00Z", LENGTHS), "7m");
+  assert.equal(ageWord(null, LENGTHS), "");
+  assert.equal(ageWord("2026-11-21T11:00:00Z", { now: null, duration }), "");
 });
 
 test("a marker's accessible name says the step, stage, round and state", () => {
@@ -312,7 +312,7 @@ test("a step record's sections in order, with CI red first and green folded", ()
             then: ["moxi rounds check kestrel/a B1"], reads: [], write: null, questions: [] },
     events: [1, 2, 3, 4, 5, 6].map((n) => ({ n, at: "2026-11-21T10:0" + n + ":00Z", by: "lead", type: "check.ran", words: "check ran", of: `B1 #${n}` })),
   };
-  const ctx = { today: "2026-11-21", home: "/home/u", now: NOW, clock: UTC, sessionAt: (w) => (w === "/home/u/w/a" ? "claude-1" : null) };
+  const ctx = { today: "2026-11-21", home: "/home/u", now: NOW, clock: UTC, ...FORMS, sessionAt: (w) => (w === "/home/u/w/a" ? "claude-1" : null) };
   const sections = stepSections(record, ctx);
   assert.deepEqual(sections.map((one) => one.head),
                    [null, "CI at 0123456, read 11:00: red", "Checks run", "Next: check of B1, ready, owed by builder (builder-1)",
@@ -322,9 +322,9 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.deepEqual(sections[1].rows.map((row) => row.map((one) => one.text).join("")),
                    ["red linux  run 446 job 135", "pending mac"]);
   assert.deepEqual(sections[1].folds.map((one) => one.label), ["1 green job"]);
-  assert.equal(sections[2].rows[0].map((one) => one.text).join(""), "check failed (exit 1) in 29 s at 0123456, 11:00");
+  assert.equal(sections[2].rows[0].map((one) => one.text).join(""), "check failed (exit 1) in <1m at 0123456, 11:00");
   assert.equal(sections[2].rows[1][0].text, "~/.cache/check-1.log");
-  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "check passed in 31 s at 0123456 on lane far, 10:00");
+  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "check passed in <1m at 0123456 on lane far, 10:00");
   assert.deepEqual(sections[2].folds.map((one) => [one.label, one.rows.length]), [["1 earlier run", 1]]);
   assert.deepEqual(sections[3].wells, ["moxi rounds check kestrel/a B1"]);
   assert.equal(sections[4].rows.length, 4);
@@ -334,7 +334,7 @@ test("a step record's sections in order, with CI red first and green folded", ()
 });
 
 test("the drift section shows the paths both changed and the ignored ones, and no ignored row with none", () => {
-  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS };
   const drift = { why: "the target changed 1 path the build changes", owed: true, moved: 2,
                   meeting: ["README"], shared: [], ignored: ["docs/ledger.tsv"] };
   const [owed] = stepSections({ round: "kestrel/a", column: "verify-build", stage: "B1", drift }, ctx);
@@ -350,7 +350,7 @@ test("the drift section shows the paths both changed and the ignored ones, and n
 
 test("pending CI jobs fold past three; findings open first by severity; docket items open their own popover", () => {
   const jobs = [1, 2, 3, 4].map((n) => ({ name: `j${n}`, reading: "pending" }));
-  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, kindOf: (_r, id) => (id.startsWith("Q") ? "question" : "decision") };
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS, kindOf: (_r, id) => (id.startsWith("Q") ? "question" : "decision") };
   const [ci] = stepSections({ round: "kestrel/a", column: "check", stage: "B1", ci: { commit: null, at: null, reading: "pending", jobs } }, ctx);
   assert.deepEqual(ci.folds.map((one) => one.label), ["4 jobs pending"]);
   const [findings] = stepSections({ round: "kestrel/a", findings: { rest: 2, open: [
@@ -367,7 +367,7 @@ test("a question's popover: holds and age, its options, its passage and the comm
     what: "question", answer: "moxi rounds rule kestrel/a Q2 --chose K --record PTR", passage: "1. Compare with main.",
     item: { holder: "kestrel/a", id: "Q2", text: "Keep landing?", blocks: ["B1"], at: "2026-11-21T01:00:00Z",
             from: "file:versions/design-v3.md#Q2", options: [{ key: "a", text: "keep" }, { key: "b", text: "pause" }] },
-  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC });
+  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS });
   assert.deepEqual(view, {
     title: "Question Q2", sub: "a", text: "Keep landing?", lines: ["Holds B1; asked 11h ago."],
     options: [{ key: "a", text: "keep" }, { key: "b", text: "pause" }],
@@ -385,14 +385,14 @@ test("a question's popover says the reply not yet paired and the rulings made si
             since: { count: 5, newest: [{ holder: "kestrel/a", id: "C9", text: "t" },
                                         { holder: "kestrel/a", id: "C8", text: "t" },
                                         { holder: "kestrel", id: "S4", text: "t" }] } },
-  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC });
+  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS });
   assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired.",
                                 "Ruled since it was asked: a C9, C8, kestrel S4 (and 2 more)."]);
   assert.equal(sinceWords({ count: 0, newest: [] }), "");
 });
 
 test("a decision's, a job's and a ruling's popover words", () => {
-  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS };
   const decision = itemView({ what: "decision", answer: "x", item: { holder: "kestrel/a", id: "B1.M1", text: "kept",
                                                                      from: "verify-1.md", by: "checker", forecloses: true } }, ctx);
   assert.equal(decision.title, "Decision B1.M1");
@@ -420,7 +420,7 @@ test("a decision's, a job's and a ruling's popover words", () => {
 });
 
 test("a round's card, open and closed", () => {
-  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS };
   const open = cardView({ name: "kestrel/a", project: "kestrel", description: "a thing", flow: "full", opened: null,
                           standing: "none", stages: { finished: 1, building: 1, not_started: 2 }, rulings: 3,
                           newest_rulings: [{ id: "C3", text: "keep it", at: "2026-11-21T09:00:00Z" }],
@@ -444,7 +444,7 @@ test("a round's card, open and closed", () => {
 });
 
 test("a round's card prints each newest ruling with the operator's words and what it answers", () => {
-  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS };
   const card = cardView({ name: "kestrel/a", project: "kestrel", rulings: 3, newest_rulings: [
     { id: "C3", text: "Times follow the settings in prose.", at: "2026-11-21T09:00:00Z",
       said: "prose yes,\nparsed rows no", answers: { id: "Q2", text: "Do times follow the settings?", chose: null, line: null } },
@@ -471,9 +471,9 @@ test("a strip card: its words and the step it opens", () => {
   const entry = { round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false, act_at: "2026-11-21T09:00:00Z",
                   act: "CI green", builder: "builder-1", branch: "b2", steps: ["commission", "build", "check", "verify-build", "finish"],
                   cells: [cell("done"), cell("done"), cell("done", { word: "green" }), cell("owed"), cell("waiting")] };
-  assert.deepEqual(stripCard(entry, NOW), { slug: "a", stage: "B2", age: "3h", on: "", label: "a B2, 3h ago" });
+  assert.deepEqual(stripCard(entry, LENGTHS), { slug: "a", stage: "B2", age: "3h", on: "", label: "a B2, 3h ago" });
   const on = { ...entry, on: { step: "verify-build", state: "ready" } };
-  assert.deepEqual(stripCard(on, NOW), { slug: "a", stage: "B2", age: "3h", on: "verify owed", label: "a B2, verify owed, 3h ago" });
+  assert.deepEqual(stripCard(on, LENGTHS), { slug: "a", stage: "B2", age: "3h", on: "verify owed", label: "a B2, verify owed, 3h ago" });
   assert.equal(stripStep(entry), "verify-build");
   assert.equal(stripStep({ ...entry, cells: entry.cells.map(() => cell("done")) }), "finish");
 });
@@ -496,14 +496,14 @@ test("a strip card says a failed or sent-back step in place of the step its buil
   const failed = entry([cell("done"), cell("done"), cell("failed", { word: "failed" }), cell("waiting"), cell("waiting")],
                        { step: "check", state: "ready" });
   assert.equal(failedWords(failed), "check failed");
-  assert.deepEqual(stripCard(failed, NOW), { slug: "a", stage: "B2", age: "3h", on: "check failed",
+  assert.deepEqual(stripCard(failed, LENGTHS), { slug: "a", stage: "B2", age: "3h", on: "check failed",
                                              label: "a B2, check failed, 3h ago" });
   const red = entry([cell("done"), cell("done"), cell("failed", { word: "red" }), cell("waiting"), cell("waiting")],
                     { step: "check", state: "ready" });
-  assert.equal(stripCard(red, NOW).on, "CI red");
+  assert.equal(stripCard(red, LENGTHS).on, "CI red");
   const back = entry([cell("done"), cell("owed"), cell("waiting"), cell("failed", { word: "back" }), cell("waiting")],
                      { step: "build", state: "ready" });
-  assert.equal(stripCard(back, NOW).on, "sent back");
+  assert.equal(stripCard(back, LENGTHS).on, "sent back");
   // The first failed step in the stage's order is the one said.
   const both = entry([cell("done"), cell("done"), cell("failed", { word: "red" }), cell("failed", { word: "back" }),
                       cell("waiting")], { step: "check", state: "ready" });
@@ -516,9 +516,9 @@ test("a strip card says a failed or sent-back step in place of the step its buil
   const owed = entry([cell("done"), cell("done"), cell("owed"), cell("waiting"), cell("waiting")],
                      { step: "check", state: "ready" });
   assert.equal(failedWords(owed), null);
-  assert.equal(stripCard(owed, NOW).on, "check owed");
+  assert.equal(stripCard(owed, LENGTHS).on, "check owed");
   const landed = { ...red, on: { step: "landed", state: "done" } };
-  assert.equal(stripCard(landed, NOW).on, "landed");
+  assert.equal(stripCard(landed, LENGTHS).on, "landed");
 });
 
 test("a strip card is known by its build, not by where it sits in the strip", () => {
@@ -656,4 +656,120 @@ test("the drop's confirm names what ends, what goes, what stays and what is reco
                     "Not told: no lead for kestrel/a, so no one is told"]);
   assert.deepEqual(dropReceipt({ state: "refused", reason: "no open build of B1" }, "2026-11-21", null, UTC),
                    ["no open build of B1"]);
+});
+
+// --- step times ------------------------------------------------------------------------------
+
+/** An ISO moment `seconds` before NOW. */
+const before = (seconds) => new Date((NOW - seconds) * 1000).toISOString();
+
+test("an owed here mark shows the time on its step in every form the shared formatter gives", () => {
+  const forms = [
+    [-60, "0m"], [0, "0m"], [59, "<1m"], [14 * 60, "14m"], [3 * 3600 + 5 * 60 + 59, "3h 05m"], [3 * 3600, "3h"],
+    [13 * 3600 + 59 * 60, "13h"], [2 * 86400 + 4 * 3600 + 59 * 60, "2d 4h"], [2 * 86400, "2d"], [12 * 86400 + 23 * 3600, "12d"],
+  ];
+  for (const [seconds, form] of forms) {
+    const owed = cell("owed", { word: "owed", here: true, by: "builder", from_at: before(seconds) });
+    const made = markAttributes(COLUMNS[5], "B1", "ledger", owed, { lengths: LENGTHS });
+    assert.equal(made.word, form, `${seconds} s`);
+    assert.equal(made.label, `check of B1, ledger: owed by builder for ${form}`);
+  }
+});
+
+test("only an owed here mark trades its word for its time; other marks keep their words", () => {
+  const from_at = before(14 * 60);
+  const word = (one) => markAttributes(COLUMNS[5], "B1", "ledger", one, { lengths: LENGTHS }).word;
+  assert.equal(word(cell("owed", { word: null, here: true, from_at })), "14m");
+  assert.equal(word(cell("owed", { word: "owed", here: false, from_at })), "owed");
+  assert.equal(word(cell("owed", { word: "building", here: true, from_at })), "14m");
+  assert.equal(word(cell("owed", { word: "ready", here: true, from_at })), "14m");
+  assert.equal(word(cell("owed", { word: "pending", here: true, from_at })), "pending");
+  assert.equal(word(cell("owed", { word: "drift", here: true, from_at })), "drift");
+  assert.equal(word(cell("waiting", { word: "waits", here: true, from_at })), "waits");
+  assert.equal(word(cell("owed", { word: "owed", here: true, from_at: null })), "owed");
+  assert.equal(markAttributes(COLUMNS[5], "B1", "ledger", cell("owed", { word: "owed", here: true, from_at })).word, "owed");
+  assert.equal(markWord(cell("owed", { word: "owed", here: true, from_at }), undefined), "owed");
+});
+
+test("every mark's name carries its times: done ago and took, or due for", () => {
+  const done = cell("done", { word: "green", from_at: before(2 * 3600 + 14 * 60), done_at: before(2 * 3600) });
+  assert.equal(cellLabel(COLUMNS[5], "B1", "ledger", done, LENGTHS), "check of B1, ledger: done 2h ago, took 14m, green");
+  assert.equal(cellLabel(COLUMNS[5], "B1", "ledger", done), "check of B1, ledger: done, green");
+  assert.equal(cellTimes(cell("done", { done_at: before(90) }), LENGTHS), " 1m ago");
+  assert.equal(cellTimes(cell("failed", { word: "red", from_at: before(3600) }), LENGTHS), " for 1h");
+  assert.equal(cellLabel(COLUMNS[5], "B1", "ledger", cell("failed", { word: "red", from_at: before(3600) }), LENGTHS),
+               "check of B1, ledger: failed for 1h, red");
+  assert.equal(cellTimes(cell("todo", { from_at: before(60) }), LENGTHS), "");
+  assert.equal(cellTimes(cell("done"), LENGTHS), "");
+  assert.equal(cellTimes(cell("owed", { from_at: before(60) }), { now: null, duration }), "");
+});
+
+test("a line's age: the round line since its newest event, a build's since its commission", () => {
+  const commission = cell("done", { done_at: before(3 * 3600) });
+  const build = line("build", "B2", [null, null, null, commission, cell("owed"), null, null, null, null, null, null]);
+  const folded = { ...build, kind: "stage" };
+  const one = round("kestrel/a", "moving", { last_at: before(7 * 60) });
+  one.lines.push(build, folded);
+  assert.deepEqual(lineAge(one, one.lines[0], COLUMNS, LENGTHS), { text: "7m", title: "7m since the round's newest event" });
+  assert.deepEqual(lineAge(one, build, COLUMNS, LENGTHS), { text: "3h", title: "3h since B2 was commissioned" });
+  assert.deepEqual(lineAge(one, folded, COLUMNS, LENGTHS), { text: "", title: "" });
+  const unknown = { ...build, cells: build.cells.map((one, i) => (i === 3 ? cell("done") : one)) };
+  assert.deepEqual(lineAge(one, unknown, COLUMNS, LENGTHS), { text: "", title: "" });
+});
+
+test("a strip card shows the time on its build's owed step", () => {
+  const entry = { round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false, act_at: before(3 * 3600),
+                  act: "checked", builder: "builder-1", branch: "b2", steps: ["commission", "build", "check"],
+                  cells: [cell("done"), cell("done"), cell("owed", { word: "owed", from_at: before(14 * 60) })],
+                  on: { step: "check", state: "ready" } };
+  assert.deepEqual(stripCard(entry, LENGTHS),
+                   { slug: "a", stage: "B2", age: "3h", on: "check 14m", label: "a B2, check owed for 14m, 3h ago" });
+  const waits = { ...entry, on: { step: "check", state: "waiting" } };
+  assert.equal(stripCard(waits, LENGTHS).on, "check waits");
+  assert.equal(stripCard(waits, LENGTHS).label, "a B2, check waits for 14m, 3h ago");
+  const unknown = { ...entry, cells: [cell("done"), cell("done"), cell("owed")] };
+  assert.equal(stripCard(unknown, LENGTHS).on, "check owed");
+  const landed = { ...entry, on: { step: "landed", state: "done" } };
+  assert.equal(stripCard(landed, LENGTHS).on, "landed");
+});
+
+test("a step's record gives its Times: due from, done at and took", () => {
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS };
+  const done = cell("done", { from_at: "2026-11-20T21:30:00Z", done_at: "2026-11-21T09:05:00Z" });
+  const [times] = stepSections({ round: "kestrel/a", column: "check", stage: "B1" }, ctx, done);
+  assert.equal(times.head, "Times");
+  assert.deepEqual(times.rows.map((row) => row.map((one) => one.text).join("")),
+                   ["Due from yesterday 21:30", "Done at 09:05", "Took 11h"]);
+  const owed = timesSection(cell("owed", { from_at: "2026-11-21T11:46:00Z" }), ctx);
+  assert.deepEqual(owed.rows.map((row) => row.map((one) => one.text).join("")), ["Due from 11:46"]);
+  assert.equal(timesSection(cell("todo"), ctx), null);
+  assert.equal(timesSection(null, ctx), null);
+  assert.equal(stepSections({ round: "kestrel/a", column: "check", stage: "B1" }, ctx).length, 0);
+  const twelve = { ...ctx, times: timesFor({ zone: "UTC", clock: "12-hour" }) };
+  assert.equal(timesSection(done, twelve).rows[1].map((one) => one.text).join(""), "Done at 9:05 AM");
+});
+
+test("a step's cell is found on its round's line, else on its strip card", () => {
+  const check = cell("owed", { from_at: before(60) });
+  const build = line("build", "B2", [null, null, null, cell("done"), cell("done"), check, null, null, null, null, null]);
+  const one = round("kestrel/a", "moving");
+  one.lines.push(build);
+  const value = board({ rounds: [one], recent: [{ round: "kestrel/b", stage: "B1", steps: ["check"], cells: [check] }] });
+  assert.equal(stepCell(value, { round: "kestrel/a", column: "check", stage: "B2" }), check);
+  assert.equal(stepCell(value, { round: "kestrel/a", column: "design", stage: null }), one.lines[0].cells[0]);
+  assert.equal(stepCell(value, { round: "kestrel/b", column: "check", stage: "B1" }), check);
+  assert.equal(stepCell(value, { round: "kestrel/c", column: "check", stage: "B1" }), null);
+});
+
+test("the phone's sheet names each mark with its times", () => {
+  const one = round("kestrel/a", "moving");
+  one.lines[0].cells[0] = cell("done", { word: "v2", from_at: before(5 * 3600), done_at: before(4 * 3600) });
+  const [design] = sheetMarks(one, COLUMNS, LENGTHS);
+  assert.equal(design.attributes.label, "design 4h ago, took 1h");
+  assert.equal(sheetMarks(one, COLUMNS)[0].attributes.label, "design");
+});
+
+test("the key says what the here mark's time and the age column mean", () => {
+  assert.match(KEY_HERE, /On an owed step it shows how long the line has been on it/);
+  assert.match(KEY_COLUMNS, /since its commission/);
 });

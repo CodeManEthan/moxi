@@ -2,6 +2,11 @@
 
 ## 0.1.6 (unreleased)
 
+- The page shows each step's times: an owed step's marker shows how long its line has
+  been on it, every marker's name and title says when its step was done and how long it
+  took or how long it has been due, a step's record gains `Times`, a strip card reads
+  `check 14m`, and a build's line gives how long since its commission. Every length on
+  the page, a check run's included, is worded by the shell's shared `duration` form.
 - `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` marks a waiting item from
   an ended build as agents' work while leaving it open and holding the close. The
   verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts

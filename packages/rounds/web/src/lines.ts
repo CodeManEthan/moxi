@@ -14,9 +14,10 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 
 import type { Cell, Column, Line, Round } from "./feed.ts";
 import {
-  ageWord, foldKey, foldsOf, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode, phraseParts,
-  stageOf, stateWords,
+  foldKey, foldsOf, lineAge, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode, phraseParts,
+  stageOf, stateTimes,
 } from "./model.ts";
+import type { Duration, Lengths } from "./model.ts";
 import type { PhrasePart } from "./feed.ts";
 
 /** Sets each attribute of a map on the element it is bound to, and removes each one whose
@@ -59,14 +60,17 @@ export interface LineHost {
   onName(round: Round): void;
   /** Whether the lines name their project beside the round. */
   many: boolean;
-  /** The server's time now, in epoch seconds, for the round's age; null before a read. */
+  /** The server's time now, in epoch seconds, for the lines' times; null before a read. */
   now: number | null;
+  /** ui's `duration`, which words every length the lines show. */
+  duration: Duration;
 }
 
-/** A rail of small marks, quiet, one per cell; a null cell draws an empty place. */
-export function smallRail(cells: readonly (Cell | null)[], label: string): TemplateResult {
+/** A rail of small marks, quiet, one per cell, each named by its state and, with
+ * `lengths`, its times; a null cell draws an empty place. */
+export function smallRail(cells: readonly (Cell | null)[], label: string, lengths?: Lengths): TemplateResult {
   return html`<moxi-ui-rail size="small" aria-label=${label}>${cells.map((cell) => html`<moxi-ui-mark
-    ${attributes(cell ? { state: cell.state, settled: cell.settled ? "" : null, quiet: "", label: stateWords(cell) }
+    ${attributes(cell ? { state: cell.state, settled: cell.settled ? "" : null, quiet: "", label: stateTimes(cell, lengths) }
                       : { state: null, settled: null, quiet: "", label: null })}></moxi-ui-mark>`)}</moxi-ui-rail>`;
 }
 
@@ -102,7 +106,8 @@ function rail(round: Round, line: Line, at: number, columns: readonly Column[], 
     const cell = line.cells[i] ?? null;
     const key = markKey(column.id, stage);
     return html`<moxi-ui-mark ${attributes(
-      markAttributes(column, stage, round.slug, cell, { open: key === openKey }))}></moxi-ui-mark>`;
+      markAttributes(column, stage, round.slug, cell,
+                     { open: key === openKey, lengths: { now: host.now, duration: host.duration } }))}></moxi-ui-mark>`;
   })}</moxi-ui-rail>`;
 }
 
@@ -122,6 +127,7 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
   const drawn = (line: Line): TemplateResult => {
     const at = round.lines.indexOf(line);
     const first = at === 0;
+    const age = lineAge(round, line, columns, { now: host.now, duration: host.duration });
     return html`<div class="line ${host.isOpenLine(round, line) ? "open" : ""}">
       <span class="name">${first ? html`<button type="button" class="link" data-name=${round.name}
           aria-label=${round.slug} aria-expanded=${host.isCardOpen(round) ? "true" : "false"}
@@ -129,7 +135,7 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
           ? html`<span class="project">${round.project}</span>` : nothing}` : nothing}</span>
       ${stageCell(round, line, first, host)}${rail(round, line, at, columns, host)}
       <span class="phrase">${phraseView(first ? round.phrase : line.phrase, { roundLine: first })}</span>
-      <span class="age">${first ? ageWord(round.last_at, host.now) : ""}</span>
+      <span class="age" title=${age.title || nothing}>${age.text}</span>
     </div>`;
   };
   const folded = new Set(folds.map((fold) => fold.fold));

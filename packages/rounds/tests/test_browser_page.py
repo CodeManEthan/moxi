@@ -19,20 +19,22 @@ words keeping their line break; a sent correction recorded with who recorded it;
 correction of a closed round's ruling finding what replaced it; an older ended round's
 ruling outside the recent strip, from its card and its older address, offering its
 correction; a new question without a reload; the strip's way back to a line a filter
-hides; a closed round's card; and the phone layout at 390 px."""
+hides; a closed round's card; the phone layout at 390 px; and each step's times, on the
+board, the strip, a step's record and the phone."""
 
 from __future__ import annotations
 
 import json
 import re
 import textwrap
+import time
 
 import pytest
 from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import asking, opening, ruling
+from moxi_rounds import asking, freezing, log, opening, ruling, verdicts
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -192,7 +194,8 @@ def test_a_build_in_git_shows_its_state_and_its_check_failed_at_the_tip(shell, u
     panel = open_panel(ui_page)
     check = mark(panel, "check|B1", round_=page_kit.SMALL)
     expect(check).to_have_attribute("state", "failed")
-    expect(check).to_have_attribute("label", "check of B1, nest: failed")
+    # Its name says how long it has been due since the seed, under a minute or a few.
+    expect(check).to_have_attribute("label", re.compile(r"^check of B1, nest: failed for (<1m|\d+m)$"))
     check.click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("check of B1")
@@ -835,3 +838,99 @@ def open_panel_phone(page):
     panel = page.locator("#moxi-panel > moxi-rounds-page")
     expect(panel.get_by_text("Your turn")).to_be_visible()
     return panel
+
+
+#: A round whose steps happened at known times before now, in seconds: opened, its design
+#: frozen and verified, B1 commissioned, then B2; and a round opened `fresh` seconds ago,
+#: its design owed. Each is half a minute past its minute, so a read in the next half
+#: minute words it the same.
+TIMED = "kestrel/timed"
+FRESH_TIMED = "kestrel/fresh-timed"
+TIMED_AGO = {"opened": 2 * 86400 + 5 * 3600 + 30, "frozen": 2 * 86400 + 3600 + 30,
+             "verified": 2 * 86400 + 30, "B1": 3 * 3600 + 5 * 60 + 30, "B2": 14 * 60 + 30,
+             "fresh": 13 * 3600 + 59 * 60 + 30}
+
+
+def seed_timed(own) -> None:
+    """Seed `TIMED` under `own`'s home, each step at its time in `TIMED_AGO`."""
+    now = time.time()
+    at = {key: log.stamp(now - seconds) for key, seconds in TIMED_AGO.items()}
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        page_kit.add_project("kestrel", home / "kestrel-notes")
+        rounds_dir = home / "kestrel-notes" / "rounds" / "timed"
+        opening.open_round(TIMED, description="a round with step times", by="planner",
+                           flow="full", at=at["opened"])
+        opening.open_round(FRESH_TIMED, description="a round with its design owed",
+                           by="planner", flow="full", at=at["fresh"])
+        (rounds_dir / "design.md").write_text(
+            "# A design\n\n```toml rounds\n" + page_kit.stage("B1") + "\n"
+            + page_kit.stage("B2") + "```\n", encoding="utf-8")
+        freezing.freeze(TIMED, by="lead", at=at["frozen"])
+        report = rounds_dir / "report-1.md"
+        report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
+                          'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n```\n',
+                          encoding="utf-8")
+        verdicts.record(TIMED, report, by="checker", at=at["verified"])
+        for stage in ("B1", "B2"):
+            log.append(log.round_log(rounds_dir), "build.commissioned",
+                       {"stage": stage, "repo": "kestrel", "branch": f"branch-{stage.lower()}",
+                        "base": page_kit.BASE, "target": "main", "builder": "builder-1",
+                        "build": "0123456789abcdef", "worktree": "/w/" + stage},
+                       by="lead", at=at[stage])
+
+
+def test_each_step_shows_how_long_it_took_and_how_long_ago(ui_shells, install_options,
+                                                           ui_contexts):
+    # A shell of its own, so the round it adds changes no other test's counts.
+    own = ui_shells(**install_options)
+    seed_timed(own)
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    round_line = panel.locator(".line").filter(
+        has=page.locator(f'moxi-ui-rail[data-round="{TIMED}"][data-line="0"]'))
+    b2_line = panel.locator(".line").filter(
+        has=page.locator(f'moxi-ui-rail[data-round="{TIMED}"][data-line="1"]'))
+    # A done mark's name and title give when it was done and how long it took.
+    design = mark(panel, "design", round_=TIMED)
+    expect(design).to_have_attribute("label", "design, timed: done 2d 1h ago, took 4h, v1")
+    expect(mark(panel, "verify-design", round_=TIMED)).to_have_attribute(
+        "label", re.compile(r"^verify, timed: done 2d ago, took 1h"))
+    expect(mark(panel, "commission|B1", round_=TIMED)).to_have_attribute(
+        "label", re.compile(r"^commission of B1, timed: done 3h 05m ago, took 1d 20h"))
+    # An owed here mark shows how long its line has been on it, in place of its word; a
+    # waiting one keeps its word, and its name says how long.
+    owed = mark(panel, "design", round_=FRESH_TIMED)
+    expect(owed).to_have_attribute("word", "13h")
+    expect(owed).to_have_attribute("label", "design, fresh-timed: owed by lead for 13h")
+    b1_build = mark(panel, "build|B1", round_=TIMED)
+    expect(b1_build).to_have_attribute("word", "waits")
+    expect(b1_build).to_have_attribute("label", "build of B1, timed: waiting for 3h 05m, waits")
+    expect(mark(panel, "build|B2", round_=TIMED, line=1)).to_have_attribute(
+        "label", "build of B2, timed: waiting for 14m, waits")
+    # The age column: the round line since its newest event, a build's since its commission.
+    expect(round_line.locator(".age")).to_have_text("14m")
+    expect(round_line.locator(".age")).to_have_attribute("title", "14m since the round's newest event")
+    expect(b2_line.locator(".age")).to_have_text("14m")
+    expect(b2_line.locator(".age")).to_have_attribute("title", "14m since B2 was commissioned")
+    # The strip says the time on the step each build is on.
+    card = panel.locator(".strip .card").filter(has_text="timed B1")
+    expect(card.locator(".on")).to_have_text("build waits")
+    expect(card).to_have_attribute("aria-label", re.compile(r"^timed B1, build waits for 3h 05m"))
+    # A step's record gives its times: due from, done at and took.
+    mark(panel, "commission|B1", round_=TIMED).click()
+    times = popover(panel).locator(".sec").filter(has=page.locator("h3", has_text="Times"))
+    expect(times).to_contain_text(re.compile(r"Due from (yesterday |\w{3} |Nov |Dec |\d)"))
+    expect(times).to_contain_text("Done at")
+    expect(times).to_contain_text("Took 1d 20h")
+    # On the phone, the round's age, the strip's rows and the sheet's names carry them too.
+    phone = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
+    phone.goto("/m/rounds/")
+    small = phone.locator("#moxi-panel > moxi-rounds-page")
+    row = small.locator(f'.round[data-name="{TIMED}"]')
+    expect(row.locator(".top .dim")).to_have_text("14m")
+    expect(small.locator(f'.round[data-name="{FRESH_TIMED}"] .top .dim')).to_have_text("13h")
+    row.click()
+    sheet = small.locator(".sheet")
+    expect(sheet.locator('moxi-ui-mark[label="design 2d 1h ago, took 4h"]')).to_have_count(1)
+    assert phone.evaluate("document.documentElement.scrollWidth") <= 390
