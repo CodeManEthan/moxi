@@ -1,2 +1,0 @@
-packages/connector/src/moxi_connector/cli.py: f"{value.get('modified')}; {value.get('chars')} chars", file=out)
-packages/connector/src/moxi_connector/startup.py: return f"Version: {snapshot.version}; modified: {modified}"

@@ -106,6 +106,26 @@ def test_the_newest_handoff_shows_its_time_title_path_and_items(root):
     assert reading.unscanned == 0
 
 
+@pytest.mark.parametrize("arrangement, expected", [
+    ("set", "2026-11-09 12:42 AM"), ("default", None)])
+def test_when_shows_the_filed_moment_in_the_time_settings(arrangement, expected):
+    from zoneinfo import ZoneInfo
+
+    from moxi import times
+    from moxi_dev.testing import time_settings
+
+    if arrangement == "set":
+        time_settings("Asia/Kolkata", "12-hour")
+    filed = datetime(2026, 11, 8, 19, 12, 30, tzinfo=UTC)
+    if expected is None:
+        shown = filed.astimezone(ZoneInfo(times.read().zone_name))
+        expected = (f"{shown:%Y-%m-%d %H:%M}" if times.read().clock == "24-hour" else
+                    f"{shown:%Y-%m-%d} {shown.hour % 12 or 12}:{shown.minute:02d} "
+                    f"{'AM' if shown.hour < 12 else 'PM'}")
+    assert lasthandoff.when(filed) == expected
+    assert "UTC" not in lasthandoff.when(filed)
+
+
 def test_items_past_four_are_counted_on_the_first_line(root):
     body = ("\n# Plans\n\n## Open\n" + "".join(f"- open {n}\n" for n in range(7))
             + "\n## Follow-ups\n" + "".join(f"- do {n} (user)\n" for n in range(2)))

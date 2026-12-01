@@ -291,8 +291,8 @@ def _utc_now() -> _dt.datetime:
 
 
 def _instruction_metadata(snapshot: instructions.Snapshot) -> str:
-    modified = snapshot.modified.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return f"Version: {snapshot.version}; modified: {modified}"
+    return (f"Version: {snapshot.version}; "
+            f"modified: {times.moment(snapshot.modified.timestamp())}")
 
 
 def _instructions_unavailable(target: str, exc: instructions.InstructionError) -> Result:

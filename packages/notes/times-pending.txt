@@ -1,2 +1,0 @@
-packages/notes/src/moxi_notes/connector/lasthandoff.py: return f"{_MONTHS[at.month - 1]} {at.day}, {at:%H:%M} UTC"
-packages/notes/src/moxi_notes/connector/lasthandoff.py: first = (f"Filed {when(found.filed)}: {title}."
