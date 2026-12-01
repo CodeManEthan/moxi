@@ -24,6 +24,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from moxi import paths
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
@@ -81,7 +82,7 @@ def ui_shell_options(module_fake, on_path):
 def comms_daemon(ui_shell):
     """comms' own daemon, run on the shell's home, so a seat's comms identity is asked about
     as a launch asks; stopped at the module's end."""
-    sock = ui_shell.runtime_dir("comms") / "daemon.sock"
+    sock = Path(paths.socket_path("comms", "daemon", env=ui_shell.env))
     daemon = subprocess.Popen([str(Path(sys.executable).parent / "moxi-comms-daemon")], env=ui_shell.env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
