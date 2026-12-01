@@ -2,6 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
+- `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
+  and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
+  box on that session without launching anything itself.
+
 - The page names launch harnesses from the core harness table.
 - Harness homes, home-variable names and user agent folders come from the core harness
   table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no

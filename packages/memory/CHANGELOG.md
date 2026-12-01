@@ -2,6 +2,26 @@
 
 ## 0.1.1 (unreleased)
 
+- Every time memory shows a person follows the core's time settings, `time.zone` and
+  `time.clock`: search's hit lines and its "rebuild running since" line, `status`, the
+  doctor's rows, the start lists and a recall's lines, as `2026-11-08 19:12` or
+  `2026-11-08 7:12 PM` in the setting's zone, where they were the process's local time in
+  24 hours. `clock.show` hands each to `moxi.times.moment`. `--json` and stored times
+  keep their form. memory now requires `moxi>=0.1.13`.
+- `moxi memory search --since` and the chat's `search_memory` `since` read a time back
+  through `moxi.times`, so a time memory or any Moxi command prints pastes back in either
+  clock: `2026-11-06 7:12 PM`, `2026-11-06 19:12`, `Nov 4 19:12`, `today 4:27 PM`, and a
+  day (`2026-11-06`, `Nov 5`, `today`) from its start. A time or day with no zone, and a
+  `datetime` with none handed to `search(since=...)`, is read in the zone of the time
+  setting, where it was the process's local time. A weekday with no date (`Wed 23:58`)
+  is refused with the fix to give the date. Ages, epoch seconds and ISO 8601 with a zone
+  read as before.
+- The chat recall's status row counts the recalls opened today from midnight in the zone
+  of the time setting, where it was the process's local midnight.
+- `search_memory`'s text part shows each hit's time in the zone and clock of the time
+  settings, as `moxi memory search` does, where it was the connector's local time in 24
+  hours. Each hit's `at` in the structured answer is ISO 8601 with the shown zone's
+  offset.
 - `moxi doctor memory`'s `links` row splits. Each link to a module that isn't installed
   (comms, the launcher or notes) is an `off` row of its own, `<m> link`, with the same
   words as before and `needs` naming the module, so a page that leaves out rows about

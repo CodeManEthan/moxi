@@ -168,6 +168,8 @@ import type { WindowsActs } from "./windows.ts";
 import { mapSentence, periodsPath, periodsWindow } from "./windows-model.ts";
 import { PROJECTS_STYLES, ProjectsTab } from "./projects.ts";
 import { PRICES_STYLES, PricesTab } from "./prices.ts";
+import { PRICE_FORM_STYLES, PriceForm } from "./price-form.ts";
+import { fillChoices } from "./price-form-model.ts";
 import {
   agentLabels, agentsHead, ANOTHER_SESSION, cacheWord, CHART_HEAD, COMPARE_WITH, MAIN_ONLY, NO_REQUESTS, RESTART_LABEL,
   sessionHead, sessionsPageRoute, TAB_CHART, tabMap, WENT_TO, wentTo,
@@ -595,7 +597,8 @@ const STYLES = css`
 `;
 
 export class UsagePage extends LitElement {
-  static styles = [STYLES, CALENDAR_STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES];
+  static styles = [STYLES, CALENDAR_STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES,
+                   PRICE_FORM_STYLES];
 
   static properties = {
     route: { type: String },
@@ -696,6 +699,10 @@ export class UsagePage extends LitElement {
   #projects = new ProjectsTab((path) => api("usage", path), () => this.requestUpdate());
   /** The Prices tab's reads. */
   #pricesTab = new PricesTab((path) => api("usage", path), () => this.requestUpdate());
+  #priceForm = new PriceForm((path, body) => api("usage", path, body), () => this.requestUpdate(),
+                             () => this.#readCountedAgain());
+  /** The price form has just opened, and its first box takes the focus once drawn. */
+  #priceFocus = false;
   /** Launcher's running launches, with launcher installed. */
   #launched: Feed<Launched> | null = null;
   /** The models with no price over the last 30 days, for `Prices ●`. */
@@ -1152,6 +1159,7 @@ export class UsagePage extends LitElement {
         openTabs = withTab(openTabs, { harness: at.harness, session: at.session });
       }
     }
+    if (tabOf(this.#at) !== "prices") this.#priceForm.close();
     this.#followFrame();
     this.#followOverview();
     this.#followWindow();
@@ -1481,7 +1489,7 @@ export class UsagePage extends LitElement {
     const kinds = this.#kinds(kindsSection(this.#ov<Report<TermsRow, TermsTotal>>("terms")),
                               (this.#ovReads.get("terms")?.feed ?? null) as Feed<unknown> | null);
     return html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">
-      ${looks.length === 0 ? nothing : looksView(looks, acts)}
+      ${looks.length === 0 ? nothing : looksView(looks, acts, actsHere() ? (model) => this.#priceIt(model) : null)}
       ${buys === null ? nothing : buysView(buys, acts)}
       ${group !== null ? this.#chartGroup(group, { top, marks, key }) : measure === "cost" && split === "project"
         ? html`<section class="grp" data-group="chart"><div class="gk">${EACH_DAY}</div>
@@ -1663,15 +1671,54 @@ export class UsagePage extends LitElement {
     if (!event.running) {
       this.#showCharts();
       void this.#status?.refresh();
-      void this.#daily?.refresh();
-      for (const feed of [...this.#belowFeeds(), ...this.#projects.feeds(), ...this.#pricesTab.feeds(), this.#window, this.#mostToday,
-                          this.#unpriced, ...this.#openedFeeds()]) void feed?.refresh();
-      void this.#periods?.refresh();
-      for (const one of this.#ovReads.values()) void one.feed.refresh();
-      this.#windowsReads?.refresh();
-      this.#tab.refresh();
+      this.#readCountedAgain();
     }
     this.requestUpdate();
+  }
+
+  /** Reads again every figure the index and the price table give: after a pass, and after
+   * a price is saved. */
+  #readCountedAgain(): void {
+    void this.#daily?.refresh();
+    for (const feed of [...this.#belowFeeds(), ...this.#projects.feeds(), ...this.#pricesTab.feeds(), this.#window, this.#mostToday,
+                        this.#unpriced, ...this.#openedFeeds()]) void feed?.refresh();
+    void this.#periods?.refresh();
+    for (const one of this.#ovReads.values()) void one.feed.refresh();
+    this.#windowsReads?.refresh();
+    this.#tab.refresh();
+    this.requestUpdate();
+  }
+
+  /** `Price it` and `Add a price for it`: Prices, with the price form open for `model`. */
+  #priceIt(model: string): void {
+    this.open({ piece: "prices" });
+    if (this.#priceForm.model !== model) this.#priceFocus = true;
+    this.#priceForm.start(model);
+    this.requestUpdate();
+  }
+
+  /** Hangs the price form from the act for its model, else from the top of Prices, and
+   * gives its first box the focus once it has opened. */
+  #placePriceForm(): void {
+    const model = this.#priceForm.model;
+    const pop = this.renderRoot.querySelector<PopoverElement>("moxi-ui-popover.price");
+    if (model === null || pop === null) return;
+    const anchor = [...this.renderRoot.querySelectorAll<HTMLElement>("[data-act=add-price]")]
+      .find((act) => act.dataset.model === model) ?? this.renderRoot.querySelector("[data-part=prices] [data-part=range-line]");
+    if (anchor !== null && pop.anchor !== anchor) pop.anchor = anchor;
+    if (!this.#priceFocus) return;
+    const box = pop.querySelector("moxi-ui-form")?.shadowRoot?.querySelector<HTMLInputElement>("input");
+    if (box === undefined || box === null) return;
+    this.#priceFocus = false;
+    box.focus();
+  }
+
+  /** The price form was closed: the focus goes back to the act that opened it, if it is
+   * still there. */
+  #priceFormClosed(model: string): void {
+    this.requestUpdate();
+    void this.updateComplete.then(() => [...this.renderRoot.querySelectorAll<HTMLElement>("[data-act=add-price]")]
+      .find((act) => act.dataset.model === model)?.focus());
   }
 
   /** Every chart shows its chart again, not its table. */
@@ -1719,6 +1766,7 @@ export class UsagePage extends LitElement {
       box.dataset.ended = "";
       box.scrollLeft = box.scrollWidth;
     }
+    this.#placePriceForm();
   }
 
   render() {
@@ -1788,7 +1836,16 @@ export class UsagePage extends LitElement {
       <div class="view" data-part="view" data-tab=${tab}>${this.#view(tab, frame, opened, state, today)}</div>
       ${frame.lines.length ? this.#lines(frame.lines) : nothing}
       ${frame.status === null ? nothing : this.#statusLine(frame.status)}
-      ${this.finder ? this.#finder(today) : nothing}`;
+      ${this.finder ? this.#finder(today) : nothing}
+      ${this.#priceFormView(tab)}`;
+  }
+
+  /** The price form, on Prices while it is open. */
+  #priceFormView(tab: string) {
+    const model = this.#priceForm.model;
+    if (tab !== "prices" || model === null) return nothing;
+    return this.#priceForm.view(fillChoices(this.#unpriced?.value ?? null, this.#pricesTab.models(), model),
+                                () => this.#priceFormClosed(model));
   }
 
   /** The open tab's view. While nothing is counted the block that says so stands in for
@@ -1829,6 +1886,8 @@ export class UsagePage extends LitElement {
         acts: html`${act("find", FIND)}${act("bill", BILL)}${act("details", DETAILS)}`,
         under: part === "find" ? this.#find() : part === "bill" ? (terms === null ? nothing : this.#billOf(terms))
           : part === "details" ? this.#details(this.#pricesTab.rates(), terms) : nothing,
+        addPrice: actsHere() ? (model, label) => html`<button type="button" class="btn" data-act="add-price" data-model=${model}
+          aria-haspopup="dialog" @click=${() => this.#priceIt(model)}>${label}</button>` : null,
       });
     }
     const session = sessionOfTab(tab);

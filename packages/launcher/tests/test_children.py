@@ -141,6 +141,7 @@ def test_from_a_name_nobody_ships_is_refused_unknown():
     with pytest.raises(children.ChildRefused) as caught:
         children.Catalogue.of({"a": {"from": "nobody"}}, entries=()).resolved("a")
     assert caught.value.code == "unknown-child"
+    assert caught.value.child == "a" and "nobody" in caught.value.problem
 
 
 # -- the key checks ------------------------------------------------------------------------
@@ -411,8 +412,9 @@ def test_presets_check_tells_a_bad_child_once(slots_run):
 
 def test_presets_check_tells_a_saved_child_turned_on_nowhere(slots_run):
     write('[child.lone]\nstart = "spawn"\n')
-    (found,) = presets.check(available=every)
-    assert found.where == "child.lone" and found.code == "child-key"
+    found = presets.check(available=every)
+    assert any(problem.where == "child.lone" and problem.code == "child-key"
+               and "start" in problem.problem for problem in found)
 
 
 # -- the command line ----------------------------------------------------------------------

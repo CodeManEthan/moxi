@@ -1,6 +1,7 @@
 """turns' page: the routes its page server answers, declared as data.
 
     GET /api/sessions   every session turns can reach, now, with the server's `now`
+    GET /api/shells     running Codex shell tails for one live session
     GET /api/hooks      kept OpenCode hook results for one session
     GET /api/events     the stream; its one topic, `sessions`, is the same list without
                         `now`, sent whole at each change
@@ -100,6 +101,26 @@ AGENTS = lb.Out("table", nullable=True, items={
     "complete": _FLAG,
 })
 
+#: One running Codex shell. `id` is its process id; `tail` is the newest output kept in
+#: memory, null before output arrives; `tail_cut` says older output was discarded; and
+#: `tail_at` is when the newest output arrived, null before any did.
+SHELL = lb.Out("table", items={
+    "id": _TEXT,
+    "tail": lb.Out("string", mark="redact", nullable=True),
+    "tail_cut": _FLAG,
+    "tail_at": _MAYBE_WHEN,
+})
+
+SHELLS = {
+    "entries": lb.Out("list", items=SHELL),
+    "complete": _FLAG,
+}
+
+SHELLS_QUERY = {
+    "harness": lb.Field("enum", values=("claude", "codex", "opencode")),
+    "session": lb.Field("string"),
+}
+
 #: One session. `key` is its endpoint's name, `<harness>-<nonce>`, fixed for the
 #: endpoint's life. The fields from `harness` to `trouble` are its `session` answer and its
 #: hello's capabilities, refreshed at each scan; `facts` and `agents` are read again at
@@ -178,6 +199,8 @@ PAGE = lb.Page(
     routes=(
         lb.Route("/api/sessions", "read", _target("sessions"),
                  returns={"now": _WHEN, **LIST}),
+        lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
+                 returns=SHELLS),
         lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
                  returns={"records": lb.Out("list", items=HOOK_RESULT)}),
         lb.Route("/api/events", "read", _target("events"), stream=True,
@@ -186,4 +209,4 @@ PAGE = lb.Page(
 )
 
 __all__ = ["AGENT", "AGENTS", "BUDGET", "FACTS", "HOOKS_QUERY", "HOOK_RESULT", "LIST",
-           "PAGE", "REACH", "READY", "SESSION", "TOPIC"]
+           "PAGE", "REACH", "READY", "SESSION", "SHELL", "SHELLS", "SHELLS_QUERY", "TOPIC"]

@@ -696,8 +696,10 @@ limits' own pieces.
   running past their 2× restart mark`); where the cache module says one went cold, it says
   so and what resuming it costs (`builder-1 went cold. Resuming it costs $3.25.`); a cold
   session with no price is named as having none (`Resuming builder-1 costs $3.25; planner
-  has no price.`), so one session's figure never reads as the others'. For exactly two, `Compare them` opens them side by side. Then a model with tokens and no price
-  in the last 30 days, and what that does to the totals.
+  has no price.`), so one session's figure never reads as the others'. For exactly two,
+  `Compare them` opens them side by side. Then a model with tokens and no price in the
+  last 30 days, and what that does to the totals, with `Price it`, which opens Prices with
+  the price form open for it.
 - `What the rest buys`: `38% left buys about 31.0M output, about $2,560 at API prices, at
   this window's rate; $840 to $5,430 at the rates its climbs ran at.`, with `how this is
   worked out`, which lists the window's sums and each climb. It is drawn once the window
@@ -791,6 +793,23 @@ whole table; `Check against a bill`, every term of each price group of the range
 it was priced and any rule applied, a subtotal per model of several groups and the total;
 and `Details`, where each rate came from, its tiers and periods, your own `[[model]]` rows
 and any rows skipped. The strip's `Prices ●` keeps to the last 30 days whatever the range.
+
+`Add a price for it` beside the line (`Add a price for <model>` on each when the line names
+several) opens the price form: a box for each price in dollars per million tokens (Input,
+Cache read, Cache write 5 min, Cache write 1 h, Output), and `Save the price`, which adds
+one exact `[[model]]` row of your own to usage's config, kept apart from the shipped table
+and the snapshot so a price update never overwrites it. Every box needs a number; use
+0 for a class the model never bills. Saving for a model that already has an exact row
+of yours in effect today replaces the prices of the row its price comes from (a dated
+row whose period covers today before an undated one), keeping that row's other keys and
+its period; with none, a row whose period does not cover today or a prefix row is left as it is
+and the save adds a new undated row. `Fill with <model>'s prices` puts in the prices of
+the priced model with the most tokens in the last 30 days, and a select beside it those
+of another priced model of the range; filling saves nothing. A refused save shows the
+page server's words under the box they name, or under the form: a box left empty, a
+price that is not a number of 0 or more, a config that can't be read, or `the config
+changed; try again` when the file changed between the read and the write. Once a price
+is saved the page reads its figures again, so the model shows priced by `your row`.
 
 **A session's tab** names the session, its cost, and a line with its folder (where the
 name doesn't carry it), its models, the effort a launch set, its span and its requests
@@ -961,9 +980,9 @@ readings, so the row shows Codex's, or the cost alone.
 The row shows on the phone as at the desk: `summary` is the one route of usage the
 gateway serves.
 
-The page server's reads, each a `GET` under `/api`:
+The page server's reads and acts, each a route under `/api`:
 
-| route | query | answers |
+| route | input | answers |
 |---|---|---|
 | `limits` | none | each plan window now, from the stored readings, with `opened` |
 | `window` | `harness`, `limit_id`, `minutes` | one fresh window: when it opened, the first and last reading of its period with the session the last came from, and the sessions that used it |
@@ -978,6 +997,7 @@ The page server's reads, each a `GET` under `/api`:
 | `terms` | `by` (`model`, `day`, `month`, `agent`), `session`, filters | every term of each cost, and `saving` on the total |
 | `requests` | `session`, `agent`, filters | one row per request of a session's agent |
 | `prices` | `models`, `providers`, `q` | the model table's rates, for some models or a search; it reads no index |
+| `model-price` | POST body: `id` and every price (`input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output`), each a string | `{model, saved}`: writes one exact `[[model]]` row to your usage config (replacing the prices of the exact row in effect today that the model's price comes from, a dated one before an undated one, and else adding an undated row), prices in dollars per million tokens; a 422 `{refused}` with the reason for a box left empty, a price that is not a number of 0 or more or a config that can't be read, and a 409 `{conflict}` when the config changed between its read and its write; a refusal writes nothing |
 | `restart-point` | `harness`, `session`, `agent` | `{harness, session, model, marks, reason}`: the session's restart point (or its agent's), worked out from its own requests in the index, each of `marks` a `{mark, tokens, reason}` for `1x`, `1.5x` and `2x`, with `reason` when there is none |
 | `status` | none | the index: its lanes, held rows and last pass |
 | `cost` | none | today and the six days before it, by day and model |
