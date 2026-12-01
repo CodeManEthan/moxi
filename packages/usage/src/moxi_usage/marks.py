@@ -106,11 +106,11 @@ class MarkState:
                 continue
             limit = (f"{p.threshold:,}" if p.threshold is not UNKNOWN
                      else f"threshold unknown: {p.reason}")
-            state = p.state if p.fired_at is None else f"fired {_utc(p.fired_at)}"
+            state = p.state if p.fired_at is None else f"fired {_moment(p.fired_at)}"
             out.append(f"{p.purpose}: {p.mark} at {limit}, {state}")
         for agent_id, purposes in sorted(self.agents.items()):
             for name, at in sorted(purposes.items()):
-                out.append(f"agent {agent_id}: {name} fired {_utc(at)}")
+                out.append(f"agent {agent_id}: {name} fired {_moment(at)}")
         out.append(f"marks from {self.marks_from}")
         return out
 
@@ -463,10 +463,10 @@ def sweep(*, now: float, marks_days: float, ceiling_days: float,
     return Swept(swept_marks, swept_ceiling, kept, tuple(problems), swept_stops)
 
 
-def _utc(epoch: float) -> str:
-    import datetime
+def _moment(epoch: float) -> str:
+    from moxi import times
 
-    return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%d %H:%MZ")
+    return times.moment(epoch)
 
 
 __all__ = ["MarkState", "PurposeState", "SessionPoint", "Fired", "Swept", "mark",

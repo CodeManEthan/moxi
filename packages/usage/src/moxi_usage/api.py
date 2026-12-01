@@ -146,7 +146,7 @@ Reports (`moxi_usage.reports`):
   tz=None, fresh=True, session=None, by=None, agent=None, folder=None)`: tokens and
   cost from the token index, `kind` one of `KINDS` (`daily`, `monthly`, `sessions`,
   `models`, `projects`, `session`, `terms`, `requests`), as a `Report`. With `fresh` the
-  index's pass runs first. `tz` is the zone days are cut in, local time when None.
+  index's pass runs first. `tz` is the zone days are cut in, the shown zone when None.
   Under interface 2, `work_dir` is a folder's whole path and keeps the files whose `cwd`
   it is, whatever project key they carry, and the `projects` kind with `by="folder"`
   groups by `cwd` alone. `project` and `work_dir` each take one key or a sequence of

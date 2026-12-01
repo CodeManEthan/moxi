@@ -10,6 +10,7 @@
 import type { Sum } from "./cost-model.ts";
 import { costWords, countWords, whyNotWhole } from "./cost-model.ts";
 import { dateWord } from "./days.ts";
+import type { Clock } from "./days.ts";
 import type { Prices, PriceSet, Rate, Report, Saving, TermsRow, TermsTotal } from "./feed.ts";
 import { percentWords } from "./limits-model.ts";
 import { fmtCost, fmtTokens, pricesPath, rateAsks, tierPrice, UNKNOWN_MODEL } from "./views.ts";
@@ -225,10 +226,9 @@ export function pricedWords(rows: Pick<TermsRow, "cost" | "unpriced_models">[]):
 
 /** The table's date as the closed row's link says it: `updated Nov 2`, with the year
  * when it is not `today`'s. */
-export function updatedWords(date: string | null, today: string): string {
+export function updatedWords(date: string | null, today: string, clock: Clock): string {
   if (date === null || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return OPEN;
-  const year = date.slice(0, 4);
-  return `updated ${dateWord(date)}${year === today.slice(0, 4) ? "" : `, ${year}`}`;
+  return `updated ${dateWord(date, clock)}`;
 }
 
 /** The read of the price table that Prices makes: the rates of the models the answer's
@@ -248,12 +248,12 @@ export function pricesLeft(report: Terms): number {
  * and the table's date, the opened table of the range's models. Null until the terms
  * answer has come, and with no row.
  */
-export function pricesSection(report: Terms | null, prices: Prices | null, today: string): PricesModel | null {
+export function pricesSection(report: Terms | null, prices: Prices | null, today: string, clock: Clock): PricesModel | null {
   if (report === null || report.rows.length === 0) return null;
   const unpriced = report.unpriced_models;
   return {
     label: PRICES_LABEL, closed: pricedWords(report.rows), note: PRICES_NOTE,
-    count: updatedWords(prices?.effective_date ?? null, today),
+    count: updatedWords(prices?.effective_date ?? null, today, clock),
     rows: prices === null ? null : priceRows(prices.models),
     unpriced: unpriced.length ? `No price for ${unpriced.join(", ")}.` : null,
     paragraph: PRICES_PARAGRAPH,

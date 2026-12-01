@@ -7,7 +7,7 @@
 
 import { CAPTION, COST_DAYS, costRows, countWords, PRICES_LINK, sessionsRead, whyNotWhole } from "./cost-model.ts";
 import type { CostRow, Sum } from "./cost-model.ts";
-import { addDays, atWords, dayPart, isDay, LOCAL, seconds, spanShort, whenWord } from "./days.ts";
+import { addDays, atWords, dayPart, isDay, seconds, spanShort, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { DayRow, IndexEvent, Lane, Limits, ModelRow, PassOutcome, Report, Status, Window } from "./feed.ts";
 import { SESSION_HARNESSES } from "./harnesses.ts";
@@ -390,7 +390,7 @@ export function meterBeside(width: number): boolean {
   return width >= METER_BESIDE_MIN_PX;
 }
 
-export function stripMeter(lead: Window | null, now: number, today: string | null, clock: Clock = LOCAL): StripMeter | null {
+export function stripMeter(lead: Window | null, now: number, today: string | null, clock: Clock ): StripMeter | null {
   if (lead === null || lead.used_percent === null) return null;
   const used = Math.floor(Math.min(100, Math.max(0, lead.used_percent)));
   const resets = seconds(lead.resets_at);
@@ -427,7 +427,7 @@ export interface FillLine {
 }
 
 export function fillLine(limits: Limits | null, recentMinutes: number | null, today: string | null,
-                         clock: Clock = LOCAL): FillLine | null {
+                         clock: Clock ): FillLine | null {
   const early = (limits?.rows ?? []).filter((row) => row.state === "fresh").map((row) => ({
     row, full: seconds(row.full_at), resets: seconds(row.resets_at),
   })).filter((item): item is { row: Window; full: number; resets: number } =>
@@ -438,7 +438,7 @@ export function fillLine(limits: Limits | null, recentMinutes: number | null, to
   const lead = `${harnessName(row.harness)}'s ${windowWord(row)} fills ${atWords(full, today, clock)}`;
   const pace = recentMinutes === null ? "" : ` at ${recentWords(recentMinutes)} pace`;
   const reset = dayPart(resets, today, clock);
-  const rest = `${pace}, ${spanShort(resets - full)} before the ${reset === null ? "" : `${reset} `}${clock.time(resets)} reset`;
+  const rest = `${pace}, ${spanShort(resets - full)} before the ${reset === null ? "" : `${reset} `}${clock.clock(resets)} reset`;
   return { lead, rest, text: `${lead}${rest}`, key: `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}` };
 }
 
@@ -547,7 +547,7 @@ export function unpricedOf(report: Report<ModelRow> | null): string[] | null {
  * - A status that cannot be read hides nothing: Cost and the pieces under it are drawn
  *   from their own reads, and a line says the status could not be read.
  */
-export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
+export function frameModel(facts: FrameFacts, clock: Clock ): Frame {
   const { limits, status, daily, event, now } = facts;
   const state = status.value;
   const today = newestDay(limits.value?.today, state?.today, daily.value?.today);
@@ -564,7 +564,7 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
   } else if (empty) {
     const day = last === null ? null : dayPart(last, today, clock);
     const looked = last === null ? ""
-      : ` It found no sessions when it last looked, ${day === null ? "" : `${day} `}at ${clock.time(last)}.`;
+      : ` It found no sessions when it last looked, ${day === null ? "" : `${day} `}at ${clock.clock(last)}.`;
     nothing = { state: "empty", title: NOT_READ_YET, text: `${readsWords(state.lanes)}${looked}`,
                 act: running ? null : READ_NOW, running: running ? READING_NEW : null, command: null };
   }

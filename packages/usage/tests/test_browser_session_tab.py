@@ -41,6 +41,18 @@ def page(shell, ui_contexts):
     return ui_contexts(shell).pages[0]
 
 
+@pytest.fixture(scope="module")
+def times_shell(ui_shells, ui_shell_options):
+    """The same shell again, for the tests run in ui's time arrangements (`ui_times`),
+    which set its zone and clock."""
+    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+
+
+@pytest.fixture
+def times_page(times_shell, ui_contexts, ui_times):
+    return ui_times.context(times_shell).pages[0]
+
+
 def session_tab(page, route: str = SESSION_ROUTE):
     panel = open_tab(page, route)
     tab = view_of(panel).locator("[data-part=session-tab]")
@@ -57,7 +69,8 @@ def compare(page):
 
 # --- a session's tab ---------------------------------------------------------------------------
 
-def test_the_head_names_the_session_its_cost_and_its_span(page):
+def test_the_head_names_the_session_its_cost_and_its_span(times_page, ui_times):
+    page = times_page
     panel, tab = session_tab(page)
     expect(panel.get_by_role("tab", name="fix the tests")).to_have_attribute("aria-selected", "true")
     expect(tab).to_have_attribute("data-session", f"claude/{DEAREST}")
@@ -69,6 +82,7 @@ def test_the_head_names_the_session_its_cost_and_its_span(page):
     expect(tab.get_by_role("button", name="Compare with…")).to_be_visible()
     expect(tab.get_by_role("link", name="Open in Sessions")).to_have_attribute(
         "href", re.compile(r"^/m/sessions/"))
+    ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_the_chart_of_its_requests_and_the_restart_line(page):
@@ -86,7 +100,8 @@ def test_what_the_cost_went_to_by_class(page):
     expect(went.locator("li[data-class] .n").first).to_have_text(re.compile(r"^(\$\d+\.\d\d|<\$0\.01)$"))
 
 
-def test_the_subagents_map_opens_a_subagents_requests_and_shows_their_rows(page):
+def test_the_subagents_map_opens_a_subagents_requests_and_shows_their_rows(times_page, ui_times):
+    page = times_page
     _panel, tab = session_tab(page)
     expect(tab.locator("[data-part=agents-head] b")).to_have_text(re.compile(rf"^2 subagents, {MONEY} of {MONEY}$"))
     cells = tab.locator("[data-part=agent-map]").get_by_role("button")
@@ -105,6 +120,7 @@ def test_the_subagents_map_opens_a_subagents_requests_and_shows_their_rows(page)
     expect(tab.locator("[data-list=agents] moxi-ui-row").first).to_be_visible()
     tab.locator("[data-part=agents-head]").get_by_role("button", name="Hide").click()
     expect(tab.locator("[data-list=agents]")).to_have_count(0)
+    ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_the_table_opens_under_the_tab(page):
@@ -127,7 +143,8 @@ def test_a_session_with_no_subagent_has_no_map(page):
 
 # --- Compare -----------------------------------------------------------------------------------
 
-def test_compare_puts_both_sessions_side_by_side_with_their_charts(page):
+def test_compare_puts_both_sessions_side_by_side_with_their_charts(times_page, ui_times):
+    page = times_page
     panel, cmp = compare(page)
     expect(panel.get_by_role("tab", name="fix the tests")).to_have_count(1)
     expect(panel.get_by_role("tab", name="tidy the notes")).to_have_count(1)
@@ -141,6 +158,7 @@ def test_compare_puts_both_sessions_side_by_side_with_their_charts(page):
     expect(sides.nth(0).locator("[data-part=agent-map]")).to_be_visible()
     expect(sides.nth(0).locator("[data-part=agent-map]").get_by_role("button")).to_have_count(0)
     expect(sides.nth(1).locator(".sh")).to_have_count(0)
+    ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_on_one_scale_gives_each_figure_side_by_side_the_larger_in_bold(page):
