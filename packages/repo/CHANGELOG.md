@@ -7,7 +7,9 @@
   at` and `last pass ... at` rows (UTC ISO before), the committer's record text (the
   machine's zone and a 24-hour clock before), and the page's times, day words and
   `Today`, whose day is now cut in the setting's zone. The page uses ui's shared
-  formatter. repo needs moxi 0.1.13 or later, and its `ui` extra moxi-ui 0.2.9 or later.
+  formatter. A time in another year now shows its year: the page's `2025-10-10 08:52`
+  and the committer's `refused since 2025-11-05 14:05`, where they read `Oct 10 08:52`
+  and `Nov 5 14:05`. repo needs moxi 0.1.13 or later, and its `ui` extra moxi-ui 0.2.9 or later.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A refused commit's line says `repo:` once (`repo: demo/snap refused: pre-commit refused
   by demo/gate: ...`); `Result.detail` no longer repeats the piece's `repo: ` lead.
