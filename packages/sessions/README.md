@@ -75,8 +75,8 @@ them.
 Nothing is dropped without its fact represented: a line sessions cannot map still comes
 back as `malformed` or `other`. A paginated Codex history's completed `HookPrompt` item
 is left out because the persisted user message gives the same Stop-hook record. Every
-record says which harness
-and session it came from, where in the source it sits, its time, its turn, and the
+record says which harness and session it came from, where in the source it sits, its
+time, its turn, and the
 harness's own name for the line. A field the harness did not write is `UNKNOWN`, which is
 neither None nor 0 and refuses to be read as true or false or added to a number, so an
 unknown never turns into a zero by accident.
@@ -687,9 +687,9 @@ sends.
   is neither a message nor a tool call. Hook records come as rows of kind `hook` with
   their `event`, `label`, `outcome` (`added` or `refused`) and `text`.
 - `/api/session` carries `prompts`, how many messages of the session a person wrote,
-  and `start_hooks`, the hook records before the session's first turn, each with its
-  time, event, label, outcome and text (cut at 64 KiB). `prompts` is null where the
-  row's prompt is not read (Codex, OpenCode, a session a program started);
+  and `start_hooks`, the opening hook records through Codex's first model response,
+  each with its time, event, label, outcome and text (cut at 64 KiB). `prompts` is null
+  where the row's prompt is not read (Codex, OpenCode, a session a program started);
   `start_hooks` is null for OpenCode, whose record marks no hook result. Both are kept
   with how far the session record was read, so an unchanged one is not read again and a
   grown one is read on from there.

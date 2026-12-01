@@ -33,6 +33,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import unescape
 
 from .claude import (SAFE_ID_RE, _count, _said, decode, parse_line, parse_timestamp,
                      stream_entries)
@@ -668,7 +669,7 @@ def _hook_prompt_texts(text: str) -> tuple[str, ...] | None:
     for match in matches:
         if text[position:match.start()].strip():
             return None
-        out.append(match.group("text"))
+        out.append(unescape(match.group("text")))
         position = match.end()
     return tuple(out) if not text[position:].strip() else None
 

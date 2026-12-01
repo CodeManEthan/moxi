@@ -859,10 +859,10 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
       such mark, and a session a program started; and where the read failed. The
       catalog keeps the count with the offset it was counted to, and reads a grown file
       on from there (`catalog`, "The prompt's read").
-    * `start_hooks`: the hook records before the session's first turn, oldest first,
-      each `{time, event, label, outcome, text, text_bytes, truncated, unknown}` as a
-      window's hook row has them (`Catalog.start_hooks`). None for an OpenCode session,
-      whose record marks no hook result, and when the read failed.
+    * `start_hooks`: the opening hook records, through Codex's first model response,
+      oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+      unknown}` as a window's hook row has them (`Catalog.start_hooks`). None for an
+      OpenCode session, whose record marks no hook result, and when the read failed.
 
     None when the catalog holds no such main session."""
     cat = _catalog(cat)

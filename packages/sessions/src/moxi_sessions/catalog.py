@@ -96,10 +96,10 @@ adding lines at its end, which is neither.
   the same device and inode, no smaller, and those bytes still have the kept digest;
   anything else, such as a file written again in place or replaced, is read from the
   start. As for the prompt, a change that touches only bytes before those is not seen.
-  Once the first turn is reached the hooks are settled, and a file that only grew is not
-  read again past that check. The subagents' ends a spawning transcript
-  tells (`read_ends`) are kept and read on the same way, for at most `OPENED_MAX`
-  transcripts.
+  Once Claude Code's first prompt or Codex's first model response is reached, the hooks
+  are settled, and a file that only grew is not read again past that check. The
+  subagents' ends a spawning transcript tells (`read_ends`) are kept and read on the
+  same way, for at most `OPENED_MAX` transcripts.
 * Each file's head facts, by path, device and inode. A head is read again when the file
   has grown and the earlier read left a fact open: one that ended at the file's end,
   where later lines can still add a folder, a start, an entrypoint or a name, or a Codex
@@ -197,11 +197,17 @@ OPENED_MAX = 64
 #: The keys of a start hook (`Catalog.start_hooks`), as a window's hook row has them.
 START_HOOK_KEYS = ("time", "event", "label", "outcome", "text", "text_bytes", "truncated")
 
-#: What a line must hold to open the first turn or write a hook record, so the read of
-#: the start hooks decodes no other line.
+#: What a line must hold to write a hook record or begin Codex's first response, so the
+#: read of the start hooks decodes no other line. A Codex response can begin with
+#: reasoning, an assistant message, a tool call or its request record.
+_CODEX_RESPONSE_BYTES = (
+    b'"token_usage_record"', b'"reasoning"', b'"assistant"',
+    *(f'"{kind}"'.encode() for kind in sorted(codex.CALL_ITEMS)),
+)
 _START_BYTES = {
     CLAUDE: (b'"promptId"', *claude.MARKER_BYTES["hook"]),
-    CODEX: (b'"task_started"', *codex.MARKER_BYTES["hook"]),
+    CODEX: (b'"task_started"', *codex.MARKER_BYTES["hook"],
+            *_CODEX_RESPONSE_BYTES),
 }
 
 
@@ -699,9 +705,17 @@ def _start_row(record: Any) -> dict[str, Any]:
     return out
 
 
+def _codex_response_started(records: list[Any]) -> bool:
+    """Whether records include the first thing the model produced or its request."""
+    return any(isinstance(record, Request)
+               or record.kind == "tool_call"
+               or (isinstance(record, Message) and record.role == "assistant")
+               for record in records)
+
+
 def read_start(listed: Listed, kept: Start | None = None) -> Start:
     """The hook records before a Claude Code transcript's first `promptId` or a Codex
-    rollout's first `task_started`, among its complete lines.
+    rollout's first model response, among its complete lines.
 
     With the `Start` of an earlier read of the same path, a file whose device, inode,
     size and mtime are the kept ones is not read. One that is the same device and inode,
@@ -750,8 +764,7 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                     records, codex_state = codex.line_records(
                         line, position={"line": None, "offset": position},
                         state=codex_state, agent_id=source.agent_id)
-                    settled = any(isinstance(record, Marker)
-                                  and record.marker == "turn_start" for record in records)
+                    settled = _codex_response_started(records)
                 if settled:
                     break
                 hooks.extend(_start_row(r) for r in records if r.kind == "hook")
@@ -1501,10 +1514,10 @@ class Catalog:
         return found
 
     def start_hooks(self, entry: Entry) -> list[dict[str, Any]] | None:
-        """The hook records of a Claude Code or Codex session before its first turn
-        (`read_start`), oldest first; kept for at most `OPENED_MAX` sessions, least
-        recently used dropped. None for OpenCode, whose record marks none, and when the
-        read failed, which keeps nothing new."""
+        """The opening hook records of a Claude Code or Codex session (`read_start`),
+        oldest first; kept for at most `OPENED_MAX` sessions, least recently used
+        dropped. None for OpenCode, whose record marks none, and when the read failed,
+        which keeps nothing new."""
         if entry.harness not in (CLAUDE, CODEX):
             return None
         path = entry.path

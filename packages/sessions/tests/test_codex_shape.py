@@ -358,10 +358,14 @@ def test_messages_reasoning_tool_calls_and_results(rollout):
 def test_each_codex_hook_mark_is_a_hook_record_in_each_history_mode(
         sessions, history_mode):
     r = CodexRollout(sessions, history_mode=history_mode)
-    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
     turn = r.turn()
-    r.user('<hook_prompt hook_run_id="run-1">answer the mail</hook_prompt>\n'
-           '<hook_prompt hook_run_id="run-2">finish the check</hook_prompt>')
+    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
+    r.item("message", role="user", content=[
+        {"type": "input_text", "text":
+         '<hook_prompt hook_run_id="run-1">reply &lt;id&gt; &amp; wait</hook_prompt>'},
+        {"type": "input_text", "text":
+         '<hook_prompt hook_run_id="run-2">finish the check</hook_prompt>'},
+    ])
     if history_mode == "paginated":
         r.event("item_completed", turn_id=turn,
                 item={"type": "HookPrompt", "id": "run-2",
@@ -379,13 +383,12 @@ def test_each_codex_hook_mark_is_a_hook_record_in_each_history_mode(
 
     assert [(h.event, h.label, h.outcome, h.text) for h in hooks] == [
         (None, None, "added", "the start context"),
-        ("Stop", None, "refused", "answer the mail"),
+        ("Stop", None, "refused", "reply <id> & wait"),
         ("Stop", None, "refused", "finish the check"),
         ("PreToolUse", None, "refused", command_output),
         ("PreToolUse", None, "refused", tool_output),
     ]
-    assert hooks[0].turn_id is UNKNOWN
-    assert all(h.turn_id == turn for h in hooks[1:])
+    assert all(h.turn_id == turn for h in hooks)
     assert all(h.session_id == r.thread_id and h.time is not UNKNOWN for h in hooks)
     assert [m.text for m in of(records, Message)] == []
     assert [result.output for result in of(records, ToolResult)] == [command_output,

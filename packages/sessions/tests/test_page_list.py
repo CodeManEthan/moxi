@@ -643,19 +643,36 @@ def test_the_start_hooks_of_a_session_with_no_turn_yet_grow_with_it(roots):
                                                          ("not yet", "refused")]
 
 
-def test_an_opened_codex_session_carries_hook_context_before_its_first_turn(roots):
+def test_codex_start_hooks_grow_after_task_started_until_the_first_response(roots):
     r = CodexRollout(roots["codex"], thread_id=tid(5))
-    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
     r.turn()
-    r.user("turn context", role="developer", kinds=["hooks.additional_context"])
+    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
+    r.user("the first prompt", kinds=["user.text"])
+    r.event("item_completed", item={"type": "UserMessage", "id": "user-1"})
     r.write()
-    relisting()
+    cat = relisting()
+    query = f"harness=codex&session={tid(5)}"
 
-    hooks = read("/api/session", f"harness=codex&session={tid(5)}")["start_hooks"]
+    assert [h["text"] for h in read("/api/session", query)["start_hooks"]] == [
+        "the start context"]
+
+    r.user("prompt context", role="developer", kinds=["hooks.additional_context"])
+    r.reasoning()
+    r.flush()
+
+    hooks = read("/api/session", query)["start_hooks"]
 
     assert [(h["event"], h["label"], h["outcome"], h["text"]) for h in hooks] == [
-        (None, None, "added", "the start context")]
-    assert hooks[0]["truncated"] is False and hooks[0]["unknown"] == []
+        (None, None, "added", "the start context"),
+        (None, None, "added", "prompt context"),
+    ]
+    assert all(h["truncated"] is False and h["unknown"] == [] for h in hooks)
+
+    done = cat.start_reads
+    r.user("turn context", role="developer", kinds=["hooks.additional_context"])
+    r.flush()
+    assert read("/api/session", query)["start_hooks"] == hooks
+    assert cat.start_reads == done
 
 
 def test_an_opened_session_with_nothing_read_is_nulls(roots):
