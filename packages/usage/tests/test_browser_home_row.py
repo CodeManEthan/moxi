@@ -185,7 +185,7 @@ def test_a_click_on_the_usage_row_opens_usages_page(filling, ui_contexts):
     page = home_of(ui_contexts, filling)
     _line(page, USAGE).click()
     expect(page).to_have_url(f"{filling.url}/m/usage/")
-    expect(page.locator("#moxi-panel > moxi-usage-page [data-group=limits]")).to_be_visible()
+    expect(page.locator("#moxi-panel > moxi-usage-page [data-part=view]")).to_have_attribute("data-tab", "overview")
 
 
 # --- without usage and comms ---------------------------------------------------------------

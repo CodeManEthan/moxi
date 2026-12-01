@@ -28,7 +28,12 @@ finding names them:
    module's; a `GATED` script or extra that does not exist.
 5. A setting in the environment (in `src/`): an environment read whose key is neither a
    literal nor a module-level string constant, unless it falls under a prefix entry of
-   `INTERNAL_ENV`; a key starting `MOXI_` that `INTERNAL_ENV` does not declare.
+   `INTERNAL_ENV`; a key starting `MOXI_` that `INTERNAL_ENV` does not declare. And in a
+   pytest plugin, a file that defines a top-level `pytest_*` function: a `MOXI_` key it
+   reads that its own module-level `RUN_INPUT_ENV` tuple does not name, other than a
+   `MOXI_TEST_` name, `MOXI_STARTED_BY` and the locators. The test kit clears every other
+   `MOXI_` name when a run starts (`moxi_dev.testing`, the run-level clear), so a plugin
+   names there each one the command starting the run sets for it.
 6. A module's own console script looked up on PATH with `shutil.which` (in `src/`).
 7. The names: the `moxi.modules` entry point, the distribution and import names (no
    module may take a core verb or a name the core keeps for itself), the console
@@ -99,7 +104,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from moxi import names
+from moxi._harness_rows import ROWS as HARNESS_ROWS
 from moxi.modules import KNOWN, _check, _relative, _TooNew
+
+# The test kit's prefix is also the prefix of the variables the contributors' package
+# reads, having no announcement to declare them in: the test tiers' and the check's own
+# (`MOXI_TEST_LIVE`, `MOXI_TEST_WORKERS`).
+from moxi_dev.testing import RUN_INPUT_ATTR, TEST_PREFIX_ENV, is_kept_moxi_name
 
 #: The distribution and import name of the core.
 CORE = names.HARNESS
@@ -107,17 +118,15 @@ CORE = names.HARNESS
 DEV = f"{names.HARNESS}-dev"
 #: Its import name, which another package's tests may import like any declared one.
 DEV_IMPORT = f"{names.HARNESS}_dev"
-#: The variables the contributors' package reads, having no announcement to declare
-#: them in: the test tiers' and the check's own (`MOXI_TEST_LIVE`, `MOXI_TEST_WORKERS`).
-TEST_PREFIX_ENV = "MOXI_TEST_"
 #: The entry-point group a module announces itself in (as `moxi.modules.GROUP`).
 GROUP = "moxi.modules"
 #: The core modules another module may import (the core's table of what it holds). The
-#: core's other modules (install, uninstall, run, catalogue, strays, home and the
-#: underscored ones) are its own.
+#: core's other modules (install, uninstall, run, strays, home and the underscored ones)
+#: are its own.
 CORE_MODULES = frozenset({"names", "paths", "config", "modules", "cli", "files", "store",
                           "proc", "log", "exit", "aio", "ipc", "units", "doctor", "place",
-                          "terminal", "render", "harnessfile"})
+                          "terminal", "render", "harnessfile", "harnesses", "catalogue",
+                          "times"})
 #: Where the core keeps its vendored copies of released libraries, which no check reads.
 VENDORED = "src/moxi/_vendor/"
 #: The core's one console script.
@@ -125,8 +134,9 @@ CORE_SCRIPT = ("moxi", "moxi.cli:main")
 #: Inside these core modules check 5 does not apply.
 CORE_ENV_READERS = frozenset({"moxi.paths", "moxi.config", "moxi.log", "moxi.proc",
                               "moxi.units._fence"})
-#: The core's own plumbing variables, which the core reads where check 5 applies.
-CORE_INTERNAL_ENV = frozenset({"MOXI_CORE_LOCK_FD", "MOXI_STARTED_BY"})
+#: The core's own plumbing variables, and the test kit's run name its agent test reads,
+#: which the core reads where check 5 applies.
+CORE_INTERNAL_ENV = frozenset({"MOXI_CORE_LOCK_FD", "MOXI_STARTED_BY", "MOXI_TEST_RUN_PID"})
 #: What a segment's closure may not import (top-level package names), besides turns.
 SEGMENT_IMPORTS = frozenset({"subprocess", "socket", "multiprocessing", "ctypes", "http",
                              "urllib"})
@@ -507,8 +517,47 @@ def _assignments(tree: ast.Module) -> dict[str, ast.AST]:
 
 
 def _string_constants(tree: ast.Module) -> dict[str, str]:
-    return {name: value.value for name, value in _assignments(tree).items()
-            if isinstance(value, ast.Constant) and isinstance(value.value, str)}
+    assignments = _assignments(tree)
+    found = {name: value.value for name, value in assignments.items()
+             if isinstance(value, ast.Constant) and isinstance(value.value, str)}
+    tables = _harness_table_names(tree)
+    homes = {row["name"]: row["own_dir_env"] for row in HARNESS_ROWS}
+    for name, value in assignments.items():
+        if (home_env := _harness_home_env(value, tables, homes)) is not None:
+            found[name] = home_env
+    return found
+
+
+def _harness_table_names(tree: ast.Module) -> set[str]:
+    """Names bound to `moxi.harnesses` in one source file."""
+    found = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "moxi":
+            for alias in node.names:
+                if alias.name == "harnesses":
+                    found.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "moxi.harnesses" and alias.asname:
+                    found.add(alias.asname)
+    return found
+
+
+def _harness_home_env(node: ast.AST, tables: set[str], homes: Mapping[str, str]
+                      ) -> str | None:
+    """The built-in row's home variable for a table-derived constant expression."""
+    if not (isinstance(node, ast.Attribute) and node.attr == "own_dir_env"
+            and isinstance(node.value, ast.Subscript)):
+        return None
+    subscript = node.value
+    call = subscript.value
+    if not (isinstance(call, ast.Call) and not call.args and not call.keywords
+            and isinstance(call.func, ast.Attribute) and call.func.attr == "built_in"
+            and isinstance(call.func.value, ast.Name) and call.func.value.id in tables
+            and isinstance(subscript.slice, ast.Constant)
+            and isinstance(subscript.slice.value, str)):
+        return None
+    return homes.get(subscript.slice.value)
 
 
 def _is_type_checking(test: ast.AST) -> bool:
@@ -962,8 +1011,17 @@ class _Repo:
                 continue
             names_ = _OsNames(source.tree)
             consts = _string_constants(source.tree)
+            inputs = _run_inputs(source.tree, consts)
             for line, key in names_.env_reads():
                 literal, prefix = _key_text(key, consts)
+                if (inputs is not None and literal is not None
+                        and literal.startswith("MOXI_") and literal not in inputs
+                        and not is_kept_moxi_name(literal)):
+                    self.add(source.path, line, "5",
+                             f"a pytest plugin reads {literal}, which its {RUN_INPUT_ATTR} "
+                             "does not name; the test kit clears it when the run starts, "
+                             f"so a name the command starting the run sets goes in "
+                             f"{RUN_INPUT_ATTR}")
                 if literal is None:
                     if prefixes and prefix.startswith(prefixes):
                         continue
@@ -1438,6 +1496,24 @@ def _write_call(call: ast.Call) -> str | None:
 
 def _target(text: str | None) -> str | None:
     return None if text is None else re.sub(r"\s+", "", text)
+
+
+def _run_inputs(tree: ast.Module, consts: Mapping[str, str]) -> frozenset[str] | None:
+    """For a pytest plugin, a file that defines a top-level `pytest_*` function, the names
+    its module-level `RUN_INPUT_ENV` tuple or list holds, each a literal or a module-level
+    string constant; None for any other file."""
+    if not any(isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and stmt.name.startswith("pytest_") for stmt in tree.body):
+        return None
+    declared = _assignments(tree).get(RUN_INPUT_ATTR)
+    if not isinstance(declared, (ast.Tuple, ast.List)):
+        return frozenset()
+    found = set()
+    for element in declared.elts:
+        literal, _ = _key_text(element, consts)
+        if literal is not None:
+            found.add(literal)
+    return frozenset(found)
 
 
 def _key_text(node: ast.AST, consts: Mapping[str, str]) -> tuple[str | None, str]:

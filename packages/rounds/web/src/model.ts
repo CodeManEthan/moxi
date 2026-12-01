@@ -8,8 +8,8 @@
 // tests read the same words in any zone and locale.
 
 import type {
-  Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round, Shown,
-  Unreadable,
+  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
+  Since, Unreadable,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -160,19 +160,31 @@ export function cellAt(line: Line | Recent, columns: readonly Column[], column: 
 
 // --- phrases -------------------------------------------------------------------------------
 
-/** How many of a phrase's parts the board shows. */
-export const PHRASE_SHOWN = 3;
-
-/** A phrase's parts as the board shows them: the first three. A round's own line with
- * none reads `nothing owed`; a stage's line with none reads nothing, its markers say it. */
-export function phraseShown(phrase: readonly PhrasePart[], { roundLine = true } = {}): PhrasePart[] {
-  if (phrase.length === 0) return roundLine ? [{ text: "nothing owed", weight: "quiet" }] : [];
-  return phrase.slice(0, PHRASE_SHOWN);
+/** A phrase's parts as the board shows them: every part. A round's own line with none
+ * reads `nothing owed`; a stage's line with none reads nothing, its markers say it. */
+export function phraseParts(phrase: readonly PhrasePart[], { roundLine = true } = {}): PhrasePart[] {
+  if (phrase.length === 0) return roundLine ? [{ text: "nothing owed", code: "-", weight: "quiet" }] : [];
+  return [...phrase];
 }
 
-/** A phrase as one line of text. */
-export function phraseText(phrase: readonly PhrasePart[]): string {
-  return phraseShown(phrase).map((one) => one.text).join(", ");
+/** What a part shows: its code, or its words where it has none. */
+export function partCode(part: PhrasePart): string {
+  return part.code || part.text;
+}
+
+/** How many characters a name or a branch keeps on one line. */
+export const ONE_LINE = 40;
+
+/** A name or a branch as the board writes it: whole on one line up to `ONE_LINE`
+ * characters; longer, on two lines, broken after the hyphen nearest its middle. A text
+ * with no hyphen stays on one line. */
+export function lineBreak(text: string): string[] {
+  if (text.length <= ONE_LINE) return [text];
+  let best = -1;
+  for (let at = text.indexOf("-"); at !== -1 && at < text.length - 1; at = text.indexOf("-", at + 1)) {
+    if (best === -1 || Math.abs(at + 1 - text.length / 2) < Math.abs(best + 1 - text.length / 2)) best = at;
+  }
+  return best === -1 ? [text] : [text.slice(0, best + 1), text.slice(best + 1)];
 }
 
 // --- groups, filters and folds -------------------------------------------------------------
@@ -368,8 +380,12 @@ export function unreadableWords(one: Unreadable): string {
 
 // --- what waits on the operator ------------------------------------------------------------
 
-/** The four kinds of the operator's items, as the address and the record route name them. */
-export type ItemKind = "question" | "decision" | "wait" | "shown";
+/** The three kinds of the operator's items, as the address and the record route name them. */
+export type ItemKind = "question" | "decision" | "wait";
+
+/** What a popover of one thing opens, as the address and the record route name it: one
+ * of the operator's items, or one ruling of a round or a project. */
+export type ViewKind = ItemKind | "ruling";
 
 /** One item of the operator's, with where it is drawn. */
 export interface Item {
@@ -384,13 +400,13 @@ export interface Item {
 
 /** The column whose marker an item opens at. */
 export const ITEM_COLUMN: Record<ItemKind, string> = {
-  question: "docket", shown: "docket", decision: "ratify", wait: "close",
+  question: "docket", decision: "ratify", wait: "close",
 };
 
-const ITEM_ORDER: ItemKind[] = ["question", "shown", "decision", "wait"];
+const ITEM_ORDER: ItemKind[] = ["question", "decision", "wait"];
 
 /** Every item of the operator's, in the walk's order: the rounds in the board's order, and in each
- * its questions, its rulings to read back, its decisions and its jobs; then the items of
+ * its questions, its decisions and its jobs; then the items of
  * a project, or of a round not on the board, in that order by kind. A decision that says
  * why it is not put to the operator (`not_put`) is not the operator's and is left out. */
 export function itemsOf(board: Board, order: readonly string[] = board.rounds.map((one) => one.name)): Item[] {
@@ -399,8 +415,6 @@ export function itemsOf(board: Board, order: readonly string[] = board.rounds.ma
   const add = (kind: ItemKind, holder: string, id: string, text: string | null) =>
     all.push({ kind, holder, id, text, round: open.has(holder) ? holder : null });
   board.waiting.questions.forEach((one: Entry) => add("question", one.holder, one.id, one.text));
-  board.waiting.not_shown.forEach((back) => back.rows.forEach((one: Shown) =>
-    add("shown", one.holder, one.id, one.text)));
   board.waiting.decisions.filter((one: Entry) => !one.not_put)
     .forEach((one: Entry) => add("decision", one.holder, one.id, one.text));
   board.waiting.waits.forEach((one: Job) => add("wait", one.round, one.id, one.text));
@@ -413,8 +427,7 @@ export function itemsOf(board: Board, order: readonly string[] = board.rounds.ma
 }
 
 /** The waiting line's counts, each a number and its words, in order; a kind with none
- * is left out: `38` `questions in 10 rounds`, `4` `decisions`, `5` `jobs`, `3` `rulings to
- * read back`. */
+ * is left out: `38` `questions in 10 rounds`, `4` `decisions`, `5` `jobs`. */
 export function waitingCounts(board: Board): { n: string; words: string }[] {
   const items = itemsOf(board);
   const of = (kind: ItemKind) => items.filter((one) => one.kind === kind);
@@ -429,8 +442,6 @@ export function waitingCounts(board: Board): { n: string; words: string }[] {
   if (decisions) made.push({ n: String(decisions), words: decisions === 1 ? "decision" : "decisions" });
   const jobs = of("wait").length;
   if (jobs) made.push({ n: String(jobs), words: jobs === 1 ? "job" : "jobs" });
-  const back = of("shown").length;
-  if (back) made.push({ n: String(back), words: back === 1 ? "ruling to read back" : "rulings to read back" });
   return made;
 }
 
@@ -458,15 +469,23 @@ export function walkStep(at: number, step: number, n: number): number {
 
 // --- addresses -----------------------------------------------------------------------------
 
+/** The address of one of the operator's items. */
+export type ItemAddress = { kind: ItemKind; holder: string; id: string };
+
 /** What the page has open, as its address names it. */
 export type Address =
   | { kind: "round"; round: string }
   | { kind: "step"; round: string; column: string; stage: string | null }
-  | { kind: ItemKind; holder: string; id: string }
-  | { kind: "walk"; item: { kind: ItemKind; holder: string; id: string } | null }
+  | ItemAddress
+  | { kind: "ruling"; holder: string; id: string }
+  | { kind: "walk"; item: ItemAddress | null }
   | { kind: "key" };
 
-const ITEM_KINDS: readonly string[] = ["question", "decision", "wait", "shown"];
+const ITEM_KINDS: readonly string[] = ["question", "decision", "wait"];
+/** The kinds an address names one thing by: an item's, and `ruling`. A `shown/` address,
+ * the older name of a ruling's, opens the ruling. */
+const VIEW_KINDS: readonly string[] = [...ITEM_KINDS, "ruling"];
+const OLD_KINDS: Record<string, ViewKind> = { shown: "ruling" };
 const enc = encodeURIComponent;
 
 function holderSegments(holder: string): string {
@@ -502,7 +521,7 @@ export function parseAddress(route: string): Address | null {
   if (kind === "walk") {
     if (words.length === 1) return { kind: "walk", item: null };
     const item = parseAddress(parts.slice(1).join("/"));
-    return item && ITEM_KINDS.includes(item.kind) ? { kind: "walk", item: item as Extract<Address, { id: string }> }
+    return item && ITEM_KINDS.includes(item.kind) ? { kind: "walk", item: item as ItemAddress }
                                                   : null;
   }
   if (!project || !slug) return null;
@@ -510,8 +529,9 @@ export function parseAddress(route: string): Address | null {
   if (kind === "step" && slug !== "-" && (rest.length === 1 || rest.length === 2) && rest[0]) {
     return { kind: "step", round: `${project}/${slug}`, column: rest[0], stage: rest[1] || null };
   }
-  if (ITEM_KINDS.includes(kind) && rest.length === 1 && rest[0]) {
-    return { kind: kind as ItemKind, holder: holder(project, slug), id: rest[0] };
+  const named = OLD_KINDS[kind] ?? kind;
+  if (VIEW_KINDS.includes(named) && rest.length === 1 && rest[0]) {
+    return { kind: named as ViewKind, holder: holder(project, slug), id: rest[0] };
   }
   return null;
 }
@@ -529,14 +549,14 @@ export function recordQuery(address: Address): string | null {
   }
 }
 
-/** The record route's query for one ruling of a round or project, read whether or not it
- * was shown, with the newest ruling that replaces it. */
+/** The record route's query for one ruling of a round or project, with the newest ruling
+ * that replaces it. */
 export function rulingQuery(holder: string, id: string): string {
   return `api/record?what=ruling&round=${enc(holder)}&id=${enc(id)}`;
 }
 
-const ITEM_NOUNS: Record<ItemKind, string> = {
-  question: "Question", decision: "Decision", wait: "Job", shown: "Ruling",
+const ITEM_NOUNS: Record<ViewKind, string> = {
+  question: "Question", decision: "Decision", wait: "Job", ruling: "Ruling",
 };
 
 /** What an address names, for the foot when it is no longer open:
@@ -552,7 +572,8 @@ export function noLongerOpen(address: Address): string {
 }
 
 /** Whether an address still names something the board holds. A step's round is open,
- * a card's round is open or closed, and an item is waiting. */
+ * a card's round is open or closed, and an item is waiting. A ruling is not on the board:
+ * its address opens whatever waits, and its record says whether there is such a ruling. */
 export function isOpenNow(address: Address, board: Board): boolean {
   const items = itemsOf(board);
   const hasItem = (kind: ItemKind, holder: string, id: string) =>
@@ -565,13 +586,14 @@ export function isOpenNow(address: Address, board: Board): boolean {
     case "walk": return items.length > 0 && (address.item === null
       || hasItem(address.item.kind, address.item.holder, address.item.id));
     case "key": return true;
+    case "ruling": return true;
     default: return hasItem(address.kind, address.holder, address.id)
       || (address.kind === "question" && parkedOf(board, address.holder, address.id) !== null);
   }
 }
 
 /** An item's address. */
-export function itemAddress(item: Item): Address {
+export function itemAddress(item: Item): ItemAddress {
   return { kind: item.kind, holder: item.holder, id: item.id };
 }
 
@@ -584,11 +606,13 @@ export function itemMarker(item: Pick<Item, "kind" | "round">): { round: string;
 // --- popovers ------------------------------------------------------------------------------
 
 /** A piece of a popover's line: text, in mono for a command, path or commit; `tone`
- * for a done or failed word or a dim one; `open` an address it opens; `session` a Live
+ * for a done or failed word or a dim one; `keepsBreaks` for text whose line breaks are
+ * kept, such as the operator's words; `open` an address it opens; `session` a Live
  * sessions row it links to. */
 export interface Piece {
   text: string;
   mono?: boolean;
+  keepsBreaks?: boolean;
   tone?: "done" | "failed" | "dim" | "strong";
   open?: Address;
   session?: string;
@@ -690,6 +714,7 @@ function runRows(run: NonNullable<RecordValue["runs"]>[number], ctx: Context): R
     { text: `${checkWord(run.step)} ` },
     { text: what, tone: run.exit_code === null ? undefined : passed ? "done" : "failed" },
     { text: `${took} at ` }, { text: shortCommit(run.commit), mono: true },
+    ...(run.lane ? [{ text: ` on lane ${run.lane}` }] : []),
     { text: `, ${timeWord(run.at, ctx.today, ctx.clock)}` },
   ]];
   if (run.output) rows.push([{ text: tildePath(run.output, ctx.home), mono: true, tone: "dim" }]);
@@ -764,6 +789,7 @@ export function stepSections(record: RecordValue, ctx: Context): Section[] {
     if (drift.why) rows.push([{ text: drift.why }]);
     if (drift.moved !== null) rows.push([{ text: `The target moved ${count(drift.moved, "commit")}.` }]);
     if (drift.meeting.length) rows.push([{ text: "Both changed: ", tone: "dim" }, { text: drift.meeting.join(", "), mono: true }]);
+    if (drift.ignored.length) rows.push([{ text: "Ignored: ", tone: "dim" }, { text: drift.ignored.join(", "), mono: true }]);
     if (drift.shared.length) rows.push([{ text: "Shared: ", tone: "dim" }, { text: drift.shared.join(", "), mono: true }]);
     made.push(section(drift.owed ? "Drift: a re-check is owed" : "Drift", rows));
   }
@@ -829,7 +855,8 @@ export function stepHead(record: RecordValue, cell: Cell | null): { title: strin
   return { title: stepName(record.column ?? "", record.stage ?? null), sub: `${name}, ${state}${word}` };
 }
 
-/** A round's card: its head and sections. */
+/** A round's card: its head and sections. Each row of its newest rulings opens that
+ * ruling's view by its id. */
 export function cardView(record: RecordValue, ctx: Context): { title: string; sub: string; sections: Section[] } {
   const facts: Row[] = [];
   const fact = (key: string, value: string | null | undefined, mono = false) => {
@@ -843,6 +870,9 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
     fact("stages", [`${stages.finished} finished`, `${stages.building} building`,
                     `${stages.not_started} not started`].join(", "));
   }
+  // What finishes left behind (a worktree, a scratch folder, a branch, a merge's
+  // checkout): `moxi rounds show` lists each one with why.
+  if (record.kept) fact("left at finish", `${record.kept} (moxi rounds show lists each)`);
   if (record.rulings !== undefined) fact("rulings", String(record.rulings));
   const made: Section[] = [];
   if (record.description) made.push(section(null, [[{ text: record.description }]]));
@@ -857,9 +887,14 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
       tone: one.weight === "bad" ? "failed" : one.weight === "yours" ? "strong" : undefined }))]));
   }
   if (record.newest_rulings?.length) {
-    made.push(section("Newest rulings", record.newest_rulings.map((one): Row => [
-      { text: `${one.id} `, tone: "strong" }, { text: one.text ?? "" },
-      { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" },
+    const holder = record.name ?? "";
+    // Each ruling with the operator's words and the question it answers beneath it.
+    made.push(section("Newest rulings", record.newest_rulings.flatMap((one): Row[] => [
+      [holder ? { text: one.id, tone: "strong", open: { kind: "ruling", holder, id: one.id } }
+              : { text: `${one.id} `, tone: "strong" },
+       { text: one.text ?? "" },
+       { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" }],
+      ...rulingWords(one.said, one.answers).map((text): Row => [{ text, tone: "dim", keepsBreaks: true }]),
     ])));
   }
   const events = eventsSection(record.events ?? [], ctx);
@@ -895,8 +930,8 @@ export function passageText(text: string): string {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** A waiting item's popover: its head, its text, its lines, its options, its passage and
- * the command that records an answer. */
+/** A waiting item's or a ruling's popover: its head, its text, its lines, its options, its
+ * passage and the command that records an answer. */
 export interface ItemView {
   title: string;
   sub: string;
@@ -921,16 +956,45 @@ export function holdsWords(item: { blocks?: string[]; blocks_word?: string | nul
   return "";
 }
 
+/** The rulings made since a question was asked, in words: `Ruled since it was asked:
+ * ui-pages C36, C38 (and 4 more).`, a holder named once for rulings of it in a row;
+ * empty when none was. */
+export function sinceWords(since: Since | null | undefined): string {
+  if (!since || !since.count) return "";
+  let last: string | null = null;
+  const said = since.newest.map((one) => {
+    const named = one.holder === last ? one.id : `${slugOf(one.holder)} ${one.id}`;
+    last = one.holder;
+    return named;
+  });
+  const more = since.count - said.length;
+  return `Ruled since it was asked: ${said.join(", ")}${more > 0 ? ` (and ${more} more)` : ""}.`;
+}
+
+/** The lines said under a ruling's sentence: the operator's words kept with it, then the
+ * question or decision it answers, and the option it chose by key and line. */
+export function rulingWords(said: string | null | undefined, answers: Answered | null | undefined): string[] {
+  const lines = said ? [`Said: ${said}`] : [];
+  if (!answers) return lines;
+  lines.push(`Answers ${answers.id}: ${answers.text ?? ""}`.trim());
+  if (answers.chose) lines.push(`Chose ${answers.chose}${answers.line ? `: ${answers.line}` : ""}`);
+  return lines;
+}
+
 export function itemView(record: RecordValue, ctx: Context): ItemView {
   const item = record.item ?? ({} as NonNullable<RecordValue["item"]>);
-  const kind = (record.what ?? "question") as ItemKind;
-  const holder = item.holder ?? item.round ?? "";
+  const kind = (record.what ?? "question") as ViewKind;
+  const ruling = kind === "ruling" ? record.ruling ?? null : null;
+  const holder = ruling ? record.holder ?? "" : item.holder ?? item.round ?? "";
   const asked = (verb: string) => (item.at ? `${verb} ${ageWord(item.at, ctx.now)} ago` : "");
   const lines: string[] = [];
   let options: ItemView["options"] = [];
   let passage: ItemView["passage"] = null;
   if (kind === "question") {
     lines.push([holdsWords(item), asked("asked")].filter(Boolean).join("; ") + ".");
+    if (item.replied) lines.push(`You replied (${item.replied.record}); not yet paired.`);
+    const since = sinceWords(item.since);
+    if (since) lines.push(since);
     options = (item.options ?? []).map((one) => ({ key: one.key, text: one.text }));
     if (record.passage && item.from) passage = { from: `From ${pointerPath(item.from)}`, text: passageText(record.passage) };
   } else if (kind === "decision") {
@@ -944,13 +1008,19 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     const from = [item.by ? `Asked by ${item.by}` : "Asked", item.report ? `in ${item.report}` : "",
                   item.at ? timeWord(item.at, ctx.today, ctx.clock) : ""].filter(Boolean).join(" ");
     lines.push(`${from}.`, HOLDS_CLOSE);
-  } else {
-    if (item.record) lines.push(`Recorded ${item.record}.`);
-    if (item.at) lines.push(`Ruled ${timeWord(item.at, ctx.today, ctx.clock)}.`);
+  } else if (ruling) {
+    lines.push(...rulingWords(ruling.said, ruling.answers));
+    if (ruling.record) lines.push(`Recorded ${ruling.record}.`);
+    if (ruling.at) lines.push(`Ruled ${timeWord(ruling.at, ctx.today, ctx.clock)}.`);
+    const newer = record.replaced_by;
+    if (newer) {
+      lines.push(`Replaced by ${newer.id}: ${newer.text ?? ""}`.trim());
+      lines.push(...rulingWords(newer.said, newer.answers));
+    }
   }
-  const noun = kind === "shown" ? `Ruling ${item.id}, to read back` : `${ITEM_NOUNS[kind]} ${item.id}`;
-  return { title: noun, sub: holder.includes("/") ? slugOf(holder) : `${holder}, the project`,
-           text: item.text ?? "", lines: lines.filter((one) => one !== "."), options, passage,
+  const id = ruling ? ruling.id : item.id;
+  return { title: `${ITEM_NOUNS[kind]} ${id}`, sub: holder.includes("/") ? slugOf(holder) : `${holder}, the project`,
+           text: (ruling ? ruling.text : item.text) ?? "", lines: lines.filter((one) => one !== "."), options, passage,
            answer: record.answer ?? "" };
 }
 
@@ -1119,6 +1189,29 @@ export const KEY_COLUMNS = "Columns: the round's own steps, each stage's steps, 
   + "One line per build in flight; landed and unstarted stages are folded.";
 export const KEY_TITLE = "Key";
 
+/** The where-it-is codes and their words, as the key lists them. A code's own words are
+ * its hover title on the board. */
+export const KEY_CODES_HEAD = "Where it is";
+export const KEY_CODES: readonly { code: string; words: string }[] = [
+  { code: "21Q", words: "21 questions wait on you." },
+  { code: "2D", words: "2 decisions for you to accept or reject." },
+  { code: "9J", words: "9 jobs for you." },
+  { code: "design back", words: "The design was sent back." },
+  { code: "design changed", words: "The design changed since the version its builds were cut from." },
+  { code: "B2 CI red", words: "CI is red on B2." },
+  { code: "B2 back", words: "B2's build was sent back." },
+  { code: "B2 check failed", words: "B2's check failed; any other step that failed reads the same way." },
+  { code: "B2 waits", words: "B2's finish waits on something; hover for what." },
+  { code: "B7 start L", words: "B7 is ready to start, by the lead." },
+  { code: "3 start L", words: "3 stages are ready to start, by the lead." },
+  { code: "check B", words: "A check is owed, by the builder." },
+  { code: "B3 verify C", words: "B3's verify is owed, by the checker." },
+  { code: "3 check", words: "3 checks are owed." },
+  { code: "-", words: "Nothing is owed." },
+];
+export const KEY_CODES_FOOT = "Roles: L the lead, B the builder, C the checker; any other role in full. "
+  + "On a stage's own line, its codes leave out its stage id.";
+
 // --- the strip -----------------------------------------------------------------------------
 
 export const STRIP_HEAD = "Last acted on";
@@ -1139,13 +1232,40 @@ export function stripKey(entry: Recent): string {
   return `${entry.round}#${entry.build}`;
 }
 
-/** A strip card's words: the slug and stage, its age, and the act. */
-export function stripCard(entry: Recent, now: number | null): { slug: string; stage: string; age: string; act: string;
+/** How a strip card says the state of the step its build is on. */
+const ON_STATES: Record<string, string> = { ready: "owed", waiting: "waits", "not-due": "not due" };
+
+/** The step a strip card's build is on, in words: the step and what it waits for, such as
+ * `check owed` or `verify waits`; `landed` or `dropped` once the build has ended. */
+export function onWords(on: Recent["on"]): string {
+  if (!on) return "";
+  const step = on.step === "verify-build" || on.step === "verify-design" ? "verify" : on.step;
+  const state = ON_STATES[on.state];
+  return state ? `${step} ${state}` : step;
+}
+
+/** What a strip card says of its build's first step that failed, in its stage's order:
+ * `CI red`, `sent back`, or the step and `failed`, such as `check failed`; null while no
+ * step of an open build has failed. */
+export function failedWords(entry: Recent): string | null {
+  if (entry.on?.state === "done") return null;
+  const at = entry.cells.findIndex((cell) => cell?.state === "failed");
+  if (at < 0) return null;
+  const word = entry.cells[at]!.word;
+  if (word === "red") return "CI red";
+  if (word === "back") return "sent back";
+  return `${entry.steps[at]} failed`;
+}
+
+/** A strip card's words: the slug and stage, its age, and the step its build is on, or
+ * the step that failed in its place. */
+export function stripCard(entry: Recent, now: number | null): { slug: string; stage: string; age: string; on: string;
                                                                    label: string } {
   const slug = slugOf(entry.round);
   const age = ageWord(entry.act_at, now);
-  return { slug, stage: entry.stage, age, act: entry.act,
-           label: `${slug} ${entry.stage}, ${entry.act}${age ? `, ${age} ago` : ""}` };
+  const on = failedWords(entry) ?? onWords(entry.on);
+  return { slug, stage: entry.stage, age, on,
+           label: `${slug} ${entry.stage}${on ? `, ${on}` : ""}${age ? `, ${age} ago` : ""}` };
 }
 
 /** A strip card's tabs: each of its stage's steps, with its cell. */
@@ -1187,48 +1307,7 @@ export function parkedWords(board: Board): string | null {
   return board.waiting.parked > 0 ? count(board.waiting.parked, "parked question") : null;
 }
 
-// --- placing a popover ---------------------------------------------------------------------
-
-export interface Box {
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-}
-
-/** How far a popover stands off its marker, and off the window's edge, in px. */
-export const GAP_PX = 6;
-
-/** Where a popover goes, in the window's coordinates: under its marker's line, else over
- * it, else beside the marker, never over the line itself; kept inside the window's width.
- * `line` is the marker's line; `size` the popover's. */
-export function placePopover(marker: Box, line: Box, size: { width: number; height: number },
-                             view: { width: number; height: number }): { top: number; left: number } {
-  const left = Math.min(Math.max(marker.left + marker.width / 2 - size.width / 2, GAP_PX),
-                        Math.max(GAP_PX, view.width - size.width - GAP_PX));
-  const under = line.top + line.height + GAP_PX;
-  if (under + size.height <= view.height) return { top: under, left };
-  const over = line.top - GAP_PX - size.height;
-  if (over >= 0) return { top: over, left };
-  const top = Math.min(Math.max(GAP_PX, view.height - size.height - GAP_PX),
-                       Math.max(GAP_PX, marker.top + marker.height / 2 - size.height / 2));
-  const right = marker.left + marker.width + GAP_PX;
-  if (right + size.width <= view.width) return { top, left: right };
-  return { top, left: Math.max(GAP_PX, marker.left - GAP_PX - size.width) };
-}
-
-/** Where a marker that opens near the window's foot, or under its top edge, is scrolled
- * to: this far from the top, so its popover opens under its line. */
-export const REVEAL_TOP_PX = 150;
-/** The window's top band a marker is scrolled out of. */
-export const REVEAL_EDGE_PX = 60;
-
-/** How far to scroll the window, for `scrollBy`, so an opened marker's popover of
- * `height` opens under its line: 0 when it has the room already. */
-export function revealBy(marker: Box, height: number, viewHeight: number): number {
-  const short = marker.top + marker.height + GAP_PX + height > viewHeight || marker.top < REVEAL_EDGE_PX;
-  return short ? Math.round(marker.top - REVEAL_TOP_PX) : 0;
-}
+// --- a popover's width ---------------------------------------------------------------------
 
 /** A popover's width: 560 px for a question or a decision, 460 px otherwise. */
 export const POP_WIDTH = 460;

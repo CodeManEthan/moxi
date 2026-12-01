@@ -12,10 +12,14 @@ session ready, a turn started, steered or ended, naming each delivery it took by
 caller's `ref`, and the session gone. A delivery can name the module that asked and the
 names its text speaks for, and its end carries the turn's final text. A caller can also
 read the session's subagents, teammates and Codex background terminals; the list says
-`complete` false when turns could not read it whole. A holder can be asked at each Stop
-before the turn ends, and a registered module can add context at a session's start or at
-a prompt. A prompt says whether the person typed it, which delivery it is when turns
-handed it in, and whether it opens a turn or joins one already running.
+`complete` false when turns could not read it whole. On Claude Code a subagent listed
+`waiting` that has sat an hour with nothing it owns writing reads `idle`. The judgment
+reads the session's transcript, which turns keeps across a plugin reload and otherwise
+finds by session id, and the list says `judged` false when it had none to read. A holder
+can be asked at each Stop before the turn ends, and a registered module can add context
+at a session's start or at a prompt. A prompt says whether the person typed it, which
+delivery it is when turns handed it in, and whether it opens a turn or joins one already
+running.
 
 A caller can also fork a Claude Code session's main loop: `fork` starts an agent that
 holds the conversation so far and runs a task beside the main loop's turns, and
@@ -40,15 +44,16 @@ launches, in its caller or as a process of its own (the internal entry
 `moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
 of its conversation, live or not); OpenCode sessions run under a host that is
-experimental: no real run has confirmed it yet. A headless Claude Code session, one nobody
-sits in, runs under a host of its own too (the internal entry `moxi-turns-claude-host`,
-which comms' Claude wrapper execs): each delivered turn is one `claude -p` run on the
-session, its text written on the run's stdin, and mail that comes while a background
-subagent or monitor holds a run goes into that run as its next turn.
+experimental: no real run has confirmed it yet.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
-[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.10/packages/turns/contracts/socket-protocol.md).
+[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.12/packages/turns/contracts/socket-protocol.md).
+`moxi_turns.find` and `moxi_turns.wait_ready` each take one lookup: `session_id` names a
+session, `pid` walks up from a process to the nearest harness, and `harness_pid` matches
+only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
+the nearest harness strictly below a launcher process. `wait_ready` then waits for that
+session's ready event up to `timeout_s`.
 
 ## Install
 
@@ -62,7 +67,10 @@ extra. The setup copies the Claude plugin's folder into turns' data directory, w
 the plugin's `endpoint.json` into that copy, and installs both Claude Code plugins from
 it at user scope with `claude plugin`. It writes nothing into turns' package. When
 `claude` is not on PATH the setup skips that step with one line and the install still
-succeeds; run `moxi install turns` again once Claude Code is installed. An older user-scope
+succeeds, and `moxi doctor turns` reads the Claude plugin, placed copy and
+`endpoint.json` rows `off`, "not installed", with no warning, also when a copy is left
+from before, and names no guard running on Claude Code. Run `moxi install turns` again
+once Claude Code is installed. An older user-scope
 install made from the package's own folder is moved to the copy. `moxi uninstall turns`
 removes the marketplace and the copy.
 
@@ -76,8 +84,11 @@ install with no setup run, and many can start at once.
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
-three, each off until you turn it on. `moxi install turns` asks about each; afterwards set
-its switch, for example `moxi config set turns guards.removal true`:
+three, each off until you turn it on. `moxi install turns` asks about each at a terminal,
+suggesting the removal guard on (`[Y/n]`, so pressing Enter turns it on) and the
+no-nested-agents guard and question mode off (`[y/N]`); with no one at the keyboard it
+asks nothing and each stays off. Afterwards set its switch, for example `moxi config set turns guards.removal
+true`:
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
   shell command that Claude Code's own dangerous-removal check would stop for your
@@ -87,17 +98,36 @@ its switch, for example `moxi config set turns guards.removal true`:
   (`<<'EOF'`) fed to `cat`, `tee`, `python3 -` or `node -`, so file content can go there.
   Claude Code's other removal stops (your working directory or a directory above it, a
   path it can't read, a shell's `-c` script) can be refused by a guard of your own at the
-  ask step, below.
+  ask step, below. The same rule covers Codex's shell call (`Bash`) and OpenCode's
+  (`bash` on OpenCode 1, `shell` on OpenCode 2). Neither has an approval stop, so there the reason says why the command is
+  still refused: with nobody watching, a `*` after a change of folder can delete files in
+  a folder nobody checked.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
-  (Claude Code's `Agent` and `Task`, Codex's `spawn_agent`), and tells it to report to
-  its parent instead.
+  (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex
+  0.153.0's hook gives a spawn, and `spawn_agent`; OpenCode's `task`, `subagent` on OpenCode 2, from a child
+  session), and tells it to report to its parent instead.
 - **Question mode** (`turns.question-mode`, switch `guards.question_mode`): lets Claude
   Code's `AskUserQuestion` run only in a turn where you typed something that mentions a
   question, and never from a subagent. A prompt that asks to go through open questions
   gets a one-line reminder of this. Until the session's endpoint has sent its guards,
   Claude Code's runner can't tell whether question mode is on, so it refuses every
   `AskUserQuestion` call and tells the agent to ask in prose.
+
+- **The tool-list guard** (`turns.tool-list`, no switch): on only in a session whose
+  launch stamped a tool list in `MOXI_TURNS_TOOLS`, such as a launcher preset with
+  `tool_limit`. A tool list is written once, in one form: `read`, `search`, `edit` and
+  `command:<words>`. turns keeps the map from each entry to each harness's calls
+  (`moxi_turns.tool_map`): on Claude Code `read` admits `Read`, `search` `Grep` and
+  `Glob`, `edit` `Write`, `Edit` and `NotebookEdit` inside the session's starting folder,
+  and every list `TodoWrite`. A shell call is admitted only when it reads whole as a
+  plain pipeline (no redirection, substitution, chaining, comment or background, only
+  `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
+  `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
+  those words. Every other call is refused with `not in this session's tool list:
+  <tool>`. It fails closed: a broken judge refuses, and a stamped session whose guard
+  table lacks it refuses every call. Codex's column is written but not yet live, so a
+  tool list on Codex is refused at launch.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
@@ -120,7 +150,7 @@ environment, so a guard on only in certain sessions reads off there.
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
 its order. Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one
-`write` entry; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
+`write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
 call names it, not joined with its working directory, and any other call gives none.
 
@@ -138,14 +168,30 @@ then it runs when Claude Code is about to ask you to approve a call, and it can 
 that ask (Claude Code denies the call and the agent reads why) but never approve one.
 Only Claude Code has an ask step.
 
-Each time a Claude Code session's endpoint hands its runner the guard table, it records
-which guards the table held in `guards-seen.json` under turns' state directory: whether
-the removal guard was in it, whether the no-nested-agents guard was, and whether any guard
-runs at the ask step. The record holds no guard's text, and the last session to load a
-table writes it, except while turns' config doesn't read: that table is empty for want of
-the list, so the record before it stands. A launch names its path to the runner in `MOXI_TURNS_GUARDS_SEEN`; a
-user-scope install finds it through `guards_seen` in the plugin's `endpoint.json`, which
-`moxi install turns` writes.
+Each time a Claude Code session's endpoint hands its runner the guard table, and each time
+a Codex host loads its guards, it records what is configured on in `guards-seen.json` under
+turns' state directory: whether the removal guard is on, whether the no-nested-agents guard
+is, and whether a guard that is on runs at the ask step. It records what you turned on, not
+what loaded: a guard that is on but didn't load still counts as on, and when turns' own
+guards don't load, their switches in turns' config say which are on. Where it can't tell
+(the guard's switch doesn't read, a guard that is on didn't load so its step is unknown,
+or the guard loader itself failed), the record keeps its last value, on when there is none;
+only turning a guard off writes it off. Nothing is written while turns' config doesn't read, so the record before it
+stands. The record holds no guard's text. A launch names its path to the runner in
+`MOXI_TURNS_GUARDS_SEEN`; a user-scope install finds it through `guards_seen` in the
+plugin's `endpoint.json`, which `moxi install turns` writes.
+
+A guard of three, removal, no-nested-agents and any guard at the ask step, that is on but
+can't check a call never lets it through: a judge of theirs that doesn't import refuses the
+calls it covers, whatever its `on_error`.
+
+A Codex session under turns' host is judged by the host. When removal or no-nested-agents
+is on but didn't load, or turns' config doesn't read (the record then says what is on),
+the host refuses what that guard covers without it, with a reason that says the guard
+table or the guard didn't load and what to do. The host's hook covers those calls even
+when nothing loaded. A host with no window, where nobody watches, refuses a call those
+guards cover when a judge doesn't answer in time, or when the host itself can't answer;
+a host with a window follows each guard's `on_error`, as before.
 
 Until the endpoint has sent a session its first table, Claude Code's runner can't ask any
 guard, so it refuses at once what those guards could have refused, and says the guard table
@@ -158,9 +204,143 @@ didn't load and what to do:
   the record says an ask-step guard was on: nobody is there to answer it.
 
 With no usable record (none yet, or one it can't read) it refuses all three. Question
-mode's refusal of `AskUserQuestion` before a table holds whatever the record says. Once a
-table has come, even an empty one, only the table decides, and a headless session is
-refused none of this.
+mode's refusal of `AskUserQuestion` before a table holds whatever the record says. A table
+the endpoint made while turns' config didn't read counts as none for these three, until a
+table made from a config that reads comes. Once such a table has come, even an empty one,
+the table decides, except where a guard that is on didn't load: the runner then refuses
+what that guard covers by the same rules and reasons.
+
+A Claude Code run nobody attends (`claude -p`, a scheduled job, an Agent SDK run: Claude
+Code says the session isn't interactive) is guarded too. The runner starts the endpoint
+with `--guards-only`, which loads the guards that are on, sends the table and answers the
+runner's guard questions, and does nothing else: no other module hears of the session, it
+gets no start context, and no caller can find it. With nobody watching, question mode is
+left out, and the removal, no-nested-agents and ask-step guards refuse a call when they
+can't check it in time. Such a run's first call often comes at once, so a call the rules
+above would refuse waits up to 2 s for the endpoint's table before it is refused. A guard
+turned on during the run reaches the next run. An Agent SDK run is guarded only where its
+Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an older
+Claude Code (2.1.211 doesn't) loads none, unless the caller points its `cli_path` at a
+newer one.
+
+`moxi-turns-ping --guards-only --harness codex` (or `opencode`) judges one tool call with
+no host, for a Codex or OpenCode run nobody watches. It reads the hook's call on stdin
+(Codex's `PreToolUse` fields: `tool_name`, `tool_input`, `agent_id` for a subagent,
+`session_id`, `cwd`), loads the guards that are on in its own process, unwatched as above,
+and prints the answer: for Codex its `PreToolUse` refusal, or the guards' lines as context,
+or nothing when the call runs; for OpenCode one line, `{"deny": reason}` or `{}`. A guard
+that is on but didn't load, or a config that doesn't read, refuses by the stand-ins and
+the record, as the Codex host does. It answers within `--wait-s` seconds (8 by default):
+a call one of those guards covers that it couldn't judge by then is refused, and any
+other runs. It writes the record when what is on changed.
+
+`moxi install turns` places that ping as a hook in your own Codex config, so every Codex
+run on the machine is guarded, one typed by hand and `codex exec` included. It does this
+only when Codex is installed (`codex` on PATH, or the program `codex.program` names);
+without it the setup skips this step with one line, makes no Codex folder, and `moxi
+doctor turns` reads the row `off`, "not installed", and names no guard running on Codex.
+Run `moxi install turns` again once Codex is installed. A hook left from before while
+Codex is gone also reads `off`, and `moxi uninstall turns` takes it out either way. It writes one `PreToolUse` group into
+`CODEX_HOME` (else `~/.codex`): into `hooks.json`, or into `config.toml`'s `[hooks]`
+table when your hooks are there, after your own groups. The hook's command is written
+for the shell Codex runs hooks through: PowerShell on Windows, and your account's login
+shell on Linux and macOS (bash, zsh or sh, or PowerShell). A word that shell can't carry
+intact, such as a `%` under cmd or a `"` under PowerShell, makes `moxi install turns`
+refuse to write the hook and name the word. Codex
+runs a user hook only while `config.toml` holds its trust entry, so turns writes that
+too, and leaves the rest of the file as it is. Its matcher names the Codex patterns of
+every available guard, on or off: each shell command and subagent spawn, and each tool a
+guard of your own names, starts one short judge process, about 0.2 s on Linux and more
+on Windows. A guard you turn on reaches a running session at its next such call; a guard
+file added later, after the next `moxi install turns`. Your own hooks keep their trust
+through install, rewrite and `moxi uninstall turns`, which takes the hook and its trust
+out. In a session under turns' Codex host, the host judges the tools its launch routes to
+it and this hook the rest, so each call is judged once. Codex skips a hook it doesn't
+trust without a word, so `moxi doctor turns` asks Codex on every run whether it trusts
+turns' hook; when Codex can't be asked it reads the files and warns. A Codex hook that
+can't start lets the call run: Codex decides that, and turns can't change it. So `moxi
+doctor turns` runs the hook's command through that shell on every run (the "Codex hook
+runs" row), and `moxi install turns` runs it after writing the hook and exits 1 when the
+ping doesn't answer; the hook stays written. On Windows the doctor
+can't ask Codex yet (it reaches Codex's app-server by a Unix socket), so there the row
+reads the files and warns at best; the "Codex hook runs" row still runs the hook's
+command there. The row also fails when the ping the hook names is
+gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
+hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
+they are. Two Codex calls
+reach no hook: input typed into a shell already running, and code mode's `wait`.
+
+What the run check can't see. turns finds Codex's hook shell by Codex 0.170's own rule;
+a later Codex that picks the shell another way gets a command the check runs under the
+shell turns names, not the one Codex then uses. The check runs the hook in your Codex
+config only. The commands turns' Codex host passes for its own session are written by
+the same code, and its tests run that code's form for every shell kind.
+
+turns ships an OpenCode plugin, `opencode-plugin/moxi-turns-guards.js` in the package,
+that runs that ping on each OpenCode tool call before it runs and throws its refusal, so
+the call doesn't run, the model reads why and the run goes on. It names a call from a
+child session (a subagent's) by that session's id, so no-nested-agents can tell; a
+session whose parent can't be read counts as a child. It acts on the ping's first answer
+line without waiting for the ping to finish writing the record. When the ping doesn't
+answer within 10 s, exits without an answer or can't start, the plugin
+refuses a shell command with an `rm` word and a subagent's `task` or `subagent` call by the record of
+the last table, as the Claude Code runner does before its table, and lets every other call
+run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
+beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
+modules. It is one default export with the id `moxi.turns.guards`, which OpenCode 1 loads
+through its `server` and OpenCode 2 through its `setup`, so an OpenCode 2 run is guarded
+as an OpenCode 1 run is; turns' OpenCode host itself starts OpenCode 1 only.
+
+`moxi install turns` places that plugin and its settings file in your OpenCode plugin
+folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
+(`%USERPROFILE%\.config\opencode\plugins` on Windows), so every OpenCode run on the
+machine is guarded: one typed by hand, and the `opencode serve` turns' OpenCode host
+starts. It does this only when OpenCode is installed (`opencode` on PATH, else in
+OpenCode's installer folder); without it the setup skips this step with one line, makes
+no OpenCode folder, and `moxi doctor turns` reads the row `off`, "not installed", and
+names no guard running on OpenCode. Run
+`moxi install turns` again once OpenCode is installed. A plugin left from before while
+OpenCode is gone also reads `off`, and `moxi uninstall turns` takes it out either way.
+OpenCode's hook has no tool filter, so every tool call starts one short judge
+process, about 0.2 s on Linux and more on Windows. The ping loads the guards on at each
+call, so a guard you turn on reaches a running session at its next call. A run started
+with `--pure` (or `OPENCODE_PURE=1`) loads no plugin and is unguarded. `moxi uninstall
+turns` takes the two files out and leaves the folder and the files OpenCode writes into
+its config folder (`package.json`, `node_modules` and the rest). Where OpenCode is
+installed, `moxi doctor turns` names a plugin that is missing, or whose settings name a
+ping that isn't there. Its plugin row passes only when a short dry run of OpenCode
+reports the guard plugin active by its id `moxi.turns.guards`; a plugin OpenCode
+reports failed fails the row with OpenCode's reason, and when OpenCode can't be asked
+the row warns that activation is unconfirmed at best, never passes. On OpenCode 2,
+turns' guard plugin loads and refuses covered calls; turns' host doesn't run on
+OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
+
+## A child's report
+
+A launcher can start a session as a child of another, owing it one report, and stamps the
+child with `MOXI_TURNS_REPORT`: the parent's session id, the firing's invocation id, the
+grant of its sending name, the report's format, how many refusals its stop may take
+(`tries`) and its nothing-found text. The child's agent is told its duty at its start,
+and sends the report itself:
+
+    moxi turns report "Found: ..."
+    moxi turns report --file report.md
+
+The command hands the text to the session's own endpoint, which holds it for the check
+(`held for check`); nothing is sent yet. At each Stop the endpoint checks it: the fields
+it must hold (lines starting `<field>:`) and the references that must point to something
+real (`path`: a backticked path, relative to the child's folder; a module can register
+more kinds in `moxi.turns.reference_kinds`). A failing report refuses the stop with the
+reason, up to `tries` times; after that the stop goes through and the report fails,
+loudly. A passing one is announced to the parent's endpoint and, once it answers, posted
+through the report route a module registers in `moxi.turns.report_routes` (comms, for a
+session child), all before the stop goes through. A report that is exactly the
+nothing-found text is accepted and only logged.
+
+    moxi turns reports [SESSION] [--json]
+
+lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
+`undeliverable`, `late`, `parent-gone`), with the stops each took.
 
 ## Settings
 
@@ -174,6 +354,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   environment's `moxi-turns-endpoint`.
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
   milliseconds. Default 2000.
+- `report.flight_s`: the most a child's accepted report may take, once announced, to
+  reach the session that fired the child, in seconds. Default 10. Past it the report is
+  undeliverable and the firing ends so.
 - `listen.wait_ms`: how long an event waits for the registered listeners, in
   milliseconds. Default 2000. A module's prompt listener can ask for a longer wait on a
   prompt in the sessions it serves; that session's prompt then waits the longer bound,
@@ -184,11 +367,16 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes", "memory"]`; setting it replaces the whole list.
-  Add `turns` to the list to give each session its own id at every start, resume, clear
-  and compaction.
+  Default `["launcher", "comms", "notes", "memory", "fleet"]`; setting it replaces the
+  whole list. Add `turns` to the list to give each session its own id at every start,
+  resume, clear and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
-  harness's own ceiling. Default 0.
+  harness's own ceiling. Default 0. It is split equally over the entries that answered:
+  an entry with nothing to say for a session takes no room, and an answer shorter than
+  its share passes the rest to the answers after it. Since 0.2.9 a session that is cut
+  and has a silent entry shares its room evenly across the entries that answered, where
+  before the entry right after the silent one got the extra; a session where every answer
+  fits reads what it read before.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of
@@ -196,7 +384,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
 - `guards.max_wait_ms`: the most any guard may take on one tool call, in milliseconds.
   Default 3000.
 - `after_tool.wait_ms`: how long the after-tool listeners may take on one tool call,
-  together, in milliseconds. Default 300.
+  together, in milliseconds. Default 300. An answer later than that is dropped whole; the
+  event each listener gets says when that is (`deadline`, a `time.monotonic()` time), so
+  a listener can hold back what it would lose.
 - `prompt.own_origins`: the prompt origins that count as yours, which question mode and
   every prompt listener read (a `prompt` event's `own`). Default `["composer", "bridge"]`:
   `composer` is a prompt typed at this terminal, `bridge` one sent from the Claude apps
@@ -205,6 +395,27 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   then it carries no origin.
 - `question_mode.prose_words`: words that ask for prose: a prompt holding one gets no
   question-mode reminder. Default `["prose", "pros"]`.
+- `codex.program`: the Codex program turns' Codex host runs, read at each use: a name
+  looked up on PATH (with Windows' `PATHEXT`) or a full path. Empty (the default) means
+  `codex` on PATH. The host, its window, the rate-limit pull and `moxi doctor turns`'s
+  "Codex binary" row all run it; one that isn't there refuses the host's start with
+  "codex.program names VALUE, which is not a program here", and the row fails with the
+  same words. The launcher's own Codex rows run the command its harness file names.
+  On Windows the named program is the one that runs. npm's shim is recognized only by
+  the command it runs, never by words in a comment: turns reads the `.cmd` command
+  lines, skips `rem` and `::` comments, and matches npm's invocation of node on the
+  `@openai/codex` package's `bin/codex.js` entry. That shim starts as the native
+  executable the installed package puts on disk. Turns reads
+  `vendor/<target-triple>/codex-package.json`'s `entrypoint` when that path stays
+  inside the triple directory, then `vendor/<target-triple>/bin/codex.exe`, then the
+  older `vendor/<target-triple>/codex/codex.exe`. A shim whose package has none of
+  those refuses to start. Any other `.cmd` program starts as named, through
+  `cmd.exe /d /s /c` and one command string turns builds, each argument in double
+  quotes with a quote inside an argument doubled, the same string on every launch. A
+  `.exe` starts directly.
+- `codex.ready_wait_s`: how long the Codex window waits for its thread to be ready, in
+  seconds, read at each wait; its waiting line names it. Default 180. A value below 1 is
+  read as 1, and `moxi doctor turns` warns of it.
 
 `hold.wait_ms` is retired: a file that still sets it is told to set
 `stop_handler.wait_ms` instead. `question_mode.origins` is renamed: a file that still sets
@@ -268,7 +479,7 @@ the panel.
   the page server reads every session again within 30 s.
 - **Reading.** The list follows the shell's push channel as sessions start, turn and end,
   is read again when the tab is shown, and is redrawn once a minute for its day words.
-  A Claude Code run with no window (headless) spawns no endpoint and is not listed.
+  A Claude Code run with no window (headless) has no caller socket and is not listed.
 
 ### The sessions route
 
@@ -318,23 +529,24 @@ the other modules give them.
 ## Requirements
 
 - Linux and Python 3.12 or later.
-- `moxi`, Moxi's core, 0.1.6 or later.
+- `moxi`, Moxi's core, 0.1.12 or later.
 - The `ui` extra adds `moxi-ui`, the browser UI shell, for the panel.
-- The `codex` extra adds `websockets`, which the Codex host needs; it also needs `codex`
-  on PATH. The host's entry is installed either way; `turns.codex_host_available()` says
+- The `codex` extra adds `websockets`, which the Codex host needs; it also needs the
+  Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is installed either way; `turns.codex_host_available()` says
   whether the extra is there.
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version
   and warns on any other.
-- Headless Claude Code sessions (`moxi-turns-claude-host`) need Claude Code 2.1.332 or
-  later, the first that reports each message's turn (`command_lifecycle`), and a turns
-  whose Claude runner guards a run nobody attends; the host refuses to start otherwise.
-  `turns.claude_host_refusal(argv)` says whether the host would take a line's flags.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
-- OpenCode sessions (experimental) need `opencode` on PATH or in `~/.opencode/bin`.
+- OpenCode sessions (experimental) need OpenCode 1.x, on PATH or in
+  `~/.opencode/bin`; turns is measured on OpenCode 1.18 to 1.19. turns' OpenCode
+  plugin loads on OpenCode 1.x and 2.x: on OpenCode 2 it loads and refuses covered
+  calls, but turns' host doesn't run on OpenCode 2 yet. `moxi doctor turns` reads the
+  installed version: its OpenCode row fails on 2 or later and warns when the version
+  can't be read. To install a 1.x: `npm install -g opencode-ai@1`.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.10/packages/turns/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.12/packages/turns/LICENSE).

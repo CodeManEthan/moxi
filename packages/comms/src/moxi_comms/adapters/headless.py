@@ -211,7 +211,8 @@ class ExitWatch:
 
     The adapter calls the feeds from the events it watches and the reads it makes:
     `on_found()` once it has found the session, `on_brief_failed(why)` when turns refused
-    or lost the brief, `on_turn_started()`, `on_turn_ended(outcome, is_brief=...)`,
+    or lost the brief, `on_turn_started()`, `on_turn_ended(outcome, error=,
+    is_brief=...)`,
     `note_mail(handed=, waiting=)` (the daemon's `agents` answer, after a `look`),
     `note_cache_kind(kind)` (the daemon's `session` read), and `note_shells(busy=)` (the
     session's busy count, None when its list is not complete). It asks `wants_mail_read()`,
@@ -244,6 +245,8 @@ class ExitWatch:
         self.brief_refused: str | None = None
         #: The brief turn's outcome, once it has ended.
         self.brief_outcome: str | None = None
+        #: The harness's error for the brief turn, where it supplied one.
+        self.brief_error: str | None = None
         self.turn_running = False
         self.last_turn_end: float | None = None
         #: The daemon's last mail read since the last turn's end: (at, handed, waiting).
@@ -281,7 +284,8 @@ class ExitWatch:
         self.cache_kind = None
         self.unknown_since = None
 
-    def on_turn_ended(self, outcome: str, *, is_brief: bool = False) -> None:
+    def on_turn_ended(self, outcome: str, *, error: str | None = None,
+                      is_brief: bool = False) -> None:
         self.turn_running = False
         self.last_turn_end = self.clock()
         self.mail = None
@@ -289,6 +293,7 @@ class ExitWatch:
         self.unknown_since = None
         if is_brief and self.brief_outcome is None:
             self.brief_outcome = outcome
+            self.brief_error = error
 
     def note_mail(self, *, handed: int, waiting: int) -> None:
         self.waiting = waiting
@@ -406,7 +411,7 @@ class ExitWatch:
         if self.brief_refused is not None:
             return f"the brief was not taken ({self.brief_refused})"
         if self.brief_outcome is not None:
-            return f"the brief's turn ended {self.brief_outcome}"
+            return self.brief_error or f"the brief's turn ended {self.brief_outcome}"
         if self.found:
             return f"the brief's turn did not start within {self.ready_wait_s:g}s"
         return f"not ready within {self.ready_wait_s:g}s"
@@ -567,6 +572,9 @@ class HeadlessEnding:
                 return True
             self.ended_cause = cause
             why = self.exit_watch.why(cause)
+        record = getattr(self, "_record_turn_result", None)
+        if cause == BRIEF_FAILED and record is not None:
+            record("error", why, phase="brief", brief_completed=False)
         waiting = self._read_mail(look=False)
         if waiting is None:
             waiting = self.exit_watch.waiting

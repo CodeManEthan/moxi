@@ -8,16 +8,30 @@ so a lander killed anywhere is finished by the next one. The lander's records na
 **Take** (`take`): every urgent member that waits, in join order, and no other; else,
 unless the queue is paused, every member that waits, in join order.
 
-**Build** the candidate on a local branch `queue-<M12>-<n>` (`BRANCH_PREFIX`) from the
-target's head `M`, in the lander's own worktree `<worktree_dir>/<repo>/.queue`
+**Build** the candidate on a local branch `queue-<B12>-<n>` (`BRANCH_PREFIX`) from its
+base `B`, in the lander's own worktree `<worktree_dir>/<repo>/.queue`
 (`place_of`), merging each member's joined tip `T` in turn with `git merge --no-ff` and
 the finish's message, so each merge runs the repo's commit hooks. A member whose round
 or build has ended, or whose branch moved off `T`, is recorded `left`. A member that
 conflicts is ejected with the member before it whose change it conflicts with (or the
 target, when none is), and one a hook refuses is ejected with the hook's output; either
-merge is aborted and the rest go on. Members are batched only with members of the same
-target. The batch is recorded `batch` (state `built`) with its candidate, and each
-member's round log gets `queue.batch`.
+merge is aborted and the rest go on. `B` is the target's head for an ordinary batch,
+or the newest running batch's candidate when the project has an open
+`batches_at_once` slot. A stacked batch records that lower batch as `on`. Members are
+batched only with members of the same target. No batch stacks on a split half or on a
+batch with a red, cancelled or absent read. The batch is recorded `batch` (state
+`built`) with its candidate, and each member's round log gets `queue.batch`.
+
+In a repo with `generated_files`, a merge whose every unmerged path is generated is
+rebuilt (`rebuilding.rebuild`): the commands remake the generated files on the merged
+sources and the merge is committed with them, and its `queue.batch` names every path the
+rebuild staged as `rebuilt`. A later member's rebuild runs on the candidate with the
+earlier members in it. A rebuild that fails gives the conflict's outcome: the merge is
+aborted, the worktree cleaned of what git doesn't ignore (`git clean -fdq`), and the
+member ejected for the conflict, the reason naming the failure and the record holding the
+failing step's output. Before the worktree is reset for a batch, every process a killed
+lander's rebuild left there is ended (`rebuilding.end_leftovers`); one that can't be
+ended holds the build until a later pass, which says so.
 
 **Check**: push the candidate to the ref the repo's `ci.ref` gives the branch (the
 branch's own name with no `ref`), so each batch has a ref of its own and the ref carries
@@ -25,7 +39,9 @@ a local branch of the same name. A push the publishing scan refuses ejects each 
 whose joined tip or changed path the refusal names, and the batch ends to be rebuilt
 without them. A refusal that names none (the scan's own, the network, a ruleset) is
 tried again at the next pass, and a second pauses the queue with it as the reason. Then
-`ci.local` runs at the candidate; a failure there counts as a red job `local`. A batch
+`ci.local` runs at the candidate, holding a place of the machine's check lock like a
+check's run, its ticket ahead of every check's in line (`queue_ci.QueueCi.local`); a
+failure there counts as a red job `local`. A batch
 pushed with no local run recorded (a lander killed during it) has it run at the next
 pass, before its CI is read, so nothing lands without it. A repo with no `ci` setting
 has no CI to read a candidate by: the queue pauses, saying so.
@@ -48,13 +64,15 @@ the batch's id. Read again: the target is still at `M`; each member is still in 
 batch at its joined tip, its round and build open, and passes every finish gate but the
 check (3), the drift (5) and the target (6) at `T`. Drift was read at join against `J`,
 and `J` does not move. The checkout that has the target is clean and at `M`. If the
-target moved, the batch ends and is rebuilt on it, with a new run. If a member fails,
+target moved and the batch is not carried (**Carry**), the batch ends and is rebuilt
+on it, with a new run. If a member fails,
 it is recorded `left` with the gate, and the batch ends and is rebuilt without it. If
 the checkout is not clean, `waiting` is recorded once and the landing is tried again
-at the next pass. Otherwise the checkout is fast-forwarded to the candidate (`git merge
---ff-only`). Still under the lock, each member in batch order gets its check records at
+at the next pass. Otherwise the checkout is fast-forwarded to the candidate, or to
+the merge when the batch was carried (`git merge --ff-only`). Still under the lock,
+each member in batch order gets its check records at
 `T` naming the candidate (`ci.read` and, where `ci.local` ran, `check.ran` under
-`check.local`) and is finished by `finishing.finish_member`. Then the lock is released,
+`check.local`, naming the check lock's place the run held) and is finished by `finishing.finish_member`. Then the lock is released,
 each member is recorded `landed` at its own merge commit, and the batch ends. Every
 member the candidate holds lands at the tip it had there, whatever its queue state
 reads: one that left, or joined again at a new tip, after the fast-forward has its
@@ -64,6 +82,39 @@ build, finished at the old one, has the next pass record it `left`.
 A candidate found on the target already (a lander killed after the fast-forward) is
 landed from its member finishes on, with no re-read.
 
+A stacked batch lands only after every older batch ends. When the batch below lands by
+fast-forward, the stacked batch's base is then the target's head, so its green candidate
+lands by fast-forward with no new run. When the batch below lands carried, the stacked
+batch goes through **Carry** and reads that carry as main's change.
+
+**Carry** (`carry_and_land`). A green batch, not behind an older one, whose target
+moved off `M` to `H`, is merged onto `H` and landed with no new CI run when the
+repo's `ci` declares `reach` and the two changes are disjoint. The batch's reach runs
+once at the candidate `C`, with `{base}` `M`, and is recorded (`reach`) and reused.
+Main's change is the paths of `M..H` when `M` is an ancestor of `H`. When `M` is the
+candidate of a batch that landed carried at `K` and `K` is an ancestor of `H`, it is
+that carry's recorded paths and main reach joined with the paths of `K..H` and a
+reach at `H` whose `{base}` is `K`. Otherwise the target was rewritten and nothing is
+carried. The two changes are disjoint when main's change holds no shared path, the
+paths of `M..C` share none with it, and the two reaches share no package. A shared
+path matches a glob of `drift.shared_globs`. The carry does not apply `drift_ignore`.
+The path of a workflow `ci` names is shared too. The members are then merged, in
+order, onto `H` on the local branch `<branch>-carry`, by git's own merge and the
+finish's message. Any conflict, or a hook that refuses a merge, ends the carry. Where
+`ci.local` is declared it runs at
+the merge `K`, first in line for the check lock, with `tip` `K`, `base` `H` and
+`branch` the batch's branch, and must pass. One `carry` run records the attempt. The
+batch then lands as a green one does, with `H` and `K` in place of `M` and `C`: the
+re-read requires the target still at `H` (moved again, the next pass carries onto the
+new head and reuses the batch's reach), and the checkout is fast-forwarded to `K`.
+Each member's landing is its merge in `K`. A failed reach, a rewritten target, a
+shared or meeting path, a meeting package, a conflict, a hook or a local failure
+ends the batch `the target moved`, and the next pass builds it again. A red batch is
+never carried. With no `reach`, a moved target ends the batch as before. A lander
+killed after the `carry` event lands that `K` on the next pass when the target is
+still at its `onto` and `K` is in git; one killed after the fast-forward resumes the
+member finishes, as it does when `C` is already on the target.
+
 **Red** (`red`): a candidate whose CI reads red, or whose `ci.local` failed, has its
 failed jobs rerun once (`ci.local` run again for `local`); green then lands. Still red,
 its failures are listed (`failures.of_run`, the local job as `local`) and compared with
@@ -71,25 +122,56 @@ the target's own at `M` (`target_failures`), each with the job of the target's r
 stands for (`failures.is_own`): the target's full run at `M`, read once it
 has ended and, when red, after one rerun of its failed jobs, recorded `green` or `red`
 with its failures; and, when the candidate's `local` failed, `ci.local` run once at `M`.
-Until both are known the batch waits, recorded `waiting`; a target that moved off `M`
-meanwhile ends the batch, to be rebuilt on it. No failure the target lacks: the
-candidate lands, each member's `ci.read` naming the failures in `excused` and its
-`landed` event too. A new failure with one member ejects it as `CI red`, with the run
+A run of `M` already read is taken from the queue file, and nothing is pushed. Else, if
+the target moved off `M`, the batch ends, to be rebuilt on it, with nothing pushed;
+otherwise `M` is pushed to the target's `ci` ref for its full run (`push_head`), only
+now that the rerun stayed red, since a rerun that goes green would have spent a full run
+for nothing. Until both are known the batch waits, recorded `waiting` (naming `M` as
+given up when the lander pushes it no more: a run pushed there by hand is still read);
+a target that moved off `M` meanwhile ends the batch, to be rebuilt on it. No failure
+the target lacks: the candidate lands, each member's `ci.read` naming the failures in
+`excused` and its `landed` event too. A new failure with one member ejects it as `CI red`, with the run
 and the new failures. With two or more, the batch is split in two by join order
 (`failures.halves`): it ends naming the halves, and the next passes build each as a
 batch of its own on the target's head then, run side by side by this same rule.
 
-**Several batches** run only as the halves of a split. A pass advances each, oldest
-first, and a batch lands only when no older one still runs: so the earlier half lands
-first, and a later green half waits for it. A half whose target moved, or that lost a
-member at the re-read, ends naming its remaining members as one group, which the next
-pass rebuilds on the target's head then. Members that join meanwhile wait until no
-batch runs and no group waits to be built. While the queue is paused, a group with no
-urgent member is not built and keeps no urgent member waiting.
+A red stacked batch reruns and lists its failures, then waits while its batch below still
+runs. If the lower batch lands by fast-forward, `M` is the target and the red path above
+continues. If the lower batch lands carried, the red stacked batch ends because the
+target moved, with nothing pushed.
 
-When a batch ends, its ref is removed from the remote and its local branch deleted,
+**The target's full runs.** The lander pushes a head of the target to its `ci` ref for
+a full run in two cases only: a red batch needs the target's own failures at its `M`
+(above), or main is known red (the newest full run read on it is red) and the head is a
+landing never pushed, so the fix's landing gets a run whose green read ends the spell
+(`main_afterwards`). A green landing pushes nothing. One helper does every push
+(`push_head`), and pushes nothing while an older owed head's run still goes, since a
+newer push to the ref cancels it. An owed head, one pushed and neither read nor given
+up (`owed_heads`), is read each pass until its run ends; a push that shows no run
+`ABSENT_S` after it is pushed again once while its run is still wanted, else given up
+quietly; after a second push with no run it is given up and the director told. Each
+pass also reads the target's head with no push, so a full run there (pushed by hand, or
+a candidate's run of the full workflows) is read and starts or ends a red spell. Each
+run read is recorded `green` or `red` with the landings it covers, which with sparse
+reads can be several; the owner of a spell is the lead of the earliest covered landing
+with a lead, a likely owner, told every covered landing and its lead.
+
+**Several batches** may run as a stack, up to the project's `batches_at_once`, or as the
+halves of a split. A pass advances each oldest first, and a batch lands only when no
+older one still runs. A waiting member is stacked eagerly when the newest batch has
+been pushed and has no red, cancelled or absent reading. Split halves keep their
+side-by-side rule, do not count against the cap, and run alone: nothing stacks while a
+half or an unbuilt group remains. A half whose target moved, or that lost a member at
+the re-read, ends naming its remaining members as one group, which the next pass
+rebuilds on the target's head then. While the queue is paused, a group with no urgent
+member is not built and keeps no urgent member waiting.
+
+When a batch ends, its ref is removed from the remote, its local branch deleted,
+and the carry's branch `<branch>-carry` with it,
 and each member still in it, back to waiting in its place, gets `queue.requeued` in its
-round's log with the batch and why it ended.
+round's log with the batch and why it ended. Every batch stacked on one that ended
+without landing ends too, oldest first, with the lower batch's id and reason. The next
+pass completes that cascade after a killed lander.
 
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
@@ -100,7 +182,8 @@ it is no longer tried, unsent) goes to the project's director once, naming who i
 not reach and why. When a member
 ends, each member ejected for a conflict with it is told too, with what to do now: after
 a landing, merge the target and finish again; after an ejection or a leave, finish again
-as it is. A pause, and a
+as it is. In a repo with `generated_files`, each text that tells a builder to merge the
+target names `moxi rounds merge-target` to do it. A pause, and a
 wait on the target's checkout, go to the project's director (`director`), and "no
 director set" is recorded where none is. Each message is recorded once, as `told`, and
 one comms could not take is tried again at each pass for `telling.UNSENT_S`.
@@ -113,8 +196,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import (builds, checking, ci, finish_gates, finish_lock, finishing, folders,
-               leads, places, queue_ci, queue_file, queue_log, removal, telling, write)
+from . import (builds, check_line, checking, ci, drift, finish_gates, finish_lock, finishing,
+               folders, leads, places, queue_ci, queue_file, queue_log, rebuilding,
+               removal, telling, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -144,12 +228,23 @@ SPLIT_WHY = "split"
 #: with no member named, a read that failed, a red candidate's failures, and the
 #: failures it lands with as the target's own.
 PUSHED, LOCAL, READ, RERUN = "pushed", "local", queue_file.READ_KIND, "rerun"
+#: A batch's reach at its candidate, and one attempt to carry the batch onto a moved
+#: target.
+REACH, CARRY = "reach", "carry"
 PUSH_FAILED, READ_FAILED = "push failed", "read failed"
+#: A local check that kept its batch in place because the check line stalled.
+LOCAL_WAIT = "local wait"
 FAILURES, EXCUSED = "failures", "excused"
-#: A target's head whose pushes showed no run, no longer waited for.
+#: A target's head given up: no longer pushed, nor owed a read.
 GAVE_UP = "gave up"
+#: What a local run's event, and the `check.ran` written from it, say of the place of
+#: the machine's check lock the run held (`checking.lock_fields`).
+LOCK_FIELDS = ("check_lock", "available_mib", "need_mib")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
+#: Why a pushed head is given up quietly: its push showed no run and nothing still
+#: wants its run (`_Pass.needed`). A red batch that needs it later pushes it again.
+UNNEEDED_WHY = "no batch needs it"
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5
 #: The identity state comms reads for a name a running session holds.
@@ -216,9 +311,14 @@ class _Pass:
         self.ci = candidate_ci
         if self.ci is None and found is not None:
             self.ci = queue_ci.QueueCi(
-                found, local_log=queue_file.queue_dir(repo, env) / "local.log")
+                found, local_log=queue_file.queue_dir(repo, env) / "local.log",
+                at_once=checking.lock_setting(settings, "at_once"),
+                need_mib=checking.lock_setting(settings, "need_mib"), env=env,
+                say=lambda line: say(f"lander of {repo}: {line}"))
+        self.declared = found
         self.ref_template = None if found is None else found.ref
         self.has_local = found is not None and found.local is not None
+        self.batches_at_once = own.build_setting(settings, repo, "batches_at_once")
 
     # -- the pass ------------------------------------------------------------------------
 
@@ -237,27 +337,74 @@ class _Pass:
             self.main_afterwards()
 
     def batches(self, queue: queue_file.Queue) -> None:
-        """Advance each running batch, build each waiting group (while paused, only its
-        urgent members), and take new members when no batch ran and no group was
-        built."""
+        """Advance each running batch, cascade a batch whose lower batch did not land,
+        build each waiting group, and stack or take waiting members."""
         running = queue.running_batches()
         for batch in running:
             now = queue_file.read(self.repo, self.env)
             found = now.batch(batch.id)
             if found is not None and not found.ended:
+                if self.cascade(now, found):
+                    continue
                 self.advance(now, found)
         built = False
-        for source, members in queue_file.read(self.repo, self.env).regrouped():
+        groups = queue_file.read(self.repo, self.env).regrouped()
+        for source, members in groups:
             paused = queue_file.read(self.repo, self.env).paused
             members = [one for one in members if paused is None or one.urgent]
             if members:
                 self.build(queue_file.read(self.repo, self.env), members, source=source)
                 built = True
-        if running or built:
+        if built:
+            return
+        now = queue_file.read(self.repo, self.env)
+        still_running = now.running_batches()
+        if still_running:
+            if not groups:
+                self.stack(now, still_running)
+            return
+        if running:
+            return
+        members = take(now)
+        if members:
+            self.build(now, members)
+
+    def cascade(self, queue: queue_file.Queue, batch: queue_file.Batch) -> bool:
+        """End stacked `batch` when its batch below ended without landing."""
+        if batch.on is None:
+            return False
+        below = queue.batch(batch.on)
+        if below is None or not below.ended or below.why == LANDED_WHY:
+            return False
+        why = f"the batch below, {below.id}, ended: {below.why}"
+        self.end_batch(batch, why)
+        return True
+
+    def stack(self, queue: queue_file.Queue, running: list[queue_file.Batch]) -> None:
+        """Build one batch on the newest running candidate when the cap and the
+        running batches allow it."""
+        if len(running) >= self.batches_at_once or any(one.source for one in running):
+            return
+        below = running[-1]
+        if not self.stackable(below):
             return
         members = take(queue)
         if members:
-            self.build(queue, members)
+            self.build(queue, members, base=str(below.candidate), target=below.target,
+                       on=below.id)
+
+    def stackable(self, batch: queue_file.Batch) -> bool:
+        """Whether a new batch may be built on `batch` now."""
+        if batch.candidate is None or batch.target is None:
+            return False
+        if not any(one.get("kind") == PUSHED for one in batch.runs):
+            return False
+        stopped = {ci.RED, queue_ci.CANCELLED, ci.ABSENT}
+        if any(one.get("kind") == READ and one.get("reading") in stopped
+               for one in batch.runs):
+            return False
+        local = _newest(batch.runs, LOCAL)
+        return local is None or local.get("exit_code") in (None, 0)
 
     def read_member(self, member: queue_file.Member) -> tuple[write.Where, builds.Build]:
         """The member's round's place and its build; raises `_MemberGone` when the
@@ -279,11 +426,12 @@ class _Pass:
     # -- build ---------------------------------------------------------------------------
 
     def build(self, queue: queue_file.Queue, members: list[queue_file.Member], *,
-              source: tuple[str, int] | None = None) -> None:
-        """Build a batch of `members` on the target's head; `source` is the group of an
-        ended batch it is built from."""
+              source: tuple[str, int] | None = None, base: str | None = None,
+              target: str | None = None, on: str | None = None) -> None:
+        """Build a batch of `members` on the target's head, or on `base` when stacked
+        on batch `on`; `source` names an ended batch's group."""
         git = QueueGit(self.root)
-        target = None
+        wanted_target = target
         ready: list[tuple[queue_file.Member, builds.Build]] = []
         for member in members:
             try:
@@ -291,35 +439,55 @@ class _Pass:
             except _MemberGone as exc:
                 self.end_member(member, exc.kind, reason=exc.why)
                 continue
-            target = target or build.target
-            if build.target == target:
+            wanted_target = wanted_target or build.target
+            if build.target == wanted_target:
                 ready.append((member, build))
         if not ready:
             return
-        main = git.branch(str(target))
+        main = base or git.branch(str(wanted_target))
         if main is None:
-            self.say(f"lander of {self.repo}: the target {target} is not a branch")
+            self.say(f"lander of {self.repo}: the target {wanted_target} is not a branch")
             return
         n = max((one.n for one in queue.batches), default=0) + 1
         batch_id = f"{main[:12]}-{n}"
         branch = BRANCH_PREFIX + batch_id
-        self.ready_place(branch, main)
+        if not self.ready_place(branch, main):
+            return
         there = QueueGit(self.place)
+        generated_files = own.generated_files(self.settings, self.repo)
         merged: list[tuple[queue_file.Member, builds.Build]] = []
+        rebuilt: dict[str, tuple[str, ...]] = {}
         for member, build in ready:
-            code, output = there.merge(member.tip, f"Merge branch '{build.branch}'")
+            message = f"Merge branch '{build.branch}'"
+            code, output = there.merge(member.tip, message)
             if code == 0:
                 merged.append((member, build))
                 continue
             conflicts = there.conflict_paths()
+            failed = None
+            if conflicts and generated_files is not None and there.merging():
+                done = rebuilding.rebuild(self.place, generated_files, message)
+                if done.ok:
+                    merged.append((member, build))
+                    if done.staged:
+                        rebuilt[member.line] = done.staged
+                    continue
+                if done.state == rebuilding.FAILED:
+                    failed = done
             if there.merging():
                 there.abort()
+            if failed is not None:
+                # Nothing the failed commands wrote may be staged into the next merge.
+                there.run_git("clean", "-fdq")
             if conflicts:
-                blocker = self.blocker(conflicts, merged, main, str(target))
+                blocker = self.blocker(conflicts, merged, main, str(wanted_target), on=on)
                 self.end_member(member, queue_file.EJECTED, reason=(
-                    f"conflict with {blocker}: once that has landed or left, merge "
-                    f"{target} into the branch, run moxi rounds check, make any drift "
-                    "re-check owed, and finish again"), blocker=blocker)
+                    f"conflict with {blocker}: once that has landed or left, "
+                    f"{self.merge_line(str(wanted_target))}, run moxi rounds check, make any "
+                    "drift re-check owed, and finish again"
+                    + ("" if failed is None else
+                       f"; the rebuild of the generated files failed: {failed.failure}")),
+                    blocker=blocker, output=None if failed is None else failed.output)
             else:
                 self.end_member(member, queue_file.EJECTED,
                                 reason="a commit hook refused its merge", output=output)
@@ -329,42 +497,81 @@ class _Pass:
         candidate = there.head()
         queue_file.append(self.repo, {
             "event": queue_file.BATCH, "state": queue_file.BUILT, "id": batch_id, "n": n,
-            "main": main, "branch": branch, "candidate": candidate, "target": str(target),
+            "main": main, "branch": branch, "candidate": candidate,
+            "target": str(wanted_target),
             "members": [{"round": one.name, "stage": one.stage, "tip": one.tip}
                         for one, _build in merged],
-            **({} if source is None else {"source": list(source)})}, self.env)
+            **({} if source is None else {"source": list(source)}),
+            **({} if on is None else {"on": on})}, self.env)
         for member, _build in merged:
+            paths = rebuilt.get(member.line)
             self.mirror(member.name, member.stage, queue_log.BATCHED,
                         {"tip": member.tip, "batch": batch_id, "main": main,
-                         "candidate": candidate})
+                         "candidate": candidate,
+                         **({"rebuilt": list(paths)} if paths else {})})
         self.say(f"lander of {self.repo}: batch {batch_id} built with "
                  f"{len(merged)} member(s)")
         batch = queue_file.read(self.repo, self.env).batch(batch_id)
         if batch is not None:
             self.check(batch)
 
-    def ready_place(self, branch: str, main: str) -> None:
+    def ready_place(self, branch: str, main: str, *, action: str = "built") -> bool:
         """The lander's worktree, made when missing, on a new branch `branch` at
-        `main`, holding nothing else."""
+        `main`, holding nothing else; False, with nothing done there, while a process of
+        an earlier rebuild there can't be ended."""
         git = QueueGit(self.root)
         if places.worktree_git_dir(self.place) is None:
             git.run_git("worktree", "prune")
             self.place.parent.mkdir(parents=True, exist_ok=True)
             git.run_git("worktree", "add", "--quiet", "--detach", str(self.place), main)
+        left = rebuilding.end_leftovers(self.place)
+        if left:
+            self.say_leftovers(left, action)
+            return False
         there = QueueGit(self.place)
         if there.merging():
             there.abort()
         there.run_git("checkout", "--quiet", "--force", "-B", branch, main)
         there.run_git("clean", "-fdq")
+        return True
 
-    def blocker(self, conflicts: frozenset[str], merged, main: str, target: str) -> str:
-        """The member merged before whose change a conflict on `conflicts` meets, by its
-        round and stage; the target when none changed those paths."""
+    def say_leftovers(self, left: list[int], action: str) -> None:
+        """Say that the processes in `left` leave the batch for `action` next pass."""
+        self.say(f"lander of {self.repo}: {rebuilding.leftovers_line(left)}; the "
+                 f"batch is {action} at the next pass")
+
+    def merge_line(self, target: str) -> str:
+        """How a builder is told to merge `target` into the branch."""
+        has_generated_files = own.generated_files(self.settings, self.repo) is not None
+        way = rebuilding.merge_way(target, has_generated_files=has_generated_files)
+        return (f"merge {target} into the branch ({way})" if has_generated_files
+                else f"merge {target} into the branch")
+
+    def blocker(self, conflicts: frozenset[str], merged, main: str, target: str, *,
+                on: str | None = None) -> str:
+        """The newest member below the refused merge whose own change meets
+        `conflicts`; the target when none does."""
         git = QueueGit(self.root)
         for member, _build in reversed(merged):
-            if git.changed_paths(main, member.tip) & conflicts:
+            if self.member_paths(git, main, member.tip) & conflicts:
                 return f"{member.name} {member.stage}"
+        queue = queue_file.read(self.repo, self.env)
+        below_id = on
+        while below_id is not None:
+            below = queue.batch(below_id)
+            if below is None:
+                break
+            for name, stage, tip in reversed(below.members):
+                if self.member_paths(git, below.main, tip) & conflicts:
+                    return f"{name} {stage}"
+            below_id = below.on
         return target
+
+    @staticmethod
+    def member_paths(git: QueueGit, base: str, tip: str) -> frozenset[str]:
+        """One member's paths from its one merge base with `base`."""
+        bases = git.merge_bases(base, tip)
+        return git.changed_paths(bases[0], tip) if len(bases) == 1 else frozenset()
 
     # -- check ---------------------------------------------------------------------------
 
@@ -392,7 +599,8 @@ class _Pass:
 
     def run_local(self, batch: queue_file.Batch, commit: str, *,
                   head: bool = False) -> dict | None:
-        """Run `ci.local` at `commit` in the lander's worktree and record it: as the
+        """Run `ci.local` at `commit` in the lander's worktree, holding a place of the
+        machine's check lock first in line, and record it with the place it held: as the
         batch's, or, with `head`, as the target's at `commit`. The event; None when
         there is no local run."""
         if QueueGit(self.place).head() != commit:
@@ -401,17 +609,28 @@ class _Pass:
         values = {"round": f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,
                   "root": str(self.root), "branch": target if head else batch.branch,
                   "tip": commit, "into": target, "base": batch.main}
-        local = self.ci.local(self.place, values)
+        local = self.attempt_local(batch, values)
         if local is None:
             return None
         fields = {"kind": LOCAL, "argv": list(local.argv), "exit_code": local.exit_code,
-                  "duration_s": local.duration_s, "output": local.output}
+                  "duration_s": local.duration_s, "output": local.output, **local.held}
         if head:
             return queue_file.append(self.repo, {"event": queue_file.RUN, "head": commit,
                                                  **fields}, self.env)
         self.run_event(batch, LOCAL, **{key: value for key, value in fields.items()
                                         if key != "kind"})
         return batch.run
+
+    def attempt_local(self, batch: queue_file.Batch, values: dict) -> queue_ci.Local | None:
+        """Run local CI, or record a stalled check-line refusal and leave the batch for
+        the next lander pass."""
+        try:
+            return self.ci.local(self.place, values)
+        except check_line.NotFree as exc:
+            self.run_event(batch, LOCAL_WAIT, commit=values.get("tip"), reason=exc.words)
+            self.say(f"lander of {self.repo}: batch {batch.id}: local CI {exc.words}; "
+                     "trying again at the next pass")
+            return None
 
     def names(self, said: str, member: tuple[str, str, str],
               batch: queue_file.Batch) -> bool:
@@ -432,15 +651,17 @@ class _Pass:
             return
         target = self.target_of(batch)
         head = None if target is None else git.branch(target)
-        if head is not None and head != batch.main and git.present([batch.candidate]) \
-                and git.is_ancestor(batch.candidate, head):
-            self.land(batch, target=str(target), resumed=True)
-            return
+        if head is not None and head != batch.main:
+            found = self.on_target(batch, head)
+            if found is not None:
+                self.land(batch, target=str(target), resumed=True, **found)
+                return
         if not any(one.get("kind") == PUSHED for one in batch.runs):
             self.check(batch)
             return
         if self.has_local and _newest(batch.runs, LOCAL) is None:
-            self.run_local(batch, str(batch.candidate))
+            if self.run_local(batch, str(batch.candidate)) is None:
+                return
         try:
             read = self.ci.read(self.place, batch.candidate)
         except ci.ReadFailed as exc:
@@ -480,8 +701,13 @@ class _Pass:
         if target is None:
             return
         if word == ci.GREEN and not local_red:
-            if not self.behind(batch):
-                self.land(batch, target=target)
+            if self.behind(batch):
+                return
+            if head is None or head == batch.main or self.declared is None \
+                    or self.declared.reach is None:
+                self.land(batch, target=str(target))
+                return
+            self.carry_and_land(batch, str(target), head)
             return
         try:
             self.red(batch, read, target=target, local_red=local_red)
@@ -530,13 +756,18 @@ class _Pass:
     def red(self, batch: queue_file.Batch, read: queue_ci.Read, *, target: str,
             local_red: bool) -> None:
         """The next step for a red candidate: rerun it once, list its failures, compare
-        them with the target's at `M`, and land it, eject its member, or split it."""
+        them with the target's at `M`, and land it, eject its member, or split it. `M`
+        is pushed for a full run only once the rerun stays red and only while the
+        target is still at `M`; a target that moved before `M`'s run is read ends the
+        batch, to be rebuilt on it, with nothing pushed. A batch whose `M` has its full
+        run read compares with it whether or not the target moved since."""
         ci_red = read.word == ci.RED
         rerun = _newest(batch.runs, RERUN, why=RED_WHY)
         if rerun is None:
             said = self.ci.rerun(self.place, read.runs, failed=True) if ci_red else None
             if local_red:
-                self.run_local(batch, str(batch.candidate))
+                if self.run_local(batch, str(batch.candidate)) is None:
+                    return
             self.run_event(batch, RERUN, why=RED_WHY, runs=list(read.runs) if ci_red else [],
                            local=local_red, at_s=self.clock(),
                            code=None if said is None else said.code,
@@ -553,12 +784,26 @@ class _Pass:
             self.run_event(batch, FAILURES, failures=failures, runs=list(read.runs))
         else:
             failures = list(found.get("failures") or [])
-        own = self.target_failures(batch, local=local_red)
+        if batch.on is not None:
+            below = queue_file.read(self.repo, self.env).batch(batch.on)
+            if below is not None and not below.ended:
+                self.wait(f"the batch below, {below.id}, to land", batch, on=below.id)
+                return
+        moved = QueueGit(self.root).branch(target) not in (None, batch.main)
+        below_carried = (batch.on is not None and below is not None
+                         and any(one.get("kind") == CARRY
+                                 and one.get("carried") is True for one in below.runs))
+        if below_carried and moved:
+            self.end_batch(batch, MOVED_WHY)
+            return
+        own, stalled = self.target_failures(batch, local=local_red, push=not moved)
+        if stalled:
+            return
         if own is None:
-            if QueueGit(self.root).branch(target) not in (None, batch.main):
+            if moved:
                 self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
             else:
-                self.wait(f"the full run of {target} at {batch.main[:12]}", batch)
+                self.wait(self.waits_for(target, batch.main), batch)
             return
         new = failing.new(failures, own)
         if not new:
@@ -596,23 +841,39 @@ class _Pass:
             return True
         return self.clock() - float(rerun.get("at_s") or 0) >= ABSENT_S
 
-    def target_failures(self, batch: queue_file.Batch, *, local: bool) -> list[dict] | None:
+    def target_failures(self, batch: queue_file.Batch, *, local: bool,
+                        push: bool) -> tuple[list[dict] | None, bool]:
         """The target's failures at the batch's `M`: those of its full run there
-        (`read_head`), and, with `local`, `local` when `ci.local` fails at `M`. None until
-        all are known."""
+        (`read_head`, which, with `push`, pushes `M` when it has no run), and, with
+        `local`, `local` when `ci.local` fails at `M`. The failures (None until the
+        full run is known), and whether the local check stalled waiting for the check
+        line and recorded `local wait` for the next pass."""
         head = batch.main
-        known = self.read_head(head)
+        known = self.read_head(head, push=push)
         if known is None:
-            return None
+            return None, False
         own = list(known.get("failures") or [])
         if local:
             ran = _newest([one for one in queue_file.read(self.repo, self.env).head_runs
                            if one.get("head") == head], LOCAL)
             if ran is None:
                 ran = self.run_local(batch, head, head=True)
-            if ran is not None and ran.get("exit_code") != 0:
+            if ran is None:
+                return None, True
+            if ran.get("exit_code") != 0:
                 own.append({"job": LOCAL_JOB, "test": None})
-        return own
+        return own, False
+
+    def waits_for(self, target: str, head: str) -> str:
+        """What a red batch whose `M` is `head` waits on, naming `M` as given up when
+        the lander pushes it no more."""
+        said = f"the full run of {target} at {head[:12]}"
+        runs = [one for one in queue_file.read(self.repo, self.env).head_runs
+                if one.get("head") == head]
+        if _given_up(runs):
+            said += (", which the lander gave up on: a run there pushed by hand is "
+                     "read, and the batch goes on")
+        return said
 
     # -- the target's full runs ---------------------------------------------------------
 
@@ -621,18 +882,21 @@ class _Pass:
         green, or once the run has ended and, when red, after one rerun of its failed
         jobs. None until then. Only the full run's workflows are read (`read_full`), so
         a candidate's scoped run at the same commit never stands in for it, while a
-        candidate's run of the full workflows there is that run. With `push`, a head
-        with no run is pushed to the target's `ci` ref, again once when no run shows
-        `ABSENT_S` after the push; then it is given up on (`GAVE_UP`) and the director
-        is told. With no `ref` to push to, it is given up once it has read absent for
-        `ABSENT_S`."""
+        candidate's run of the full workflows there is that run. A head given up is
+        still read, with no push, so a run pushed there by hand is read like any other.
+        A head that shows no run, or a cancelled one, is pushed for one only by
+        `no_run`'s rules: with `push` when it was never pushed, and as an owed head."""
+        return self.head_state(head, push=push)[0]
+
+    def head_state(self, head: str, *, push: bool = False) -> tuple[dict | None, bool]:
+        """`read_head`'s reading of `head`, and whether its full run still goes: read
+        pending, or red and not yet read past its one rerun, which a push to the same
+        ref would cancel."""
         queue = queue_file.read(self.repo, self.env)
         known = queue.main_at(head)
         if known is not None:
-            return known
+            return known, False
         runs = [one for one in queue.head_runs if one.get("head") == head]
-        if _newest(runs, GAVE_UP) is not None:
-            return None
         read = self.ci.read_full(self.place, head)
         last = _newest(runs, READ)
         if _read_differs(last, read):
@@ -643,7 +907,7 @@ class _Pass:
             self.say_running(f"{self.target_name() or 'the target'}'s full run at "
                              f"{head[:12]}", last, read)
         if read.word == ci.GREEN:
-            return self.main_read(queue_file.GREEN, head, read, [])
+            return self.main_read(queue_file.GREEN, head, read, []), False
         if read.word == ci.RED:
             rerun = _newest(runs, RERUN)
             if rerun is None:
@@ -652,38 +916,89 @@ class _Pass:
                     "event": queue_file.RUN, "head": head, "kind": RERUN,
                     "runs": list(read.runs), "at_s": self.clock(), "code": said.code,
                     "said": said.said}, self.env)
-                return None
+                return None, True
             if not self.rerun_over(runs, rerun):
-                return None
+                return None, True
             return self.main_read(queue_file.RED, head, read,
-                                  self.ci.failures(self.place, head, read))
-        if push and read.word in (ci.ABSENT, queue_ci.CANCELLED):
-            self.push_head(head, runs)
-        return None
+                                  self.ci.failures(self.place, head, read)), False
+        if read.word in (ci.ABSENT, queue_ci.CANCELLED):
+            self.no_run(head, runs, push=push)
+        return None, read.word == ci.PENDING
 
-    def push_head(self, head: str, runs: list[dict]) -> None:
-        """Push `head` to the target's `ci` ref, forced, when it has no run: once, again
-        once `ABSENT_S` after the push, then give it up. With no ref to push to, give it
-        up once it has read absent for `ABSENT_S`."""
+    def no_run(self, head: str, runs: list[dict], *, push: bool) -> None:
+        """What a head whose full run shows none, or a cancelled one, gets. A head given
+        up after its pushes (or with no ref) is not pushed again. One never pushed, or
+        given up quietly, is pushed only with `push`, by a red batch that needs it. An
+        owed head (`owed_heads`) waits `ABSENT_S` after its push; then it is pushed
+        again once while its run is still wanted (`needed`), else given up quietly
+        (`UNNEEDED_WHY`, no notice); after a second push it is given up and the
+        director told."""
+        given_up = _newest(runs, GAVE_UP)
+        if _given_up(runs):
+            return
+        since = runs
+        if given_up is not None:
+            since = runs[next(at for at, one in enumerate(runs) if one is given_up) + 1:]
+        pushes = [one for one in since if one.get("kind") == PUSHED]
+        if not pushes:
+            if push:
+                self.push_head(head, runs)
+            return
+        if self.clock() - float(pushes[-1].get("pushed_s") or 0) < ABSENT_S:
+            return
         target = self.target_name()
         if target is None:
             return
-        if self.ref_template is None:
-            self.give_up_unpushed(head, target, runs)
-            return
-        pushes = [one for one in runs if one.get("kind") == PUSHED]
-        if pushes and self.clock() - float(pushes[-1].get("pushed_s") or 0) < ABSENT_S:
-            return
-        ref = ci.ref_for(self.ref_template, target)
         if len(pushes) >= 2:
+            ref = pushes[-1].get("ref")
             queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
                                           "kind": GAVE_UP, "ref": ref}, self.env)
             self.tell_director(
                 "main run", f"gave up:{head}",
                 f"{target}'s full run at {head[:12]} never started: {ref} was pushed "
                 f"twice and no run showed {int(ABSENT_S)} s after either push. The "
-                f"lander stopped waiting for it. Push {ref} by hand to run it.")
+                f"lander pushes it no more but still reads that commit: push "
+                f"{head[:12]} to {ref} by hand and the lander reads that run, and a red "
+                "batch waiting on it goes on.")
             return
+        if push or self.needed(head):
+            self.push_head(head, runs)
+            return
+        queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
+                                      "kind": GAVE_UP, "why": UNNEEDED_WHY}, self.env)
+        self.say(f"lander of {self.repo}: {head[:12]}'s push showed no run and no batch "
+                 "needs it: no longer waited for")
+
+    def needed(self, head: str) -> bool:
+        """Whether the target's full run at `head` is still wanted, the target still at
+        `head`: a running red batch's `M` is `head` and its failures are listed (it
+        stayed red after its rerun), or main is known red, so the run may end the
+        spell."""
+        queue = queue_file.read(self.repo, self.env)
+        if not _main_red(queue) and not any(
+                one.main == head and _newest(one.runs, FAILURES) is not None
+                for one in queue.running_batches()):
+            return False
+        target = self.target_name()
+        return target is not None and QueueGit(self.root).branch(target) == head
+
+    def push_head(self, head: str, runs: list[dict]) -> None:
+        """Push `head` to the target's `ci` ref, forced: the one way any caller pushes
+        a head. Nothing is pushed while an older owed head's run still goes
+        (`head_state`), since a newer push to the ref would cancel it; one with no run
+        going does not hold it up. With no ref to push to, give `head` up once it has
+        read absent for `ABSENT_S`."""
+        target = self.target_name()
+        if target is None:
+            return
+        if self.ref_template is None:
+            self.give_up_unpushed(head, target, runs)
+            return
+        owed = owed_heads(queue_file.read(self.repo, self.env))
+        older = owed[:owed.index(head)] if head in owed else owed
+        if any(self.head_state(one)[1] for one in older):
+            return
+        ref = ci.ref_for(self.ref_template, target)
         pushed = self.ci.push(self.place, head, ref)
         queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
                                       "kind": PUSHED, "ref": ref, "pushed_s": self.clock(),
@@ -692,21 +1007,28 @@ class _Pass:
                  + ("" if pushed.code == 0 else f", refused: {pushed.said}"))
 
     def give_up_unpushed(self, head: str, target: str, runs: list[dict]) -> None:
-        """Give up `head`, which the `ci` setting names no ref to push to, once its read
-        has said `absent` for `ABSENT_S`, and tell the director once."""
+        """Give up `head`, which the `ci` setting names no ref to push it to, once its read
+        has said `absent` or `cancelled` for `ABSENT_S`, since with no push neither ends
+        by itself, and tell the director once."""
         last = _newest(runs, READ)
-        if last is None or last.get("reading") != ci.ABSENT \
+        reading = None if last is None else last.get("reading")
+        if reading not in (ci.ABSENT, queue_ci.CANCELLED) \
                 or self.clock() - float(last.get("at_s") or 0) < ABSENT_S:
             return
         queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
-                                      "kind": GAVE_UP, "why": NO_REF_WHY}, self.env)
+                                      "kind": GAVE_UP, "why": NO_REF_WHY,
+                                      "reading": reading}, self.env)
+        what = ("was cancelled: no other run of its full workflows was there "
+                f"{int(ABSENT_S)} s after it was read cancelled"
+                if reading == queue_ci.CANCELLED else
+                f"never showed: no run of its full workflows was there {int(ABSENT_S)} s "
+                "after it was first read")
         self.tell_director(
             "main run", f"gave up:{head}",
-            f"{target}'s full run at {head[:12]} never showed: no run of its full "
-            f"workflows was there {int(ABSENT_S)} s after it was first read, and "
-            f"{self.repo}'s ci setting names no ref the lander could push it to. The "
-            "lander stopped waiting for it. Run the full workflows at that commit by "
-            "hand to read it.")
+            f"{target}'s full run at {head[:12]} {what}, and {self.repo}'s ci setting "
+            "names no ref the lander could push it to. The lander stopped waiting for it "
+            "but still reads that commit: run the full workflows there by hand and the "
+            "lander reads that run, and a red batch waiting on it goes on.")
 
     def target_name(self) -> str | None:
         """The target the queue lands on: the newest batch's."""
@@ -717,24 +1039,49 @@ class _Pass:
         return None
 
     def main_afterwards(self) -> None:
-        """The target's head always gets a full run, and none is cancelled: each pushed
-        head not yet read is read, oldest first, and while one has not ended nothing is
-        pushed; then the head, when it has no run read, is read or pushed."""
+        """Read the target's full runs at the pass's end: each owed head
+        (`owed_heads`), oldest first, by the rules every read of a head follows
+        (`head_state`), then the target's head, so a full run that exists there
+        (pushed by hand, or a candidate's run of the full workflows) is read and starts
+        or ends a red spell. The head is pushed for a run only while main is known red
+        and it is a landing never pushed (`after_landing`), so the fix's landing gets a
+        run whose green read ends the spell; otherwise a head with no run is neither
+        pushed nor given up here."""
         if self.ci is None:
             return
         target = self.target_name()
-        head = None if target is None else QueueGit(self.root).branch(target)
-        if head is None:
+        if target is None:
             return
-        queue = queue_file.read(self.repo, self.env)
-        for older in owed_heads(queue):
-            if older != head and self.read_head(older) is None:
-                return
+        head = QueueGit(self.root).branch(target)
+        for one in owed_heads(queue_file.read(self.repo, self.env)):
+            self.read_said(target, one)
+        if head is not None:
+            self.read_said(target, head, push=self.after_landing(head))
+
+    def read_said(self, target: str, head: str, *, push: bool = False) -> None:
+        """Read the target's full run at `head` (`read_head`); a read that fails is
+        said, and tried again at the next pass."""
         try:
-            self.read_head(head, push=True)
+            self.read_head(head, push=push)
         except ci.ReadFailed as exc:
             self.say(f"lander of {self.repo}: {target}'s run at {head[:12]} can't be "
                      f"read: {exc}")
+
+    def after_landing(self, head: str) -> bool:
+        """Whether the target's head `head` is pushed for a full run at the pass's end:
+        main is known red (the newest `green` or `red` event is `red`), `head` is a
+        landing of the queue, the `ci` setting names a ref, and `head` has no full run
+        read and was never pushed nor given up. While a run the lander pushed still
+        goes, the push helper waits; a newer landing meanwhile is pushed in its place."""
+        queue = queue_file.read(self.repo, self.env)
+        if self.ref_template is None or not _main_red(queue) \
+                or queue.main_at(head) is not None:
+            return False
+        if any(one.get("head") == head and one.get("kind") in (PUSHED, GAVE_UP)
+               for one in queue.head_runs):
+            return False
+        return any(one.get("event") == queue_file.LANDED and one.get("landing") == head
+                   for one in queue.events)
 
     def main_read(self, kind: str, head: str, read: queue_ci.Read,
                   failures: list[dict]) -> dict:
@@ -775,8 +1122,11 @@ class _Pass:
                 continue
             if before is not None and git.is_ancestor(landing, before):
                 continue
+            extra = {"landing": landing}
+            if event.get("carried"):
+                extra["carried"] = event["carried"]
             found.append({"round": event.get("round"), "stage": event.get("stage"),
-                          "landing": landing})
+                          **extra})
         return found
 
     def owner_of(self, covers: list[dict]) -> tuple[str | None, list | None]:
@@ -791,8 +1141,10 @@ class _Pass:
 
     def tell_main(self, event: dict, before: dict | None) -> None:
         """Tell what a full run on the target means: a spell's start to every covered
-        lead and its owner (or the director); a red run that differs from the one before
-        to the owner; a green one after red to the owner, the spell over."""
+        lead and its owner (or the director), naming every landing the run covers and
+        its lead, since with sparse reads the owner is only the likely one; a red run
+        that differs from the one before to the owner; a green one after red to the
+        owner, the spell over."""
         head = str(event["head"])
         if event["event"] == queue_file.GREEN:
             if before is not None and before.get("event") == queue_file.RED:
@@ -806,19 +1158,22 @@ class _Pass:
                 f"{failures}.")
         owner = event.get("owner")
         if event.get("starts"):
-            owns = (f"{owner} owns the fix, as the lead of the earliest landing it "
-                    f"covers ({' '.join(event.get('owning') or [])})" if owner else
+            owns = (f"{owner} likely owns the fix, as the lead of the earliest landing "
+                    f"it covers ({' '.join(event.get('owning') or [])}); if another "
+                    "landing it covers broke main, hand the fix to its lead" if owner else
                     "no landing with a lead owns the fix, so the director gives it to a lead")
+            covered = self.covered(event)
             for one in event.get("covers") or []:
                 _builder, lead = self.people(str(one["round"]), str(one["stage"]))
                 if lead is not None and lead != owner:
                     self.teller.tell(lead, "red", f"red:{head}:{lead}",
                                      f"{said} It covers your landing of {one['round']} "
-                                     f"{one['stage']} at {str(one['landing'])[:12]}. {owns}.")
+                                     f"{one['stage']} at {str(one['landing'])[:12]}. "
+                                     f"{covered} {owns}.")
             self.reach_owner(event, "red", f"red:{head}",
-                             f"{said} {owns}. Land the fix with moxi rounds finish "
-                             "--urgent; the queue keeps landing builds that add no new "
-                             "failure meanwhile.")
+                             f"{said} {covered} {owns}. Land the fix with moxi rounds "
+                             "finish --urgent; the queue keeps landing builds that add no "
+                             "new failure meanwhile.")
             return
         if sorted(map(str, event.get("failures") or [])) != sorted(
                 map(str, (before or {}).get("failures") or [])):
@@ -885,23 +1240,44 @@ class _Pass:
         except Exception:  # noqa: BLE001  (a read that raises reads as no session)
             return "error"
 
+    def covered(self, red: dict) -> str:
+        """The landings the full run `red` names covers, each with its round's lead, as
+        one sentence; or that it covers only commits made by hand."""
+        covers = red.get("covers") or []
+        if not covers:
+            return "The run covers no landing of the queue: only commits made by hand."
+        ordered = ([one for one in covers if one.get("carried")]
+                   + [one for one in covers if not one.get("carried")])
+        return "The run covers: " + "; ".join(
+            self.cover_phrase(one) for one in ordered) + "."
+
+    def cover_phrase(self, one: dict) -> str:
+        """One landing in a red spell's notice: a carried one names the head and the
+        two reaches, and either names its lead."""
+        _builder, lead = self.people(str(one["round"]), str(one["stage"]))
+        lead = lead or "none"
+        carried = one.get("carried")
+        phrase = (
+            f"{one['round']} {one['stage']} at {str(one['landing'])[:12]} (lead "
+            f"{lead})")
+        if not carried:
+            return phrase
+        reach = self.reaches_for(carried.get("commit"))
+        onto = str(carried.get("onto") or "")[:12]
+        detail = (f"carried onto {onto}, batch reach {_package_list(reach.get('batch'))}, "
+                  f"main reach {_package_list(reach.get('main'))}, ")
+        return phrase.replace("(lead ", f"({detail}lead ", 1)
+
     def director_notice(self, red: dict, text: str, owner: str | None, state: str) -> str:
         """The director's notice about a red main whose owner has no running session."""
         lines = [f"For the director of {self.repo}: {text}"]
-        covers = red.get("covers") or []
-        if covers:
-            lines.append("The run covers: " + "; ".join(
-                f"{one['round']} {one['stage']} at {str(one['landing'])[:12]} (lead "
-                f"{self.people(str(one['round']), str(one['stage']))[1] or 'none'})"
-                for one in covers) + ".")
-        else:
-            lines.append("The run covers no landing of the queue: only commits made by "
-                         "hand.")
+        if not red.get("starts"):
+            lines.append(self.covered(red))
         if owner and state == telling.OFFLINE:
-            lines.append(f"{owner} owns the fix, and comms could not be reached to read "
+            lines.append(f"{owner} likely owns the fix, and comms could not be reached to read "
                          "whether that name has a running session.")
         elif owner:
-            lines.append(f"{owner} owns the fix, and comms reads no running session for "
+            lines.append(f"{owner} likely owns the fix, and comms reads no running session for "
                          f"that name ({state}).")
             lines.append(f"Bring {owner} back (moxi launcher sessions lists its launches; "
                          "moxi launcher resume SESSION_ID --brief-file FILE brings one "
@@ -924,15 +1300,280 @@ class _Pass:
                  and one.state == queue_file.IN_BATCH and one.batch == batch.id]
         return [group] if group else None
 
-    def wait(self, reason: str, batch: queue_file.Batch) -> None:
+    def wait(self, reason: str, batch: queue_file.Batch, *, on: str | None = None) -> None:
         """Record that the lander waits on `reason`, once while it lasts."""
         if (queue_file.read(self.repo, self.env).waiting_on or {}).get("reason") != reason:
             queue_file.append(self.repo, {"event": queue_file.WAITING, "reason": reason,
-                                          "batch": batch.id}, self.env)
+                                          "batch": batch.id,
+                                          **({} if on is None else {"on": on})}, self.env)
+
+    # -- carry ---------------------------------------------------------------------------
+
+    def on_target(self, batch: queue_file.Batch, head: str) -> dict | None:
+        """When a landing commit is already on `head`, the `land` arguments that resume
+        its member finishes: the newest carried merge when that commit is on `head`,
+        else the candidate when it is."""
+        git = QueueGit(self.root)
+        carry = _newest(batch.runs, CARRY)
+        if carry is not None and carry.get("carried") is True:
+            commit = carry.get("commit")
+            if (isinstance(commit, str) and git.present([commit])
+                    and git.is_ancestor(commit, head)):
+                return {"onto": carry.get("onto"), "commit": commit}
+        candidate = batch.candidate
+        if (isinstance(candidate, str) and git.present([candidate])
+                and git.is_ancestor(candidate, head)):
+            return {"commit": candidate}
+        return None
+
+    def carry_and_land(self, batch: queue_file.Batch, target: str, head: str) -> None:
+        """Carry `batch` onto `head` and land the merge, or land a merge already
+        recorded for this head. A carry that already failed ends the batch."""
+        git = QueueGit(self.root)
+        carry = _newest(batch.runs, CARRY)
+        if carry is not None and carry.get("carried") is False:
+            self.end_moved(batch)
+            return
+        if carry is not None and carry.get("carried") is True:
+            commit = carry.get("commit")
+            if (carry.get("onto") == head and isinstance(commit, str)
+                    and git.present([commit])):
+                self.land(batch, target=target, onto=head, commit=commit)
+                return
+        commit = self.attempt_carry(batch, head)
+        if commit is not None:
+            self.land(batch, target=target, onto=head, commit=commit)
+
+    def attempt_carry(self, batch: queue_file.Batch, head: str) -> str | None:
+        """One carry of `batch` onto `head`: the merge `K` when it is disjoint and the
+        checks pass, else None after the batch has been ended or left for the next
+        pass."""
+        left = rebuilding.end_leftovers(self.place)
+        if left:
+            self.say_leftovers(left, "carried")
+            return None
+        packages, reach_why = self.run_batch_reach(batch)
+        if reach_why is not None:
+            self.record_carry(batch, onto=head, base=batch.main, carried=False,
+                              why=reach_why)
+            self.end_moved(batch)
+            return None
+        change, rewritten = self.main_change(batch, head)
+        if change is None:
+            self.record_carry(batch, onto=head, base=batch.main, carried=False,
+                              why=rewritten, reach={"batch": packages})
+            self.end_moved(batch)
+            return None
+        main_packages, main_why = self.run_main_reach(
+            head, change["reach_base"], change["recorded_reach"])
+        shared, meeting = self.overlap(batch, change["paths"])
+        reach = {"batch": packages}
+        if main_packages is not None:
+            reach["main"] = main_packages
+        common = {"onto": head, "base": batch.main, "reach": reach,
+                  "paths": change["paths"], "shared": shared, "meeting": meeting}
+        why = main_why or _disjoint_why(shared, meeting, packages, main_packages)
+        if why is not None:
+            self.record_carry(batch, carried=False, why=why, **common)
+            self.end_moved(batch)
+            return None
+        commit, merge_why = self.merge_onto(batch, head)
+        if commit is None and merge_why is None:
+            return None
+        if merge_why is not None:
+            self.record_carry(batch, carried=False, why=merge_why, **common)
+            self.end_moved(batch)
+            return None
+        local_result = self.carry_local(batch, str(commit), head)
+        if local_result is None:
+            return None
+        local_fields, local_why = local_result
+        if local_why is not None:
+            self.record_carry(batch, carried=False, why=local_why, commit=commit,
+                              **common, **local_fields)
+            self.end_moved(batch)
+            return None
+        self.record_carry(batch, carried=True, commit=commit, **common, **local_fields)
+        return commit
+
+    def run_batch_reach(self, batch: queue_file.Batch) -> tuple[list[str] | None, str | None]:
+        """The batch's reach at its candidate, reused when a `reach` event already
+        names that commit. The packages, or None and why the run failed."""
+        found = _newest(batch.runs, REACH)
+        if (found is not None and found.get("commit") == batch.candidate
+                and isinstance(found.get("reach"), list)):
+            return list(found["reach"]), None
+        self.at_commit(str(batch.candidate))
+        packages, detail = ci.run_reach(self.declared, cwd=self.place, base=batch.main)
+        if detail is not None:
+            return None, f"the reach at {str(batch.candidate)[:12]} failed: {detail}"
+        self.run_event(batch, REACH, reach=list(packages or []), commit=batch.candidate)
+        return list(packages or []), None
+
+    def main_change(self, batch: queue_file.Batch, head: str) -> tuple[dict | None, str | None]:
+        """Main's change from the batch's base to `head`: its `paths`, the `reach_base`
+        the reach runs against, and `recorded_reach` to join with that run. None and
+        why, when the target was rewritten and the change cannot be read."""
+        git = QueueGit(self.root)
+        base = batch.main
+        if git.present([base]) and git.is_ancestor(base, head):
+            return {"paths": sorted(git.changed_paths(base, head)), "reach_base": base,
+                    "recorded_reach": []}, None
+        carried = self.carried_below(base, head)
+        if carried is None:
+            return None, f"the target was rewritten under {base[:12]}"
+        commit = str(carried["commit"])
+        recorded = [str(one) for one in carried.get("paths") or []]
+        extra = git.changed_paths(commit, head)
+        remembered = [str(one) for one in (carried.get("reach") or {}).get("main") or []]
+        return {"paths": sorted(set(recorded) | set(extra)), "reach_base": commit,
+                "recorded_reach": remembered}, None
+
+    def carried_below(self, base: str, head: str) -> dict | None:
+        """The newest carry whose batch's candidate is `base` and whose merge is an
+        ancestor of `head`."""
+        git = QueueGit(self.root)
+        found = None
+        for batch in queue_file.read(self.repo, self.env).batches:
+            if batch.candidate != base:
+                continue
+            for run in batch.runs:
+                commit = run.get("commit")
+                if (run.get("kind") != CARRY or not run.get("carried")
+                        or not isinstance(commit, str) or not git.present([commit])):
+                    continue
+                if git.is_ancestor(commit, head):
+                    found = run
+        return found
+
+    def run_main_reach(self, head: str, base: str, recorded: list[str]
+                       ) -> tuple[list[str] | None, str | None]:
+        """Main's reach at `head` over the whole change from `base`, joined with
+        `recorded` (the carried batch below, in its order, then any new name). The
+        packages, or None and why the run failed."""
+        self.at_commit(head)
+        packages, detail = ci.run_reach(self.declared, cwd=self.place, base=base)
+        if detail is not None:
+            return None, f"the reach at {head[:12]} failed: {detail}"
+        union = list(recorded)
+        for name in packages or []:
+            if name not in union:
+                union.append(name)
+        return union, None
+
+    def overlap(self, batch: queue_file.Batch, main_paths: list[str]
+                ) -> tuple[list[str], list[str]]:
+        """The shared paths on `main_paths`, and the paths the batch's change and
+        main's change both hold, each sorted."""
+        git = QueueGit(self.root)
+        batch_paths = git.changed_paths(batch.main, str(batch.candidate))
+        globs = drift.shared_globs(self.settings, self.repo)
+        workflows = {one.path for one in self.declared.workflows} if self.declared else set()
+        shared = sorted(path for path in main_paths
+                        if drift.is_shared(path, globs) or path in workflows)
+        meeting = sorted(batch_paths & set(main_paths))
+        return shared, meeting
+
+    def merge_onto(self, batch: queue_file.Batch, head: str) -> tuple[str | None, str | None]:
+        """Merge each member's joined tip onto `head` on `<branch>-carry`. The merge,
+        or None and why git or a hook refused one; two Nones when the worktree is left
+        for the next pass."""
+        if not self.ready_place(f"{batch.branch}-carry", head, action="carried"):
+            return None, None
+        there = QueueGit(self.place)
+        for name, stage, tip in batch.members:
+            code, output = there.merge(tip, self.merge_message(name, stage))
+            if code == 0:
+                continue
+            conflicts = sorted(there.conflict_paths())
+            if there.merging():
+                there.abort()
+            if conflicts:
+                return None, (f"merging {name} {stage} conflicted on "
+                              + ", ".join(conflicts))
+            first = (output.splitlines() or ["no output"])[0]
+            return None, f"a commit hook refused the merge of {name} {stage}: {first}"
+        commit = there.head()
+        if commit is None:
+            return None, "the merge of the batch left no commit"
+        return commit, None
+
+    def merge_message(self, name: str, stage: str) -> str:
+        """The finish's merge message for the member, or a plain one when its branch
+        can no longer be read."""
+        member = queue_file.read(self.repo, self.env).member(name, stage)
+        if member is None:
+            return f"Merge {name} {stage}"
+        try:
+            _place, build = self.read_member(member)
+        except _MemberGone:
+            return f"Merge {name} {stage}"
+        return f"Merge branch '{build.branch}'"
+
+    def carry_local(self, batch: queue_file.Batch, commit: str, head: str
+                    ) -> tuple[dict, str | None] | None:
+        """`ci.local` at the carry's merge, when the project declares one. The fields
+        a local run event holds, and why it failed (None when it passed or none ran)."""
+        if not self.has_local:
+            return {}, None
+        ran = self.local_at(batch, commit, base=head)
+        if ran is None:
+            return None
+        fields = {"argv": list(ran.argv), "exit_code": ran.exit_code,
+                  "duration_s": ran.duration_s, "output": ran.output,
+                  **{key: ran.held[key] for key in LOCK_FIELDS if key in ran.held}}
+        if ran.exit_code is None:
+            return fields, f"ci.local at {commit[:12]} ran past its limit"
+        if ran.exit_code != 0:
+            return fields, f"ci.local at {commit[:12]} exited {ran.exit_code}"
+        return fields, None
+
+    def local_at(self, batch: queue_file.Batch, commit: str, *, base: str):
+        """Run `ci.local` at `commit` with `base` filled, and record nothing."""
+        self.at_commit(commit)
+        target = self.target_of(batch) or ""
+        values = {"round": f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,
+                  "root": str(self.root), "branch": batch.branch, "tip": commit,
+                  "into": target, "base": base}
+        return self.attempt_local(batch, values)
+
+    def at_commit(self, commit: str) -> None:
+        """The lander's worktree, detached at `commit`, with no merge in progress."""
+        git = QueueGit(self.place)
+        if git.merging():
+            git.abort()
+        if git.head() != commit:
+            git.run_git("checkout", "--quiet", "--force", "--detach", commit)
+
+    def record_carry(self, batch: queue_file.Batch, **fields) -> None:
+        """Record one `carry` run on the batch."""
+        self.run_event(batch, CARRY, **fields)
+
+    def end_moved(self, batch: queue_file.Batch) -> None:
+        """End the batch because the target moved, so the next pass builds it again."""
+        self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
+
+    def reaches_for(self, commit) -> dict:
+        """The `reach` object of the carried `carry` event whose merge is `commit`."""
+        for batch in reversed(queue_file.read(self.repo, self.env).batches):
+            for run in reversed(batch.runs):
+                if (run.get("kind") == CARRY and run.get("carried")
+                        and run.get("commit") == commit):
+                    return run.get("reach") or {}
+        return {}
+
+    def carried_sentence(self, carried: dict) -> str:
+        """The landing notice's account of a carry: the head, and the two reaches."""
+        onto = str(carried.get("onto") or "")[:12]
+        reach = self.reaches_for(carried.get("commit"))
+        return (f"It was carried onto {onto} with no new run. "
+                f"The batch's reach names {_package_list(reach.get('batch'))}; "
+                f"main's reach names {_package_list(reach.get('main'))}.")
 
     # -- land ----------------------------------------------------------------------------
 
-    def land(self, batch: queue_file.Batch, *, target: str, resumed: bool = False) -> None:
+    def land(self, batch: queue_file.Batch, *, target: str, resumed: bool = False,
+             onto: str | None = None, commit: str | None = None) -> None:
         try:
             taken = finish_lock.take(self.root,
                                      finish_lock.ref_of(self.settings, self.repo, target),
@@ -940,11 +1581,13 @@ class _Pass:
         except Refused as exc:
             self.say(f"lander of {self.repo}: the finish lock is held: {exc}")
             return
+        landing_commit = commit or str(batch.candidate)
+        landed_carried, read_carried = self.carried_marks(batch, onto, landing_commit)
         landed: list[tuple[str, str, str, str | None]] = []
         try:
-            if not resumed and not self.reread(batch, target):
+            if not resumed and not self.reread(batch, target, onto=onto):
                 return
-            if not resumed and not self.fast_forward(batch, target):
+            if not resumed and not self.fast_forward(batch, target, commit=landing_commit):
                 return
             recorded = {(one.get("round"), one.get("stage"), one.get("tip"))
                         for one in queue_file.read(self.repo, self.env).events
@@ -953,15 +1596,20 @@ class _Pass:
             for name, stage, tip in batch.members:
                 if (name, stage, tip) in recorded:
                     continue
-                self.write_check_records(batch, name, stage, tip)
+                self.write_check_records(batch, name, stage, tip, carried=read_carried)
                 try:
-                    finishing.finish_member(name, stage, tip=tip, by=LANDER,
-                                            settings=self.settings, env=self.env)
+                    finished = finishing.finish_member(name, stage, tip=tip, by=LANDER,
+                                                       settings=self.settings,
+                                                       env=self.env)
                 except RoundsError as exc:
                     self.say(f"lander of {self.repo}: {name} {stage} landed and is not "
                              f"finished: {exc}")
+                else:
+                    if finished is not None and finished.unrecorded is not None:
+                        self.say(f"lander of {self.repo}: {name} {stage} finished; "
+                                 f"{finished.unrecorded}")
                 landed.append((name, stage, tip, QueueGit(self.root).bringing_merge(
-                    tip, str(batch.candidate))))
+                    tip, landing_commit)))
         finally:
             finish_lock.release(taken)
         queue = queue_file.read(self.repo, self.env)
@@ -973,18 +1621,39 @@ class _Pass:
             late = member.tip != tip or not member.waiting
             self.end_member(dataclasses.replace(member, tip=tip), queue_file.LANDED,
                             batch=batch.id, landing=landing, excused=excused,
-                            left_late=late or None)
+                            carried=landed_carried, left_late=late or None)
         self.end_batch(batch, LANDED_WHY)
         self.say(f"lander of {self.repo}: batch {batch.id} landed at "
-                 f"{str(batch.candidate)[:12]}")
+                 f"{landing_commit[:12]}")
 
-    def reread(self, batch: queue_file.Batch, target: str) -> bool:
+    def carried_marks(self, batch: queue_file.Batch, onto: str | None,
+                      landing_commit: str) -> tuple[dict | None, dict | None]:
+        """The `carried` object of a landing and the one written on `ci.read`. Both
+        None when the landing is not a carry. `ci.read` names the local exit at the
+        merge when one ran."""
+        if onto is None:
+            return None, None
+        landed = {"onto": onto, "commit": landing_commit,
+                  "candidate": str(batch.candidate)}
+        read = {"onto": onto, "commit": landing_commit}
+        carry = next((one for one in reversed(batch.runs)
+                      if one.get("kind") == CARRY and one.get("commit") == landing_commit
+                      and one.get("carried")), None)
+        if carry is not None and "exit_code" in carry:
+            read["local"] = carry.get("exit_code")
+        return landed, read
+
+    def reread(self, batch: queue_file.Batch, target: str, *,
+               onto: str | None = None) -> bool:
         """The landing re-read under the finish lock: whether the batch may land now.
         When it may not, what was found is recorded and the batch is ended or left to
-        wait."""
+        wait. A carry whose target has moved off `onto` waits: the next pass carries
+        onto the new head."""
+        expected = onto if onto is not None else batch.main
         git = QueueGit(self.root)
-        if git.branch(target) != batch.main:
-            self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
+        if git.branch(target) != expected:
+            if onto is None:
+                self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
             return False
         queue = queue_file.read(self.repo, self.env)
         failed = []
@@ -1005,7 +1674,7 @@ class _Pass:
         checkout = finishing.MergeGit(self.root).checkout_of(target)
         if checkout is not None:
             there = QueueGit(checkout)
-            if there.has_changes() or there.head() != batch.main:
+            if there.has_changes() or there.head() != expected:
                 reason = f"{places.contract_home(str(checkout))} not clean"
                 if (queue.waiting_on or {}).get("reason") != reason:
                     waited = queue_file.append(self.repo, {
@@ -1014,7 +1683,7 @@ class _Pass:
                     self.tell_director(
                         "waiting", f"waiting:{waited['at']}",
                         f"{self.repo}'s queue waits to land batch {batch.id}: {reason} "
-                        f"(it must be clean and at {batch.main[:12]}). The lander tries "
+                        f"(it must be clean and at {expected[:12]}). The lander tries "
                         "again each minute.")
                 return False
         return True
@@ -1039,9 +1708,12 @@ class _Pass:
                 return f"gate {gate.number}: {gate.unmet.reason}"
         return None
 
-    def fast_forward(self, batch: queue_file.Batch, target: str) -> bool:
-        """Move the target to the candidate by `git merge --ff-only` in the checkout that
-        has it, or in a checkout added for it at finish's own place and removed after."""
+    def fast_forward(self, batch: queue_file.Batch, target: str, *,
+                     commit: str | None = None) -> bool:
+        """Move the target to `commit` (the candidate, when none is given) by
+        `git merge --ff-only` in the checkout that has it, or in a checkout added for
+        it at finish's own place and removed after."""
+        landing = commit or str(batch.candidate)
         git = finishing.MergeGit(self.root)
         checkout = git.checkout_of(target)
         added = checkout is None
@@ -1051,7 +1723,7 @@ class _Pass:
             git.add_checkout(checkout, target)
         try:
             code, said = QueueGit(checkout).run_git("merge", "--ff-only", "--quiet",
-                                                    str(batch.candidate), ok=(0, 1, 128))
+                                                    landing, ok=(0, 1, 128))
         finally:
             if added:
                 removal.checkout_removal(self.root, checkout, settings=self.settings,
@@ -1064,8 +1736,10 @@ class _Pass:
         return True
 
     def write_check_records(self, batch: queue_file.Batch, name: str, stage: str,
-                            tip: str) -> None:
-        """The member's check records at its joined tip, naming the candidate, once."""
+                            tip: str, *, carried: dict | None = None) -> None:
+        """The member's check records at its joined tip, naming the candidate, once.
+        `carried`, when the landing is a carry, is written on `ci.read` and not as a
+        `check.local` of the merge."""
         read = next((one for one in reversed(batch.runs) if one.get("kind") == READ), {})
         local = next((one for one in reversed(batch.runs) if one.get("kind") == LOCAL),
                      None)
@@ -1073,24 +1747,35 @@ class _Pass:
         merge_base = bases[0] if len(bases) == 1 else None
         same = {"stage": stage, "commit": tip, "merge_base": merge_base,
                 "candidate": batch.candidate, "batch": batch.id}
-        entries = [write.Entry(ci.READ, {
+        recorded = {
             **same, "run": read.get("runs") or [], "reading": read.get("reading"),
             "excused": (_newest(batch.runs, EXCUSED) or {}).get("failures") or [],
             "workflows": read.get("workflows") or [],
             "status_argv": read.get("status_argv") or [],
-            "ids_argv": read.get("ids_argv") or []})]
+            "ids_argv": read.get("ids_argv") or []}
+        if carried is not None:
+            recorded["carried"] = carried
+        entries = [write.Entry(ci.READ, recorded)]
         if local is not None:
             entries.append(write.Entry(checking.RAN, {
                 **same, "step": ci.LOCAL, "argv": checking.recorded_argv(local["argv"]),
                 "exit_code": local.get("exit_code"),
                 "duration_s": local.get("duration_s"),
-                "output": places.contract_home(str(local.get("output") or ""))}))
+                "output": places.contract_home(str(local.get("output") or "")),
+                **{key: local[key] for key in LOCK_FIELDS if key in local}}))
 
         def event(view, _result):
             done = ci.newest(view.state, stage, tip)
             if done is not None and done.get("candidate") == batch.candidate:
                 return None
-            return entries
+            build = builds.current(view.state, stage)
+            first = (None if build is None
+                     else checking.first_commit_at(QueueGit(self.root), build.base, tip))
+            if first is None:
+                return entries
+            return [one if one.type != checking.RAN else
+                    write.Entry(one.type, {**one.fields, "first_commit_at": first})
+                    for one in entries]
 
         write.record(_where(name, self.settings), by=LANDER, event=event, env=self.env)
 
@@ -1116,7 +1801,8 @@ class _Pass:
         allowed = {queue_log.LEFT: ("reason", "batch"),
                    queue_log.EJECTED: ("batch", "reason", "blocker", "run", "failures",
                                        "output"),
-                   queue_log.LANDED: ("batch", "landing", "excused", "left_late")}[mirrored]
+                   queue_log.LANDED: ("batch", "landing", "excused", "left_late",
+                                      "carried")}[mirrored]
         self.mirror(member.name, member.stage, mirrored,
                     {"tip": member.tip, **{key: fields[key] for key in allowed
                                            if key in fields}}
@@ -1139,11 +1825,9 @@ class _Pass:
         """End the batch, naming the groups of its members to build as batches of their
         own (`regroups`), and remove its ref and branch. Each member still in it waits
         again, and its round's log says so."""
-        with queue_file.appending(self.repo, self.env) as (queue, add):
-            back = [one for one in queue.members.values()
-                    if one.state == queue_file.IN_BATCH and one.batch == batch.id]
-            add({"event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
-                 "why": why, **({"regroups": regroups} if regroups else {})})
+        queue = queue_file.read(self.repo, self.env)
+        back = [one for one in queue.members.values()
+                if one.state == queue_file.IN_BATCH and one.batch == batch.id]
         for member in back:
             self.mirror(member.name, member.stage, queue_log.REQUEUED,
                         {"tip": member.tip, "batch": batch.id, "why": why})
@@ -1151,6 +1835,10 @@ class _Pass:
                else ci.ref_for(self.ref_template, batch.branch))
         self.drop_branch(batch.branch, ref if any(
             one.get("kind") == PUSHED for one in batch.runs) else None)
+        self.drop_branch(f"{batch.branch}-carry", None)
+        queue_file.append(self.repo, {
+            "event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
+            "why": why, **({"regroups": regroups} if regroups else {})}, self.env)
 
     def pause(self, reason: str, batch: queue_file.Batch | None) -> None:
         paused = queue_file.append(self.repo, {"event": queue_file.PAUSED,
@@ -1271,6 +1959,8 @@ class _Pass:
         if kind == queue_file.LANDED:
             text = (f"{who} landed in {self.repo}'s queue at "
                     f"{str(fields.get('landing') or '')[:12]}, batch {fields.get('batch')}.")
+            if fields.get("carried"):
+                text += " " + self.carried_sentence(fields["carried"])
             if fields.get("excused"):
                 text += (" It landed past failures the target has too: "
                          f"{failing.said(fields['excused'])}.")
@@ -1286,8 +1976,8 @@ class _Pass:
         for blocked in queue.members.values():
             if blocked.state != queue_file.EJECTED or blocked.blocker != who:
                 continue
-            what = ("merge its target into the branch, run moxi rounds check, make any "
-                    "drift re-check owed, and finish again"
+            what = (f"{self.merge_line('its target')}, run moxi rounds check, make "
+                    "any drift re-check owed, and finish again"
                     if kind == queue_file.LANDED else
                     "finish again as it is: the conflict may not come back")
             self.tell_member(
@@ -1302,10 +1992,34 @@ class _Pass:
             self.ci.remove(self.place, ref)
         try:
             if places.worktree_git_dir(self.place) is not None:
-                QueueGit(self.place).run_git("checkout", "--quiet", "--detach")
+                there = QueueGit(self.place)
+                if there.merging():
+                    there.abort()
+                there.run_git("checkout", "--quiet", "--detach")
             QueueGit(self.root).run_git("branch", "-D", "--quiet", branch, ok=(0, 1))
         except GitError as exc:
             self.say(f"lander of {self.repo}: {branch} is not deleted: {exc}")
+
+
+def _package_list(packages) -> str:
+    """The packages a reach named, as a notice says them. An empty list is nothing."""
+    names = [str(one) for one in packages or []]
+    return ", ".join(names) if names else "nothing"
+
+
+def _disjoint_why(shared: list[str], meeting: list[str], batch_packages: list[str],
+                  main_packages: list[str] | None) -> str | None:
+    """Why the two changes are not disjoint, once both reaches are known. None when
+    they are."""
+    if shared:
+        return "main's change holds a shared path: " + ", ".join(shared)
+    if meeting:
+        return "the batch and main both change " + ", ".join(meeting)
+    if main_packages is not None:
+        both = sorted(set(batch_packages) & set(main_packages))
+        if both:
+            return "the batch's reach and main's reach both name " + ", ".join(both)
+    return None
 
 
 def _newest(runs: list[dict], kind: str, **fields) -> dict | None:
@@ -1331,34 +2045,36 @@ def _runs(event: dict) -> str:
 
 
 def owed_heads(queue: queue_file.Queue) -> list[str]:
-    """The target's heads pushed for a full run and not read yet nor given up, oldest
-    first."""
-    found: list[str] = []
-    for one in queue.head_runs:
+    """The target's heads the lander pushed for a full run and has neither read nor
+    given up since, oldest push first."""
+    first: dict[str, int] = {}
+    for index, one in enumerate(queue.head_runs):
         head = str(one.get("head"))
-        if one.get("kind") == PUSHED and head not in found:
-            found.append(head)
-    given_up = {str(one.get("head")) for one in queue.head_runs
-                if one.get("kind") == GAVE_UP}
-    return [head for head in found
-            if queue.main_at(head) is None and head not in given_up]
+        if one.get("kind") == GAVE_UP:
+            first.pop(head, None)
+        elif one.get("kind") == PUSHED and head not in first:
+            first[head] = index
+    return [head for head in sorted(first, key=first.__getitem__)
+            if queue.main_at(head) is None]
 
 
-def main_owed(repo: str, queue: queue_file.Queue) -> bool:
-    """Whether the target's head has no full run read yet, nor given up on, so the
-    lander stays; False before any batch was built, since no target is known."""
-    target = next((one.target for one in reversed(queue.batches) if one.target), None)
-    if target is None:
-        return False
-    try:
-        _key, root = folders.root(repo)
-        head = QueueGit(root).branch(target)
-    except (RoundsError, GitError):
-        return False
-    if head is None or queue.main_at(head) is not None:
-        return False
-    return not any(one.get("kind") == GAVE_UP and one.get("head") == head
-                   for one in queue.head_runs)
+def main_owed(queue: queue_file.Queue) -> bool:
+    """Whether a head the lander pushed is still owed a read (`owed_heads`), so the
+    lander stays. Each one is read or given up within one full run, or two
+    `ABSENT_S` windows after its pushes."""
+    return bool(owed_heads(queue))
+
+
+def _main_red(queue: queue_file.Queue) -> bool:
+    """Whether main is known red: the newest full run read on the target is `red`."""
+    return bool(queue.mains) and queue.mains[-1].get("event") == queue_file.RED
+
+
+def _given_up(runs: list[dict]) -> bool:
+    """Whether a head's `runs` give it up for good: its newest give-up is after two
+    pushes, or for want of a ref, not a quiet one (`UNNEEDED_WHY`)."""
+    given_up = _newest(runs, GAVE_UP)
+    return given_up is not None and given_up.get("why") != UNNEEDED_WHY
 
 
 def _where(name: str, settings) -> write.Where:
@@ -1374,11 +2090,11 @@ class QueueGit(finishing.MergeGit):
         return self._run(*args, ok=ok)
 
     def conflict_paths(self) -> frozenset[str]:
-        """The paths a stopped merge left unmerged."""
-        _code, out = self._run("diff", "--name-only", "--diff-filter=U")
-        return frozenset(line for line in out.splitlines() if line.strip())
+        """The paths a stopped merge left unmerged, read with `-z`, so a path is named
+        as `changed_paths` names it whatever bytes it holds."""
+        return frozenset(rebuilding.unmerged(self))
 
 
 __all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
-           "READ_FAILS_MAX", "GAVE_UP", "NO_REF_WHY", "place_of", "take", "step",
-           "owed_heads", "main_owed", "QueueGit"]
+           "READ_FAILS_MAX", "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
+           "step", "owed_heads", "main_owed", "QueueGit"]

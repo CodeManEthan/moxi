@@ -182,7 +182,7 @@ def test_alone_it_reports_each_projects_sessions_and_the_work_dir_in_no_project(
                                "count": {"one": "active recently", "many": "active recently"}}]
     (section,) = atlas["sections"]
     assert section["label"] == "Sessions"
-    assert section["link"] == {"text": "Sessions", "module": "sessions", "route": ""}
+    assert section["link"] == {"text": "Sessions", "module": "sessions", "route": "?project=atlas-api"}
     assert section["lines"][0]["parts"][0]["claims"] == [both["recent"], both["older"]]
     assert section["lines"][0]["parts"][0]["count"]["after_many"] == "more this week"
     assert atlas["stays"] == ["its 3 sessions and their transcripts"]
@@ -227,7 +227,7 @@ def test_the_projects_page_draws_sessions_facts(both, ui_contexts):
     opened = row("atlas-api").locator('[data-part="opened"] [data-label="Sessions"]')
     expect(opened.locator(".ol")).to_contain_text("2 sessions this week")
     link = opened.get_by_role("link", name="Sessions")
-    expect(link).to_have_attribute("href", "/m/sessions/")
+    expect(link).to_have_attribute("href", "/m/sessions/?project=atlas-api")
 
 
 def test_without_sessions_the_projects_page_draws_no_sessions_fact_and_no_gap(ui_shells,

@@ -60,11 +60,11 @@ def test_every_public_name_loads_on_first_use():
 VALUES = {
     "facts": ("session_id", "turn_number", "turn_open", "turn", "agents", "draft", "at",
               "stale", "ready", "ended_at", "box", "live_error"),
-    "agents": ("entries", "complete", "at"),
+    "agents": ("entries", "complete", "at", "judged"),
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
-    "ended": ("delivery", "ref", "turn_id", "outcome", "answer"),
+    "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error"),
     "ran": ("new_session_id", "shells"),
     "failed": ("reason",),
     "passed": (),
@@ -90,7 +90,7 @@ NOTIFICATIONS = {
     "turn.started": ("turn_id", "session_id", "turn_number", "deliveries", "command"),
     "turn.steered": ("turn_id", "session_id", "delivery"),
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
-                   "command"),
+                   "command", "error"),
     "session.gone": ("reason",),
 }
 
@@ -149,6 +149,11 @@ METHODS = {
     "environ": ("environ", {"values"}),
     "usage.codex_limits": ("usage", {"payload", "received_at"}),
     "mcp.reload": ("mcp-token", {"reloaded", "servers"}),
+    "report.accepted": (None, {"state", "end"}),
+    "report.ended": (None, {"taken", "state", "end"}),
+    "launched": (None, {"taken", "state", "end"}),
+    "invocation": (None, {"state", "end"}),
+    "report": (None, {"held", "reason", "invocation"}),
 }
 
 #: The fields of the `session` answer that may be absent.
@@ -169,7 +174,7 @@ SAMPLES = [
     results.Refused("draft", "d1", "r1"),
     results.Refused("rate"),
     results.Lost("expired: no word", "d1", "r1"),
-    results.Ended("t", "answer", "d1", None),
+    results.Ended("t", "error", "d1", None, error="429 Too Many Requests"),
     results.Ran("s2"),
     results.Ran(None, results.Shells(("b1",), (results.LeftShell("b2", "timeout"),
                                     results.LeftShell(None, results.SHELL_UNLISTED)), complete=False)),
@@ -189,6 +194,7 @@ NOTE_SAMPLES = [
     results.TurnSteered("t", "s", results.DeliveryRef("d2", "r2")),
     results.TurnEnded("t", "s", 1, "answer", (results.DeliveryRef("d1", "r1", "opened"),
                                         results.DeliveryRef("d2", None, "steered"))),
+    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests"),
     results.Gone("the session ended"),
 ]
 
@@ -328,6 +334,12 @@ def test_the_nested_shapes_on_the_wire():
                                     {"id": None, "why": "unlisted"}], "complete": False}
     assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2", "shells": None}
     assert results.Refused("rate").to_wire() == {"kind": "refused", "reason": "rate"}
+
+
+def test_an_agents_value_with_no_judged_field_reads_judged():
+    old = {"kind": "agents", "entries": [], "complete": True, "at": 1.0}
+    assert results.from_wire(old).judged is True
+    assert results.from_wire({**old, "judged": False}).judged is False
 
 
 def test_malformed_values_and_notifications_are_refused():

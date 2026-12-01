@@ -40,16 +40,21 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
 `ui_contexts`
     `ui_contexts(shell=None, *, sign_in=True, **context_args)` opens a fresh browser
     context on `shell` (`ui_shell` by default), its waits `WAIT_MS`, signed in with its
-    first page on the shell's document at `/m/ui/`. A shell is signed in once, through its
-    sign-in page; each context after that starts from the cookie and key that sign-in
-    stored, and a fresh sign-in replaces them once the shell refuses them. A trace is kept
+    first page on the shell's document at `LANDING_PATH` (`/m/ui/blank`). That page places
+    no module's component, so no module's page server starts until a test opens something
+    of that module; a test that reads Home opens `/m/ui/` itself. A shell is signed in
+    once, through its sign-in page, with every request for another module's `/m/<module>/`
+    refused, so the sign-in starts no page server either; each context after that starts
+    from the cookie and key that sign-in stored, and a fresh sign-in replaces them once the
+    shell refuses them. A trace is kept
     for a failed test, in `--ui-traces` (`<pytest's temp root>/ui-traces` by default). A
     relative `--ui-traces` is taken from the directory pytest started in, and the plugin
     makes that directory when the run starts, before any test is fenced in, so it may lie
     outside every test's tmp (a directory in the repository, as CI keeps them).
     Each context closes when the test ends.
 `ui_context`, `ui_page`
-    One `ui_contexts()` context, and its first page, signed in on `ui_shell`.
+    One `ui_contexts()` context, and its first page, signed in on `ui_shell` at
+    `LANDING_PATH`.
 `ui_days` (module scope)
     A `moxi_ui.testing.days.Days`: dates `days_ago` days before one today, the module's
     anchor, read the first time it is asked and past midnight when that was less than two
@@ -122,6 +127,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -134,6 +140,10 @@ WAIT_S = WAIT_MS / 1000
 #: Seconds one of the fixtures' own calls to Playwright that takes no timeout of its own
 #: may take: past it the fixture ends the browser's processes and the call fails.
 CALL_S = 60.0
+#: The path a signed-in context's first page opens at: the shell's document with ui's own
+#: panel, which has no view there and places no module's component, so it starts no page
+#: server. A test that reads Home opens `/m/ui/` itself.
+LANDING_PATH = "/m/ui/blank"
 
 class BoundWarning(UserWarning):
     """One of the fixtures' calls to Playwright ran past `CALL_S`: the fixture ended the
@@ -396,8 +406,10 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
 def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
                 tmp_path_factory: pytest.TempPathFactory) -> Iterator[Callable[..., Any]]:
     """`ui_contexts(shell=None, *, sign_in=True, **context_args)`: a fresh browser context
-    on `shell` (`ui_shell` by default), signed in unless `sign_in` is false. Closed when
-    the test ends, its trace kept when the test failed.
+    on `shell` (`ui_shell` by default), signed in unless `sign_in` is false, its first page
+    then on the shell's document at `LANDING_PATH`, which places no module's component. A
+    test that reads Home opens `/m/ui/` itself. Closed when the test ends, its trace kept
+    when the test failed.
 
     When `context_args` names `color_scheme`, the signed-in page also takes it through
     `page.emulate_media`, which holds across its later navigations: in Firefox a
@@ -419,7 +431,7 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
         opened.append(context)
         if sign_in:
             page = driver.call("opening a page", context.new_page)
-            _open_settled(page, "/m/ui/")
+            _open_settled(page, LANDING_PATH)
             if "color_scheme" in context_args:
                 driver.call("setting the colour scheme", page.emulate_media,
                             color_scheme=context_args["color_scheme"])
@@ -449,10 +461,10 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
 
 
 def _open_settled(page: Any, path: str) -> None:
-    """Open the shell's document at `path`, and wait until its modules view is placed and
-    every request it began has finished, the push stream aside. A test that navigates
-    at once would otherwise abort the home blocks' scripts mid-load, and the document
-    would log that they could not load."""
+    """Open the shell's document at `path`, and wait until ui's panel is placed and every
+    request it began has finished, the push stream aside. A test that navigates at once
+    would otherwise abort a script mid-load, and the document would log that it could not
+    load."""
     pending: set[Any] = set()
 
     def begun(request: Any) -> None:
@@ -484,7 +496,11 @@ def _open_settled(page: Any, path: str) -> None:
 def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]:
     """The browser state `shell`'s one sign-in stored: signed in through the sign-in page
     the first time, and again whenever the shell no longer takes the stored cookie and
-    key (a test signed out, or the session expired)."""
+    key (a test signed out, or the session expired).
+
+    The sign-in page goes on to Home, so it signs in from a context of its own, with
+    service workers blocked and every request for another module's `/m/<module>/`
+    aborted: Home's rows can't reach the shell, and the sign-in starts no page server."""
     from .shell import Session
 
     state = _SIGNED_IN.get(shell)
@@ -495,15 +511,24 @@ def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]
         status, _ = Session(shell.port, cookie, key).get("/m/ui/api/modules")
         if status == 200:
             return state
-    context = driver.call("opening a context", browser.new_context, base_url=shell.url)
+    context = driver.call("opening a context", browser.new_context, base_url=shell.url,
+                          service_workers="block")
     try:
         context.set_default_timeout(WAIT_MS)
+        driver.call("routing the sign-in's requests", context.route, _another_modules,
+                    lambda route: route.abort())
         shell.sign_in(driver.call("opening a page", context.new_page))
         state = driver.call("reading the signed-in state", context.storage_state)
     finally:
         driver.call("closing a context", context.close)
     _SIGNED_IN[shell] = state
     return state
+
+
+def _another_modules(url: str) -> bool:
+    """Whether `url` asks for a module's `/m/<module>/` other than ui's own."""
+    found = re.match(r"/m/([^/]+)/", urlsplit(url).path)
+    return found is not None and found.group(1) != "ui"
 
 
 @pytest.fixture
@@ -514,7 +539,7 @@ def ui_context(ui_contexts: Callable[..., Any]) -> Any:
 
 @pytest.fixture
 def ui_page(ui_context: Any) -> Any:
-    """`ui_context`'s first page, on the shell's document at `/m/ui/`."""
+    """`ui_context`'s first page, on the shell's document at `LANDING_PATH`."""
     return ui_context.pages[0]
 
 

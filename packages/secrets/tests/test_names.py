@@ -11,6 +11,7 @@ import unicodedata
 from pathlib import Path
 
 import pytest
+from conftest import HAS_RE2, needs_re2
 from moxi_dev.testing import timed_slack
 
 from moxi_secrets import PrivateNames, SetUnavailable, _folds, engine, private_names, redact
@@ -48,7 +49,8 @@ def test_normalise(raw, norm):
 
 # -- the worked cases -----------------------------------------------------------------------
 
-@pytest.mark.parametrize("eng", [RE2, PY], ids=["re2", "re"])
+@pytest.mark.parametrize("eng", [pytest.param(RE2, marks=needs_re2), PY],
+                         ids=["re2", "re"])
 def test_the_worked_cases(eng):
     assert texts_of("alexa-quillx", hits("alexa-quillx", ["alexa", "alexa-quill"],
                                          eng=eng)) == ["alexa"]
@@ -74,7 +76,8 @@ def test_the_worked_cases(eng):
     assert hits("aaa", anywhere=["aa"], eng=eng) == [(0, 2), (1, 3)]
 
 
-@pytest.mark.parametrize("eng", [RE2, PY], ids=["re2", "re"])
+@pytest.mark.parametrize("eng", [pytest.param(RE2, marks=needs_re2), PY],
+                         ids=["re2", "re"])
 def test_allowed_text_and_the_author_never_hit(eng):
     text = "mail alexa@example.test or alexa.quill.dev, by Alexa Quill"
     found = hits(text, ["alexa"], emails=["alexa@example.test"],
@@ -84,7 +87,8 @@ def test_allowed_text_and_the_author_never_hit(eng):
     assert hits("alexa here", ["alexa"], allowed=["alexa.quill.dev"], eng=eng) == [(0, 5)]
 
 
-@pytest.mark.parametrize("eng", [RE2, PY], ids=["re2", "re"])
+@pytest.mark.parametrize("eng", [pytest.param(RE2, marks=needs_re2), PY],
+                         ids=["re2", "re"])
 @pytest.mark.parametrize("entry", [" ", " b", "- b"])
 @pytest.mark.timed
 def test_separator_heavy_entries_run_in_linear_time(eng, entry, timed_reading):
@@ -96,6 +100,7 @@ def test_separator_heavy_entries_run_in_linear_time(eng, entry, timed_reading):
     assert took < 3.0 * timed_slack(), took
 
 
+@needs_re2
 def test_the_case_folds_agree_on_both_engines():
     text = "İstanbul ISTANBUL ıstanbul ſome Kelvin kelvin"
     for entry in ("istanbul", "some", "kelvin"):
@@ -176,6 +181,7 @@ def covered(spans):
     return {i for s, e in spans for i in range(s, e)}
 
 
+@needs_re2
 def test_the_rule_covers_todays_guards_and_both_engines_agree():
     r = random.Random(20261030)
     checked = 0
@@ -248,6 +254,17 @@ def test_each_fold_set_is_one_class_shared_by_its_members():
         assert len(set(group)) == len(group) > 1
 
 
+@pytest.mark.parametrize("eng", [pytest.param(RE2, marks=needs_re2), PY],
+                         ids=["re2", "re"])
+def test_a_name_with_a_case_pair_unicode_17_added_is_found_in_its_other_case(eng):
+    # U+A7CE and U+A7CF are one of the pairs Unicode 17 added; the table holds them
+    # on every Python, so both engines find either case.
+    assert FOLDS["\ua7ce"] == FOLDS["\ua7cf"]
+    text = "qu\ua7cfll and qu\ua7cell"
+    assert sorted(texts_of(text, hits(text, ["qu\ua7cell"], eng=eng))) == sorted(
+        ["qu\ua7cfll", "qu\ua7cell"])
+
+
 def test_a_one_character_entry_matches_exactly_its_set_on_both_engines():
     r = random.Random(32)
     pool = set(FOLDS) | {chr(c) for c in range(0x21, 0x7F)} | set(ALPHABET)
@@ -257,7 +274,8 @@ def test_a_one_character_entry_matches_exactly_its_set_on_both_engines():
             pool.add(chr(c))
     pool -= SEPS
     t = engine.Text("".join(sorted(pool)))
-    for eng, pattern in ((RE2, names_mod.re2_pattern), (PY, names_mod.python_pattern)):
+    for eng, pattern in (((RE2, names_mod.re2_pattern),) if HAS_RE2 else ()) + (
+            (PY, names_mod.python_pattern),):
         target = eng.target(t)
         for c in sorted(pool):
             rx = eng.compile(pattern(c))
@@ -319,3 +337,52 @@ def test_private_names_repr_carries_no_entry(names_config):
     pn = private_names()
     assert pn.author_name == "Alexa Quill"
     assert "quill" not in repr(pn).lower()
+
+
+# -- the fingerprint ------------------------------------------------------------------------
+
+def test_the_fingerprint_follows_what_the_scan_reads():
+    base = PrivateNames(words=["quillfeather", "inkwell"], emails=["a@example.test"])
+    fp = names_mod.names_fingerprint(base)
+    assert len(fp) == 64 and int(fp, 16) >= 0
+    # Order, repeats, empties and spacing the scan doesn't read leave it as it is.
+    same = PrivateNames(words=["  inkwell ", "quillfeather", "-_", "inkwell"],
+                        emails=["a@example.test"], author_name="  ")
+    assert names_mod.names_fingerprint(same) == fp
+    # A word added, moved to another list, or allowed changes it, and so does an author
+    # name or email, which cuts a match as an allowed entry does.
+    for other in (PrivateNames(words=["quillfeather", "inkwell", "nib"],
+                               emails=["a@example.test"]),
+                  PrivateNames(words=["quillfeather"], anywhere=["inkwell"],
+                               emails=["a@example.test"]),
+                  PrivateNames(words=["quillfeather", "inkwell"],
+                               emails=["a@example.test"], allowed=["inkwell.dev"]),
+                  PrivateNames(words=["quillfeather", "inkwell"],
+                               emails=["a@example.test"], author_name="Alexa Quill"),
+                  PrivateNames(words=["quillfeather", "inkwell"],
+                               emails=["a@example.test"], author_email="a@example.test")):
+        assert names_mod.names_fingerprint(other) != fp
+    # The author fields read as allowed entries: the same text either way is one list.
+    as_author = PrivateNames(words=["inkwell"], author_name="Alexa Quill")
+    as_allowed = PrivateNames(words=["inkwell"], allowed=["Alexa  Quill"])
+    assert names_mod.names_fingerprint(as_author) == \
+        names_mod.names_fingerprint(as_allowed)
+
+
+def test_the_fingerprint_holds_no_name_and_reads_the_config(names_config):
+    names_config(words=["quillfeather"], allowed=["quillfeather-public"])
+    from moxi_secrets import names_fingerprint
+
+    fp = names_fingerprint()
+    assert fp == names_mod.names_fingerprint(private_names())
+    assert "quill" not in fp
+    names_config(words=["quillfeather", "inkwell"], allowed=["quillfeather-public"])
+    assert names_fingerprint() != fp
+    names_config(raw='[private_names\nwords = ["quillfeather"]\n')
+    with pytest.raises(SetUnavailable):
+        names_fingerprint()
+
+
+def test_the_fingerprint_takes_any_decoded_text():
+    raw = b"quill\xfffeather".decode("utf-8", "surrogateescape")
+    assert len(names_mod.names_fingerprint(PrivateNames(words=[raw]))) == 64

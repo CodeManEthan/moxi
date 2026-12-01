@@ -223,6 +223,13 @@ class FakeEndpoint:
 
     close = go_away
 
+    def withdraw(self) -> None:
+        """The endpoint has begun to end: its `hello.json` goes, so a look finds nothing
+        here, as it finds nothing at turns' own endpoint once its `stop` begins. Every
+        connection and request keeps working (a delivery's wait reads its value as
+        before), and `go_away` finishes the end."""
+        (self.dir / "hello.json").unlink(missing_ok=True)
+
     # ------------------------------------------------------------------ the harness
     def start_turn(self, delivery: str | None = None) -> str:
         """A main-loop turn starts, opened by `delivery` or by the person (None)."""

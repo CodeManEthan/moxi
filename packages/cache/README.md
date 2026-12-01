@@ -56,8 +56,8 @@ harness and session id) is named by the launch where no name was typed for it, a
 it runs leads its first line: `slot 4 · atlas-api`, `terminal · kestrel-web`. While its
 cache is warm, launcher's keep-warm case speaks for it: `kept warm while 1 agent works`
 when something keeps it warm; when it waits on other agents with nothing keeping it warm,
-`goes cold at <time>` and `waiting on 2 agents`, the row first among the warm ones and,
-at the desk, `Keep warm`, which posts the launch to launcher's `/api/keep-warm`. Opened, its
+`goes cold at <time>` and `waiting on 2 agents`, the row first among the warm ones, a
+warning with nothing to press: keep-warm is set when a session is launched. Opened, its
 `Session` line gives the effort it was launched with, and a `Keep warm` line says whether
 keep-warm is on and what it holds for. Where launcher gives a warm row's next keep-alive
 (`next_keep_alive_at`, set while keep-warm covers the session), line two ends in it, in
@@ -119,4 +119,4 @@ core writes units for: a systemd user manager, launchd or Task Scheduler.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-cache-v0.1.7/packages/cache/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-cache-v0.1.8/packages/cache/LICENSE).

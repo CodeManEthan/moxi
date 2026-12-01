@@ -137,13 +137,17 @@ export interface HeatDraw {
   weekdays: { y: number; text: string }[];
 }
 
+/** The columns a month's name takes over the heat map. */
+const HEAT_NAME_COLUMNS = 2;
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
  * The heat map laid out at its pitch, 13 px a week; where the page is narrower its box
  * scrolls. M, W and F name their rows. Each month is named over the column its first
- * day falls in (the first day's month over the first column), unless the last name is
- * already over that column.
+ * day falls in, and the first day's month over the first column; a name takes two
+ * columns, so where a month starts within a column of the first, the first's partial
+ * month gives way to it.
  */
 export function heatDraw(model: HeatModel): HeatDraw {
   const size = HEAT_SIZE;
@@ -154,11 +158,11 @@ export function heatDraw(model: HeatModel): HeatDraw {
     return { ...day, x: size.weekdays + Math.floor(slot / 7) * pitch, y: size.months + (slot % 7) * pitch };
   });
   const months: HeatDraw["months"] = [];
-  let lastColumn = -1;
+  let lastColumn = -HEAT_NAME_COLUMNS;
   model.days.forEach((day, i) => {
     if (i > 0 && !day.day.endsWith("-01")) return;
     const column = Math.floor((i + model.offset) / 7);
-    if (column === lastColumn) return;
+    if (column - lastColumn < HEAT_NAME_COLUMNS) months.pop();
     lastColumn = column;
     months.push({ x: size.weekdays + column * pitch, text: MONTHS[Number(day.day.slice(5, 7)) - 1] ?? "" });
   });

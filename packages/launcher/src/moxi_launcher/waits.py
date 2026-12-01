@@ -27,6 +27,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from . import catalog
+
 #: Seconds each of comms' reads may take.
 COMMS_TIMEOUT_S = 2.0
 #: The agent kinds and states a session's own subagent at work has; a `shell` never is one.
@@ -199,7 +201,10 @@ def works(facts: Any, harness: str | None, listed: Any | None = None) -> bool:
     """Whether a directed agent's session works: its turn is open, or it is not a Codex
     session and `listed`, its agents value read with its turn closed, holds a subagent at
     work (`live_subagents`). A Codex session counts by its open turn alone: its list
-    holds background terminals, which are not the agent's own work out."""
+    holds background terminals, which are not the agent's own work out. A plain
+    harness's session (`catalog.plain`) is never known to work: no turns host reads it."""
+    if catalog.plain(harness):
+        return False
     if getattr(facts, "turn_open", None) is True:
         return True
     if harness == "codex":
@@ -209,8 +214,9 @@ def works(facts: Any, harness: str | None, listed: Any | None = None) -> bool:
 
 def _lists(facts: Any, harness: str | None) -> bool:
     """Whether `directed` reads the session's agents: its turn is not open and it is not a
-    Codex session."""
-    return harness != "codex" and getattr(facts, "turn_open", None) is not True
+    Codex session or a plain harness's."""
+    return (harness != "codex" and not catalog.plain(harness)
+            and getattr(facts, "turn_open", None) is not True)
 
 
 def _listed(reads: Reads, session: Any) -> Any | None:

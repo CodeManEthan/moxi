@@ -1,7 +1,43 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- Setup names harnesses from the core harness table, including names added or changed in
+  Moxi's settings.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The recall brief tells a child to send its multi-line report as one single-quoted
+  argument and to leave apostrophes out of the report text.
+- memory no longer owns the `subconscious` scoped sender or runs recalls through its
+  old slot route. The `subconscious` child preset owns that work now. A session that
+  still carries a `slot` route stamp records `slot route moved to the subconscious
+  preset` once; terminal recalls otherwise run only as Claude Code subagents.
+- memory ships a child preset, `subconscious`: a fork of the session at each of your
+  prompts, briefed by `memory.recall`, limited to read, search, `moxi memory search` and
+  `moxi sessions read`. It reports to its parent. A session reference in that report is
+  written `[session <id>]` and passes when memory's index holds that id. The preset is
+  off until a launch turns it on.
+- A child preset can take its brief from `memory.recall`. The builder runs the recall's
+  first search and returns the brief, or declines when the prompt and the caller's text
+  are both empty. It reads `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
+- The brief's settings are `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
+  A config that still sets `subconscious.scope`, `subconscious.prefetch_hits` or
+  `subconscious.max_points` is refused and told the new name. A recall's child still
+  reads them from its snapshot under the last name.
+- The connector's `search_memory` and `recall` answers now carry every displayed fact
+  in their structured values and render their text from those values. Search hits add
+  `at_shown` and `line`; both answers add `source` and `unscanned`. Raw hit times use ISO
+  8601 with the shown zone's offset, while `at_shown` follows the configured zone and
+  clock. The recall sentences that turn the chat recall on or say the next call will try
+  again now travel in `notes`. `moxi memory search --since` now reads a time with no zone
+  in the `time.zone` setting. The connector dependencies now require the releases that
+  provide these time and answer checks.
+- `moxi memory search` looks for rows holding every word first. When fewer than the
+  limit do, it fills the list with rows holding any of the words, in their own order,
+  and prints `fewer than N hits had every word; the rest have any word` where those
+  begin. With no row holding every word the list is the any-word one, with no line. A
+  one-word search is unchanged. `--json` adds `widened` and, on each hit, `every_word`;
+  the library's `Result` gains `widened` and `Hit` gains `every_word`. The chat's
+  `search_memory` now follows the same order and carries the same flags and line.
 - Delivered messages are indexed again: what a plugin (every comms message), a channel,
   a peer, a coordinator or a background task put into a session enters tier 1 with its
   writer (`hook`, `channel`, `peer`, `coordinator`, `task`), also when Claude Code
@@ -53,6 +89,16 @@
   say whether it is on and why none can start; the doctor also shows the fence's outcome.
   `recall_start.begin` takes `keep_running` and `lock_s`, each defaulting to what it did
   before.
+- Chat recalls now launch. A recall's child checked its launch with an empty brief,
+  which the launcher refuses, and reported that refusal as `claude` missing from the
+  PATH, so every chat recall was lost before it started. The child now builds the brief
+  first and checks the very launch its first round runs, its brief and notes folders
+  included. A launcher refusal is reported as what it is: `no-harness` only when the
+  launcher's PATH lookup can't find `claude` (or can't read the one it found), and a new
+  `skipped` value and doctor and status reason, `refused`, with the launcher's words,
+  for any other. A refusal the child meets ends the recall `lost` with reason `denied`
+  and the launcher's words, as a round's refused launch does. So does a refusal of the
+  fence probe's own launch, which used to stop the child with an error.
 
 - A recall fork's plain-read test reads the shell text through turns' shell reader
   (`read_shell`) in place of a splitter of its own, after the same character filter. It

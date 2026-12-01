@@ -58,6 +58,13 @@ or `skipped`, else the first of `red`, `absent` and `pending` that one reads; so
 whole reading of every workflow. The picked packages are recorded as the workflow's
 `picked`.
 
+`reach`, when the project sets it, names the packages a change reaches. Its `command`
+is one string, split with no shell, and `{base}` in it is filled with an ancestor of
+the commit the command runs at. `timeout_s` bounds the run, 300 seconds when left out.
+The command prints one JSON object whose `packages` is a list of strings: every unit
+whose own checks the change could alter, dependents included. A project that leaves
+`reach` out does not carry a batch onto a moved target.
+
 **CI's form of the gate** (`why_not`), apart from the target: the newest `ci.read` of
 the build at the tip reads `green` and named the workflows the setting names now, each
 with the jobs it names now; and,
@@ -149,10 +156,13 @@ class Workflow:
 @dataclass(frozen=True)
 class Declared:
     """A repo's `ci` setting: the `workflows`, the words of the `local` command as
-    written (None for `none`) and its `local_timeout_s`, the `remote` to push to, the
+    written with `{memory_mib}` filled from its table (None for `none`), its
+    `local_timeout_s` and `local_memory_mib` (None when it declares none), the
+    `remote` to push to, the
     `ref` template (None where the tip goes to the build's own branch name), the
-    `full_ref` template (None for none), the `status`, `ids` and `jobs` commands, and
-    `status_timeout_s`."""
+    `full_ref` template (None for none), the `status`, `ids` and `jobs` commands,
+    `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
+    (None when the project declares none), and `reach_timeout_s` (None then too)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -164,6 +174,9 @@ class Declared:
     ref: str | None = None
     jobs: tuple[str, ...] = JOBS
     full_ref: str | None = None
+    local_memory_mib: int | None = None
+    reach: tuple[str, ...] | None = None
+    reach_timeout_s: float | None = None
 
     @property
     def templates(self) -> tuple[str, ...]:
@@ -206,17 +219,67 @@ def declared(settings, repo: str) -> Declared | None:
         return None
     local = found.get("local")
     is_command = isinstance(local, Mapping)
+    reach, reach_timeout_s = _reach_of(found)
     return Declared(
         workflows=tuple(_workflow(one) for one in found.get("workflows") or ()),
-        local=tuple(shlex.split(local["command"])) if is_command else None,
+        local=(tuple(own.fill_memory(shlex.split(local["command"]), local)) if is_command
+               else None),
         local_timeout_s=local.get("timeout_s") if is_command else None,
+        local_memory_mib=own.memory_mib(local) if is_command else None,
         remote=found.get("remote"),
         status=tuple(found.get("status") or STATUS),
         ids=tuple(found.get("ids") or IDS),
         status_timeout_s=found.get("status_timeout_s") or STATUS_TIMEOUT_S,
         ref=found.get("ref"),
         jobs=tuple(found.get("jobs") or JOBS),
-        full_ref=found.get("full_ref"))
+        full_ref=found.get("full_ref"),
+        reach=reach,
+        reach_timeout_s=reach_timeout_s)
+
+
+def _reach_of(found: Mapping) -> tuple[tuple[str, ...] | None, float | None]:
+    """The words of `ci.reach` and its time limit, or `(None, None)` when it is absent.
+    `{base}` is left for the run to fill. The config check has already refused a reach
+    that is not a command."""
+    reach = found.get("reach")
+    if not isinstance(reach, Mapping) or not isinstance(reach.get("command"), str):
+        return None, None
+    try:
+        words = tuple(shlex.split(reach["command"]))
+    except ValueError:
+        return None, None
+    if not words:
+        return None, None
+    raw = reach.get("timeout_s", own.REACH_TIMEOUT_S)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        return words, float(own.REACH_TIMEOUT_S)
+    return words, float(raw)
+
+
+def run_reach(declared: Declared, *, cwd, base: str) -> tuple[list[str] | None, str | None]:
+    """Run the project's `reach` command at the commit checked out in `cwd`, `{base}`
+    filled with `base`. The packages it printed, or None and why it failed."""
+    if declared.reach is None:
+        return None, "the project declares no reach"
+    limit = declared.reach_timeout_s if declared.reach_timeout_s is not None else 300
+    argv = [word.replace("{base}", base) for word in declared.reach]
+    try:
+        done = proc.run(argv, timeout_s=limit, env=gitreads.git_env(), cwd=cwd,
+                        stdin_data="")
+    except subprocess.TimeoutExpired:
+        return None, f"ran past its limit of {limit:g} s"
+    except OSError as exc:
+        return None, f"could not run: {exc}"
+    if done.returncode != 0:
+        return None, f"exited {done.returncode}"
+    try:
+        found = json.loads(done.stdout or "")
+    except json.JSONDecodeError:
+        return None, "printed no JSON object"
+    packages = found.get("packages") if isinstance(found, dict) else None
+    if (not isinstance(packages, list) or not all(isinstance(one, str) for one in packages)):
+        return None, "printed no packages list"
+    return list(packages), None
 
 
 # -- the ref -----------------------------------------------------------------------------
@@ -663,6 +726,6 @@ __all__ = ["READ", "LOCAL", "NONE", "STATUS", "IDS", "JOBS", "BRANCH", "STATUS_T
            "declared", "matches", "JOB", "PICK_LOG", "picks_in", "gh_repo",
            "ref_problem", "overlap_problem", "prefix_of", "ref_for", "RUN", "Now", "now_of",
            "ReadFailed", "Reading", "run_of", "reading", "read", "read_runs", "run_jobs",
-           "newest",
+           "newest", "run_reach",
            "why_not", "met",
            "LOCAL_JOB", "candidate_why_not"]

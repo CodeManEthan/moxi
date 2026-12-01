@@ -80,6 +80,7 @@ is a rendering choice, not a protocol one.
 from __future__ import annotations
 
 import calendar
+import inspect
 import logging
 import os
 import sys
@@ -91,10 +92,10 @@ from moxi import exit as moxi_exit
 from .. import (attribution, cache, claimfile, constants, delivered,
                 directors as directors_mod, envelope, machine_line, owed,
                 stall, wire)
-from ..claimhold import ClaimHolder
+from ..claimhold import ClaimHolder, is_given_refusal
 from ..attribution import TIER_CHOSEN, TIER_OPERATOR, VERIFIED
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
-                      backoff_delays)
+                      backoff_delays, own_work_dir)
 from ..directors import standing_of
 from ..scoping import GLOBAL, project_key, qualify
 from . import binding
@@ -105,7 +106,7 @@ log = logging.getLogger("comms.shim")
 #: `turn_ended` request (`_send_turn`).
 ACTIVITY_READY, ACTIVITY_TURN = "ready", "turn"
 #: The daemon method each kind is sent as; no kind is a plain `activity`.
-ACTIVITY_METHODS = {ACTIVITY_READY: "ready", "look": "look"}
+ACTIVITY_METHODS = {ACTIVITY_READY: "ready", "look": "look", "relook": "relook"}
 
 #: The module name comms gives turns as `by` on every digest it hands in, by `deliver`
 #: or `steer`. A session's `prompt` listeners read it as the prompt's `delivery_by`.
@@ -453,6 +454,52 @@ def digest_senders(payloads: list) -> tuple[str, ...]:
     return tuple(names)
 
 
+def invocation_of(payload) -> str | None:
+    """The invocation id on a granted send's payload, or None for ordinary mail."""
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("report")
+    return value if isinstance(value, str) and value else None
+
+
+def first_hand(batch: list) -> tuple[list, list]:
+    """One hand-in from `batch`, and what stays queued.
+
+    A batch with no invocation is one hand-in, the whole batch. A batch that carries
+    any takes the oldest invocation on its own, and leaves the rest queued, so one
+    hand-in carries one invocation and a report is not held behind other mail.
+    """
+    reports = [payload for payload in batch if invocation_of(payload)]
+    if not reports:
+        return list(batch), []
+    key = invocation_of(reports[0])
+    take = [payload for payload in batch if invocation_of(payload) == key]
+    rest = [payload for payload in batch if invocation_of(payload) != key]
+    return take, rest
+
+
+def takes_report(fn) -> bool:
+    """Whether `fn` accepts `report`, by that name or by `**kwargs`."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "report" or p.kind is inspect.Parameter.VAR_KEYWORD
+               for p in params)
+
+
+def report_kw(fn, batch: list) -> dict:
+    """`{"report": invocation}` when `batch` is one invocation and `fn` accepts it.
+
+    Ordinary mail, and a callable that has no such parameter, get nothing: the keyword
+    stays off the call.
+    """
+    report = invocation_of(batch[0]) if batch else None
+    if report is None or not takes_report(fn):
+        return {}
+    return {"report": report}
+
+
 def render_digest(payloads: list, notice: str | None = None, directors=(), *,
                   clock=time.time, steered: bool = False, policy=()) -> str:
     # The header's attribution note and the per-frame `(unverified)` marks are ONE
@@ -495,7 +542,7 @@ class ClaudeShim:
                  project=None, injector=None, socket_path=None, status_sink=None,
                  autoreconnect: bool = False, backoff=None, directors=(),
                  clock=time.time, session_id=None, owed_query=None,
-                 projects_root=None,
+                 projects_root=None, work_dir=None,
                  claim_key=None, claim_socket=None, claim_roots=None,
                  listen_claims: bool = False, claim_proc=None, policy_directors=(),
                  headless_exit=None):
@@ -520,6 +567,11 @@ class ClaudeShim:
             str(projects_root) if projects_root is not None
             else cache.projects_root(os.environ))
         self.turned = False
+        #: The folder the session was launched in: this shim's own working folder, since
+        #: Claude Code spawns it there. It rides `register`, for comms' tools to hand to a
+        #: module that keeps questions as the sender's folder.
+        self.work_dir: str | None = (str(work_dir) if work_dir is not None
+                                     else own_work_dir())
         #: Whether the session has a turns endpoint this shim delivers through, as its
         #: adapter last found it. None for a shim with no such state (the `--inject-file`
         #: seam, a test's shim): nothing is reported. The Claude adapter sets it, and it
@@ -605,8 +657,6 @@ class ClaudeShim:
         #: Why the supervisor ended, recorded on each of its two ways out: "stopped", or
         #: the has-held stop's reason. None while it runs.
         self.ended_because: str | None = None
-        #: The daemon's words for the last refusal this shim was given, or None.
-        self.last_refusal: str | None = None
         #: The register answer the last bind got.
         self._last_resp: dict | None = None
         #: The hold the digest awaiting completion was injected under: its turn's end is
@@ -617,6 +667,9 @@ class ClaudeShim:
         #: person. A new claim records it as `headless` and `exit`.
         self.headless_exit = None if headless_exit is None else tuple(headless_exit)
         self._make_holder(claim_key, claim_socket, claim_roots, claim_proc)
+        # The claim socket's `mail` answers the replies this session owes from the
+        # ledger; the holder keeps the last refusal itself.
+        self.claims.owed_reader = lambda: self.ledger.owed_rows(self.clock())
 
     # ------------------------------------------------------------------ the claim
     def _make_holder(self, key, path, roots, proc=None) -> None:
@@ -743,8 +796,7 @@ class ClaudeShim:
         None when it is not a refusal at all (a transient accident, a timeout). A NAME
         refusal names this shim's own identity as the holder. Everything else is OTHER.
         """
-        if (error.code is None or error.try_again
-                or error.code == wire.INTERNAL_ERROR):
+        if not is_given_refusal(error):
             return None
         holder = (error.data.get("holder") or {}).get("qualified")
         own = self.own_qualified()
@@ -753,15 +805,9 @@ class ClaudeShim:
         return OTHER_REFUSAL
 
     def connect(self) -> bool:
-        """Bind once. The first bind and every reconnect come through here alike."""
-        try:
-            return self._connect_once()
-        except DaemonError as exc:
-            kind = self.refusal_kind(exc)
-            if kind is not None:
-                with self._lock:
-                    self.last_refusal = str(exc)
-            raise
+        """Bind once. The first bind and every reconnect come through here alike. A
+        refusal is noted in the claim holder (`binding.register_and_install`)."""
+        return self._connect_once()
 
     def _connect_once(self) -> bool:
         """One register. True when a binding was INSTALLED.
@@ -794,7 +840,7 @@ class ClaudeShim:
                                adapter="claude-shim", session_id=session_id,
                                projects_root=projects_root,
                                turned=turned, endpoint=endpoint,
-                               claim=self.claims.key)
+                               claim=self.claims.key, work_dir=self.work_dir)
 
         owed_ready = None
 
@@ -1104,9 +1150,9 @@ class ClaudeShim:
     def notify_activity(self, kind: str | None, *, source: str | None = None,
                         ref=None) -> bool:
         """Tell the daemon the harness is alive, which session it is, and what kind of
-        moment this is: `ready` (a SessionStart, with its `source`) or `look`. None
-        sends no `kind`, which releases nothing. Every notify carries the session id, `projects_root` and
-        `turned`, read together under the lock. `ref` names the digests a turn took
+        moment this is: `ready` (a SessionStart, with its `source`), `look` or
+        `relook`. None sends no `kind`, which releases nothing. Every notify carries the
+        session id, `projects_root` and `turned`, read together under the lock. `ref` names the digests a turn took
         (one, or a list): the daemon marks them started, which is not an ack. True when
         the frame went out on a connection that is still open."""
         with self._lock:
@@ -1293,13 +1339,22 @@ class ClaudeShim:
             self.queue = []
             notice, self.replay_notice = self.replay_notice, None
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
+                if invocation_of(batch[0]) is not None and notice is not None:
+                    self.replay_notice = notice
+            if invocation_of(batch[0]) is not None:
+                notice = None
         batch, digest = self._open(batch)
         if not batch:
             return None
         text = render_digest(batch, notice, self.directors, clock=self.clock,
                              policy=self.policy_directors)
         if self.handover is not None:
-            self.handover(text, digest, steer=False, senders=digest_senders(batch))
+            self.handover(text, digest, steer=False, senders=digest_senders(batch),
+                          **report_kw(self.handover, batch))
         else:
             self.injector(text)
         high = max(int(p["message_id"]) for p in batch)
@@ -1351,13 +1406,18 @@ class ClaudeShim:
             self.queue = [p for p in self.queue if not p.get("interrupt")]
             batch.sort(key=lambda p: int(p["message_id"]))
             identity = self.identity
+        batch, rest = first_hand(batch)
+        if rest:
+            with self._lock:
+                self.queue = rest + self.queue
         batch, digest = self._open(batch)
         if not batch:
             return None
         text = render_digest(batch, None, self.directors, clock=self.clock, steered=True,
                              policy=self.policy_directors)
         if self.handover is not None:
-            self.handover(text, digest, steer=True, senders=digest_senders(batch))
+            self.handover(text, digest, steer=True, senders=digest_senders(batch),
+                          **report_kw(self.handover, batch))
         else:
             self.injector(text)
         with self._lock:

@@ -66,7 +66,7 @@ What the wrapper does, in order:
   6. execs `moxi-turns-codex-host` (found by `moxi.paths.script`, never on PATH) with
      the line and `--instructions-file`. The host keeps this process's pid, so it is the
      session's process in the terminal, and the adapter finds its session with
-     `turns.wait_ready(pid=<that pid>)`. A headless launch's host gets the lifeline's
+     `turns.wait_ready(harness_pid=<that pid>)`. A headless launch's host gets the lifeline's
      read end in `MOXI_LIFELINE_FD`.
 
 The host is this path's one caller of turns' launch additions: the wrapper calls none,
@@ -812,10 +812,7 @@ def serve(adapter, handle: int, *, say=None) -> int:
             log.warning("%s", exc)
             return moxi_exit.TEMPFAIL
         except Exception as exc:                              # noqa: BLE001
-            log.warning("the launch of %s failed: %s", adapter.agent.qualified, exc)
-            word = word_for(exc)
-            say(word, str(exc))
-            return exit_of(word)
+            return _startup_failure(adapter, exc, say)
         log.info("adapter for codex host pid %s is up (pid %d)", adapter.harness_pid,
                  os.getpid())
         wait_for_exit(handle, stopping)
@@ -825,6 +822,15 @@ def serve(adapter, handle: int, *, say=None) -> int:
         return 0
     finally:
         adapter.stop()
+
+
+def _startup_failure(adapter, exc: BaseException, say) -> int:
+    """Log an adapter startup failure with its cause and give that cause to the wrapper."""
+    log.warning("the Codex adapter for %s failed during startup: %s",
+                adapter.agent.qualified, exc)
+    word = word_for(exc)
+    say(word, str(exc))
+    return exit_of(word)
 
 
 def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle: int,

@@ -73,8 +73,9 @@ from typing import Any
 
 from moxi import aio, modules
 
-from . import board, builds, checking, corrections, export, folders, index, listing, log
-from . import open_builds, pageacts, paths, questions, showing
+from . import board, builds, by_name, checking, corrections, folders, index
+from . import listing, log
+from . import open_builds, pageacts, paths, questions, showing, waits, workers
 from . import settings as own
 from . import state as states
 from .errors import RoundsError, UnfencedTest
@@ -224,7 +225,8 @@ class Held:
     """What the records answer from, replaced whole by each gather: the open rounds'
     parts and the closed ones the strip read, by name; each open build's git state as
     the gather read it, by round and then stage; what waits on the operator as the value
-    has it; the round folders, by name; and the settings."""
+    has it; the round folders, by name; the settings; and the builds' workers as every
+    round read together gives them."""
 
     parts: Mapping[str, board.Part] = field(default_factory=dict)
     reading: Mapping[str, Mapping[str, open_builds.OpenBuild]] = field(
@@ -233,6 +235,7 @@ class Held:
     round_dirs: Mapping[str, Path] = field(default_factory=dict)
     settings: Any = None
     rev: Mapping[str, str] = field(default_factory=dict)
+    known: workers.Workers | None = None
 
 
 class Board:
@@ -357,12 +360,15 @@ class Board:
         counts = {one.name: dict(one.counts) for one in listed.rounds
                   if one.unreadable is None}
         columns = board.columns([one.state.steps for one in open_parts])
+        # A claim in any round read moves a worker off a build of another.
+        known = board.known_workers([*open_parts, *(kept.part for kept in closed.values())])
         rounds = []
         for name, kept in parts.items():
             try:
                 rounds.append(board.round_value(
                     kept.part, columns, board.items_of(waiting, name),
-                    step=board.step_of(kept.part), counts=counts.get(name, {})))
+                    step=board.step_of(kept.part), counts=counts.get(name, {}),
+                    known=known))
             except UnfencedTest:
                 raise
             except Exception as exc:  # noqa: BLE001 - one round's, shown on its row
@@ -378,7 +384,7 @@ class Board:
             parts={**{name: kept.part for name, kept in closed.items()},
                    **{name: kept.part for name, kept in parts.items()}},
             reading=by_round, waiting=waiting, round_dirs=round_dirs, settings=settings,
-            rev={one["name"]: one["rev"] for one in rounds})
+            rev={one["name"]: one["rev"] for one in rounds}, known=known)
         return cut(value)
 
     def _strip_closed(self, token: Token, summaries, open_parts, on_closed) -> dict:
@@ -388,14 +394,12 @@ class Board:
         found = list(open_parts)
         newest = sorted(summaries, key=lambda pair: (
             token.stat(log.round_log(pair[1].log_dir)) or (0, 0))[1], reverse=True)
-        for home, summary in newest:
+        for _home, summary in newest:
             tenth = board.tenth_act(found)
             stat = token.stat(log.round_log(summary.log_dir))
             if stat is None or (tenth is not None and _when(stat) < tenth):
                 break
-            # The project's log too: it holds the read-backs that show the round's
-            # rulings, which its records read.
-            key = (stat, token.stat(log.project_log(home.rounds_dir)), token.stat(token.config))
+            key = (stat, token.stat(token.config))
             kept = self.closed.get(summary.name)
             if kept is None or kept.key != key:
                 try:
@@ -420,7 +424,7 @@ class Board:
             return self._question(name, item_id)
         if what == board.RULING:
             return self._ruling(name, item_id)
-        if what in (board.DECISION, board.WAIT, board.SHOWN):
+        if what in (board.DECISION, board.WAIT):
             entry = _item(held.waiting, what, name, item_id)
             if entry is None:
                 return None
@@ -439,7 +443,7 @@ class Board:
             return None
         items = board.items_of(held.waiting, name)
         made = board.record(part_, column, stage, items, now=held.reading.get(name),
-                            settings=held.settings)
+                            settings=held.settings, known=held.known)
         return cut({**made, "rev": held.rev.get(name)})
 
 
@@ -453,55 +457,55 @@ class Board:
         if entry is None and found is None:
             return None
         if entry is None:
-            question, logged, _register, on_closed = found
+            question, logged, on_closed = found
             entry = board.question_entry(name, question, logged, on_closed=on_closed)
         made = board.item_record(board.QUESTION, entry, round_dir=held.round_dirs.get(name),
                                  max_chars=PASSAGE_MAX_CHARS)
-        made["ruling"] = None if found is None else board.ruling_of(*found[:3])
+        made["ruling"] = None if found is None else board.ruling_of(*found[:2])
         return cut(made)
 
     def _ruling(self, name: str, item_id: str | None) -> dict | None:
-        """A ruling's record from its log, whatever its shown state, with the newest
-        ruling that replaces it. None when the log isn't held or has no such ruling."""
+        """A ruling's record from its log, with the newest ruling that replaces it.
+        None when the round or project can't be read or has no such ruling."""
         found = _log_of(self.held, name) if item_id else None
         if found is None:
             return None
-        logged, register, _on_closed = found
+        logged, _on_closed = found
         ruling = corrections.find(logged, item_id)
         if ruling is None:
             return None
-        return cut(board.ruling_record(name, ruling, logged, register))
+        return cut(board.ruling_record(name, ruling, logged))
 
 
 def _log_of(held: Held, name: str):
-    """The log of the round or project `name` as it reads now: `(the log's state, the
-    project's state, on_closed)`, or None. A round's comes from its part; a project's
-    from the project's log as the part of one of its open rounds holds it, else read
-    now. A closed round's part in the strip is kept while its own log and the project's are
-    unchanged, so the project's log it holds is the gather's."""
+    """The log of the round or project `name` as it reads now, with `on_closed`, or
+    None. A round's comes from its held part, else from the same log-backed part its
+    card uses; a project's comes from the project's log as the part of one of its open
+    rounds holds it, else read now."""
     part_ = held.parts.get(name)
     if part_ is not None:
-        return part_.state, part_.found.register, part_.found.on_closed
+        return part_.state, part_.found.on_closed
     if "/" in name:
-        return None
+        part_ = _closed_card(name, held.settings)
+        return None if part_ is None else (part_.state, part_.found.on_closed)
     register = next((one.found.register for one in held.parts.values()
                      if one.found.project.casefold() == name.casefold()
                      and one.state.ended is None and one.found.register is not None),
                     None)
     if register is None:
         register = _register(name, held.settings)
-    return None if register is None else (register, register, None)
+    return None if register is None else (register, None)
 
 
 def _question_of(held: Held, name: str, item_id: str | None):
     """The question `item_id` of the round or project `name` as its log gives it:
-    `(question, the log's state, the project's state, on_closed)`, or None."""
+    `(question, the log's state, on_closed)`, or None."""
     found = _log_of(held, name) if item_id else None
     if found is None:
         return None
-    logged, register, on_closed = found
+    logged, on_closed = found
     question = questions.find(logged, item_id)
-    return None if question is None else (question, logged, register, on_closed)
+    return None if question is None else (question, logged, on_closed)
 
 
 def _register(project: str, settings) -> states.State | None:
@@ -562,8 +566,8 @@ def _closed_card(name: str, settings) -> board.Part | None:
 def _empty(now: str) -> dict:
     return {"today": dt.date.today().isoformat(), "home": _home(), "read_at": now,
             "state": "up", "detail": None, "columns": [],
-            "waiting": {"questions": [], "parked_questions": [], "decisions": [], "waits": [],
-                        "not_shown": [], "parked": 0},
+            "waiting": {"questions": [], "parked_questions": [], "decisions": [],
+                        "waits": [], "parked": 0},
             "recent": [], "rounds": [], "closed": [], "unreadable": []}
 
 
@@ -606,15 +610,13 @@ def _entry(data: Mapping) -> dict:
 def _waiting(waited: listing.Waiting) -> dict:
     """What waits on the operator, as the board carries it: the operator's open
     questions, the majors not ruled, the operator's jobs (not the fixes the lead owes),
-    the rulings not shown, and how many questions are parked with each of them. Parked
-    questions are not put to the operator: they are listed apart."""
+    and how many questions are parked. Parked questions are not put to the operator:
+    they are listed apart."""
     found = dict(waited.found)
     return {"questions": [_entry(one.data()) for one in found["open"]],
             "parked_questions": [_entry(one.data()) for one in found["parked"]],
             "decisions": [_entry(one.data()) for one in found["decisions"]],
-            "waits": [one.data() for one in found["waits"] if board.is_job(one.id)],
-            "not_shown": [{"project": back.project, **export.read_back_data(back)}
-                          for back in found["not_shown"]],
+            "waits": [one.data() for one in found["waits"] if waits.is_job(one.id)],
             "parked": len(found["parked"])}
 
 
@@ -626,11 +628,6 @@ def _closed(ended: listing.Rounds) -> list[dict]:
 
 
 def _item(waiting: Mapping, what: str, name: str, item_id: str | None) -> dict | None:
-    if what == board.SHOWN:
-        return next(({**row, "project": back["project"]}
-                     for back in waiting.get("not_shown", ())
-                     for row in back.get("rows", ())
-                     if row.get("holder") == name and row.get("id") == item_id), None)
     listed = {board.QUESTION: "questions", board.DECISION: "decisions",
               board.WAIT: "waits"}[what]
     holder = "round" if what == board.WAIT else "holder"
@@ -678,6 +675,40 @@ def record(call: Any) -> dict:
     found = BOARD.record(what, name, column=query.get("column"),
                          stage=query.get("stage") or None, item_id=query.get("id"))
     return {"gone": found is None, "record": found}
+
+
+def name(call: Any) -> dict:
+    """`GET /api/name`: the rounds the agent `name` leads or builds in, their events
+    from `since` to `until` and the operator's open questions asked in that span that
+    are the name's, from the board as it reads now (`by_name`)."""
+    query = call.query
+    who = query.get("name")
+    if not who:
+        raise lb.BadRequest("name", "missing")
+    since = by_name.when(query.get("since"))
+    if since is None:
+        raise lb.BadRequest("since", "not an ISO time")
+    until = None
+    if query.get("until"):
+        until = by_name.when(query["until"])
+        if until is None:
+            raise lb.BadRequest("until", "not an ISO time")
+    made = {"name": who, "since": query["since"], "until": query.get("until") or None,
+            "state": "up", "detail": None, "rounds": [], "events": [], "older": 0,
+            "questions": []}
+    value = BOARD.current()
+    if value.get("state") != "up":
+        return {**made, "state": "error", "detail": value.get("detail")}
+    held = BOARD.held
+    span = by_name.Span(since, until)
+    parts = [held.parts[one["name"]] for one in value.get("rounds", ())
+             if one["name"] in held.parts]
+    for one in value.get("closed", ()):
+        if span.after_start(one.get("ended_at")):
+            part_ = held.parts.get(one["name"]) or _closed_card(one["name"], held.settings)
+            if part_ is not None:
+                parts.append(part_)
+    return cut({**made, **by_name.named(who, span, parts, held.waiting)})
 
 
 #: The receipts of this server's acts, by act id, kept for the life of the process.
@@ -792,4 +823,4 @@ def _feed() -> _Feed:
 
 __all__ = ["PERIOD_S", "GIT_PASS_S", "TOPIC", "TEXT_MAX_CHARS", "PASSAGE_MAX_CHARS",
            "Token", "take_token", "Kept", "Held", "Board", "BOARD", "cut", "rounds",
-           "record", "events"]
+           "record", "name", "events"]

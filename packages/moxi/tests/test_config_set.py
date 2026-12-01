@@ -556,12 +556,14 @@ def test_load_and_config_read_a_named_file_in_place(tmp_path):
 def test_the_cores_schema_and_its_defaults(tmp_path, monkeypatch):
     monkeypatch.setenv("MOXI_HOME", str(tmp_path))
     schema = config._core_schema()
-    assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses"]
+    assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses", "time.zone",
+                                 "time.clock"]
     s = config.load("moxi", schema)
     assert s["skills.form"] == "auto"
     assert s["skills.harnesses"] == ["claude", "codex"]
     assert s["harnesses"] == [{"name": "claude", "skills": "", "agents": ""},
                               {"name": "codex", "skills": "", "agents": ""}]
+    assert (s["time.zone"], s["time.clock"]) == ("machine", "machine")
 
 
 def test_a_harness_row_is_added_to_the_cores_table(tmp_path, monkeypatch):
@@ -570,7 +572,8 @@ def test_a_harness_row_is_added_to_the_cores_table(tmp_path, monkeypatch):
                                           "agents": ""}, by="cli")
     s = config.load("moxi", config._core_schema())
     assert [row["name"] for row in s["harnesses"]] == ["claude", "codex", "opencode"]
-    assert "{name = \"opencode\"" in config._config_file("moxi").read_text()
+    text = config._config_file("moxi").read_text()
+    assert text.count("[[harnesses]]") == 3 and 'name = "opencode"' in text
 
 
 def test_the_cores_settings_and_history_follow_only_moxi_home(tmp_path, monkeypatch,
