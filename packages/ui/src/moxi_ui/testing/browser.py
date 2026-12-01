@@ -10,6 +10,7 @@ nothing of Playwright. A failed check raises `AssertionError` saying what was wr
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -117,6 +118,24 @@ return async ([mark, token, probes, names]) => {
   return seen[0] !== seen[1];
 };
 """
+
+# Records, for every fetch the page starts from now on, its address and the call stack
+# that started it, so a request can be told to come from another module's script already
+# in the page (Home's rows, say) rather than from the component placed. `api()` in
+# client.js reaches `fetch` without a wait, so the stack names the script that asked.
+_JS_WATCH_FETCHES = """() => {
+  if (window.__moxiCheckFetches) return;
+  const seen = window.__moxiCheckFetches = [];
+  const fetched = window.fetch;
+  window.fetch = function (input, init) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    seen.push([new URL(url, location.href).href, String(new Error().stack ?? "")]);
+    if (seen.length > 500) seen.splice(0, seen.length - 500);
+    return fetched.call(this, input, init);
+  };
+}"""
+
+_JS_FETCHES = "() => window.__moxiCheckFetches ?? []"
 
 _JS_REMOVE = """(mark) => {
   const check = window.__moxiChecks?.[mark];
@@ -251,6 +270,31 @@ def _allowed(url: str, origin: str, modules: Sequence[str], held: set[str]) -> b
     return False
 
 
+#: A frame's script address in a call stack, as each browser writes it.
+_FRAME_URL = re.compile(r"(https?://[^\s()@]+?):\d+:\d+")
+
+
+def _others(origin: str, fetches: Sequence[Sequence[str]], modules: Sequence[str]) -> set[str]:
+    """The addresses of the fetches in `fetches` (each an address and the stack that
+    started it) whose every start came from another module's script: the stack names a
+    script under `/m/<m>/` of the shell's `origin` for some `m` that is neither the shell's
+    own `ui` nor one of `modules`, and none of `modules`. A fetch from the shell's kit
+    alone (its stack naming only `/m/ui/`) is not another module's."""
+    starts: dict[str, list[bool]] = {}
+    for url, stack in fetches:
+        named = set()
+        for frame in _FRAME_URL.findall(stack):
+            parts = urlsplit(frame)
+            if f"{parts.scheme}://{parts.netloc}" != origin:
+                continue
+            bits = parts.path.split("/")
+            if len(bits) > 2 and bits[1] == "m" and bits[2]:
+                named.add(bits[2])
+        other = bool(named - {"ui", *modules}) and not named & set(modules)
+        starts.setdefault(url, []).append(other)
+    return {url for url, others in starts.items() if all(others)}
+
+
 def _reaches(page: Any, mark: str, token: str, token_ms: int) -> bool:
     """Whether changing `token` on the placed component's host changes a colour it shows,
     probed again until it does or `token_ms` has passed."""
@@ -277,7 +321,9 @@ def check_component(page: Any, module: str, name: str,
     its data arrives counts); and every request its browser context made from the
     placement until it settled went to the shell's own origin, under `/m/<module>/` (or
     `/m/<m>/` for each `m` of `allow`, the modules whose components it places in turn), or
-    to the push channel for `<module>`'s, `allow`'s and the shell's own topics. The push
+    to the push channel for `<module>`'s, `allow`'s and the shell's own topics, leaving
+    out a fetch another module's script already in the page started (`_others`: Home's
+    rows go on reading while the component is placed). The push
     channel is one stream for the whole page, which reopens with every topic the page
     holds when a component subscribes, so a topic the page held before the placement is
     not counted against the component.
@@ -290,6 +336,7 @@ def check_component(page: Any, module: str, name: str,
     # the component's.
     _settle(page)
     held, held_read = _held(page)
+    page.evaluate(_JS_WATCH_FETCHES)
     origin = page.evaluate("() => location.origin")
     mark = f"{module}.{name}.{time.monotonic_ns()}"
     requests: list[str] = []
@@ -333,7 +380,9 @@ def check_component(page: Any, module: str, name: str,
     finally:
         context.remove_listener("request", seen)
     modules = (module, *allow)
-    strays = [url for url in requests if not _allowed(url, origin, modules, held)]
+    others = _others(origin, page.evaluate(_JS_FETCHES), modules)
+    strays = [url for url in requests
+              if not _allowed(url, origin, modules, held) and url not in others]
     if strays:
         if not keep:
             page.evaluate(_JS_REMOVE, mark)

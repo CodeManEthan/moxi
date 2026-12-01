@@ -735,3 +735,24 @@ def test_ui_times_opens_a_context_in_the_browsers_zone_and_checks_text_in_shadow
     assert own == {"en-GB": "16:33:00", "en-US": "4:33:00 PM"}[ui_times.locale]
     with pytest.raises(AssertionError, match=f"under {ui_times.clock}"):
         ui_times.check(page)
+
+
+@pytest.mark.parametrize("frame", [
+    "    at #read (http://127.0.0.1:9/m/{m}/web/page.js:1:2)",
+    "#read@http://127.0.0.1:9/m/{m}/web/page.js:1:2",
+])
+def test_the_contract_check_leaves_out_only_fetches_another_modules_script_started(frame):
+    from moxi_ui.testing.browser import _others
+
+    origin = "http://127.0.0.1:9"
+    kit = frame.format(m="ui").replace("web/page.js", "client.js")
+
+    def stack(*modules: str) -> str:
+        return "\n".join([kit, *(frame.format(m=m) for m in modules)])
+
+    mail, own, kit_only, both = (f"{origin}/m/comms/api/{one}"
+                                 for one in ("mail", "own", "kit", "both"))
+    fetches = [[mail, stack("comms")], [own, stack("cache", "comms")],
+               [kit_only, stack()], [both, stack("comms")], [both, stack("cache")],
+               [f"{origin}/m/x/api", stack("comms").replace("127.0.0.1:9", "elsewhere:9")]]
+    assert _others(origin, fetches, ("cache",)) == {mail}
