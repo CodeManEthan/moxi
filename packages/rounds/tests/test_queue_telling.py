@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    FULL, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready, repo)
+    FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
+    repo)
 
-from moxi_rounds import batching, lander, leads, module, queue_file, queue_view, telling
+from moxi_rounds import batching, ci, lander, leads, module, queue_file, queue_view, telling
 from moxi_rounds.cli import main
 
 
@@ -123,6 +124,100 @@ def test_the_projects_lead_is_told_when_the_round_names_none(repo, ready, lander
     lander_pass()
     lander_pass()
     assert comms.to("proj-lead") and comms.to("coder")
+
+
+def test_a_confirmation_notice_is_written_once(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "tests/test_a.py::test_one"}]
+    fake.words[main_head] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    notices = [text for text in comms.to("lead-a") if "being confirmed alone" in text]
+    assert len(notices) == 1
+    assert sorted(one["to"] for one in told("confirmation")) == ["coder", "lead-a"]
+
+    lander_pass(2 * batching.ABSENT_S)
+    assert len([text for text in comms.to("lead-a")
+                if "being confirmed alone" in text]) == 1
+    assert len(told("confirmation")) == 2
+
+
+def notices(comms, name: str, words: str) -> int:
+    return len([text for text in comms.to(name) if words in text])
+
+
+def test_a_hold_and_its_release_notice_are_each_written_once(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[main_head] = ci.RED
+    fake.failed_at[main_head] = [{"job": "setup", "test": None}]
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    lander_pass(batching.ABSENT_S + 1)
+    assert notices(comms, "lead-a", "is held aside") == 1
+    assert sorted(one["to"] for one in told("held")) == ["coder", "lead-a"]
+
+    fake.failed_at[main_head] = [IN_LINUX]
+    fake.full_run_ids[main_head] = "999"
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(2 * batching.ABSENT_S + 1)
+    assert queue().running().role == "released"
+    assert notices(comms, "lead-a", "was released from its hold") == 1
+    assert sorted(one["to"] for one in told("released")) == ["coder", "lead-a"]
+    assert notices(comms, "lead-a", "is held aside") == 1
+
+
+def test_a_unique_rank_tells_the_suspect_and_the_rest_once_each(
+        repo, ready, fake, lander_pass, comms):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    leads.mark(ROUND, "lead-a", by="planner")
+    leads.mark(OTHER, "lead-b", by="planner")
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "work.txt::test_one"}]
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    fake.word = ci.PENDING
+    lander_pass(batching.ABSENT_S + 1)
+
+    assert notices(comms, "lead-a", "being tested alone as the likely cause") == 1
+    assert notices(comms, "lead-b", "being tested in the rest group") == 1
+    assert notices(comms, "lead-a", "rest group") == 0
+    assert len(told("diagnosis")) == 4
+
+
+def test_each_member_tested_alone_is_told_once(repo, ready, fake, lander_pass, comms):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    leads.mark(ROUND, "lead-a", by="planner")
+    leads.mark(OTHER, "lead-b", by="planner")
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    fake.word = ci.PENDING
+    lander_pass(batching.ABSENT_S + 1)
+
+    for lead in ("lead-a", "lead-b"):
+        assert notices(comms, lead, "is being tested alone because no recorded "
+                       "failure names one build") == 1
+    assert len(told("each-alone")) == 4
 
 
 def test_a_builder_not_held_is_not_told_and_nothing_is_recorded_for_it(

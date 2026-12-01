@@ -1,6 +1,8 @@
 // What the Health row says of the kept doctor run, worked out with no DOM so the tests can
 // read it: the row's line for Home and the entries it shows when opened.
 
+import type { Times } from "./client.ts";
+
 /** The kept doctor run, as `/m/ui/api/checks` and the topic `ui.checks` give it. Through
  * the gateway `detail`, `fix` and `error` are always null. */
 export interface Checks {
@@ -33,10 +35,10 @@ export interface HealthEntry {
 export const BROKEN = 30;
 
 /** `at` as the time of day ui shows; "" when it is no time. */
-export function clock(at: string | null): string {
+export function clock(at: string | null, times: Times): string {
   const when = at === null ? NaN : Date.parse(at);
   if (Number.isNaN(when)) return "";
-  return new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return times.clock(at as string);
 }
 
 function count(n: number, one: string, many: string): string {
@@ -67,9 +69,9 @@ export function runFailed(value: Checks | null): boolean {
  * the phone reads the counts alone. `desk` is false on the phone, where a run that could
  * not run opens nothing: there is nothing to press.
  */
-export function healthLine(value: Checks | null, desk: boolean): HealthLine {
+export function healthLine(value: Checks | null, desk: boolean, times: Times): HealthLine {
   if (value === null || value.at === null) return { parts: [{ text: "Checking…" }] };
-  const stamp = clock(value.at);
+  const stamp = clock(value.at, times);
   const time = stamp ? { time: `checked ${stamp}` } : {};
   const tail = (text: string | null): Array<{ text: string }> => (text ? [{ text: ` · ${text}` }] : []);
   if (runFailed(value)) {

@@ -415,8 +415,8 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes", "memory", "fleet"]`; setting it replaces the
-  whole list. Add `turns` to the list to give each session its own id at every start,
+  Default `["launcher", "comms", "notes", "memory", "machines", "fleet"]`; setting it
+  replaces the whole list. Add `turns` to the list to give each session its own id at every start,
   resume, clear and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0. It is split equally over the entries that answered:
@@ -496,6 +496,10 @@ the panel.
   Code session with text in its prompt box. A problem row says its lead and reason
   instead (`Its link to Moxi has trouble`, `Moxi can't read its live state`, then why,
   such as `the session did not answer in time`). A row with nothing to say is one line.
+- **Times.** Every time on the panel is in the core's time zone and clock (`moxi config
+  set moxi time.zone ...`, `time.clock`), through ui's shared formatter: `09:40` or
+  `9:40 AM` today, `yesterday`, `tomorrow` or a weekday within six days either side, else
+  the date (`Nov 3 09:40`, or `2025-11-03 09:40` in another year).
 - **The opened row.** `Open` opens one row at a time and writes `session/<key>` to the
   address, so a link opens that row and Back leaves the page; the address survives a
   `/clear`. The opened row adds a line each for `Now` (`working on turn 4 since 09:40`),
