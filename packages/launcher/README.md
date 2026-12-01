@@ -36,12 +36,13 @@ name that is no row of any harness, are refused. A row the harness doesn't offer
 sets a Codex row can still be launched under Claude.
 
 The flags are the catalog's rows: the launcher's own (`--harness`, `--cwd`, `--project`,
-`--scratch`, `--inbox`, `--brief`, `--brief-file`, `--handoff`, `--handoff-to`, `--target`,
-`--slot`, `--instructions`, `--identity` and the rest) and the harness's (`--model`,
-`--permission-mode`, `--sandbox`, `--add-dir` and so on). `moxi launcher catalog` lists
-every row this install offers, and marks the rows the launcher sets itself and the rows
-whose module is not installed. `moxi launcher catalog grok` (a plain harness, below) also
-marks the launcher rows a Grok launch doesn't take, each with why. `--name` is the
+`--scratch`, `--inbox`, `--profile-dir`, `--usage-state-home`, `--brief`, `--brief-file`,
+`--handoff`, `--handoff-to`, `--target`, `--slot`, `--instructions`, `--identity` and the
+rest) and the harness's (`--model`, `--permission-mode`, `--sandbox`, `--add-dir` and so
+on). `moxi launcher catalog` lists every row this install offers, and marks the rows the
+launcher sets itself and the rows whose module is not installed. `moxi launcher catalog
+grok` (a plain harness, below) also marks the launcher rows a Grok launch doesn't take,
+each with why. `--name` is the
 launcher's own row, the session's name (below); it used to be passed on to the harness
 with a warning, which for Claude Code set its display name. Claude Code still shows the
 name you give, and Codex, which has no name flag, is no longer handed it. A flag the
@@ -56,6 +57,15 @@ aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `-
 item) keyed `sandbox_mode` or `approval_policy`. A settings file, or a Codex profile, is
 not checked: what it sets is up to you. (A bypass slot launch reads your settings file to
 merge it into its own; see below.)
+
+`--profile-dir DIR` sets the selected harness's published profile variable in the
+launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`
+sets usage's published state-root variable and is offered when the installed usage
+publishes that variable; an explicit override is refused otherwise. Both
+rows take an absolute path after `~` expansion, work in defaults and presets as well as
+on the command line, and default to empty. Empty inherits the invoking environment;
+setting either row leaves that environment unchanged. Native children and nested Moxi
+launches inherit the resolved roots, and replay and fork keep them.
 
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from

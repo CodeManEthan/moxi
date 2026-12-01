@@ -5,6 +5,9 @@
 - The dearest-sessions line and the page name session harnesses from the core harness
   table. The plan-limit lines keep their plan names.
 
+- Module interface 7 publishes `STATE_HOME_ENV` (`MOXI_USAGE_STATE_HOME`), the locator
+  that moves the index, readings, marks, worker-ceiling markers, stop latches and restart
+  point together while leaving usage's data and config roots shared.
 - Limit notices run every five minutes when `notices.enabled` is true. Each `[[notice]]`
   row announces a current window mark once per period or a used window's reset, through
   comms' teller under the reserved name `usage`; recipients may be named directly, be

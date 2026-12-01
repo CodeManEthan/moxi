@@ -55,6 +55,7 @@ ASSIGNED = {
     ("lifecycle", "Headless"): {"headless_exit"},
     ("lifecycle", "Memory"): {"subconscious", "subconscious_route"},
     ("config", "Layers"): {"profile", "config"},
+    ("config", "Roots"): {"profile_dir", "usage_state_home"},
     ("config", "Pass-through"): {"extra_flags"},
     ("config", None): {"scratch"},
 }
@@ -68,6 +69,7 @@ LABELS = {
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "max_budget_usd": "Budget (USD)",
     "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",
+    "profile_dir": "Harness profile folder", "usage_state_home": "Usage state root",
     "identity": "Comms identity", "scope": "Comms scope", "director": "Directors",
     "takes_policy_directors": "Takes policy directors",
     "posture": "Start posture", "instructions": "Standing instructions (inline)",

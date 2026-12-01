@@ -45,6 +45,27 @@ fork = "copy"
 label = "Inbox folder"
 carry = false
 
+[profile_dir]
+type = "path"
+default = ""
+condition = "profile-dir"
+doc = "The selected harness's private profile directory."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Harness profile folder"
+
+[usage_state_home]
+type = "path"
+default = ""
+requires = "usage"
+condition = "usage-state-home"
+doc = "The state root for usage's index, readings, marks and stop state."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Usage state root"
+
 [identity]
 type = "string"
 default = ""

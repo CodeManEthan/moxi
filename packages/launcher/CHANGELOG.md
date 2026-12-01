@@ -21,6 +21,10 @@
   queue, replays and other start paths are refused. A turns guard refuses an agent tool
   call that would start or drive `agy`, and the doctor warns while Moxi placements remain
   in folders Antigravity reads.
+- New optional `profile_dir` (`--profile-dir`) and `usage_state_home`
+  (`--usage-state-home`) rows set the selected harness's published profile variable and
+  usage's published state root in the launch environment. Both work in presets, replay,
+  forks and nested launches; an empty row inherits the caller's value.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Ending a child because its invocation or parent ended now exits it while its turn is
   still running. Its granted sender remains revoked before the exit starts.
