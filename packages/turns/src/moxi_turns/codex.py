@@ -409,6 +409,9 @@ class CodexHarness(Harness):
         self._dropped_shell_items: set[str] = set()
         self._shells_complete = True
         self._shells_session_id: str | None = None
+        #: True after a reconnect whose terminal seed could not be read, until a
+        #: whole terminal list reconciles the buffers the gap left unreconciled.
+        self._shells_needs_reconcile = False
 
     def attach(self, endpoint) -> None:
         super().attach(endpoint)
@@ -799,6 +802,7 @@ class CodexHarness(Harness):
                         terminals = self._terminal_entries(ws, thread_id)
                         self._reconcile_terminal_entries(terminals)
                     except Exception as exc:  # noqa: BLE001 - a later read can retry
+                        self._mark_shell_buffers_cut()
                         log.warning("the running terminals could not seed live tails: %s",
                                     exc)
                 active = False if starting else proto.thread_is_active(thread)
@@ -1270,7 +1274,12 @@ class CodexHarness(Harness):
             _ids, cursor = proto.terminal_page(result)
             entries.extend(page)
             if cursor is None:
-                self._remember_terminal_entries(entries)
+                with self._lock:
+                    needs_reconcile = self._shells_needs_reconcile
+                if needs_reconcile:
+                    self._reconcile_terminal_entries(entries, clear_kept=False)
+                else:
+                    self._remember_terminal_entries(entries)
                 return entries
             if cursor in seen:
                 raise ValueError("the background terminal list repeated its next cursor")
@@ -1291,6 +1300,7 @@ class CodexHarness(Harness):
             self._shell_items.clear()
             self._dropped_shell_items.clear()
             self._shells_complete = True
+            self._shells_needs_reconcile = False
             self._shells_session_id = thread_id
 
     def _remember_terminal_entries(
@@ -1300,9 +1310,24 @@ class CodexHarness(Harness):
                 if item_id:
                     self._shell_items[item_id] = process_id
 
+    def _mark_shell_buffers_cut(self) -> None:
+        """Mark every live buffer cut at a connection gap whose terminals are
+        unknown, and leave the buffers for the next whole terminal list to
+        reconcile."""
+        with self._lock:
+            for buffer in self._live_shells.values():
+                buffer.tail = b""
+                buffer.tail_cut = True
+                buffer.tail_at = None
+                buffer.aligned = False
+            self._shells_needs_reconcile = True
+
     def _reconcile_terminal_entries(
-            self, entries: list[tuple[str, str | None]]) -> None:
-        """Re-seed live terminal joins and buffers after a connection gap."""
+            self, entries: list[tuple[str, str | None]], *,
+            clear_kept: bool = True) -> None:
+        """Re-seed live terminal joins and buffers after a connection gap. A
+        kept buffer restarts at the next whole line after the gap, unless its
+        tail already restarts there and only its membership is in doubt."""
         with self._lock:
             listed = {process_id: item_id for process_id, item_id in entries}
             old_items = dict(self._shell_items)
@@ -1314,10 +1339,11 @@ class CodexHarness(Harness):
                 item_id = listed[process_id]
                 if item_id:
                     buffer.item_id = item_id
-                buffer.tail = b""
-                buffer.tail_cut = True
-                buffer.tail_at = None
-                buffer.aligned = False
+                if clear_kept:
+                    buffer.tail = b""
+                    buffer.tail_cut = True
+                    buffer.tail_at = None
+                    buffer.aligned = False
             self._shell_items = {
                 item_id: process_id for process_id, item_id in entries if item_id
             }
@@ -1327,6 +1353,7 @@ class CodexHarness(Harness):
                 item_id for item_id in self._dropped_shell_items
                 if old_items.get(item_id) in listed or item_id in self._shell_items
             }
+            self._shells_needs_reconcile = False
 
     def _new_shell_buffer(self, process_id: str, item_id: str, *, cut: bool) -> None:
         old = self._live_shells.pop(process_id, None)

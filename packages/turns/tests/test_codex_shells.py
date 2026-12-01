@@ -67,6 +67,14 @@ def terminal_host(turns_env, entries, *, resume=None):
             endpoint, harness, made)
 
 
+def unreadable_entries():
+    class Unreadable(list):
+        def __iter__(self):
+            raise RuntimeError("the terminal seed could not be read")
+
+    return Unreadable()
+
+
 def test_a_commands_deltas_are_served_until_the_command_completes(host):
     session, endpoint, harness, app = host
     assert "shells" in session.capabilities
@@ -148,6 +156,52 @@ def test_a_reconnect_reconciles_running_terminal_buffers(turns_env):
         entry = session.shells()["entries"][0]
         assert entry == {"id": "p1", "tail": "after\n", "tail_cut": True,
                          "tail_at": entry["tail_at"]}
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_reconnect_with_an_unreadable_seed_marks_kept_buffers_cut(turns_env):
+    session, endpoint, harness, made = terminal_host(turns_env, [])
+    try:
+        command(made[0], "started", "p1", "i1")
+        delta(made[0], "i1", "before one\n")
+        command(made[0], "started", "p2", "i2")
+        delta(made[0], "i2", "before two\n")
+        harness.terminal_entries = unreadable_entries()
+        made[0].close()
+        harness._connect()
+
+        assert session.shells()["entries"] == [
+            {"id": "p1", "tail": None, "tail_cut": True, "tail_at": None},
+            {"id": "p2", "tail": None, "tail_cut": True, "tail_at": None},
+        ]
+        delta(made[1], "i1", "missed fragment\nafter\n")
+        entry = session.shells()["entries"][0]
+        assert entry == {"id": "p1", "tail": "after\n", "tail_cut": True,
+                         "tail_at": entry["tail_at"]}
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_later_terminal_list_drops_buffers_a_failed_seed_left(turns_env):
+    session, endpoint, harness, made = terminal_host(turns_env, [])
+    try:
+        command(made[0], "started", "p1", "i1")
+        delta(made[0], "i1", "before one\n")
+        command(made[0], "started", "p2", "i2")
+        delta(made[0], "i2", "before two\n")
+        harness.terminal_entries = unreadable_entries()
+        made[0].close()
+        harness._connect()
+        delta(made[1], "i1", "missed fragment\nafter\n")
+
+        harness.terminal_entries = [{"processId": "p1", "itemId": "i1"}]
+        assert [entry.id for entry in session.agents().entries] == ["p1"]
+        entries = session.shells()["entries"]
+        assert entries == [
+            {"id": "p1", "tail": "after\n", "tail_cut": True,
+             "tail_at": entries[0]["tail_at"]},
+        ]
     finally:
         end_endpoint(endpoint)
 
