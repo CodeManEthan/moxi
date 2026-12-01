@@ -364,6 +364,23 @@ def _duty(turns: Any, job: Job, grant: str | None) -> dict[str, str]:
     return {str(turns.REPORT_ENV): duty.stamp()}
 
 
+def _end_failed_launch(result: Any, grant: str | None, turns: Any, comms: Any) -> None:
+    """End a failed launch that left a process, or revoke its unused grant."""
+    row = None
+    if getattr(result, "pid", None) is not None:
+        try:
+            with contextlib.closing(store.connect(create=False)) as conn:
+                row = store.get(conn, str(result.request_id))
+        except Exception as exc:  # noqa: BLE001 -- the direct revoke remains available
+            log.warning("firing.failed-launch-unreadable launch=%s: %s",
+                        getattr(result, "request_id", None), exc)
+    if row is None:
+        _revoke(grant, comms)
+        return
+    outcome = end_child(row, turns=turns, comms=comms)
+    log.info("firing.ended-failed-launch launch=%s outcome=%s", row.request_id, outcome)
+
+
 def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
                  start: Callable[..., Any] | None = None) -> Launched:
     """Launch the fired child: a fork of the parent session into a slot, its first turn
@@ -405,7 +422,7 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
         _revoke(grant, comms)
         raise LaunchFailed(str(exc) or type(exc).__name__) from exc
     if getattr(result, "exit_code", 1) != 0:
-        _revoke(grant, comms)
+        _end_failed_launch(result, grant, turns, comms)
         raise LaunchFailed(str(getattr(result, "reason", None)
                                or getattr(result, "line", None) or "the launch failed"))
     return Launched(str(result.request_id), getattr(result, "session_id", None))

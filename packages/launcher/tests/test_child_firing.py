@@ -476,8 +476,8 @@ class FakeComms:
 class Started:
     """`fork.start`, recorded: answers a launch `outcome`, or raises `error`."""
 
-    def __init__(self, exit_code=0, error=None, reason=None):
-        self.exit_code, self.error, self.reason = exit_code, error, reason
+    def __init__(self, exit_code=0, error=None, reason=None, pid=None):
+        self.exit_code, self.error, self.reason, self.pid = exit_code, error, reason, pid
         self.calls: list = []
 
     def __call__(self, session_id, **kw):
@@ -487,6 +487,7 @@ class Started:
         result = type("Result", (), {"exit_code": self.exit_code,
                                      "request_id": kw["request_id"],
                                      "session_id": CHILD_SID, "reason": self.reason,
+                                     "pid": self.pid,
                                      "line": "launch failed"})()
         return result, session_id
 
@@ -539,6 +540,24 @@ def test_a_launch_that_fails_revokes_the_grant_it_was_given(conn, start):
         firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
     assert str(caught.value) in ("slot 3 is held", "the harness did not start")
     assert comms.calls[-1] == ("revoke", "g-new")
+
+
+def test_a_failed_launch_with_a_process_is_ended(conn, monkeypatch):
+    named_parent(conn)
+    comms = FakeComms()
+    started = Started(exit_code=1, reason="screen-not-answered", pid=321)
+    ended = []
+
+    def start(session_id, **kw):
+        child_launch(conn, kw["request_id"], grant="g-new")
+        return started(session_id, **kw)
+
+    monkeypatch.setattr(firing, "end_child",
+                        lambda row, **kw: ended.append(row.request_id) or "exited")
+    with pytest.raises(firing.LaunchFailed, match="screen-not-answered"):
+        firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
+    assert ended == [started.calls[0][1]["request_id"]]
+    assert comms.calls == [("grant", "builder@acme", "sub", ended[0], 30.0)]
 
 
 def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn):
