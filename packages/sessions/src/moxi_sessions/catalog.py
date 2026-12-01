@@ -797,6 +797,8 @@ _EDGE = re.compile(r"</?task-notification>")
 _SPACE = re.compile(r"\s*")
 _END_BYTES = {CLAUDE: (NOTIFICATION.encode(), b'"toolUseResult"'),
               CODEX: (codex.SPAWN_ITEM_BYTES,)}
+#: The same for a Cowork `audit.jsonl`, which names a tool result's `tool_use_result`.
+_AUDIT_END_BYTES = (NOTIFICATION.encode(), b'"tool_use_result"')
 
 #: What one line tells of one subagent: `(how, at, status, interim, position)`.
 Told = tuple[str, float | None, str | None, bool, int]
@@ -971,24 +973,17 @@ def _codex_ends(entry: dict, found: dict, thread_id: str | None, position: int) 
 
 
 def read_ends(source: Any, kept: Ends | None = None) -> Ends:
-    """The lines of a Claude Code transcript or a Codex rollout that spawns subagents
-    that tell of their ends, among its complete lines; only lines holding `_END_BYTES`
-    are decoded. With the `Ends` of an earlier read of the same path, a file whose
+    """The lines of a Claude Code transcript, a Cowork `audit.jsonl` or a Codex rollout
+    that spawns subagents that tell of their ends, among its complete lines; only lines
+    holding `_END_BYTES` (`_AUDIT_END_BYTES` for an audit log) are decoded, and an audit
+    line's `tool_use_result` is read as a transcript line's `toolUseResult`. With the `Ends` of an earlier read of the same path, a file whose
     device, inode, size and mtime are the kept ones is not read, and one that is the
     same device and inode, no smaller, and whose bytes before the kept offset still have
     the kept digest is read on from the kept offset, as `read_start` reads on; anything
     else is read from the start. Raises Unreadable when the file cannot be opened or
     read."""
-    marks = _END_BYTES[source.harness]
-    if cowork.is_audit_source(source):
-        try:
-            with open(source.path, "rb") as fh:
-                st = os.fstat(fh.fileno())
-        except OSError as exc:
-            raise Unreadable(
-                f"{source.path} cannot be read ({exc.strerror or exc})") from exc
-        return Ends(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_size,
-                    _digest(b""), {}, ())
+    audit = cowork.is_audit_source(source)
+    marks = _AUDIT_END_BYTES if audit else _END_BYTES[source.harness]
     try:
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
@@ -1016,6 +1011,8 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
                 entry = claude.parse_line(line)
                 if entry is None:
                     continue
+                if audit and "tool_use_result" in entry:
+                    entry["toolUseResult"] = entry["tool_use_result"]
                 if source.harness == CLAUDE:
                     _claude_ends(entry, found, queued, position)
                 else:
@@ -1613,8 +1610,9 @@ class Catalog:
         was; `ended` from the transcript that spawned it (`read_ends`), kept per
         transcript for at most `OPENED_MAX` of them and read on as it grows.
 
-        * Claude Code: a subagent's starting call (its sidecar's `toolUseId`) and its
-          agent id are looked for in the main transcript, or in the file of the subagent
+        * Claude Code: a subagent's starting call (its sidecar's `toolUseId`; for a
+          Cowork audit log's subagent, the call its lines name) and its agent id are
+          looked for in the main transcript or audit log, or in the file of the subagent
           that spawned it, and the lines naming either are taken in the file's order
           (`_claude_ends`). The newest task notification, in whatever line carries it,
           gives `{at, status}` (its `status`), or None when it says the agent stopped

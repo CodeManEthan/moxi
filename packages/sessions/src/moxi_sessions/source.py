@@ -524,8 +524,9 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
 def root_kind(harness: str, path: str | os.PathLike,
               env: Mapping[str, str] | None = None) -> str:
     """The `held_in` kind of `path` for `harness`: the matching entry's kind when `path`
-    is one of `roots(harness)`, else `live` (a plain harness root). Never touches an
-    archive folder when comparing."""
+    is one of `roots(harness)`, by its text or as the real path of a root that is not an
+    archive folder, else `live` (a plain harness root). `path` itself is compared by its
+    text alone, never resolved, so comparing touches neither it nor an archive folder."""
     from moxi.config import ConfigError
 
     try:
@@ -536,16 +537,11 @@ def root_kind(harness: str, path: str | os.PathLike,
     for item in known:
         if _norm_path(item.path) == wanted:
             return item.held_in
-    # Only non-archive roots may resolve symlinks.
-    try:
-        wanted_real = os.path.realpath(wanted)
-    except OSError:
-        return LIVE
     for item in known:
         if item.held_in == ARCHIVE:
             continue
         try:
-            if os.path.realpath(item.path) == wanted_real:
+            if os.path.realpath(item.path) == wanted:
                 return item.held_in
         except OSError:
             continue

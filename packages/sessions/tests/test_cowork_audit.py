@@ -3,7 +3,7 @@ subagents by parent_tool_use_id, forward/backward/cursor/window reads."""
 
 from __future__ import annotations
 
-from moxi_sessions import cowork, find, read
+from moxi_sessions import catalog, cowork, find, read
 from moxi_sessions.shape import CLAUDE, UNKNOWN
 from moxi_sessions.source import Source
 from moxi_sessions.testing import CoworkAudit
@@ -135,6 +135,30 @@ def test_audit_subagents_are_split_by_parent_tool_use_id(tmp_path):
         # Incremental read from cursor returns nothing new
         again = read.records_since(entry.source, batch.cursor)
         assert again.records == ()
+
+
+def test_an_audit_subagent_ends_at_its_calls_result(tmp_path):
+    a = CoworkAudit(tmp_path / "local-agent-mode-sessions", session_id=SID)
+    a.init()
+    a.user("delegate", uuid="u1")
+    done_call, open_call = a.assistant(
+        "spawning", tool_uses=[("Agent", {"prompt": "x"}), ("Agent", {"prompt": "y"})],
+        uuid="u2")
+    a.user("do x", uuid="ua1", parent_tool_use_id=done_call)
+    a.user("do y", uuid="ub1", parent_tool_use_id=open_call)
+    a.assistant("done x", uuid="ua2", parent_tool_use_id=done_call)
+    a.tool_result(done_call, "result x", uuid="u3", at=1_700_000_500.0,
+                  tool_use_result={"agentId": "a1", "status": "completed",
+                                   "content": [], "prompt": "x"})
+    path = a.write()
+    subs = find.subagents(Source(CLAUDE, str(path), SID))
+
+    times = catalog.Catalog().subagent_times(subs)
+
+    assert times[done_call]["ended"] is not None
+    assert times[done_call]["ended"]["status"] == "completed"
+    assert times[done_call]["ended"]["at"] == 1_700_000_500.0
+    assert times[open_call]["ended"] is None
 
 
 def test_audit_header_without_init_gives_unknown_fields(tmp_path):

@@ -184,8 +184,10 @@ class CoworkAudit:
 
     def tool_result(self, call_id: str, content: str, *, is_error: bool = False,
                     uuid: str | None = None, at: float | None = None,
-                    parent_tool_use_id: str | None = None) -> int:
-        """Add a `user` line carrying a `tool_result` block."""
+                    parent_tool_use_id: str | None = None,
+                    tool_use_result: dict[str, Any] | None = None) -> int:
+        """Add a `user` line carrying a `tool_result` block, and `tool_use_result` when
+        given (a subagent's call has `{"agentId": ..., "status": "completed", ...}`)."""
         ts = self._tick(at)
         stamp = _stamp(ts)
         obj: dict[str, Any] = {
@@ -205,6 +207,8 @@ class CoworkAudit:
             "uuid": self._next_uuid(uuid),
             "_audit_timestamp": stamp,
         }
+        if tool_use_result is not None:
+            obj["tool_use_result"] = tool_use_result
         return self._add(obj)
 
     def ignored(self, kind: str, *, subtype: str | None = None,

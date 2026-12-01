@@ -25,13 +25,27 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
   judged as words; past `DEPTH` they are. Codex's list of words is written back into
   shell text (`shlex.join`) and read as `sh`.
 
-The roots are each harness's `source.root()`: the configured root when a config key names
-one, and the harness's own rule over the launch's environment. Each archive folder
+The roots are each harness's roots in `source.roots()` over the launch's environment
+(`transcript_roots`) but its archive folders and Cowork roots: the live root (the
+configured root when a config key names one, else the harness's own rule) and any other
+root that is not one of those, compared by path text and by real path. Each archive folder
 sessions' config names (`claude.archives`, `codex.archives`) is a transcript root too. An
 archive folder is compared by its path as written (normalized by its text alone, as
 `archives.archive_dirs` gives it), never resolved, and a path under it is
 refused before anything resolves that path, so judging a call touches no archive folder.
 A path that reaches an archive folder through a symbolic link gets past the guard.
+
+While sessions' `cowork.enabled` is on, each Cowork root (`guard_cowork_roots`) is a
+transcript root too, compared by its path text alone: judging a call opens and stats no
+Desktop folder. Under a Cowork root, a session folder's `audit.jsonl` and its
+`.claude/projects` (and anything below it) are refused for every tool. The root, a path
+under it of fewer than `MAX_DEPTH` segments with no session folder among them, a session
+folder and its `.claude` are refused for `Grep`, `Glob` and shell words, which reach below
+them, and pass for `Read`. Everything else under it passes, `outputs`, `uploads` and a
+session's `.json` file among them. Only a root whose path starts with `/` is kept.
+
+A refusal names `--harness <h>` in its `moxi sessions` commands for every harness but
+Claude Code.
 
 **The escape.** A simple command that runs one of this environment's own `moxi` verbs
 named on `guard.transcript_read_escapes` (`moxi sessions` by default; as `moxi`, or by the

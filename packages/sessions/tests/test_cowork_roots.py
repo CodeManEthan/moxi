@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from conftest import write_config
 
-from moxi_sessions import api, catalog, cli, cowork, doctor, find, module, setup
+from moxi_sessions import api, catalog, cli, cowork, doctor, find, module, setup, source
 from moxi_sessions.shape import CLAUDE, OPENCODE
 from moxi_sessions.source import ARCHIVE, COWORK, HELD_IN, LIVE, HarnessRoot, roots
 from moxi_sessions.testing import ClaudeTranscript, CoworkAudit
@@ -69,7 +69,8 @@ def test_per_system_desktop_dirs_from_fake_environments(tmp_path):
     assert mac == (Path("/Users/alex/Library/Application Support/Claude"),
                    Path("/Users/alex/Library/Application Support/Claude-3p"))
 
-    # Windows: APPDATA, Store-build glob under LOCALAPPDATA\Packages\Claude_*, LOCALAPPDATA\Claude-3p
+    # Windows: the roaming folder, the Store-build glob under the local folder's
+    # Packages\Claude_*, and the local folder's Claude-3p
     local = tmp_path / "Local"
     roaming = tmp_path / "Roaming"
     pkg_a = local / "Packages" / "Claude_pubA"
@@ -77,7 +78,8 @@ def test_per_system_desktop_dirs_from_fake_environments(tmp_path):
     other = local / "Packages" / "Other_pub"
     for p in (pkg_a, pkg_b, other):
         p.mkdir(parents=True)
-    win = cowork.desktop_dirs({"APPDATA": str(roaming), "LOCALAPPDATA": str(local)},
+    win = cowork.desktop_dirs({"WIN_PD_OVERRIDE_APPDATA": str(roaming),
+                               "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(local)},
                               system="win32")
     assert win == (
         roaming / "Claude",
@@ -85,6 +87,36 @@ def test_per_system_desktop_dirs_from_fake_environments(tmp_path):
         pkg_b / "LocalCache" / "Roaming" / "Claude",
         local / "Claude-3p",
     )
+
+
+def test_windows_desktop_dirs_come_from_the_core_not_the_variables(tmp_path,
+                                                                  monkeypatch):
+    from moxi import paths as moxi_paths
+
+    roaming, local = tmp_path / "Shell" / "Roaming", tmp_path / "Shell" / "Local"
+    monkeypatch.setattr(moxi_paths, "windows_dirs",
+                        lambda env=None: (str(roaming), str(local)))
+    given = {"APPDATA": str(tmp_path / "elsewhere"),
+             "LOCALAPPDATA": str(tmp_path / "elsewhere-local")}
+
+    assert cowork.desktop_dirs(given, system="win32") == (roaming / "Claude",
+                                                           local / "Claude-3p")
+
+    def no_shell_dirs(env=None):
+        raise OSError("the shell gives no folders")
+
+    monkeypatch.setattr(moxi_paths, "windows_dirs", no_shell_dirs)
+    assert cowork.desktop_dirs(given, system="win32") == ()
+
+
+def test_a_tilde_is_never_this_process_home(monkeypatch):
+    from moxi import paths as moxi_paths
+
+    def no_home(env=None):
+        raise LookupError("nothing places the home folder")
+
+    monkeypatch.setattr(moxi_paths, "home", no_home)
+    assert cowork.desktop_dirs({"XDG_CONFIG_HOME": "~/cfg"}, system="linux") == ()
 
 
 def test_cowork_disabled_by_default_touches_nothing(env_dirs, monkeypatch):
@@ -113,6 +145,28 @@ def test_cowork_desktop_dirs_replaces_table(env_dirs):
         HarnessRoot(env_dirs["claude_projects"], LIVE),
         HarnessRoot(custom_cw, COWORK),
     )
+
+
+def test_a_root_handed_in_is_compared_by_its_text_never_resolved(env_dirs, monkeypatch):
+    real_desktop = env_dirs["tmp"] / "real-desktop"
+    real_cw = _make_cowork_root(real_desktop)
+    env_dirs["desktop"].parent.mkdir(parents=True, exist_ok=True)
+    env_dirs["desktop"].symlink_to(real_desktop)
+    write_config(env_dirs["config"], "[cowork]\nenabled = true\n")
+    off_config = env_dirs["tmp"] / "an-archive-taken-off-config"
+    resolved = []
+    real_realpath = os.path.realpath
+
+    def spy_realpath(path, *args, **kwargs):
+        resolved.append(os.fspath(path))
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", spy_realpath)
+
+    assert source.root_kind(CLAUDE, off_config) == LIVE
+    assert source.root_kind(CLAUDE, real_cw) == COWORK
+    assert str(off_config) not in resolved
+    assert str(real_cw) not in resolved
 
 
 def test_roots_order_and_shadowing_across_live_cowork_and_archive(env_dirs):

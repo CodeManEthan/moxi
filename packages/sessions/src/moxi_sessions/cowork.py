@@ -72,30 +72,17 @@ _AUDIT_NAMED = frozenset({
 
 # --- per-system Desktop folders -----------------------------------------------------------
 
-def _expand_in(value: str, env: Mapping[str, str]) -> Path:
-    """Expand a leading `~` using `env` alone (never this process's own HOME)."""
+def _expand_in(value: str, env: Mapping[str, str]) -> Path | None:
+    """`value` with a leading `~` expanded from `env` alone (`moxi.paths.home`), never
+    this process's own home; None when it starts with `~` and nothing in `env` places
+    the home."""
     if value == "~" or value.startswith(("~/", "~\\")):
         try:
             home_dir = str(moxi_paths.home(env))
         except LookupError:
-            home_dir = os.path.expanduser("~")
+            return None
         return Path(home_dir + value[1:])
     return Path(os.path.expanduser(value))
-
-
-def _windows_app_dirs(env: Mapping[str, str]) -> tuple[str | None, str | None]:
-    """Roaming (`APPDATA`) and local (`LOCALAPPDATA`) application data directories from
-    `env` (or Windows shell known folders when running on Windows and unset)."""
-    roaming = (env.get("WIN_PD_OVERRIDE_APPDATA") or "").strip() or env.get("APPDATA") or None
-    local = (env.get("WIN_PD_OVERRIDE_LOCAL_APPDATA") or "").strip() or env.get("LOCALAPPDATA") or None
-    if sys.platform == "win32" and (roaming is None or local is None):
-        try:
-            shell_roaming, shell_local = moxi_paths._windows_dirs(env)
-        except OSError:
-            shell_roaming, shell_local = None, None
-        roaming = roaming or shell_roaming
-        local = local or shell_local
-    return roaming, local
 
 
 def _windows_store_dirs(local: str) -> list[Path]:
@@ -125,20 +112,21 @@ def desktop_dirs(env: Mapping[str, str] | None = None, *,
     `env` (`os.environ` when None) and the core's path helpers.
 
     Each returned folder's `local-agent-mode-sessions` is one Cowork root. The table is
-    built without hard-coded home paths; on Windows the Store build's package folder is
-    matched by its `Claude_` prefix under `%LOCALAPPDATA%\\Packages`.
+    built without hard-coded home paths. On Windows `%APPDATA%` and `%LOCALAPPDATA%` are
+    the folders `moxi.paths.windows_dirs` gives (the shell's, never the variables), and
+    the Store build's package folder is matched by its `Claude_` prefix under
+    `%LOCALAPPDATA%\\Packages`; none when the shell gives no folders. A `~` in
+    `XDG_CONFIG_HOME` is the home `env` places; none when it places none.
     """
     effective_env = os.environ if env is None else env
     plat = sys.platform if system is None else system
     if plat == "win32":
-        roaming, local = _windows_app_dirs(effective_env)
-        out: list[Path] = []
-        if roaming:
-            out.append(Path(roaming) / "Claude")
-        if local:
-            out.extend(_windows_store_dirs(local))
-            out.append(Path(local) / "Claude-3p")
-        return tuple(dict.fromkeys(out))
+        try:
+            roaming, local = moxi_paths.windows_dirs(effective_env)
+        except OSError:
+            return ()
+        return tuple(dict.fromkeys((Path(roaming) / "Claude", *_windows_store_dirs(local),
+                                    Path(local) / "Claude-3p")))
     if plat == "darwin":
         given_home = effective_env.get("HOME")
         base = Path(given_home) if given_home else moxi_paths.home(effective_env)
@@ -148,6 +136,8 @@ def desktop_dirs(env: Mapping[str, str] | None = None, *,
     xdg = effective_env.get("XDG_CONFIG_HOME")
     if xdg:
         config_base = _expand_in(xdg, effective_env)
+        if config_base is None:
+            return ()
     else:
         given_home = effective_env.get("HOME")
         base = Path(given_home) if given_home else moxi_paths.home(effective_env)
@@ -158,7 +148,9 @@ def desktop_dirs(env: Mapping[str, str] | None = None, *,
 def candidate_desktop_dirs(env: Mapping[str, str] | None = None, *,
                            system: str | None = None) -> tuple[Path, ...]:
     """The Desktop data folders configured (`cowork.desktop_dirs`), or the per-system
-    table (`desktop_dirs`) when empty. Returns none when `cowork.enabled` is false."""
+    table (`desktop_dirs`) when empty. Returns none when `cowork.enabled` is false. A
+    configured folder starting with `~` is under the home `env` places, and left out when
+    it places none."""
     from .settings import current
 
     settings = current()
@@ -167,9 +159,10 @@ def candidate_desktop_dirs(env: Mapping[str, str] | None = None, *,
     effective_env = os.environ if env is None else env
     configured = settings["cowork.desktop_dirs"]
     if configured:
-        out = [Path(os.path.normpath(os.fspath(_expand_in(item, effective_env))))
-               for item in configured if isinstance(item, str) and item.strip()]
-        return tuple(dict.fromkeys(out))
+        placed = (_expand_in(item, effective_env)
+                  for item in configured if isinstance(item, str) and item.strip())
+        return tuple(dict.fromkeys(Path(os.path.normpath(os.fspath(item)))
+                                   for item in placed if item is not None))
     return desktop_dirs(effective_env, system=system)
 
 

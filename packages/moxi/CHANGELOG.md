@@ -2,6 +2,9 @@
 
 ## 0.1.13 (unreleased)
 
+- `paths.windows_dirs(env)` is public: the user's roaming and local application data
+  folders on Windows, as the core's own roots place them, for a module that looks for
+  another program's folders there.
 - One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
   variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
   Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in

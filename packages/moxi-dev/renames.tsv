@@ -8367,6 +8367,10 @@ sessions	packages/sessions/src/moxi_sessions/lists.py	wheres = [_local_work_dir(
 sessions	packages/sessions/src/moxi_sessions/lists.py	row["resume"] = (resume(entry.harness, entry.session, row["folder"])	keep	folder	folder
 sessions	packages/sessions/tests/test_cowork_roots.py	dirs = api.session_dirs()["folders"]	keep	folders	folders
 sessions	packages/sessions/tests/test_cowork_roots.py	dir_paths = [d["folder"] for d in dirs]	keep	folder	folder
+sessions	packages/sessions/tests/test_cowork_roots.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
+sessions	packages/sessions/tests/test_cowork_roots.py	linux = cowork.desktop_dirs({"HOME": "/home/alex"}, system="linux")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_cowork_roots.py	linux_xdg = cowork.desktop_dirs({"HOME": "/home/alex", "XDG_CONFIG_HOME": "/xdg"},	keep	HOME	HOME
+sessions	packages/sessions/tests/test_cowork_roots.py	mac = cowork.desktop_dirs({"HOME": "/Users/alex"}, system="darwin")	keep	HOME	HOME
 sessions	packages/sessions/tests/test_session_facts.py	"folder": work_dir, "started": started}	keep	folder	folder
 sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in ("harness", "session", "held_in", "name", "folder", "started")}	keep	folder	folder
 memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
