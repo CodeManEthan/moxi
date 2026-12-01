@@ -57,6 +57,12 @@ On Windows, config is under the roaming application data folder
 `STATE/usage/index.db` is `~/.local/state/moxi/usage/index.db` on Linux and macOS by
 default. `moxi paths usage` prints the real paths.
 
+`MOXI_USAGE_STATE_HOME=/path/to/state` replaces `STATE/` for usage alone. The index,
+readings, fired marks, worker-ceiling markers, stop latches and restart point then live
+under `/path/to/state/usage/`; usage's data and config roots do not move. Usage publishes
+this name as `STATE_HOME_ENV` through module interface 7 so callers do not need to spell
+it themselves.
+
 ## Model facts
 
 Price, cache prices and context window come from one table, which other modules read
@@ -1205,9 +1211,12 @@ answer = api.room("codex", {"marks": [{"window": "5h", "percent": 90}],
 answer.has_room, answer.reason, answer.room_at, answer.wrap, answer.why
 api.windows("claude")                         # ("5h", "7d"); () with no reader
 api.check_rule("claude", {"marks": [{"window": "5h", "percent": 90}]})
+
+# interface 7: modules.load("usage", interface=7)
+api.STATE_HOME_ENV                            # "MOXI_USAGE_STATE_HOME"
 ```
 
-usage offers interfaces 1 to 6. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 7. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1215,6 +1224,8 @@ restart point. Interface 5 is interface 4 plus the page's reads: `readings`,
 `per_percent`, `periods` and `session_resume`, each answering as its route does.
 Interface 6 is interface 5 plus the room answer: `room`, `rule`, `check_rule`, `windows`,
 and the types `Room`, `WindowRoom`, `Rule`, `LimitMark` and `RuleError`.
+Interface 7 is interface 6 plus `STATE_HOME_ENV`, the name that moves usage's state
+root.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

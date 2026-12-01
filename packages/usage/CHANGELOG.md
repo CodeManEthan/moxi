@@ -8,6 +8,9 @@
 - The dearest-sessions line and the page name session harnesses from the core harness
   table. The plan-limit lines keep their plan names.
 
+- Module interface 7 publishes `STATE_HOME_ENV` (`MOXI_USAGE_STATE_HOME`), the locator
+  that moves the index, readings, marks, worker-ceiling markers, stop latches and restart
+  point together while leaving usage's data and config roots shared.
 - Limit notices run every five minutes when `notices.enabled` is true. Each `[[notice]]`
   row announces a current window mark once per period or a used window's reset, through
   comms' teller under the reserved name `usage`; recipients may be named directly, be
@@ -147,6 +150,10 @@
   percent wins only among readings observed within 15 minutes of the newest
   (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
   row stuck on its old number.
+- The doctor's `turns` row, `off` while turns is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "turns"` on it. Its words
+  are unchanged. usage needs moxi 0.1.10 or later.
+
 - The restart point is worked out live, in each session, from its own calls: the main
   session and each of its agents take S, P, g, w and r from their own requests as they
   come, g blending a shipped starting growth of 1,500 tokens (counted as 10 calls) with

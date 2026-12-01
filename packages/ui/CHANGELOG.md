@@ -5,6 +5,34 @@
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.
+- The open band of pages closes on a focus outside the top line and the band only when a
+  person's key or press moved that focus. A page that focuses itself as it arrives, such
+  as Home's launch box taking the caret, no longer closes a band opened in Home's first
+  moments; a Tab or a press out of the band still closes it.
+- Pages show times by the core's time settings. The shell's document carries
+  `data-time-zone` and `data-clock` on its root, the zone and clock `moxi.times.read()`
+  gives each time it is served, and the gateway's document carries them beside its own
+  attributes. A shell run in the foreground by `moxi ui serve` shows them by the
+  settings too, whatever `TZ` that command's environment holds. `/m/ui/client.js` exports `times` (`clock`, `near`, `moment`, `day`,
+  `date`, `timeOfDay`, `parseTimeOfDay`), which reads them at each call, `timesFor({zone,
+  clock})` for a model's test, and `duration`, with the `Times`, `TimeAt`,
+  `TimeSettings` and `TimeSpan` types in `client.d.ts`. The forms are the core's, held to
+  the core's `time_cases.json` by ui's Node test; a zone the browser doesn't know, or none
+  on the root, is shown in the browser's own zone.
+- `GET /m/ui/api/times` gives `{"zone", "clock"}` as the shell resolves them now. When
+  Settings saves a core `time.*` key it reads the route and sets the root's two
+  attributes, so the tab's times follow at their next drawing.
+- `document.body()` and `document.root()` take the root's extra attributes, each
+  `data-<words>`, written after the theme's; a caller adds one by passing it, not by
+  matching the root's text.
+- The gateway's worker keeps the zone and clock from each document it passes on, and the
+  offline page's root carries the last it kept.
+- For module authors: `ui_times`, a fixture that runs a test in both arrangements a page's
+  times are tested in (the root's clock opposite the browser locale's, its zone nine
+  hours from the browser's), with `context()` and `check()`; and `Days` takes a `zone`,
+  and with none cuts today in the zone the test's core `time.zone` sets, else in the
+  machine's, as before. ui needs the core's `moxi.times`, with `words`, which 0.1.12
+  carries.
 - For module authors, a page's `Out` may declare a table whose keys are data with one
   value shape, `Out("table", items=<one Out>)`, in place of a map of key names to
   `Out`s: strict projection and the gateway cut every entry by that one shape, so a
@@ -31,6 +59,25 @@
   the core's agent test answers there as it does in the test: a save that turns a timer
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
+- The kept doctor run (`/m/ui/api/checks`, the topic `ui.checks`) and the doctor route
+  (`/m/ui/api/doctor`) carry each row's `needs` from `moxi doctor --json`: the module, or
+  `<module>[<extra>]`, an `off` row is about while it is not installed, else null. A
+  value not in that form is kept as null, so it can't carry a path, and goes to the
+  phone as sent; a `checks.json` kept from before reads with null.
+- The doctor's `gateway`, `gateway login` and `gateway audit` rows, when `off` while the
+  `gateway` extra is not installed (by the test `moxi modules` lists it with), now say so
+  in a field of their own: `"needs": "ui[gateway]"`. With the extra they are a switch
+  that is off and carry none. Their words are unchanged. ui needs moxi 0.1.10 or later.
+
+- The gateway's `scrub` mark finds host paths in every system's forms, the same on
+  Windows, macOS and Linux: a drive-letter path (`C:\x`, `c:/x`), a UNC or rooted
+  backslash path (`\\server\share\x`, `\x`), and a path glued after a quote, a bracket or
+  any other character but a letter, a digit, `_`, `.` or `-` (`"/srv/x"`, `(/srv/x)`). A
+  folder name with spaces no longer lets part of its path through: a path now runs
+  through the last later word of the text that holds a `/` or `\`, so a name such as
+  `hooks C:\Users\you\My Projects\repo` reaches the phone as `hooks repo`. The cost
+  falls on every field with the mark, prose included: the words between a path and that
+  last word go too (`hooks /a/x and /b/y` sends `hooks y`).
 - The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
   `<moxi-ui-frame>`, a list with a pane beside it that any control opens, at a width the
   page may set (`pane-width-px`), the pane taking the list's place under the shell's

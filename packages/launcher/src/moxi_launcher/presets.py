@@ -62,7 +62,7 @@ from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
 
-from . import catalog, slots
+from . import catalog, fence, slots
 from .catalog import BadValue, NeedsModule, Owned, Refused
 
 MODULE = "launcher"
@@ -519,6 +519,11 @@ def _preset_problems(preset: Preset, defaults: Mapping[str, object], base_harnes
     them is an error, the rules between rows and the checks that read more than the
     file, each run whatever the other finds. `left_out` names the retired rows of
     `[defaults]` (`_value_rules`)."""
+    if fence.person_only(preset.harness):
+        try:
+            fence.refuse_person_only(preset.harness)
+        except fence.PersonOnly as exc:
+            return [Problem.of(preset.where, "harness", exc)]
     values, problems = _check_preset(preset, base_harness, avail)
     if any(p.level == ERROR for p in problems):
         return problems
@@ -669,6 +674,12 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
     problems: list[Problem] = []
     where = "defaults"
     for key, value in table.items():
+        if key == "harness" and fence.person_only(value):
+            try:
+                fence.refuse_person_only(value)
+            except fence.PersonOnly as exc:
+                problems.append(Problem.of(where, key, exc))
+            continue
         if key in PER_SEAT:
             problems.append(Problem(where, key, f"{key} can't be set in [defaults]: "
                                     f"{PER_SEAT[key]}", f"set {key} on each seat or "
@@ -882,6 +893,24 @@ def _posture_problem(where: str, posture: object, avail) -> Problem | None:
     return None
 
 
+def _effective_roots(harness: str, values: Mapping[str, object],
+                     defaults: Mapping[str, object], avail) -> dict[str, object]:
+    """The effective launch roots (`profile_dir`, `usage_state_home`) for a preset over
+    `defaults`, following the same layering and offered-row rules as `layered`."""
+    rows = catalog.offered(harness, avail)
+    effective: dict[str, object] = {"harness": harness}
+    for key in ("profile_dir", "usage_state_home"):
+        if key not in rows:
+            continue
+        value = rows[key].default
+        if key in defaults:
+            value = _unset_as_default(rows[key], defaults[key])
+        if key in values:
+            value = _unset_as_default(rows[key], values[key])
+        effective[key] = value
+    return effective
+
+
 def _check_deep(preset: Preset, values: Mapping[str, object],
                 defaults: Mapping[str, object], base_harness: str, avail,
                 env) -> list[Problem]:
@@ -889,7 +918,7 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
     agent role, and the Codex start-context ceiling."""
     where = preset.where
     problems: list[Problem] = []
-    harness = values.get("harness", base_harness)
+    harness = values.get("harness") or base_harness
     root = None
     key = _project_key_of(values)
     if key is not None:
@@ -915,12 +944,22 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
         text = str(values["instructions"])
     role = values.get("agent")
     if role:
-        found = roles(harness, cwd=root, env=env)
-        if role not in found:
-            problems.append(Problem(where, "agent", f"agent role {role!r} is not among "
-                                    f"{harness}'s role files",
-                                    "add the role's file to the harness's agents folder, "
-                                    "or fix the name", "no-role", ERROR, codes.REFUSED))
+        from .compose import common
+
+        caller_env = os.environ if env is None else env
+        try:
+            role_env = common.launch_env(
+                _effective_roots(harness, values, defaults, avail), caller_env)
+        except Refused as exc:
+            problems.append(Problem.of(where, exc.row, exc))
+            role_env = None
+        if role_env is not None:
+            found = roles(harness, cwd=root, env=role_env)
+            if role not in found:
+                problems.append(Problem(where, "agent", f"agent role {role!r} is not among "
+                                        f"{harness}'s role files",
+                                        "add the role's file to the harness's agents folder, "
+                                        "or fix the name", "no-role", ERROR, codes.REFUSED))
     if harness == "codex" and text is not None:
         size = _codex_start_size(values, defaults, root, text, avail, env)
         if size > CODEX_START_CEILING:
@@ -1737,6 +1776,9 @@ def harness_of(request, *, presets: Presets | None = None,
     leaves `harness` out is refused when it is laid (`layered`)."""
     found = presets if presets is not None else read(env=env)
     preset = _named(request, found)
+    fence.refuse_person_only(found.defaults.get("harness"))
+    if preset is not None:
+        fence.refuse_person_only(preset.harness)
     if preset is not None and preset.harness in catalog.HARNESSES:
         return str(preset.harness)
     if found.defaults.get("harness") in catalog.HARNESSES:
@@ -1791,6 +1833,9 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     avail = _avail(available)
     found = presets if presets is not None else read(env=env)
     preset = _named(request, found)
+    fence.refuse_person_only(found.defaults.get("harness"))
+    if preset is not None:
+        fence.refuse_person_only(preset.harness)
     typed = dict(getattr(request, "typed", None) or {})
     extra = list(getattr(request, "extra", None) or ())
     if extra:
@@ -1930,6 +1975,8 @@ def resolve(request, *, presets: Presets | None = None,
     avail = _avail(available)
     laid = layered(request, presets=presets, env=env, available=avail)
     preset, harness, place = laid.preset, laid.harness, laid.place
+    if preset is not None or laid.sources.get("harness") != TYPED:
+        fence.refuse_person_only(harness)
     values, sources, chosen = dict(laid.values), dict(laid.sources), laid.chosen
     off_posture = bool(getattr(request, "off_posture", False))
     warnings = list(laid.warnings) + _settings_left_out()
