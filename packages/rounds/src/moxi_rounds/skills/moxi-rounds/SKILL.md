@@ -1,13 +1,13 @@
 ---
 name: moxi-rounds
-description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, which model tier does which step, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
+description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, which model tier does which step, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
 ---
 
 # Rounds
 
 rounds checks the steps, the gates and the records. This skill holds what a tool can't
 check. For commands, run `moxi rounds next`: it prints the step, who does it, what they
-read and the command that completes it. Every refusal names its fix, and every verb has
+read and the command that completes it. Every refusal names its fix; every verb has
 `--help`.
 
 A verifier's brief starts with the group `next` prints for its step, as a builder's
@@ -20,8 +20,8 @@ never refuses.
 ## The brake on design passes
 
 A design gets one full pass; every pass after it re-checks what changed. A second full
-pass mostly re-reads text the first cleared, and finds things there only because a fresh
-reader always does. rounds records a second full pass as an extra and counts it.
+pass mostly re-reads cleared text, finding things only because a fresh reader always
+does. rounds records a second full pass as an extra and counts it.
 
 Publishable is final for the text it read. A later pass on that text that wants more is
 recorded, and does not reopen the design; otherwise a design is checked until a checker
@@ -48,25 +48,25 @@ A flow names a tier for each step, and the `models` setting maps each tier to a 
   So does the drift re-check at finish, and the retrospective, which reads numbers and
   reports.
 
-Write the model that actually ran in a report's `model`. A report below its step's tier
-is recorded with a flag, not refused, and the flag is counted in the round's numbers.
+Write the model that ran in a report's `model`; one below its step's tier is
+flagged and counted, not refused.
 
 ## Is a decision major?
 
 A decision is a choice the build made that the operator would notice: what the operator
-gets differs from what was ruled or what the design said. The checker weighs it.
+gets differs from what was ruled or the design said. The checker weighs it.
 
 - **Major**: it changes what a user sees or types, what a command accepts, refuses or
   writes, a stored format, a default, or what one of the operator's rulings plainly means. The
-  operator would want to rule on it, or at least to know it shipped.
+  operator would want to rule on it, or at least know it shipped.
 - **Minor**: the behaviour the operator ruled is intact and only the way there differs. An
   internal name, a function split in two, checks run in another order with the same
   outcome.
 - **Forecloses**: it rules something out later, such as a format other tools will read,
   or an option taken away. It is always major, and shown on its own.
 
-When unsure, call it major. A later report can make a decision heavier and can never make
-it lighter, so an under-call is the mistake that stays.
+When unsure, call it major. A later report can make a decision heavier, never lighter,
+so an under-call is the mistake that stays.
 
 A minor decision the close does not put to the operator is the lead's to settle before
 the round closes. Accept it when it stands as built; where it promises a follow-up, the
@@ -85,8 +85,7 @@ an hour. The project's `slice_minutes` is the limit.
   lands.
 - Put the reader beside the writer. A slice that adds a kind of record also adds it to
   every place that lists records, so nothing stays invisible until a later slice.
-- Guess the minutes honestly. A slice that runs long leaves a worker stopping halfway
-  through a mechanism.
+- Guess the minutes honestly: a slice that runs long stops its worker mid-mechanism.
 
 Size each brief with rounds before you hand it out.
 
@@ -101,7 +100,11 @@ sentence, or a few, saying what is built or not built.
   the operator got there.
 - One rule per ruling, so each can be corrected alone.
 - Add a short reason when the rule looks arbitrary without one.
-- Keep the operator's meaning. The pointer is where the operator can check your wording.
+- Keep the operator's meaning, and the operator's words in said, copied as whoever heard
+  them wrote them, with the ask where no question on record holds it. Missing the ask?
+  Ask back.
+- If a ruling's sentence and kept words differ, or the words read two ways, ask
+  which before recording or acting.
 
 ## Writing a question
 
@@ -116,9 +119,23 @@ phone.
   Name stages only when you know the others don't depend on the answer.
 - One fork per question. A question that bundles two gets one answer for both.
 
+## Asking the user
+
+A question for the user goes to the record the user sees, not the end of your output.
+
+- Ask through comms, `--ask` for a new question, `--asks` for a recorded one. The
+  message records it and carries it, so don't repeat it in your own words.
+- A question left open in a terminal is recorded with `moxi rounds ask`.
+- Read the rulings made since a question was asked, listed under it, before you put it.
+- Told a reply answered a question: word it and record it with `rule`, the reply as the
+  pointer, or `--reopen` it if the reply missed it.
+- Told a reply may answer several: `rule` each answer it gives, leave the rest.
+- Close a question an earlier ruling answers with `--answered-by`.
+- Never keep a count of open questions: quote `--summary` when you give one.
+
 ## What a re-check reads
 
-A re-check reads what changed and what depends on it, not the whole again.
+A re-check reads what changed and what depends on it, not the whole.
 
 - A design re-check reads the diff from the last verified version, and the sections
   that use what changed. `next` names the two frozen files.

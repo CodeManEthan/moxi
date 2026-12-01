@@ -706,7 +706,7 @@ that run.
 
 | rule | applies to | shape |
 |---|---|---|
-| `session-link` | messages, files | a Claude Code session URL |
+| `session-link` | messages, files | a harness session URL: a Claude Code session, a Codex cloud task (`chatgpt.com`, then `/codex/tasks/` and an id), a Grok share (`grok.com` or a host under it, then `/share/` and an id), an OpenCode share (`opncd.ai`, then `/s/` and an id); Muse has none |
 | `session-pointer` | messages, files | 8 or more hex digits, `@`, an ISO date |
 | `message-id` | messages | `comms:` and digits, `msg` and digits, or 12 or more digits |
 | `quoted-ruling` | messages | a ruling tag on a line that also holds a quoted passage |

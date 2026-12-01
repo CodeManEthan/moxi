@@ -12,6 +12,8 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
@@ -38,6 +40,8 @@ repo = "moxi_repo.module"
 [project.entry-points."moxi.repo.git_hooks"]
 "repo.commit-rules" = "moxi_repo.commit_rules:COMMIT_RULES"
 "repo.commit-proof" = "moxi_repo.commit_proof:COMMIT_PROOF"
+"repo.commit-proof-record" = "moxi_repo.proof_companions:RECORD"
+"repo.commit-proof-replay" = "moxi_repo.proof_companions:REPLAY"
 
 # The listener the core calls after every module's install and uninstall: it keeps the
 # pieces and specs a module registered in line with what that module now declares.

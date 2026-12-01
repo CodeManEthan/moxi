@@ -1,6 +1,6 @@
 // The preview of a launch, drawn in one place for the launcher's panel and Home's box: what
 // `/api/preview` answered (each refusal, the harness and where it runs, the command, the
-// environment stamps, the first turn, the rows not applied and the rows left out, the
+// environment stamps and the variables taken out of it, the first turn, the rows not applied and the rows left out, the
 // warnings, and for a launch in a terminal the command to copy), then either a line that
 // the request has changed since, or `Launch` while the answer holds a ticket.
 //
@@ -78,6 +78,7 @@ export function previewView(preview: Preview, draw: PreviewDraw): TemplateResult
     ${preview.argv.length ? html`<p class="dim">It runs:</p><code class="block" data-field="argv">${commandLine(preview.argv)}</code>` : nothing}
     ${preview.stamps.length ? html`<p class="dim">With these in its environment:</p>
       <ul class="stamps">${preview.stamps.map((stamp) => html`<li><code>${stamp.name}=${stamp.value}</code></li>`)}</ul>` : nothing}
+    ${preview.removes.length ? html`<p class="dim" data-line="removes">Taken out of its environment: ${preview.removes.join(", ")}</p>` : nothing}
     ${preview.first_turn ? html`<details><summary>Its first turn</summary><code class="block">${preview.first_turn}</code></details>` : nothing}
     ${preview.not_applied.length ? html`<p class="dim">Not applied: ${preview.not_applied.join(", ")}</p>` : nothing}
     ${preview.left_out.length ? html`<p class="dim" data-line="left-out">Left out: ${preview.left_out.join(", ")}</p>` : nothing}

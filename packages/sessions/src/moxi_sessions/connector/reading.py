@@ -70,7 +70,7 @@ from ..find import UNREADABLE, subagents
 from ..locate import locate
 from ..pathcut import cut_local
 from ..shape import CLAUDE, HARNESSES, Record, one_line
-from ..view import HARNESS_LABELS, fits
+from ..view import fits, harness_label
 from ..writer import (CHANNEL, COORDINATOR, HARNESS, HOOK, MODEL, PEER, PERSON, SUMMARY,
                       TASK, UNKNOWN_WRITER, opening, opens_with_output, opens_with_tag,
                       writer)
@@ -155,6 +155,7 @@ READ_OUTPUT = {
     "properties": {
         "session": {"type": "string"},
         "harness": {"type": "string"},
+        "harness_label": {"type": "string"},
         "agent": _NULLABLE_STR,
         "kind": {"type": "string", "enum": ["main", "program"]},
         "title": _NULLABLE_STR,
@@ -185,9 +186,9 @@ READ_OUTPUT = {
             "required": ["turn", "at", "at_shown", "kind"],
         }},
     },
-    "required": ["session", "harness", "agent", "kind", "title", "folder", "heading",
-                 "source", "around", "around_shown", "turns", "unscanned", "earlier",
-                 "later", "cut", "rows"],
+    "required": ["session", "harness", "agent", "kind", "title", "folder", "earlier",
+                 "later", "harness_label", "heading", "source", "around",
+                 "around_shown", "turns", "unscanned", "cut", "rows"],
 }
 
 
@@ -220,8 +221,8 @@ def _render_row(row: Mapping[str, Any]) -> str:
 
 def render_read_session(value: Mapping[str, Any]) -> str:
     """`read_session` text rendered only from its structured value."""
-    label = HARNESS_LABELS.get(value["harness"], value["harness"])
-    lines = [f"From a {label} session's transcript on this machine. {value['source']}"]
+    lines = [f"From a {value['harness_label']} session's transcript on this machine. "
+             f"{value['source']}"]
     if value["heading"] is not None:
         lines.append(value["heading"])
     if value["folder"]:
@@ -617,6 +618,7 @@ class Reader:
         kind = "program" if by_program(getattr(header, "entrypoint", None)) is True \
             else "main"
 
+        label = harness_label(harness)
         # Redacted as the joined line, raw title and all: an id beside the title can make
         # a key name before it that neither piece shows alone.
         heading = redact(f"session {session} ({harness}, {kind})"
@@ -628,7 +630,8 @@ class Reader:
         def value_of(kept: list[tuple[int, list[_Row]]], *, earlier: bool, later: bool,
                      cut: bool) -> dict[str, Any]:
             return {
-                "session": session, "harness": harness, "agent": agent, "kind": kind,
+                "session": session, "harness": harness, "harness_label": label,
+                "agent": agent, "kind": kind,
                 "title": title, "folder": work_dir, "heading": heading,
                 "source": READ_SOURCE, "around": iso_time(at),
                 "around_shown": shown_time(at), "turns": len(groups),

@@ -48,17 +48,32 @@ def test_the_description_is_one_plain_line_a_harness_reads_without_quoting():
     assert ": " not in description and not description.startswith(("'", '"'))
 
 
-def test_the_skill_is_about_a_thousand_words():
+def test_the_skill_stays_short():
     _, body = front_and_body(skill_text())
-    assert 800 <= len(body.split()) <= 1200
+    assert 800 <= len(body.split()) <= 1400
+
+
+def section(body: str, heading: str) -> str:
+    found = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    assert found, heading
+    return found.group(1)
 
 
 def test_the_skill_holds_judgment_and_leaves_the_commands_to_next():
     _, body = front_and_body(skill_text())
     assert "moxi rounds next" in body and "--help" in body
     assert "```" not in body
-    flags = set(re.findall(r"--[a-z][a-z-]*", body))
+    asking = section(body, "Asking the user")
+    flags = {*re.findall(r"--[a-z][a-z-]*", body.replace(asking, ""))}
     assert flags == {"--help"}
+
+
+def test_asking_the_user_names_the_options_that_record_and_close_a_question():
+    _, body = front_and_body(skill_text())
+    asking = section(body, "Asking the user")
+    assert {*re.findall(r"--[a-z][a-z-]*", asking)} == {
+        "--ask", "--asks", "--reopen", "--answered-by", "--summary"}
+    assert "moxi rounds ask" in asking and "`rule`" in asking
 
 
 def test_the_skill_covers_each_call_a_tool_cannot_check():
@@ -66,7 +81,7 @@ def test_the_skill_covers_each_call_a_tool_cannot_check():
     headings = re.findall(r"^## (.+)$", body, re.M)
     assert headings == ["The brake on design passes", "Which tier does what",
                         "Is a decision major?", "Cutting slices", "Writing a ruling",
-                        "Writing a question", "What a re-check reads"]
+                        "Writing a question", "Asking the user", "What a re-check reads"]
 
 
 def test_the_skill_names_no_tier_or_model_of_its_own():

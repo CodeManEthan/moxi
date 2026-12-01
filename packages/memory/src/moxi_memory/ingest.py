@@ -43,11 +43,10 @@ that was a subconscious recall's fork (its agent id is a fork id in memory's rec
 is never read, and any rows of it read before its id reached the log are taken out when
 it is next met, since the fork holds a copy of its parent's conversation. The fork's
 answers, the task notices Claude Code hands the main session for it, are left out of the
-main session's rows (`moxi_memory.rows`'s "Recall answers"), and so is an answer sent by
-comms, a delivered message whose comms id the log names, read through comms'
-`delivered_messages`; a notice whose task id, or a message whose id, the run's read of
-the log doesn't name reads the log again when it is within `FORK_LOG_SLACK_S` of that
-read or newer. A main session that is a chat recall's agent (its id is a
+main session's rows (`moxi_memory.rows`'s "Recall answers"); a notice whose task id the
+run's read of the log doesn't name reads the log again when it is within
+`FORK_LOG_SLACK_S` of that read or newer. A main session that is a chat recall's agent
+(its id is a
 `headless_session` in memory's recall log, written before the agent starts) is never
 read either, its subagents included, and any rows and tails of it already stored are
 taken out. A Codex thread whose
@@ -379,12 +378,8 @@ class Ingest:
         self.report = Report(mode)
         self._forks: frozenset[tuple[str, str]] | None = None
         self._headless: frozenset[tuple[str, str]] | None = None
-        #: The comms message ids of the recall answers the log names, read with `_forks`.
-        self._messages: frozenset[str] = frozenset()
         #: When the recall log was last read for `_forks`, or None before the first read.
         self._forks_at: float | None = None
-        self._delivered: Any = None
-        self._delivered_asked = False
 
     # -- the launcher ------------------------------------------------------------------
 
@@ -557,8 +552,8 @@ class Ingest:
         return (harness, agent) in self._forks
 
     def _read_log(self) -> None:
-        """Read memory's recall log for its fork ids and message ids, unless this run
-        has read it since it was last let go."""
+        """Read memory's recall log for its fork ids, unless this run has read it since
+        it was last let go."""
         if self._forks is not None:
             return
         from . import recalls
@@ -566,9 +561,8 @@ class Ingest:
         self._forks_at = time.time()
         try:
             self._forks = recalls.fork_ids()
-            self._messages = recalls.message_ids()
         except (OSError, ValueError):
-            self._forks, self._messages = frozenset(), frozenset()
+            self._forks = frozenset()
 
     def _stale(self, when: float | None) -> bool:
         """Whether a delivery of time `when` may be newer than the run's read of the log
@@ -588,36 +582,6 @@ class Ingest:
             return False
         self._forks = None
         return self.recall_fork(harness, task_id)
-
-    def recall_message(self, message_id: str, when: float | None) -> bool:
-        """Whether comms message `message_id`, delivered at `when`, is a recall's answer
-        the log says was sent by comms. An id the run's read doesn't name sends the log
-        to be read again as `recall_notice` does: the id reaches the log once comms has
-        taken the send, which can be after comms delivered it."""
-        self._read_log()
-        if message_id in self._messages:
-            return True
-        if not self._stale(when):
-            return False
-        self._forks = None
-        self._read_log()
-        return message_id in self._messages
-
-    def delivered_reader(self):
-        """comms' reader of a delivered text (`delivered_messages`), wrapped so a reader
-        that raises finds no message; None without comms' scoped interface."""
-        if not self._delivered_asked:
-            self._delivered_asked = True
-            link = links.comms_scoped()
-            reader = getattr(link.api, "delivered_messages", None) if link.ready else None
-            if callable(reader):
-                def read(text, reader=reader):
-                    try:
-                        return tuple(reader(text))
-                    except Exception:  # noqa: BLE001 - an unreadable text names no message
-                        return ()
-                self._delivered = read
-        return self._delivered
 
     def leave_out_fork(self, src, skey: str, role: Role) -> None:
         """Pass a recall fork's source by, taking out any rows of it already stored."""
@@ -703,9 +667,7 @@ class Ingest:
                                agent_id=role.agent, label=label, policy=self.policy,
                                writer=api.writer, secret_calls=secret,
                                recall_fork=lambda tid, when, h=src.harness:
-                               self.recall_notice(h, tid, when),
-                               read_delivered=self.delivered_reader(),
-                               recall_message=self.recall_message)
+                               self.recall_notice(h, tid, when))
             secret |= got.secret_calls
             with store.transaction(self.conn):
                 self._write(src, skey, role, got, batch.cursor, reuse)

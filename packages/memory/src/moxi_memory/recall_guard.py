@@ -31,13 +31,6 @@ it; only records of the subagent route await a fork here (`awaits_fork`): a fork
 another route is not a subagent of the session. Every other subagent's call is left
 alone.
 
-**A slot fork** is a session of its own, stamped `SUBCONSCIOUS_FORK_ENV` with the id of
-the recall it serves (`slot_fork`). Every call there is the fork's, judged against that
-recall's record, found in whichever session's directory holds it (`slot_record`), by
-the same rules and under the same lock and count as an in-process fork's; a fork whose
-record can't be found is refused every call. Its every permission ask is refused with no
-judge (`moxi_memory.guards`).
-
 **A fork's call (`judge_call`).**
 
 - Once the record is `hurried` or `lost`, the recall is `subconscious.limit_s` past its
@@ -53,16 +46,6 @@ judge (`moxi_memory.guards`).
   `PowerShell` tool (on Windows) parses a command by other rules than the POSIX ones
   the plain-read test knows, so a command the test reads as one plain read could run
   more there, and its `Monitor` tool runs a command in the background.
-- A Codex slot fork's calls reach the judge under the names Codex's hooks give them:
-  its shell is `Bash`, with the command text under `command`, judged as above; a
-  `command` that is not text (an argv) is refused, since the hook hands only text and
-  the test judges only what it can see whole. It has no read tools, so it reads through
-  the shell alone; `apply_patch`, `spawn_agent`, `write_stdin` and MCP tools are refused
-  like any other call. The hook doesn't hand the guard the shell's `yield_time_ms`, so a
-  plain read that doesn't end (`tail -f`) yields and goes on running in the background,
-  where the fork can't read it (`write_stdin` is refused), until the slot fork exits
-  with its recall.
-
 Each call allowed is counted on the record, under the session's lock. A judge has
 `BUDGET_S` from its start, inside its guard's deadline: the wait for a fork's
 id and the wait for the lock both come out of it. When the lock is still held
@@ -99,7 +82,7 @@ import time
 from collections.abc import Mapping
 
 from . import recall_holder, recalls, records
-from .recall_start import SUBAGENT, SUBCONSCIOUS_FORK_ENV, is_fork, mode, route_stamp
+from .recall_start import SUBAGENT, mode, route_stamp
 
 #: The refusals.
 TIME_UP = "Answer now from what you have: this recall's time is up."
@@ -312,33 +295,6 @@ def judge_call(call):
     return _judge(call, str(call.session_id), record, started)
 
 
-def slot_fork(env: Mapping[str, str]) -> bool:
-    """Whether a session runs the slot guards: it is a recall's slot fork, stamped
-    `SUBCONSCIOUS_FORK_ENV`. `env` is the session's environment, read once at its
-    start."""
-    return is_fork(env)
-
-
-def slot_record(call) -> dict | None:
-    """The record of the recall a slot fork's call serves, by the recall id its
-    session's stamp names, or None when no record is found."""
-    recall_id = (call.env or {}).get(SUBCONSCIOUS_FORK_ENV)
-    return records.find(str(recall_id)) if recall_id else None
-
-
-def judge_slot_call(call):
-    """The call-step judge of `memory.subconscious-slot`: every call of a slot fork is
-    the fork's, judged against the record its stamp names. A fork whose record can't be
-    found is refused every call, as one whose time is up."""
-    from moxi_turns import Deny
-
-    started = time.monotonic()
-    record = slot_record(call)
-    if record is None or not recalls.is_safe(record.get("session")):
-        return Deny(TIME_UP)
-    return _judge(call, str(record["session"]), record, started)
-
-
 def _judge(call, session_id: str, record: dict, started: float):
     """Judge a fork's `call` against `record`, of session `session_id`, under the
     session's lock, counting an allowed call on the record."""
@@ -373,5 +329,4 @@ __all__ = ["TIME_UP", "READ_ONLY", "ASK_REFUSED", "READ_TOOLS", "SHELL", "REFUSE
            "STARTING_WAIT_S", "BUDGET_S", "guarded", "holder_wait_s", "line_child",
            "HOLDER_GONE", "PAST_WAIT", "NO_HOLDER", "holder_of", "waiting", "awaits_fork",
            "fork_record",
-           "time_up", "plain_read", "allowed", "judge_call", "judge_ask", "slot_fork",
-           "slot_record", "judge_slot_call"]
+           "time_up", "plain_read", "allowed", "judge_call", "judge_ask"]
