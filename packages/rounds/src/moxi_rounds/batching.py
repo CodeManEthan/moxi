@@ -322,8 +322,19 @@ class _Pass:
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
-        for ended in self.teller.retry(reread=self.reread_owner):
+        retried = self.teller.retry(reread=self.reread_owner)
+        handled = {str(one.get("key")) for one in retried}
+        for ended in retried:
             if ended.get("delivery") == telling.UNSENT:
+                self.tell_unsent(ended)
+        seen_keys: set[str] = set()
+        for ended in reversed(queue_file.read(self.repo, self.env).told):
+            local = str(ended.get("key"))
+            if local in seen_keys:
+                continue
+            seen_keys.add(local)
+            if (ended.get("delivery") == telling.UNSENT and ended.get("member")
+                    and local not in handled):
                 self.tell_unsent(ended)
         queue = queue_file.read(self.repo, self.env)
         if self.ci is None:

@@ -265,7 +265,8 @@ class Teller:
                 return []
             return [self.record(local, None, about, text, NOT_SENT, owner=True,
                                 why="comms is not installed", teller_key=list(teller_key),
-                                **fields)]
+                                source_key=key, recipients=names,
+                                why_nobody=why_nobody, **fields)]
         try:
             told = self.comms.tell(
                 MODULE, SENDER, teller_key, names, text, to_queue_owner=True, split=True,

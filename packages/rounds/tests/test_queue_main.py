@@ -20,8 +20,8 @@ from test_queue_batch import (  # noqa: F401 -- fixtures
 from test_queue_telling import (  # noqa: F401 -- fixtures
     comms, config_text, lander_pass, no_lander_process, told)
 
-from moxi_rounds import (batching, ci, lander, leads, queue_ci, queue_file, queue_view,
-                         telling)
+from moxi_rounds import (batching, ci, lander, leads, notice_timer, queue_ci,
+                         queue_file, queue_view, telling)
 from moxi_rounds.cli import main
 
 ONE_FAILS = {"job": "linux", "test": "tests/test_a.py::test_one"}
@@ -603,6 +603,47 @@ def test_a_retry_adds_the_director_when_the_spell_owner_loses_its_session(
     lander_pass(batching.ABSENT_S + 60)
     assert len(told("director")) == 1
     assert told("director")[-1]["owner_state"] == "standing"
+    assert told("red")[-1]["delivery"] == "live"
+
+
+def test_a_timer_retry_ends_a_directors_pending_copy_when_the_owner_returns(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["lead-a"] = "offline"
+    comms.outcome.update({"lead-a": "offline", "dir-a": "offline"})
+    fake.main_of = lambda: repo.rev("main")
+    fake.landed_word, fake.failed = ci.RED, [ONE_FAILS]
+    landed(lander_pass)
+    lander_pass(batching.ABSENT_S)
+    comms.states["lead-a"] = "held"
+    comms.outcome.clear()
+    notice_timer._lander_retries(comms=comms)
+    assert told("director")[-1]["delivery"] == telling.UNSENT
+    assert told("director")[-1]["why"] == "lead-a has a running session now"
+    lander_pass(batching.ABSENT_S + 60)
+    assert told("director")[-1]["delivery"] == telling.UNSENT
+    assert told("red")[-1]["delivery"] == "live"
+    assert not telling.trying(queue())
+
+
+def test_a_timer_retry_adds_the_director_when_the_spell_owner_loses_its_session(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.outcome["lead-a"] = "offline"
+    fake.main_of = lambda: repo.rev("main")
+    fake.landed_word, fake.failed = ci.RED, [ONE_FAILS]
+    landed(lander_pass)
+    lander_pass(batching.ABSENT_S)
+    assert told("director") == []
+    comms.states["lead-a"] = "standing"
+    comms.outcome.clear()
+    notice_timer._lander_retries(comms=comms)
+    assert len(told("director")) == 1
+    assert told("director")[-1]["owner_state"] == "standing"
+    lander_pass(batching.ABSENT_S + 60)
+    assert len(told("director")) == 1
     assert told("red")[-1]["delivery"] == "live"
 
 

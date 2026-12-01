@@ -467,6 +467,44 @@ def test_a_fresh_pass_reconciles_a_completed_teller_record_after_a_local_crash(r
     assert telling.unresolved(queue_file.read("proj-a")) == []
 
 
+def test_a_fresh_pass_recovers_named_copies_written_without_comms(repo, comms):
+    comms.owner = "owner-a"
+    first = telling.Teller("proj-a", comms=None, say=lambda _line: None)
+    [failed] = first.tell_many(["lead-copy"], "landed", "landed:one", "B1 landed.")
+    assert failed["delivery"] == telling.NOT_SENT
+    assert failed["source_key"] == "landed:one"
+    assert failed["recipients"] == ["lead-copy"]
+    assert comms.told == {}
+
+    written = telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+    assert {one["to"]: one["delivery"] for one in written if one.get("to")} == {
+        "lead-copy": "live", "owner-a": "live"}
+    assert len(comms.told) == 1
+
+
+def test_a_timer_retry_that_ends_a_member_notice_goes_to_the_director(
+        repo, ready, lander_pass, comms, write_config):
+    from moxi_rounds import notice_timer
+
+    write_config(config_text(table='director = "dir-a"'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    comms.outcome["lead-a"] = "offline"
+    lander_pass()
+    lander_pass()
+
+    comms.outcome["lead-a"] = "unsent"
+    notice_timer._lander_retries(comms=comms)
+
+    assert told("landed")[-1]["delivery"] == telling.UNSENT
+    [director] = comms.to("dir-a")
+    assert "It reached nobody: lead-a: unsent (the retry window ended)" in director
+    lander_pass(60.0)
+    assert len(comms.to("dir-a")) == 1
+
+
 def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
         repo, ready, lander_pass, comms):
     ready()

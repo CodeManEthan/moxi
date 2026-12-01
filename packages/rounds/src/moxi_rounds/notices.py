@@ -71,7 +71,7 @@ def _event_numbers(group: dict, state) -> dict[str, list[int]]:
     stage = group.get("stage")
     step = str(group.get("step") or "")
     found: dict[str, list[int]] = {key: [] for key in
-                                   ("design", "verdict", "check", "finish")}
+                                   ("design", "verdict", "check", "finish", "ci")}
     for event in getattr(state, "history", ()):
         kind = str(event.get("type") or "")
         number = int(event.get("n") or 0)
@@ -87,6 +87,9 @@ def _event_numbers(group: dict, state) -> dict[str, list[int]]:
         if kind == "check.ran" and event_stage == stage and (
                 step in ("check", "finish") or event.get("step") == step):
             found["check"].append(number)
+        if kind == "ci.read" and event_stage == stage and (
+                step in ("check", "finish") or event.get("step") == step):
+            found["ci"].append(number)
         if kind.startswith("finish.") and (
                 event_stage == stage or (stage is None and step in ("ratify", "retro"))):
             found["finish"].append(number)
@@ -94,20 +97,14 @@ def _event_numbers(group: dict, state) -> dict[str, list[int]]:
 
 
 def _seen_inputs(step: str, seen) -> dict:
-    """The git and setting values this kind of step actually reads."""
+    """The git and setting values a step reads, as `steps.Seen` holds them."""
     if seen is None:
         return {}
-    fields = {
-        "build": ("state", "tip", "head", "clean", "problem"),
-        "check": ("state", "head", "clean", "check", "full_check", "land", "problem"),
-        "verify-build": ("state", "head", "since", "drift", "problem"),
-        "finish": ("state", "tip", "head", "check", "full_check", "target_before",
-                   "holds_target", "tree", "check_on", "land", "has_generated_files",
-                   "actions", "shares", "private", "problem"),
-        "commission": ("design",),
-        "ratify": ("ratify",),
-        "retro": ("ratify",),
-    }.get(step, ("state", "head", "values", "commands", "problem"))
+    fields = ("state", "tip", "clean", "check", "full_check", "values", "commands",
+              "ci", "head", "since", "drift", "reported", "target_before",
+              "holds_target", "tree", "check_on", "land", "has_generated_files",
+              "actions", "shares", "ratify", "design", "private", "first_commit_at",
+              "head_at", "check_from_at", "problem")
     return {field: _plain(getattr(seen, field, None)) for field in fields}
 
 

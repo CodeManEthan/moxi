@@ -297,6 +297,39 @@ def test_revision_tracks_ratify_question_decision_and_wait_lifecycles():
                 decision_changed, waiting, marked}) == 8
 
 
+def test_revision_tracks_ci_settings_and_ci_read_progress():
+    from moxi_rounds import ci as ci_reads
+
+    folded = SimpleNamespace(history=[])
+    check = {"step": "check", "stage": "B1", "state": "waiting",
+             "causes": [{"kind": "internal", "slot": 0}], "waits": []}
+    finish = {**check, "step": "finish", "queue": {}}
+
+    def seen(workflow):
+        return SimpleNamespace(
+            head="head-a", check=("check",), full_check=None, land="queue",
+            ci=ci_reads.Now((ci_reads.Workflow(workflow),), None))
+
+    first = notices.revision(check, folded, name="proj-a/work", seen=seen("ci.yml"))
+    changed_setting = notices.revision(
+        check, folded, name="proj-a/work", seen=seen("other.yml"))
+    assert changed_setting != first
+    assert notices.revision(
+        finish, folded, name="proj-a/work", seen=seen("other.yml")) != notices.revision(
+            finish, folded, name="proj-a/work", seen=seen("ci.yml"))
+
+    folded.history.append({"n": 5, "type": "ci.read", "stage": "B1",
+                           "commit": "head-a", "reading": "pending"})
+    with_read = notices.revision(check, folded, name="proj-a/work",
+                                 seen=seen("other.yml"))
+    assert with_read != changed_setting
+
+    folded.history.append({"n": 6, "type": "ci.read", "stage": "B2",
+                           "commit": "head-a", "reading": "pending"})
+    assert notices.revision(check, folded, name="proj-a/work",
+                            seen=seen("other.yml")) == with_read
+
+
 def test_sender_exception_keeps_each_due_obligation_visible_and_scans_the_rest(
         monkeypatch):
     current = [group("B1"), group("B2")]

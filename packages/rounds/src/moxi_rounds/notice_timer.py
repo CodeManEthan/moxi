@@ -10,14 +10,37 @@ from . import settings as own
 from .errors import RoundsError, UnfencedTest
 
 
-def _lander_retries(*, env=None, comms=telling.LOAD) -> None:
+def _lander_retries(*, env=None, comms=telling.LOAD, settings=None) -> None:
     root = queue_file.queue_dir("placeholder", env).parent
     if not root.is_dir():
         return
+    loaded = own.load() if settings is None else settings
     for entry in sorted(root.iterdir(), key=lambda path: path.name):
         if entry.is_dir():
             telling.handover(entry.name, env=env, comms=comms)
-            telling.Teller(entry.name, env=env, comms=comms, say=lambda _line: None).retry()
+            _retry_repo(entry.name, env=env, comms=comms, settings=loaded)
+
+
+def _retry_repo(repo: str, *, env=None, comms, settings) -> None:
+    """Retry one repo's lander notices with the lander's own follow-up rules."""
+    from . import batching
+
+    passer = object.__new__(batching._Pass)
+    passer.repo, passer.settings, passer.env = repo, settings, env
+    passer.say = lambda _line: None
+    passer.clock = time.time
+    passer.teller = telling.Teller(repo, env=env, comms=comms,
+                                   say=lambda _line: None)
+    try:
+        retried = passer.teller.retry(reread=passer.reread_owner)
+    except UnfencedTest:
+        raise
+    except Exception:  # a later lander pass retries the same durable keys
+        telling.Teller(repo, env=env, comms=comms, say=lambda _line: None).retry()
+        return
+    for ended in retried:
+        if ended.get("delivery") == telling.UNSENT:
+            passer.tell_unsent(ended)
 
 
 def _comms(comms):
@@ -114,7 +137,7 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
     settings = own.load() if settings is None else settings
     now = clock()
     api = _comms(comms)
-    _lander_retries(env=env, comms=api)
+    _lander_retries(env=env, comms=api, settings=settings)
     written = _retry_stalls(api, env=env, now=now)
     current: dict[tuple[str, str, str], tuple[dict, object, object]] = {}
     for home in folders.homes(settings)[0]:
