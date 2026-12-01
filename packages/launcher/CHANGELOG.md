@@ -2,6 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
+- Muse can launch in a slot. A slot launch passes Muse's per-run workspace-trust flag,
+  so its trust screen does not hold the session or write a saved trust choice; an
+  explicit no-trust choice is refused for that target. Grok's startup probe found only
+  its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
 - Harness homes, home-variable names and user agent folders come from the core harness
   table and placer. Launcher paths now follow `USERPROFILE` when a Windows launch has no
   `HOME`; configured `~` paths follow the launch environment rather than the process.

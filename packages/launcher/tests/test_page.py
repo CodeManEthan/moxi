@@ -517,12 +517,11 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
     said = form("seat=coder&harness=claude")
     assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print"}
     # Every mode named is one some row of that harness composes into.
-    # None where no mode composes the target: a Muse slot launch is refused no-mode.
     for harness in catalog.HARNESSES:
         known = {mode for row in catalog.load(harness) for mode in row.modes}
         assert set(form_modes(f"harness={harness}").values()) - {None} <= known
     assert form_modes("harness=muse") == {
-        "terminal": "interactive", "headless": "exec", "slot": None}
+        "terminal": "interactive", "headless": "exec", "slot": "interactive"}
 
 
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
