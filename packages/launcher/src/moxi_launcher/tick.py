@@ -115,7 +115,6 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -177,19 +176,26 @@ MERGE_STOP_S = 10.0
 TELLER_INTERFACE: int | None = 4
 #: Claude Code keeps its static prompt sections stable across queue worktrees.
 CLAUDE_STABLE_PREFIX_FLAG = "--exclude-dynamic-system-prompt-sections"
+_CLAUDE_STABLE_PREFIX_SUPPORT: dict[
+    tuple[str, tuple[int, int, int, int]], bool] = {}
 
 
-@cache
 def _claude_stable_prefix_supported(executable: str,
                                     install_key: tuple[int, int, int, int]) -> bool:
     """Whether one Claude Code install lists the stable-prefix flag in its help."""
-    del install_key
+    key = (executable, install_key)
+    if key in _CLAUDE_STABLE_PREFIX_SUPPORT:
+        return _CLAUDE_STABLE_PREFIX_SUPPORT[key]
     try:
         text = catalog._run_help(  # noqa: SLF001 -- the catalog owns harness help reads
             [executable, "--help"], remove=catalog.load("claude").env_remove)
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return False
-    return bool(text and CLAUDE_STABLE_PREFIX_FLAG in catalog.help_flags(text))
+    if text is None:
+        return False
+    supported = CLAUDE_STABLE_PREFIX_FLAG in catalog.help_flags(text)
+    _CLAUDE_STABLE_PREFIX_SUPPORT[key] = supported
+    return supported
 
 
 def claude_stable_prefix_supported(

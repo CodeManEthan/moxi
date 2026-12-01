@@ -658,22 +658,60 @@ def test_a_claude_without_stable_prefix_support_records_no_layout(
     assert request.append_flags == ()
 
 
-def test_claude_stable_prefix_support_reads_one_install_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "text, expected",
+    [("Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n", True),
+     ("Options:\n  --other-flag  another option\n", False)],
+    ids=["supported", "unsupported"],
+)
+def test_claude_stable_prefix_support_caches_one_successful_read(
+        text, expected, tmp_path, monkeypatch):
     executable = tmp_path / "claude"
     executable.write_text("stand-in")
     calls = []
 
     def read(argv, *, remove):
         calls.append((tuple(argv), tuple(remove)))
-        return "Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n"
+        return text
 
     monkeypatch.setattr(catalog, "_run_help", read)
     monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
-    tick._claude_stable_prefix_supported.cache_clear()
+    tick._CLAUDE_STABLE_PREFIX_SUPPORT.clear()
     env = {"PATH": "stand-in"}
-    assert CLAUDE_SUPPORT(env)
-    assert CLAUDE_SUPPORT(env)
+    assert CLAUDE_SUPPORT(env) is expected
+    assert CLAUDE_SUPPORT(env) is expected
     assert [argv for argv, _ in calls] == [(str(executable), "--help")]
+
+
+@pytest.mark.parametrize(
+    "failed",
+    [None, OSError("cannot run"), subprocess.TimeoutExpired(("claude", "--help"), 20.0)],
+    ids=["missing", "os-error", "timeout"],
+)
+def test_claude_stable_prefix_support_retries_a_failed_read(
+        failed, tmp_path, monkeypatch):
+    executable = tmp_path / "claude"
+    executable.write_text("stand-in")
+    results = [failed,
+               "Options:\n  --exclude-dynamic-system-prompt-sections  stable prompt\n"]
+    calls = []
+
+    def read(argv, *, remove):
+        calls.append((tuple(argv), tuple(remove)))
+        result = results.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    monkeypatch.setattr(catalog, "_run_help", read)
+    monkeypatch.setattr(targets, "find", lambda command, env: str(executable))
+    tick._CLAUDE_STABLE_PREFIX_SUPPORT.clear()
+    env = {"PATH": "stand-in"}
+    assert not CLAUDE_SUPPORT(env)
+    assert CLAUDE_SUPPORT(env)
+    assert CLAUDE_SUPPORT(env)
+    assert [argv for argv, _ in calls] == [
+        (str(executable), "--help"), (str(executable), "--help")]
 
 
 def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):

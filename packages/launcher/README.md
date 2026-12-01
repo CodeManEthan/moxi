@@ -1452,10 +1452,11 @@ fails the job `context-handoff-loop`. An unverified `state: left` keeps the exis
 three-in-a-row `hand-off-loop` behavior.
 
 Before a queued Claude launch adds `--exclude-dynamic-system-prompt-sections`, the
-launcher reads that installed `claude` executable's `--help`. It caches the answer for
-that binary. The launch row records `stable_prefix = true` when the flag is present and
-`false` when it is absent. Without the flag, the run still starts fresh, with no flag,
-but it cannot serve as or reuse a queue base, fork, or chain.
+launcher reads that installed `claude` executable's `--help`. It caches the answer per
+tick process for that binary. If the read fails, the next request tries again. The launch
+row records `stable_prefix = true` when the flag is present and `false` when it is
+absent. Without the flag, the run still starts fresh, with no flag, but it cannot serve
+as or reuse a queue base, fork, or chain.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
