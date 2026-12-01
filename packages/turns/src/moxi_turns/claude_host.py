@@ -1099,7 +1099,9 @@ class ClaudeHostHarness(Harness):
             return "a turn is open"
         # This includes a steer reported held at the preceding result: its `started`
         # belongs to the turn Claude Code opens for it next and can follow that result.
-        if any(m.run is run and not m.started for m in self._msgs.values()):
+        # A message whose `started` came and whose turn has not opened yet waits too.
+        if self._started or any(m.run is run and not m.started
+                                for m in self._msgs.values()):
             return "a message waits"
         if self.clock() - self._last_end >= self.hold_s:
             return None
@@ -1120,18 +1122,27 @@ class ClaudeHostHarness(Harness):
 
     def _tick(self) -> None:
         while not self._closing.wait(self.tick_s):
+            self._tick_once()
+
+    def _tick_once(self) -> None:
+        """One look at the live run: past the hour with nothing waiting to open a turn,
+        it ends; a report that never came lets it end as usual."""
+        with self._submit_lock:
             with self._lock:
                 run = self._run
                 live = run is not None and run.is_live and self._turn is None
-                over = live and self.clock() - self._last_end >= self.hold_s
+                # A message written and not yet started opens a turn next, which the
+                # hour must not cut off.
+                over = (live and self.clock() - self._last_end >= self.hold_s
+                        and self._holds(run) is None)
                 unreported = (live and self._report_by is not None
                               and self.clock() >= self._report_by)
                 if unreported:
                     self._report_by = None
             if over:
                 self.end_run(f"run {run.number} had no turn for an hour")
-            elif unreported:
-                self._maybe_end_run(run)
+        if unreported and not over:
+            self._maybe_end_run(run)
 
     def end_run(self, why: str, *, aborted: bool = False) -> None:
         """End the live run by closing its lifeline. A turn open in it reads `aborted`

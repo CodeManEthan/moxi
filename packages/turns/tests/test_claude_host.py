@@ -985,6 +985,32 @@ def test_every_self_started_monitor_turn_resets_the_hour(stream):
     assert harness._holds(run) is None
 
 
+@pytest.mark.parametrize("kind", ["deliver", "steer"])
+def test_the_hour_does_not_cut_off_a_message_written_and_not_yet_started(stream, kind):
+    harness, run, ep, written, clock = stream
+    msg = _write(harness, run, "mail", kind=kind)
+    if kind == "steer":
+        msg.turn = ""  # reported held at the result before
+    harness._tasks = {"m1": "monitor"}
+    clock.now += harness.hold_s + 1
+    harness._tick_once()
+    assert harness._run is run and not run.ended_by_host
+    # Its start came and its turn has not opened yet: it still waits.
+    harness._on_line(run, _life(msg))
+    harness._tick_once()
+    assert harness._run is run and not run.ended_by_host
+
+    # Its turn opens and ends as its own, not cut off.
+    harness._on_line(run, INIT)
+    harness._on_line(run, _result(msg))
+    assert [call[1] for call in ep.named("turn_ended")] == ["answer"]
+    # With nothing waiting, the hour from that turn's end ends the run.
+    assert harness._run is run and not run.ended_by_host
+    clock.now += harness.hold_s
+    harness._tick_once()
+    assert harness._run is None and run.ended_by_host
+
+
 def test_a_message_waiting_in_the_queue_holds_the_run(stream):
     harness, run, ep, written, clock = stream
     _write(harness, run, "mail")
