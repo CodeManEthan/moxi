@@ -36,7 +36,9 @@ def suite_conftest(config):
 
 
 def test_the_suite_runs_each_group_on_one_worker(pytestconfig):
-    assert pytestconfig.getoption("dist") == "loadgroup"
+    # Read from the options the suite gives, since xdist sets a worker's own to "no".
+    addopts = pytestconfig.getini("addopts")
+    assert "--dist" in addopts and addopts[addopts.index("--dist") + 1] == "loadgroup", addopts
 
 
 def test_browser_files_are_dealt_whole_into_the_fewest_groups_most_tests_first(pytestconfig):
