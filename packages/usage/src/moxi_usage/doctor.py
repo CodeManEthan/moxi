@@ -23,6 +23,8 @@ at what usage's answers rest on:
 * `turns`: `off` when turns is not installed, saying what needs it; else `ok`, naming
   the events usage registers with turns and what each is for, and its two guards, the
   worker ceiling's and the stop's.
+* `notices`: off; or warns when delivery is unavailable or unsafe, a send was refused,
+  a firing has no outcome, or a configured window is not among its reader's windows.
 * `windows`: each main window a reader gives, and whether the readings store has read
   it within `limits.history_days`. `ok` whichever have been read, and with no store
   yet: a harness the user does not run, or a window an account never reports, is no
@@ -77,6 +79,7 @@ def rows(*, now: float | None = None,
         found.close()
     yield marks_row(now=when, env=env)
     yield turns_row()
+    yield notices_row(env=env)
     yield windows_row(now=when, env=env)
 
 
@@ -522,6 +525,133 @@ def _windows_said(read: set[tuple[str, str, int]], days: float) -> str:
     return "; ".join(parts)
 
 
+# --- notices ---------------------------------------------------------------------------
+
+def notices_row(*, env: Mapping[str, str] | None = None) -> Row:
+    """The notice timer's switch and every delivery state that needs attention."""
+    from . import notices, settings
+
+    try:
+        current = settings.current(env)
+        configured = settings.notices(current)
+    except ConfigError as exc:
+        return Row(MODULE, "notices", "warn",
+                   f"usage's config cannot be read, so notices are unknown: {exc}",
+                   _CONFIG)
+    if not current["notices.enabled"]:
+        return Row(MODULE, "notices", "off", "limit notices are off")
+    comms, why = _optional_module("comms", interface=4)
+    if not comms:
+        return Row(MODULE, "notices", "warn",
+                   f"notice firings are recorded but not sent: comms {why}",
+                   "moxi install usage --with comms")
+    cache, why = _optional_module("cache", interface=1)
+    if not cache:
+        return Row(MODULE, "notices", "warn",
+                   f"comms has no cache check ({why}); a notice may wake a cold session",
+                   "moxi install cache")
+    try:
+        record = notices.read_record(env)
+    except notices.NoticeRecordError as exc:
+        return Row(MODULE, "notices", "warn", str(exc), "moxi doctor usage")
+    refused = _refused_firings(record)
+    if refused:
+        return Row(MODULE, "notices", "warn",
+                   f"{_n(len(refused), 'notice send')} refused: "
+                   + ", ".join(_firing_words(item) for item in refused[:REASONS_SHOWN]),
+                   "moxi doctor comms")
+    unfinished = _unfinished_firings(record)
+    if unfinished:
+        named = ", ".join(
+            _firing_words(item) + (f" ({why})" if (why := _unfinished_why(item)) else "")
+            for item in unfinished[:REASONS_SHOWN])
+        return Row(MODULE, "notices", "warn",
+                   f"{_n(len(unfinished), 'notice firing')} has no outcome: " + named,
+                   "moxi doctor comms")
+    missing = [row for row in configured if not _reader_gives(row, env=env)]
+    if missing:
+        named = ", ".join(f"{row.harness} {row.window}" for row in missing[:REASONS_SHOWN])
+        return Row(MODULE, "notices", "warn",
+                   f"{named}: the configured window is not among the harness reader's "
+                   "windows", _CONFIG)
+    return Row(MODULE, "notices", "ok",
+               f"notices are on with {_n(len(configured), 'row')} and "
+               f"{_n(len(record['firings']), 'firing')} kept")
+
+
+def _optional_module(name: str, *, interface: int) -> tuple[bool, str]:
+    from moxi import modules
+
+    found = modules.load(name, interface=interface)
+    if found.ok and found.api is not None:
+        return True, "is available"
+    return False, found.reason or found.state
+
+
+def _reader_gives(row: Any, *, env: Mapping[str, str] | None) -> bool:
+    """Whether the reader declares a main window or has reported another one."""
+    from . import limits
+
+    parsed = limits._window_limit(row.window)
+    if parsed is None:
+        return False
+    minutes, limit_id = parsed
+    if limit_id is None and row.window in ("5h", "7d"):
+        return row.window in limits.windows(row.harness)
+    if limit_id is None:
+        limit_id = limits.MAIN_LIMIT.get(row.harness)
+    if limit_id is None:
+        return False
+    return limits.window(row.harness, limit_id, minutes, env=env) is not None
+
+
+def _deliveries(firing: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [value for name in ("delivery", "copy_delivery")
+            if isinstance((value := firing.get(name)), Mapping)]
+
+
+def _refused_firings(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    found = []
+    for firing in record["firings"]:
+        if any(send.get("state") == "refused"
+               or any(word in ("refused", "blocked") for word in send.get("outcomes", []))
+               for delivery in _deliveries(firing)
+               for send in delivery.get("sends", [])):
+            found.append(firing)
+    return found
+
+
+def _unfinished_firings(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    found = []
+    for firing in record["firings"]:
+        deliveries = _deliveries(firing)
+        if not deliveries:
+            found.append(firing)
+            continue
+        if any(not delivery.get("sends")
+               and delivery.get("state") in ("trying", "sending", "incomplete")
+               for delivery in deliveries):
+            found.append(firing)
+            continue
+        if any(not send.get("outcomes") or send["outcomes"][0] is None
+               for delivery in deliveries for send in delivery.get("sends", [])):
+            found.append(firing)
+    return found
+
+
+def _unfinished_why(firing: Mapping[str, Any]) -> str:
+    for delivery in _deliveries(firing):
+        why = delivery.get("why")
+        if why:
+            return str(why)
+    return ""
+
+
+def _firing_words(firing: Mapping[str, Any]) -> str:
+    return " ".join(str(firing.get(name, "?"))
+                    for name in ("harness", "window", "kind"))
+
+
 # --- text -------------------------------------------------------------------------------
 
 def _date_epoch(date: Any) -> float | None:
@@ -557,5 +687,5 @@ def _utc(epoch: float) -> str:
 
 __all__ = ["rows", "model_rows", "snapshot_row", "unpriced_row", "index_row",
            "imports_row", "marks_row", "ceiling_unset",
-           "ceiling_on_in_turns", "turns_row", "windows_row", "open_index", "IndexOpen",
+           "ceiling_on_in_turns", "turns_row", "notices_row", "windows_row", "open_index", "IndexOpen",
            "MODULE"]

@@ -27,7 +27,7 @@ import { caseOf, factOf, keepAliveOf, keepWarmLine, keepWarmStateOf, launchOf, l
 import type { KeepWarms, Launch, Launched } from "./launched.ts";
 import { parseClocks } from "./feed.ts";
 import type { Clocks, Failure } from "./feed.ts";
-import { folderWords, harnessWords, isDay, LOCAL, lifetimeWords, newestDay, sessionName, spanWords,
+import { folderWords, harnessWords, isDay, LOCAL, lifetimeWords, newestDay, sessionName, setHarnessWords, spanWords,
          whenWord } from "./words.ts";
 import type { Clock } from "./words.ts";
 
@@ -64,6 +64,7 @@ export function parsePageClocks(data: unknown): PageClocks | null {
   const value = parseClocks(data);
   if (value === null) return null;
   const { today, reading } = data as Record<string, unknown>;
+  setHarnessWords((data as Record<string, unknown>).harness_names);
   return {
     ...value,
     today: isDay(today) ? today : null,

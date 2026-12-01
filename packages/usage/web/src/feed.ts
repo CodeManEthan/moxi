@@ -3,6 +3,7 @@
 // here, so the Node tests drive it with a stubbed `read` and clock.
 
 import type { ApiResult } from "/m/ui/client.js";
+import { setHarnessNames } from "./harness-names.ts";
 
 /** The sums every report row and every report's `total` carry. */
 export interface Sums {
@@ -612,6 +613,7 @@ export function parseStatus(data: unknown): Status | null {
   if (!isRow(data) || !isList(data.lanes) || !data.lanes.every(isRow)) return null;
   if (!isRow(data.total) || !isRow(data.index) || !isNum(data.total.index_version)) return null;
   if (!isNumOrNull(data.total.last_pass) || !isList(data.total.held_rows)) return null;
+  setHarnessNames(data.harness_names);
   return data as unknown as Status;
 }
 

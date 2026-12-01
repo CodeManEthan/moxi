@@ -579,6 +579,7 @@ export const SESSIONS_TAB_STYLES = css`
   .stab .scroll.tabrows { max-height: ${TAB_ROW.box}px; overflow: auto; scroll-padding-top: 32px; }
   .stab .scroll.tabrows.stale { opacity: 0.6; }
   .stab .scroll.tabrows thead th { position: sticky; top: 0; z-index: 1; background: var(--moxi-bg); }
+  .stab .scroll.tabrows th:first-child, .stab .scroll.tabrows td:first-child { padding-left: 8px; }
   .stab tbody tr { white-space: nowrap; }
   .stab .filt { margin: 0; }
   .stab tbody tr.on td { background: var(--moxi-bg-raised); }

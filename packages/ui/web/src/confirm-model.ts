@@ -1,7 +1,7 @@
 // The parts of `confirm()` that need no document: the key it mints, the outcome one
 // answer maps to, and which paths are confirmed acts.
 
-import type { ConfirmOutcome } from "./client.ts";
+import type { ConfirmOutcome, LineMark, SheetLine } from "./client.ts";
 
 /** The bytes of randomness in an `Idempotency-Key`. */
 export const KEY_BYTES = 32;
@@ -89,4 +89,40 @@ export function pagePath(module: string, target: string): string {
 /** Whether `target` is one of `confirmed`, the paths of `module`'s confirmed acts. */
 export function isConfirmed(confirmed: readonly string[], module: string, target: string): boolean {
   return confirmed.includes(pagePath(module, target));
+}
+
+/** The marks a sheet's line may carry. */
+export const LINE_MARKS: readonly LineMark[] = ["added", "removed", "same"];
+
+/** The sign a marked line is drawn with, so the mark reads without its colour. */
+export const MARK_SIGN: Readonly<Record<LineMark, string>> = { added: "+", removed: "−", same: " " };
+
+/** The line `confirmRun`'s sheet shows on the phone, where a page's own act can't run. */
+export const DESK_RUN = "Do this at the desk: the phone only reads here.";
+
+/** Whether `lines` is a list of sheet lines: strings, or `{text, mark}` with a known mark. */
+export function isSheetLines(lines: unknown): lines is SheetLine[] {
+  return Array.isArray(lines) && lines.every((line) => typeof line === "string" || (
+    typeof line === "object" && line !== null && typeof (line as { text?: unknown }).text === "string"
+    && LINE_MARKS.includes((line as { mark?: unknown }).mark as LineMark)));
+}
+
+/** A run of the sheet's lines as drawn: a paragraph, or the marked lines that stand together. */
+export type SheetBlock = { kind: "line"; text: string } | { kind: "change"; lines: { text: string; mark: LineMark }[] };
+
+/** The sheet's lines in the blocks they are drawn as: each plain line its own paragraph,
+ * and each run of marked lines one block, in order. */
+export function sheetBlocks(lines: readonly SheetLine[]): SheetBlock[] {
+  const blocks: SheetBlock[] = [];
+  for (const line of lines) {
+    if (typeof line === "string") {
+      blocks.push({ kind: "line", text: line });
+      continue;
+    }
+    const last = blocks[blocks.length - 1];
+    const marked = { text: line.text, mark: line.mark };
+    if (last?.kind === "change") last.lines.push(marked);
+    else blocks.push({ kind: "change", lines: [marked] });
+  }
+  return blocks;
 }

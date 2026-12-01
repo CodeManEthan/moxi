@@ -10,11 +10,15 @@ server:
 
 Each walk starts at the page's own address and reads only what the page shows. Each runs
 twice: on a small install, which holds the core, ui and sessions and nothing else, and on
-a full one, which holds every module of this environment. The two shells read the same
+a full one, which holds every module of this environment but projects, whose `Project`
+filter stands in `Folder`'s place (`test_browser_project_filter.py` walks it). The two
+shells read the same
 records, written with `moxi_sessions.testing` under each shell's own home, and a walk
 keeps what the page showed at each step: the two installs must show the same, piece for
 piece, but for the list's link to turns' page, which the full install shows on every step
-of the list when it holds turns; and the page must place no element that is not its own.
+of the list when it holds turns, and a session page's `Questions 0`, which it shows when it
+holds launcher, comms and rounds; and the page must place no element that is not its own
+or the kit's.
 
 The records look like a few weeks of use: three folders; named and unnamed sessions;
 sessions with a typed message and without; sessions a program started; subagents; a day
@@ -90,7 +94,8 @@ START_LINE = "This is the start of the session."
 TURNS_LINK = (["[a]", "Live sessions", "·"], ["[a]", "Live sessions"])
 
 #: What a page shows, top to bottom: each run of text, each control, each element with a
-#: name of its own, and each row with the facts the list gave it.
+#: name of its own, and each row with the facts the list gave it. A slot shows what is
+#: slotted into it, where the page put it.
 SHOWN = """el => {
   const out = [];
   const walk = (node) => {
@@ -112,6 +117,11 @@ SHOWN = """el => {
     }
     if (tag.includes("-")) out.push(`<${tag}>`);
     if (tag === "button" || tag === "a" || tag === "input") out.push(`[${tag}${node.placeholder ? " " + node.placeholder : ""}]`);
+    if (tag === "slot") {
+      const slotted = node.assignedNodes({ flatten: true });
+      for (const child of (slotted.length ? slotted : node.childNodes)) walk(child);
+      return;
+    }
     for (const child of (node.shadowRoot ?? node).childNodes) walk(child);
   };
   walk(el);
@@ -126,6 +136,21 @@ def without_turns_link(step: list[str]) -> list[str]:
             if step[at:at + len(link)] == link:
                 return step[:at] + step[at + len(link):]
     raise AssertionError(f"no link to turns' page: {step}")
+
+
+#: What the session page's `Questions 0` adds to a step, at the right of its first line,
+#: where launcher, comms and rounds are installed.
+QUESTIONS_BUTTON = ["[button]", "Questions", "0"]
+#: The modules `Questions N` reads.
+QUESTIONS_READ = ("launcher", "comms", "rounds")
+
+
+def without_questions(step: list[str]) -> list[str]:
+    """`step` with the session page's `Questions 0` taken out, once; it must be there."""
+    for at in range(len(step) - len(QUESTIONS_BUTTON) + 1):
+        if step[at:at + len(QUESTIONS_BUTTON)] == QUESTIONS_BUTTON:
+            return step[:at] + step[at + len(QUESTIONS_BUTTON):]
+    raise AssertionError(f"no Questions button: {step}")
 
 
 def others() -> list[str]:
@@ -247,9 +272,9 @@ def moment() -> float:
 @pytest.fixture(scope="module")
 def installs(ui_shells, tmp_path_factory, moment) -> dict:
     """The two shells, each over the same records under a home of its own: `small` leaves
-    out every module but ui and sessions, `full` leaves out none."""
+    out every module but ui and sessions, `full` leaves out projects alone."""
     made = {}
-    for name, leave_out in (("small", others()), ("full", [])):
+    for name, leave_out in (("small", others()), ("full", ["projects"])):
         shell = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp(name)))
         shell.opencode = seed(shell.env, moment)
         made[name] = shell
@@ -262,8 +287,8 @@ def on_both(installs, ui_contexts):
     """`on_both(walk, **context_args)` runs `walk(page, shell)` on the small install and
     on the full one, each in a context of its own. A walk returns what the page showed at
     each of its steps; the two must be the same but for the full install's link to turns'
-    page, and hold no element that is not sessions' own or the row. Returns what was
-    shown."""
+    page and the session page's `Questions 0`, and hold no element that is not sessions'
+    own or the kit's row, switch, segment and frame. Returns what was shown."""
     def run(walk, **context_args) -> list:
         seen = {}
         for name, shell in installs.items():
@@ -274,12 +299,16 @@ def on_both(installs, ui_contexts):
                 exc.add_note(f"on the {name} install")
                 raise
         full = seen["full"]
-        if "turns" in {found.name for found in modules.scan()}:
+        scanned = {found.name for found in modules.scan()}
+        if "turns" in scanned:
             full = [without_turns_link(step) if "<moxi-sessions-list>" in step else step for step in full]
+        if set(QUESTIONS_READ) <= scanned:
+            full = [without_questions(step) if "<moxi-sessions-thread>" in step else step for step in full]
         assert seen["small"] == full
         for step in seen["full"]:
             placed = {line for line in step if line.startswith("<")}
-            assert placed <= {"<moxi-sessions-page>", "<moxi-sessions-list>", "<moxi-ui-row>"}, placed
+            assert placed <= {"<moxi-sessions-page>", "<moxi-sessions-list>", "<moxi-sessions-thread>",
+                              "<moxi-ui-row>", "<moxi-ui-switch>", "<moxi-ui-segment>", "<moxi-ui-frame>"}, placed
             said = [line for line in step if not line.startswith("row ") and LEFT_OUT.search(line)]
             assert said == []
         return seen["full"]
@@ -318,7 +347,7 @@ def clear(view) -> None:
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
 
 
-def test_the_small_install_holds_ui_and_sessions_and_the_full_one_every_module(installs, ui_contexts):
+def test_the_small_install_holds_ui_and_sessions_and_the_full_one_all_but_projects(installs, ui_contexts):
     held = {}
     for name, shell in installs.items():
         page = ui_contexts(shell).pages[0]
@@ -327,7 +356,7 @@ def test_the_small_install_holds_ui_and_sessions_and_the_full_one_every_module(i
         expect(cards.first).to_be_visible()
         held[name] = sorted(set(cards.evaluate_all("all => all.map((one) => one.dataset.module)")))
     assert held["small"] == sorted(SMALL)
-    assert set(held["full"]) == {found.name for found in modules.scan()}
+    assert set(held["full"]) == {found.name for found in modules.scan()} - {"projects"}
     assert len(held["full"]) > len(held["small"])
 
 
@@ -411,7 +440,7 @@ def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_th
 
         # Each opened row ends with the same two acts, and none offers more.
         for det in (first, second, thread, other):
-            expect(det.locator(".foot > *")).to_have_text(["Read the transcript", "Copy id"])
+            expect(det.locator(".foot > *")).to_have_text(["Open", "Copy id"])
             expect(det.get_by_role("button")).to_have_text(["Copy", "Copy id"])
         return [step_one, shown(page)]
 
@@ -481,7 +510,7 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         expect(group(view, "earlier")).to_have_count(0)
         steps.append(shown(page))
         clear(view)
-        # There are three filters, and none is by project.
+        # There are three filters; without projects the first is by folder.
         expect(view.locator("[data-filter]")).to_have_count(3)
         expect(view.locator('[data-part="filters"]')).to_have_text(
             re.compile(rf"^\s*Folder\s*all.*Harness\s*all.*When\s*any time.*{ALL} sessions\s*$", re.S))
@@ -569,20 +598,28 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
 
         # Or it is read in full first: the transcript, under the name the list gave it.
         det = opened(row(view, "claude", sid(TOOLTIPS)))
-        det.get_by_role("link", name="Read the transcript").click()
+        det.get_by_role("link", name="Open", exact=True).click()
         expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(TOOLTIPS)}$"))
         panel = page.locator(PANEL)
         head = panel.locator('[data-part="head"]')
         expect(head.locator('[data-line="name"]')).to_have_text("fix-tooltips")
         expect(head.locator('[data-line="where"]')).to_have_text("proj-a")
-        expect(head.locator('[data-line="facts"]')).to_have_text(
-            re.compile(rf"^claude · [^·]+ · {day_word(moment - 2400)} \d[^·]* to [^·]+$"))
+        expect(head.locator('[data-line="session"]')).to_have_text(
+            re.compile(rf"^claude · [^·]+ · started {day_word(moment - 2400)} \d[^·]* · 1 prompt$"))
         window = panel.locator('[data-part="window"]')
         expect(window).to_contain_text(TOOLTIPS_PROMPT)
         expect(window).to_contain_text(TOOLTIPS_REPLY)
         expect(panel.locator('[data-part="subagents"]')).to_contain_text("Read the tooltip code")
-        # The header's acts are the way back, `Refresh` and `Details`.
-        expect(head.get_by_role("button")).to_have_text(["Refresh", "Details"])
+        # The header's acts are the way back, `Refresh`, `Questions 0` where launcher,
+        # comms and rounds are installed, `Details`, `Copy id`, the resume command's
+        # `Copy`, and after the Activity line's chips `Levels` (open at the desk, so `Hide
+        # levels`) and `Just the chat`.
+        asks = page.evaluate("async (names) => { const { installed } = await import('/m/ui/client.js');"
+                             " return names.every((name) => installed(name)); }", list(QUESTIONS_READ))
+        expect(head.locator('[data-line="crumb"], [data-part="tools"]').get_by_role("button")).to_have_text(
+            ["Refresh", *(["Questions 0"] if asks else []), "Details", "Copy id", "Copy"])
+        expect(head.locator('[data-part="activity"] .end').get_by_role("button")).to_have_text(
+            [re.compile(r"^(Hide levels|Levels)$"), "Just the chat"])
         # Where the turns reach the start, a full install, whose launcher launched none of
         # these, says the session was started by hand; the small one can't know.
         start = window.locator('[data-line="start"]')

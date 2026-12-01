@@ -75,7 +75,7 @@ def test_a_meter_draws_its_used_part_and_tick_with_its_label_beside(ui_page):
     assert abs((text["y"] + text["height"] / 2) - (bar["y"] + bar["height"] / 2)) < 2
     expect(host).to_contain_text("62% used")
     # The theme's colours: ground, used part, tick.
-    assert _style(host.locator(".bar"), "background-color") == _token(ui_page, "border")
+    assert _style(host.locator(".bar"), "background-color") == _token(ui_page, "track")
     assert _style(host.locator(".fill"), "background-color") == _token(ui_page, "text-dim")
     assert _style(host.locator(".tick"), "background-color") == _token(ui_page, "text")
     assert errors == []

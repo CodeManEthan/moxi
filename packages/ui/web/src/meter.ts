@@ -5,7 +5,7 @@
 // It draws what its attributes carry and reads nothing: `value` of `max` is the used part,
 // `tick` one or more marks along the bar on the same scale, and its own children the label
 // beside the bar. The bar is a `meter` to assistive tech, named by `label`, else by the
-// label's text. Its colours are the theme's: the bar's ground `--moxi-border`, the used
+// label's text. Its colours are the theme's: the bar's ground `--moxi-track`, the used
 // part `--moxi-text-dim` (or the tone's colour), each tick `--moxi-text` edged in
 // `--moxi-bg`, so it shows over a used part of any tone.
 
@@ -20,7 +20,7 @@ const CSS = `
 *, *::before, *::after { box-sizing: border-box; }
 .m { display: contents; }
 .bar { position: relative; flex: none; width: var(--moxi-meter-width, 72px); height: var(--moxi-meter-height, 6px);
-       border-radius: 3px; background: var(--moxi-border); }
+       border-radius: 3px; background: var(--moxi-track); }
 .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: inherit; background: var(--moxi-text-dim); }
 .tone-warn .fill { background: var(--moxi-warn); }
 .tone-error .fill { background: var(--moxi-error); }

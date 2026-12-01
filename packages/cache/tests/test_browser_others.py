@@ -8,11 +8,11 @@ opened `Session` line carries the effort it was launched with and its `Keep warm
 launcher's state of it. Every timed row's line two ends in what going cold costs, from
 usage's context of the session and its price for the record's lifetime, and its opened row
 says it in full with a `Usage` link. A session waiting on agents with nothing to keep it
-warm is loud and first, a plain warning with `Open` alone, and the page posts nothing to
-launcher's keep-warm route; a covered one says it is kept warm, and line two ends in its
-next keep-alive where launcher gives one: a time, or `due` once the time has come. Without
-launcher, or without usage, or with either's read failing after a first good answer, that
-module's pieces are absent and nothing stands in their place.
+warm is loud and first, a plain warning with `Open` alone; a covered one says it is kept
+warm, and line two ends in its next keep-alive where launcher gives one: a time, or `due`
+once the time has come. Without launcher, or without usage, or with either's read failing
+after a first good answer, that module's pieces are absent and nothing stands in their
+place.
 
 The transcripts are written and usage's index built in each shell's own environment, and
 the launches are rows of the shell's own launch log whose process is this test's own, so
@@ -198,7 +198,7 @@ NO_KEY = object()
 
 
 def launch(request_id: str, session: str, name: str, *, waits: int = 0, covered: bool = False,
-           coverable: bool = False, effort: str | None = "high", next_in: Any = None) -> dict:
+           effort: str | None = "high", next_in: Any = None) -> dict:
     """One running launch in launcher's declared shape, warm until its record goes cold;
     its next keep-alive `next_in` seconds from now, null where None, and left out where
     `NO_KEY`."""
@@ -210,7 +210,7 @@ def launch(request_id: str, session: str, name: str, *, waits: int = 0, covered:
         "started_at": iso_in(-7200), "model": "sonnet", "effort": effort,
         "cache": {"state": "warm", "until": iso_in(3600 - age), "estimated": False},
         "waits": {"kind": "agents", "count": waits} if waits else None,
-        "covered": covered, "coverable": {"cap": 3} if coverable else None, "activity": None, **nexts,
+        "covered": covered, "activity": None, **nexts,
     }
 
 
@@ -223,18 +223,15 @@ def state(request_id: str, session: str, *, on: bool, holds: tuple[str, ...] = (
 class LauncherStub:
     """Launcher's `running` and `state` routes answered in the browser: `sessions` is what
     `running` lists and `states` what `state` does; `status`, when set, is what both answer
-    with instead. `posts` holds each body posted to launcher's `keep-warm` route, which the
-    page never calls."""
+    with instead."""
 
     def __init__(self, page: Any, sessions: list[dict], states: list[dict]) -> None:
         self.sessions = sessions
         self.states = states
         self.status: int | None = None
-        self.posts: list[dict] = []
         page.add_init_script(DROP_TOPICS)
         page.route("**/m/launcher/api/running", self._running)
         page.route("**/m/launcher/api/state", self._state)
-        page.route("**/m/launcher/api/keep-warm", self._keep_warm)
 
     def _fulfill(self, route: Any, body: dict) -> None:
         if self.status is not None:
@@ -247,10 +244,6 @@ class LauncherStub:
 
     def _state(self, route: Any) -> None:
         self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})
-
-    def _keep_warm(self, route: Any) -> None:
-        self.posts.append(route.request.post_data_json)
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))
 
 
 # --- the page --------------------------------------------------------------------------------
@@ -330,9 +323,9 @@ def test_a_launched_session_is_named_and_placed_by_its_launch_and_says_what_goin
 def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_kept_warm(full, ui_contexts):
     cold, warm, tokens = costs(full)
     page = ui_contexts(full).pages[0]
-    stub = LauncherStub(page, [launch("r-loud", LOUD, "director", waits=2, coverable=True),
-                               launch("r-covered", COVERED, "planner", waits=1, covered=True)],
-                        [state("r-loud", LOUD, on=False), state("r-covered", COVERED, on=True, holds=("builder-1: orders pagination",))])
+    LauncherStub(page, [launch("r-loud", LOUD, "director", waits=2),
+                        launch("r-covered", COVERED, "planner", waits=1, covered=True)],
+                 [state("r-loud", LOUD, on=False), state("r-covered", COVERED, on=True, holds=("builder-1: orders pagination",))])
     panel, _ = open_page(page)
     warm_rows = panel.locator('section[data-group="warm"] moxi-ui-row')
     expect(warm_rows.first).to_have_attribute("data-key", f"claude/{LOUD}")
@@ -343,7 +336,7 @@ def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_ke
     expect(loud).to_have_attribute("lead-heavy", "")
     no_attribute(loud, "rest")
     expect(loud).to_have_attribute("tail", f"about {cold} to re-read if cold")
-    # A plain warning, though launcher says keep-warm could cover it: `Open` alone, no note.
+    # A plain warning: `Open` alone, no note.
     expect(loud.locator('[slot="acts"]')).to_have_count(1)
     expect(loud.locator('[data-action="open"]')).to_have_count(1)
     expect(loud.locator('[data-action="keep-warm"]')).to_have_count(0)
@@ -363,10 +356,8 @@ def test_the_session_waiting_uncovered_is_loud_and_first_and_a_covered_one_is_ke
     expect(line(det, "Keep warm")).to_have_text(
         re.compile(r"^Keep warm\s*off, and it waits on 2 agents · Keep warm holds the cache until they finish$"))
     expect(line(det, "Goes cold")).not_to_have_text(re.compile("if nothing keeps it warm"))
-    # Opening and closing the loud row, the page posted nothing to launcher's keep-warm route.
     loud.locator('[data-action="open"]').click()
     no_attribute(loud, "open")
-    assert stub.posts == []
 
 
 def clock_of(page, at: str) -> str:
@@ -432,7 +423,7 @@ def test_a_covered_row_ends_in_its_next_keep_alive_and_nothing_stale_stays(full,
 def test_a_later_failed_read_of_launchers_leaves_no_piece_of_it(full, ui_contexts):
     page = ui_contexts(full).pages[0]
     stub = LauncherStub(page, [launch("r-slot", SLOT, "builder-1"),
-                               launch("r-loud", LOUD, "director", waits=2, coverable=True)],
+                               launch("r-loud", LOUD, "director", waits=2)],
                         [state("r-slot", SLOT, on=False), state("r-loud", LOUD, on=False)])
     panel, _ = open_page(page)
     slot, loud = row(panel, SLOT), row(panel, LOUD)
