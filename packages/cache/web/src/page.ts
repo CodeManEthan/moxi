@@ -318,7 +318,7 @@ export class CachePage extends LitElement {
     return pageModel({
       feed, kept: this.#kept, now: feed.now(), names: { answer: names.answer, failed: names.failed },
       arrivals: this.#arrivals, nowMs, waitedMs: nowMs - this.#openedAt, opened: this.#opened,
-      untimedShown: this.#untimedShown, others: this.#others(), clock: times,
+      untimedShown: this.#untimedShown, others: this.#others(), times,
     });
   }
 

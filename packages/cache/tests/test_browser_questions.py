@@ -92,9 +92,38 @@ const { timesFor } = await import(process.argv[3]);
 const [rows, today, harnessNames, settings] = JSON.parse(process.argv[4]);
 setHarnessNames(harnessNames);
 const shown = timesFor(settings);
-const zone = { clock: (at) => shown.clock(at), day: (at) => shown.day(at), start: () => NaN };
-process.stdout.write(JSON.stringify(rows.map((row) => rowName(row, today, zone))));
+const times = { ...shown, start: () => NaN };
+process.stdout.write(JSON.stringify(rows.map((row) => rowName(row, today, times))));
 """
+
+
+def run_rule(rule: Path, rows: list[dict], today: str, harness_names: dict,
+             settings: dict) -> list[dict]:
+    """Run a Sessions naming rule with ui's formatter."""
+    out = subprocess.run([
+        "node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE,
+        str(rule), str(HARNESS_NAMES), str(TIMES),
+        json.dumps([rows, today, harness_names, settings]),
+    ], capture_output=True, text=True, timeout=60, check=True).stdout
+    return json.loads(out)
+
+
+def test_sessions_name_fixture_supplies_the_whole_formatter(tmp_path):
+    rule = tmp_path / "future-list.mjs"
+    rule.write_text("""
+export function rowName(row, today, times) {
+  const now = Date.parse(`${today}T12:00:00Z`) / 1000;
+  return {
+    name: `${row.folder} · started ${times.near(row.started, { now, sayToday: true, words: true })}`,
+    where: null,
+  };
+}
+""")
+    rows = [{"folder": "atlas", "started": 1_794_079_980}]
+    assert run_rule(rule, rows, "2026-11-07", {}, {"zone": "UTC", "clock": "12-hour"}) == [
+        {"name": "atlas · started today 7:33 PM", "where": None},
+    ]
+
 
 #: What the page shows, top to bottom: each run of text, each control, each element with a
 #: name of its own, and each row with the facts it was given.
@@ -285,11 +314,8 @@ def named_as(shell, *sessions: str) -> dict[str, tuple[str, str | None]]:
     facts = [{key: by.get(one, none)[key] for key in none} for one in sessions]
     config = shell.config_file("moxi")
     settings = tomllib.loads(config.read_text()).get("time", {}) if config.exists() else {}
-    out = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE,
-                          str(RULE), str(HARNESS_NAMES), str(TIMES),
-                          json.dumps([facts, answer["today"], clocks["harness_names"], settings])],
-                         capture_output=True, text=True, timeout=60, check=True).stdout
-    return {one: (said["name"], said["where"]) for one, said in zip(sessions, json.loads(out))}
+    said = run_rule(RULE, facts, answer["today"], clocks["harness_names"], settings)
+    return {one: (name["name"], name["where"]) for one, name in zip(sessions, said)}
 
 
 def named_by_rule(panel, names: dict[str, tuple[str, str | None]]) -> None:

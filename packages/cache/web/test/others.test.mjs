@@ -119,7 +119,7 @@ test("the loud row leads the warm group; the rest keep their order", () => {
   const arrivals = new Arrivals();
   arrivals.names({ state: "up", sessions: clocks.map((one) => ({ session: one.session, harness: "claude" })) });
   const input = { feed, kept: keep(null, feed, NOW), now: NOW, names: { answer: null, failed: false }, arrivals, nowMs: 0,
-                  waitedMs: 0, opened: new Set(), untimedShown: false, clock: UTC };
+                  waitedMs: 0, opened: new Set(), untimedShown: false, times: UTC };
   const order = (model) => model.groups.map((group) => group.rows.map((one) => one.session));
   assert.deepEqual(order(pageModel(input)), [["soon", "loud", "later"], ["gone"]]);
   const loud = others({ launched: launched([entry("r-1", "loud", 600, { waits: { kind: "agents", count: 2 } })]) });

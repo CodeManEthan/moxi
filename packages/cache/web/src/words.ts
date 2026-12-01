@@ -27,12 +27,12 @@ export function newestDay(...days: (string | null | undefined)[]): string | null
 /** A moment the formatter reads as inside `day` in its zone, or null when `day` is not a
  * day. Noon UTC is the next day in a zone at UTC+13 or +14, so the search steps out from
  * it an hour at a time. */
-function inDay(day: string, clock: Times): number | null {
+function inDay(day: string, times: Times): number | null {
   const noon = stamp(day) / 1000 + 12 * 3600;
   if (!Number.isFinite(noon)) return null;
   for (let hours = 0; hours <= 26; hours += 1) {
     for (const at of hours === 0 ? [noon] : [noon - hours * 3600, noon + hours * 3600]) {
-      if (clock.day(at) === day) return at;
+      if (times.day(at) === day) return at;
     }
   }
   return null;
@@ -44,11 +44,11 @@ function inDay(day: string, clock: Times): number | null {
  * session's name carries it. With `exact`, the time is to the second. With no `today`
  * held the time stands alone, since no day can be said.
  */
-export function whenWord(at: number, today: string | null, clock: Times,
+export function whenWord(at: number, today: string | null, times: Times,
                          { named = false, exact = false }: { named?: boolean; exact?: boolean } = {}): string {
-  const now = today === null ? null : inDay(today, clock);
-  if (now === null) return clock.clock(at, { showSeconds: exact });
-  return clock.near(at, { now, showSeconds: exact, sayToday: named, words: true });
+  const now = today === null ? null : inDay(today, times);
+  if (now === null) return times.clock(at, { showSeconds: exact });
+  return times.near(at, { now, showSeconds: exact, sayToday: named, words: true });
 }
 
 const unit = (n: number, one: string): string => `${n} ${n === 1 ? one : `${one}s`}`;
@@ -143,11 +143,11 @@ export interface SessionName {
  * <day> <time>`; with no start, the folder's last segment alone; with no folder,
  * `<harness> session` in its place. Never the id. Today's own start reads `today 11:00`.
  */
-export function sessionName(ref: Naming, today: string | null, clock: Times): SessionName {
+export function sessionName(ref: Naming, today: string | null, times: Times): SessionName {
   const folder = typeof ref.folder === "string" && ref.folder.trim() !== "" ? lastSegment(ref.folder.trim()) : null;
   const typed = typeof ref.name === "string" ? ref.name.replace(/\s+/g, " ").trim() : "";
   if (typed !== "") return { name: typed, where: folder };
   const what = folder ?? `${harnessWords(ref.harness)} session`;
   if (typeof ref.started !== "number" || !Number.isFinite(ref.started)) return { name: what, where: null };
-  return { name: `${what} · started ${whenWord(ref.started, today, clock, { named: true })}`, where: null };
+  return { name: `${what} · started ${whenWord(ref.started, today, times, { named: true })}`, where: null };
 }

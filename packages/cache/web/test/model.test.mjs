@@ -41,7 +41,7 @@ function page(value, extra = {}) {
   return pageModel({ feed, kept, now, names: extra.names ?? { answer: null, failed: false },
                      arrivals: extra.arrivals ?? allShown(value?.clocks ?? []), nowMs: extra.nowMs ?? 0,
                      waitedMs: extra.waitedMs ?? 0, opened: extra.opened ?? new Set(),
-                     untimedShown: extra.untimedShown ?? false, clock: UTC });
+                     untimedShown: extra.untimedShown ?? false, times: UTC });
 }
 
 test("timed: warm or cold with all four values finite", () => {
