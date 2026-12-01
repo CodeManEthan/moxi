@@ -158,8 +158,10 @@ import { CALENDAR_STYLES } from "./calendar.ts";
 import { calendarModel, calendarPath } from "./calendar-model.ts";
 import {
   buysModel, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches, LOCAL_DAY, perPercentPath,
-  PROJECT_MARKS, projectReport, resetMarks, unpricedLooks,
+  PROJECT_MARKS, pastLook, pastSession, projectReport, resetMarks, unpricedLooks,
 } from "./overview-model.ts";
+import type { Look, PastSession } from "./overview-model.ts";
+import { runningReads } from "./sessions-tab-model.ts";
 import { buysView, calendarView, dearestView, historyTop, looksView } from "./overview.ts";
 import { WINDOWS_STYLES, WindowsReads, windowsView } from "./windows.ts";
 import type { WindowsActs } from "./windows.ts";
@@ -172,11 +174,12 @@ import {
 } from "./session-tab-model.ts";
 import type { TabMap, WentTo } from "./session-tab-model.ts";
 import {
-  COMPARE_CHART, COMPARE_TAB, compareAddress, compareTab, inPair, ONE_SCALE, ONE_SCALE_NOTE, scaleRows, sharedScale,
-  sideAgents, sideHead,
+  COMPARE_CHART, COMPARE_TAB, compareAddress, compareTab, inPair, marksSentence, ONE_SCALE, ONE_SCALE_NOTE, scaleRows,
+  sharedScale, sideAgents, sideHead,
 } from "./compare-model.ts";
 import type { Pair, Side } from "./compare-model.ts";
 import { cacheState, clockOf, CLOCKS_PATH, CLOCKS_TOPIC, parseClocks } from "./cache-model.ts";
+import { endedWords } from "./marks-model.ts";
 import type { Clocks } from "./cache-model.ts";
 
 const TAG = "moxi-usage-page";
@@ -192,6 +195,10 @@ const OVERVIEW_READS: Record<string, string> = {
   chart: "Overview's daily chart", chartTerms: "Overview's daily chart's token classes", terms: "Overview's token kinds",
   places: "Overview's chart by project", project: "Overview's chart by project", calendar: "Overview's calendar",
 };
+/** The start of the name of Overview's read of a running launch's session, `<harness>/<id>`
+ * after it. */
+const RUNNING_READ = "running:";
+const RUNNING_WHAT = "A running session";
 const TICK_MS = 15_000;
 /** The thin line beside a percent, in px: its length and its height. */
 const METER = { width: 96, height: 9 };
@@ -405,6 +412,11 @@ const STYLES = css`
   svg.ch .hit { fill: none; pointer-events: all; }
   svg.ch .ln { fill: none; stroke: var(--moxi-text); stroke-width: 1.5; stroke-linejoin: round; }
   svg.ch .dot { fill: var(--moxi-text); stroke: var(--moxi-bg); stroke-width: 2; }
+  svg.ch .mk { stroke: var(--moxi-text-faint); stroke-width: 1; stroke-dasharray: 2 3; }
+  svg.ch .mk.warn { stroke: var(--moxi-warn); }
+  svg.ch .cross { fill: var(--moxi-text-dim); stroke: var(--moxi-bg); stroke-width: 2; }
+  svg.ch .cross.warn { fill: var(--moxi-warn); }
+  svg.ch text.warn { fill: var(--moxi-warn); }
   svg.ch.ses-ch { max-width: 100%; height: auto; margin: 0; }
   svg.ch.map { max-width: 100%; height: auto; margin: 4px 0 6px; }
   svg.ch.map .cell { fill: var(--moxi-text); fill-opacity: 0.1; }
@@ -507,7 +519,7 @@ const STYLES = css`
   .snote b { font-weight: 400; color: var(--moxi-text); }
   .sline { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
            font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
-  .sline.cold { border-color: var(--moxi-warn); background: var(--moxi-warn-soft); color: var(--moxi-text); }
+  .sline.cold, .sline.warn { border-color: var(--moxi-warn); background: var(--moxi-warn-soft); color: var(--moxi-text); }
   .went svg { display: block; width: 100%; height: 12px; margin: 2px 0 8px; }
   .went .seg1 { fill: var(--moxi-series-1); } .went .seg2 { fill: var(--moxi-series-2); }
   .went .seg3 { fill: var(--moxi-series-3); } .went .seg4 { fill: var(--moxi-series-4); }
@@ -1319,6 +1331,36 @@ export class UsagePage extends LitElement {
     }
     const periods = this.#periods?.value ?? null;
     read("calendar", periods === null ? null : calendarPath(periods, today), parseReport, again);
+    // Each running launch's session under no filter, for the row on those past their 2× mark.
+    const launched = this.#running();
+    const running = launched === null ? [] : runningReads(launched, START, today);
+    const wanted = new Set(running.map((one) => `${RUNNING_READ}${one.key}`));
+    for (const name of [...this.#ovReads.keys()]) {
+      if (name.startsWith(RUNNING_READ) && !wanted.has(name)) this.#ovRead(name, null, parseReport, false);
+    }
+    for (const one of running) read(`${RUNNING_READ}${one.key}`, one.path, parseReport);
+  }
+
+  /** What needs a look: the running sessions past their 2× mark first, as the row that
+   * asks for an act, then each model with no price. Cache's word on a session, cold and
+   * its resume cost, comes only with cache installed. */
+  #looks(today: string): Look[] {
+    const launched = this.#running();
+    const records = installed("cache") ? this.#records() : null;
+    const now = this.#clocks?.now() ?? Date.now() / 1000;
+    const past: PastSession[] = [];
+    for (const one of launched === null ? [] : runningReads(launched, START, today)) {
+      const report = this.#ov<Report<AgentRow>>(`${RUNNING_READ}${one.key}`);
+      const launch = launched?.get(one.key) ?? null;
+      const name = sessionName(report?.ref ?? { harness: one.harness, name: null, folder: null, started: null }, today,
+                               LOCAL, launch).name;
+      const cache = installed("cache") ? cacheState(clockOf(records, one.harness, one.session), launch?.cache ?? null, now)
+        : null;
+      const session = pastSession({ harness: one.harness, session: one.session }, name, report, cache);
+      if (session !== null) past.push(session);
+    }
+    const row = pastLook(past);
+    return [...(row === null ? [] : [row]), ...unpricedLooks(this.#unpriced?.value ?? null)];
   }
 
   /** One of Overview's reads by its name: asked when its path changes, again when `fresh`,
@@ -1409,7 +1451,7 @@ export class UsagePage extends LitElement {
       changed: () => this.requestUpdate(),
     };
     const folders = this.#folders();
-    const looks = unpricedLooks(this.#unpriced?.value ?? null);
+    const looks = this.#looks(today);
     const buys = buysModel(this.#ov<PerPercent>("perPercent"), frame.today);
     const dearest = dearestModel(this.#ov<Report<SessionRow>>("dearest"),
                                  (row) => sessionName(row, today, LOCAL, launchOf(this.#running(), row)).name);
@@ -1439,7 +1481,7 @@ export class UsagePage extends LitElement {
     const kinds = this.#kinds(kindsSection(this.#ov<Report<TermsRow, TermsTotal>>("terms")),
                               (this.#ovReads.get("terms")?.feed ?? null) as Feed<unknown> | null);
     return html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">
-      ${looks.length === 0 ? nothing : looksView(looks)}
+      ${looks.length === 0 ? nothing : looksView(looks, acts)}
       ${buys === null ? nothing : buysView(buys, acts)}
       ${group !== null ? this.#chartGroup(group, { top, marks, key }) : measure === "cost" && split === "project"
         ? html`<section class="grp" data-group="chart"><div class="gk">${EACH_DAY}</div>
@@ -1568,11 +1610,13 @@ export class UsagePage extends LitElement {
   }
 
   /** Cache's clock records are read, with cache installed, from the first time a
-   * session's tab or Compare opens, and followed on its topic at the desk. */
+   * session's tab or Compare opens, or Overview shows while a launch runs, and followed
+   * on its topic at the desk. */
   #followClocks(): void {
     if (this.#clocks !== null || !installed("cache")) return;
     const tab = tabOf(this.#at);
-    if (tab !== COMPARE_TAB && sessionOfTab(tab) === null) return;
+    const running = tab === "overview" && (this.#running()?.size ?? 0) > 0;
+    if (tab !== COMPARE_TAB && sessionOfTab(tab) === null && !running) return;
     const clocks = new Feed<Clocks>(() => api("cache", CLOCKS_PATH), parseClocks, () => this.requestUpdate());
     this.#clocks = clocks;
     void clocks.refresh().then(() => {
@@ -1719,7 +1763,8 @@ export class UsagePage extends LitElement {
     if (this.#leadWindow !== null) others.push({ what: "The leading window", read: this.#leadWindow, report: false });
     if (this.#periods !== null) others.push({ what: "The leading window's cost by window", read: this.#periods, report: false });
     for (const [name, one] of this.#ovReads) {
-      others.push({ what: OVERVIEW_READS[name.replace(/\d+$/, "")] ?? "Overview's history", read: one.feed,
+      const what = name.startsWith(RUNNING_READ) ? RUNNING_WHAT : OVERVIEW_READS[name.replace(/\d+$/, "")];
+      others.push({ what: what ?? "Overview's history", read: one.feed,
                     report: name !== "perPercent" });
     }
     for (const one of this.#windowsReads?.named() ?? []) others.push({ ...one, report: false });
@@ -2219,7 +2264,9 @@ export class UsagePage extends LitElement {
     const widths = this.#tabWidths();
     const requests = opened.requests.value;
     const chart = requests === null ? null
-      : sessionChart(requests, heldState().measure, widths.chart, this.#textWidth, today, LOCAL, TAB_CHART);
+      : sessionChart(requests, heldState().measure, widths.chart, this.#textWidth, today, LOCAL, TAB_CHART, null,
+                     report.marks ?? []);
+    const ended = endedWords(report.marks ?? [], report.context?.tokens ?? null, report.context?.window ?? null);
     const point = opened.restart.value;
     const restart = point === null ? null : restartLine(point, report.context?.tokens ?? null);
     const now = this.#clocks?.now() ?? Date.now() / 1000;
@@ -2265,6 +2312,7 @@ export class UsagePage extends LitElement {
           ${model.notes.map((note) => html`<p class="snote" data-part="note">${note}</p>`)}
           ${restart === null ? nothing : html`<p class="snote" data-part="restart">${RESTART_LABEL} ${restart.map((one) =>
             one.dim ? one.text : html`<b>${one.text}</b>`)}</p>`}
+          ${ended === null ? nothing : html`<p class=${ended.past ? "sline warn" : "sline"} data-part="ended">${ended.text}</p>`}
         </div>
         <div>
           ${went === null ? (opened.terms.loading && opened.terms.value === null
@@ -2402,10 +2450,12 @@ export class UsagePage extends LitElement {
     const heads = sides.map((side) => sideHead(side, today, LOCAL,
                                                launchOf(this.#running(), { harness: side.harness, session_id: side.id })));
     const rows = scaleRows(sides[0], sides[1], installed("cache") && records !== null);
+    const marks = marksSentence(sides[0], sides[1], [heads[0].name, heads[1].name]);
     const column = (side: Side, i: number) => {
       const read = reads[i];
       const chart = side.requests === null ? null
-        : sessionChart(side.requests, measure, widths.side, this.#textWidth, today, LOCAL, COMPARE_CHART, scale);
+        : sessionChart(side.requests, measure, widths.side, this.#textWidth, today, LOCAL, COMPARE_CHART, scale,
+                       side.session?.marks ?? []);
       const map = side.session === null ? null : tabMap(side.session, widths.side, 120);
       const agents = sideAgents(side.session);
       return html`<div data-side=${i === 0 ? "a" : "b"}>
@@ -2430,6 +2480,7 @@ export class UsagePage extends LitElement {
           <tbody>${rows.map((row) => html`<tr data-row=${row.key}><th scope="row">${row.label}</th>${row.cells.map((cell, i) =>
             html`<td class=${row.larger === i ? "larger" : ""}>${cell}</td>`)}</tr>`)}</tbody>
         </table>
+        ${marks === null ? nothing : html`<p data-part="marks">${marks}</p>`}
       </aside>
     </div>`;
   }
@@ -2527,7 +2578,13 @@ export class UsagePage extends LitElement {
       <text x=${after} y=${S.barBase}>${BARS_NAME}</text>
       ${chart.window === null ? nothing : svg`<path class="dash" data-part="window" d=${chart.window.d}></path>
         <text x="0" y=${chart.window.y + 3.5}>${chart.window.words}</text><text x=${after} y=${chart.window.y + 3.5}>${WINDOW_NAME}</text>`}
+      ${chart.marks.map((mark) => svg`<g data-mark=${mark.mark}><line class=${mark.warn ? "mk warn" : "mk"} x1=${S.left}
+        x2=${chart.end} y1=${mark.y} y2=${mark.y}></line><text class=${mark.warn ? "warn" : nothing} x=${after}
+        y=${mark.labelY + 3.5}>${mark.words}</text></g>`)}
       <path class="ln" data-part="context" d=${chart.line}></path>
+      ${chart.crossing === null ? nothing : svg`<g data-part="crossing"><circle class=${chart.crossing.warn ? "cross warn" : "cross"}
+        cx=${chart.crossing.x} cy=${chart.crossing.y} r="4"></circle><text class=${chart.crossing.warn ? "warn" : nothing}
+        x=${chart.crossing.labelX} y=${chart.crossing.y - 8} text-anchor=${chart.crossing.anchor}>${chart.crossing.words}</text></g>`}
       ${chart.dot === null ? nothing : svg`<circle class="dot" cx=${chart.dot.x} cy=${chart.dot.y} r="3.5"></circle>
         <text class="v" data-part="last-context" x=${after} y=${chart.dot.y + 4}>${chart.dot.words}</text>`}
       <line class="ax" x1=${S.left} x2=${chart.end} y1=${S.contextBase + 0.5} y2=${S.contextBase + 0.5}></line>
