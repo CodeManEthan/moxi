@@ -279,11 +279,13 @@ export interface RowElement extends HTMLElement {
  * - a mark's `state` is one of `done`, `none`, `yours`, `failed`, `owed`, `waiting`,
  *   `todo` and `child`, each its own shape; unset, the cell draws no marker and the line
  *   passes through. `word` is written under the marker, `count` at its corner, and
- *   `label` is its accessible name, used as given (else the state in words). `key` is
- *   opaque and comes back in the event.
+ *   `label` is its accessible name and hover title, used as given (else the state in
+ *   words). `key` is opaque and comes back in the event.
  * - a mark's flags: `settled`, `here` (`▼` over the marker), `open` (a ring and
  *   `aria-expanded`, while the page shows what the marker opened), `quiet` (drawn, not a
- *   button) and `wide` (the label's width, showing the mark's own children over the line).
+ *   button), `wide` (the label's width, showing the mark's own children over the line),
+ *   `moving` (a pulsing ring round the marker, held still under reduced motion) and
+ *   `stalled` (a still dashed ring and a pause sign). Either ends the name with its word.
  * - the line is solid, in `--moxi-state-done`, from the first marker through each settled
  *   one up to and including the first not settled, and dashed after it.
  * - cells are `--moxi-rail-cell` (56px) wide, a wide one `--moxi-rail-label` (132px).

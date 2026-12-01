@@ -1,9 +1,8 @@
 """What a running launch waits on, and whether keep-warm covers it, as the joiner reads
 them (`joiner.read_waits`): its live subagents, else the agents it directs that work,
 through a stub comms and fake turns, only while its own turn is closed; comms down
-stopping the pass's comms reads; a slot launch read with slots never asked; `covered`
-from `keepwarm.would_nudge`; and `coverable`, whether a press would cover a launch that
-waits and is not covered, with each fact of the directed join."""
+stopping the pass's comms reads; a slot launch read with slots never asked; and `covered`
+from `keepwarm.would_nudge`, with each fact of the directed join."""
 
 from __future__ import annotations
 
@@ -515,49 +514,10 @@ def test_every_session_the_read_opens_is_closed(wired):
     assert [s.closed for s in wired.turns.sessions.values()] == [1, 1, 1]
 
 
-# -- coverable -------------------------------------------------------------------------------
+# -- cap and directed joins ------------------------------------------------------------------
 
 #: The clock record of a watcher that asks keep-warm about the session.
 ASKS = [cachetimers.KEEP_WARM]
-
-
-def pressed(sid, rid="r1"):
-    """The cover a press writes for the launch's session."""
-    conn = store.connect()
-    try:
-        keepwarm.cover_on(conn, store.resolve(conn, sid), sid, turn_number=4,
-                          waits={"kind": "subagents", "count": 1})
-    finally:
-        conn.close()
-
-
-def test_a_waiting_session_made_with_keep_warm_off_is_coverable_at_the_subagent_cap(wired):
-    sid = seeded(**OFF)
-    wired.turns = Turns({sid: live(sid, entries=[agent("a1")])})
-    wired.cache = Cache([sid], asks=ASKS)
-    got = joined()
-    assert got["waits"] == {"kind": "subagents", "count": 1}
-    assert got["covered"] is False and got["coverable"] == {"cap": 3}
-
-
-def test_once_pressed_it_is_covered_and_not_coverable(wired):
-    sid = seeded(**OFF)
-    wired.turns = Turns({sid: live(sid, entries=[agent("a1")])})
-    wired.cache = Cache([sid], asks=ASKS)
-    pressed(sid)
-    got = joined()
-    assert got["covered"] is True and got["coverable"] is None
-
-
-def test_a_director_is_coverable_at_the_director_cap_and_covered_once_pressed(wired):
-    sid, _ = agents_case(wired, ("coder@proj-a", live("x", turn_open=True)))
-    wired.cache = Cache([sid], asks=ASKS)
-    got = joined()
-    assert got["waits"] == {"kind": "agents", "count": 1}
-    assert got["covered"] is False and got["coverable"] == {"cap": 10}
-    pressed(sid)
-    got = joined()
-    assert got["covered"] is True and got["coverable"] is None
 
 
 def subagent_nudges(sid, count):
@@ -600,7 +560,7 @@ def test_with_the_subagent_cap_spent_an_agent_it_directs_at_work_keeps_it_covere
     subagent_nudges(sid, 3)
     got = joined()
     assert got["waits"] == {"kind": "subagents", "count": 1}
-    assert got["covered"] is True and got["coverable"] is None
+    assert got["covered"] is True
     assert [name for name, _ in wired.comms.calls][:1] == ["owner"]
 
 
@@ -620,12 +580,11 @@ def test_with_the_subagent_cap_spent_and_nobody_directed_at_work_it_is_not_cover
     wired.cache = Cache([sid], asks=ASKS)
     subagent_nudges(sid, 3)
     got = joined()
-    assert got["covered"] is False and got["coverable"] == {"cap": 3}
+    assert got["covered"] is False
 
 
-def test_at_the_director_cap_with_only_a_hold_open_it_waits_on_it_and_is_coverable(wired):
-    """An open hold is work out wherever a live subagent or a directed agent at work is:
-    Home reads it as what the session waits on, and offers the press at the cap."""
+def test_at_the_director_cap_with_only_a_hold_open_it_waits_but_is_not_covered(wired):
+    """Home still reads an open hold as what the session waits on after the cap."""
     sid = seeded(values={"keep_warm": "on"})
     wired.turns = Turns({sid: live(sid)})
     wired.cache = Cache([sid], asks=ASKS)
@@ -637,14 +596,11 @@ def test_at_the_director_cap_with_only_a_hold_open_it_waits_on_it_and_is_coverab
         conn.close()
     got = joined()
     assert got["waits"] == {"kind": "holds", "count": 2}
-    assert got["covered"] is True and got["coverable"] is None
+    assert got["covered"] is True
     director_nudges(sid, 10)
     got = joined()
     assert got["waits"] == {"kind": "holds", "count": 2}
-    assert got["covered"] is False and got["coverable"] == {"cap": 10}
-    pressed(sid)
-    got = joined()
-    assert got["covered"] is True and got["coverable"] is None
+    assert got["covered"] is False
 
 
 def test_a_subagent_or_a_directed_agent_at_work_is_named_before_a_hold(wired):
@@ -661,56 +617,38 @@ def test_a_subagent_or_a_directed_agent_at_work_is_named_before_a_hold(wired):
     assert joined()["waits"] == {"kind": "subagents", "count": 1}
 
 
-def test_a_record_whose_asks_lacks_the_subscription_gives_neither_with_keep_warm_on(wired):
+def test_a_record_whose_asks_lacks_the_subscription_is_not_covered(wired):
     sid = seeded(values={"keep_warm": "on"})
     wired.turns = Turns({sid: live(sid, entries=[agent("a1")])})
     wired.cache = Cache([sid], asks=[])
     got = joined()
     assert got["waits"] == {"kind": "subagents", "count": 1}
-    assert got["covered"] is False and got["coverable"] is None
+    assert got["covered"] is False
 
 
-@pytest.mark.parametrize("change", ["no waits", "own turn open", "draft", "no cache",
-                                    "keep warm on"])
-def test_coverable_is_null_outside_an_uncovered_wait_a_press_would_cover(wired, change):
-    sid = seeded(**({"values": {"keep_warm": "on"}} if change == "keep warm on" else OFF))
-    entries = [] if change == "no waits" else [agent("a1")]
-    wired.turns = Turns({sid: live(sid, entries=entries, turn_open=change == "own turn open",
-                                   draft=change == "draft")})
-    wired.cache = None if change == "no cache" else Cache([sid], asks=ASKS)
-    got = joined()
-    assert got["coverable"] is None
-    assert got["covered"] is (change == "keep warm on")
-    assert (got["next_keep_alive_at"] is not None) is (change == "keep warm on")
-
-
-def joined_with(wired, monkeypatch, found: waits.Directed, *, cover: bool = False) -> dict:
-    """A director with no subagent whose directed join reports `found`; under cover when
-    `cover`."""
+def joined_with(wired, monkeypatch, found: waits.Directed) -> dict:
+    """A director with no subagent whose directed join reports `found`."""
     sid, _ = agents_case(wired, ("coder@proj-a", live("x", turn_open=True)))
     wired.cache = Cache([sid], asks=ASKS)
     monkeypatch.setattr(waits, "directed", lambda reads, session_id: found)
-    if cover:
-        pressed(sid)
     return joined()
 
 
-def test_a_join_that_raised_gives_no_waits_and_no_coverable_though_agents_were_found(
-        wired, monkeypatch):
+def test_a_join_that_raised_gives_no_waits_though_agents_were_found(wired, monkeypatch):
     got = joined_with(wired, monkeypatch, waits.Directed(("coder@proj-a",), raised=True))
-    assert got["waits"] is None and got["coverable"] is None and got["covered"] is False
+    assert got["waits"] is None and got["covered"] is False
 
 
 def test_a_join_with_an_agent_turns_could_not_list_counts_the_others(wired, monkeypatch):
     got = joined_with(wired, monkeypatch, waits.Directed(("coder@proj-a",), unlisted=True))
     assert got["waits"] == {"kind": "agents", "count": 1}
-    assert got["covered"] is False and got["coverable"] == {"cap": 10}
+    assert got["covered"] is False
 
 
-def test_a_join_that_found_nobody_on_a_list_not_read_whole_is_not_coverable(wired,
-                                                                            monkeypatch):
+def test_a_join_that_found_nobody_on_a_list_not_read_whole_is_not_covered(wired,
+                                                                          monkeypatch):
     got = joined_with(wired, monkeypatch, waits.Directed(unlisted=True))
-    assert got["waits"] is None and got["coverable"] is None and got["covered"] is False
+    assert got["waits"] is None and got["covered"] is False
 
 
 def test_a_join_that_met_the_deadline_publishes_nothing(wired, monkeypatch):
@@ -718,17 +656,6 @@ def test_a_join_that_met_the_deadline_publishes_nothing(wired, monkeypatch):
     monkeypatch.setattr(waits, "directed",
                         lambda reads, session_id: waits.Directed(late=True))
     assert one_pass().kept == {}
-
-
-@pytest.mark.parametrize("found, covered", [
-    (waits.Directed(("coder@proj-a",)), True),
-    (waits.Directed(("coder@proj-a",), unlisted=True), True),
-    (waits.Directed(), False),
-    (waits.Directed(unlisted=True), False),
-])
-def test_under_cover_the_directed_join_decides_covered(wired, monkeypatch, found, covered):
-    got = joined_with(wired, monkeypatch, found, cover=True)
-    assert got["covered"] is covered and got["coverable"] is None
 
 
 # -- next keep-alive -------------------------------------------------------------------------
@@ -775,17 +702,6 @@ def test_a_session_keep_warm_will_not_nudge_has_no_next_keep_alive(wired, change
     got = joined()
     assert got["covered"] is False and got["cache"]["until"] is not None
     assert got["next_keep_alive_at"] is None
-
-
-def test_a_coverable_session_has_none_until_a_press_covers_it(wired):
-    sid = seeded(**OFF)
-    wired.turns = Turns({sid: live(sid, entries=[agent("a1")])})
-    wired.cache = Cache([sid], asks=ASKS)
-    got = joined()
-    assert got["coverable"] == {"cap": 3} and got["next_keep_alive_at"] is None
-    pressed(sid)
-    got = joined()
-    assert got["covered"] is True and got["next_keep_alive_at"] == window_opens_of(got)
 
 
 # -- the fake turns' script ------------------------------------------------------------------

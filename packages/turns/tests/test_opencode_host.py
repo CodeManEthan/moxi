@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import stat
+import sys
 import time
 
 import pytest
@@ -14,7 +15,7 @@ import pytest
 import fake_opencode
 from fake_opencode import DROP_ADMITTED, DROP_UNADMITTED, FakeOpenCode
 from moxi_dev.testing import PROC_WAIT_S
-from moxi_turns import opencode
+from moxi_turns import opencode, opencode_plugin
 from moxi_turns.client import TurnsError
 from moxi_turns.results import (Agent, Ended, Failed, Lost, Ran, Refused, Started,
                                 TurnEnded)
@@ -675,6 +676,69 @@ def test_the_doctor_names_the_opencode_binary(monkeypatch, tmp_path):
     row, plugin = opencode.rows()
     assert row.state == "off" and "experimental" in row.name
     assert (plugin.name, plugin.state) == ("OpenCode plugin", "off")
+
+
+def test_the_major_version_is_read_from_either_form():
+    assert opencode.major_version("1.18.34") == 1
+    assert opencode.major_version("opencode v2.4.3") == 2
+    assert opencode.major_version("opencode dev") is None
+    assert opencode.major_version(None) is None
+
+
+@pytest.mark.parametrize(("text", "state", "detail"), [
+    ("1.19.6", "ok", "/x/opencode, OpenCode 1.19.6"),
+    ("opencode v2.4.3", "fail", "/x/opencode is OpenCode 2.4.3"),
+    ("0.9.1", "warn", "/x/opencode is OpenCode 0.9.1"),
+    (None, "warn", "/x/opencode didn't say its version"),
+    ("opencode dev", "warn", "/x/opencode printed 'opencode dev'"),
+])
+def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text, state,
+                                                              detail):
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
+    monkeypatch.setattr(opencode, "version_text", lambda binary: text)
+    row = opencode.rows()[0]
+    assert row.state == state
+    assert detail in row.detail
+    if state == "fail":
+        assert "host doesn't run on OpenCode 2 yet" in row.detail
+        assert "guards still hold" in row.detail
+    if state != "ok":
+        assert row.fix == "install an OpenCode 1.x: npm install -g opencode-ai@1"
+    else:
+        assert row.fix is None
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="a shell-script stand-in for opencode is not portable on Windows")
+def test_the_plugin_row_is_ok_on_opencode_2(turns_env, monkeypatch, tmp_path):
+    binary = tmp_path / "opencode"
+    binary.write_text("#!/bin/sh\necho 2.4.3\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
+    monkeypatch.setattr(opencode_plugin, "_opencode_activation",
+                        lambda binary, target, env: (True, ""))
+    opencode_plugin.place()
+    plugin = opencode.rows()[1]
+    assert plugin.state == "ok", plugin
+    assert plugin == opencode_plugin.row()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell-script stand-in for opencode")
+def test_the_version_comes_from_opencode_itself(monkeypatch, tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    binary = bin_dir / "opencode"
+    binary.write_text('#!/bin/sh\necho "opencode v2.4.3"\n')
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
+    assert opencode.version_text(opencode.resolve_binary()) == "opencode v2.4.3"
+    assert opencode.rows()[0].state == "fail"
+    binary.write_text("#!/bin/sh\necho 1.18.34\n")
+    assert opencode.rows()[0].state == "ok"
+    binary.write_text("#!/bin/sh\nexit 3\n")
+    assert opencode.rows()[0].state == "warn"
 
 
 # -- after a tool: observe only ------------------------------------------------------------

@@ -130,7 +130,7 @@ test("the Cache line: warm until or cold since, and when an old record was read"
 const launch = (over = {}) => ({
   request_id: "r1", harness: "claude", session_id: "s1", name: "planner-Nov-08-2026 12:45", identity: null,
   where: { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api" }, started_at: "2026-11-08T12:45:00Z",
-  cache: { state: "warm", until: "2026-11-08T20:04:00Z", estimated: false }, waits: null, covered: false, coverable: null,
+  cache: { state: "warm", until: "2026-11-08T20:04:00Z", estimated: false }, waits: null, covered: false,
   activity: null, ...over,
 });
 
@@ -140,7 +140,7 @@ test("the Cache line from launcher, as the Comms page words it", () => {
                    { value: "warm until 20:08, est.", tail: null });
   assert.deepEqual(launchedLine(launch({ waits: { kind: "agents", count: 1 }, covered: true }), when),
                    { value: "warm until 20:04", tail: "kept warm while 1 agent works" });
-  assert.deepEqual(launchedLine(launch({ waits: { kind: "agents", count: 2 }, covered: false, coverable: { cap: 3 } }), when),
+  assert.deepEqual(launchedLine(launch({ waits: { kind: "agents", count: 2 }, covered: false }), when),
                    { value: "warm until 20:04", tail: null });
   assert.deepEqual(launchedLine(launch({ cache: { state: "cold", until: "2026-11-08T18:35:00Z", estimated: false } }), when),
                    { value: "cold since 18:35", tail: null });

@@ -19,6 +19,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_rounds import check_line, checking
+from moxi_rounds.cli import main
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and environments")
 PY = sys.executable
@@ -201,6 +202,67 @@ def test_no_wait_with_one_place_says_what_it_said_before(fenced, holder):
                      f"held by pid {other.pid}; 0 waiting")
 
 
+def test_a_wait_with_no_line_progress_reaches_the_stall_limit(fenced, holder):
+    other = hold(holder, 1, record=False)
+
+    with pytest.raises(check_line.NotFree) as caught:
+        with check_line.slot(lock(), fields(), stall_s=0.05):
+            pass
+
+    assert caught.value.timed_out
+    assert caught.value.words == (
+        "check line stalled for 0.05 s while waiting for the machine's check lock, "
+        f"held by pid {other.pid}; 0 ahead of you")
+    assert check_line.tickets(lock()) == []
+    other.stdin.close()
+
+
+def test_a_third_waiter_reads_holder_and_run_progress_past_the_stall_limit(
+        fenced, holder, monkeypatch):
+    first = check_line.take(lock(), fields("proj-a/first"))
+    second = check_line.take(lock(), fields("proj-a/second"))
+    other = hold(holder, 1, memory_mib=100)
+    now = 0.0
+    polls = 0
+
+    def sleep(_seconds):
+        nonlocal now, polls
+        polls += 1
+        now += 0.4
+        if polls == 1:
+            record = check_line.read_holder(lock())
+            assert record is not None
+            check_line.holder_file(lock()).write_text(json.dumps({
+                **record, "since": "2026-11-30T01:00:00Z",
+            }), encoding="utf-8")
+        elif polls == 2:
+            record = check_line.read_holder(lock())
+            ident = proc.identity(other.pid)
+            assert record is not None and ident is not None
+            check_line.holder_file(lock()).write_text(json.dumps({
+                **record, "run_pid": other.pid, "run_started": ident.started,
+            }), encoding="utf-8")
+        elif polls == 3:
+            record = check_line.read_holder(lock())
+            assert record is not None
+            record.pop("run_pid")
+            record.pop("run_started")
+            check_line.holder_file(lock()).write_text(json.dumps(record), encoding="utf-8")
+        elif polls == 4:
+            check_line.remove(first)
+        elif polls == 5:
+            check_line.remove(second)
+
+    monkeypatch.setattr(check_line.time, "monotonic", lambda: now)
+    monkeypatch.setattr(check_line.time, "sleep", sleep)
+
+    with check_line.slot(lock(), fields(), memory_mib=100, at_once=2, available=plenty,
+                         stall_s=1.0) as taken:
+        assert taken.k == 2
+
+    assert now > 1.0 and polls == 5
+
+
 def test_a_place_whose_holder_was_killed_reads_free_in_the_waiting_line(fenced, holder):
     hold(holder, 1, memory_mib=100)
     killed = hold(holder, 2, memory_mib=100, name="proj-a/killed")
@@ -243,6 +305,45 @@ def test_a_landers_ticket_goes_ahead_of_tickets_that_came_first(fenced):
     assert check_line.remove_dead(path, own=early) != []
     assert [one.path for one in check_line.remove_dead(path, own=later)] == [lander]
     assert check_line.remove_dead(path, own=lander) == []
+
+
+def test_a_higher_priority_ticket_goes_first_and_records_who_set_it(fenced):
+    path = lock()
+    early = check_line.take(path, fields("proj-a/early"))
+    later = check_line.take(path, {**fields("proj-a/later"), "priority": 3})
+
+    changed = check_line.prioritize(path, "proj-a/early", "B1", by="planner")
+
+    assert changed.fields["priority"] == 4
+    assert changed.fields["priority_by"] == "planner"
+    assert [one.path for one in check_line.remove_dead(path)] == [early, later]
+
+
+def test_equal_priorities_keep_ticket_fifo(fenced):
+    path = lock()
+    early = check_line.take(path, {**fields("proj-a/early"), "priority": 4})
+    later = check_line.take(path, {**fields("proj-a/later"), "priority": 4})
+
+    assert [one.path for one in check_line.remove_dead(path)] == [early, later]
+
+
+def test_a_dead_prioritised_ticket_is_removed(fenced):
+    path = lock()
+    dead = check_line.take(path, {**fields("proj-a/dead"), "pid": -1, "priority": 99})
+    live = check_line.take(path, fields("proj-a/live"))
+
+    assert [one.path for one in check_line.remove_dead(path)] == [live]
+    assert not dead.exists()
+
+
+def test_line_first_command_prioritises_a_waiting_ticket(fenced):
+    path = lock()
+    ticket = check_line.take(path, fields("proj-a/later"))
+
+    assert main(["line", "--first", "proj-a/later", "B1", "--as", "planner"]) == 0
+
+    found = next(one for one in check_line.tickets(path) if one.path == ticket)
+    assert found.fields["priority"] == 1 and found.fields["priority_by"] == "planner"
 
 
 def test_a_waiter_says_each_reason_once_then_where_it_got_in(fenced, holder):

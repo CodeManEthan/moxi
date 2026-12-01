@@ -44,7 +44,7 @@ from conftest import (assistant_line, cache_absent, cache_api, projects_root, pu
                       record_rows, send_turn, settle, store_rows, synced, wait_for_queue,
                       wait_until, write_transcript)
 
-from moxi import exit as moxi_exit
+from moxi import exit as moxi_exit, paths as core_paths
 from moxi_comms.store import books as books_mod
 from moxi_comms import cache, cli, machine_line, paths
 from moxi_comms.adapters.claude_shim import ACTIVITY_METHODS, ClaudeShim
@@ -1193,7 +1193,9 @@ def test_projects_root_comes_from_the_shims_own_env(monkeypatch, tmp_path):
     assert s.projects_root == str(tmp_path / "cfg" / "projects")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    assert cache.projects_root(os.environ) == str(tmp_path / "home" / ".claude" / "projects")
+    if core_paths._WINDOWS:
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    assert Path(cache.projects_root(os.environ)) == tmp_path / "home" / ".claude" / "projects"
 
 
 def test_with_cache_absent_the_shim_states_no_root(monkeypatch, tmp_path):
