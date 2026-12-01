@@ -188,7 +188,7 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (agent_names, api, catalog, children, first, identity, job, joiner, names, parks,
+from . import (agent_names, api, catalog, children, fence, first, identity, job, joiner, names, parks,
                presets, queue, queue_store, relaunch, settings, slots, state, store,
                target, targets)
 from . import resume as resuming
@@ -363,6 +363,8 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
     """Every row a user may set for a `harness` launch, the launcher's then the harness's,
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
+    if fence.person_only(harness):
+        rows = [row for row in rows if fence.page_row(harness, row.name)]
     return [field(row, available, harness) for row in rows if row.settable]
 
 
@@ -373,7 +375,9 @@ def read_catalog(call: Any) -> dict[str, Any]:
             from moxi.harnesses import display_name
 
             available = _available()
-            harnesses = [{"name": harness, "fields": fields(harness, available),
+            harnesses = [{"name": harness,
+                          "person_only": fence.person_only(harness),
+                          "fields": fields(harness, available),
                           "child": child_fields(harness, available)}
                          for harness in catalog.HARNESSES]
             harness_names = {name: display_name(name)
@@ -738,6 +742,8 @@ def form_rows(laid: presets.Layered) -> list[dict[str, Any]]:
     for row in (*catalog.launcher(), *catalog.load(laid.harness)):
         if not row.settable or row.name not in laid.values:
             continue
+        if fence.person_only(laid.harness) and not fence.page_row(laid.harness, row.name):
+            continue
         value, source = laid.values[row.name], laid.sources[row.name]
         withheld = (row.name in WITHHELD and source in (presets.DEFAULTS, presets.PRESET)
                     and catalog.is_set(value))
@@ -788,6 +794,8 @@ def form(seat: str | None = None, project_preset: str | None = None,
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
+        if fence.person_only(harness) and (request.seat or request.project_preset):
+            fence.refuse_person_only(harness)
         laid = presets.layered(request, harness=harness, available=available)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
@@ -1772,6 +1780,9 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if harness not in catalog.HARNESSES:
         raise catalog.BadValue("harness", f"harness cannot be {harness!r}",
                                f"set it to one of {', '.join(catalog.HARNESSES)}")
+    fence.refuse_page_request(harness, seat=seat, project_preset=project_preset,
+                              values=values, left_out=asked_out,
+                              filled=body.get("filled") or ())
     # A row's empty state is a leave-out, however the form spells it.
     for name, value in list(values.items()):
         row = catalog.row(harness, name)
@@ -2382,6 +2393,8 @@ def recents(query: Mapping[str, Any]) -> dict[str, Any]:
     listed: list[dict[str, Any]] = []
     asked: list[dict[str, Any]] = []
     for row in found:
+        if fence.person_only(row.harness):
+            continue
         handed = request_of(row, available)
         if handed in asked:
             continue
@@ -2430,6 +2443,8 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if row is None or not made_again(row, first.actor()):
         return _not_again({"code": "no-recent", "row": None,
                            "problem": NO_RECENT.format(request_id), "hint": NO_RECENT_HINT})
+    if fence.person_only(row.harness):
+        return _not_again(_refusal(fence.PersonOnly(row.harness)))
     available = _available()
     handed = request_of(row, available)
     values = {**handed["values"], "target": query["target"]}
@@ -2529,7 +2544,8 @@ def launched(body: Mapping[str, Any]) -> Any:
         "act": "launch", "request_id": request_id, "seat": request.seat,
         "project_preset": request.project_preset, "typed": dict(request.typed),
         "extra": list(request.extra), "left_out": list(request.left_out),
-        "filled": list(request.filled), "off_posture": request.off_posture})
+        "filled": list(request.filled), "off_posture": request.off_posture,
+        "via": "page"})
 
 
 def _run_job(request_id: str, data: Mapping[str, Any], used: str = USED) -> Any:
