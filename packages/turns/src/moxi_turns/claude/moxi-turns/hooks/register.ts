@@ -412,7 +412,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.4'
+const MOD_VERSION = '0.3.5'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -650,6 +650,28 @@ async function ask($: Dollar, path: string, body: Json, boundMs: number): Promis
     return undefined
   })
   return Promise.race([sent, after<Json>($, boundMs)])
+}
+
+/** A context ask split across requests shorter than the mod HTTP call's 30 s limit. */
+const CONTEXT_POLL_MS = 20_000
+async function contextAsk($: Dollar, body: Json, boundMs: number): Promise<Json | undefined> {
+  let open = true
+  const waitMs = Math.min(CONTEXT_POLL_MS, boundMs)
+  const polling = async (): Promise<Json | undefined> => {
+    let request = body
+    while (open) {
+      const answer = await ask($, '/ask/context', { ...request, wait_ms: waitMs }, waitMs + MARGIN_MS)
+      if (!open || answer === undefined || answer.pending !== true) return answer
+      if (typeof answer.ask !== 'number' || !Number.isInteger(answer.ask)) return undefined
+      request = { ask: answer.ask }
+    }
+    return undefined
+  }
+  const expired = after<Json>($, boundMs).then(answer => {
+    open = false
+    return answer
+  })
+  return Promise.race([polling(), expired])
 }
 
 // -- hook times ----------------------------------------------------------------------------
@@ -1621,7 +1643,7 @@ async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | n
   await writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
   // A new session's context is not known until its first reading.
   contextTokens = null
-  return ask($, '/ask/context', { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
+  return contextAsk($, { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
 }
 
 /** SessionStart's ready, made at session.start for a SessionStart whose hold ran out. The
@@ -2143,7 +2165,7 @@ export const register: Register = on => {
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
       if (w !== null && turnOpen === null) arm($, w, IDLE_FAIL_MS + hello.promptWaitMs + MARGIN_MS)
-      const answer = await ask($, '/ask/context', { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
+      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
       if (w !== null && win === w && turnOpen === null) arm($, w, IDLE_FAIL_MS)
       return withContext(behind(hook, performance.now(), await next(e)), answer?.context)
     } finally {

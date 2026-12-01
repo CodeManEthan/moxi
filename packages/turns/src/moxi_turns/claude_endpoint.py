@@ -180,6 +180,9 @@ LIVE_WAIT_S = 1.0
 PARENT_POLL_S = 0.5
 #: How many closed windows the endpoint remembers, to name a late entry's delivery.
 CLOSED_KEPT = 64
+#: One long context ask waits this many milliseconds per HTTP request. Claude Code caps
+#: one mod HTTP request at 30 seconds, so the runner polls before that cap.
+CONTEXT_WAIT_MS = 20_000
 #: The prompt of the turn a held steer opens. Claude Code sends the held note with the
 #: session's next request, beside this prompt, so the prompt does not repeat its text.
 HELD_PROMPT = ("A note came in as your last turn ended, after its last request, so it "
@@ -205,6 +208,15 @@ class _Window:
     held_set: bool = False
     #: The delivery, for the window's submit line.
     spec: Delivery | None = None
+
+
+@dataclass
+class _ContextTask:
+    """One context ask running once while the runner polls for its answer."""
+
+    done: threading.Event = field(default_factory=threading.Event)
+    context: str | None = None
+    error: Exception | None = None
 
 
 class ClaudeHarness(Harness):
@@ -244,6 +256,8 @@ class ClaudeHarness(Harness):
         self._last_seq = 0
         self._asks = itertools.count(1)
         self._live: dict[int, list] = {}
+        self._context_ids = itertools.count(1)
+        self._context_tasks: dict[int, _ContextTask] = {}
         self._commands: dict[str, CommandRequest] = {}
         self._clear_passed: str | None = None
         #: A `clear` with `stop_shells` past its SessionStart: its request id and the new
@@ -303,6 +317,8 @@ class ClaudeHarness(Harness):
         if path == leg.PATH_STOP:
             return {"reason": self.endpoint.on_stop(_stop_facts(body))}
         if path == leg.PATH_CONTEXT:
+            if "wait_ms" in body or "ask" in body:
+                return self._context_answer(body)
             return {"context": self._context(body)}
         if path == leg.PATH_GUARD:
             return self._guard(body)
@@ -698,6 +714,44 @@ class ClaudeHarness(Harness):
                                         delivery_id=self._prompt_delivery(origin),
                                         opens=opens if isinstance(opens, bool) else None)
         raise leg.BadRequest(f"unknown context event {event!r}")
+
+    def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Start one context ask or poll it, without holding one HTTP request too long."""
+        ask = body.get("ask")
+        if ask is None:
+            ask = next(self._context_ids)
+            task = _ContextTask()
+            with self._lock:
+                self._context_tasks[ask] = task
+
+            def answer() -> None:
+                try:
+                    task.context = self._context(body)
+                except Exception as exc:  # noqa: BLE001 -- returned on the polling request
+                    task.error = exc
+                finally:
+                    task.done.set()
+
+            threading.Thread(target=answer, daemon=True,
+                             name=f"turns-context-{ask}").start()
+        elif isinstance(ask, bool) or not isinstance(ask, int):
+            raise leg.BadRequest('a context poll needs "ask", a whole number')
+        else:
+            with self._lock:
+                task = self._context_tasks.get(ask)
+            if task is None:
+                raise leg.BadRequest(f"unknown context ask {ask}")
+        wait_ms = body.get("wait_ms", 0)
+        if isinstance(wait_ms, bool) or not isinstance(wait_ms, int) or wait_ms < 0:
+            raise leg.BadRequest('a context ask needs "wait_ms", a non-negative whole number')
+        task.done.wait(min(wait_ms, CONTEXT_WAIT_MS) / 1000)
+        if not task.done.is_set():
+            return {"ask": ask, "pending": True}
+        with self._lock:
+            self._context_tasks.pop(ask, None)
+        if task.error is not None:
+            raise task.error
+        return {"context": task.context}
 
     def _prompt_delivery(self, origin: str | None) -> str | None:
         """The delivery a prompt with `origin` is: the open window's, once the gate

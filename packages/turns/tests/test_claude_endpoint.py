@@ -604,6 +604,18 @@ def _ctx(event):
     return f"{event.event}:{event.source}:{event.session_id}"
 
 
+SLOW_CONTEXT_STARTED = threading.Event()
+SLOW_CONTEXT_RELEASE = threading.Event()
+SLOW_CONTEXT_CALLS = []
+
+
+def _slow_ctx(event):
+    SLOW_CONTEXT_CALLS.append(event.event)
+    SLOW_CONTEXT_STARTED.set()
+    SLOW_CONTEXT_RELEASE.wait(2)
+    return "slow context"
+
+
 def test_context_asks_reach_the_listeners_and_a_clear_follows_the_id(claude):
     registry = Registry((Listener("comms", frozenset({"start", "prompt"}),
                                   f"{__name__}:_ctx"),))
@@ -621,6 +633,28 @@ def test_context_asks_reach_the_listeners_and_a_clear_follows_the_id(claude):
     assert turns.find(session_id="s-2").dir == ep.dir
     assert [(type(e).__name__, e.source) for e in drain(events)] == [
         ("Ready", "startup"), ("Ready", "clear")]
+
+
+def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):
+    SLOW_CONTEXT_STARTED.clear()
+    SLOW_CONTEXT_RELEASE.clear()
+    SLOW_CONTEXT_CALLS.clear()
+    registry = Registry((Listener("slow", frozenset({"prompt"}),
+                                  f"{__name__}:_slow_ctx"),))
+    ep, runner = claude(registry=registry)
+    try:
+        first = runner.post(leg.PATH_CONTEXT, {"event": "prompt", "wait_ms": 1})
+        assert SLOW_CONTEXT_STARTED.wait(1)
+        assert first["pending"] is True and isinstance(first["ask"], int)
+        again = runner.post(leg.PATH_CONTEXT, {"ask": first["ask"], "wait_ms": 1})
+        assert again == first
+        SLOW_CONTEXT_RELEASE.set()
+        assert runner.post(leg.PATH_CONTEXT,
+                           {"ask": first["ask"], "wait_ms": 1000})["context"] \
+            == "slow context"
+        assert SLOW_CONTEXT_CALLS == ["prompt"]
+    finally:
+        SLOW_CONTEXT_RELEASE.set()
 
 
 #: The `load` and `ready` rows' calls: (event, session id, harness, env, cwd).

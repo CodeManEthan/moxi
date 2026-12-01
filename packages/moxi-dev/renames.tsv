@@ -6359,6 +6359,7 @@ turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.steered(delivery)	use	
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self.ended.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self.session_known.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	slot[0].set()	keep	set	set
+turns	packages/turns/src/moxi_turns/claude_endpoint.py	task.done.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self._loaded = False	keep	_loaded	_loaded
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	first, self._loaded = not self._loaded, True	keep	_loaded	_loaded
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	"environ", "fork", "keep", "stale-agents"})	keep	environ	environ
