@@ -3565,7 +3565,7 @@ export class LauncherPrompt extends LitElement {
     return html`<div class="shown">${previewView(shown.preview, {
       stale: stale ? PREVIEW_STALE : null, launching: inFlight(this.flight), onLaunch: () => void this.#launchShown(),
       copy: (command) => copyView(command, "preview", this.copiedShown, () => void this.#copyShown(command)),
-    })}</div>`;
+    }, times)}</div>`;
   }
 
   /** The brief the applied preset or `[defaults]` writes inline, as the line under the box

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
+from moxi_dev.testing import time_settings
 
 from moxi_launcher import (brief as brief_result, catalog, cli, module, presets, queue,
                            queue_store, rotation, store, targets, tick, waiter)
@@ -2399,9 +2400,10 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
                                                                          tmp_path):
     from moxi_launcher import room
 
+    time_settings("UTC", "24-hour")
     at = datetime(2026, 11, 29, 14, 20, tzinfo=timezone.utc)
-    assert room.expected(at.timestamp()) == "2026-11-29 14:20Z"
-    assert room.expected(at) == "2026-11-29 14:20Z"
+    assert room.expected(at.timestamp()) == "2026-11-29 14:20"
+    assert room.expected(at) == "2026-11-29 14:20"
     assert room.expected("14:20") == "14:20"
 
     class Epoch(Usage):
@@ -2418,12 +2420,12 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     comms = Comms()
     run_tick(epoch, Launcher(), comms=comms)
     assert any("j was cut off by claude's limit; it continues when room returns "
-               "(expected 2026-11-29 14:20Z)." in t for _, _, t in comms.sent)
+               "(expected 2026-11-29 14:20)." in t for _, _, t in comms.sent)
     epoch.full = {HARNESS_A}
     add(brief, tmp_path, "--id", "k", "--harness", HARNESS_A)
     write_rotation(("a1", HARNESS_A, 3))
     run_tick(epoch, Launcher())
-    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20Z)"
+    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20)"
 
 
 # -- queue remove --end and a waiter settling meanwhile --------------------------------------

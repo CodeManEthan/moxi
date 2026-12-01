@@ -13,7 +13,7 @@ import type { TemplateResult } from "lit";
 import { commandLine, refusalLine } from "./panel.ts";
 import type { Preview } from "./panel.ts";
 import { previewIdentity } from "./preview-model.ts";
-import { times } from "/m/ui/client.js";
+import type { Times } from "/m/ui/client.js";
 
 import { when } from "./views.ts";
 
@@ -69,7 +69,7 @@ function whereWords(target: string | null): string {
 }
 
 /** A preview's whole answer. */
-export function previewView(preview: Preview, draw: PreviewDraw): TemplateResult {
+export function previewView(preview: Preview, draw: PreviewDraw, times: Times): TemplateResult {
   const resolvedName = previewIdentity(preview);
   return html`<div class="preview" data-part="preview" data-target=${preview.target ?? nothing}>
     <h3>Preview</h3>

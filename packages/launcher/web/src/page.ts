@@ -624,7 +624,7 @@ export class LauncherPage extends LitElement {
         stale: stale ? "The form has changed since this preview. Preview again to launch it." : null,
         launching: this.#launching, onLaunch: () => void this.#launch(),
         copy: (command) => this.#copyable(command, "preview"),
-      }));
+      }, times));
     }
     if (this.#outcome !== null) parts.push(this.#outcomePart(this.#outcome));
     return parts;
