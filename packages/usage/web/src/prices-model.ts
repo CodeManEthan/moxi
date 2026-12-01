@@ -11,6 +11,7 @@
 import { costWords, DEFAULT_RANGE, rangeDays, rangeLabel, sumRows } from "./cost-model.ts";
 import type { Range } from "./cost-model.ts";
 import { dateWord, isDay } from "./days.ts";
+import type { Clock } from "./days.ts";
 import type { DayRow, ModelRow, Prices, Rate, Report } from "./feed.ts";
 import { rangeChoices } from "./projects-model.ts";
 import type { RangeChoice } from "./projects-model.ts";
@@ -35,17 +36,17 @@ export function pricesChoices(): RangeChoice[] {
 }
 
 /** The Models table's heading: `Models, last 30 days`, `Models, all time`, `Models, Oct 10 to Nov 1`. */
-export function modelsHeading(range: Range, today: string): string {
-  return `Models, ${rangeLabel(range, today)}`;
+export function modelsHeading(range: Range, today: string, clock: Clock): string {
+  return `Models, ${rangeLabel(range, today, clock)}`;
 }
 
 /** The range as the subject of the unpriced line's last clause, with its verb: `the last
  * 30 days read`, `today reads`, `all time reads`, `Nov 9 reads`, `the days from Oct 10 to
  * Nov 1 read`. */
-export function rangeReads(range: Range, today: string): string {
-  if (range.kind === "today" || range.kind === "all") return `${rangeLabel(range, today)} reads`;
-  if (range.kind !== "custom") return `the ${rangeLabel(range, today)} read`;
-  return range.since === range.until ? `${rangeLabel(range, today)} reads` : `the days from ${rangeLabel(range, today)} read`;
+export function rangeReads(range: Range, today: string, clock: Clock): string {
+  if (range.kind === "today" || range.kind === "all") return `${rangeLabel(range, today, clock)} reads`;
+  if (range.kind !== "custom") return `the ${rangeLabel(range, today, clock)} read`;
+  return range.since === range.until ? `${rangeLabel(range, today, clock)} reads` : `the days from ${rangeLabel(range, today, clock)} read`;
 }
 
 // --- the reads -----------------------------------------------------------------------------
@@ -81,16 +82,16 @@ export function perMillion(price: number | null): string {
 }
 
 /** A day as a sentence carries it, with its year when that is not `today`'s. */
-function dayWords(day: string, today: string): string {
-  return day.slice(0, 4) === today.slice(0, 4) ? dateWord(day) : `${dateWord(day)}, ${day.slice(0, 4)}`;
+function dayWords(day: string, today: string, clock: Clock): string {
+  return dateWord(day, clock);
 }
 
 /** Two days as a span: `on Nov 9`, `from Nov 9 to 12`, `from Oct 30 to Nov 2`. */
-export function daySpan(first: string, last: string, today: string): string {
-  if (first === last) return `on ${dayWords(first, today)}`;
+export function daySpan(first: string, last: string, today: string, clock: Clock): string {
+  if (first === last) return `on ${dayWords(first, today, clock)}`;
   const sameMonth = first.slice(0, 7) === last.slice(0, 7);
-  const end = sameMonth ? String(Number(last.slice(8, 10))) : dayWords(last, today);
-  return `from ${dateWord(first)} to ${end}${sameMonth && last.slice(0, 4) !== today.slice(0, 4) ? `, ${last.slice(0, 4)}` : ""}`;
+  const end = sameMonth ? String(Number(last.slice(8, 10))) : dayWords(last, today, clock);
+  return `from ${dateWord(first, clock)} to ${end}`;
 }
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -107,7 +108,7 @@ function listed(names: string[]): string {
  * model.
  */
 export function unpricedLine(models: Report<ModelRow> | null, daily: DayRow[] | null, range: Range,
-                             today: string): string | null {
+                             today: string, clock: Clock): string | null {
   if (models === null || models.unpriced_models.length === 0) return null;
   const names = models.unpriced_models;
   const tokens = models.rows.filter((row) => names.includes(row.model ?? UNKNOWN_MODEL))
@@ -117,9 +118,9 @@ export function unpricedLine(models: Report<ModelRow> | null, daily: DayRow[] | 
     && (span === null || (row.period >= span.since && row.period <= span.until))
     && row.unpriced_tokens > 0 && names.includes(row.model ?? UNKNOWN_MODEL))
     .map((row) => row.period as string).sort();
-  const when = days.length ? ` ${daySpan(days[0], days[days.length - 1], today)}` : "";
+  const when = days.length ? ` ${daySpan(days[0], days[days.length - 1], today, clock)}` : "";
   const total = sumRows([{ ...models.total, unpriced_models: models.unpriced_models }]);
-  const tail = total.cost === null ? "" : ` and ${rangeReads(range, today)} “${costWords(total)}”`;
+  const tail = total.cost === null ? "" : ` and ${rangeReads(range, today, clock)} “${costWords(total)}”`;
   const one = names.length === 1;
   return `${listed(names)} ${one ? "has" : "have"} no price, so ${one ? "its" : "their"} ${fmtTokens(tokens)} tokens${when} `
     + `count as $0${tail}.`;
@@ -128,10 +129,10 @@ export function unpricedLine(models: Report<ModelRow> | null, daily: DayRow[] | 
 /** Where a rate came from: `shipped table, Oct 30`, `price snapshot, Oct 28`, `your row`,
  * with the rule that matched it when that is not the id itself, and the prices a
  * provider's defaults or your row gave. */
-export function fromWords(rate: Rate, prices: Pick<Prices, "layers">, today: string): string {
+export function fromWords(rate: Rate, prices: Pick<Prices, "layers">, today: string, clock: Clock): string {
   const p = rate.provenance;
   if (p.step === 7) return "";
-  const dated = (date: string | null | undefined): string => (date && isDay(date) ? `, ${dayWords(date, today)}` : "");
+  const dated = (date: string | null | undefined): string => (date && isDay(date) ? `, ${dayWords(date, today, clock)}` : "");
   const layerDate = prices.layers.find((layer) => layer.layer === p.layer)?.date ?? null;
   const source = p.layer === "override" ? "your row"
     : p.layer === "shipped" ? `shipped table${dated(layerDate)}`
@@ -169,7 +170,7 @@ function free(rate: Rate): boolean {
  * dearest first, then those the table does not know, then those priced at nothing. A model
  * the table lists under two providers names its provider.
  */
-export function rateRows(prices: Prices, costs: Map<string, number | null>, today: string): RateRow[] {
+export function rateRows(prices: Prices, costs: Map<string, number | null>, today: string, clock: Clock): RateRow[] {
   const ids = prices.models.map((rate) => rate.model ?? UNKNOWN_MODEL);
   const rank = (rate: Rate): number => (rate.provenance.step === 7 ? 1 : free(rate) ? 2 : 0);
   const lines = prices.models.map((rate, i) => {
@@ -182,7 +183,7 @@ export function rateRows(prices: Prices, costs: Map<string, number | null>, toda
       key: `${id}|${rate.asked_provider ?? ""}`,
       model: twice ? `${id} (${rate.asked_provider ?? "no provider"})` : id,
       cells: text === null ? PRICE_ORDER.map((field) => perMillion(rate[field])) : null,
-      text, from: fromWords(rate, prices, today),
+      text, from: fromWords(rate, prices, today, clock),
     };
     return { row, rank: rank(rate), cost: costs.get(id) ?? null, i };
   });

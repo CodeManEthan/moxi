@@ -121,6 +121,16 @@ and `moxi loadout status` says what has drifted.
     read, and a link in the copy that the folder doesn't hold alike. After it the row
     reads `stale`, and the next install moves the harness's copy aside and places the
     item again, as a link or a copy as usual.
+14. `status --json` also gives the skills Codex brings itself, as `codex_skills`: each
+    folder holding a `SKILL.md` under `skills/.system` in Codex's home (`$CODEX_HOME`,
+    else `.codex` in your home folder), with its `name`, its `path` and the
+    `description` its `SKILL.md` gives (null when it gives none that reads). That folder
+    is Codex's own, laid out by Codex; loadout only reads it. When it is absent (Codex
+    not run yet), empty, or laid out another way, nothing is given for it: an entry that
+    isn't a folder holding `SKILL.md` is left out. They are Codex's, not loadout's: the
+    text and the exit code leave them out, and a status scoped to a project section or
+    to one item gives none. `/api/status` and the page's `/api/view` give them the same
+    way.
 
 ## Install
 

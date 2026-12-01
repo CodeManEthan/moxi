@@ -37,6 +37,14 @@
   and configured `~` paths expand under the supplied environment's home. For Codex this
   includes a quoted `CODEX_HOME="~/x"`, an edge where Codex itself does not expand the
   tilde. OpenCode's XDG fallback remains loadout's adapter rule.
+- `moxi loadout status --json` gives the skills Codex brings itself as `codex_skills`:
+  each folder holding a `SKILL.md` under `skills/.system` in Codex's home
+  (`$CODEX_HOME`, else `.codex` in the home folder, on every system), with `name`,
+  `path` and `description` (null when its `SKILL.md` gives none that reads). A folder
+  that is absent, empty or laid out another way gives none, and an entry that isn't a
+  folder holding `SKILL.md` is left out. The text and the exit code don't change, and a
+  status scoped to a project section or to one item gives none. `/api/status` and
+  `/api/view` give them too; a path is marked `path` and a description `redact`.
 
 ## 0.1.5 (unreleased)
 
