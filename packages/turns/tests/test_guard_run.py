@@ -607,10 +607,10 @@ def leg_rig(turns_env, rig):
         w.close()
 
 
-def test_the_hello_carries_claudes_table_and_the_leg_is_5(leg_rig):
+def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None, match={"command": "rm"}),
                             data_only("b", "no", calls=("Agent",)))
-    assert leg.LEG == 5 and runner.first["leg"] == 5
+    assert leg.LEG == 6 and runner.first["leg"] == 6
     assert leg.PATH_GUARD == "/ask/guard" and leg.PATH_GUARD in leg.PATHS
     assert runner.first["guards"] == [
         {"id": "t.a", "calls": ["Bash"], "who": "any", "match": {"command": "rm"},
@@ -1001,7 +1001,8 @@ def test_a_config_that_doesnt_read_takes_the_record_and_stands_in_for_each_true_
 @pytest.mark.parametrize("harness,shell,spawns", [
     ("claude", "Bash", ("Agent", "Task")),
     ("codex", "Bash", ("spawn_agent", "collaborationspawn_agent")),
-    ("opencode", "bash", ("task",))])
+    ("opencode", "bash", ("task", "subagent")),
+    ("opencode", "shell", ("task", "subagent"))])
 def test_the_stand_ins_refuse_by_the_cover_rules_on_each_harness(harness, shell, spawns):
     entries = seen.stand_ins(ALL_ON, Loaded(), harness, config_ok=False)
     assert [e.id for e in entries] == ["stand-in:removal", "stand-in:no_nested_agents"]
@@ -1245,3 +1246,29 @@ def test_a_guards_only_endpoint_whose_config_doesnt_read_stands_in_by_the_record
     assert runner.first["stand_in"] == ["removal"]
     # Nothing is written over the record a config that reads left.
     assert seen.read_record()["at"] == 5.0
+
+
+def test_closing_a_guards_only_endpoint_uses_the_socket_path_resolved_at_start(
+        tmp_path, monkeypatch):
+    from moxi_turns.claude_endpoint import GuardsOnly
+
+    endpoint_dir = tmp_path / "endpoint"
+    endpoint_dir.mkdir()
+    socket_path = tmp_path / "short.sock"
+    socket_path.write_bytes(b"")
+    closed = []
+    harness = GuardsOnly.__new__(GuardsOnly)
+    harness.guards = SimpleNamespace(close=lambda: closed.append("guards"))
+    harness.server = SimpleNamespace(close=lambda: closed.append("server"),
+                                     path=str(socket_path))
+    harness.endpoint_dir = endpoint_dir
+
+    def resolve_again(_endpoint_dir):
+        raise AssertionError("close resolved internal socket paths again")
+
+    monkeypatch.setattr(protocol, "remove_moved_sockets", resolve_again)
+    harness.close()
+
+    assert closed == ["guards", "server"]
+    assert not socket_path.exists()
+    assert not endpoint_dir.exists()

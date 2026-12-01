@@ -5,10 +5,11 @@
   color-scheme: light dark;
   --moxi-bg: light-dark(#fafaf8, #151515);
   --moxi-bg-sunken: light-dark(#f3f3f1, #1f1f1f);
-  --moxi-bg-raised: light-dark(#fafaf8, #151515);
+  --moxi-bg-raised: light-dark(#ffffff, #1d1d1d);
   --moxi-bg-hover: light-dark(#f1f1ef, #232323);
-  --moxi-border: light-dark(#dbdbd9, #323231);
-  --moxi-border-strong: light-dark(#8c8c8a, #747472);
+  --moxi-border: light-dark(#8b8b89, #6d6d6c);
+  --moxi-border-strong: light-dark(#80807e, #777775);
+  --moxi-track: light-dark(#dbdbd9, #323231);
   --moxi-text: light-dark(#1d1d1b, #e4e4e0);
   --moxi-text-dim: light-dark(#6d6d6b, #999997);
   --moxi-text-faint: light-dark(#6d6d6b, #999997);
@@ -61,8 +62,9 @@
   --moxi-bg-sunken: light-dark(#efece7, #0f0d22);
   --moxi-bg-raised: light-dark(#fffefd, #141228);
   --moxi-bg-hover: light-dark(#f1eee9, #1b1836);
-  --moxi-border: light-dark(#e4dfd7, #2a2650);
-  --moxi-border-strong: light-dark(#8f877c, #6e63a0);
+  --moxi-border: light-dark(#988567, #645cb1);
+  --moxi-border-strong: light-dark(#847c70, #7369a3);
+  --moxi-track: light-dark(#e4dfd7, #2a2650);
   --moxi-text: light-dark(#1e1a22, #eeeaf8);
   --moxi-text-dim: light-dark(#4f4856, #aca5cb);
   --moxi-text-faint: light-dark(#686170, #8f88b4);

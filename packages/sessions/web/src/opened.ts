@@ -2,11 +2,15 @@
 // and no request so the Node tests can read it. From `/api/session`'s answer to the lines
 // drawn under the row: the newest typed message, the newest reply, the subagents, the
 // `Session` line, the `Cache` line, the harness's own command for picking the session up
-// again, and under them the link to the transcript and `Copy id`.
+// again, and under them `Open`, the link to the session's page, `Resume` into Home's box
+// where launcher can resume the session, and `Copy id`.
 //
 // A piece whose fact the answer does not carry is null and is not drawn. The `Cache` line,
-// the link to the transcript and `Copy id` come from the row itself, so they are there
-// while the answer is on its way and when it does not come.
+// `Open` and `Copy id` come from the row itself, so they are there
+// while the answer is on its way and when it does not come. `Resume` comes from launcher's
+// answer, not this one: it is absent without launcher and where launcher can't resume the
+// session, and nothing stands in its place. The harness command line stays; on a row that
+// links `Resume` its label reads `Resume command`, so the two read apart.
 //
 // Every string here goes into the page as text.
 
@@ -27,10 +31,13 @@ export const REPLY = "Reply";
 export const SUBAGENTS = "Subagents";
 export const SESSION = "Session";
 export const RESUME = "Resume";
+/** The command line's label on a row that also links `Resume` into Home's box, so the two
+ * read apart: one copies the harness's command, the other resumes through Moxi. */
+export const RESUME_COMMAND = "Resume command";
 export const COPY = "Copy";
 export const COPIED = "Copied";
 export const COPY_ID = "Copy id";
-export const READ_TRANSCRIPT = "Read the transcript";
+export const OPEN_PAGE = "Open";
 /** What an opened row says before its answer. */
 export const OPENED_WAITING = "Reading the session…";
 
@@ -92,9 +99,17 @@ export interface OpenedView {
     where: string | null;
     copy: string;
   } | null;
-  /** The link to the session's transcript; null for a harness the page has no view for. */
+  /** The link to the session's page, `Open`; null for a harness the page has no view for. */
   transcript: { text: string; route: string } | null;
+  /** The link that opens Home's box on this session. Null where launcher can't resume it. */
+  box: { text: string; route: string } | null;
   copyId: { text: string; id: string };
+}
+
+/** The route that opens Home's box on `session`. Launcher owns the address; this is the
+ * path the page asks the shell to open. */
+export function boxResumeRoute(session: string): string {
+  return `box/resume/${encodeURIComponent(session)}`;
 }
 
 /** A message's text as an opened row shows it: runs of whitespace made one space, cut at
@@ -180,15 +195,17 @@ export function openedStatus(feed: FeedState<unknown> | null): StatusLine | null
  * which is then the reply, the `Session` line and the command.
  *
  * The `Cache` line is the row's own (`row.cache`), linked to cache's page with
- * `cacheLink`.
+ * `cacheLink`. `resumable` says launcher can resume the session, which draws `Resume`
+ * into Home's box.
  *
  * `roots` are the list's harnesses whose sessions were not all read. A Codex session's
  * subagents are found by reading every Codex session, so when part of those could not be
  * read the line that says so stands under the subagents.
  */
 export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
-                           { today, roots = [], zone = LOCAL, cacheLink = false }:
-                           { today: string; roots?: Root[]; zone?: Zone; cacheLink?: boolean }): OpenedView {
+                           { today, roots = [], zone = LOCAL, cacheLink = false, resumable = false }:
+                           { today: string; roots?: Root[]; zone?: Zone; cacheLink?: boolean; resumable?: boolean }):
+                           OpenedView {
   const answer = feed?.value ?? null;
   const view: OpenedView = {
     status: openedStatus(feed),
@@ -199,7 +216,8 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
     cache: row.cache === null ? null
       : { label: CACHE_LABEL, value: row.cache.value, tail: row.cache.tail, link: cacheLink ? CACHE_LINK : null },
     resume: null,
-    transcript: row.route !== null ? { text: READ_TRANSCRIPT, route: row.route } : null,
+    transcript: row.route !== null ? { text: OPEN_PAGE, route: row.route } : null,
+    box: resumable ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
     copyId: { text: COPY_ID, id: row.session },
   };
   if (answer === null) return view;
@@ -220,7 +238,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
   if (answer.resume !== null && answer.resume.command !== "") {
     const folder = label(answer.resume.folder);
     view.resume = {
-      label: RESUME,
+      label: view.box !== null ? RESUME_COMMAND : RESUME,
       command: answer.resume.command,
       where: folder !== null ? `run it in ${folderWords(folder, answer.home)}` : null,
       copy: COPY,

@@ -17,6 +17,8 @@ import time
 from collections.abc import Iterable
 from dataclasses import replace
 
+from moxi import times
+
 from . import panes, places, registry, server, tmux
 from .errors import Refused, UsageError
 from .model import (ENDED, FREE, HIGHEST, HOLD_MAX, HOME_MARK, LOWEST, MISSING, OCCUPIED,
@@ -207,16 +209,12 @@ def _remove_why(found: Slot | None, number: int, *, force: bool,
                       "removes it anyway")
 
 
-def _when(epoch: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
-
-
 def until_words(reservation: Hold) -> str:
     """How long a hold lasts, for a sentence: `until <time>`, or `until released by hand`
     for one with no `until`."""
     if reservation.until is None:
         return "until released by hand"
-    return f"until {_when(reservation.until)}"
+    return f"until {times.moment(reservation.until, show_seconds=True)}"
 
 
 def remove(numbers: Iterable[int | str] | None = None, *, all_free: bool = False,

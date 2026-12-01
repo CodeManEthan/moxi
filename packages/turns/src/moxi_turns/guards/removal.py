@@ -5,7 +5,8 @@ itself after about two minutes (1:45 on its countdown) when nobody answers, so a
 unattended agent loses that long and then the command.
 
 It covers the shell call on each harness: `Bash` on Claude Code and Codex, `bash` on
-OpenCode, each with its `command` as a string. Codex and OpenCode have no such approval
+OpenCode 1 and `shell` on OpenCode 2, each with its `command` as a string. Codex and
+OpenCode have no such approval
 stop, so there the reason says why the guard still refuses: with nobody watching, a `*`
 after a change of folder can delete files in a folder nobody checked. The fixes it names
 are the same on every harness.

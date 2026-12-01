@@ -24,7 +24,9 @@ def test_show_json_gives_every_key_a_label(capsys):
     assert {name: key["label"] for name, key in keys.items()} == {
         "enabled": "The public door", "port": "Port", "public_url": "Public address",
         "redirect_uris": "Sign-in callbacks", "refresh_days": "A sign-in lasts for",
-        "tools.withheld": "Tools withheld from Claude"}
+        "tools.withheld": "Tools withheld from Claude",
+        "startup.instructions.enabled": "Layered startup instructions",
+        "startup.instructions.directory": "Instructions directory"}
     assert keys["public_url"]["line"] == (
         "The public origin, https://name:port with no path, when no tunnel gives one.")
     assert {name: key["unit"] for name, key in keys.items() if key["unit"]} == {

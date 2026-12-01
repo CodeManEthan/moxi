@@ -1,16 +1,19 @@
-# The check of a merge queue's candidate: a commit that merges the builds waiting to
-# land onto main's head M, pushed to a branch ci/queue-<M12>-<n>, where M12 is the first
-# 12 hex digits of M and n the batch's number. ci.yml ignores those branches and this
-# workflow runs on them alone. It checks the packages the candidate touches since M and
-# every package that depends on one (`--with-dependents`), not the whole tree; the full
-# check runs on main after the candidate lands.
+# The check of a merge queue's candidate: a commit that merges one batch onto its base
+# B, pushed to ci/queue-<B12>-<n>. B is main's head for an ordinary batch, or the
+# candidate of the batch below for a stacked one; B12 is its first 12 hex digits and n
+# is the batch number. ci.yml ignores those branches and this workflow runs on them
+# alone. It checks the new batch's change since B and every package that depends on one
+# it touches (`--with-dependents`), in a tree that includes every batch below; the full
+# check runs at B when a red candidate needs a comparison, and after a landing only
+# while main is known red.
 # No job here is named linux, so no run of this workflow meets the check main waits for
 # (ci.yml's linux job, which the publishing gate and the main branch's rules read).
-# The pick job reads M from the branch's name, prints the packages
+# The pick job reads B from the branch's name, finds it in the candidate's history, and
+# prints the packages
 # `moxi-dev check --pick --with-dependents` picks on a line `picked: <JSON list>` of its
 # log, and those it hands the browser jobs on a line `picked for browser (*): <JSON list>`
 # (the browser jobs' name pattern), which is where a reader of the run finds them, and
-# hands them on. The scoped job runs `moxi-dev check --with-dependents --base M`. The web
+# hands them on. The scoped job runs `moxi-dev check --with-dependents --base B`. The web
 # job runs as ci.yml runs it on a ci/ branch, on Linux only. The browser jobs run, in
 # Chromium and Firefox, the browser tests of the picked packages that ci.yml's browser
 # jobs run; with none picked the browser job is skipped.

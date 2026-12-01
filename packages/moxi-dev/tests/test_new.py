@@ -114,7 +114,10 @@ def test_the_pyproject_declares_the_module(workspace):
     assert project["readme"] == "README.md"
     assert project["keywords"] == ["moxi", "sample"]
     assert [c for c in project["classifiers"] if c.startswith("Operating System")] == [
-        "Operating System :: POSIX :: Linux"]
+        "Operating System :: POSIX :: Linux",
+        "Operating System :: MacOS",
+        "Operating System :: Microsoft :: Windows",
+    ]
     assert "Topic :: Software Development" in project["classifiers"]
     assert project["dependencies"] == ["moxi>=0.1.6,<0.2"]
     assert "scripts" not in project  # only the core declares the moxi script

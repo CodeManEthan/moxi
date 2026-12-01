@@ -1,0 +1,816 @@
+"""Child presets: saved setups for a session another session launches, and which of them a
+launch turns on.
+
+A child preset is a third preset kind beside the seat and the project preset, a
+`[child.NAME]` table in the user's `presets.toml`:
+
+    [child.reviewer]
+    start = "fork"
+    trigger = "prompt-submit"
+    brief = "Read the agent's last answer and list any claim it did not check."
+
+    [seat.planner.child.reviewer]   # the nested settings: on for this seat
+    hold = "until-report"
+
+**Where one comes from.** A name resolves, first match wins: the user's `[child.NAME]`;
+then a child preset a module ships, read from the entry point group `GROUP`
+(`moxi.launcher.presets`), each entry naming a TOML file in its package that holds
+`[child.NAME]` tables. A name two modules ship is refused for both (`child-conflict`). A
+user's table of a shipped name replaces the shipped one whole. A child preset may start
+from another with `from = "NAME"`, one level deep: its own keys win key by key, its
+`report` table's included.
+
+**Turning one on.** A child is on for a launch when its name appears in the launch's
+nested settings: `[defaults.child.NAME]` (every launch), the named preset's
+`child.NAME` (`[seat.S.child.NAME]`, `[project.P.child.NAME]`), or `--child NAME`; and
+`--leave-out child.NAME` takes one out. Layers resolve as rows do, each later one
+winning key by key: the saved child preset, `[defaults.child.NAME]`, the preset's
+`child.NAME`. The command line turns a child on by name only. Moxi ships no child turned
+on.
+
+**The keys** are `KEYS` and the `report` table's `REPORT_KEYS`, each general; a child
+preset may also set catalog rows. A fork takes only rows whose `fork` class is `own`, or
+the tool-limit rows (`FORK_ROWS`); a fork setting a copied row is refused
+(`child-fork-row`). A fresh child takes any row.
+
+**Refusals**, each a `ChildRefused` with its code: `unknown-child`, `child-conflict`,
+`child-key` (a key no child takes, a key of the wrong type or out of range, a `from`
+chain deeper than one, a brief set two ways), `child-fork-row`, `child-needs` (an unmet
+need: a module or a condition, from the child's keys or its `requires`),
+`child-no-parent`, `child-no-caller`, and `not-yet` (a value this launcher can't run
+yet). A key this launcher does not know is refused like any other: the child never runs
+with a key left out.
+
+`resolve_on` is what a launch calls: the children on, each `Child` with its settings
+resolved and checked. The launch row records them under `children`.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from types import MappingProxyType
+
+from .catalog import Refused
+
+#: The entry point group a module ships its child presets in.
+GROUP = "moxi.launcher.presets"
+#: The entry point group a module registers its brief builders in.
+BRIEFS_GROUP = "moxi.launcher.briefs"
+#: The entry point group a module registers report reference kinds in.
+REFERENCE_KINDS_GROUP = "moxi.turns.reference_kinds"
+#: The table every child lives under, in a presets file and nested in a preset.
+TABLE = "child"
+#: Where a child preset came from when the user saved it.
+USER = "user"
+#: The prefix `--leave-out` takes a child out by.
+LEAVE_OUT_PREFIX = "child."
+#: The value types a key spec names.
+_ENUM, _INT, _STR, _LIST, _BOOL = "enum", "int", "string", "list", "bool"
+
+
+@dataclass(frozen=True)
+class KeySpec:
+    """One key a child preset takes: its type, default, the values an enum takes or a
+    list's items may be, and an int's bounds."""
+
+    kind: str
+    default: object
+    values: tuple[str, ...] = ()
+    low: int | None = None
+    high: int | None = None
+
+
+KEYS: Mapping[str, KeySpec] = MappingProxyType({
+    "from": KeySpec(_STR, ""),
+    "start": KeySpec(_ENUM, "fork", ("fork", "fresh")),
+    "context": KeySpec(_ENUM, "none", ("none", "prompt", "recent-turns")),
+    "context_turns": KeySpec(_INT, 3, low=1, high=20),
+    "route": KeySpec(_ENUM, "session", ("session", "subagent")),
+    "target": KeySpec(_LIST, ["headless"], ("slot", "headless")),
+    "brief": KeySpec(_STR, ""),
+    "brief_file": KeySpec(_STR, ""),
+    "brief_from": KeySpec(_STR, ""),
+    "trigger": KeySpec(_ENUM, "none", ("prompt-submit", "none")),
+    "trigger_prompts": KeySpec(_ENUM, "own", ("own", "own-and-deliveries")),
+    "hold": KeySpec(_ENUM, "none", ("none", "timed", "until-report")),
+    "hold_s": KeySpec(_INT, 10, low=1, high=600),
+    "hold_cap_s": KeySpec(_INT, 120, low=1, high=3600),
+    "delivery": KeySpec(_ENUM, "while-running", ("with-prompt", "while-running")),
+    "late_report": KeySpec(_ENUM, "at-once", ("at-once", "next-prompt", "log")),
+    "name": KeySpec(_STR, ""),
+    "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent")),
+    "requires": KeySpec(_LIST, []),
+    "run_limit_s": KeySpec(_INT, 0, low=0),
+    "run_limit_calls": KeySpec(_INT, 0, low=0),
+})
+REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
+    "to": KeySpec(_ENUM, "none", ("parent", "caller", "none")),
+    "fields": KeySpec(_LIST, []),
+    "references": KeySpec(_LIST, []),
+    "tries": KeySpec(_INT, 3, low=1, high=10),
+    "nothing_found": KeySpec(_STR, ""),
+    "deliver_nothing_found": KeySpec(_BOOL, default=False),
+})
+#: The catalog rows a fork takes though their `fork` class is not `own`: the tool-limit
+#: rows, which compose over the copied permission rows.
+FORK_ROWS = frozenset({"tool_limit", "tool_limit_list"})
+#: The values this launcher can't run yet, by key: a child naming one is refused
+#: `not-yet`, naming the value.
+NOT_YET: Mapping[str, frozenset] = MappingProxyType({
+    "lifetime": frozenset({"with-parent"}),
+})
+#: A child's name, as comms' sender form takes a word: lower-case letters and digits,
+#: starting with a letter.
+NAME_FORM = re.compile(r"[a-z][a-z0-9]*")
+_PRESET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_BRIEF_FROM = re.compile(r"([a-z][a-z0-9]*)\.([A-Za-z_][A-Za-z0-9_]*)")
+
+
+# -- refusals ----------------------------------------------------------------------------
+
+class ChildRefused(Refused):
+    """A child preset a launch can't take, with the code that says why."""
+
+    def __init__(self, code: str, child: str, problem: str, hint: str):
+        self.code = code
+        self.child = child
+        super().__init__(f"child.{child}", problem, hint)
+
+
+def _hint_leave_out(name: str) -> str:
+    return f"or leave the child out with --leave-out {LEAVE_OUT_PREFIX}{name}"
+
+
+# -- the presets -------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Saved:
+    """A child preset as saved: its name, its own keys, and where it came from (`user`,
+    or the shipping module's name)."""
+
+    name: str
+    values: Mapping[str, object]
+    origin: str
+
+
+@dataclass(frozen=True)
+class Child:
+    """A child turned on for a launch: its preset's name, its settings resolved (every key
+    of `KEYS` at its value, `report` a table of every `REPORT_KEYS` key, and each catalog
+    row the layers set under `rows`), where its preset came from, and the `name` it runs
+    under."""
+
+    preset: str
+    settings: Mapping[str, object]
+    origin: str
+
+    @property
+    def name(self) -> str:
+        return str(self.settings.get("name") or self.preset)
+
+    def as_json(self) -> dict:
+        """The child as the launch row records it under `children`."""
+        return {"preset": self.preset, "origin": self.origin, **_plain(self.settings)}
+
+
+def _plain(value):
+    if isinstance(value, Mapping):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _module_entries(entries: Iterable | None) -> list:
+    if entries is not None:
+        return list(entries)
+    from moxi import modules
+
+    return list(modules.extensions(GROUP))
+
+
+def shipped(entries: Iterable | None = None) -> tuple[dict[str, Saved], dict[str, list[str]]]:
+    """The child presets installed modules ship: `(by name, conflicts)`, conflicts naming
+    each name two or more modules ship, with the modules. Each entry (`moxi.modules`'
+    `Extension`) names its module (`.module`) and a TOML file in a package (`.target`,
+    `package:file.toml`); `entries` stand in for the group (tests). A file that does not
+    read is skipped and logged."""
+    import logging
+    from importlib import resources
+
+    log = logging.getLogger("moxi.launcher")
+    found: dict[str, list[Saved]] = {}
+    for ep in _module_entries(entries):
+        package, _, file = str(ep.target).partition(":")
+        try:
+            text = resources.files(package).joinpath(file).read_text(encoding="utf-8")
+            data = tomllib.loads(text)
+        except (OSError, ModuleNotFoundError, ValueError, tomllib.TOMLDecodeError) as exc:
+            log.warning("module %s's child presets (%s) do not read: %s", ep.module,
+                        ep.target, exc)
+            continue
+        tables = data.get(TABLE) if isinstance(data, dict) else None
+        if not isinstance(tables, dict):
+            log.warning("module %s's child presets (%s) hold no [child.NAME] table",
+                        ep.module, ep.target)
+            continue
+        for name, values in tables.items():
+            if isinstance(values, dict):
+                found.setdefault(name, []).append(
+                    Saved(name, MappingProxyType(dict(values)), str(ep.module)))
+    by_name: dict[str, Saved] = {}
+    conflicts: dict[str, list[str]] = {}
+    for name, saved in found.items():
+        if len(saved) > 1:
+            conflicts[name] = sorted(s.origin for s in saved)
+        else:
+            by_name[name] = saved[0]
+    return by_name, conflicts
+
+
+@dataclass(frozen=True)
+class Catalogue:
+    """Every child preset a launch can name: the user's, then the shipped, with the names
+    two modules ship."""
+
+    user: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    modules: Mapping[str, Saved] = field(default_factory=dict)
+    conflicts: Mapping[str, Sequence[str]] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, user: Mapping[str, Mapping[str, object]] | None,
+           entries: Iterable | None = None) -> "Catalogue":
+        mods, conflicts = shipped(entries)
+        return cls(MappingProxyType(dict(user or {})), MappingProxyType(mods),
+                   MappingProxyType(conflicts))
+
+    def names(self) -> list[str]:
+        return sorted({*self.user, *self.modules, *self.conflicts})
+
+    def saved(self, name: str) -> Saved:
+        """The preset `name` as saved, before `from`: the user's, else the one module
+        that ships it. Raises `ChildRefused` (`unknown-child`, `child-conflict`)."""
+        if name in self.user:
+            return Saved(name, MappingProxyType(dict(self.user[name])), USER)
+        if name in self.conflicts:
+            raise ChildRefused("child-conflict", name, f"child preset {name!r} is shipped "
+                               f"by {' and '.join(self.conflicts[name])}",
+                               f"save your own [child.{name}] to choose, or uninstall "
+                               "all but one")
+        if name in self.modules:
+            return self.modules[name]
+        raise ChildRefused("unknown-child", name, f"no child preset is named {name!r}",
+                           "moxi launcher presets list shows them")
+
+    def resolved(self, name: str) -> Saved:
+        """The preset `name` with its `from` taken in, one level deep: the named preset's
+        keys under its own, key by key, the `report` table's too."""
+        own = self.saved(name)
+        base_name = own.values.get("from")
+        if base_name in (None, ""):
+            return own
+        if not isinstance(base_name, str):
+            raise ChildRefused("child-key", name, f"from {base_name!r} is not a name",
+                               "name a child preset")
+        if base_name == name:
+            raise ChildRefused("child-key", name, f"child.{name} starts from itself",
+                               "name another child preset")
+        base = self.saved(base_name)
+        if base.values.get("from") not in (None, ""):
+            raise ChildRefused("child-key", name, f"child.{name} starts from "
+                               f"{base_name}, which starts from another; a child starts "
+                               "from one preset only", f"copy child.{base_name}'s keys "
+                               "into its own table")
+        merged = merge(base.values, own.values)
+        merged.pop("from", None)
+        return Saved(name, MappingProxyType(merged), own.origin)
+
+
+def merge(under: Mapping[str, object], over: Mapping[str, object]) -> dict[str, object]:
+    """`over`'s keys over `under`'s, the `report` table merged key by key."""
+    out = dict(under)
+    for key, value in over.items():
+        if key == "report" and isinstance(value, Mapping) \
+                and isinstance(out.get("report"), Mapping):
+            out["report"] = {**out["report"], **value}
+        else:
+            out[key] = value
+    return out
+
+
+# -- checking ----------------------------------------------------------------------------
+
+def _type_problem(spec: KeySpec, value: object) -> str | None:
+    if spec.kind == _BOOL:
+        return None if isinstance(value, bool) else "must be true or false"
+    if spec.kind == _INT:
+        if not isinstance(value, int) or isinstance(value, bool):
+            return "must be a whole number"
+        if spec.low is not None and value < spec.low or \
+                spec.high is not None and value > spec.high:
+            high = f" to {spec.high}" if spec.high is not None else " or more"
+            return f"must be {spec.low}{high}"
+        return None
+    if spec.kind == _STR:
+        return None if isinstance(value, str) else "must be text"
+    if spec.kind == _ENUM:
+        return None if value in spec.values else f"must be one of {', '.join(spec.values)}"
+    if spec.kind == _LIST:
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return "must be a list of text"
+        if spec.values:
+            bad = [v for v in value if v not in spec.values]
+            if bad or not value:
+                return f"must be a list of {', '.join(spec.values)}, not empty"
+        return None
+    return None
+
+
+def _check_keys(name: str, values: Mapping[str, object], harness: str) -> dict:
+    """The child's keys checked: `(settings, rows)` where settings holds every key of
+    `KEYS` and the report table at its value, and rows the catalog rows it sets."""
+    from . import catalog
+
+    settings: dict[str, object] = {k: _copy(s.default) for k, s in KEYS.items()}
+    report: dict[str, object] = {k: _copy(s.default) for k, s in REPORT_KEYS.items()}
+    rows: dict[str, object] = {}
+    for key, value in values.items():
+        if key == "report":
+            if not isinstance(value, Mapping):
+                raise ChildRefused("child-key", name, "report must be a table",
+                                   f"write it as [child.{name}.report]")
+            for rkey, rvalue in value.items():
+                spec = REPORT_KEYS.get(rkey)
+                if spec is None:
+                    raise ChildRefused("child-key", name, f"report.{rkey} is no key a "
+                                       "child's report takes", "the keys are "
+                                       + ", ".join(REPORT_KEYS))
+                why = _type_problem(spec, rvalue)
+                if why is not None:
+                    raise ChildRefused("child-key", name, f"report.{rkey} {why}",
+                                       f"fix report.{rkey} in child.{name}")
+                report[rkey] = _copy(rvalue)
+            continue
+        spec = KEYS.get(key)
+        if spec is not None:
+            why = _type_problem(spec, value)
+            if why is not None:
+                raise ChildRefused("child-key", name, f"{key} {why}",
+                                   f"fix {key} in child.{name}")
+            settings[key] = _copy(value)
+            continue
+        found = catalog.row(harness, key)
+        if found is None or found.retired is not None:
+            raise ChildRefused("child-key", name, f"{key} is no key a child takes",
+                               "moxi launcher catalog lists the rows a child may set "
+                               "beside its own keys")
+        try:
+            rows[key] = found.check(value)
+        except Refused as exc:
+            raise ChildRefused("child-key", name, f"{key}: {exc.problem}", exc.hint) \
+                from exc
+    settings["report"] = report
+    settings["rows"] = rows
+    return settings
+
+
+def _copy(value):
+    return list(value) if isinstance(value, list) else value
+
+
+def check_child(name: str, values: Mapping[str, object], harness: str, *,
+                available: Callable[[str], bool], conditions: Callable[[str], bool],
+                parent: bool = True, caller: bool = False,
+                has_parent_name: bool | None = None,
+                origin: str = USER, briefs: Callable[[str], bool] | None = None,
+                has_reference_kind: Callable[[str], bool] | None = None,
+                hook_bounds: Callable[[], tuple[float, float] | None] | None = None) -> Child:
+    """One child's resolved values checked for a launch on `harness`. `available(module)`
+    says whether a module is installed, `conditions(name)` whether a catalog condition
+    holds here; `parent` whether the launch has a parent session, `caller` whether a
+    caller launched it; `has_parent_name` whether its parent launch has a comms name,
+    or None when no launch is being resolved; `briefs(name)` whether a brief builder is
+    registered under `name` (`registered`, when None); `has_reference_kind(name)` whether
+    turns or an installed module provides a report reference kind
+    (`registered_reference_kinds`, when None);
+    `hook_bounds()` is retained for callers of the former Codex child check, though Codex
+    children are now refused before that check. Raises `ChildRefused`."""
+    from . import catalog
+
+    settings = _check_keys(name, values, harness)
+    rows = settings["rows"]
+    report = settings["report"]
+    child_harness = str(rows.get("harness") or harness)
+    if harness == "codex" or child_harness == "codex":
+        raise ChildRefused(
+            "child-needs",
+            name,
+            f"child.{name} cannot run on Codex because child presets are available "
+            "only on Claude Code",
+            _hint_leave_out(name),
+        )
+    ways = [k for k in ("brief", "brief_file", "brief_from") if settings[k]]
+    if len(ways) > 1:
+        raise ChildRefused("child-key", name, f"the brief is set two ways "
+                           f"({', '.join(ways)})", "keep one of them")
+    if settings["brief_from"] and not _BRIEF_FROM.fullmatch(str(settings["brief_from"])):
+        raise ChildRefused("child-key", name, f"brief_from {settings['brief_from']!r} must "
+                           "be <module>.<name>", "name a module's brief builder")
+    if settings["start"] == "fork" and "context" in values:
+        raise ChildRefused("child-key", name, "a fork takes no context: it carries the "
+                           "session's own", "drop context, or set start = \"fresh\"")
+    if settings["start"] == "fork":
+        for row_name in rows:
+            found = catalog.row(harness, row_name)
+            if found is not None and found.fork != "own" and row_name not in FORK_ROWS:
+                raise ChildRefused("child-fork-row", name, f"a fork copies {row_name} from "
+                                   "its parent, so it reads the parent's prompt cache",
+                                   f"drop {row_name}, or set start = \"fresh\"")
+    child_name = str(settings["name"] or name)
+    to = report["to"]
+    if to == "parent" and settings["route"] == "session" \
+            and not NAME_FORM.fullmatch(child_name):
+        raise ChildRefused("child-key", name, f"name {child_name!r} can't be a comms "
+                           "sender's word", "use lower-case letters and digits, starting "
+                           "with a letter")
+    if to == "caller" and not caller:
+        raise ChildRefused("child-no-caller", name, f"child.{name} reports to its caller, "
+                           "and only a caller's launch_child has one",
+                           _hint_leave_out(name))
+    if to == "parent" and not parent:
+        raise ChildRefused("child-no-parent", name, f"child.{name} reports to its parent, "
+                           "and this launch has no parent session",
+                           "launch it from a session, or set report.to to caller or none")
+    if to == "parent" and settings["route"] == "session" and has_parent_name is False:
+        raise ChildRefused(
+            "child-no-parent-name", name,
+            f"child.{name} reports to its parent through comms, but this launch has no "
+            "comms name for the report to reach",
+            f"give the launch a comms name with --identity NAME, or leave the child out "
+            f"with --leave-out {LEAVE_OUT_PREFIX}{name}")
+    for key, values_not_yet in NOT_YET.items():
+        if key == "context" and key not in values or key == "delivery" and to == "none":
+            continue
+        if settings[key] in values_not_yet:
+            raise ChildRefused("not-yet", name, f"{key} = {settings[key]!r} is not built "
+                               "yet", _hint_leave_out(name))
+    if settings["route"] == "subagent" and harness != "claude":
+        raise ChildRefused("child-needs", name, f"child.{name} runs as a subagent, and "
+                           f"{harness} offers no fork request for one",
+                           _hint_leave_out(name))
+    if settings["route"] == "subagent" and rows:
+        runnable = set(FORK_ROWS)
+        if settings["start"] == "fresh":
+            runnable.add("model")
+        unsupported = sorted(set(rows) - runnable)
+        if unsupported:
+            raise ChildRefused(
+                "child-needs",
+                name,
+                f"child.{name} runs as a subagent, which has no launch of its own "
+                f"to set its {', '.join(unsupported)} setting on",
+                "drop that setting, or use route = \"session\"",
+            )
+    if settings["route"] != "subagent" \
+            and any(t == "headless" for t in settings["target"][:1]):
+        raise ChildRefused("not-yet", name, "target headless is not built yet",
+                           "put slot first in target, " + _hint_leave_out(name))
+    if settings["run_limit_s"] or settings["run_limit_calls"]:
+        raise ChildRefused("not-yet", name, "run limits are not built yet",
+                           _hint_leave_out(name))
+    if settings["hold"] == "until-report" and to == "none":
+        raise ChildRefused("child-key", name, "a hold until the report needs a report",
+                           "set report.to, or another hold")
+    for module, why in needs(settings):
+        if not available(module):
+            raise ChildRefused("child-needs", name, f"child.{name} needs {module}: {why}",
+                               f"install moxi-{module}, " + _hint_leave_out(name))
+    kinds = registered_reference_kinds() if has_reference_kind is None else None
+    for kind in report["references"]:
+        known = kind in kinds if kinds is not None else bool(
+            has_reference_kind and has_reference_kind(str(kind)))
+        if known:
+            continue
+        raise ChildRefused("child-key", name, f"report.references names {kind!r}, but no "
+                           "installed module provides that reference kind",
+                           "install the module that provides it, or remove it from "
+                           "report.references")
+    if settings["route"] != "subagent" and settings["target"][0] == "slot" \
+            and not conditions("slots-here"):
+        raise ChildRefused("child-needs", name, f"child.{name} runs in a slot, and slots "
+                           "don't run here", _hint_leave_out(name))
+    brief_from = str(settings["brief_from"])
+    if brief_from and not (briefs or registered)(brief_from):
+        raise ChildRefused("child-key", name, f"no brief builder is registered as "
+                           f"{brief_from!r}", f"upgrade the module {brief_from.split('.')[0]}, "
+                           "or set brief or brief_file")
+    _check_tools(name, harness, settings)
+    return Child(name, MappingProxyType(settings), origin)
+
+
+def registered_reference_kinds(entries: Iterable | None = None) -> frozenset[str]:
+    """Report reference kinds turns and installed modules provide."""
+    if entries is None:
+        from moxi import modules
+
+        entries = modules.extensions(REFERENCE_KINDS_GROUP)
+    return frozenset({"path", *(str(entry.name) for entry in entries)})
+
+
+def codex_hook_bounds() -> tuple[float, float] | None:
+    """turns' flight bound and the most Codex lets a turns hook run, in seconds; None when
+    turns can't be read (the child's need for turns is refused on its own)."""
+    from . import first
+
+    turns = first.turns_api(quiet=True)
+    limit = getattr(turns, "CODEX_HOOK_LIMIT_S", None)
+    read_flight = getattr(turns, "report_flight_s", None)
+    if limit is None or read_flight is None:
+        return None
+    try:
+        return float(read_flight()), float(limit)
+    except Exception:  # noqa: BLE001 -- an unreadable setting leaves the check to turns
+        return None
+
+
+def _check_hook_limit(name: str, settings: Mapping[str, object],
+                      hook_bounds: Callable[[], tuple[float, float] | None]) -> None:
+    """Refuse a Codex child whose hold, with turns' flight bound and the 1 s the prompt's
+    ask adds, reaches Codex's own limit on a hook: Codex would cut the held prompt."""
+    hold = settings["hold"]
+    if hold == "until-report":
+        key, wait = "hold_cap_s", float(settings["hold_cap_s"])
+    elif hold == "timed":
+        key, wait = "hold_s", float(settings["hold_s"])
+    else:
+        return
+    bounds = hook_bounds()
+    if bounds is None:
+        return
+    flight_s, limit_s = bounds
+    if wait + flight_s + 1 >= limit_s:
+        most = max(0, int(limit_s - flight_s - 1) - 1)
+        raise ChildRefused("child-key", name, f"{key} {wait:g} s, with turns' flight bound "
+                           f"of {flight_s:g} s and 1 s, reaches Codex's limit on a hook of "
+                           f"{limit_s:g} s", f"set {key} to {most} or less")
+
+
+def tool_rows(settings: Mapping[str, object]) -> dict[str, object]:
+    """The tool-limit rows a child runs with: its own, with the report command added to
+    its list when it owes a report (`tool_limit.with_report`)."""
+    from . import tool_limit
+
+    rows = settings.get("rows") or {}
+    own = {k: rows[k] for k in (tool_limit.LIMIT, tool_limit.LIST) if k in rows}
+    report = settings.get("report") or {}
+    if report.get("to") in ("parent", "caller"):
+        own = tool_limit.with_report(own)
+    return own
+
+
+def _check_tools(name: str, harness: str, settings: Mapping[str, object]) -> None:
+    from . import tool_limit
+
+    try:
+        tool_limit.refuse(harness, tool_rows(settings))
+    except Refused as exc:
+        raise ChildRefused(getattr(exc, "code", "child-key"), name,
+                           f"{exc.row}: {exc.problem}", exc.hint) from exc
+
+
+def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
+    """The modules a child's settings need, each with why: derived from its keys, then
+    its own `requires`."""
+    report = settings.get("report") or {}
+    out: list[tuple[str, str]] = []
+    if report.get("to") == "parent" and settings.get("route") == "session":
+        out.append(("comms", "its report reaches its parent through comms"))
+    if report.get("to") in ("parent", "caller"):
+        out.append(("turns", "turns checks its report"))
+    if settings.get("trigger") == "prompt-submit":
+        out.append(("turns", "turns fires it at each prompt"))
+    if settings.get("hold") != "none":
+        out.append(("turns", "turns holds the prompt"))
+    if (settings.get("rows") or {}).get("tool_limit") in ("read-only", "listed"):
+        out.append(("turns", "turns' guard enforces its tool limit"))
+    if settings.get("route") == "subagent":
+        out.append(("turns", "turns' runner runs it as a subagent"))
+    if settings.get("route") != "subagent" \
+            and (settings.get("target") or [None])[0] == "slot":
+        out.append(("slots", "it runs in a slot"))
+    found = _BRIEF_FROM.fullmatch(str(settings.get("brief_from") or ""))
+    if found:
+        out.append((found.group(1), f"its brief comes from {settings['brief_from']}"))
+    for module in settings.get("requires") or ():
+        out.append((str(module), "the child preset requires it"))
+    return list(dict.fromkeys(out))
+
+
+# -- the brief ---------------------------------------------------------------------------
+
+#: How long a brief builder may run for a child that holds nothing.
+BRIEF_BOUND_S = 30.0
+#: How a brief's build ends: a brief, the builder's decline, or a launch that failed.
+BUILT, DECLINED, LAUNCH_FAILED = "built", "declined", "launch-failed"
+
+
+@dataclass(frozen=True)
+class BriefFacts:
+    """What a brief builder is called with: the trigger's facts. `prompt` is the prompt's
+    text, `session` the parent's session id, `cwd` its starting folder, `child` the
+    child's name; `recent_turns` when the child asks for them, and `caller_text` for a
+    launch with no parent."""
+
+    prompt: str
+    session: str | None
+    harness: str
+    cwd: str
+    child: str
+    recent_turns: tuple = ()
+    caller_text: str | None = None
+
+
+@dataclass(frozen=True)
+class Brief:
+    """A brief's build: `outcome` `built` (with `text`), `declined` (the builder returned
+    None: no child this time), or `launch-failed` (with `reason`)."""
+
+    outcome: str
+    text: str | None = None
+    reason: str | None = None
+
+
+def _brief_entries(entries: Iterable | None) -> list:
+    if entries is not None:
+        return list(entries)
+    from moxi import modules
+
+    return list(modules.extensions(BRIEFS_GROUP))
+
+
+def builders(entries: Iterable | None = None) -> dict:
+    """The brief builders installed modules register in `BRIEFS_GROUP`, by entry name
+    (`<module>.<name>`, `memory.recall`). `entries` stand in for the group (tests)."""
+    return {str(ep.name): ep for ep in _brief_entries(entries)
+            if _BRIEF_FROM.fullmatch(str(ep.name))}
+
+
+def registered(name: str) -> bool:
+    """Whether a brief builder is registered as `name`."""
+    return name in builders()
+
+
+def brief_bound_s(settings: Mapping[str, object]) -> float:
+    """How long a child's brief may take to build: its hold's cap while it holds the
+    prompt, else `BRIEF_BOUND_S`."""
+    if settings.get("hold") != "none":
+        return float(settings.get("hold_cap_s") or BRIEF_BOUND_S)
+    return BRIEF_BOUND_S
+
+
+def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = None,
+                bound_s: float | None = None) -> Brief:
+    """The child's brief for one firing: its `brief`, its `brief_file` read, or its
+    `brief_from` builder called with `facts` and bounded by `bound_s`
+    (`brief_bound_s`). A builder that returns None declines; one that raises, overruns
+    or returns no text fails the launch, and is logged. Never raises."""
+    import logging
+    from pathlib import Path
+
+    log = logging.getLogger("moxi.launcher")
+    settings = child.settings
+    if settings.get("brief"):
+        return Brief(BUILT, str(settings["brief"]))
+    if settings.get("brief_file"):
+        try:
+            return Brief(BUILT, Path(str(settings["brief_file"])).expanduser()
+                         .read_text(encoding="utf-8"))
+        except OSError as exc:
+            log.warning("child %s: its brief_file does not read: %s", child.name, exc)
+            return Brief(LAUNCH_FAILED, reason=f"brief_file does not read: {exc}")
+    name = str(settings.get("brief_from") or "")
+    if not name:
+        return Brief(LAUNCH_FAILED, reason="the child has no brief")
+    entry = builders(entries).get(name)
+    if entry is None:
+        return Brief(LAUNCH_FAILED, reason=f"no brief builder is registered as {name!r}")
+    bound_s = brief_bound_s(settings) if bound_s is None else bound_s
+    return _call_bounded(child.name, name, entry, facts, bound_s, log)
+
+
+def _call_bounded(child: str, name: str, entry, facts: BriefFacts, bound_s: float,
+                  log) -> Brief:
+    import threading
+
+    done: dict[str, object] = {}
+
+    def call() -> None:
+        try:
+            done["text"] = entry.load()(facts)
+        except Exception as exc:  # noqa: BLE001 - a builder's failure fails one launch
+            done["error"] = exc
+
+    worker = threading.Thread(target=call, name=f"brief-{child}", daemon=True)
+    worker.start()
+    worker.join(bound_s)
+    if worker.is_alive():
+        log.warning("child %s: brief builder %s ran past %.0f s", child, name, bound_s)
+        return Brief(LAUNCH_FAILED, reason=f"the brief builder {name} ran past "
+                                           f"{bound_s:.0f} s")
+    if "error" in done:
+        log.warning("child %s: brief builder %s failed: %s", child, name, done["error"])
+        return Brief(LAUNCH_FAILED, reason=f"the brief builder {name} failed: "
+                                           f"{done['error']}")
+    text = done.get("text")
+    if text is None:
+        return Brief(DECLINED)
+    if not isinstance(text, str) or not text.strip():
+        log.warning("child %s: brief builder %s gave no text", child, name)
+        return Brief(LAUNCH_FAILED, reason=f"the brief builder {name} gave no text")
+    return Brief(BUILT, text)
+
+
+def session_name(child: str, parent: str) -> str:
+    """A session child's session name: `<child>-<parent's session name>`, cleaned and cut
+    as every session name is (`names.clean`)."""
+    from . import names
+
+    return names.clean(f"{child}-{parent}" if parent else child)
+
+
+# -- a launch's children -----------------------------------------------------------------
+
+def nested(table: Mapping[str, object] | None) -> dict[str, Mapping[str, object]]:
+    """The nested child tables of a preset or `[defaults]`: name to its keys."""
+    held = (table or {}).get(TABLE)
+    if not isinstance(held, Mapping):
+        return {}
+    return {name: (value if isinstance(value, Mapping) else {})
+            for name, value in held.items()}
+
+
+def resolve_on(cat: Catalogue, *, harness: str,
+               defaults: Mapping[str, Mapping[str, object]] | None = None,
+               preset: Mapping[str, Mapping[str, object]] | None = None,
+               typed: Sequence[str] = (), left_out: Sequence[str] = (),
+               available: Callable[[str], bool], conditions: Callable[[str], bool],
+               parent: bool = True,
+               has_parent_name: bool | None = None,
+               briefs: Callable[[str], bool] | None = None) -> list[Child]:
+    """The children on for one launch, in name order, each resolved over its layers (the
+    saved preset, `[defaults.child.NAME]`, the preset's `child.NAME`) and checked.
+    `defaults` and `preset` are the nested tables (`nested`); `typed` the names `--child`
+    turns on; `left_out` the launch's `--leave-out` names, of which `child.NAME` takes one
+    out. `has_parent_name` is None when checking presets without resolving a launch.
+    Raises `ChildRefused`."""
+    defaults = dict(defaults or {})
+    preset = dict(preset or {})
+    dropped = {n[len(LEAVE_OUT_PREFIX):] for n in left_out if n.startswith(LEAVE_OUT_PREFIX)}
+    for name in typed:
+        if not isinstance(name, str) or not _PRESET_NAME.fullmatch(name):
+            raise ChildRefused("unknown-child", str(name), f"{name!r} is not a child "
+                               "preset's name", "moxi launcher presets list shows them")
+    names = sorted(({*defaults, *preset, *typed}) - dropped)
+    out: list[Child] = []
+    for name in names:
+        saved = cat.resolved(name)
+        values = merge(merge(saved.values, defaults.get(name, {})), preset.get(name, {}))
+        out.append(check_child(name, values, harness, available=available,
+                               conditions=conditions, parent=parent,
+                               has_parent_name=has_parent_name,
+                               origin=saved.origin, briefs=briefs))
+    seen: dict[str, str] = {}
+    for child in out:
+        if child.name in seen:
+            raise ChildRefused("child-key", child.preset, f"child.{child.preset} and "
+                               f"child.{seen[child.name]} both run as {child.name!r}",
+                               "give one of them another name")
+        seen[child.name] = child.preset
+    return out
+
+
+def show(cat: Catalogue, name: str) -> dict[str, object]:
+    """`moxi launcher presets show child.NAME`: the preset resolved (its `from` taken in),
+    every key at its value, with where it came from."""
+    saved = cat.resolved(name)
+    settings: dict[str, object] = {k: _copy(s.default) for k, s in KEYS.items()}
+    settings.pop("from", None)
+    report = {k: _copy(s.default) for k, s in REPORT_KEYS.items()}
+    for key, value in saved.values.items():
+        if key == "report" and isinstance(value, Mapping):
+            report.update(value)
+        else:
+            settings[key] = _plain(value)
+    settings["report"] = report
+    return {"name": name, "origin": saved.origin, "values": settings}
+
+
+__all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
+           "REPORT_KEYS", "FORK_ROWS", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
+           "Child", "shipped", "Catalogue", "merge", "check_child", "needs", "nested",
+           "resolve_on", "show", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
+           "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
+           "build_brief", "session_name", "codex_hook_bounds"]

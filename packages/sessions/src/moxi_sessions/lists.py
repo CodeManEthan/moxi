@@ -78,7 +78,10 @@ its hour) leaves `recent` for its day between two calls; the next list places it
 **Projects.** `fold_projects` folds the sessions into projects by the folder each ran
 in, through a `for_paths` its caller hands in (projects' read API, which the page server
 loads), and lists the folders of this week's sessions that no project holds. It reads
-every session's head, as `list_work_dirs` does.
+every session's head, as `list_work_dirs` does. `list_projects` answers the projects the
+sessions under the filters ran in, with how many and when the newest changed, as
+`list_work_dirs` answers folders; `projects_of` says which project holds each of rows a
+caller already holds. Each calls `for_paths` once.
 
 **Names by key.** `name_sessions` answers, for `(harness, session)` pairs a caller
 already holds, what names each one: its name, its folder and its start, by the code a
@@ -608,6 +611,19 @@ def list_work_dirs(cat: Catalog | None = None, *, harness: str | None = None,
     Raises ValueError for a filter that is not one."""
     cat = _catalog(cat)
     f = _filters(harness, since, until, None, find, project, for_paths)
+    counts, newest = _work_dir_counts(cat, f)
+    order = sorted(counts, key=lambda where: (-newest.get(where, -1), where))
+    return {"folders": [{"folder": where, "count": counts[where],
+                         "changed": (newest[where] / 1_000_000_000
+                                     if where in newest else None)}
+                        for where in order[:limit]],
+            "more": max(0, len(order) - limit)}
+
+
+def _work_dir_counts(cat: Catalog, f: _Filters) -> tuple[Counter[str], dict[str, int]]:
+    """How many sessions under the filters (all but the folder) ran in each folder, and
+    the newest change among them in nanoseconds, by folder. A session whose head names
+    no folder is in neither."""
     gathered = cat.gather()
     cat.read_heads()
     entries = _of(_pool(cat, gathered, f, work_dir=False), f.harness)
@@ -621,12 +637,57 @@ def list_work_dirs(cat: Catalog | None = None, *, harness: str | None = None,
         counts[where] += 1
         if entry.changed_ns is not None and entry.changed_ns > newest.get(where, -1):
             newest[where] = entry.changed_ns
-    order = sorted(counts, key=lambda where: (-newest.get(where, -1), where))
-    return {"folders": [{"folder": where, "count": counts[where],
-                         "changed": (newest[where] / 1_000_000_000
-                                     if where in newest else None)}
-                        for where in order[:limit]],
-            "more": max(0, len(order) - limit)}
+    return counts, newest
+
+
+def list_projects(cat: Catalog | None = None, *, for_paths: Any,
+                  harness: str | None = None, since: float | None = None,
+                  until: float | None = None, find: str | None = None,
+                  project: str | None = None) -> list[dict[str, Any]]:
+    """The projects the sessions under the filters ran in: `{key, count, changed}` for
+    each project that holds the folder of one of them, `count` its sessions of both
+    kinds and `changed` the newest change among them (None when none has one), newest
+    first, then by key. Every such project is listed.
+
+    `for_paths` is projects' read API's, as `fold_projects` takes it: this module never
+    decides which project holds a folder. It is called once over the distinct folders,
+    and once more for the `project` filter. A session whose head names no folder is in
+    no project. Reads every session's head not read yet.
+
+    Raises ValueError for a filter that is not one, and whatever `for_paths` raises."""
+    cat = _catalog(cat)
+    f = _filters(harness, since, until, None, find, project,
+                 for_paths if project is not None else None)
+    counts, newest = _work_dir_counts(cat, f)
+    keys = for_paths(sorted(counts)) if counts else {}
+    held: Counter[str] = Counter()
+    held_newest: dict[str, int] = {}
+    for where, n in counts.items():
+        key = keys.get(where)
+        if key is None:
+            continue
+        held[key] += n
+        if where in newest and newest[where] > held_newest.get(key, -1):
+            held_newest[key] = newest[where]
+    order = sorted(held, key=lambda key: (-held_newest.get(key, -1), key))
+    return [{"key": key, "count": held[key],
+             "changed": (held_newest[key] / 1_000_000_000
+                         if key in held_newest else None)}
+            for key in order]
+
+
+def projects_of(rows: Sequence[dict[str, Any]], for_paths: Any) -> list[str | None]:
+    """For each of `rows` (a list's rows, each with its `folder`), the key of the project
+    that holds its folder, in the rows' order: None for a row whose folder was not read
+    and for one no project holds. A folder is asked for without the slashes at its end,
+    as the `folder` filter compares it. `for_paths` (projects' read API's) is called once
+    over the distinct folders, and not at all when no row has one.
+
+    Raises whatever `for_paths` raises."""
+    wheres = [_work_dir(row.get("folder")) for row in rows]
+    asked = sorted({where for where in wheres if where})
+    keys = for_paths(asked) if asked else {}
+    return [keys.get(where) if where else None for where in wheres]
 
 
 def claim(entry: Entry) -> str:
@@ -859,11 +920,11 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
       such mark, and a session a program started; and where the read failed. The
       catalog keeps the count with the offset it was counted to, and reads a grown file
       on from there (`catalog`, "The prompt's read").
-    * `start_hooks`: the hook records before the session's first turn, oldest first,
-      each `{time, event, label, outcome, text, text_bytes, truncated, unknown}` as a
-      window's hook row has them (`Catalog.start_hooks`). None for a Codex or an
-      OpenCode session, since hook records are read from Claude Code only, and when
-      the read failed.
+    * `start_hooks`: the opening hook records, in Codex's first turn through its
+      first model response,
+      oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+      unknown}` as a window's hook row has them (`Catalog.start_hooks`). None for an
+      OpenCode session, whose record marks no hook result, and when the read failed.
 
     None when the catalog holds no such main session."""
     cat = _catalog(cat)
@@ -1039,6 +1100,7 @@ __all__ = ["RECENT_ROWS", "DAY_ROWS", "FOUND_ROWS", "MORE_ROWS", "EARLIER_SESSIO
            "SUBAGENTS_MAX", "FACTS_MAX", "FIND_MIN", "claim", "fold_projects",
            "RECENT", "FOUND", "EARLIER", "UNDATED", "MAIN", "PROGRAM", "position",
            "parse_position", "local_day", "list_sessions", "newest_sessions",
-           "more_sessions", "list_work_dirs", "open_session", "name_sessions",
+           "more_sessions", "list_work_dirs", "list_projects", "projects_of",
+           "open_session", "name_sessions",
            "sessions_list", "sessions_more", "sessions_newest", "session_dirs",
            "session_opened", "session_facts"]

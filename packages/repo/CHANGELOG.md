@@ -2,6 +2,20 @@
 
 ## 0.1.3 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A refused commit's line says `repo:` once (`repo: demo/snap refused: pre-commit refused
+  by demo/gate: ...`); `Result.detail` no longer repeats the piece's `repo: ` lead.
+  `git-hooks list` heads an indexed repo it can't open with `gone` or `git can't read
+  it`, in place of `git unknown, none yet mode`.
+- During a replay, `repo/commit-proof` recognizes a matching line for the resolved tree;
+  other replay messages continue to pass, and every line it reads is dropped.
+- The commit-proof replay piece keeps a local record when amend or rebase preserves
+  the proved change, shared by all linked work trees.
+- New `moxi repo proof RANGE [PATH] [--json]` reports local proof for each commit and
+  prints the amend or interactive-rebase steps for an unproved commit.
+- Commits accepted by a matching line or repo's committer are added after commit to the
+  local proof record; a failed pending write refuses before the commit is made.
+
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git
   hooks` row, linking to the page at `project/<key>`. A refused commit is not counted
@@ -56,6 +70,10 @@
   not a UTC stamp. A refused pass's record no longer counts the passes: the spec's
   `refused_passes` does.
 
+- The doctor's `projects` row, `off` while projects is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "projects"` on it. The row
+  for a projects that is installed but broken carries none. Its words are unchanged.
+  repo needs moxi 0.1.10 or later.
 - Every setting carries page fields, which `moxi config repo show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, and
   words for each git hook mode. repo needs moxi 0.1.9 or later.
