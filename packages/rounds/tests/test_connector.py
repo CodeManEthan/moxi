@@ -388,7 +388,7 @@ def test_the_entry_is_named_for_rounds_and_declares_the_questions_section():
     assert entry.dist.name == "moxi-rounds"
     provider = entry.load()
     assert provider is connector.PROVIDER and isinstance(provider, API.Provider)
-    assert [tool.name for tool in provider.tools] == ["open_questions"]
+    assert [tool.name for tool in provider.tools] == ["open_questions", "answer"]
     section = provider.section
     assert (section.kind, section.title) == ("questions", "Questions and decisions for you")
     assert API.section_problem(section) is None
@@ -440,7 +440,7 @@ def test_with_only_interface_1_the_provider_gives_no_section_and_says_why():
     state, provider = connector.build(API, interface=1)
 
     assert provider.section is None
-    assert [tool.name for tool in provider.tools] == ["open_questions"]
+    assert [tool.name for tool in provider.tools] == ["open_questions", "answer"]
     [row] = state.status()
     assert row[:2] == ("questions", "warn") and "0.1.1" in row[2]
 

@@ -12,8 +12,9 @@
 //                               window at the same point, and the spark of each window's
 //                               cost to that point
 //
-//   section[data-group=looks]   what needs a look: a model with no price, with `Price it`
-//                               (button[data-act=price-it]) where the page offers acts
+//   section[data-group=looks]   what needs a look: the running sessions past their 2×
+//                               mark (`Compare them` for two), a model with no price and
+//                               `Price it` where the page offers acts
 //   section[data-group=buys]    what the rest of the window buys, `how this is worked out`
 //                               opening its working (ul[data-part=working])
 //   div[data-part=history-top]  over the daily chart: the dearest session since the
@@ -31,6 +32,7 @@ import type { TemplateResult } from "lit";
 import type { SwitchChange } from "/m/ui/client.js";
 
 import { addressPath, limitAddress, NOTHING_OPEN, sessionAddress, SESSIONS } from "./address-model.ts";
+import { compareAddress } from "./compare-model.ts";
 import type { Address } from "./address-model.ts";
 import { calendarChart, calendarTable } from "./calendar.ts";
 import { CALENDAR_LABEL } from "./calendar-model.ts";
@@ -39,7 +41,7 @@ import { CHART, TABLE } from "./chart-model.ts";
 import type { FillLine } from "./frame-model.ts";
 import { PRICE_IT } from "./price-form-model.ts";
 import {
-  ALL_SESSIONS, basisLabel, BUYS_LABEL, CHART_SHOWS, DEAREST_SESSION, DEAREST_WINDOW, DEFAULT_BASIS, EVEN_WORDS,
+  ALL_SESSIONS, basisLabel, BUYS_LABEL, CHART_SHOWS, COMPARE_THEM, DEAREST_SESSION, DEAREST_WINDOW, DEFAULT_BASIS, EVEN_WORDS,
   HOW_WORKED, NEEDS_LOOK, SPLIT_BY,
 } from "./overview-model.ts";
 import type {
@@ -250,14 +252,20 @@ export function costFigureView(cost: CostFigure, notWhole: (why: string | null) 
   </section>`;
 }
 
-/** What needs a look: each row's heavy start and the rest of its sentence, and `Price it`
- * on a model with no price where `priceIt` is given (the page offers acts). */
-export function looksView(looks: Look[], priceIt: ((model: string) => void) | null) {
+/** What needs a look: each row's heavy start and the rest of its sentence, and `Compare
+ * them` where a row pairs two sessions or `Price it` on an unpriced model. */
+export function looksView(looks: Look[], acts: OverviewActs, priceIt: ((model: string) => void) | null) {
+  const row = (look: Look) => {
+    const target = look.compare ? compareAddress({ a: look.compare[0], b: look.compare[1] }) : null;
+    return html`<p class="ov-look" data-look=${look.key}><b>${look.lead}</b>${look.rest}${target === null ? nothing
+      : html`<a class="ov-act" data-part="compare-them" href=${addressPath(target)}
+        @click=${(event: MouseEvent) => acts.follow(event, target)}>${COMPARE_THEM}</a>`}${
+      look.price == null || priceIt === null ? nothing : html`<button type="button" class="btn" data-act="price-it"
+        @click=${() => priceIt(look.price as string)}>${PRICE_IT}</button>`}</p>`;
+  };
   return html`<section class="grp" data-group="looks">
     <div class="gk">${NEEDS_LOOK}</div>
-    <div class="gl">${looks.map((look) => html`<p class="ov-look" data-look=${look.key}><b>${look.lead}</b>${look.rest}${
-      look.price === null || priceIt === null ? nothing : html`<button type="button" class="btn" data-act="price-it"
-        @click=${() => priceIt(look.price as string)}>${PRICE_IT}</button>`}</p>`)}</div>
+    <div class="gl">${looks.map(row)}</div>
   </section>`;
 }
 

@@ -133,10 +133,10 @@ answers, so nothing reaches the chat that its redaction didn't see in that final
 ### The read tools
 
 Four modules give read-only tools, each through its own `connector` and `secrets` extras
-(`moxi install memory --with connector,secrets`, and the same for sessions and notes;
-usage's `connector` extra brings its `secrets` extra, so `moxi install usage --with
-connector` is enough). Without secrets, `refresh_usage` still answers, with its session
-rows left out:
+(`moxi install memory --with connector,secrets`, and the same for notes; sessions' and
+usage's `connector` extras bring their `secrets` extras, so `moxi install sessions --with
+connector` and `moxi install usage --with connector` are enough). Without secrets,
+`refresh_usage` still answers, with its session rows left out:
 
 | tool | module | what it reaches |
 |---|---|---|
@@ -243,6 +243,20 @@ always allow. The connector can't tell who asked for a call or why. The required
 identifier chooses the folder and is recorded in the header, but remains the chat's own
 claim rather than proof of which app made the call.
 
+### answer
+
+rounds' `answer` is a tool that writes, served by default, and the read tools' rule
+that a tool writes nothing doesn't bind it either. It lets the chat record the user's
+answers to the items `open_questions` listed, with no agent between: picks, accepts,
+rejects, parks, unparks and dones land at once, and the user's words on a question mark
+it answered for an agent to word and record. An `answered-by` closing is the one kind
+the tool does not record: it is sent, quoted with the user's words, to the item's lead
+to record, the receipt says only whether those words were sent, and the item stays
+listed until the lead records it. So a chat steered by agent-written question text it
+read in `open_questions` can record the answers above on your behalf; what stands
+before a call is the app's prompt, unless you set `answer` to always allow. Listing
+`answer` in `tools.withheld` turns it off, and the door then serves it to no grant.
+
 ### What a chat can write, and what reaches later chats unasked
 
 Every write a chat can make, asked or not, with what stands before it
@@ -259,6 +273,12 @@ session without that session asking, each with what bounds it:
   handoffs an hour for the supplied identifier, whatever their title; each note at most
   about 15 KB, redacted, under that identifier's folder, never overwriting a file.
   Always allowing `handoff` opens only that write; it sends and shares nothing itself.
+- **Answers recorded through `answer`.** A chat can record picks, accepts, rejects,
+  parks, unparks and dones, and mark a question answered with the user's words, as
+  `answer` above says; an `answered-by` it sends to a lead records nothing until that
+  lead records it. Bounds: one entry per item and at most ten a call, the act engine's
+  own checks on every item, and redaction checked before anything is recorded. To take
+  the write away, withhold `answer` with `tools.withheld`.
 - **A loop that fills the bound.** A looping or hostile chat can file one identifier's
   hour of 90 itself; then every call under that identifier, your asks included, is
   refused while it keeps calling and for up to an hour after its last filed handoff.

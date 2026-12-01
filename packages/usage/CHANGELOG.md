@@ -2,9 +2,15 @@
 
 ## 0.2.2 (unreleased)
 
+- The page needs moxi-ui 0.2.9, the first whose meter draws several ticks and the first
+  with the kit's tabs, switch, popover and spark it is built from, so the `ui` extra asks
+  for moxi-ui 0.2.9 or later. An older meter drew no mark ticks on Sessions.
 - The dearest-sessions line and the page name session harnesses from the core harness
   table. The plan-limit lines keep their plan names.
 
+- Module interface 7 publishes `STATE_HOME_ENV` (`MOXI_USAGE_STATE_HOME`), the locator
+  that moves the index, readings, marks, worker-ceiling markers, stop latches and restart
+  point together while leaving usage's data and config roots shared.
 - Limit notices run every five minutes when `notices.enabled` is true. Each `[[notice]]`
   row announces a current window mark once per period or a used window's reset, through
   comms' teller under the reserved name `usage`; recipients may be named directly, be
@@ -98,6 +104,17 @@
   context to the cache again, at the 1-hour write price when more than half of the main
   file's cache writes were at the hour, else the 5-minute one, null with its reason when
   the model has no such price.
+- The page draws each session's own 1×, 1.5× and 2× restart marks: a tick at each on
+  Sessions' context bar with `past 2×` (the highest mark passed) beside it, a line at each
+  on a session's context curve with `passed 2×` where the context went over the highest,
+  and under the chart where its context ended against its restart point; Compare draws
+  both sides' marks and says which is past its 2× mark. Overview's `Needs a look` puts
+  first the sessions running now past their 2× mark, with `cold` and the resume cost
+  where cache says one went cold, and `Compare them` for two. A session whose restart
+  point gives no marks has none drawn.
+- `/api/sessions` rows sent and `/api/session` carry `marks`, the session's own restart
+  point's marks worked out from its main agent's requests in the index as
+  `/api/restart-point` works them out, with `marks_reason` when there are none.
 - `/api/sessions` finds sessions by `q` (a typed name, folder or project key, 2 to 200
   characters) and sorts by `context`, both over every session of the range. `since` and
   `until` take a time with its offset as well as a date. The sessions module is asked for
@@ -141,6 +158,10 @@
   percent wins only among readings observed within 15 minutes of the newest
   (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
   row stuck on its old number.
+- The doctor's `turns` row, `off` while turns is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "turns"` on it. Its words
+  are unchanged. usage needs moxi 0.1.10 or later.
+
 - The restart point is worked out live, in each session, from its own calls: the main
   session and each of its agents take S, P, g, w and r from their own requests as they
   come, g blending a shipped starting growth of 1,500 tokens (counted as 10 calls) with

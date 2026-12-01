@@ -339,8 +339,8 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
     assert marked("/api/restart-point", "redact") == {
         "reason", "marks[].reason"}
     assert marked("/api/sessions", "redact") == {"filters[].value", "index.note",
-                                                 "rows[].name"}
-    assert {"rows[].title", "ref.name"} <= marked("/api/session", "redact")
+                                                 "rows[].name", "rows[].marks_reason"}
+    assert {"rows[].title", "ref.name", "marks_reason"} <= marked("/api/session", "redact")
     assert marked("/api/window", "redact") == {"readings.last.session.name",
                                                "used.rows[].name"}
 
@@ -371,15 +371,17 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_6_and_no_other():
+def test_usage_offers_interfaces_1_to_7_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6}
-    for interface in (1, 2, 3, 4, 5, 6):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7}
+    for interface in (1, 2, 3, 4, 5, 6, 7):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=7).ok
+    assert not modules.load("usage", interface=8).ok
+    # what interface 7 adds is usage's state-root variable
+    assert api.STATE_HOME_ENV == "MOXI_USAGE_STATE_HOME"
     # what interface 6 adds is there to call: the room answer
     assert callable(api.room) and callable(api.rule) and callable(api.check_rule)
     assert api.windows("claude") == ("5h", "7d")
@@ -507,7 +509,8 @@ def test_sessions_send_the_top_by_cost_and_how_many_more(seeded):
     first = body["rows"][0]
     assert set(first) == {"harness", "session_id", "name", "folder", "started", "known",
                           "cwd", "project", "models", "first_ts", "last_ts", "turns",
-                          "subagent_share", "context", *ROW_KEYS}
+                          "subagent_share", "context", "marks", "marks_reason",
+                          *ROW_KEYS}
     s1 = next(row for row in body["rows"] if row["session_id"] == "s1")
     assert (s1["cwd"], s1["harness"]) == ("/w/app", "claude")
     assert s1["models"] == ["m-a", "m-b", "mystery-9"]
@@ -649,6 +652,7 @@ def test_a_file_with_no_session_id_is_a_row_with_a_null_id_and_no_context(many):
     assert [(row["harness"], row["cwd"], row["requests"]) for row in loose] == [
         ("claude", "/w/loose-a", 1), ("claude", "/w/loose-b", 1)]
     assert all(row["context"] is None for row in loose)
+    assert all(row["marks"] == [] and row["marks_reason"] is None for row in loose)
     assert not any("title" in row for row in body["rows"])
     # nothing reads such a row by an id: the report's own key for it finds no session
     assert get("/api/session", session="file:1")["context"] is None
@@ -1321,6 +1325,81 @@ def test_the_restart_point_says_why_there_is_none(priced_point):
     assert all(mark["tokens"] is None for mark in body["marks"])
 
 
+def test_each_session_row_sent_carries_the_marks_its_restart_point_gives(priced_point):
+    parent_and_fork()
+    body = get("/api/sessions", utc="true")
+    rows = {row["session_id"]: row for row in body["rows"]}
+    for sid in (PARENT, FORK):
+        point = get("/api/restart-point", harness="claude", session=sid)
+        assert rows[sid]["marks"] == [{"mark": mark["mark"], "tokens": mark["tokens"]}
+                                      for mark in point["marks"]]
+        assert [mark["mark"] for mark in rows[sid]["marks"]] == ["1x", "1.5x", "2x"]
+        assert rows[sid]["marks_reason"] is None
+        # one session's answer carries the marks its row does, whatever the range
+        one = get("/api/session", session=sid, harness="claude", until="2000-01-01")
+        assert (one["marks"], one["marks_reason"]) == (rows[sid]["marks"], None)
+        assert get("/api/session", session=sid)["marks"] == rows[sid]["marks"]
+
+
+def test_a_session_whose_point_gives_no_marks_carries_none_and_why(priced_point):
+    parent_and_fork()
+    unpriced = ClaudeTranscript(Path(sessions.root("claude")), session_id=FORK[:-2] + "ff")
+    unpriced.user("go")
+    unpriced.assistant("ok", usage=usage(input_tokens=1_000, cache_read=20_000),
+                       model="claude-unpriced-1")
+    unpriced.write()
+    index.pass_(projects=None, workers=1)
+    row = next(row for row in get("/api/sessions", utc="true")["rows"]
+               if row["session_id"] == unpriced.session_id)
+    point = get("/api/restart-point", harness="claude", session=unpriced.session_id)
+    assert row["marks"] == [] and row["marks_reason"] == point["reason"]
+    assert row["marks_reason"]
+    one = get("/api/session", session=unpriced.session_id, harness="claude")
+    assert (one["marks"], one["marks_reason"]) == ([], point["reason"])
+    # a session the index doesn't hold under the harness asked
+    assert get("/api/session", session=PARENT, harness="codex")["marks_reason"] == (
+        pagehandlers.NO_READER)
+    # no harness holds a session of that id: no marks and no reason
+    nobody = get("/api/session", session="nobody")
+    assert (nobody["marks"], nobody["marks_reason"]) == ([], None)
+
+
+def test_one_marks_read_is_made_per_row_sent(priced_point, monkeypatch):
+    parent_and_fork()
+    asked = []
+    real = reports._file_calls
+
+    def counted(conn, files, agent):
+        asked.append((list(files), agent))
+        return real(conn, files, agent)
+
+    monkeypatch.setattr(reports, "_file_calls", counted)
+    body = get("/api/sessions", utc="true", top="1", skip="1")
+    assert len(body["rows"]) == 1 and body["count"] == 2
+    assert len(asked) == 1 and asked[0][1] == "main"
+    asked.clear()
+    get("/api/sessions", utc="true", sort="context", top="1")
+    assert len(asked) == 1, "the context sort reads every context but only the marks sent"
+
+
+def test_the_files_table_is_read_once_for_every_row_sents_marks(priced_point, monkeypatch):
+    # Finding a session's main file works its session and agent out per file, so each
+    # read scans the files table; a page of 500 rows reads it once, not 500 times.
+    parent_and_fork()
+    asked = []
+    real = reports._reader_files
+
+    def counted(conn, keys, agent):
+        keys = list(keys)
+        asked.append((sorted(keys), agent))
+        return real(conn, keys, agent)
+
+    monkeypatch.setattr(reports, "_reader_files", counted)
+    body = get("/api/sessions", utc="true")
+    assert len(body["rows"]) == 2 and all(row["marks"] for row in body["rows"])
+    assert asked == [(sorted(("claude", row["session_id"]) for row in body["rows"]), "main")]
+
+
 def test_the_restart_point_needs_a_harness_and_a_session():
     for query in ({}, {"harness": "claude"}, {"session": PARENT},
                   {"harness": "nobody", "session": PARENT}):
@@ -1958,6 +2037,20 @@ def test_the_page_asks_for_sessions_names_through_interface_5():
     least = tuple(int(part) for part in floor.groups())
     assert least >= (0, 2, 8)
     assert tuple(int(part) for part in metadata.version("moxi-sessions").split(".")[:3]) >= least
+
+
+def test_the_ui_extra_asks_for_the_kit_the_page_draws_with():
+    # The page draws the context bar's several mark ticks with the kit's meter, and its
+    # strip, harness switch, popovers and sparklines with the kit's tabs, switch, popover and
+    # spark: 0.2.9 is the first moxi-ui with them all, and an older meter reads several
+    # ticks as no number.
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    [needed] = [line for line in project["optional-dependencies"]["ui"] if line.startswith("moxi-ui")]
+    floor = re.fullmatch(r"moxi-ui>=(\d+)\.(\d+)\.(\d+),<0\.3", needed)
+    assert floor is not None, needed
+    least = tuple(int(part) for part in floor.groups())
+    assert least >= (0, 2, 9)
+    assert tuple(int(part) for part in metadata.version("moxi-ui").split(".")[:3]) >= least
 
 
 def test_an_answer_of_200_rows_asks_the_sessions_module_once(monkeypatch, names):

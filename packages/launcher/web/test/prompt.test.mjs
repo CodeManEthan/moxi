@@ -317,12 +317,13 @@ test("a harness with no effort row never shows the third part", () => {
 
 test("the harnesses are drawn by their names, and one with no name as its value", () => {
   setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
-                    grok: "Grok Build", copilot: "Copilot CLI" });
+                    grok: "Grok Build", copilot: "Copilot CLI", antigravity: "Antigravity" });
   assert.equal(harnessName("claude"), "Claude Code");
   assert.equal(harnessName("codex"), "Codex");
   assert.equal(harnessName("opencode"), "OpenCode");
   assert.equal(harnessName("grok"), "Grok Build");
   assert.equal(harnessName("copilot"), "Copilot CLI");
+  assert.equal(harnessName("antigravity"), "Antigravity");
   assert.equal(harnessName("unlisted"), "unlisted");
   assert.equal(harnessName("other"), "other");
   assert.equal(harnessName("constructor"), "constructor");

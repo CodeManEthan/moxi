@@ -16,9 +16,9 @@
     GET  /api/sessions  tokens and cost by session, dearest first or by `sort` and
                         `order`, those `q` finds when it is given: the `top` after
                         `skip`, how many there are and how many come after, each with its
-                        context and what names it
-    GET  /api/session   one session by agent and model (`session=ID`), with its context
-                        and what names it
+                        context, its restart-point marks and what names it
+    GET  /api/session   one session by agent and model (`session=ID`), with its context,
+                        its restart-point marks and what names it
     GET  /api/projects  tokens and cost by project, or by `cwd` where there is none; by
                         `cwd` alone with `by=folder`; with the account's `home` folder
     GET  /api/models    tokens and cost by model, with where each price came from
@@ -218,6 +218,14 @@ RESUME = lb.Out("table", items={"dollars": _MAYBE_FLOAT, "write": _TEXT, "model"
 CONTEXT = lb.Out("table", nullable=True, items={"tokens": _INT, "window": _MAYBE_INT,
                                                 "resume": RESUME})
 
+#: A session's own restart-point marks, worked out live from its main reader's calls in
+#: the index as `/api/restart-point` works them out: each mark it gives, `mark` (`1x`,
+#: `1.5x`, `2x`, in that order) and `tokens`, the context size it sits at. The list is
+#: empty when the session's calls or the model table give none, and `marks_reason` beside
+#: it says why; `marks_reason` is null when the marks are given, and for a row with no
+#: session id, which has none.
+MARKS = lb.Out("list", items=lb.Out("table", items={"mark": _TEXT, "tokens": _INT}))
+
 #: What names one session, wherever an answer names one. `harness` and `session_id` are
 #: the index's, for the page's addresses and requests; a session is shown by `name`,
 #: `folder` and `started`, never by its id.
@@ -242,9 +250,9 @@ SESSION_REF = {
 }
 
 #: One session: what names it, its main file's `cwd` and project, its models, its first
-#: and last request in range, and its context. `session_id` is null for a file with no
-#: session id: no route reads such a row by id, so it has no session view, a null
-#: `context` and a null `known`. `turns` is how many distinct turns its main file's
+#: and last request in range, its context and its marks. `session_id` is null for a file
+#: with no session id: no route reads such a row by id, so it has no session view, a null
+#: `context`, no marks and a null `known`. `turns` is how many distinct turns its main file's
 #: requests carry, whatever the range, 0 when none carries a turn id;
 #: `subagent_share` the part of its cost in range its subagents ran up, 0 to 1, 0 when
 #: its cost is 0 and null when its cost or its subagents' is not known.
@@ -258,6 +266,8 @@ SESSION_ROW = {
     "turns": _INT,
     "subagent_share": _MAYBE_FLOAT,
     "context": CONTEXT,
+    "marks": MARKS,
+    "marks_reason": _MAYBE_SAYS,
     **ROW_SUMS,
 }
 #: `rows` is `[skip, skip + top)` of the sessions in order; `count` is all of them (all
@@ -276,8 +286,9 @@ AGENT_ROW = {
     **ROW_SUMS,
 }
 #: `ref` is what names the session, null when no `harness` was asked for and the index
-#: holds no one harness's session of that id.
-SESSION = _report(AGENT_ROW, context=CONTEXT,
+#: holds no one harness's session of that id; then `marks` is empty and `marks_reason`
+#: null too.
+SESSION = _report(AGENT_ROW, context=CONTEXT, marks=MARKS, marks_reason=_MAYBE_SAYS,
                   ref=lb.Out("table", nullable=True, items=SESSION_REF))
 
 #: One project key, or for files with none, one `cwd`; by folder, one `cwd` and no key.
@@ -786,7 +797,7 @@ PAGE = lb.Page(
 
 __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "FIND_MIN_CHARS", "GROUP", "HARNESSES", "INDEX",
-           "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MODELS", "MODEL_ROW",
+           "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MARKS", "MODELS", "MODEL_ROW",
            "MODEL_PRICE_BODY",
            "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "PERIODS", "PERIODS_MAX",
            "PER_PERCENT", "READINGS",

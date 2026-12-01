@@ -179,7 +179,8 @@ class Slot:
     window. `label` is the last launch's label while its run pane is there. `created`
     is None, and `launchable` False, for a session with no registry row. `crashed` is
     whether the last run was going when its tmux server went down (see `runs.crashed`);
-    it is read, never acted on, by slots.
+    it is read, never acted on, by slots. `home_runs_shell` says the one home pane is
+    running the shell it started with, or has died.
     """
 
     number: int
@@ -198,6 +199,7 @@ class Slot:
     last: Last | None
     created: float | None
     crashed: bool = False
+    home_runs_shell: bool = False
 
     def to_json(self) -> dict:
         return asdict(self)
