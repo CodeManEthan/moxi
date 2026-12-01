@@ -43,7 +43,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "finish": [{"do": "merge", "id": "merge"}],
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "keep_branch": False,
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
-        "generated_files": None, "batches_at_once": 1,
+        "generated_files": None, "batches_at_once": 1, "ci_server_error_minutes": 15,
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                        ".mypy_cache", "node_modules", "*.egg-info"]}
 
@@ -157,7 +157,8 @@ def test_two_tables_that_name_one_project_in_two_cases_are_refused():
 def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
     assert set(settings.ROUND_KEYS) | {
-        "check_on", "disposable", "director", "brief", "batches_at_once"} >= {
+        "check_on", "disposable", "director", "brief", "batches_at_once",
+        "ci_server_error_minutes"} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}
 

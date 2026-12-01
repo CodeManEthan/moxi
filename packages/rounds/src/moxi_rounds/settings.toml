@@ -136,6 +136,14 @@ read = "use"
 label = "Merge-queue batches that may run at once"
 line = "At least 1. At 1, batches run one at a time."
 
+[defaults.ci_server_error_minutes]
+type = "int"
+default = 15
+doc = "How long, in minutes, a merge queue's lander keeps reading a candidate's CI again while each read fails with a server error (an HTTP status of 500 to 599, or its name, in the read command's output) before it counts the failure and pauses the queue. Such reads are tried again with a growing wait between them and do not count toward the failed reads that pause the queue until this time has passed since the first of them. A whole number, at least 0. At 0, a server error counts at once, as any other failed read does."
+read = "use"
+label = "Minutes a lander waits out a CI server error"
+line = "At least 0. At 0, a server error counts as any other failed read."
+
 [defaults.brief]
 type = "list"
 items = "str"

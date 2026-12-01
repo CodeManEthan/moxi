@@ -35,6 +35,9 @@ pattern (`picks_in`); a pattern with no such line takes the picked packages. Any
 than 0, running past its limit, or printing anything else (an object missing a field,
 two `ids` objects with one `path`, a run read by its jobs with no `databaseId`, a pick
 job's log with no `picked:` line) is a failed read (`ReadFailed`), and nothing is read from it.
+A failed read whose command said a server error (`SERVER_ERROR`: an HTTP status of 500 to
+599, or a server error's name, anywhere in its error output) is marked `server_error`, so
+a reader may wait it out as a short-lived fault of the CI host.
 
 **The reading** (`reading`). A path's id is the `id` of the one `ids` object with that
 path; a path none names reads `absent`. Of the `status` objects whose
@@ -343,13 +346,24 @@ def now_of(found: Declared, values: Mapping[str, str]) -> Now:
 
 # -- the read ----------------------------------------------------------------------------
 
-class ReadFailed(Exception):
-    """A read of CI that gave nothing: `command` is the argv that failed, `why` says how."""
+#: The words a read command prints for a server error: an HTTP status of 500 to 599, as
+#: `HTTP 502` or `502 Bad Gateway`, or the name of one.
+SERVER_ERROR = re.compile(
+    r"\bHTTP(?:/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Server Error|Internal Server Error|Bad Gateway|"
+    r"Service Unavailable|Gateway Time-?out)\b|\b(?:Internal Server Error|Bad Gateway|"
+    r"Service Unavailable|Gateway Time-?out)\b", re.IGNORECASE)
 
-    def __init__(self, command: Sequence[str], why: str):
+
+class ReadFailed(Exception):
+    """A read of CI that gave nothing: `command` is the argv that failed, `why` says how.
+    `server_error` is whether `why` or `said`, the command's whole error output, names a
+    server error (`SERVER_ERROR`)."""
+
+    def __init__(self, command: Sequence[str], why: str, *, said: str = ""):
         super().__init__(f"{shlex.join(command)}: {why}")
         self.command = tuple(command)
         self.why = why
+        self.server_error = bool(SERVER_ERROR.search(why) or SERVER_ERROR.search(said))
 
 
 @dataclass(frozen=True)
@@ -376,9 +390,10 @@ def _output(argv: Sequence[str], *, cwd, timeout_s: float) -> bytes:
     except OSError as exc:
         raise ReadFailed(argv, f"could not be started: {exc}") from None
     if done.returncode != 0:
-        said = (done.stderr or b"").decode(errors="replace").strip().splitlines()
+        error = (done.stderr or b"").decode(errors="replace").strip()
+        said = error.splitlines()
         tail = f": {said[-1]}" if said else ""
-        raise ReadFailed(argv, f"exited {done.returncode}{tail}")
+        raise ReadFailed(argv, f"exited {done.returncode}{tail}", said=error)
     return done.stdout or b""
 
 
@@ -725,7 +740,7 @@ __all__ = ["READ", "LOCAL", "NONE", "STATUS", "IDS", "JOBS", "BRANCH", "STATUS_T
            "GREEN", "SKIPPED", "PENDING", "RED", "ABSENT", "Workflow", "Declared",
            "declared", "matches", "JOB", "PICK_LOG", "picks_in", "gh_repo",
            "ref_problem", "overlap_problem", "prefix_of", "ref_for", "RUN", "Now", "now_of",
-           "ReadFailed", "Reading", "run_of", "reading", "read", "read_runs", "run_jobs",
+           "ReadFailed", "SERVER_ERROR", "Reading", "run_of", "reading", "read", "read_runs", "run_jobs",
            "newest", "run_reach",
            "why_not", "met",
            "LOCAL_JOB", "candidate_why_not"]

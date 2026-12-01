@@ -2,6 +2,13 @@
 
 ## 0.1.6 (unreleased)
 
+- A lander no longer pauses its queue on a short CI host outage. A read of a candidate's
+  CI that fails with a server error (`HTTP 502` and the like) is read again after a
+  growing wait, up to four minutes, and does not count toward the five failed reads that
+  pause the queue, until `ci_server_error_minutes` (default 15, per project or in
+  `[defaults]`) have passed; then the queue pauses, saying the CI host kept answering
+  with a server error. A read that goes, at any word but red, now ends a run of failed
+  reads, so failures on either side of it are no longer counted as one run.
 - A plain check that waits locally now keeps polling every eligible lane it heads, so a
   lane that becomes free can take it. Per-lane stored ownership preserves queue order;
   `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary

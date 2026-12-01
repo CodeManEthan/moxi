@@ -62,6 +62,28 @@ def test_batches_at_once_is_a_whole_number_of_at_least_one(text, key, words):
     assert words in error.problem
 
 
+def test_ci_server_error_minutes_is_15_unless_a_project_or_the_defaults_say_otherwise(
+        write_config):
+    write_config('[defaults]\nci_server_error_minutes = 5\n\n'
+                 + project('ci_server_error_minutes = 0') + project("", "proj-b"))
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "ci_server_error_minutes") == 0
+    assert settings.build_setting(read, "proj-b", "ci_server_error_minutes") == 5
+    write_config("")
+    assert settings.build_setting(settings.load(), "proj-a",
+                                  "ci_server_error_minutes") == 15
+
+
+@pytest.mark.parametrize("text, key", [
+    ('[defaults]\nci_server_error_minutes = -1\n', "defaults.ci_server_error_minutes"),
+    (project('ci_server_error_minutes = -5'), "projects.proj-a.ci_server_error_minutes"),
+])
+def test_ci_server_error_minutes_is_a_whole_number_of_at_least_0(text, key):
+    error = refusal(text)
+    assert error.key == key
+    assert "whole number of at least 0" in error.problem
+
+
 def test_a_queue_project_whose_check_names_no_scoped_command_is_refused():
     error = refusal(project('land = "queue"\ncheck = { command = "make check" }'))
     assert error.key == "projects.proj-a.land"

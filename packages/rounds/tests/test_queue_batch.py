@@ -735,6 +735,103 @@ def test_a_failed_read_is_tried_again_and_pauses_the_queue_after_too_many(
     assert "no network" in queue().paused
 
 
+BAD_GATEWAY = ("exited 1: HTTP 502: Server Error (https://ci.example/runs/101/jobs)")
+
+
+def server_error(place, commit):
+    raise ci.ReadFailed(["gh", "run", "view", "101"], BAD_GATEWAY)
+
+
+def test_a_read_that_fails_with_a_server_error_is_waited_out_and_the_batch_lands(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass(0.0)
+    batch = queue().running()
+    reads = fake.read
+    fake.read = server_error
+    said = lander_pass(10.0)
+    assert any("server error" in line for line in said)
+    now = 10.0
+    for served in range(1, batching.READ_FAILS_MAX):
+        now += batching.server_wait_s(served)
+        lander_pass(now)
+    failed = [one for one in queue().running().runs if one.get("kind") == "read failed"]
+    assert len(failed) == batching.READ_FAILS_MAX and now < 15 * 60.0
+    assert queue().paused is None and queue().running().id == batch.id
+    fake.read = reads
+    lander_pass(now + batching.server_wait_s(batching.READ_FAILS_MAX))
+    assert repo.rev("main") == batch.candidate
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
+def test_a_server_error_read_again_before_its_wait_is_not_read(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass(0.0)
+    calls: list[str] = []
+
+    def counted(place, commit):
+        calls.append(commit)
+        server_error(place, commit)
+
+    fake.read = counted
+    lander_pass(100.0)
+    lander_pass(100.0 + batching.SERVER_WAIT_S - 1)
+    assert len(calls) == 1
+    lander_pass(100.0 + batching.SERVER_WAIT_S)
+    assert len(calls) == 2
+    lander_pass(100.0 + 2 * batching.SERVER_WAIT_S)
+    assert len(calls) == 2
+    assert batching.server_wait_s(9) == batching.SERVER_WAIT_MAX_S
+
+
+def test_a_server_error_that_lasts_past_its_minutes_pauses_the_queue_saying_so(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass(0.0)
+    fake.read = server_error
+    bound = 15 * 60.0
+    now = 1.0
+    lander_pass(now)
+    while now + batching.SERVER_WAIT_MAX_S < 1.0 + bound:
+        now += batching.SERVER_WAIT_MAX_S
+        lander_pass(now)
+        assert queue().paused is None
+    lander_pass(1.0 + bound)
+    assert "server error on every read for 15 minutes" in queue().paused
+    assert "502" in queue().paused
+
+
+def test_a_server_error_counts_at_once_where_its_minutes_are_0(
+        repo, ready, fake, lander_pass, configure):
+    configure('ci = { workflows = ["ci.yml"], local = "none" }\nci_server_error_minutes = 0')
+    ready()
+    lander_pass(0.0)
+    fake.read = server_error
+    for now in range(batching.READ_FAILS_MAX):
+        lander_pass(float(now))
+    assert "could not be read 5 times in a row" in queue().paused
+
+
+def test_a_read_that_goes_between_failed_reads_ends_their_run(
+        repo, ready, fake, lander_pass):
+    ready()
+    fake.word = ci.PENDING
+    lander_pass()
+    reads = fake.read
+
+    def fails(place, commit):
+        raise ci.ReadFailed(["gh", "run", "list"], "exited 1: no network")
+
+    for _ in range(3):
+        fake.read = fails
+        for _ in range(batching.READ_FAILS_MAX - 1):
+            lander_pass()
+        fake.read = reads
+        lander_pass()
+    assert queue().paused is None and queue().running() is not None
+
+
 # -- a run still running -----------------------------------------------------------------
 
 class Runs:

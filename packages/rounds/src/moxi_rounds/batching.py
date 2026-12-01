@@ -57,7 +57,13 @@ CI's own job limits end one. A cancelled run is rerun once; an absent one ends t
 so the next pass pushes it again under the next batch number. A second cancelled run,
 or a second absent one in a row, pauses the queue with that reason. A read that fails
 (`ci.ReadFailed`) is tried again at each pass, and the queue pauses once `READ_FAILS_MAX`
-fail in a row. A finish lock another holds is tried again at the next pass.
+count in a row. A read whose command said a server error (`ci.ReadFailed.server_error`)
+is waited out: it does not count, and CI is read again only after `SERVER_WAIT_S`,
+doubled at each further one up to `SERVER_WAIT_MAX_S`, until the project's
+`ci_server_error_minutes` have passed since the first of them; the next one then pauses
+the queue, saying the CI host kept answering with a server error. A read that goes, at
+any word but `red`, ends a run of failed reads. A finish lock another holds is tried
+again at the next pass.
 
 **Green: land** (`_land`), under the repo's finish lock, taken as `queue/<repo>` and
 the batch's id. Read again: the target is still at `M`; each member is still in this
@@ -259,10 +265,32 @@ NO_REF_WHY = "no ref"
 UNNEEDED_WHY = "no batch needs it"
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5
+#: The wait, in seconds, before a candidate's CI is read again after a read that failed
+#: with a server error; it doubles at each further one in a row, up to the second.
+SERVER_WAIT_S, SERVER_WAIT_MAX_S = 60.0, 240.0
+#: The field of a `read failed` event that marks a server error.
+SERVER = "server"
 #: The identity state comms reads for a name a running session holds.
 HELD = "held"
 #: The finish gates the landing re-read does not read.
 NOT_REREAD = (finish_gates.CHECKED, finish_gates.DRIFT, finish_gates.TARGET)
+
+
+def server_wait_s(served: int) -> float:
+    """The wait before CI is read again after `served` reads in a row that failed with a
+    server error: `SERVER_WAIT_S`, doubled for each one past the first, up to
+    `SERVER_WAIT_MAX_S`."""
+    return min(SERVER_WAIT_S * 2 ** max(served - 1, 0), SERVER_WAIT_MAX_S)
+
+
+def _failed_reads(runs: list[dict]) -> list[dict]:
+    """The `read failed` events at the end of a batch's `runs`, oldest first."""
+    found: list[dict] = []
+    for one in reversed(runs):
+        if one.get("kind") != READ_FAILED:
+            break
+        found.append(one)
+    return found[::-1]
 
 
 def place_of(settings, repo: str) -> Path:
@@ -331,6 +359,8 @@ class _Pass:
         self.ref_template = None if found is None else found.ref
         self.has_local = found is not None and found.local is not None
         self.batches_at_once = own.build_setting(settings, repo, "batches_at_once")
+        self.server_error_s = 60.0 * own.build_setting(settings, repo,
+                                                       "ci_server_error_minutes")
 
     # -- the pass ------------------------------------------------------------------------
 
@@ -754,13 +784,16 @@ class _Pass:
         if self.has_local and _newest(batch.runs, LOCAL) is None:
             if self.run_local(batch, str(batch.candidate)) is None:
                 return
+        if self.waiting_out(batch):
+            return
         try:
             read = self.ci.read(self.place, batch.candidate)
         except ci.ReadFailed as exc:
             self.read_failed(batch, exc)
             return
         last = next((one for one in reversed(batch.runs) if one.get("kind") == READ), None)
-        if _read_differs(last, read):
+        if _read_differs(last, read) or (_failed_reads(batch.runs)
+                                         and read.word != ci.RED):
             self.run_event(batch, READ, reading=read.word, runs=list(read.runs),
                            workflows=[dict(one) for one in read.workflows],
                            status_argv=list(read.status_argv),
@@ -840,18 +873,51 @@ class _Pass:
                      "still running; waiting for it to end")
 
     def read_failed(self, batch: queue_file.Batch, exc: ci.ReadFailed) -> None:
-        """Record a failed read of the batch's CI; the queue pauses once
-        `READ_FAILS_MAX` fail in a row."""
-        failed = 0
-        for one in reversed(batch.runs):
-            if one.get("kind") != READ_FAILED:
-                break
-            failed += 1
-        if failed + 1 >= READ_FAILS_MAX:
+        """Record a failed read of the batch's CI. One whose command said a server
+        error is waited out (`wait_out`) while the project's `ci_server_error_minutes`
+        is above 0. Any other counts, and the queue pauses once `READ_FAILS_MAX` count
+        in a row."""
+        failed = _failed_reads(batch.runs)
+        if exc.server_error and self.server_error_s > 0:
+            self.wait_out(batch, exc, [one for one in failed if one.get(SERVER)])
+            return
+        if sum(1 for one in failed if not one.get(SERVER)) + 1 >= READ_FAILS_MAX:
             self.pause(f"CI could not be read {READ_FAILS_MAX} times in a row: {exc}",
                        batch)
         else:
             self.run_event(batch, READ_FAILED, said=str(exc))
+
+    def wait_out(self, batch: queue_file.Batch, exc: ci.ReadFailed,
+                 served: list[dict]) -> None:
+        """Record a read that failed with a server error, `served` being the ones
+        before it in the same run of failed reads, uncounted, so CI is read again after
+        `server_wait_s`; once the first of them is `ci_server_error_minutes` old, pause
+        the queue instead, saying so."""
+        now = self.clock()
+        first = float(served[0].get("at_s") or now) if served else now
+        if now - first >= self.server_error_s:
+            self.pause(f"CI answered with a server error on every read for "
+                       f"{(now - first) / 60:.0f} minutes ({len(served) + 1} reads), "
+                       f"past the {self.server_error_s / 60:g} minutes "
+                       f"ci_server_error_minutes waits out: {exc}", batch)
+            return
+        self.run_event(batch, READ_FAILED, said=str(exc), at_s=now, **{SERVER: True})
+        if not served:
+            self.say(f"lander of {self.repo}: batch {batch.id}: CI answered with a server "
+                     f"error; reading it again with a growing wait, for up to "
+                     f"{self.server_error_s / 60:g} minutes before the queue pauses: {exc}")
+
+    def waiting_out(self, batch: queue_file.Batch) -> bool:
+        """Whether the batch's newest event is a read that failed with a server error
+        whose wait (`server_wait_s`) has not yet passed, so CI is not read this pass. The
+        wait ends early where `ci_server_error_minutes` end first."""
+        failed = _failed_reads(batch.runs)
+        if not failed or not failed[-1].get(SERVER):
+            return False
+        served = [one for one in failed if one.get(SERVER)]
+        due = min(float(served[-1].get("at_s") or 0) + server_wait_s(len(served)),
+                  float(served[0].get("at_s") or 0) + self.server_error_s)
+        return self.clock() < due
 
     def behind(self, batch: queue_file.Batch) -> bool:
         """Whether an older batch still runs, so this one may not land yet."""
@@ -2392,5 +2458,6 @@ class QueueGit(finishing.MergeGit):
 
 
 __all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
-           "READ_FAILS_MAX", "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
+           "READ_FAILS_MAX", "SERVER_WAIT_S", "SERVER_WAIT_MAX_S", "SERVER", "server_wait_s",
+           "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
            "step", "owed_heads", "main_owed", "QueueGit"]
