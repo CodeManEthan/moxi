@@ -192,7 +192,6 @@ def _token_in_doc(page, name: str) -> str:
 # --- 1. Shell document and client.js kit elements ----------------------------------------
 
 _JS_MOUNT_KIT = """async () => {
-  const client = await import("/m/ui/client.js");
   const panel = document.getElementById("moxi-panel");
   const wrap = document.createElement("div");
   wrap.id = "kit-surfaces";
@@ -345,8 +344,10 @@ _JS_MOUNT_KIT = """async () => {
   form.setError("bad", "must be a number");
   frame.show();
   pop.anchor = anchor;
+}"""
 
-  // Toast with an action button.
+_JS_SHOW_TOAST = """async () => {
+  const client = await import("/m/ui/client.js");
   window.__toastHandle = client.toast("Saved `item`.", { label: "Undo", run: () => {} });
 }"""
 
@@ -371,7 +372,10 @@ _JS_OPEN_CONFIRM = """() => {
 
 @pytest.mark.parametrize(("theme", "mode", "colour_set"), SETS)
 def test_shell_and_kit_elements_borders(ui_page, theme, mode, colour_set):
+    ui_page.clock.install()
     ui_page.evaluate(_JS_MOUNT_KIT)
+    # Move past one toast lifetime; each width must create the toast it reads.
+    ui_page.clock.fast_forward(6_100)
     # Unhide shell's band and message bands to inspect their edges.
     ui_page.evaluate("""() => {
       for (const id of ["moxi-pages", "moxi-notice", "moxi-status", "moxi-band"]) {
@@ -499,9 +503,11 @@ def test_shell_and_kit_elements_borders(ui_page, theme, mode, colour_set):
         _assert_edges(ui_page.locator("#kit-rail"), {}, label=f"rail {tag}")
 
         # Toast (<moxi-ui-toasts>).
+        ui_page.evaluate(_JS_SHOW_TOAST)
         toast_el = ui_page.locator("moxi-ui-toasts .toast")
         _assert_edges(toast_el, _all_sides("border"), label=f"toast {tag}")
         _assert_edges(toast_el.locator("button"), {}, label=f"toast button {tag}")
+        ui_page.evaluate("() => window.__toastHandle.close()")
 
         # Reading frame (<moxi-ui-frame>).
         pane = ui_page.locator("#kit-frame").locator(".pane")
