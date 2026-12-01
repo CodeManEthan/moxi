@@ -189,14 +189,29 @@ def test_a_terminal_launch_whose_harness_is_missing_writes_nothing(tmp_path, wor
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """exec stood in for: records what it was handed, and the row as it was then."""
+    """Record the process invocation and launch row without starting the harness."""
     seen = []
 
     def execve(command, argv, env):
         seen.append({"command": command, "argv": argv, "env": env, "cwd": os.getcwd(),
                      "row": row(env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"})
 
+    class Child:
+        pid = os.getpid()
+
+        def __init__(self, argv, env, cwd):
+            self.argv = argv
+            self.env = env
+            self.cwd = cwd
+
+        def wait(self):
+            seen.append({"command": self.argv[0], "argv": self.argv, "env": self.env,
+                         "cwd": self.cwd,
+                         "row": row(self.env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"})
+            return 0
+
     monkeypatch.setattr(targets, "_execve", execve)
+    monkeypatch.setattr(targets, "_popen", Child)
     here = os.getcwd()
     yield seen
     os.chdir(here)

@@ -49,13 +49,27 @@ def work(tmp_path) -> Path:
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """exec stood in for: records what it was handed."""
+    """Record the process invocation without starting the harness."""
     seen = []
 
     def execve(command, argv, env):
         seen.append({"command": command, "argv": argv, "env": env, "cwd": os.getcwd()})
 
+    class Child:
+        pid = os.getpid()
+
+        def __init__(self, argv, env, cwd):
+            self.argv = argv
+            self.env = env
+            self.cwd = cwd
+
+        def wait(self):
+            seen.append({"command": self.argv[0], "argv": self.argv, "env": self.env,
+                         "cwd": self.cwd})
+            return 0
+
     monkeypatch.setattr(targets, "_execve", execve)
+    monkeypatch.setattr(targets, "_popen", Child)
     here = os.getcwd()
     yield seen
     os.chdir(here)
