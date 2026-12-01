@@ -592,6 +592,103 @@ def test_tie_ends_its_child_when_the_caller_is_killed(tmp_path):
             middle.wait()
 
 
+# -- Handle ----------------------------------------------------------------------------------
+
+def test_handle_waits_and_reports_the_end_of_a_real_child(tmp_path):
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        with proc.Handle.open(child.pid, ident.started) as handle:
+            if sys.platform != "win32":
+                assert handle.fileno() >= 0
+            assert not handle.ended()
+            assert not handle.wait(0.2)
+            child.terminate()
+            assert handle.wait(30)
+            assert handle.ended()
+        child.wait(timeout=30)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+@POSIX
+def test_handle_end_kills_a_child_that_ignores_sigterm_after_the_grace(tmp_path):
+    stubborn = """
+        import signal, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("ready", flush=True)
+        time.sleep(60)
+    """
+    child = subprocess.Popen([PY, script(tmp_path, "stubborn.py", stubborn)],
+                             stdout=subprocess.PIPE)
+    assert child.stdout.readline() == b"ready\n"
+    handle = proc.Handle.open(child.pid, proc.identity(child.pid).started)
+    start = time.monotonic()
+    handle.end(grace_s=0.5)
+    assert child.wait(timeout=30) == -9
+    assert time.monotonic() - start >= 0.4
+    assert handle.ended()
+    handle.close()
+    child.stdout.close()
+
+
+def test_handle_refuses_a_wrong_start_time_and_a_missing_pid():
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        with pytest.raises(ProcessLookupError):
+            proc.Handle.open(child.pid, ident.started - 10)
+        with pytest.raises(OSError):
+            proc.Handle.open(2 ** 22 + 12345, 0.0)
+    finally:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
+def test_handle_on_windows_waits_ends_and_has_no_fileno():
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    handle = proc.Handle.open(child.pid, proc.identity(child.pid).started)
+    assert not handle.ended()
+    with pytest.raises(OSError):
+        handle.fileno()
+    handle.end(grace_s=0.1)
+    child.wait(timeout=30)
+    assert handle.ended()
+    handle.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS kqueue is not inherited across fork")
+def test_handle_taken_after_fork_on_macos_waits_on_the_process():
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    ident = proc.identity(child.pid)
+    read_end, write_end = os.pipe()
+    forked = os.fork()
+    if forked == 0:  # the waiting process: the handle is taken here, after the fork
+        try:
+            os.close(read_end)
+            with proc.Handle.open(child.pid, ident.started) as handle:
+                os.write(write_end, b"ready")
+                os.close(write_end)
+                os._exit(0 if handle.wait(30) and handle.ended() else 1)
+        except BaseException:
+            os._exit(2)
+    os.close(write_end)
+    try:
+        assert os.read(read_end, 5) == b"ready"
+        child.terminate()
+        _, status, _ = os.waitpid(forked, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+        child.wait(timeout=30)
+    finally:
+        os.close(read_end)
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
 def test_tie_on_windows_ends_its_child_on_close():
     child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])

@@ -5,6 +5,8 @@
   or written to a file, and on timeout the whole tree it started is killed, not only the
   first process. A caller may tag the run, hear its first process once it starts, and
   have everything the run started ended on every end, not only a timeout.
+- `Handle` names one process by a system handle taken on it, so a reused pid can
+  never stand in for it: it waits on the process, says whether it has ended, and ends it.
 - `tie` ties a child the caller started itself to the caller's life, with the same
   watchdog (POSIX) or kill-on-close job (Windows) `spawn(lifeline="watch")` uses.
 - `spawn` starts a long-lived child that cannot outlive its parent: it holds a lifeline,
@@ -460,6 +462,185 @@ def tie(proc: subprocess.Popen):
     proc.lifeline = watchdog.stdin
     proc.watchdog = watchdog
     return watchdog.stdin
+
+
+class Handle:
+    """A handle on one process, taken in the process that waits on it.
+
+    `Handle.open(pid, started)` takes the system's handle first, then reads the
+    process's start time with `identity` and raises `ProcessLookupError` when it
+    is not `started`, so a pid the system has given to another process since
+    never stands in for the process named. Linux holds a pidfd, macOS a kqueue
+    watching the pid for its exit, and Windows a process handle. A handle is a
+    context manager, and `close()` lets go of it.
+    """
+
+    def __init__(self, pid: int, started: float, *, fd: int | None = None,
+                 kqueue=None, win_handle: int | None = None):
+        self.pid = pid
+        self.started = started
+        self._fd = fd
+        self._kqueue = kqueue
+        self._win_handle = win_handle
+        self._closed = False
+        self._ended = False
+
+    @classmethod
+    def open(cls, pid: int, started: float | ProcId) -> Handle:
+        """Take a handle on process `pid` and check that it started at `started`.
+
+        `started` is a start time as `identity` reads it (a `ProcId` is taken for
+        its start time). Raises `ProcessLookupError` when no process `pid` that
+        started then is there, and `OSError` when the system gives no handle.
+        """
+        if isinstance(started, ProcId):
+            started = started.started
+        if not _a_pid(pid):
+            raise ProcessLookupError(f"no process {pid!r}")
+        fd, kqueue, win_handle = None, None, None
+        if _WINDOWS:
+            from . import _win
+
+            win_handle = _win.process_handle(pid)
+        elif sys.platform.startswith("linux"):
+            fd = os.pidfd_open(pid)
+        elif sys.platform == "darwin":
+            import select
+
+            if not hasattr(select, "kqueue"):
+                raise OSError("no process handle on this system")
+            kqueue = select.kqueue()
+            try:
+                event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                                      flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)
+                kqueue.control([event], 0, 0)
+            except BaseException:
+                kqueue.close()
+                raise
+        else:
+            raise OSError(f"no process handle on {sys.platform}")
+        handle = cls(pid, float(started), fd=fd, kqueue=kqueue, win_handle=win_handle)
+        found = identity(pid)
+        if found is None or abs(found.started - handle.started) >= _START_TOLERANCE:
+            handle.close()
+            raise ProcessLookupError(
+                f"process {pid} did not start at {handle.started}")
+        return handle
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise ValueError("the handle is closed")
+
+    def wait(self, timeout_s: float | None = None) -> bool:
+        """Whether the process ended within `timeout_s` seconds (None: as long as
+        it takes). Once it has ended, later calls answer True at once."""
+        self._check_open()
+        if self._ended:
+            return True
+        if timeout_s is not None and timeout_s < 0:
+            timeout_s = 0.0
+        if self._win_handle is not None:
+            from . import _win
+
+            timeout_ms = _win._INFINITE if timeout_s is None else int(timeout_s * 1000)
+            self._ended = _win.wait_process(self._win_handle, timeout_ms)
+        elif self._kqueue is not None:
+            events = self._kqueue.control(None, 1, timeout_s)
+            self._ended = bool(events) or not alive(ProcId(self.pid, self.started))
+        else:
+            import select
+
+            poller = select.poll()
+            poller.register(self._fd, select.POLLIN)
+            try:
+                self._ended = bool(poller.poll(
+                    None if timeout_s is None else int(timeout_s * 1000)))
+            finally:
+                poller.unregister(self._fd)
+        return self._ended
+
+    def ended(self) -> bool:
+        """Whether the process has ended, without waiting."""
+        return self.wait(0)
+
+    def end(self, grace_s: float = KILL_GRACE) -> None:
+        """End the process: SIGTERM, then SIGKILL after `grace_s` on POSIX, and
+        `TerminateProcess` on Windows. A process that has ended is left alone.
+        On macOS the start time is read again before each signal, since there
+        the signal goes by pid."""
+        self._check_open()
+        if self.ended():
+            return
+        if self._win_handle is not None:
+            from . import _win
+
+            _win.terminate_process(self._win_handle)
+            self.wait(KILL_GRACE)
+            return
+        import signal
+
+        self._signal(signal.SIGTERM)
+        if self.wait(grace_s):
+            return
+        self._signal(signal.SIGKILL)
+        self.wait(5.0)
+
+    def _signal(self, signum: int) -> None:
+        import signal
+
+        try:
+            if self._kqueue is not None:
+                found = identity(self.pid)
+                if found is None or abs(found.started - self.started) >= _START_TOLERANCE:
+                    self._ended = True
+                    return
+                os.kill(self.pid, signum)
+            else:
+                signal.pidfd_send_signal(self._fd, signum)
+        except ProcessLookupError:
+            self._ended = True
+
+    def fileno(self) -> int:
+        """The descriptor of the handle, where the system has one (Linux and
+        macOS). Windows raises `OSError`: its handle is no descriptor."""
+        self._check_open()
+        if self._kqueue is not None:
+            return self._kqueue.fileno()
+        if self._fd is not None:
+            return self._fd
+        raise OSError("a Windows process handle has no file descriptor")
+
+    def close(self) -> None:
+        """Let go of the handle. The process named is not ended."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._kqueue is not None:
+            self._kqueue.close()
+            self._kqueue = None
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+        if self._win_handle is not None:
+            from . import _win
+
+            _win.close_handle(self._win_handle)
+            self._win_handle = None
+
+    def __enter__(self) -> Handle:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - nothing can be done about it at collection
+            pass
 
 
 def _command(argv: Argv, windows_command: str | None):
@@ -1364,6 +1545,6 @@ def _pairs(entries) -> dict[str, str]:
     return env
 
 
-__all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "tie", "exec_env",
-           "lifeline", "lifeline_kind", "identity", "alive", "process_env", "cmdline", "status",
-           "parent"]
+__all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "tie", "Handle",
+           "exec_env", "lifeline", "lifeline_kind", "identity", "alive", "process_env", "cmdline",
+           "status", "parent"]

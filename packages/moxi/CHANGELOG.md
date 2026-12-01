@@ -12,6 +12,12 @@
   closing it or the caller ending ends the child and, on POSIX, the descendants the
   watchdog has seen (SIGTERM, then SIGKILL two seconds later), without changing the
   child's group or session; on Windows the child is in a kill-on-close Job Object.
+- New `moxi.proc.Handle`: a handle on one process that a reused pid cannot stand in
+  for. `Handle.open(pid, started)` takes the system handle first (a pidfd on Linux,
+  a kqueue watching for the exit on macOS, a process handle on Windows), then checks
+  the start time it reads against `started` and refuses a process that started at
+  another time. `wait(timeout_s)`, `ended()`, `end(grace_s)`, `fileno()` where the
+  system has one, `close()` and a context manager.
 
 - One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
   variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for

@@ -20,6 +20,8 @@ calls it needs when first called, so importing this module costs nothing anywher
 - `Job` is a Job Object: the processes put in it can be ended together, and, made with
   `kill_on_close=True`, they end when the job's last handle closes, which happens when
   the process holding it dies.
+- `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
+  and `close_handle(handle)` open, wait on, end and close one process's handle.
 """
 
 from __future__ import annotations
@@ -48,6 +50,12 @@ _ACCESS_DENIED_ACE_TYPE = 1
 _INHERIT_ONLY_ACE = 0x08
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+_WAIT_OBJECT_0 = 0
+_WAIT_TIMEOUT = 0x102
+_WAIT_FAILED = 0xFFFFFFFF
+_INFINITE = 0xFFFFFFFF
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800
@@ -129,6 +137,8 @@ def _bind():
     api.CreateFileW = bind(kernel32, "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD,
                            ctypes.POINTER(SECURITY_ATTRIBUTES), w.DWORD, w.DWORD, w.HANDLE)
     api.OpenProcess = bind(kernel32, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+    api.WaitForSingleObject = bind(kernel32, "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+    api.TerminateProcess = bind(kernel32, "TerminateProcess", w.BOOL, w.HANDLE, w.UINT)
     api.CreateJobObjectW = bind(kernel32, "CreateJobObjectW", w.HANDLE, void_pointer, w.LPCWSTR)
     api.SetInformationJobObject = bind(kernel32, "SetInformationJobObject", w.BOOL,
                                        w.HANDLE, ctypes.c_int, void_pointer, w.DWORD)
@@ -581,6 +591,41 @@ def _only_user(path: Path, user: _Sid) -> bool:
         return allowed > 0
     finally:
         read.free()
+
+
+# -- one process's handle -----------------------------------------------------------------
+
+def process_handle(pid: int) -> int:
+    """A handle on process `pid` that can wait on it, end it and read it."""
+    api = _bind()
+    handle = api.OpenProcess(
+        _SYNCHRONIZE | _PROCESS_TERMINATE | _PROCESS_QUERY_LIMITED_INFORMATION,
+        False, pid)  # noqa: FBT003 -- Win32 API arguments are positional
+    if not handle:
+        raise _error(f"opening process {pid}")
+    return int(handle)
+
+
+def wait_process(handle: int, timeout_ms: int) -> bool:
+    """Whether process `handle` ended within `timeout_ms` milliseconds."""
+    api = _bind()
+    result = api.WaitForSingleObject(handle, timeout_ms)
+    if result == _WAIT_OBJECT_0:
+        return True
+    if result == _WAIT_TIMEOUT:
+        return False
+    raise _error("WaitForSingleObject")
+
+
+def terminate_process(handle: int) -> None:
+    """End the process `handle` names, with exit code 1."""
+    if not _bind().TerminateProcess(handle, 1):
+        raise _error("TerminateProcess")
+
+
+def close_handle(handle: int) -> None:
+    """Close `handle`."""
+    _bind().CloseHandle(handle)
 
 
 # -- Job Objects --------------------------------------------------------------------------
