@@ -35,7 +35,7 @@ comms = ["moxi-comms>=0.3,<0.4"]
 projects = ["moxi-projects>=0.1,<0.2"]
 # The tmux slot target, and the startup screens answered there.
 slots = ["moxi-slots>=0.1.2,<0.2"]
-# The browser UI shell: with it, the launcher's page shows there.
+# The browser UI shell: with it, the launcher's pieces show on Home.
 ui = ["moxi-ui>=0.2.9,<0.3"]
 # notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use;
 # the inbox row, a launch in a new inbox one-off, and the place menu's inbox and Topics.
@@ -112,7 +112,7 @@ moxi-launcher-job = "moxi_launcher.job:main"
 moxi-launcher-queue = "moxi_launcher.tick:main"
 
 [dependency-groups]
-# moxi-ui's pytest plugin runs the launcher's page in a real shell; its testing extra brings
+# moxi-ui's pytest plugin runs the launcher's components in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too.
 dev = ["pytest", "moxi-dev", "moxi-ui[testing]", "playwright>=1.56,<2"]
 

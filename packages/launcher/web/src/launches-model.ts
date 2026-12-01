@@ -1,8 +1,7 @@
 // What Home's Launches row says of the launch log, worked out with no DOM so the Node tests
 // can drive it. launches.ts draws it.
 //
-// Its facts come from `launchesView`, the model the launcher's page draws its Launches part
-// from, so Home shows every fact of a launch that part shows: the launch state (with
+// Its facts come from `launchesView` in `panel.ts`: the launch state (with
 // `(stale)` for one not yet started; one that started says `running` or `ended`), the
 // failure reason, the folder, the request id, where it ran and its comms name, and for a
 // live launch the session's state cell. An ended launch whose joined `/api/sessions` entry

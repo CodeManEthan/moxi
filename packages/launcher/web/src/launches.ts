@@ -9,19 +9,18 @@
 // in the problem colour. A click opens a launch: where it ran and its comms name, its
 // folder, `launch <request id>`, `Resume` on an ended launch that can be resumed (opening
 // Home's box on that session without launching anything itself), its reason, and for a live
-// launch the `state` component, red when the session needs a look, as the launcher's page
-// draws them. `All launches` shows every launch read and reads the next older page of the
-// log in place.
+// launch the `state` component, red when the session needs a look. `All launches` shows
+// every launch read and reads the next older page of the log in place.
 //
 // Each launch has an address on Home, `#launch-<request id>`: the address the document
 // opens with, or a later change of its hash, opens that launch's row and brings it into
 // view. A launch not among the rows read is read by its id and shown under them.
 //
 // It reads `/api/launches`, `/api/state` and `/api/sessions` each time it is connected and
-// each time the document is shown again, then follows the topics `launches` and `sessions`,
-// as the launcher's page does. Each `/api/launches` page pairs with `/api/sessions` on the
-// same `before`, and an addressed launch reads `/api/sessions?request=<id>`, joined by
-// `request_id`; `/api/sessions` is read again when a row turns `running` to `ended` and
+// each time the document is shown again, then follows the topics `launches` and `sessions`.
+// Each `/api/launches` page pairs with `/api/sessions` on the same `before`, and an
+// addressed launch reads `/api/sessions?request=<id>`, joined by `request_id`;
+// `/api/sessions` is read again when a row turns `running` to `ended` and
 // when `launches` brings a launch the list did not hold. A failed `/api/sessions` read
 // draws no `Resume` and no error. A `launches` value that leaves out a row shown now is
 // read again from the route instead. What it read before stays drawn while it reads again,

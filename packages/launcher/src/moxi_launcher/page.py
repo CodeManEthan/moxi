@@ -72,13 +72,13 @@ carry no recorded value and no brief. `/api/running` is the gateway's, so the ph
 can read it: it sends no path (a launch's folder goes as its last segment, a name) and
 marks the text of a session's latest message `redact`.
 
-The page's assets are what the repository's web build writes from `packages/launcher/web/`
-into this package's `web/` folder: the panel and the four components the announcement
-declares (`page.js`, `prompt.js`, `running.js`, `sessions.js`, `state.js`), committed
-with their sources.
+The page server's assets are what the repository's web build writes from
+`packages/launcher/web/` into this package's `web/` folder: the script of each component
+the announcement declares, committed with their sources. The launcher has no panel of its
+own: its components are placed on Home and on other modules' pages.
 
-The browser UI shell starts the page server on the first request for the launcher's page,
-and loopback stops it when it has been idle. Only that server and loopback's export command
+The browser UI shell starts the page server on the first request for one of the launcher's
+scripts or routes, and loopback stops it when it has been idle. Only that server and loopback's export command
 import this module, each in a process of its own: nothing in the launcher's announcement,
 API, CLI or console scripts does. The launcher's distribution doesn't require ui, which
 comes with the `ui` extra, so this module reaches loopback, ui's page-server base, only

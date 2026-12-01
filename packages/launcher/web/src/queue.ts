@@ -1,4 +1,4 @@
-// The run queue on Home and on the launcher's page. It reads `/api/queue`, follows the
+// The run queue, a block the modules view places. It reads `/api/queue`, follows the
 // `queue` topic, and shows command jobs with `command` where an agent job shows its
 // harness. A command's first three argv words follow that label.
 

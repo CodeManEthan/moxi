@@ -1,5 +1,6 @@
-// What the launcher's panel sends and what it shows, worked out with no DOM so the Node
-// tests can drive it. page.ts draws it.
+// What a launch form sends and what the launcher's views show of presets, launches and
+// past sessions, worked out with no DOM so the Node tests can drive it. Home's box, its
+// preset sheet, its Launches list and the Projects page's facts draw from it.
 //
 // The launch form is the UI shell's one form renderer over `/api/catalog`, filled from
 // `/api/form`: each field shows the value the shipped defaults, the user's `[defaults]` and
