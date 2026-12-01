@@ -731,16 +731,26 @@ Around them, by time:
   newest per round open with rounds' own `round` block; and each open question asked in the
   span, rounds' `answers` block, at every level.
 - Background (sessions): each subagent's start and, where the harness records it, its
-  end, opening its transcript.
+  end, opening its transcript. And each background shell of a Claude Code or Codex session
+  or its subagents, from `/api/shells`: its start, `Shell started · Run tests` (its
+  description, else its command's first line), and its end where one is recorded, `Shell
+  finished · exit 0 · ran 3m 12s`, `Shell failed · exit 1`, `Shell stopped` or `Shell
+  ended`. At minimal a shell is one line, `Shell · Run tests · exit 0`, on its end where it
+  has one, else on its start. A card shows the command and opens the shell in the pane.
 
 While a turn is open (turns), the thread ends with `builder-1@atlas is working…`. A new
 item is tinted for a moment, except under reduced motion.
 
 At the desk, the dock follows the thread and stays at the foot of the screen: `Answer its
 questions` with rounds' `answers` block for the name's open questions in each span (folded
-at first at 720 px and narrower), the agents turns says are busy, and, only while the name
-is still bound to this session, comms' `send` block written to it. Each piece is drawn only
-where its module offers it.
+at first at 720 px and narrower), the agents turns says are busy and the shells that are
+running, and, only while the name is still bound to this session, comms' `send` block
+written to it. Each piece is drawn only where its module offers it.
+
+A shell with no end recorded is not taken to be running: it may have died with its
+session. It reads running only while turns lists the session, and on Codex only while
+turns' agent list for the session was read whole and names the shell. Otherwise its start
+stands alone. Without turns (today every Windows and macOS system) no shell reads running.
 
 The page has a reading pane, ui's, 540 px wide at the right at the desk, with the thread
 beside it, and the whole screen at 720 px and under, with a back link named for the session.
@@ -752,6 +762,16 @@ doesn't close it, since opening replaces the address. A Codex or OpenCode subage
 its own page from its card and the subagents list; from the dock it opens in the pane with
 `Open its page`. While the pane is open the `Running` column gives way to the `Session`
 picker.
+
+A background shell opens in the pane too, from its chip in the dock or `Show its output`
+on its card: the command whole as sessions keeps it, its description, folder, start and
+end, exit and state, and the last of its output in a fixed-width block, with the
+terminal's escapes and control characters (but line breaks and tabs) taken out and each
+line shown as it reads after its last carriage return; `last 4 KB` beside it when that is
+not the whole output. For a running Codex shell, turns' live tail (`/m/turns/api/shells`)
+stands in for sessions' when it was written later. While the pane is open on a running
+shell and the tab is shown, the shell's reads are made every 2 seconds. The pane stops
+nothing.
 
 At the desk, with launcher, comms and rounds installed and rounds offering its `answers`
 block, `Questions 3` at the right of the first line counts the questions open in every
@@ -766,9 +786,9 @@ raises none, and neither does a session whose last read failed.
 Everything is read when the page opens, on `Refresh`, when its tab is shown again and
 every 30 seconds while it is shown. Between those, launcher's and cache's topics bring
 their facts; a turn starting or ending on turns' topic reads the turns, the header, and
-comms' mail and senders again; a change on comms' roster to the name's row reads the names
-again, and to the mail waiting for it, the mail and senders; and rounds' topic reads rounds
-again. A module not installed is not read, and its pieces are not drawn, with no gap; a read
+comms' mail and senders again, and the shells, as does a change to the shells turns lists
+for the session; a change on comms' roster to the name's row reads the names again, and to
+the mail waiting for it, the mail and senders; and rounds' topic reads rounds again. A module not installed is not read, and its pieces are not drawn, with no gap; a read
 that fails leaves out only its own pieces.
 
 Where the turns reach a Claude Code session's start, the line there reads `Started today
