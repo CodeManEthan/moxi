@@ -697,6 +697,28 @@ def test_tie_on_windows_ends_its_child_on_close():
     child.wait(timeout=30)
 
 
+@pytest.mark.parametrize("ended_meanwhile", [True, False])
+def test_handle_end_on_windows_answers_a_refused_terminate_by_whether_it_ended(
+        monkeypatch, ended_meanwhile):
+    from moxi import _win
+
+    def refuse(handle):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(_win, "terminate_process", refuse)
+    monkeypatch.setattr(_win, "close_handle", lambda handle: None)
+    handle = proc.Handle(1, 0.0, win_handle=7)
+    monkeypatch.setattr(handle, "ended", lambda: False)
+    monkeypatch.setattr(_win, "wait_process", lambda handle, timeout_ms: ended_meanwhile)
+    if ended_meanwhile:
+        handle.end()
+        assert handle._ended
+    else:
+        with pytest.raises(PermissionError):
+            handle.end()
+    handle.close()
+
+
 @POSIX
 def test_the_watchdog_refuses_bad_arguments(capsys):
     assert _watch.main([]) == 2

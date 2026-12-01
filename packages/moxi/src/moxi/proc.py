@@ -574,7 +574,14 @@ class Handle:
         if self._win_handle is not None:
             from . import _win
 
-            _win.terminate_process(self._win_handle)
+            try:
+                _win.terminate_process(self._win_handle)
+            except OSError:
+                # It may have ended between the look above and the call, and Windows
+                # refuses to end a process that has ended.
+                if not self.wait(0):
+                    raise
+                return
             self.wait(KILL_GRACE)
             return
         import signal
