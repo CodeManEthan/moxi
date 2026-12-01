@@ -8496,6 +8496,7 @@ sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"changed_shown", "name", "folder"],	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"changed_shown", "folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	newest, _ = fake_newest([{**ROW, "name": "deploy this", "folder": None}])	keep	folder	folder
+machines	packages/machines/src/moxi_machines/cli.py	NAME_METAVAR = "NAME"	keep	NAME	NAME
 memory	packages/memory/src/moxi_memory/ingest.py	source is gone (its file no longer exists, or `find` no longer names it), and	keep	find	find
 notes	packages/notes/src/moxi_notes/connector/search.py	if any(p.search(fold(ln)) for p in found)), None)	keep	any	any
 notes	packages/notes/src/moxi_notes/connector/search.py	in_path = any(p.search(path_folded) for p in found)	keep	any	any

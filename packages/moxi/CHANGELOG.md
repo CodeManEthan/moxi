@@ -57,6 +57,13 @@
   nothing, such as an `open` for reading or a `mode=ro` SQLite connect). `plain(path)`
   reads a Windows long-form path as the plain path it names. moxi-dev's test fence reads
   its write events through it.
+- `moxi.names` holds the portable-name rule, the one a project's key and a machine's name
+  follow: letters, digits, `.`, `_` and `-` only, starting with a letter or a digit, not
+  ending with `.`, and not a Windows device name with or without an extension.
+  `portable_fault(word)` says which part a word breaks, or None; `DEVICE_NAMES` and
+  `PORTABLE_RULE` give the device names and the rule in words.
+- The catalogue lists machines, the record of your machines, marked `unreleased`. Its
+  version is 9.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - On Windows, a named pipe's name now includes its home's runtime directory, so two
   homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
