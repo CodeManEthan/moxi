@@ -7,6 +7,7 @@ from types import MappingProxyType
 
 import pytest
 from moxi import exit as codes
+from moxi import modules
 
 from moxi_launcher import catalog, children, cli, pagehandlers, presets
 from moxi_launcher.presets import Request
@@ -69,6 +70,27 @@ def test_a_refused_candidate_and_a_stale_token_change_no_bytes():
     assert text() == original
 
 
+def test_preexisting_errors_do_not_block_unrelated_preset_writes_or_removals():
+    write('[seat.a]\ninstructions_file = "/missing-a"\n\n'
+          '[seat.b]\ninstructions_file = "/missing-b"\n')
+    saved = presets.save("seat", "c", {"harness": "claude"}, available=every)
+    assert saved.preset.name == "c"
+    presets.remove("seat", "a", available=every)
+    found = presets.read()
+    assert set(found.seats) == {"b", "c"}
+
+
+def test_preexisting_child_errors_do_not_block_unrelated_child_writes_or_removals():
+    write('[child.a]\nfrom = "missing"\n\n[child.b]\n'
+          'target = ["slot"]\ndelivery = "with-prompt"\n'
+          'lifetime = "until-report"\n')
+    saved = presets.save_child(presets.ChildTable.definition("x"), VALID,
+                               available=every)
+    assert dict(saved.values) == VALID
+    presets.remove_child(presets.ChildTable.definition("b"), available=every)
+    assert set(presets.read().children) == {"a", "x"}
+
+
 def test_removing_a_definition_still_referenced_is_refused_without_a_write():
     write("[child.reviewer]\ntarget = [\"slot\"]\ndelivery = \"with-prompt\"\n"
           "lifetime = \"until-report\"\n\n[seat.planner]\nharness = \"claude\"\n"
@@ -88,6 +110,31 @@ def test_an_attachment_save_is_atomic_with_flat_rows_and_detach_is_explicit():
     assert dict(saved.preset.children["reviewer"]) == {"name": "review"}
     presets.save("seat", "planner", {}, detached_children=["reviewer"], available=every)
     assert presets.read().get("seat", "planner").children == {}
+
+
+def test_a_stale_attachment_map_refuses_an_atomic_seat_save():
+    write('[child.reviewer]\ntarget = ["slot"]\ndelivery = "with-prompt"\n'
+          'lifetime = "until-report"\n\n[seat.planner]\nharness = "claude"\n\n'
+          '[seat.planner.child.reviewer]\nname = "current"\n')
+    original = text()
+    with pytest.raises(presets.PresetChanged) as caught:
+        presets.save("seat", "planner", {"identity": "planner"},
+                     was_children={"reviewer": {"name": "stale"}}, available=every)
+    assert caught.value.rows == ("child.reviewer.name",)
+    assert text() == original
+
+
+def test_new_nested_tables_keep_the_following_preset_separate_after_a_detach():
+    write('[child.a]\ntarget = ["slot"]\ndelivery = "with-prompt"\n'
+          'lifetime = "until-report"\n\n[child.b]\ntarget = ["slot"]\n'
+          'delivery = "with-prompt"\nlifetime = "until-report"\n\n'
+          '[seat.one]\nharness = "claude"\n\n[seat.two]\nharness = "claude"\n')
+    for name in ("a", "b"):
+        presets.save_child(presets.ChildTable.attachment("seat", name, "one"),
+                           {"name": "a"} if name == "a" else {}, available=every)
+    presets.remove_child(presets.ChildTable.attachment("seat", "a", "one"),
+                         available=every)
+    assert '[seat.one.child.b]\n\n[seat.two]' in text()
 
 
 def test_an_attachment_from_is_refused_even_when_it_was_written_by_hand():
@@ -121,6 +168,28 @@ def test_a_definition_uses_its_attachment_harness_not_the_defaults_harness(monke
     assert seen and {harness for name, harness in seen if name == "reviewer"} == {"codex"}
 
 
+def test_a_defaults_harness_change_rechecks_its_attached_child(monkeypatch):
+    write('[defaults]\nharness = "codex"\n\n[child.reviewer]\n'
+          'target = ["slot"]\ndelivery = "with-prompt"\n'
+          'lifetime = "until-report"\n\n[defaults.child.reviewer]\n')
+    seen = []
+    original_check = children.check_child
+
+    def checked(name, values, harness, **kw):
+        seen.append((name, harness))
+        if harness == "claude":
+            raise children.ChildRefused("child-key", name, "not on claude", "use codex")
+        return original_check(name, values, harness, **kw)
+
+    monkeypatch.setattr(children, "check_child", checked)
+    assert presets.check(available=every) == []
+    write(text().replace('harness = "codex"', 'harness = "claude"'))
+    problems = presets.check(available=every)
+    assert ("reviewer", "codex") in seen and ("reviewer", "claude") in seen
+    assert any(problem.code == "child-key" and problem.problem == "not on claude"
+               for problem in problems)
+
+
 def test_root_copy_derived_snapshot_and_shadow_seeds_stay_one_level():
     root = children.Saved("root", MappingProxyType(dict(VALID)), "memory")
     derived_values = {"from": "root", "name": "derived"}
@@ -133,24 +202,33 @@ def test_root_copy_derived_snapshot_and_shadow_seeds_stay_one_level():
     assert children.customization(cat, "root")["edit"] == VALID
 
 
-def test_a_sparse_user_child_can_start_from_a_shipped_child_and_a_shadow_can_reveal_it(
+def test_a_sparse_user_child_can_start_from_memorys_shipped_child_and_reveal_it(
         monkeypatch):
-    shipped = children.Saved("subconscious", MappingProxyType(dict(VALID)), "memory")
-    monkeypatch.setattr(children, "shipped",
-                        lambda entries=None: ({"subconscious": shipped}, {}))
+    memory = next(entry for entry in modules.extensions(children.GROUP)
+                  if entry.module == "memory")
+    monkeypatch.setattr(children, "_module_entries",
+                        lambda entries: list(entries) if entries is not None else [memory])
+    shipped = children.Catalogue.of({}).saved("subconscious")
+    assert shipped.origin == "memory" and shipped.values["brief_from"] == "memory.recall"
     saved = presets.save_child(presets.ChildTable.definition("mine"),
                                {"from": "subconscious", "name": "mine"},
                                available=every)
     assert dict(saved.values) == {"from": "subconscious", "name": "mine"}
     resolved = children.Catalogue.of(presets.read().children).resolved("mine")
-    assert resolved.origin == "user" and resolved.values["target"] == ["slot"]
+    assert resolved.origin == "user" and resolved.values["brief_from"] == "memory.recall"
 
     seed = children.customization(children.Catalogue.of({}), "subconscious")["edit"]
     presets.save_child(presets.ChildTable.definition("subconscious"), seed,
                        available=every)
     assert children.Catalogue.of(presets.read().children).saved("subconscious").origin == "user"
+    presets.save("seat", "planner", {"harness": "claude", "identity": "planner"},
+                 child_values={"subconscious": {}}, available=every)
     presets.remove_child(presets.ChildTable.definition("subconscious"), available=every)
-    assert children.Catalogue.of(presets.read().children).saved("subconscious").origin == "memory"
+    found = presets.read()
+    cat = children.Catalogue.of(found.children)
+    assert cat.saved("subconscious").origin == "memory"
+    assert presets.resolve(Request(seat="planner", cwd="/work"), presets=found,
+                           available=every).children[0].preset == "subconscious"
 
 
 def test_wrong_types_multi_level_bases_and_report_errors_leave_the_file_unchanged(monkeypatch):
@@ -170,6 +248,21 @@ def test_wrong_types_multi_level_bases_and_report_errors_leave_the_file_unchange
             presets.save_child(presets.ChildTable.definition(f"bad{number}"), values,
                                available=every)
         assert text() == original
+
+
+def test_cyclic_from_and_an_unknown_key_through_save_child_leave_bytes_unchanged():
+    write('[child.a]\ntarget = ["slot"]\ndelivery = "with-prompt"\n'
+          'lifetime = "until-report"\n\n[child.b]\nfrom = "a"\n')
+    original = text()
+    with pytest.raises(presets.Unsaved) as cyclic:
+        presets.save_child(presets.ChildTable.definition("a"), {"from": "b"},
+                           available=every)
+    assert cyclic.value.code == "child-key" and text() == original
+    with pytest.raises(presets.Unsaved) as unknown:
+        presets.save_child(presets.ChildTable.definition("x"), {**VALID, "bogus": 1},
+                           available=every)
+    assert unknown.value.code == "child-key" and "bogus" in unknown.value.problem
+    assert text() == original
 
 
 def test_default_seat_and_project_attachments_resolve_in_order_and_empty_is_attached():

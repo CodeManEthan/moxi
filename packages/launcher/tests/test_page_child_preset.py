@@ -46,6 +46,25 @@ def test_child_definition_create_read_edit_and_remove_use_the_declared_routes():
     assert status == 200 and removed == {"refused": None, "rows": [], "problems": []}
 
 
+def test_child_saves_without_was_create_and_refuse_existing_tables():
+    write('[child.reviewer]\ntarget = ["slot"]\ndelivery = "with-prompt"\n'
+          'lifetime = "until-report"\n\n[seat.planner]\nharness = "claude"\n\n'
+          '[seat.planner.child.reviewer]\nname = "kept"\n')
+    original = presets.path().read_text(encoding="utf-8")
+    status, child = post("/api/child-preset", {
+        "name": "reviewer", "values": {"name": "new"}})
+    assert status == 200 and child["refused"]["code"] == "preset-exists"
+    status, attachment = post("/api/child-attachment", {
+        "parent": "seat", "preset": "planner", "name": "reviewer",
+        "values": {"name": "new"}})
+    assert status == 200 and attachment["refused"]["code"] == "preset-exists"
+    assert presets.path().read_text(encoding="utf-8") == original
+
+    status, made = post("/api/child-preset", {"name": "new", "values": VALID})
+    assert status == 200 and made["refused"] is None
+    assert dict(presets.read().children["new"]) == VALID
+
+
 def test_attachment_route_and_atomic_seat_payload_write_nested_tables():
     write("[child.reviewer]\ntarget = [\"slot\"]\ndelivery = \"with-prompt\"\n"
           "lifetime = \"until-report\"\n\n[seat.planner]\nharness = \"claude\"\n")

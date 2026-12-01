@@ -1161,8 +1161,9 @@ def save(kind: str, name: str, values: Mapping[str, object],
     a child it does not name is preserved, and `detached_children` removes only the
     named attachments. `was_children` applies the optimistic check to the nested map.
 
-    The complete candidate file is reloaded and checked; an error refuses the save
-    (`Unsaved`) and nothing is written. The write is one
+    The complete candidate file is reloaded and checked; an error the edit introduces
+    refuses the save (`Unsaved`) and nothing is written. Errors already present
+    elsewhere in the file do not block the edit. The write is one
     `moxi.files.edit_toml` block under `presets.toml.lock`, which reads the file again
     inside the lock and keeps every other byte: a changed key keeps its place and
     comment, a new key goes after the table's last key, a new preset goes at the file's
@@ -1233,9 +1234,10 @@ def save(kind: str, name: str, values: Mapping[str, object],
             if doc.as_string() == before:
                 kept[:] = [held or preset, problems, False]
                 raise _Unchanged
+            current_problems = check(presets=found, env=env, available=avail)
             candidate, all_problems = _candidate(doc, env=env, available=avail)
-            if any(problem.level == ERROR for problem in all_problems):
-                raise Unsaved(all_problems)
+            if errors := _new_errors(current_problems, all_problems):
+                raise Unsaved(errors)
             saved = candidate.get(kind, name)
             warnings = [problem for problem in all_problems
                         if problem.level == WARNING and problem.where in
@@ -1279,10 +1281,11 @@ def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
                 differ = _differ(held.values, was, _harness_of(held.values, found))
                 if differ:
                     raise PresetChanged(held.where, differ)
+            current_problems = check(presets=found, env=env, available=avail)
             _drop_table(doc, kind, name)
             _, problems = _candidate(doc, env=env, available=avail)
-            if any(problem.level == ERROR for problem in problems):
-                raise Unsaved(problems)
+            if errors := _new_errors(current_problems, problems):
+                raise Unsaved(errors)
     except files.LockTimeout as exc:
         raise PresetsBusy(exc.holder) from None
     except ValueError as exc:
@@ -1311,6 +1314,7 @@ def _save_attachments(doc, kind: str, name: str,
             _edit_child_values(owner[child], held[child], values)
         else:
             owner[child] = _mapping_copy(values)
+            _separate_nested_table(doc, owner[child])
     if owner is not None:
         for child in detached:
             if child in owner:
@@ -1428,6 +1432,44 @@ def _edit_child_values(table, old: Mapping[str, object], new: Mapping[str, objec
             table[key] = value
 
 
+def _tables_in_order(container):
+    """The document's header-bearing TOML tables in their written order."""
+    body = getattr(container, "body", None)
+    if body is None:
+        body = getattr(getattr(container, "value", None), "body", ())
+    for key, item in body:
+        if key is None or not hasattr(item, "is_super_table"):
+            continue
+        if not item.is_super_table():
+            yield item
+        yield from _tables_in_order(item)
+
+
+def _separate_nested_table(doc, table) -> None:
+    """Keep one blank line between a new nested table and the next table header."""
+    found = False
+    for item in _tables_in_order(doc):
+        if found:
+            if not item.trivia.indent.startswith("\n"):
+                item.trivia.indent = "\n" + item.trivia.indent
+            return
+        found = item is table
+
+
+def _new_errors(before: Sequence[Problem], after: Sequence[Problem]) -> list[Problem]:
+    """Errors in `after` that were not already present in `before`.
+
+    A check can rediscover a pre-existing error while an unrelated table is edited. Its
+    stable identity is its location, refusal code and problem text; hints and exit codes
+    only describe that same refusal.
+    """
+    held = {(problem.where, problem.code, problem.problem)
+            for problem in before if problem.level == ERROR}
+    return [problem for problem in after
+            if problem.level == ERROR
+            and (problem.where, problem.code, problem.problem) not in held]
+
+
 def _candidate(doc, *, env: Mapping[str, str] | None,
                available: Callable[[str], bool]) -> tuple[Presets, list[Problem]]:
     """Reload and check the complete TOML candidate without replacing the user's file."""
@@ -1452,8 +1494,9 @@ def save_child(table: ChildTable, values: Mapping[str, object],
     table. Attachments refuse `from`.
 
     The complete candidate is reloaded through `read` and checked through `check` before
-    the editor replaces any bytes. A failed parse, stale table or child problem leaves
-    the presets file unchanged."""
+    the editor replaces any bytes. A failed parse, stale table or child problem added by
+    the edit leaves the presets file unchanged. Pre-existing errors do not block an
+    unrelated edit."""
     _known_child_table(table)
     avail = _avail(available)
     cleared = list(dict.fromkeys(cleared))
@@ -1490,19 +1533,22 @@ def save_child(table: ChildTable, values: Mapping[str, object],
             owner = _child_owner(doc, table, create=True)
             if held is None:
                 owner[table.child] = new
+                if table.parent != "child":
+                    _separate_nested_table(doc, owner[table.child])
             else:
                 _edit_child_values(owner[table.child], held, new)
             if doc.as_string() == before:
                 outcome[:] = [MappingProxyType(_mapping_copy(old)), [], False, False]
                 raise _Unchanged
+            current_problems = check(presets=found, env=env, available=avail)
             candidate, problems = _candidate(doc, env=env, available=avail)
-            errors = [problem for problem in problems if problem.level == ERROR]
-            if errors:
-                raise Unsaved(problems)
+            if errors := _new_errors(current_problems, problems):
+                raise Unsaved(errors)
             saved = _child_held(candidate, table)
             assert saved is not None
             changed = doc.as_string() != before
-            outcome[:] = [MappingProxyType(_mapping_copy(saved)), problems,
+            warnings = [problem for problem in problems if problem.level == WARNING]
+            outcome[:] = [MappingProxyType(_mapping_copy(saved)), warnings,
                           held is None, changed]
             if not changed:
                 raise _Unchanged
@@ -1524,7 +1570,8 @@ def remove_child(table: ChildTable, *, was: Mapping[str, object] | None = None,
                  env: Mapping[str, str] | None = None,
                  available: Callable[[str], bool] | None = None) -> Mapping[str, object]:
     """Remove one user child definition or detach one nested child table. The complete
-    candidate passes the same check as `save_child` before any bytes are replaced."""
+    candidate passes the same check as `save_child` before any bytes are replaced. An
+    unrelated error already in the file does not block the removal."""
     _known_child_table(table)
     avail = _avail(available)
     file = path(env)
@@ -1553,11 +1600,12 @@ def remove_child(table: ChildTable, *, was: Mapping[str, object] | None = None,
                 if differ:
                     raise PresetChanged(table.where, differ)
             removed = MappingProxyType(_mapping_copy(held))
+            current_problems = check(presets=found, env=env, available=avail)
             owner = _child_owner(doc, table, create=False)
             del owner[table.child]
             candidate, problems = _candidate(doc, env=env, available=avail)
-            if any(problem.level == ERROR for problem in problems):
-                raise Unsaved(problems)
+            if errors := _new_errors(current_problems, problems):
+                raise Unsaved(errors)
     except files.LockTimeout as exc:
         raise PresetsBusy(exc.holder) from None
     except ValueError as exc:

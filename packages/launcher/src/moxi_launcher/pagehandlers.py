@@ -623,7 +623,11 @@ def _child_saved(**answer: Any) -> dict[str, Any]:
 
 
 def saved_child_preset(body: Mapping[str, Any]) -> dict[str, Any]:
-    """`/api/child-preset`'s answer for one structured child-definition save."""
+    """`/api/child-preset`'s answer for one structured child-definition save.
+
+    As for a seat or project save, a body without `was` creates a new table and refuses
+    a name already present instead of merging into it without an optimistic token.
+    """
     name = str(body["name"])
     was = (_structured_child_values(body.get("was") or {})
            if "was" in body else None)
@@ -632,7 +636,7 @@ def saved_child_preset(body: Mapping[str, Any]) -> dict[str, Any]:
             presets.ChildTable.definition(name),
             _structured_child_values(body.get("values") or {}),
             body.get("cleared") or (), was,
-            create=was is None and bool(body.get("create", False)), available=_available())
+            create=was is None, available=_available())
     except presets.Unsaved as exc:
         return _child_saved(refused=_refusal(exc),
                             problems=[problem.as_json() for problem in exc.problems])
@@ -683,7 +687,11 @@ def remove_child_preset(call: Any) -> dict[str, Any]:
 
 
 def saved_child_attachment(body: Mapping[str, Any]) -> dict[str, Any]:
-    """Save or detach one defaults, seat or project child attachment."""
+    """Save or detach one defaults, seat or project child attachment.
+
+    A save without `was` creates the attachment and refuses one already present. A
+    detach keeps the removal contract, where `was` is optional.
+    """
     parent = str(body["parent"])
     table = presets.ChildTable.attachment(parent, str(body["name"]),
                                           body.get("preset") or None)
@@ -696,6 +704,7 @@ def saved_child_attachment(body: Mapping[str, Any]) -> dict[str, Any]:
         saved = presets.save_child(table,
                                    _structured_child_values(body.get("values") or {}),
                                    body.get("cleared") or (), was,
+                                   create=was is None,
                                    available=_available())
     except presets.Unsaved as exc:
         return _child_saved(refused=_refusal(exc),
