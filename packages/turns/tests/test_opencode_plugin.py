@@ -603,7 +603,8 @@ def test_setup_places_the_plugin_and_its_settings_and_teardown_takes_them_out(
     assert (plugins_dir() / opencode_plugin.PLUGIN_FILE).read_bytes() == \
         opencode_plugin.plugin_source().read_bytes()
     assert json.loads((plugins_dir() / opencode_plugin.SETTINGS_FILE).read_text()) == {
-        "ping": opencode_plugin.ping_argv(), "guards_seen": str(seen.record_path())}
+        "ping": opencode_plugin.ping_argv(), "guards_seen": str(seen.record_path()),
+        "hook_results": str(hookresults.harness_dir("opencode"))}
     assert "placed the OpenCode guards plugin" in capsys.readouterr().out
     # The only script of turns' there is the plugin: OpenCode loads every top-level .js.
     assert sorted(p.name for p in plugins_dir().iterdir()) == sorted(

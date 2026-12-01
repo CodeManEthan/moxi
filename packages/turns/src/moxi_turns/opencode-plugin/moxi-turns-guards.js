@@ -28,7 +28,10 @@
 // It finds the ping's command (`ping`, an argv), the last table's path (`guards_seen`) and
 // the hook-results directory in `moxi-turns-guards.json` beside this file, which turns
 // writes. Just before it throws either kind of refusal, it keeps one JSON line for the
-// session. A settings file from before that directory was added keeps nothing.
+// session. A settings file from before that directory was added keeps nothing. Kept text
+// is cut at 8,000 code points (its full byte count is kept beside it), a session file
+// rolls at 128 KiB keeping one older generation, and at most once a day the plugin
+// removes the least recently written sessions until the harness folder is under 64 MiB.
 //
 // It uses only the runtime's own modules, so it runs wherever OpenCode does. The default
 // export is its only export.
@@ -56,6 +59,8 @@ const SWEEP_INTERVAL_S = 24 * 60 * 60
 const SAFE_SESSION = /^[A-Za-z0-9._-]{1,100}$/
 /** The shared sweep stamp in the harness directory. */
 const SWEEP_FILE = '.sweep'
+/** How long a sweep lock may sit before it counts as left behind, in milliseconds. */
+const LOCK_STALE_MS = 5 * 60 * 1000
 /** The removal guard's cover rule on `command`, a copy of the Python `REMOVAL_MATCH`. A
  *  Python test holds the two equal. */
 const REMOVAL_MATCH = String.raw`\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])`
@@ -114,14 +119,51 @@ function recordRefusal(resultsDir, call, agentId, reason) {
   try { writeSync(fd, line) } finally { closeSync(fd) }
 }
 
+/** Whether `pid` names a process that is still running. */
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+/** Take the sweep lock, taking over a lock left behind by a process that is gone or
+ *  one older than LOCK_STALE_MS. Returns the lock's handle, or null when a live sweep
+ *  holds it. */
+async function takeLock(lock) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const held = await open(lock, 'wx', 0o600)
+      try { await held.writeFile(`${process.pid}\n`) } catch {}
+      return held
+    } catch {
+      let stale = false
+      try {
+        const info = await stat(lock)
+        stale = Date.now() - info.mtimeMs > LOCK_STALE_MS
+        if (!stale) {
+          const text = readFileSync(lock, 'utf8').trim()
+          const pid = Number(text)
+          stale = Number.isInteger(pid) && pid > 0 && pid !== process.pid && !isRunning(pid)
+        }
+      } catch { return null }
+      if (!stale) return null
+      try { await unlink(lock) } catch { return null }
+    }
+  }
+  return null
+}
+
 /** Sweep least recently written sessions when this directory's daily stamp allows it. */
 async function sweep(resultsDir) {
   if (typeof resultsDir !== 'string' || !resultsDir) return
   try { mkdirSync(resultsDir, { recursive: true, mode: 0o700 }) } catch { return }
   const stamp = join(resultsDir, SWEEP_FILE)
   const lock = `${stamp}.lock`
-  let lockFile
-  try { lockFile = await open(lock, 'wx', 0o600) } catch { return }
+  const lockFile = await takeLock(lock)
+  if (!lockFile) return
   try {
     let stamped = null
     try { stamped = await stat(stamp) } catch {}

@@ -402,10 +402,10 @@ def test_hooks_reads_both_generations_oldest_first_and_filters_session_and_since
     files.append_record(path, second, max_bytes=generation_max)
 
     query = urllib.parse.urlencode({"harness": "opencode", "session_id": "session/unsafe",
-                                    "since": "10"}).encode()
+                                    "since": "9"}).encode()
     status, data = run(get(served(), "/api/hooks", query))
     assert status == 200
-    assert data == {"records": [second]}
+    assert data == {"records": [first, second]}
 
 
 @pytest.mark.parametrize("query", [
