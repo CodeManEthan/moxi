@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from moxi_dev import check, times
@@ -214,3 +215,145 @@ def test_the_static_pipeline_runs_the_shown_time_step(tmp_path, monkeypatch, cap
     assert steps.static() is False
     assert result.shown_times == "fail"
     assert "moxi-dev check: packages/a/src/moxi_a/x.py:1: time:" in capsys.readouterr().out
+
+
+def test_local_zone_reads_through_an_imported_name_are_hits():
+    source = """\
+import datetime as dt
+import time as _time
+from datetime import datetime as Moment
+from time import localtime
+dt.date.today()
+dt.datetime.now()
+dt.datetime.today()
+Moment.now()
+_time.strftime('%H:%M')
+localtime(at)
+dt.datetime.now(dt.UTC)
+dt.datetime.fromtimestamp(at, tz=dt.UTC)
+"""
+    found = times.source_hits("packages/a/src/moxi_a/x.py", source)[0]
+    assert [(hit.line, hit.shape) for hit in found] == [
+        (line, "local zone") for line in range(5, 11)]
+
+
+def test_python_shapes_the_first_tests_leave_out():
+    source = """\
+datetime.today()
+datetime.fromtimestamp(at, tz=UTC)
+value.strftime('%Y-%m-%dT%H:%M:%SZ')
+f'{row.get("updated_at")}'
+f'{store.stamp()}'
+"""
+    found = times.source_hits("packages/a/src/moxi_a/x.py", source)[0]
+    assert [(hit.line, hit.shape) for hit in found] == [
+        (1, "local zone"), (4, "stamp in text"), (5, "stamp in text")]
+
+
+def test_every_named_directive_and_a_format_template_spec_are_hits():
+    source = """\
+value.strftime('%T')
+value.strftime('%R')
+value.strftime('%F')
+value.strftime('%D')
+value.strftime('%e %b')
+value.strftime('%k')
+value.strftime('%l %p')
+value.strftime('%r')
+'{:%H:%M}'.format(value)
+'{0:%Y%m%d}'.format(value)
+'{:>8}'.format(name)
+"""
+    found = times.source_hits("packages/a/src/moxi_a/x.py", source)[0]
+    assert [(hit.line, hit.shape) for hit in found] == [
+        (line, "format directive") for line in range(1, 10)]
+
+
+def test_a_machine_run_exempts_only_a_format_made_wholly_of_machine_runs():
+    source = """\
+value.strftime('%Y%m%d %H:%M')
+value.strftime('%d %b %Y, T%H')
+value.strftime('%H%M%S on %d %b')
+value.strftime('%Y%m%d-%H%M%S')
+value.strftime('%Y%m%dT%H%M%SZ')
+value.strftime('%Y-%m-%dT%H:%M:%S.%f')
+f'{value:%Y-%m-%dT%H:%M:%SZ}'
+"""
+    found = times.source_hits("packages/a/src/moxi_a/x.py", source)[0]
+    assert [(hit.line, hit.shape) for hit in found] == [
+        (1, "format directive"), (2, "format directive"), (3, "format directive")]
+
+
+def test_typescript_shapes_the_first_tests_leave_out():
+    source = """\
+const a = { hour12: true }
+const b = { dateStyle: 'short' }
+const c = new Intl.RelativeTimeFormat('en')
+const d = stamp.replace('T', ' ')
+const e = stamp.slice(11)
+const f = `${row.startedAt()}`
+const g = date.toLocaleString(
+  'en-US', { hour: 'numeric' })
+const h = n.toLocaleString(
+  'en-US')
+const i = ['January', 'February']
+const j = ['Sunday', 'Monday']
+const k = ['Monday', 'Tuesday']
+"""
+    found = times.source_hits("packages/a/web/src/x.ts", source)[0]
+    assert [(hit.line, hit.shape) for hit in found] == [
+        (1, "platform time format"),
+        (2, "platform time format"),
+        (3, "platform time format"),
+        (4, "stamp cut"),
+        (5, "stamp cut"),
+        (6, "stamp in text"),
+        (7, "platform time format"),
+        (11, "month or weekday table"),
+        (12, "month or weekday table"),
+        (13, "month or weekday table"),
+    ]
+
+
+def test_a_checkout_under_a_parent_named_like_a_left_out_one_is_read(tmp_path):
+    for parent in ("tests", "testing", "_vendor"):
+        root = tmp_path / parent / "repo"
+        write(root, "packages/a/src/moxi_a/x.py", "time.localtime(at)\n")
+        assert [finding.path for finding in times.scan(root)] == [
+            "packages/a/src/moxi_a/x.py"]
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "-c", "commit.gpgsign=false", *args],
+                   cwd=root, check=True, capture_output=True)
+
+
+def _grown_branch(root: Path, *, check_at_base: bool) -> None:
+    rel = "packages/a/src/moxi_a/x.py"
+    line = "shown = f'{row.updated_at}'"
+    if check_at_base:
+        write(root, "packages/moxi-dev/src/moxi_dev/times.py", "# the check\n")
+    write(root, rel, f"{line}\n")
+    write(root, "packages/a/times-pending.txt", f"{rel}: {line}\n")
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    _git(root, "checkout", "-qb", "work")
+    write(root, rel, f"{line}\n{line}\n")
+    write(root, "packages/a/times-pending.txt", f"{rel}: {line}\n" * 2)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "grow")
+
+
+def test_a_scoped_check_reads_the_merge_base_with_git(tmp_path):
+    _grown_branch(tmp_path, check_at_base=True)
+    assert times.scan(tmp_path, "main") == [
+        times.Finding("packages/a/times-pending.txt", 1,
+                      "pending list grew from 1 to 2 rows — fix: switch the added line "
+                      "through the shared formatter")]
+
+
+def test_the_growth_comparison_is_skipped_before_the_check_exists_at_the_base(tmp_path):
+    _grown_branch(tmp_path, check_at_base=False)
+    assert times.scan(tmp_path, "main") == []

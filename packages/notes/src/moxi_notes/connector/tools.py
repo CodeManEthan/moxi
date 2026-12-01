@@ -160,8 +160,8 @@ def iso_time(epoch: Any) -> str | None:
     try:
         at = datetime.fromtimestamp(epoch, UTC)
         shown_zone = times.zone()
-        return (at.astimezone() if shown_zone is None else at.astimezone(shown_zone)) \
-            .isoformat(timespec="seconds")
+        return ((at.astimezone() if shown_zone is None  # noqa: MX7 -- the zone the time settings name
+                 else at.astimezone(shown_zone)).isoformat(timespec="seconds"))
     except (OverflowError, OSError, ValueError):
         return None
 

@@ -25,10 +25,15 @@
    mark, and what is public on purpose goes in secrets' `private_names.allowed`).
 7. Text that shows a moment formats it through `moxi.times` in Python or `times` on a
    page. Stored machine stamps and intentional exceptions carry
-   `noqa: MX7 -- <why>`. While a package is being converted, each remaining source
-   line has one identical `<path>: <stripped source line>` row in that package's
-   `times-pending.txt`. The rows form a multiset: changing or removing source changes
-   or removes its row, stale rows fail, and the total may not grow.
+   `noqa: MX7 -- <why>`. `moxi-dev check` reads every `.py` and `.ts` file under a
+   package's `src` or `web/src`, apart from tests, `testing/` kits, vendored code,
+   `.d.ts` files and the two formatters. While a package is being converted, each
+   remaining source line has one identical `<path>: <stripped source line>` row in that
+   package's `times-pending.txt`. The rows form a multiset: removing source removes its
+   row, and stale rows fail. Edit a listed line only to switch it to the formatter and
+   remove its row, or, when the edit shows no new time, to rewrite its row to the new
+   text. A new line that shows a time calls the formatter. A scoped check compares each
+   list with the merge base, and no list may grow.
 
 ### Names anyone can see: config keys, flags, verbs, scripts, parameters, tools and output
 

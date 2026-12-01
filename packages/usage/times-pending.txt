@@ -18,6 +18,7 @@ packages/usage/src/moxi_usage/limits.py: return when.strftime("%b %d %H:%M")
 packages/usage/src/moxi_usage/marks.py: f"own numbers: S {found.s:,} at call {at}{settled}, P {found.p:,.0f}, "
 packages/usage/src/moxi_usage/marks.py: return datetime.datetime.fromtimestamp(epoch, datetime.UTC).strftime("%Y-%m-%d %H:%MZ")
 packages/usage/src/moxi_usage/notices.py: moment = (datetime.datetime.fromtimestamp(reset_at).astimezone()
+packages/usage/src/moxi_usage/pagehandlers.py: return dt.date.today()
 packages/usage/src/moxi_usage/reports.py: moment = dt.datetime.fromtimestamp(ts).astimezone()
 packages/usage/web/src/calendar.ts: ${cal.columns.map((column, k) => svg`<g class=${column.picked ? "col picked" : "col"} data-opened=${column.opened}>
 packages/usage/web/src/chart-model.ts: parts.push(`${total.charAt(0).toUpperCase()}${total.slice(1)} tokens in ${span}.`);
@@ -46,5 +47,6 @@ packages/usage/web/src/row-model.ts: ? `5-hour ${percentWords(window.used_percen
 packages/usage/web/src/views.ts: return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 packages/usage/web/src/window-model.ts: text: opened === null ? `resets ${when(resets)}` : `opened ${when(opened)}, resets ${when(resets)}`,
 packages/usage/web/src/window-model.ts: text: found.map((reading) => `${percentWords(reading.percent)} at ${when(reading.at)}`).join(", "),
+packages/usage/web/src/windows-model.ts: const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 packages/usage/web/src/windows-model.ts: return Number.isNaN(at) ? day : WEEKDAY_NAMES[new Date(at).getUTCDay()];
 packages/usage/web/src/windows.ts: ${draw.bars.map((bar) => svg`<g class=${bar.picked ? "wb picked" : "wb"} data-opened=${bar.opened} tabindex="0"

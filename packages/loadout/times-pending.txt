@@ -1,9 +1,0 @@
-packages/loadout/web/src/page.ts: ${this.#jobsAt(null, ctx)}
-packages/loadout/web/src/page.ts: ${allAtVerdict ? this.#jobsAt(INSTALL_ALL_PLACE, ctx) : nothing}
-packages/loadout/web/src/page.ts: ${allAtVerdict ? nothing : this.#jobsAt(INSTALL_ALL_PLACE, ctx)}`}
-packages/loadout/web/src/page.ts: ${this.#jobsAt(PLACED_PLACE, ctx)}
-packages/loadout/web/src/page.ts: ${this.#jobsAt(place, ctx)}
-packages/loadout/web/src/page.ts: ${open ? this.#opened(ctx.opened!, row.key, ctx) : nothing}`;
-packages/loadout/web/src/page.ts: ${this.#jobsAt(place, ctx)}
-packages/loadout/web/src/page.ts: ${this.#jobsAt(ADD_PLACE, ctx)}</div>`;
-packages/loadout/web/src/page.ts: ${this.#jobsAt(GLOBAL_PLACE, ctx)}

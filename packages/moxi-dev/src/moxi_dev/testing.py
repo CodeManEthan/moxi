@@ -2415,7 +2415,7 @@ def far_zone() -> str:
         os.environ.pop("TZ", None)
         time.tzset()
     now = time.time()
-    own = time.localtime(now).tm_gmtoff
+    own = time.localtime(now).tm_gmtoff  # noqa: MX7 -- the process's own offset, compared
     for name in FAR_ZONES:
         offset = datetime.fromtimestamp(now, ZoneInfo(name)).utcoffset().total_seconds()
         if abs(offset - own) >= 3 * 3600:
@@ -2447,7 +2447,7 @@ def change_time_settings() -> Iterator[None]:
     shown = times.read()
     now = time.time()
     shown_zone = times.zone()
-    shown_offset = (datetime.fromtimestamp(now).astimezone().utcoffset()
+    shown_offset = (datetime.fromtimestamp(now).astimezone().utcoffset()  # noqa: MX7 -- the machine's offset, compared
                     if shown_zone is None
                     else datetime.fromtimestamp(now, shown_zone).utcoffset())
     distant = far_zone()
@@ -2519,7 +2519,7 @@ def move_wall_clock(modules: Iterable[Any], *, instances: Iterable[Any] = ()) \
     class MovedDate(real_date):
         @classmethod
         def today(cls):
-            moved = real_datetime.fromtimestamp(moved_time())
+            moved = real_datetime.fromtimestamp(moved_time())  # noqa: MX7 -- the moved clock's day, as date.today
             return cls(moved.year, moved.month, moved.day)
 
     time_shim = types.ModuleType(time.__name__)

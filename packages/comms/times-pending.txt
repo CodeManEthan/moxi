@@ -36,6 +36,8 @@ packages/comms/src/moxi_comms/mail_status.py: f"({when(refusal.get('at'), now)})
 packages/comms/src/moxi_comms/mail_status.py: stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at))
 packages/comms/src/moxi_comms/mail_status.py: return f"{stamp}, {waited(now - at)} ago"
 packages/comms/src/moxi_comms/mock_record.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
+packages/comms/src/moxi_comms/pagehandlers.py: return dt.date.today().isoformat()
+packages/comms/src/moxi_comms/pagereads.py: return dt.date.today()
 packages/comms/src/moxi_comms/pagereads.py: return dt.datetime.fromtimestamp(epoch).date().isoformat()
 packages/comms/src/moxi_comms/spans.py: return time.strftime(_STAMP, time.gmtime(at))
 packages/comms/src/moxi_comms/store/upgrade_0_2.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))

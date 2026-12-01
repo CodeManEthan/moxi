@@ -1,8 +1,2 @@
-packages/notes/src/moxi_notes/connector/handoff.py: at = f"{filed:%Y-%m-%d-%H%M}Z"
-packages/notes/src/moxi_notes/connector/handoff.py: if part and _shows(where, f"{at}-{part}.md"):
-packages/notes/src/moxi_notes/connector/handoff.py: return f"{at}-{part}"
-packages/notes/src/moxi_notes/connector/handoff.py: if fixed <= chathandoffs.HANDOFF_PATH_CHARS and _shows(where, f"{at}.md"):
-packages/notes/src/moxi_notes/connector/handoff.py: f"updated: {filed:%Y-%m-%d}",
 packages/notes/src/moxi_notes/connector/lasthandoff.py: return f"{_MONTHS[at.month - 1]} {at.day}, {at:%H:%M} UTC"
 packages/notes/src/moxi_notes/connector/lasthandoff.py: first = (f"Filed {when(found.filed)}: {title}."
-packages/notes/src/moxi_notes/connector/tools.py: return (at.astimezone() if shown_zone is None else at.astimezone(shown_zone)) \

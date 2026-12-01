@@ -4,6 +4,7 @@ packages/repo/src/moxi_repo/committer.py: when = time.localtime(t)
 packages/repo/src/moxi_repo/committer.py: hour = time.strftime("%H:%M", when)
 packages/repo/src/moxi_repo/committer.py: if time.strftime("%Y-%m-%d", when) == time.strftime("%Y-%m-%d", time.localtime(_now())):
 packages/repo/src/moxi_repo/committer.py: return f"{time.strftime('%b', when)} {when.tm_mday} {hour}"
+packages/repo/src/moxi_repo/pagehandlers.py: return dt.date.today().isoformat()
 packages/repo/web/src/items-model.ts: if (record !== null) dim.push(time === null ? "it broke" : `it broke at ${at(ctx, time)}`);
 packages/repo/web/src/items-model.ts: return spec.last_commit_time === null ? [] : [`last commit ${at(ctx, spec.last_commit_time)}`];
 packages/repo/web/src/items-model.ts: const also = spec.refused_since !== null ? [`refused since ${at(ctx, spec.refused_since)}`]

@@ -10,6 +10,7 @@ packages/cache/src/moxi_cache/cli.py: return time.strftime("%Y-%m-%d %H:%M:%S", 
 packages/cache/src/moxi_cache/cli.py: return time.strftime("%H:%M:%S", when)
 packages/cache/src/moxi_cache/codex.py: when = f" on {lowered_at[:10]}" if isinstance(lowered_at, str) and lowered_at else ""
 packages/cache/src/moxi_cache/codex.py: return f"{key} (measured on this box, lowered from {span(row.seconds)}{when})"
+packages/cache/src/moxi_cache/pagehandlers.py: return dt.date.today().isoformat()
 packages/cache/web/src/model.ts: return { what: found.at === null ? "Not reading" : `Not reading since ${when(found.at)}`,
 packages/cache/web/src/model.ts: return { what: `Stopped at ${when(found.last as number)}`, line: STOPPED_LINE, copy: WATCH_COMMAND };
 packages/cache/web/src/page.ts: ${row.open ? this.opened(row) : nothing}

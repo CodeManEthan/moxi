@@ -693,7 +693,7 @@ export class LoadoutPage extends LitElement {
         <div class="first"><p data-line="empty-how">${empty.parts.map((part) => (part.code
           ? html`<code>${part.text}</code>` : part.text))}</p></div>` : nothing}
       <div class="grps" data-part="groups">${groups}</div>
-      ${this.#jobsAt(null, ctx)}
+      ${this.#jobsAt(null, ctx) /* noqa: MX7 -- jobs at a place */}
       ${notes.map((line) => html`<p class="foot" data-line="foot" role="status">${line}</p>`)}`;
   }
 
@@ -817,13 +817,13 @@ export class LoadoutPage extends LitElement {
         ? html`<span class="r d" data-line="counts">${placed.counts}</span>`
         : allAtVerdict ? this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE) : nothing}</div>
       ${allAtVerdict && typed ? this.#command(INSTALL_ALL, "install-all") : nothing}
-      ${allAtVerdict ? this.#jobsAt(INSTALL_ALL_PLACE, ctx) : nothing}
+      ${allAtVerdict ? this.#jobsAt(INSTALL_ALL_PLACE, ctx) /* noqa: MX7 -- jobs at a place */ : nothing}
       ${repeat(placed.problems, (problem) => problem.key, (problem) => this.#problem(problem, ctx))}
       ${fine ? nothing : html`<div class="line counts sm"><span class="d" data-line="counts">${placed.counts}</span>${
         allAtVerdict ? nothing : this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE, { quiet: true })}</div>
         ${!allAtVerdict && typed ? this.#command(INSTALL_ALL, "install-all") : nothing}
-        ${allAtVerdict ? nothing : this.#jobsAt(INSTALL_ALL_PLACE, ctx)}`}
-      ${this.#jobsAt(PLACED_PLACE, ctx)}
+        ${allAtVerdict ? nothing : this.#jobsAt(INSTALL_ALL_PLACE, ctx) /* noqa: MX7 -- jobs at a place */}`}
+      ${this.#jobsAt(PLACED_PLACE, ctx) /* noqa: MX7 -- jobs at a place */}
     </div></section>`;
   }
 
@@ -838,7 +838,7 @@ export class LoadoutPage extends LitElement {
         problem.copy !== null ? this.#copyButton(`copy:${problem.key}`, problem.copy) : this.#actButton(problem.act, typed, place)}</div>
       ${typed ? this.#command(problem.act, problem.key) : nothing}
       ${ctx.confirm !== null && ctx.confirm.problem === problem.key ? this.#confirm(ctx.confirm, ctx, place, NOTHING_OPEN) : nothing}
-      ${this.#jobsAt(place, ctx)}
+      ${this.#jobsAt(place, ctx) /* noqa: MX7 -- jobs at a place */}
     </div>`;
   }
 
@@ -904,7 +904,7 @@ export class LoadoutPage extends LitElement {
       ${row.cells.map((cell) => this.#cell(cell))}${this.#openButton(open, itemAddress(scope, row.kind, row.name),
                                                                      closed(this.#at, folded), row.name)}</div>
       ${row.second !== null ? html`<p class="two d" data-line="second">${row.second}</p>` : nothing}
-      ${open ? this.#opened(ctx.opened!, row.key, ctx) : nothing}`;
+      ${open ? this.#opened(ctx.opened!, row.key, ctx) /* noqa: MX7 -- the opened item */ : nothing}`;
   }
 
   #kind(kind: KindRow, scope: string, open: boolean, ctx: Ctx) {
@@ -949,7 +949,7 @@ export class LoadoutPage extends LitElement {
             @click=${() => void this.#act(opened.remove.act, place)}>${opened.remove.label}</button>`}
         <span class="d" data-line="remove">${opened.remove.note}</span>
         ${typed ? this.#typed(opened.remove.act.argv, `${key}:remove`) : nothing}</div>
-      ${this.#jobsAt(place, ctx)}
+      ${this.#jobsAt(place, ctx) /* noqa: MX7 -- jobs at a place */}
     </div>`;
   }
 
@@ -1095,7 +1095,7 @@ export class LoadoutPage extends LitElement {
           @click=${() => { if (act !== null) void this.#act(act, ADD_PLACE, NOTHING_OPEN); }}>Add and place</button>`}
         <button type="button" class="lnk" data-action="cancel" @click=${() => this.#open(NOTHING_OPEN)}>Cancel</button></div>
       <p class="d sm" data-line="add-note">${ADD_NOTE}</p>
-      ${this.#jobsAt(ADD_PLACE, ctx)}</div>`;
+      ${this.#jobsAt(ADD_PLACE, ctx) /* noqa: MX7 -- jobs at a place */}</div>`;
   }
 
   #addOpen(row: NotListedRow, picker: Picker, ctx: Ctx) {
@@ -1179,7 +1179,7 @@ export class LoadoutPage extends LitElement {
           this.#confirmOff = false;
           this.requestUpdate();
         }}>Cancel</button></div></div>` : nothing}
-      ${this.#jobsAt(GLOBAL_PLACE, ctx)}
+      ${this.#jobsAt(GLOBAL_PLACE, ctx) /* noqa: MX7 -- jobs at a place */}
     </div>`;
   }
 

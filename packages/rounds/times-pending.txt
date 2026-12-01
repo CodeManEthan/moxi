@@ -25,6 +25,7 @@ packages/rounds/src/moxi_rounds/listing.py: f"by: {questions.asker(entry.by, ent
 packages/rounds/src/moxi_rounds/log.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when_s))
 packages/rounds/src/moxi_rounds/marking.py: f"{question.until}, and that has come",
 packages/rounds/src/moxi_rounds/numbers.py: f"{gap.get('since')}, {while_}")
+packages/rounds/src/moxi_rounds/pagehandlers.py: return {"today": dt.date.today().isoformat(), "home": _home(), "read_at": now,
 packages/rounds/src/moxi_rounds/queue_view.py: said.append(f"lander: started ({started}), since a member waits and none ran")
 packages/rounds/src/moxi_rounds/queue_view.py: return f"run {', '.join(map(str, read['running']))}, since {read.get('at')}"
 packages/rounds/src/moxi_rounds/queue_view.py: and str(one.get("key", "")).startswith(f"red:{red.get('since')}")), None)
