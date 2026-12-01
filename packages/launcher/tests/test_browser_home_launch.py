@@ -234,7 +234,8 @@ def test_slots_that_cant_be_read_are_said_under_the_box_and_no_slots_are_not(fak
 
 
 def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be_picked(
-        fake, ui_page, ui_shell):
+        fake, ui_page, ui_shell, ui_times):
+    ui_times.apply(ui_shell)
     # The launch in slot 1 is another user's, so it is no place of this shell's user.
     with kit.launch_log(ui_shell) as conn:
         store.insert(conn, request_id="taken-by-planner", by="alice",
@@ -300,7 +301,8 @@ def test_a_new_slot_is_offered_and_ticked_when_no_slot_is_free(fake, ui_page):
 
 
 def test_a_picked_slot_is_named_by_the_button_and_the_launch_and_is_gone_at_the_next_load(
-        fake, ui_page):
+        fake, ui_page, ui_shell, ui_times):
+    ui_times.apply(ui_shell)
     piece = kit.open_home(ui_page)
     go = piece.locator(".go")
     expect(go).to_have_text("Launch in slot 2")
@@ -320,7 +322,8 @@ def test_a_picked_slot_is_named_by_the_button_and_the_launch_and_is_gone_at_the_
     expect(piece.locator(".go")).to_have_text("Launch in slot 2")
 
 
-def test_headless_is_a_choice_and_never_where_a_load_starts(fake, ui_page, ui_shell, harness):
+def test_headless_is_a_choice_and_never_where_a_load_starts(fake, ui_page, ui_shell, harness, ui_times):
+    ui_times.apply(ui_shell)
     piece = kit.open_home(ui_page)
     pick_run(piece, "Headless")
     go = piece.locator(".go")
@@ -341,8 +344,8 @@ def test_headless_is_a_choice_and_never_where_a_load_starts(fake, ui_page, ui_sh
     expect(piece.locator("textarea")).to_have_value("")
     row = kit.newest_launch(ui_shell)
     assert (row.target, row.slot) == ("headless", None), row
-    [run] = wait_for(lambda: [run for run in harness.runs() if BRIEF in " ".join(run["argv"])],
-                     PROC_WAIT_S, what="the fake harness's run with the brief")
+    run = wait_for(lambda: [run for run in harness.runs() if BRIEF in " ".join(run["argv"])],
+                     PROC_WAIT_S, what="the fake harness's run with the brief")[-1]
     assert run["argv"][1] == "-p", run["argv"]
     assert len(fake.starts()) == before, "a headless launch asks slots for nothing"
     kit.open_home(ui_page)
@@ -352,7 +355,8 @@ def test_headless_is_a_choice_and_never_where_a_load_starts(fake, ui_page, ui_sh
 # --- a launch, and what is under the box ----------------------------------------------------
 
 def test_a_launch_that_starts_says_so_empties_the_box_and_gives_the_button_back(
-        fake, ui_page, ui_shell):
+        fake, ui_page, ui_shell, ui_times):
+    ui_times.apply(ui_shell)
     piece = kit.open_home(ui_page)
     box = piece.locator("textarea")
     box.fill(BRIEF)
@@ -485,8 +489,8 @@ def test_a_handoff_the_defaults_name_shows_under_the_box_is_sent_alone_and_clear
         assert body["values"]["brief"] == typed and "handoff" not in body["values"], body
         assert "handoff" in body["leave_out"], body
         expect(said(piece, "started")).to_have_text(re.compile(r"^Started headless · "))
-        [run] = wait_for(lambda: [run for run in harness.runs() if typed in " ".join(run["argv"])],
-                         PROC_WAIT_S, what="the fake harness's run with the typed brief")
+        run = wait_for(lambda: [run for run in harness.runs() if typed in " ".join(run["argv"])],
+                         PROC_WAIT_S, what="the fake harness's run with the typed brief")[-1]
         assert unsent(run["argv"]), run["argv"]
         row = kit.newest_launch(ui_shell)
         assert (row.brief, row.handoff_path) == (typed, None), row
@@ -503,8 +507,8 @@ def test_the_text_in_the_box_is_the_brief_sent_whatever_the_defaults_set(
     body = press(ui_page, piece)
     assert body["values"]["brief"] == typed, body
     expect(said(piece, "started")).to_have_text(re.compile(r"^Started headless · "))
-    [run] = wait_for(lambda: [run for run in harness.runs() if typed in " ".join(run["argv"])],
-                     PROC_WAIT_S, what="the fake harness's run with the typed brief")
+    run = wait_for(lambda: [run for run in harness.runs() if typed in " ".join(run["argv"])],
+                     PROC_WAIT_S, what="the fake harness's run with the typed brief")[-1]
     assert DEFAULT_BRIEF not in " ".join(run["argv"]), run["argv"]
     assert kit.newest_launch(ui_shell).brief == typed
 

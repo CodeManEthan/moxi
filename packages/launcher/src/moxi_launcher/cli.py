@@ -326,8 +326,10 @@ def _bad_bounds(args: argparse.Namespace, prog: str, verb: str) -> int | None:
         return codes.USAGE
     if args.before is not None:
         try:
-            times.read_local(args.before)
-        except ValueError:
+            from datetime import datetime, timezone
+
+            datetime.fromtimestamp(times.read_local(args.before), timezone.utc)
+        except (ValueError, OverflowError, OSError):
             print(f"{prog} {verb}: --before {args.before!r} is not a time; give one such "
                   "as 2026-11-08 7:12 PM, Nov 8 19:12 or 2026-11-08T19:12:00Z",
                   file=sys.stderr)

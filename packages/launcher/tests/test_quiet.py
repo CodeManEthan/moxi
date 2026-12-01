@@ -304,8 +304,15 @@ def test_an_entry_turns_judged_stale_holds_nothing_and_is_named_as_passed():
     reading = judge(agents=Agents((stale, idle)))
     assert reading.quiet and reading.passed_stale == [stale]
     assert quiet.passed_detail(stale) == {"id": "a", "description": "probe",
-                                          "last_write_at": quiet._shown(NOW - 7200),
+                                          "last_write_at": "2027-01-15 06:00:00Z",
                                           "why": "judged stale by turns"}
+
+
+def test_passed_detail_keeps_the_utc_stamp_under_the_settings():
+    time_settings("Asia/Kolkata", "12-hour")
+    stale = Agent("a", "subagent", "idle", final=False, description="probe",
+                  last_write_at=NOW - 7200)
+    assert quiet.passed_detail(stale)["last_write_at"] == "2027-01-15 06:00:00Z"
 
 
 def test_an_agents_value_from_an_older_turns_reads_judged():

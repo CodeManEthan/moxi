@@ -54,7 +54,7 @@ def module_fake(tmp_path_factory):
     return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def shell(ui_shells, module_fake, on_path):
     """A shell with the project `proj-a` among the places."""
     module_fake.script(placed=2, slots=kit.free(2, 3))
@@ -87,7 +87,8 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def page(shell, fake, work_dir, ui_contexts):
+def page(shell, fake, work_dir, ui_times, ui_contexts):
+    ui_times.apply(shell)
     return ui_contexts(shell).pages[0]
 
 
@@ -277,8 +278,9 @@ def test_a_dir_inside_a_project_says_the_projects_template_and_keeps_an_edit_for
 
 
 def test_on_a_shell_started_with_the_template_locked_the_save_is_refused_in_the_shells_words(
-        locked_shell, fake, ui_contexts):
+        locked_shell, fake, ui_times, ui_contexts):
     place_dir = kit.fresh_place(locked_shell)
+    ui_times.apply(locked_shell)
     page = ui_contexts(locked_shell).pages[0]
     piece = kit.open_home(page)
     panel = name_row(piece)

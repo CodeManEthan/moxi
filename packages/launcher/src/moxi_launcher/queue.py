@@ -806,7 +806,8 @@ def bound_words(run: Mapping[str, Any]) -> str:
     """A run's wall-clock bound as `queue show` prints it."""
     end = run.get("end") or {}
     words = (f"wall clock {run['bound_s']} s from its {run.get('bound_from') or 'entry'}"
-             + (f", ends by {str(run['ends_by'])[:19]}Z" if run.get("ends_by") else ""))
+             + (f", ends by {times.moment(run['ends_by'], show_seconds=True)}"
+                if run.get("ends_by") else ""))
     if end.get("reason") == "wall-clock":
         words += "; cut-off (wall-clock)"
     return words

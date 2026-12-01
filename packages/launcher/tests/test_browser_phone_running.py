@@ -117,8 +117,9 @@ def _session(page, request_id: str):
 
 
 def test_the_phone_alone_shows_the_row_open_with_the_count_by_its_label_and_where_on_line_two(
-        gw, phones, seeded):
+        gw, phones, seeded, ui_times):
     shell, bridge, _ = gw
+    ui_times.apply(shell)
     loud = seeded("planner", waits=True)
     kept = seeded("reviewer", waits=True, covered=True)
     page = pair_page(phones(bridge), shell)

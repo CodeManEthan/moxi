@@ -175,7 +175,7 @@ def _home_of(ui_contexts, shell: Shell):
 
 
 def test_a_row_that_needs_the_user_rises_above_the_row_ordered_first_usage_or_sessions(
-        shells, ui_contexts):
+        shells, ui_times, ui_contexts):
     # A limit fills before its reset; the session running is ordinary. The Sessions row is
     # ordered first, and the Usage row rises above it because it needs the user.
     filling = shells(FILLING)
@@ -183,6 +183,7 @@ def test_a_row_that_needs_the_user_rises_above_the_row_ordered_first_usage_or_se
     kit.published(filling.shell, "running", lambda data: any(
         entry["request_id"] == request_id and entry["activity"] and entry["waits"] is None
         for entry in data["sessions"]))
+    ui_times.apply(filling.shell)
     page = _home_of(ui_contexts, filling)
     expect(_line(page, USAGE).locator(".fact .heavy")).to_have_text(
         re.compile(r"^Claude 5-hour limit fills "))
@@ -200,6 +201,7 @@ def test_a_row_that_needs_the_user_rises_above_the_row_ordered_first_usage_or_se
         entry["request_id"] == request_id and entry["covered"] is False
         and entry["waits"] == {"kind": "subagents", "count": 1}
         for entry in data["sessions"]))
+    ui_times.apply(steady.shell)
     page = _home_of(ui_contexts, steady)
     expect(_line(page, SESSIONS).locator(".fact .heavy")).to_have_text(
         re.compile(f"^reviewer goes cold at {HOUR}$"), timeout=PASS_MS)

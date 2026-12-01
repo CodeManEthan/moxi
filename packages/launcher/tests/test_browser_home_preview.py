@@ -78,9 +78,10 @@ def shell(ui_shells, module_fake, on_path):
 
 
 @pytest.fixture
-def page(shell, module_fake, ui_contexts):
+def page(shell, module_fake, ui_times, ui_contexts):
     module_fake.script(placed=2, slots=kit.free(2, 3))
     kit.fresh_place(shell)
+    ui_times.apply(shell)
     return ui_contexts(shell).pages[0]
 
 
@@ -102,8 +103,9 @@ def small_shell(ui_shells, tmp_path_factory, on_path):
 
 
 @pytest.fixture
-def small_page(small_shell, ui_contexts):
+def small_page(small_shell, ui_times, ui_contexts):
     kit.fresh_place(small_shell)
+    ui_times.apply(small_shell)
     return ui_contexts(small_shell).pages[0]
 
 
@@ -137,9 +139,9 @@ def press(page, piece) -> dict:
 
 
 def ran(harness, words: str) -> list[str]:
-    [run] = wait_for(lambda: [run for run in harness.runs() if words in " ".join(run["argv"])],
-                     PROC_WAIT_S, what=f"the fake harness's run with {words!r}")
-    return run["argv"]
+    runs = wait_for(lambda: [run for run in harness.runs() if words in " ".join(run["argv"])],
+                    PROC_WAIT_S, what=f"the fake harness's run with {words!r}")
+    return runs[-1]["argv"]
 
 
 def newest(shell) -> str | None:

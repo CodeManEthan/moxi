@@ -341,7 +341,8 @@ def running(*claims: str) -> list[dict]:
 
 
 def test_placed_alone_it_reports_what_runs_in_each_project_and_the_opened_ones_rows(
-        full_shell, busy, ui_contexts):
+        full_shell, busy, ui_times, ui_contexts):
+    ui_times.apply(full_shell)
     page = ui_contexts(full_shell).pages[0]
     assert page.evaluate(_PLACE, [given(full_shell), "atlas-api"]) == "moxi-launcher-project-facts"
     report = reported(page, lambda got: [section["label"] for section in
@@ -411,7 +412,8 @@ def test_each_row_counts_what_runs_there_and_draws_no_time_it_was_not_given(
 
 
 def test_the_opened_project_shows_who_runs_where_its_launch_and_its_running_sessions(
-        full_shell, busy, ui_contexts):
+        full_shell, busy, ui_times, ui_contexts):
+    ui_times.apply(full_shell)
     page = ui_contexts(full_shell).pages[0]
     item = opened(page, "atlas-api")
     expect_labels(page, item, ["Folder", "Agents", "Launch", "Sessions"])
@@ -430,7 +432,8 @@ def test_the_opened_project_shows_who_runs_where_its_launch_and_its_running_sess
 
 
 def test_a_project_with_nothing_running_shows_its_presets_last_launch_and_template(
-        full_shell, ui_contexts):
+        full_shell, ui_times, ui_contexts):
+    ui_times.apply(full_shell)
     page = ui_contexts(full_shell).pages[0]
     item = opened(page, "kestrel-web")
     expect_labels(page, item, ["Folder", "Agents", "Launch"])
@@ -466,7 +469,8 @@ def test_a_launch_started_and_ended_reaches_the_page_on_the_running_topic(
     expect(line_two(kestrel)).to_be_hidden(timeout=WAIT_S * 1000)
 
 
-def test_a_failed_presets_read_drops_the_preset_clause_and_nothing_else(full_shell, ui_contexts):
+def test_a_failed_presets_read_drops_the_preset_clause_and_nothing_else(full_shell, ui_times, ui_contexts):
+    ui_times.apply(full_shell)
     page = ui_contexts(full_shell).pages[0]
     page.route(re.compile(r"/m/launcher/api/presets$"),
                lambda route: route.fulfill(status=503, content_type="application/json", body="{}"))

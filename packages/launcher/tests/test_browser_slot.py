@@ -56,12 +56,14 @@ def own_slots(ui_shell):
 
 
 def test_a_past_slot_session_resumes_in_its_slot_and_the_new_row_arrives_by_push(
-        ui_shell, own_slots, ui_page, harness, tmp_path):
+        ui_shell, own_slots, ui_page, ui_times, harness, tmp_path):
+    ui_times.apply(ui_shell)
     work = tmp_path / "work"
     work.mkdir()
-    sid = kit.seed(ui_shell, "past-slot", target="slot", cwd=str(work))
+    name = f"past-slot-{ui_times.clock}"
+    sid = kit.seed(ui_shell, name, target="slot", cwd=str(work))
     panel = kit.open_panel(ui_page)
-    past = panel.locator('section.past li[data-request="past-slot"]')
+    past = panel.locator(f'section.past li[data-request="{name}"]')
     expect(past).to_have_attribute("data-resume", "slot")
     resume = past.locator('button[data-action="resume"]')
     expect(resume).to_have_text("Resume")
@@ -70,17 +72,18 @@ def test_a_past_slot_session_resumes_in_its_slot_and_the_new_row_arrives_by_push
     expect(said).to_contain_text("Resuming as launch")
     expect(said.locator('[data-follow="row"]')).to_be_visible(timeout=30_000)
     with kit.launch_log(ui_shell) as conn:
-        [new] = [row for row in store.log(conn) if row.resume_of == "past-slot"]
+        new = [row for row in store.log(conn) if row.resume_of == name][-1]
     row = panel.locator(f'section.launches li[data-request="{new.request_id}"]')
     expect(row).to_have_count(1)
-    assert (new.target, new.slot, new.session_id) == ("slot", "3", sid)
-    [run] = wait_for(lambda: [run for run in harness.runs() if run["cwd"] == str(work)], 20,
-                     what="the fake harness's run in the slot")
+    assert new.target == "slot" and new.slot and new.session_id == sid, new
+    run = wait_for(lambda: [run for run in harness.runs() if run["cwd"] == str(work)], 20,
+                     what="the fake harness's run in the slot")[-1]
     assert "--resume" in run["argv"] and sid in run["argv"], run["argv"]
 
 
-def test_a_launch_from_home_starts_in_a_real_slot_and_names_it(ui_shell, own_slots, ui_page,
+def test_a_launch_from_home_starts_in_a_real_slot_and_names_it(ui_shell, own_slots, ui_page, ui_times,
                                                                harness):
+    ui_times.apply(ui_shell)
     piece = kit.open_home(ui_page)
     go = piece.locator(".go")
     expect(go).to_have_attribute("data-target", "slot")

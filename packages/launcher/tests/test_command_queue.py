@@ -594,6 +594,19 @@ def test_show_and_list_print_command_argv_status_and_log(tmp_path):
     assert "command" in ended_line and Path(sys.executable).name in ended_line
 
 
+def test_the_listing_shows_its_times_in_the_setting(tmp_path):
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "12-hour")
+    program = script(tmp_path, "pass\n")
+    add_command(tmp_path, "timed", program)
+    run_tick()
+    wait_ended("timed")
+    listed = tick.listing()
+    ended_line = next(line for line in listed.lines if "timed" in line)
+    assert " at 20" in ended_line and "Z" not in ended_line.split(" at ", 1)[1]
+
+
 def test_queue_first_ranks_lists_and_shows_a_command_job(tmp_path):
     program = script(tmp_path, "pass\n")
     add_command(tmp_path, "added-first", program)

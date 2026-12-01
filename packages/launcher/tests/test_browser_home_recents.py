@@ -54,7 +54,7 @@ def module_fake(tmp_path_factory):
     return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def shell(ui_shells, module_fake, on_path):
     """A shell with the project `proj-a` among the places."""
     module_fake.script(placed=2, slots=kit.free(2, 3))
@@ -81,7 +81,8 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def context(shell, fake, work_dir, ui_contexts):
+def context(shell, fake, work_dir, ui_times, ui_contexts):
+    ui_times.apply(shell)
     return ui_contexts(shell)
 
 

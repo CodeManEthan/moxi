@@ -55,7 +55,7 @@ def module_fake(tmp_path_factory):
     return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def shell(ui_shells, module_fake, on_path):
     module_fake.script(placed=3, slots=kit.free(3))
     return ui_shells(**module_fake.options())
@@ -75,7 +75,8 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def context(shell, fake, work_dir, ui_contexts):
+def context(shell, fake, work_dir, ui_times, ui_contexts):
+    ui_times.apply(shell)
     return ui_contexts(shell)
 
 

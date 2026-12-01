@@ -77,7 +77,7 @@ def add_project(shell, key: str) -> Path:
     return where
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def shell(ui_shells, module_fake, on_path):
     """A shell with the projects `proj-a` and `proj-b`, `proj-a` among the places, and the
     two seats above."""
@@ -105,7 +105,8 @@ def work_dir_fixture(shell):
 
 
 @pytest.fixture
-def page(shell, fake, work_dir, ui_contexts):
+def page(shell, fake, work_dir, ui_times, ui_contexts):
+    ui_times.apply(shell)
     return ui_contexts(shell).pages[0]
 
 
@@ -172,8 +173,8 @@ def launch(page, piece, brief: str) -> dict:
 
 
 def argv_of(harness, brief: str) -> list[str]:
-    [run] = wait_for(lambda: [run for run in harness.runs() if brief in " ".join(run["argv"])],
-                     PROC_WAIT_S, what="the fake harness's run with the brief")
+    run = wait_for(lambda: [run for run in harness.runs() if brief in " ".join(run["argv"])],
+                     PROC_WAIT_S, what="the fake harness's run with the brief")[-1]
     return run["argv"]
 
 

@@ -188,7 +188,7 @@ def passed_stale(agents: Any) -> list[Any]:
 def passed_detail(entry: Any) -> dict[str, Any]:
     """What a run records of an entry it went past as stale (`passed_stale`)."""
     return {"id": entry.id, "description": getattr(entry, "description", None),
-            "last_write_at": _shown(float(entry.last_write_at)), "why": PASSED_WHY}
+            "last_write_at": _utc(float(entry.last_write_at)), "why": PASSED_WHY}
 
 
 # -- reading ----------------------------------------------------------------------------
@@ -340,6 +340,10 @@ def _span(seconds: float) -> str:
     if seconds < 7200:
         return f"{seconds // 60} min"
     return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+def _utc(at: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
 
 
 def _shown(at: float) -> str:

@@ -151,6 +151,19 @@ def test_a_launchs_name_is_cut_in_the_shown_zone(monkeypatch):
     assert names.shown(row) == "proj-b 00:42"
 
 
+def test_bound_words_and_the_queue_listing_show_their_times_in_the_setting():
+    time_settings("Asia/Kolkata", "12-hour")
+    run = {"bound_s": 60, "bound_from": "entry", "ends_by": AT}
+    assert queue.bound_words(run) == "wall clock 60 s from its entry, ends by 2026-11-09 12:42:30 AM"
+
+
+@pytest.mark.parametrize("before", ["99999999999999", "9999-12-31T23:59:59-05:00"])
+def test_before_out_of_range_is_refused(before, capsys):
+    args = SimpleNamespace(limit=None, before=before)
+    assert cli._bad_bounds(args, "moxi launcher", "log") == codes.USAGE
+    assert "is not a time" in capsys.readouterr().err
+
+
 def test_before_reads_back_what_the_formatter_prints(capsys):
     time_settings("Asia/Kolkata", "12-hour")
     args = SimpleNamespace(limit=None, before="2026-11-08 7:12 PM")
