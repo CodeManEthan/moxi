@@ -439,6 +439,7 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
         wait = float(current["index.wait_s"])
     if workers is None:
         workers = int(current["index.workers"])
+    observe_jobs = readings is None
     if readings is None:
         import importlib
 
@@ -485,6 +486,15 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
             result.readings_error = result.readings_error or f"prune: {exc}"
         result.finished_at = time.time() if now is None else now
         _store_meta(run, chosen)
+        if observe_jobs:
+            try:
+                from .jobs import ingest_source_sessions
+
+                ingest_source_sessions(env=env)
+            except Exception as exc:                     # indexing remains independently useful
+                detail = f"job observations: {exc}"
+                result.readings_error = (detail if result.readings_error is None
+                                         else f"{result.readings_error}; {detail}")
         return result
 
 

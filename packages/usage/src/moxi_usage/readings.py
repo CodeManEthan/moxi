@@ -142,6 +142,83 @@ STEPS: Sequence[str] = (
     CREATE UNIQUE INDEX account_plan_epochs_active
       ON account_plan_epochs(usage_account_id) WHERE ended_at IS NULL;
     """,
+    """
+    CREATE TABLE usage_jobs (
+      run_id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      rotation_entry TEXT,
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      plan_epoch_id INTEGER,
+      work TEXT,
+      model TEXT,
+      source_root_key TEXT NOT NULL,
+      started_at REAL NOT NULL,
+      ended_at REAL,
+      outcome TEXT,
+      session_id TEXT,
+      session_state TEXT NOT NULL,
+      telemetry_state TEXT NOT NULL,
+      error TEXT,
+      indexed_at REAL);
+    CREATE INDEX usage_jobs_account_time
+      ON usage_jobs(usage_account_id, started_at, ended_at);
+    CREATE INDEX usage_jobs_session
+      ON usage_jobs(harness, session_id);
+
+    CREATE TABLE usage_job_tokens (
+      run_id TEXT NOT NULL REFERENCES usage_jobs(run_id) ON DELETE CASCADE,
+      source_request_key TEXT NOT NULL,
+      source_generation TEXT NOT NULL,
+      requested_at REAL,
+      model TEXT,
+      service_tier TEXT,
+      speed TEXT,
+      inclusive_input INTEGER,
+      fresh_input INTEGER,
+      cache_read INTEGER,
+      cache_write INTEGER,
+      cache_write_5m INTEGER,
+      cache_write_1h INTEGER,
+      output INTEGER,
+      reasoning INTEGER,
+      list_input_dollars REAL,
+      list_cache_read_dollars REAL,
+      list_cache_write_dollars REAL,
+      list_output_dollars REAL,
+      source_cost REAL,
+      completeness TEXT NOT NULL,
+      provenance TEXT NOT NULL,
+      PRIMARY KEY (run_id, source_request_key, source_generation)) WITHOUT ROWID;
+    CREATE INDEX usage_job_tokens_time ON usage_job_tokens(requested_at);
+
+    CREATE TABLE usage_job_windows (
+      run_id TEXT NOT NULL REFERENCES usage_jobs(run_id) ON DELETE CASCADE,
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      limit_id TEXT NOT NULL,
+      window_minutes INTEGER NOT NULL,
+      before_reading_id INTEGER,
+      before_plan_epoch_id INTEGER,
+      before_percent REAL,
+      before_resets_at REAL,
+      before_observed_at REAL,
+      before_source TEXT,
+      before_precision REAL,
+      after_reading_id INTEGER,
+      after_plan_epoch_id INTEGER,
+      after_percent REAL,
+      after_resets_at REAL,
+      after_observed_at REAL,
+      after_source TEXT,
+      after_precision REAL,
+      delta_low REAL,
+      delta_high REAL,
+      rejection_reason TEXT,
+      PRIMARY KEY (run_id, limit_id, window_minutes)) WITHOUT ROWID;
+    CREATE INDEX usage_job_windows_account
+      ON usage_job_windows(usage_account_id, harness, limit_id, window_minutes);
+    """,
 )
 
 _COLUMNS = ("harness", "limit_id", "window_minutes", "slot", "used_percent", "resets_at",

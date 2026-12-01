@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 6, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 7, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -14,6 +14,8 @@ usage with `interface=5`. Interface 6 is interface 5 plus the room answer, marke
 `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
 `LimitMark` and `RuleError`. A caller that asks whether a harness has room loads usage
 with `interface=6`.
+Interface 7 is interface 6 plus the passive job-observation protocol: `begin_job`,
+`finish_job`, `JobStart` and `JobResult`.
 
 Model facts (`moxi_usage.models`):
 
@@ -90,6 +92,19 @@ Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.win
   with no reader or a main window its reader does not give. It reads no reading.
 * `windows(harness)`: the main windows that harness's reader can give (`5h` and `7d`
   for Claude and Codex, `7d` for Grok), or none when it has no reader.
+
+Passive job observations (under interface 7; `moxi_usage.jobs`):
+
+* `begin_job(run_id, entry, harness, usage_account, work, model, started_at)`: record a
+  queue run's stable identity, account source-root proof, plan epoch and nearest window
+  readings not later than its start, returning a `JobStart` handle. Repeating the same
+  call is harmless; changing an immutable fact is refused.
+* `finish_job(start, ended_at, outcome, session_id=None)`: durably record the end first,
+  index the account's sessions root, join only the exact source session, and copy its
+  normalized token vectors and usable window boundaries into the compact job tables.
+  The returned `JobResult` names the session and telemetry states and row counts. A
+  failed read remains a recorded end and an unavailable or error state; repeating the
+  same call retries safely.
 
 Context (`moxi_usage.context`):
 
@@ -206,6 +221,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("WARN_AT_ENV", "CROSSING_AT_ENV", "STOP_AT_ENV", "STOP_HANDOFFS_ENV"),
                     "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),
+    **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     "Crossing": "mark",
 }
 

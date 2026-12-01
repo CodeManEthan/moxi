@@ -302,6 +302,8 @@ def _notice_bool(value: Any, name: str, n: int, where: Any) -> bool:
 MINIMA: Mapping[str, tuple[int, str]] = {
     "limits.history_days": (1, "0 would delete every limits reading on the next prune, "
                             "and the readings cannot be rebuilt"),
+    "points.history_days": (1, "0 would delete every ended job observation on the next "
+                            "prune, and the observation cannot be rebuilt whole"),
     "limits.projection_minutes": (1, "0 would turn the burn-rate projection off"),
     "limits.codex_pull_after_s": (0, "a reading cannot be stale before it is taken"),
     "limits.max_age_s": (0, "a reading's age is never below 0"),

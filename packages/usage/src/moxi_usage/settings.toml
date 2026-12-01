@@ -91,6 +91,16 @@ line = "They cannot be rebuilt."
 group = "Limits"
 unit = "days"
 
+[points.history_days]
+type = "int"
+default = 90
+doc = "Days of ended usage-account job observations and closed derived rates kept; 1 or more."
+read = "use"
+label = "Keep usage-point job observations for"
+line = "Raw limit readings keep their separate limits history."
+group = "Limits"
+unit = "days"
+
 [limits.projection_minutes]
 type = "int"
 default = 60

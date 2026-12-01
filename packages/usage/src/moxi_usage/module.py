@@ -7,9 +7,10 @@
 #: Interface 5 is 4 plus the page's reads of a window and a session: `readings`,
 #: `per_percent`, `periods` and `session_resume`. Interface 6 is 5 plus the room answer:
 #: `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
-#: `LimitMark` and `RuleError`. A caller that needs a name asks for the interface that
+#: `LimitMark` and `RuleError`. Interface 7 is 6 plus the passive job-observation
+#: protocol: `begin_job`, `finish_job`, `JobStart` and `JobResult`. A caller that needs a name asks for the interface that
 #: adds it or a later one; one written against 1 still loads.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
@@ -109,7 +110,7 @@ STORES = {
     "index_lock": {"root": "state", "path": "index.lock", "kind": "file", "private": True,
                    "retention": "keep", "rebuildable": True, "lazy": True},
     "readings": {"root": "state", "path": "readings.db", "kind": "sqlite", "private": True,
-                 "retention": "8d", "rebuildable": False, "lazy": True},
+                 "retention": "90d", "rebuildable": False, "lazy": True},
     "notices": {"root": "state", "path": "notices.json", "kind": "file", "private": True,
                 "retention": "8d", "rebuildable": False, "lazy": True},
     "marks": {"root": "state", "path": "marks", "kind": "dir", "private": True,
