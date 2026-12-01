@@ -131,7 +131,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
 from collections.abc import Mapping
@@ -207,6 +206,7 @@ class Seen:
 
     path: str
     is_archive: bool = False
+    held_in: str = "live"
     listed: bool = False
     whole: bool = False
     absent: bool = False
@@ -215,6 +215,12 @@ class Seen:
     errors: dict[str, str] = field(default_factory=dict)
     #: A listing in this run showed its top level holding an entry.
     held_entries: bool = False
+
+    def __post_init__(self) -> None:
+        if self.is_archive and self.held_in == "live":
+            self.held_in = "archive"
+        else:
+            self.is_archive = self.held_in == "archive"
 
     @property
     def answered(self) -> bool:
@@ -235,8 +241,8 @@ class Role:
     agent: str | None = None
 
 
-#: The sessions interface memory reads at: the records and the writer of each.
-SESSIONS_INTERFACE = 7
+#: The sessions interface memory reads at: roots, `held_in`, `session_of`, and `writer`.
+SESSIONS_INTERFACE = 8
 
 
 def _api():
@@ -252,10 +258,14 @@ def _api():
 
 
 def source_key(src) -> str:
-    """A source's name in `sources`: its file, or for OpenCode the database and the
-    session."""
+    """A source's name in `sources`: its file, `<database>#<session>` for OpenCode, or
+    `<audit log path>#<agent id>` for a Claude Code subagent read from a Cowork
+    `audit.jsonl`."""
     if src.harness == "opencode":
         return f"{src.path}#{src.session_id}"
+    if (src.harness == "claude" and src.agent_id is not None
+            and os.path.basename(str(src.path)) == "audit.jsonl"):
+        return f"{src.path}#{src.agent_id}"
     return str(src.path)
 
 
@@ -401,10 +411,14 @@ class Ingest:
 
     # -- labels and the table ----------------------------------------------------------
 
-    def label_for(self, harness: str, main: str, cwd: Any) -> str | None:
+    def label_for(self, harness: str, main: str, cwd: Any, *,
+                  held_in: str = "live") -> str | None:
         key = (harness, main)
         if key in self.labels:
             return self.labels[key]
+        if held_in == "cowork":
+            self.labels[key] = None
+            return None
         cwd = _text(cwd)
         label = None
         if self.relabel and labels.cwd_exists(cwd):
@@ -432,11 +446,12 @@ class Ingest:
             "AND kind IN ('assistant', ?) LIMIT 1", (harness, main, rows.TOOL)
         ).fetchone() is not None
 
-    def write_table(self, harness: str, main: str, newest: float | None, cwd: Any) -> None:
+    def write_table(self, harness: str, main: str, newest: float | None, cwd: Any, *,
+                    held_in: str = "live") -> None:
         row = table.row(self.sc, harness, main)
         if row is None and newest is None:
             return
-        label = self.label_for(harness, main, cwd)
+        label = self.label_for(harness, main, cwd, held_in=held_in)
         kind, settled = None, False
         if row is None or row.kind is None or not row.settled:
             kind, settled = self.ask_kind(main, answered=self.answered(harness, main))
@@ -624,7 +639,7 @@ class Ingest:
              time.time()))
 
     def read_source(self, item, header, role: Role, *, reuse: str | None = None,
-                    from_start: bool = False) -> None:
+                    from_start: bool = False, held_in: str = "live") -> None:
         """Read one source since its cursor (from its start when `fresh` or
         `from_start`) and write its rows, tails and cursor, batch by batch."""
         from moxi import store
@@ -647,7 +662,7 @@ class Ingest:
             "SELECT call_id FROM secret_calls WHERE harness = ? AND source = ?",
             (src.harness, skey))}
         cwd = getattr(header, "cwd", None)
-        label = self.label_for(src.harness, role.main, cwd)
+        label = self.label_for(src.harness, role.main, cwd, held_in=held_in)
         newest = None
         read_any = False
         self.begun.add((src.harness, role.main))
@@ -668,7 +683,7 @@ class Ingest:
                                self.recall_notice(h, tid, when))
             secret |= got.secret_calls
             with store.transaction(self.conn):
-                self._write(src, skey, role, got, batch.cursor, reuse)
+                self._write(src, skey, role, got, batch.cursor, reuse, held_in=held_in)
             if got.newest is not None:
                 newest = got.newest if newest is None else max(newest, got.newest)
             cursor = batch.cursor
@@ -680,35 +695,38 @@ class Ingest:
         if read_any:
             self.report.sources += 1
             if role.agent is None:
-                self.write_table(src.harness, role.main, newest, cwd)
+                self.write_table(src.harness, role.main, newest, cwd, held_in=held_in)
 
     def _write(self, src, skey: str, role: Role, got: rows.Converted, cursor: str,
-               reuse: str | None) -> None:
+               reuse: str | None, *, held_in: str = "live") -> None:
         c = self.conn
         if got.rows:
             cur = c.executemany(
                 "INSERT INTO rows (key, harness, session_id, agent_id, label, time, "
-                "turn_id, kind, text, writer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "turn_id, kind, text, writer, held_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (key) DO UPDATE SET harness = excluded.harness, "
                 "session_id = excluded.session_id, agent_id = excluded.agent_id, "
                 "label = excluded.label, time = excluded.time, turn_id = excluded.turn_id, "
-                "kind = excluded.kind, text = excluded.text, writer = excluded.writer "
+                "kind = excluded.kind, text = excluded.text, writer = excluded.writer, "
+                "held_in = excluded.held_in "
                 "WHERE rows.text IS NOT excluded.text OR rows.kind IS NOT excluded.kind "
-                "OR rows.writer IS NOT excluded.writer",
+                "OR rows.writer IS NOT excluded.writer OR rows.held_in IS NOT excluded.held_in",
                 [(r.key, r.harness, r.session_id, r.agent_id, r.label, r.time, r.turn_id,
-                  r.kind, r.text, r.writer) for r in got.rows])
+                  r.kind, r.text, r.writer, held_in) for r in got.rows])
             self.report.rows += max(cur.rowcount, 0)
         if got.tails:
             cur = c.executemany(
                 "INSERT INTO tails (key, harness, session_id, label, time, turn_id, "
-                "failed, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "failed, text, held_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (key) DO UPDATE SET harness = excluded.harness, "
                 "session_id = excluded.session_id, label = excluded.label, "
                 "time = excluded.time, turn_id = excluded.turn_id, "
-                "failed = excluded.failed, text = excluded.text "
-                "WHERE tails.text IS NOT excluded.text OR tails.failed IS NOT excluded.failed",
+                "failed = excluded.failed, text = excluded.text, "
+                "held_in = excluded.held_in "
+                "WHERE tails.text IS NOT excluded.text OR tails.failed IS NOT excluded.failed "
+                "OR tails.held_in IS NOT excluded.held_in",
                 [(t.key, t.harness, t.session_id, t.label, t.time, t.turn_id,
-                  1 if t.failed else 0, t.text) for t in got.tails])
+                  1 if t.failed else 0, t.text, held_in) for t in got.tails])
             self.report.tails += max(cur.rowcount, 0)
         if got.secret_calls:
             c.executemany("INSERT OR IGNORE INTO secret_calls (harness, source, call_id) "
@@ -723,7 +741,7 @@ class Ingest:
     # -- one session, and the walk -----------------------------------------------------
 
     def read_subagents(self, item, role: Role, depth: int = 0, *,
-                       from_start: bool = False) -> None:
+                       from_start: bool = False, held_in: str = "live") -> None:
         api = _api()
         if depth >= MAX_DEPTH:
             return
@@ -740,16 +758,19 @@ class Ingest:
             agent = _text(sub.agent_id) or _text(sub.source.agent_id) or \
                 _text(sub.source.session_id)
             sub_role = Role(role.main, agent)
-            self.read_source(sub, header, sub_role, from_start=from_start)
+            self.read_source(sub, header, sub_role, from_start=from_start, held_in=held_in)
             if sub.source.harness != "claude":
-                self.read_subagents(sub, sub_role, depth + 1, from_start=from_start)
+                self.read_subagents(sub, sub_role, depth + 1, from_start=from_start,
+                                    held_in=held_in)
 
     def read_session(self, harness: str, session_id: str) -> None:
         """Read one session's sources since their cursors, and its subagents' when
         `index.include_subagents` is on."""
         if harness not in self.harnesses:
             return
-        for hit in _api().find(harness, session_id).hits:
+        found = _api().find(harness, session_id)
+        held_in = found.held_in or "live"
+        for hit in found.hits:
             if hit.compressed:
                 self.note_compressed(hit.source)
                 continue
@@ -761,9 +782,9 @@ class Ingest:
             role = self.classify(hit.source, header)
             if role is None or (role.agent is not None and not self.subagents):
                 continue
-            self.read_source(hit.source, header, role)
+            self.read_source(hit.source, header, role, held_in=held_in)
             if self.subagents and role.agent is None:
-                self.read_subagents(hit.source, role)
+                self.read_subagents(hit.source, role, held_in=held_in)
 
     def walk(self, *, full: bool = False) -> None:
         """List every folder of each harness through sessions' `corpus` and read each
@@ -820,14 +841,16 @@ class Ingest:
         whole_count = 0
         read_paths: set[str] = set()
         for listing in listings:
-            seen = Seen(listing.root, is_archive=listing.is_archive,
+            held_in = getattr(listing, "held_in", "archive" if listing.is_archive else "live")
+            is_live = held_in == "live"
+            seen = Seen(listing.root, is_archive=listing.is_archive, held_in=held_in,
                         whole=since is None or listing.root not in since)
             run[listing.root] = seen
             self._reading = seen
             if not listing.ok:
-                absent = listing.absent or (not listing.is_archive
+                absent = listing.absent or (is_live
                                             and not os.path.lexists(listing.root))
-                if absent and not listing.is_archive:
+                if absent and is_live:
                     seen.absent = True
                     seen.empty = _lists_nothing(roots.held(self.prior, harness, listing.root),
                                                 held_at.get(listing.root))
@@ -847,6 +870,7 @@ class Ingest:
             for entry in listing:
                 src = entry.source
                 read_paths.add(str(src.path))
+                read_paths.add(source_key(src))
                 if entry.compressed:
                     compressed += 1
                     self.note_compressed(src)
@@ -896,10 +920,10 @@ class Ingest:
                     (harness, source_key(item.source))).fetchone()
                 if stored is not None and stored[0] == reuse:
                     continue
-            self.read_source(item, header, role, reuse=reuse)
+            self.read_source(item, header, role, reuse=reuse, held_in=seen.held_in)
             if (isinstance(item, _api().Source) and self.subagents and role.agent is None
                     and harness == "claude"):
-                self.read_subagents(item, role)
+                self.read_subagents(item, role, held_in=seen.held_in)
         self._reading = None
 
     def _retry(self, harness: str, root: str, path: str, seen: Seen) -> list:
@@ -949,18 +973,20 @@ class Ingest:
             for s in run.values():
                 if not s.answered:
                     continue
-                if s.is_archive:
+                if s.held_in == "archive":
                     answer = answers.get(s.path)
                     if answer is None or not answer.ok:
                         s.offline = why or ("didn't answer the test before the decision: "
                                             f"{getattr(answer, 'reason', None)}")
                         continue
                     top = "empty" if answer.empty else "entries"
-                else:
+                elif s.held_in == "live":
                     top, reason = _top_now(s.path)
                     if reason is not None:
                         s.offline = f"couldn't be listed at the test before the decision: {reason}"
                         continue
+                else:
+                    continue
                 if top in ("absent", "empty"):
                     prev = next((r.held_entries_at for r in self.records.get(harness, [])
                                  if r.path == s.path), None)
@@ -999,7 +1025,7 @@ class Ingest:
                 continue
             for path, s in self.run.get(harness, {}).items():
                 prev = old.pop(path, None)
-                rec = self._carried(path, prev, is_archive=s.is_archive)
+                rec = self._carried(path, prev, held_in=s.held_in)
                 if s.held_entries:          # answered or not; the last walk is apart
                     rec.held_entries_at = self.began[harness]
                 failed = bool(s.errors) and s.offline is None and s.empty is None
@@ -1027,31 +1053,42 @@ class Ingest:
                     prev.in_config = False
                     recs.append(prev)
             roots.write(self.conn, harness, recs)
-            live = recs[0] if recs and not recs[0].is_archive else None
+            live = next((r for r in recs if r.held_in == "live"), None)
             if live is not None and live.last_walk_at is not None:
                 index.meta_set(self.conn, f"last_walk.{harness}", live.last_walk_at)
         lives = []
         for harness in self.harnesses:
             recs = roots.read(self.conn, harness)
-            first = next(iter(self.run.get(harness, {}).values()), None)
-            lives.append(harness not in self.failed and bool(recs)
-                         and not recs[0].is_archive
-                         and (recs[0].listed_whole
-                              or (first is not None and first.absent and first.answered)))
+            live_rec = next((r for r in recs if r.held_in == "live"), None)
+            live_seen = next((s for s in self.run.get(harness, {}).values()
+                              if s.held_in == "live"), None)
+            lives.append(harness not in self.failed and live_rec is not None
+                         and (live_rec.listed_whole
+                              or (live_seen is not None and live_seen.absent
+                                  and live_seen.answered)))
         if all(lives):
             index.meta_set(self.conn, "first_read", 1)
 
     def _carried(self, path: str, prev: roots.Root | None, *,
-                 is_archive: bool | None = None) -> roots.Root:
+                 is_archive: bool | None = None,
+                 held_in: str | None = None) -> roots.Root:
         """A new record of `path` for this run, not answered, carrying from `prev` what
         a run that didn't read the folder keeps: its last walk, whether it was listed
         whole (a rebuild starts a live root's afresh), since when it hasn't answered, the
         last rebuild it missed, and when a listing last showed it holding an entry."""
-        archive = prev.is_archive if is_archive is None and prev else bool(is_archive)
-        rec = roots.Root(path, is_archive=archive, run_at=self.started)
+        if held_in is None:
+            if is_archive is not None:
+                kind = "archive" if is_archive else "live"
+            elif prev is not None:
+                kind = prev.held_in
+            else:
+                kind = "live"
+        else:
+            kind = held_in
+        rec = roots.Root(path, held_in=kind, run_at=self.started)
         if prev is not None:
             rec.last_walk_at = prev.last_walk_at
-            rec.listed_whole = prev.listed_whole and (archive or not self.rebuilding)
+            rec.listed_whole = prev.listed_whole and (kind != "live" or not self.rebuilding)
             rec.missed_rebuild_at = prev.missed_rebuild_at
             rec.held_entries_at = prev.held_entries_at
             if not prev.answered and prev.since_at:
@@ -1098,9 +1135,11 @@ class Ingest:
                 if role is None or (role.agent is not None and not self.subagents):
                     self.passed.add((harness, source_key(hit.source)))
                     continue
-                self.read_source(hit.source, header, role, from_start=True)
+                self.read_source(hit.source, header, role, from_start=True,
+                                 held_in=seen.held_in)
                 if self.subagents and role.agent is None:
-                    self.read_subagents(hit.source, role, from_start=True)
+                    self.read_subagents(hit.source, role, from_start=True,
+                                        held_in=seen.held_in)
             if len(seen.errors) == errors:
                 self.asked_waiting.add((harness, root_dir, lookup))
         self._reading = None
@@ -1134,12 +1173,12 @@ class Ingest:
 
     def _root_of(self, harness: str, skey: str) -> str | None:
         """The folder of `harness` that holds the source `skey` names: the longest of
-        this run's folders, the folders recorded before and the live root that it lies
+        this run's folders, the folders recorded before and sessions' roots that it lies
         under; None when none does."""
         paths = [*self.run.get(harness, {}), *(r.path for r in self.records.get(harness, []))]
         try:
-            paths.append(str(_api().root(harness)))
-        except Exception:  # noqa: BLE001 - no live root to name
+            paths.extend(str(hr.path) for hr in _api().roots(harness))
+        except Exception:  # noqa: BLE001 - no roots to name
             pass
         return _longest(paths, skey)
 
@@ -1282,26 +1321,30 @@ class Ingest:
         label = row.label if row is not None and row.label else None
         sets = self.policy.sets
         rows_out = []
-        for key, agent, label_was, when, turn, kind, text, wrote in old.execute(
+        held_col = _held_in_column(old)
+        for key, agent, label_was, when, turn, kind, text, wrote, held_in in old.execute(
                 "SELECT key, agent_id, label, time, turn_id, kind, text, "
-                f"{_writer_column(old)} FROM rows "
+                f"{_writer_column(old)}, {held_col} FROM rows "
                 "WHERE harness = ? AND session_id = ?", (harness, session_id)):
             if agent is not None and not self.subagents:
                 continue
             limit = rows.TOOL_CHARS if kind == rows.TOOL else rows.MESSAGE_CHARS
             rows_out.append((key, harness, session_id, agent, label or label_was, when,
-                             turn, kind, rows.recut_head(text, limit, sets), wrote))
+                             turn, kind, rows.recut_head(text, limit, sets), wrote,
+                             held_in))
         self.conn.executemany(
             "INSERT OR IGNORE INTO rows (key, harness, session_id, agent_id, label, time, "
-            "turn_id, kind, text, writer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows_out)
+            "turn_id, kind, text, writer, held_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows_out)
         tails_out = [(key, harness, session_id, label or label_was, when, turn, failed,
-                      rows.recut_tail(text, self.policy.tail_chars, sets))
-                     for key, label_was, when, turn, failed, text in old.execute(
-                         "SELECT key, label, time, turn_id, failed, text FROM tails "
-                         "WHERE harness = ? AND session_id = ?", (harness, session_id))]
+                      rows.recut_tail(text, self.policy.tail_chars, sets), held_in)
+                     for key, label_was, when, turn, failed, text, held_in in old.execute(
+                         f"SELECT key, label, time, turn_id, failed, text, {held_col} "
+                         "FROM tails WHERE harness = ? AND session_id = ?",
+                         (harness, session_id))]
         self.conn.executemany(
             "INSERT OR IGNORE INTO tails (key, harness, session_id, label, time, turn_id, "
-            "failed, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", tails_out)
+            "failed, text, held_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", tails_out)
         srcs = old.execute("SELECT harness, source, session_id, cursor, reuse, read "
                            "FROM sources WHERE harness = ? AND session_id = ?",
                            (harness, session_id)).fetchall()
@@ -1384,9 +1427,10 @@ class Ingest:
         label = row.label if row is not None and row.label else None
         sets = self.policy.sets
         rows_out = []
-        for key, agent, label_was, when, turn, kind, text, wrote in old.execute(
+        held_col = _held_in_column(old)
+        for key, agent, label_was, when, turn, kind, text, wrote, held_in in old.execute(
                 "SELECT key, agent_id, label, time, turn_id, kind, text, "
-                f"{_writer_column(old)} FROM rows "
+                f"{_writer_column(old)}, {held_col} FROM rows "
                 "WHERE harness = ? AND session_id = ?", (harness, session_id)):
             if not kept(key, agent):
                 continue
@@ -1394,20 +1438,22 @@ class Ingest:
             rows_out.append((key, harness, session_id, agent, label or label_was, when,
                              turn, kind, rows.recut_head(text, limit, sets,
                                                          edge_chars=rows.EDGE_CHARS),
-                             wrote))
+                             wrote, held_in))
         self.conn.executemany(
             "INSERT OR IGNORE INTO rows (key, harness, session_id, agent_id, label, time, "
-            "turn_id, kind, text, writer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows_out)
+            "turn_id, kind, text, writer, held_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows_out)
         tails_out = [(key, harness, session_id, label or label_was, when, turn, failed,
                       rows.recut_tail(text, self.policy.tail_chars, sets,
-                                      edge_chars=rows.EDGE_CHARS))
-                     for key, label_was, when, turn, failed, text in old.execute(
-                         "SELECT key, label, time, turn_id, failed, text FROM tails "
-                         "WHERE harness = ? AND session_id = ?", (harness, session_id))
+                                      edge_chars=rows.EDGE_CHARS), held_in)
+                     for key, label_was, when, turn, failed, text, held_in in old.execute(
+                         f"SELECT key, label, time, turn_id, failed, text, {held_col} "
+                         "FROM tails WHERE harness = ? AND session_id = ?",
+                         (harness, session_id))
                      if kept(key, None)]
         self.conn.executemany(
             "INSERT OR IGNORE INTO tails (key, harness, session_id, label, time, turn_id, "
-            "failed, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", tails_out)
+            "failed, text, held_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", tails_out)
         unread = [s for s in sorted(own) if (harness, s) not in whole]
         for source in unread:
             self._copy_source(old, harness, source)
@@ -1439,26 +1485,47 @@ def _longest(paths, skey: str) -> str | None:
     return best
 
 
+def _is_audit_subagent_key(harness: str, skey: str) -> bool:
+    """Whether `skey` names an audit-borne Claude Code subagent (`<path>/audit.jsonl#<agent>`)."""
+    if harness != "claude" or "#" not in skey:
+        return False
+    return os.path.basename(skey.rpartition("#")[0]) == "audit.jsonl"
+
+
+def _key_path(skey: str) -> str:
+    """The filesystem path of `skey`, stripping `#<agent>` from an audit-borne subagent key."""
+    if "#" in skey:
+        head = skey.rpartition("#")[0]
+        if os.path.basename(head) == "audit.jsonl":
+            return head
+    return skey
+
+
 def _lookup(harness: str, root_dir: str, skey: str) -> str | None:
     """The id sessions' `find` takes for the source `skey` names in `root_dir`: an
-    OpenCode session's own id, else the session its path names."""
+    OpenCode session's own id, else the session sessions' `session_of` names."""
     if harness == "opencode":
         return skey.rpartition("#")[2] or None
-    return _session_of(harness, root_dir, skey)
+    return _session_of(harness, root_dir, _key_path(skey))
 
 
 def _claude_subagent(harness: str, skey: str) -> bool:
-    """Whether `skey` names a Claude Code subagent's file."""
-    return harness == "claude" and f"{os.sep}subagents{os.sep}" in skey
+    """Whether `skey` names a Claude Code subagent (a `/subagents/` file or an
+    audit-borne `<path>/audit.jsonl#<agent id>`)."""
+    return harness == "claude" and (
+        f"{os.sep}subagents{os.sep}" in skey
+        or _is_audit_subagent_key(harness, skey)
+    )
 
 
 def _gone(skey: str) -> bool:
-    """Whether the file a source key names no longer exists. A key that isn't a file
-    (an OpenCode `<database>#<session>`) is gone too, which its caller asks only once
-    `find` has answered without it. A path that can't be checked (a folder above it
-    unreadable) isn't gone."""
+    """Whether the file a source key names no longer exists. An audit-borne subagent key
+    checks its `audit.jsonl` path; a key that isn't a file (an OpenCode
+    `<database>#<session>`) is gone too, which its caller asks only once `find` has
+    answered without it. A path that can't be checked (a folder above it unreadable)
+    isn't gone."""
     try:
-        os.lstat(skey)
+        os.lstat(_key_path(skey))
     except (FileNotFoundError, NotADirectoryError):
         return True
     except OSError:
@@ -1470,6 +1537,12 @@ def _writer_column(conn) -> str:
     """What a copy selects for a row's writer from the generation it replaces: the
     column, or NULL from a generation at a schema before it."""
     return "writer" if index.has_writer(conn) else "NULL"
+
+
+def _held_in_column(conn) -> str:
+    """What a copy selects for a row's or tail's `held_in` from the generation it
+    replaces: the column, or `'live'` from a generation at a schema before it."""
+    return "coalesce(held_in, 'live')" if index.has_held_in(conn) else "'live'"
 
 
 def _named_source(key: str) -> str | None:
@@ -1517,25 +1590,10 @@ def _top_now(path: str) -> tuple[str, str | None]:
         return "", exc.strerror or str(exc)
 
 
-_THREAD_ID = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-                        r"[0-9a-fA-F]{12})\.jsonl(?:\.zst)?$")
-
-
 def _session_of(harness: str, root: str, path: str) -> str | None:
-    """The session a failed path under `root` belongs to, or None when the path names
-    no one session (a directory above the sessions, or an OpenCode database)."""
-    rel = os.path.relpath(path, root)
-    if rel.startswith(".."):
-        return None
-    parts = rel.split(os.sep)
-    if harness == "claude" and len(parts) >= 2:
-        name = parts[1]
-        name = name[:-len(".jsonl")] if name.endswith(".jsonl") else name
-        return name if name and "." not in name else None
-    if harness == "codex":
-        match = _THREAD_ID.search(parts[-1])
-        return match.group(1).lower() if match else None
-    return None
+    """The session a failed path under `root` belongs to, delegated to sessions'
+    `session_of` (taking the path before `#` for an audit-borne subagent key)."""
+    return _api().session_of(harness, root, _key_path(path))
 
 
 # -- the modes -------------------------------------------------------------------------

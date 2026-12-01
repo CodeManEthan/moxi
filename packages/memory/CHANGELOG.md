@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Reads sessions at interface 8: delegates path-to-session mapping to `sessions.session_of`,
+  records `held_in` on folder records and indexed rows/tails (schema 3), applies live-root
+  absent/first-read/retest rules to `live` roots only, keeps independent source keys
+  (`<audit log path>#<agent id>`) for subagents read from Cowork `audit.jsonl` logs, gives
+  Cowork sessions no project label, reports `held_in` on `Hit`, `moxi memory search`
+  (`--json` and text output) and `search_memory` hits, shows root kinds in `moxi doctor
+  memory`'s `folders` row, and asks about `ingest.timer.enabled` at `moxi install memory`
+  (default remains false).
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The recall brief tells a child to send its multi-line report as one single-quoted
   argument and to leave apostrophes out of the report text.

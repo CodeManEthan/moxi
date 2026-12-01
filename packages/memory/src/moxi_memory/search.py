@@ -99,6 +99,7 @@ class Hit:
     failed: bool | None = None
     writer: str | None = None
     every_word: bool = True
+    held_in: str = "live"
 
 
 @dataclass(frozen=True)
@@ -237,11 +238,12 @@ class _Filters:
 def _hits(conn, table: str, expr: str, filters: _Filters, limit: int, *,
           every_word: bool) -> list[tuple]:
     fts = f"{table}_fts"
+    held = "coalesce(r.held_in, 'live')" if index.has_held_in(conn) else "'live'"
     if table == "rows":
         wrote = "r.writer" if index.has_writer(conn) else "NULL"
-        extra = f"r.agent_id, r.kind, NULL, {wrote}"
+        extra = f"r.agent_id, r.kind, NULL, {wrote}, {held}"
     else:
-        extra = f"NULL, '{RESULT}', r.failed, NULL"
+        extra = f"NULL, '{RESULT}', r.failed, NULL, {held}"
     sql = (f"SELECT r.id, r.harness, r.session_id, r.label, r.time, r.key, {extra}, "
            f"snippet({fts}, 0, ?, ?, ?, ?), bm25({fts}) AS score "
            f"FROM {fts} JOIN {table} AS r ON r.id = {fts}.rowid "
@@ -250,7 +252,7 @@ def _hits(conn, table: str, expr: str, filters: _Filters, limit: int, *,
     params = [SNIPPET_OPEN, SNIPPET_CLOSE, SNIPPET_CUT, SNIPPET_TOKENS, expr,
               *filters.params, limit]
     found = []
-    for (rid, harness, sid, label, at, key, agent, kind, failed, wrote, snippet,
+    for (rid, harness, sid, label, at, key, agent, kind, failed, wrote, held_in, snippet,
          score) in conn.execute(sql, params):
         tier: int | str = 2 if table == "tails" else ("subagent" if agent else 1)
         found.append((score, -(at if at is not None else float("-inf")),
@@ -260,7 +262,8 @@ def _hits(conn, table: str, expr: str, filters: _Filters, limit: int, *,
                           snippet=" ".join(str(snippet or "").split()), key=key,
                           score=float(score),
                           failed=None if failed is None else bool(failed),
-                          writer=wrote, every_word=every_word)))
+                          writer=wrote, every_word=every_word,
+                          held_in=str(held_in or "live"))))
     return found
 
 

@@ -8369,3 +8369,4 @@ sessions	packages/sessions/tests/test_cowork_roots.py	dirs = api.session_dirs()[
 sessions	packages/sessions/tests/test_cowork_roots.py	dir_paths = [d["folder"] for d in dirs]	keep	folder	folder
 sessions	packages/sessions/tests/test_session_facts.py	"folder": work_dir, "started": started}	keep	folder	folder
 sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in ("harness", "session", "held_in", "name", "folder", "started")}	keep	folder	folder
+memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
