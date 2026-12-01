@@ -145,8 +145,7 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
     for key, (group, state, seen) in current.items():
         minutes = own.round_setting(settings, key[0].split("/", 1)[0],
                                     "stall_notice_minutes")
-        revision = notices.revision(group, state, seen=seen,
-                                    stall_notice_minutes=minutes)
+        revision = notices.revision(group, state, name=key[0], seen=seen, env=env)
         row = prior.get(key)
         if row is None or row.get("revision") != revision or row.get("cleared") is not None:
             row = notices.append({"event": notices.SEEN, "obligation": list(key),

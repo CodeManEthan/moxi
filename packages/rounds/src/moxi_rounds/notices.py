@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from moxi import files
 
-from . import builds, decisions, log, paths, questions, waits
+from . import builds, decisions, log, paths, questions, queue_file, waits
 
 RECORD = "notices.jsonl"
 SEEN = "seen"
@@ -54,50 +54,106 @@ def _plain(value):
         return _plain(asdict(value))
     if isinstance(value, Mapping):
         return {str(key): _plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, (set, frozenset)):
+        found = [_plain(item) for item in value]
+        return sorted(found, key=lambda item: json.dumps(item, sort_keys=True, default=str))
+    if isinstance(value, (list, tuple)):
         return [_plain(item) for item in value]
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     return str(value)
 
 
-def _events(state, stage: str | None) -> list[dict]:
-    """The authoritative event inputs applicable to one obligation's scope."""
+def _event_numbers(group: dict, state) -> dict[str, list[int]]:
+    """Only event revisions that can change this obligation."""
     if state is None:
-        return []
-    global_types = ("design.", "flow.", "round.")
-    scoped_types = ("build.", "check.", "ci.", "finish.", "verdict.", "wait.")
-    found = []
+        return {}
+    stage = group.get("stage")
+    step = str(group.get("step") or "")
+    found: dict[str, list[int]] = {key: [] for key in
+                                   ("design", "verdict", "check", "finish")}
     for event in getattr(state, "history", ()):
         kind = str(event.get("type") or "")
-        if kind.startswith(global_types) or (
-                kind.startswith(scoped_types) and event.get("stage") == stage):
-            found.append(_plain(event))
-    return found
+        number = int(event.get("n") or 0)
+        event_stage = event.get("stage")
+        event_stages = event.get("stages") or ()
+        if kind == "design.frozen" or (
+                kind == "verdict.recorded" and event.get("kind") == "design"):
+            found["design"].append(number)
+        elif kind == "verdict.recorded" and (
+                (stage is not None and (event_stage == stage or stage in event_stages))
+                or (stage is None and event_stage is None and not event_stages)):
+            found["verdict"].append(number)
+        if kind == "check.ran" and event_stage == stage and (
+                step in ("check", "finish") or event.get("step") == step):
+            found["check"].append(number)
+        if kind.startswith("finish.") and (
+                event_stage == stage or (stage is None and step in ("ratify", "retro"))):
+            found["finish"].append(number)
+    return {key: value for key, value in found.items() if value}
 
 
-def revision(group: dict, state=None, *, seen=None,
-             stall_notice_minutes: int | None = None) -> str:
+def _seen_inputs(step: str, seen) -> dict:
+    """The git and setting values this kind of step actually reads."""
+    if seen is None:
+        return {}
+    fields = {
+        "build": ("state", "tip", "head", "clean", "problem"),
+        "check": ("state", "head", "clean", "check", "full_check", "land", "problem"),
+        "verify-build": ("state", "head", "since", "drift", "problem"),
+        "finish": ("state", "tip", "head", "check", "full_check", "target_before",
+                   "holds_target", "tree", "check_on", "land", "has_generated_files",
+                   "actions", "shares", "private", "problem"),
+        "commission": ("design",),
+        "ratify": ("ratify",),
+        "retro": ("ratify",),
+    }.get(step, ("state", "head", "values", "commands", "problem"))
+    return {field: _plain(getattr(seen, field, None)) for field in fields}
+
+
+def _queue_inputs(name: str, group: dict, build, *, env=None) -> dict | None:
+    """The named finish member's queue state, excluding other members' position."""
+    if build is None or group.get("step") != "finish" or "queue" not in group:
+        return None
+    queue = queue_file.read(build.repo, env=env)
+    member = queue.member(name, str(group.get("stage")))
+    if member is None:
+        return {"member": None, "paused": queue.paused,
+                "waiting_on": _plain(queue.waiting_on)}
+    batch = queue.batch(member.batch) if member.batch else None
+    return {
+        "member": {"state": member.state, "tip": member.tip, "batch": member.batch},
+        "batch": (None if batch is None else
+                  {"id": batch.id, "candidate": batch.candidate, "ended": batch.ended,
+                   "why": batch.why, "run": _plain(batch.run),
+                   "runs": _plain(batch.runs)}),
+        "paused": queue.paused,
+        "waiting_on": _plain(queue.waiting_on),
+    }
+
+
+def revision(group: dict, state=None, *, name: str = "", seen=None, env=None) -> str:
     """A stable revision of one obligation's structured and authoritative inputs.
 
     Commands and paths used only to present the step are excluded. The current build,
     git, check, queue, typed cause, event and setting inputs remain, so a state change
     starts a new clock even when its rendered words do not change.
     """
-    stage = group.get("stage")
-    semantic = {key: group.get(key) for key in (
-        "step", "stage", "state", "by", "questions", "causes", "waits", "owes",
-        "pass", "why", "instead", "changed", "claim", "ci", "queue", "checklist",
-        "stepped", "close") if key in group}
+    stage, step = group.get("stage"), str(group.get("step") or "")
     try:
         build = None if state is None or stage is None else builds.current(state, str(stage))
     except AttributeError:
         build = None
-    semantic["authoritative"] = {
-        "events": _events(state, None if stage is None else str(stage)),
+    semantic = {
+        "step": step,
+        "stage": stage,
+        "state": group.get("state"),
+        "causes": _plain(group.get("causes") or ()),
+        "events": _event_numbers(group, state),
         "build": None if build is None else build.n,
-        "seen": _plain(seen),
-        "stall_notice_minutes": stall_notice_minutes,
+        "head": None if seen is None else getattr(seen, "head", None),
+        "read": _seen_inputs(step, seen),
+        "queue": _queue_inputs(name, group, build, env=env),
     }
     raw = json.dumps(semantic, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()

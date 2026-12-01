@@ -74,9 +74,10 @@ import json
 from collections.abc import Callable, Sequence
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
-               commission_block, decisions, drift, flows, holds, leads, log, model_tiers,
-               places, queue_file, queue_view, rendering, report_block, showing, sizing,
-               stages, steps, notices, tracing, versions)
+               commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
+               model_tiers, notices, places, questions, queue_file, queue_view, rendering,
+               report_block, showing, sizing, stages, steps, tracing, versions,
+               waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -359,40 +360,61 @@ def _waits(step: steps.Step) -> list[dict]:
 
 
 def _causes(found: showing.Shown, step: steps.Step, seen) -> list[dict]:
-    """The typed records that actively cause `step`, plus each unmatched internal
-    cause. These identities let the stall scanner decide operator waits without
-    parsing rendered prose."""
+    """The typed records that actively cause `step`.
+
+    Identities come from the same folds that produced the step: question holds and
+    finish gates, the ready ratification set, and the close's recorded waiting items.
+    Rendered wait text is deliberately not used to recover ownership.
+    """
     causes: list[dict] = []
-    matched: set[tuple[str, str]] = set()
+    internal = len(step.waits)
     question_ids = list(step.questions)
     if step.stage is not None:
         held = holds.on_stage(found.state, step.stage, on_closed=found.on_closed)
-        held_waits = steps.held_by(found.state, step.stage, name=found.name,
-                                   on_closed=found.on_closed)
-        active = {(one.reason, one.fix) for one in step.waits}
-        for question, wait in zip(held, held_waits, strict=True):
-            pair = (wait.reason, wait.fix)
-            if pair in active:
-                question_ids.append(str(question.id))
-                matched.add(pair)
+        active_holds = ()
+        if step.step == steps.COMMISSION:
+            active_holds = held
+        elif step.step == steps.FINISH:
+            build = builds.current(found.state, step.stage)
+            if build is None:
+                active_holds = held
+            elif len(step.waits) >= len(step.gates):
+                active_holds = held[:step.gates.count(finish_gates.QUESTIONS)]
+        question_ids.extend(str(question.id) for question in active_holds)
+        internal -= len(active_holds)
     for question_id in dict.fromkeys(question_ids):
+        question = questions.find(found.state, question_id)
         newest = max((int(event.get("n", 0)) for event in found.state.history
                       if event.get("id") == question_id
                       and str(event.get("type", "")).startswith("question.")), default=0)
-        causes.append({"kind": "question", "id": question_id, "event": newest})
+        causes.append({"kind": "question", "id": question_id,
+                       "state": (None if question is None else
+                                 questions.current(question, found.state)),
+                       "event": newest})
     if step.step == steps.RATIFY and step.state == steps.READY:
         ratify = (seen or {}).get(None)
         setting = getattr(ratify, "ratify", "majors")
-        for decision in decisions.to_rule(found.state, setting):
+        ready = decisions.to_rule(found.state, setting)
+        for decision in ready:
             causes.append({"kind": "decision", "id": decision.key,
-                           "event": decision.raised, "ratify": setting})
-            matched.add((f"decision {decision.key}, {decision.weight} and not yet ruled: "
-                         f"{decision.text}", decisions.rule_line(found.name, decision.key)))
-    for wait in step.waits:
-        pair = (wait.reason, wait.fix)
-        if pair not in matched:
-            causes.append({"kind": "internal", "reason": wait.reason,
-                           "fix": wait.fix})
+                           "state": getattr(decision, "state", None),
+                           "raised": decision.raised,
+                           "ruled": getattr(decision, "ruled", None),
+                           "ratify": setting})
+        internal -= len(ready)
+    if step.step == steps.RETRO and step.state == steps.NOT_DUE:
+        ratify = (seen or {}).get(None)
+        setting = getattr(ratify, "ratify", closing.RATIFY_DEFAULT)
+        open_waits = tuple(one for one in waiting_items.open_of(found.state)
+                           if ".W" in one.key)
+        close_waits = closing.waits_before_retro(found.state, ratify=setting)
+        for wait in open_waits:
+            causes.append({"kind": "wait", "id": wait.key, "state": wait.state,
+                           "raised": wait.raised, "set_by": wait.set_by})
+        if len(close_waits) > len(open_waits):
+            internal += 1
+    causes.extend({"kind": "internal", "slot": slot}
+                  for slot in range(max(0, internal)))
     return causes
 
 

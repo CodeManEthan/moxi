@@ -68,16 +68,17 @@ def group(stage="B1", *, state="waiting", reason="a check is owed"):
 
 def install_round(monkeypatch, groups):
     home = SimpleNamespace(project="proj-a", rounds_dir=SimpleNamespace())
-    state = SimpleNamespace()
+    folded = SimpleNamespace(history=[])
     monkeypatch.setattr(notice_timer.folders, "homes", lambda _settings: ([home], []))
     monkeypatch.setattr(notice_timer.folders, "slugs", lambda _rounds_dir: ["work"])
     monkeypatch.setattr(notice_timer.showing, "show", lambda *_args, **_kwargs:
-                        SimpleNamespace(state=state, project_lead="lead-a"))
+                        SimpleNamespace(state=folded, project_lead="lead-a"))
     monkeypatch.setattr(notice_timer.next_step, "read", lambda *_args, **_kwargs:
                         {"groups": groups()})
     monkeypatch.setattr(notice_timer.checking, "seen_of", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(notice_timer, "_lead", lambda *_args: "lead-a")
     monkeypatch.setattr(notice_timer, "_lander_retries", lambda **_kwargs: None)
+    return folded
 
 
 def test_unchanged_obligation_is_told_once_after_its_threshold(monkeypatch):
@@ -104,11 +105,12 @@ def test_unchanged_obligation_is_told_once_after_its_threshold(monkeypatch):
 
 def test_two_stages_keep_independent_revisions(monkeypatch):
     current = [group("B1"), group("B2")]
-    install_round(monkeypatch, lambda: current)
+    folded = install_round(monkeypatch, lambda: current)
     comms = FakeComms()
     notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
 
-    current[1] = group("B2", reason="a different check is owed")
+    folded.history.append({"n": 1, "type": "check.ran", "stage": "B2",
+                           "step": "check.local"})
     changed = notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 1800)
     assert [one["obligation"][1] for one in changed] == ["B2"]
     notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
@@ -133,7 +135,7 @@ def test_only_durable_operator_work_is_exempt():
         "from": "design.md", "blocks": ["B1"], "state": "open",
         "asked_by": "planner", "asked_at": "2026-01-01T00:00:00Z",
         "actor": "planner", "at": "2026-01-01T00:00:00Z"}])
-    question = {"kind": "question", "id": "Q1", "event": 1}
+    question = {"kind": "question", "id": "Q1", "state": "open", "event": 1}
     found = SimpleNamespace(state=asked, name="proj-a/work", on_closed=lambda _name: False,
                             settings=settings(), project="proj-a")
     ready = next_step.group(
@@ -142,7 +144,7 @@ def test_only_durable_operator_work_is_exempt():
     held = steps.held_by(asked, "B1", name="proj-a/work",
                          on_closed=found.on_closed)
     blocked = next_step.group(
-        found, steps.Step(steps.BUILD, steps.NOT_BUILT, stage="B1", waits=held), {},
+        found, steps.Step(steps.COMMISSION, steps.WAITING, stage="B1", waits=held), {},
         fill=False)
     assert ready["causes"] == [question]
     assert blocked["causes"] == [question]
@@ -150,14 +152,21 @@ def test_only_durable_operator_work_is_exempt():
     assert notices.operator_wait(blocked, asked)
     assert not notices.operator_wait(blocked, state.State())
     mixed = next_step.group(
-        found, steps.Step(steps.BUILD, steps.WAITING, stage="B1",
+        found, steps.Step(steps.COMMISSION, steps.WAITING, stage="B1",
                           waits=(*held, Unmet("trace is owed", "fold it"))), {},
         fill=False)
     assert not notices.operator_wait(mixed, asked)
+    unasked = next_step.group(
+        found, steps.Step(steps.QUESTIONS, steps.READY, questions=("Q2",)), {},
+        fill=False)
+    assert unasked["causes"] == [
+        {"kind": "question", "id": "Q2", "state": None, "event": 0}]
+    assert not notices.operator_wait(unasked, asked)
 
 
-def test_ready_ratification_uses_the_authoritative_decision_set(monkeypatch):
-    decision = SimpleNamespace(key="B1.M1", raised=4, weight="major", text="Keep it.")
+def test_ready_ratification_and_recorded_waits_use_exact_authoritative_sets(monkeypatch):
+    decision = SimpleNamespace(key="B1.M1", state="open", raised=4, ruled=None,
+                               weight="major", text="Keep it.")
     folded = state.State()
     monkeypatch.setattr(notices.decisions, "to_rule",
                         lambda found, setting: (decision,) if setting == "majors" else ())
@@ -168,31 +177,124 @@ def test_ready_ratification_uses_the_authoritative_decision_set(monkeypatch):
     ready = next_step.group(
         found, steps.Step(steps.RATIFY, steps.READY, waits=(wait,)), {},
         seen={None: SimpleNamespace(ratify="majors")}, fill=False)
-    assert ready["causes"] == [{"kind": "decision", "id": "B1.M1", "event": 4,
+    assert ready["causes"] == [{"kind": "decision", "id": "B1.M1",
+                                 "state": "open", "raised": 4, "ruled": None,
                                  "ratify": "majors"}]
     assert notices.operator_wait(ready, folded)
 
     blocked = next_step.group(
-        found, steps.Step(steps.RATIFY, steps.READY, waits=(wait,)), {},
+        found, steps.Step(steps.RATIFY, steps.WAITING, waits=(wait,)), {},
         seen={None: SimpleNamespace(ratify="off")}, fill=False)
-    assert blocked["causes"] == [{"kind": "internal", "reason": wait.reason,
-                                   "fix": wait.fix}]
+    assert blocked["causes"] == [{"kind": "internal", "slot": 0}]
     assert not notices.operator_wait(blocked, folded)
 
+    recorded = SimpleNamespace(key="B1.W1", state="open", raised=7, set_by=None)
+    monkeypatch.setattr(next_step.waiting_items, "open_of", lambda _state: (recorded,))
+    monkeypatch.setattr(next_step.closing, "waits_before_retro",
+                        lambda _state, ratify: ("waiting item B1.W1, open",))
+    retro = next_step.group(
+        found, steps.Step(steps.RETRO, steps.NOT_DUE), {},
+        seen={None: SimpleNamespace(ratify="majors")}, fill=False)
+    assert retro["causes"] == [{"kind": "wait", "id": "B1.W1", "state": "open",
+                                 "raised": 7, "set_by": None}]
+    assert notices.operator_wait(retro, folded)
 
-def test_revision_changes_with_queue_head_and_threshold_while_words_stay_the_same():
-    group_ = {**group(), "queue": {"batch": None, "state": "queued"}, "causes": []}
-    folded = state.State()
-    first = notices.revision(group_, folded, seen=SimpleNamespace(head="a"),
-                             stall_notice_minutes=60)
-    queued = notices.revision({**group_, "queue": {"batch": "batch-new",
-                                                    "state": "queued"}}, folded,
-                              seen=SimpleNamespace(head="a"), stall_notice_minutes=60)
-    moved = notices.revision(group_, folded, seen=SimpleNamespace(head="b"),
-                             stall_notice_minutes=60)
-    setting = notices.revision(group_, folded, seen=SimpleNamespace(head="a"),
-                               stall_notice_minutes=90)
-    assert len({first, queued, moved, setting}) == 4
+    rejected = {**retro, "causes": [{**retro["causes"][0], "id": "B1.M1"}]}
+    assert not notices.operator_wait(rejected, folded)
+    mixed = {**retro, "causes": [*retro["causes"],
+                                  {"kind": "internal", "slot": 0}]}
+    assert not notices.operator_wait(mixed, folded)
+
+
+def test_revision_tracks_scoped_events_build_head_and_queue_without_rendered_words(
+        monkeypatch):
+    group_ = {**group(state="waiting"), "step": "finish", "queue": {"position": 9},
+              "causes": [{"kind": "internal", "slot": 0}]}
+    history = [
+        {"n": 1, "type": "design.frozen"},
+        {"n": 2, "type": "verdict.recorded", "kind": "build", "stage": "B1"},
+        {"n": 3, "type": "check.ran", "step": "check.local", "stage": "B1"},
+        {"n": 4, "type": "finish.action", "stage": "B1"},
+    ]
+    folded = SimpleNamespace(history=history)
+    build = SimpleNamespace(n=10, repo="repo-a")
+    monkeypatch.setattr(notices.builds, "current", lambda _state, _stage: build)
+    member = SimpleNamespace(state="in batch", tip="tip-a", batch="batch-1")
+    batch = SimpleNamespace(id="batch-1", candidate="candidate-a", ended=False,
+                            why=None, run={"event": "run", "id": "run-a"},
+                            runs=[{"event": "run", "id": "run-a"}])
+    queue = SimpleNamespace(paused=None, waiting_on=None,
+                            member=lambda _name, _stage: member,
+                            batch=lambda _id: batch)
+    monkeypatch.setattr(notices.queue_file, "read", lambda _repo, env=None: queue)
+
+    def rev(*, head="head-a"):
+        return notices.revision(group_, folded, name="proj-a/work",
+                                seen=SimpleNamespace(head=head), env={})
+
+    revisions = [rev()]
+    build.n = 11
+    revisions.append(rev())
+    revisions.append(rev(head="head-b"))
+    history[0]["n"] = 11
+    revisions.append(rev(head="head-b"))
+    history[1]["n"] = 12
+    revisions.append(rev(head="head-b"))
+    history[2]["n"] = 13
+    revisions.append(rev(head="head-b"))
+    history[3]["n"] = 14
+    revisions.append(rev(head="head-b"))
+    member.tip = "tip-b"
+    revisions.append(rev(head="head-b"))
+    batch.candidate = "candidate-b"
+    revisions.append(rev(head="head-b"))
+    batch.runs.append({"event": "run", "id": "run-b"})
+    revisions.append(rev(head="head-b"))
+    queue.paused = "maintenance"
+    revisions.append(rev(head="head-b"))
+    queue.waiting_on = {"batch": "batch-1", "reason": "lower batch"}
+    revisions.append(rev(head="head-b"))
+    assert len(set(revisions)) == len(revisions)
+
+    unchanged = rev(head="head-b")
+    history.extend([
+        {"n": 90, "type": "check.ran", "step": "check.local", "stage": "B2"},
+        {"n": 91, "type": "question.asked", "id": "Q9", "stage": "B1"},
+    ])
+    group_["queue"]["position"] = 1
+    queue.unrelated_member = {"state": "landed", "position": 3}
+    assert rev(head="head-b") == unchanged
+
+
+def test_revision_tracks_ratify_question_decision_and_wait_lifecycles():
+    folded = SimpleNamespace(history=[])
+    ratify = {"step": "ratify", "stage": None, "state": "ready", "causes": []}
+    first = notices.revision(ratify, folded,
+                             seen=SimpleNamespace(head=None, ratify="majors"))
+    setting = notices.revision(ratify, folded,
+                               seen=SimpleNamespace(head=None, ratify="off"))
+    question = notices.revision(
+        {**ratify, "causes": [{"kind": "question", "id": "Q1", "state": "open",
+                                "event": 2}]}, folded)
+    question_changed = notices.revision(
+        {**ratify, "causes": [{"kind": "question", "id": "Q1", "state": "open",
+                                "event": 3}]}, folded)
+    decision = notices.revision(
+        {**ratify, "causes": [{"kind": "decision", "id": "B1.M1",
+                                "state": "open", "raised": 4, "ruled": None,
+                                "ratify": "majors"}]}, folded)
+    decision_changed = notices.revision(
+        {**ratify, "causes": [{"kind": "decision", "id": "B1.M1",
+                                "state": "ruled", "raised": 4, "ruled": 8,
+                                "ratify": "majors"}]}, folded)
+    waiting = notices.revision(
+        {**ratify, "causes": [{"kind": "wait", "id": "B1.W1", "state": "open",
+                                "raised": 5, "set_by": None}]}, folded)
+    marked = notices.revision(
+        {**ratify, "causes": [{"kind": "wait", "id": "B1.W1", "state": "done",
+                                "raised": 5, "set_by": 9}]}, folded)
+    assert len({first, setting, question, question_changed, decision,
+                decision_changed, waiting, marked}) == 8
 
 
 def test_sender_exception_keeps_each_due_obligation_visible_and_scans_the_rest(
