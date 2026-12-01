@@ -7,7 +7,8 @@
   hand at" and "last run failed (... at ...)", `watch`'s lines, and the page's times,
   which ui's shared formatter writes. A schedule's times show in the clock setting, with
   "machine time" after them when the zone setting names another zone than the
-  machine's; `--at` and the add panel take a time in either clock (`5:30 PM`, `17:30`).
+  machine's; `--at`, the add panel and `/api/add`'s `at` take a time in either clock
+  (`5:30 PM`, `17:30`).
   The page's runs today are counted by the day in the shown zone, and `/api/rows` says
   `in_machine_zone`. services now requires moxi 0.1.13 or later; the page needs moxi-ui
   0.2.9.

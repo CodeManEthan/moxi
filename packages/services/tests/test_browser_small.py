@@ -2,16 +2,19 @@
 its supervisor holding ui's shell and no service of his (`browser_kit.fake_site`). The page reads its empty state
 from the real rows (`Nothing is down`, `Yours` saying what a service is, with `Add a
 service`, and ui's shell alone under `Moxi`), and fits 1280 and 400 px wide, with a row
-opened and with the panel open.
+opened and with the panel open; the opened row says when the shell's health was checked,
+in the shell's time zone and clock (`ui_times`).
 """
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, fake_site, get
+from browser_kit import MARKS, fake_site, get, shown_clock
 
 pytestmark = MARKS
 
@@ -81,15 +84,25 @@ def test_the_small_install_says_what_a_service_is_and_lists_ui_shell_alone_under
 
 
 @pytest.mark.parametrize("width", [1280, 400])
-def test_the_small_install_fits_the_width(small, small_page, ui_width_check, width):
-    small_page.set_viewport_size({"width": width, "height": 800})
-    panel = panel_of(small_page)
-    ui_width_check(small_page, width=width)
-    name = get(small, "api/rows")["rows"][0]["name"]
+def test_the_small_install_fits_the_width(small, ui_browser, ui_times, ui_width_check, width):
+    # ui_browser starts the session's browser before the test's home is fenced.
+    page = ui_times.context(small).pages[0]
+    page.set_viewport_size({"width": width, "height": 800})
+    panel = panel_of(page)
+    ui_width_check(page, width=width)
+    row = get(small, "api/rows")["rows"][0]
     item = panel.locator(f'.item[data-id="{SHELL}"]')
-    item.get_by_role("button", name=f"Open {name}", exact=True).click()
-    expect(item.locator('[data-part="opened"]')).to_be_visible()
-    ui_width_check(small_page, width=width)
+    item.get_by_role("button", name=f"Open {row['name']}", exact=True).click()
+    opened = item.locator('[data-part="opened"]')
+    expect(opened).to_be_visible()
+    # The page shows the newest health pass's time; one may begin while the row opens.
+    shown = "|".join(re.escape(shown_clock(datetime.fromisoformat(read["checked"]["at"]).timestamp(),
+                                           ui_times.zone, ui_times.clock))
+                     for read in (row, get(small, "api/rows")["rows"][0]))
+    expect(opened).to_contain_text(re.compile(
+        rf"healthy: the shell answers, checked (yesterday )?({shown})"))
+    ui_times.check(opened)
+    ui_width_check(page, width=width)
     panel.get_by_role("button", name="Add a service", exact=True).click()
     expect(panel.locator('moxi-services-panel [data-part="panel"]')).to_be_visible()
-    ui_width_check(small_page, width=width)
+    ui_width_check(page, width=width)

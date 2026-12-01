@@ -342,7 +342,8 @@ ACT_BODY = {
 #: An add. `command` is the command line of a written row, split as this system's shell
 #: splits it, its first word a full path; `unit` the unit an adopted row takes on, with
 #: `enable` saying whether it is on now. `every`, or `at` with `days`, is a written
-#: timer's schedule. `health` is a health command line.
+#: timer's schedule, each time of `at` in either clock (`5:30 PM`, `17:30`). `health` is a
+#: health command line.
 ADD_BODY = {
     "name": _ID,
     "kind": lb.Field("enum", values=KINDS),
@@ -351,7 +352,7 @@ ADD_BODY = {
     "enable": _MAYBE_BOOL,
     "every": lb.Field("string", required=False, max=16),
     "at": lb.Field("list", required=False, max=48,
-                   items=lb.Field("string", max=5)),
+                   items=lb.Field("string", max=16)),
     "days": lb.Field("list", required=False, max=7,
                      items=lb.Field("enum", values=DAYS)),
     "cwd": lb.Field("string", required=False, max=PATH_MAX),
