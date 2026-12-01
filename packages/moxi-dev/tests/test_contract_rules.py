@@ -183,6 +183,7 @@ def test_core_names_outside_the_table_are_refused(repo, line):
 @pytest.mark.parametrize("line", ["import moxi", "from moxi import names, paths, config",
                                   "import moxi.modules", "from moxi.config import Schema",
                                   "import moxi.cli", "from moxi.cli import main",
+                                  "from moxi import harnesses",
                                   "from moxi import *"])
 def test_core_names_in_the_table_pass(repo, line):
     repo.src("core.py", line + "\n")

@@ -78,7 +78,7 @@ from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
 from .read import window as read_window
-from .shape import CLAUDE, OPENCODE, SHAPE
+from .shape import CLAUDE, CODEX, OPENCODE, SHAPE
 from .source import Source
 from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
                    put as _put, view_row)
@@ -175,8 +175,12 @@ def window(call: Any) -> dict[str, Any]:
     rows = [_window_row(record) for record in read.records]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
     path = target.source.path if agent is not None else source.path
+    from moxi.harnesses import display_name
+
     return {
         "shape": SHAPE,
+        "harness_names": {name: display_name(name)
+                          for name in (CLAUDE, CODEX, OPENCODE)},
         "harness": harness,
         "session": session,
         "agent": agent,
@@ -342,9 +346,14 @@ def listing(call: Any) -> dict[str, Any]:
         answer = lists.list_sessions(recent_s=recent_s, **filters)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
+    from moxi.harnesses import display_name
+
     groups = [_group(group) for group in answer["groups"]]
     _place(_rows_of(groups))
-    return {"shape": SHAPE, **answer, "home": _home(), "groups": groups}
+    return {"shape": SHAPE,
+            "harness_names": {name: display_name(name)
+                              for name in (CLAUDE, CODEX, OPENCODE)},
+            **answer, "home": _home(), "groups": groups}
 
 
 def more(call: Any) -> dict[str, Any]:
