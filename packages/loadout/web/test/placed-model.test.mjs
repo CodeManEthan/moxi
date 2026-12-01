@@ -14,13 +14,21 @@ const lines = (p) => [p.sentence, p.word, p.where, p.fix, p.act?.verb ?? null];
 const missing = (view, harnesses, name = "release-checklist") => harnesses.reduce(
   (v, harness) => withRow(v, { name, scope: "user", harness }, { state: "missing" }), view);
 
-test("nothing needs him: the verdict and the counts at its right", () => {
+test("nothing needs you: the verdict alone, with no counts per harness", () => {
   const placed = placedView(fullView());
   assert.deepEqual(placed.problems, []);
   assert.equal(placed.verdict, "Everything is placed and unchanged");
   assert.equal(placed.heavy, false);
-  assert.equal(placed.counts, "Claude Code 10 · Codex 9 · OpenCode 8");
-  assert.equal(placed.installAll, "counts");
+  assert.equal(placed.others, null);
+  assert.equal(placed.installAll, "others");
+});
+
+test("the needs line counts placements and the line under it counts the rest", () => {
+  const placed = placedView(missing(fullView(), ["claude", "codex"]));
+  assert.equal(placed.verdict, "2 placements need you");
+  assert.equal(placed.others, "The other 25 are placed as you chose");
+  assert.equal("counts" in placed, false);
+  assert.equal(placedView(missing(fullView(), ["codex"])).verdict, "1 placement needs you");
 });
 
 test("missing: not placed, Install for one, both or all three", () => {
@@ -180,8 +188,8 @@ test("a refused section's items aren't counted again, and the verdict names sect
   const view = missing(refused({ cause: "no-projects", line: "x", last_root: null }), ["claude"]);
   const placed = placedView(view);
   assert.equal(placed.problems.length, 2);
-  assert.equal(placed.verdict, "1 item and 1 section need you");
-  assert.equal(placed.counts, "Claude Code 7 of 10 placed · Codex 7 of 9 · OpenCode 6 of 8");
+  assert.equal(placed.verdict, "7 placements need you");
+  assert.equal(placed.others, "The other 20 are placed as you chose");
   assert.equal(verdictLine(placed.problems.filter((p) => p.refused)), "1 section needs you");
 });
 
@@ -191,7 +199,7 @@ test("an item with two words is two problems, the earlier word first", () => {
   view = withRow(view, { name: "code-reviewer", harness: "opencode" }, { state: "missing" });
   const placed = placedView(view);
   assert.deepEqual(placed.problems.map((p) => p.word), ["changed", "not placed"]);
-  assert.equal(placed.verdict, "1 item needs you");
+  assert.equal(placed.verdict, "2 placements need you");
 });
 
 test("the order: by word, then section with Your items first, then name", () => {
@@ -208,14 +216,14 @@ test("the order: by word, then section with Your items first, then name", () => 
     ["not placed", "atlas-api", "release-checklist"],
     ["out of date", "user", "write-changelog"],
   ]);
-  assert.equal(placed.verdict, "5 items need you");
+  assert.equal(placed.verdict, "5 placements need you");
   assert.equal(placed.heavy, true);
   assert.equal(placed.installAll, "verdict");
 });
 
-test("Install all sits on the counts line with fewer than two Install fixes", () => {
+test("Install all sits on the others line with fewer than two Install fixes", () => {
   const view = missing(fullView(), ["claude"]);
-  assert.equal(placedView(view).installAll, "counts");
+  assert.equal(placedView(view).installAll, "others");
 });
 
 test("a Replace gathering every replaceable row of the item names it @*", () => {

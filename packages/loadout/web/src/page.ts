@@ -1,48 +1,49 @@
-// <moxi-loadout-page route="...">: loadout's panel. Under the shell's top line, from top to
-// bottom, each group with its label in the left column:
+// <moxi-loadout-page route="...">: loadout's panel, a shelf of every item in the kit's
+// list-and-pane frame (`<moxi-ui-frame>`). Under the shell's top line, from top to bottom:
 //
 // - `This page`, only while the harness homes' note is set: the page's acts are off, and
 //   each act shows as the command the user would type, with `Copy`.
-// - `Placed`: the verdict, then each problem in three lines (what, where, the fix and its
-//   act), then the counts per harness; with nothing needing the user, the counts sit at the
-//   verdict's right.
-// - `Folder`: the loadout folder, its files git hasn't committed, and `Settings › loadout`.
-// - `Your items`, a group per module whose skills it took over, then each project
-//   section: one row per item and a column per harness of the harness table, each row
-//   with `Open`; past twelve items a section folds by kind, and a kind opens in place with
-//   its items. The global file is Your items' last row.
-// - `Not listed`: each skill or agent file in the folder that no section lists, with Add,
-//   which opens in place with its section picker and `Add and place`; and Add by name,
-//   always, under an opened Add or at the group's foot.
-// - The dim foot lines: the view's notes, why the folder can't be read, and the line for an
-//   address whose item is gone.
+// - What needs you: the line counting the placements that need the user, each problem in
+//   three lines (what, where, the fix and its act), then `The other N are placed as you
+//   chose`, with Install all on the first line or the last.
+// - The kept lines: each copy a page job kept, `Your edit to <target> is kept at <copy>`,
+//   the way back as a command with `Copy`, and Dismiss. No act clears them.
+// - Folder: the loadout folder, its files git hasn't committed, and each skill or agent
+//   file in it that no section lists, with `List it…`.
+// - The tool row: Find, Show (the lens of one harness), Claude only, the sort and Add…,
+//   then the lens's legend.
+// - The shelf: Yours (the global instructions first, `Settings › loadout` on its heading),
+//   From modules, Held by projects by project, and Loaded, but not in your loadout (the
+//   strays). One row per item: its name and kind, the description's first sentence, and a
+//   note only where a harness doesn't get it.
+// - The dim foot lines: the view's notes, why a read failed, and the line for an address
+//   whose item is gone; then the keys' line.
 //
-// At `project/<key>` the page is filtered to what sessions in that project load: under a
-// line naming the project (a menu of every project) with `All of loadout` at its right,
-// Placed counts only the project's section and Your items, then the project's section
-// (`<n> of its own`, with a link to the project on the Projects page), `Yours too` (Your
-// items) and the skills modules took over. Folder and Not listed are hidden. The page reads
-// `/api/projects` for it, and shows all of loadout with a dim line while projects can't say
-// which projects there are.
+// Selecting a row opens it in the pane beside the shelf: the facts line, when agents load
+// it, a lane per harness with its act and any kept line for that harness, Remove, Read it as
+// (the kit's tabs), Files, Changes and the document. A hook, permission rule or MCP server
+// shows what it writes where the document would go. Add opens in the pane too: the folder's
+// unlisted files first, then Add by name. Replace, Remove, Move in and Turn off the global
+// instructions confirm in the kit's sheet. In the kit's window form (`o`, Pop out) the pane
+// reads only, and an agent's or the global instructions' forms stand side by side.
 //
-// One thing is open at a time: an item (its From line, a line per harness with its act,
-// Remove), a kind, the global file (its mode, its files, Turn off and its confirm), Add, or
-// Replace's confirm, in place under its problem or harness line, which reads
-// `/api/replace-preview` as it opens and closes once its job ends. The page writes what is
-// open into its address with `history.replaceState`.
+// At `project/<key>` the shelf is narrowed to what sessions in that project load, under a
+// line naming the project (a menu of every project) with `All of loadout` at its right.
+// The page writes what is open into its address with `history.replaceState`.
 //
-// It places what the models (`placed-model.ts`, `items-model.ts`, `opened-model.ts`,
-// `job-model.ts`, `frame-model.ts`) return; every word comes from there. No accent and no
-// warning colour: a problem rises by its order and weight 600.
+// It places what the models (`placed-model.ts`, `shelf-model.ts`, `opened-model.ts`,
+// `job-model.ts`, `frame-model.ts`) return; every word comes from there. No warning colour:
+// a problem rises by its order and weight 600.
 //
-// It reads `/api/view` and `/api/folder` when it opens, when its tab is shown again, every
-// 60 seconds while shown, and after a job ends. An act runs as a page job: the page sends
-// it, follows the job's status path, and keeps every act's control off while one runs. One
-// dim line under the act names the command and how it ended, with `Show` for the job's
-// lines and rows not fine, and what the job kept with the way back, open; it stays until
-// the next act ends. The page keeps the job's path in the tab's `sessionStorage` until the
-// job ends, so after a reload it follows the job again. When a job ends the page reads
-// again and sends `CHANGED` on the document, so every loadout component reads again too.
+// It reads `/api/view`, `/api/folder`, `/api/items` and `/api/kept` when it opens, when its
+// tab is shown again, every 60 seconds while shown, and after a job ends. An act runs as a
+// page job: the page sends it, follows the job's status path, and keeps every act's control
+// off while one runs. A toast names the command and how it ended, with Undo for Turn off and
+// Turn on, else `Show` for the job's lines; a dim line under the act says the same until the
+// next act ends. What a job kept goes to the kept lines, not under the act. The page keeps the job's path in the tab's
+// `sessionStorage` until the job ends, so after a reload it follows the job again. When a
+// job ends the page reads again and sends `CHANGED` on the document, so every loadout
+// component reads again too.
 
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
@@ -58,34 +59,32 @@ import type {
   ItemDetail, ItemsRead, Job, KeptLines, Projects, ReplacePreview, SourceDir, View, ViewRow,
 } from "./feed.ts";
 import { addAct, commandOf, globalOffAct, installAct, jobId, replaceAct } from "./acts-model.ts";
-import { ADD_KINDS, ADD_NOTE, BY_NAME, harnessPicker, notListed, pickerOf } from "./add-model.ts";
+import { ADD_KINDS, ADD_NOTE, BY_NAME, harnessPicker, notListed, pickerOf, UNLISTED } from "./add-model.ts";
 import type { HarnessOption, NotListedRow, Picker } from "./add-model.ts";
 import { confirmView, replaceRows } from "./confirm-model.ts";
 import type { PageAct } from "./acts-model.ts";
 import {
-  ALL_OF_LOADOUT, closed, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, openKind, opensItem, parseRoute,
-  narrowed, pathToWrite, PROJECT_LABEL, PROJECT_LINK, projectChoices, routeOf, sameAddress, sectionsFor,
+  ALL_OF_LOADOUT, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, parseRoute,
+  narrowed, pathToWrite, PROJECT_LABEL, projectChoices, routeOf, sameAddress, sectionsFor,
   unfilteredLine,
 } from "./address-model.ts";
 import type { Address, FilteredView } from "./address-model.ts";
 import {
-  actCommand, COPIED, COPIED_MS, COPY, emptyGlobal, emptyLines, failedLine, fixLine, folderView, footLines,
+  actCommand, COPIED, COPIED_MS, COPY, emptyLines, failedLine, fixLine, folderView, footLines,
   GLOBAL_PLACE, GONE, INSTALL_ALL_PLACE, itemPlace, jobPlace, noteGroup, pageState, parseShownOnly, PLACED_PLACE,
   problemPlace, READING, READING_AFTER_MS, REFRESH_MS, SETTINGS_LINK, SETTINGS_ROUTE,
 } from "./frame-model.ts";
-import { itemsView, scopeOf } from "./items-model.ts";
-import type { CellView, GlobalRow, GroupView, ItemRow, KindRow, Tone } from "./items-model.ts";
-import { followLine, keptLines, showView } from "./job-model.ts";
+import { followLine, showView } from "./job-model.ts";
 import type { Unfollowed } from "./job-model.ts";
-import { fromParts, openedGlobal, openedItem, replaceArgv } from "./opened-model.ts";
+import { fromParts, openedGlobal, openedItem, replaceArgv, whatLines } from "./opened-model.ts";
 import type { HarnessLine, OpenedGlobal, OpenedItem } from "./opened-model.ts";
 import { INSTALL_ALL, placedView, problemsOf } from "./placed-model.ts";
 import type { PlacedView, Problem, ProblemAct } from "./placed-model.ts";
-import { harnessWord, kindFolded, kindWord } from "./words.ts";
+import { harnessWord, kindWord } from "./words.ts";
 import { jobRefusal, parseKept, startedOf } from "./views.ts";
 import type { Kept } from "./views.ts";
-import { shelf } from "./shelf-model.ts";
-import type { ShelfRow, ShelfSort } from "./shelf-model.ts";
+import { keptView, shelf } from "./shelf-model.ts";
+import type { KeptView, ShelfRow, ShelfSort } from "./shelf-model.ts";
 
 const TAG = "moxi-loadout-page";
 
@@ -143,8 +142,6 @@ const freshJob = (): string => jobId(crypto.getRandomValues(new Uint8Array(16)))
 /** The place of Add's line under its act, while Add is open. */
 const ADD_PLACE = "add";
 
-const TONES: Record<Tone, string> = { plain: "", dim: "d", heavy: "h" };
-
 // The Sessions page's groups at its width: a dim label at the left, text tokens only.
 const STYLES = css`
   :host { display: block; min-width: 0; max-width: 680px; margin: 0 auto; padding: 4px 0 16px;
@@ -183,20 +180,12 @@ const STYLES = css`
   .counts { padding-top: 14px; }
   .cmd { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding-top: 2px; }
 
-  /* A line with a name and its act at the right (Not listed). In the item grid, as drawn:
-     the name, a 94 px column per harness (--h of them), then Open in 44 px, a line every
-     34 px. The kind word wraps whole, never inside itself. */
+  /* A line with a name and its act at the right (a file in the folder no section lists).
+     The kind word wraps whole, never inside itself. */
   .ir { display: flex; align-items: baseline; gap: 12px; padding: 7px 0; }
-  .grid .ir { display: grid; grid-template-columns: minmax(0, 1fr) repeat(var(--h, 3), 94px) 44px; gap: 0; }
-  .ir.hd { color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; padding: 0 0 4px; }
   .ir .nm { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
   .ir .nm .k { display: inline-block; margin-left: 8px; overflow-wrap: normal; }
-  .ir .c { flex: 0 0 94px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ir .c.k { font-variant-numeric: tabular-nums; }
-  .ir .o { flex: 0 0 44px; text-align: right; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .two { margin-top: -7px; padding-bottom: 7px; font-size: 13px; line-height: 18px; }
-  .kopen { border-top: 1px solid var(--moxi-border); border-bottom: 1px solid var(--moxi-border); margin: 3px 0 5px;
-           padding: 2px 0 3px; }
+  .ir .o { flex: none; text-align: right; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
 
   /* An opened item or global file, under its row. */
   .det { margin: 5px 0 6px; padding: 8px 0 10px; border-top: 1px solid var(--moxi-border);
@@ -226,8 +215,9 @@ const STYLES = css`
   .pick { font: inherit; color: var(--moxi-text); background: none; border: 1px solid var(--moxi-border);
           border-radius: 7px; padding: 3px 9px; max-width: 100%; }
   .ir .o.add { color: var(--moxi-text); }
-  .byname { padding: 4px 0; }
-  .ir + .byname { padding-top: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; gap: 6px; align-items: baseline; padding: 4px 10px; border: 1px solid var(--moxi-border);
+          border-radius: 999px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
   .cf .q { font-size: 14px; line-height: 20px; font-weight: 600; padding-bottom: 4px; }
   .cf .btns { display: flex; gap: 18px; align-items: center; padding: 10px 0 2px; }
   .btn { font-size: 14px; line-height: 20px; color: var(--moxi-text); border: 1px solid var(--moxi-border);
@@ -237,8 +227,6 @@ const STYLES = css`
   /* The line under an act once its job ends, what it kept, and what Show opens. */
   .job { padding-top: 6px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
   .job .line { gap: 18px; }
-  .job .kept { padding-top: 4px; }
-  .job .kept .back { padding-top: 2px; }
   .job .more { padding: 4px 0 0 12px; }
   .job .more .p + .p { padding-top: 4px; }
   .job .more .p .w { font-weight: 600; color: var(--moxi-text); }
@@ -275,12 +263,6 @@ const STYLES = css`
     .grp .gk .n { display: inline; margin-left: 8px; }
     .grp .gk .pl { display: inline; margin-left: 8px; }
     .ir { gap: 8px; }
-    /* Narrow, an item's name takes its own line, so no word of it breaks, and the cells
-       share the line under it; the head row keeps only the harnesses. */
-    .grid .ir { display: flex; flex-wrap: wrap; gap: 2px 8px; }
-    .grid .ir .nm { flex: 1 0 100%; }
-    .grid .ir.hd .nm { display: none; }
-    .grid .ir .c { flex: 1 1 0; font-size: 13px; }
     .det .r { grid-template-columns: 76px minmax(0, 1fr) auto; gap: 0 10px; }
     .det .foot { padding-left: 86px; }
     .cf.in { margin-left: 0; }
@@ -321,7 +303,8 @@ const STYLES = css`
   .row-meta span + span::before { content: " · "; }
   .kept-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; margin-top: 8px;
                font-size: 13px; }
-  .kept-line code { display: block; color: var(--moxi-text-dim); }
+  .kept-line .back { display: block; }
+  .kept-line .kept-acts { display: flex; gap: 12px; }
   .keys { margin-top: 18px; font-size: 12px; color: var(--moxi-text-dim); }
   .pane-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
   .pane-head h2 { margin: 0; font-size: 20px; line-height: 26px; }
@@ -334,6 +317,9 @@ const STYLES = css`
   .lane .lane-main { min-width: 0; }
   .loss { display: block; color: var(--moxi-text-dim); }
   .reader { margin-top: 14px; }
+  .side { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 14px; }
+  .side .form { min-width: 0; }
+  .what code { font-size: 12px; }
   .files, .changes { font-size: 13px; color: var(--moxi-text-dim); }
   .files li, .changes li { margin: 3px 0; }
   .empty-shelf { padding: 18px 8px; color: var(--moxi-text-dim); }
@@ -375,6 +361,9 @@ export class LoadoutPage extends LitElement {
   #goneSaid: string | null = null;
   /** The address came from the route and the view hasn't been read against it yet. */
   #fromRoute = false;
+  /** The shelf section a retired `kind/<section>/<kind>` address names, scrolled to once
+   * it is drawn. */
+  #scrollTo: string | null = null;
   /** The opened global file's files whose diff `Show` opened, by harness. */
   #diffs = new Set<string>();
   /** The item Replace's confirm was opened from, drawn open around it; null when it was
@@ -513,6 +502,11 @@ export class LoadoutPage extends LitElement {
           ...(at.only === undefined ? {} : { only: at.only }) });
       }
     }
+    // A retired `kind/<section>/<kind>` address opens the shelf at that section's heading.
+    if (view !== null && view.problem === null && this.#at.piece === "kind" && goneLineOf(this.#at, view) === null) {
+      this.#scrollTo = this.#at.section === "user" ? "yours" : `project:${this.#at.section}`;
+      this.#setAt({ piece: "page" });
+    }
     if (view !== null) {
       const invalidShow = this.#at.show !== undefined && !view.harnesses.includes(this.#at.show);
       const invalidAs = this.#at.as !== undefined && (!view.harnesses.includes(this.#at.as)
@@ -540,6 +534,13 @@ export class LoadoutPage extends LitElement {
 
   protected updated(): void {
     if (this.#paneOpen()) this.#frame()?.show();
+    if (this.#scrollTo !== null) {
+      const section = this.renderRoot.querySelector(`[data-shelf-section="${CSS.escape(this.#scrollTo)}"]`);
+      if (section !== null) {
+        this.#scrollTo = null;
+        section.scrollIntoView({ block: "start" });
+      }
+    }
   }
 
   /** Shows `line` at the foot for the address just left, gone, and holds it for the
@@ -889,13 +890,8 @@ export class LoadoutPage extends LitElement {
     const view = ctx.view;
     const canAct = !gateway() && !inWindow();
     const shownHarness = this.#at.show;
-    const skills = view.items.filter((item) => item.scope === "user" && item.kind === "skill");
-    const lensCount = shownHarness === undefined ? 0 : skills.filter((item) => {
-      const harnesses = item.harnesses ?? view.harnesses;
-      return harnesses.includes(shownHarness) && !item.disabled.includes("*") && !item.disabled.includes(shownHarness);
-    }).length;
     const globalOpen = this.#at.piece === "global";
-    const kept = this.#keptLines?.value?.kept ?? [];
+    const kept = keptView(this.#keptLines?.value?.kept ?? [], view.home);
     const empty = state === "empty" ? emptyLines(view) : null;
     return html`
       ${note !== null ? html`<section class="grp" data-group="note"><div class="gk">${note.label}</div><div class="gl">
@@ -905,10 +901,9 @@ export class LoadoutPage extends LitElement {
       ${state === "problem" ? html`<section class="needs"><div class="section-head"><h2>What needs you</h2></div>
         <p data-line="problem">${view.problem}</p></section>` : nothing}
       ${placed !== null ? html`<div class="needs">${this.#placed(placed, ctx)}</div>` : nothing}
-      ${kept.map((copy) => html`<div class="kept-line" data-kept=${copy.copy}><span>Kept a copy of ${copy.target}
-        <code>${copy.back}</code></span>${canAct ? html`<button class="act d" type="button"
-          @click=${() => void this.#dismissKept(copy.copy)}>Dismiss</button>` : nothing}</div>`)}
-      ${dir !== null && this.#filter === null ? this.#folder(view, dir, state === "empty") : nothing}
+      ${kept.length > 0 ? html`<div class="needs" data-part="kept">${kept.map((line) => this.#keptLine(line, canAct))}</div>`
+        : nothing}
+      ${dir !== null && this.#filter === null ? this.#folder(view, dir, state === "empty", ctx) : nothing}
       <div class="tools" data-part="tools">
         <input class="find" type="search" placeholder="Find" aria-label="Find" .value=${this.#find}
           @input=${(event: Event) => { this.#find = (event.target as HTMLInputElement).value; this.requestUpdate(); }}>
@@ -929,13 +924,13 @@ export class LoadoutPage extends LitElement {
         ${canAct ? html`<button class="tool add" type="button" @click=${(event: Event) => this.#openPane(
           { piece: "add", kind: null, name: null }, event.currentTarget as Element)}>Add…</button>` : nothing}
       </div>
-      ${shownHarness !== undefined ? html`<p class="legend">${harnessWord(shownHarness)} gets ${lensCount} of your ${
-        skills.length} skills. Dimmed items are not given to it.</p>` : nothing}
+      ${shownHarness !== undefined && shown.lens !== null ? html`<p class="legend">${harnessWord(shownHarness)} gets ${
+        shown.lens.given} of your ${shown.lens.of} skills. Dimmed items are not given to it.</p>` : nothing}
       ${state === "empty" && empty !== null ? html`<div class="empty-shelf"><p>${empty.line}</p><p>${empty.parts.map(
         (part) => part.code ? html`<code>${part.text}</code>` : part.text)}</p></div>` : nothing}
       ${state === "up" ? html`
-        <section data-shelf-section="yours"><div class="section-head"><h2>Yours</h2><a href=${SETTINGS_ROUTE}>${
-          SETTINGS_LINK}</a></div><div class="shelf-grid">
+        <section data-shelf-section="yours"><div class="section-head"><h2>Yours</h2>${this.#settingsLink("")}</div>
+          <div class="shelf-grid">
           <button type="button" class="shelf-row" data-shelf-row="global" aria-current=${globalOpen ? "true" : "false"}
             @click=${(event: Event) => this.#openPane({ piece: "global" }, event.currentTarget as Element)}>
             <span class="row-top"><span class="row-name">Global instructions</span></span>
@@ -970,10 +965,16 @@ export class LoadoutPage extends LitElement {
   }
 
   #changed(at: string): string {
+    return this.#changedWords(at, { start: false });
+  }
+
+  /** `changed 3 days ago`, or `Changed 3 days ago` to start a sentence. */
+  #changedWords(at: string, { start }: { start: boolean }): string {
+    const word = start ? "Changed" : "changed";
     try {
-      return `changed ${times.date(at, { words: true })}`;
+      return `${word} ${times.date(at, { words: true })}`;
     } catch {
-      return "changed";
+      return word;
     }
   }
 
@@ -994,7 +995,9 @@ export class LoadoutPage extends LitElement {
     }
     if (at.piece === "add") {
       const picker = pickerOf(ctx.view, this.#projects?.value ?? null);
-      if (at.kind === null) return html`${this.#paneHeader("Add to loadout")}${this.#addByName(picker, ctx)}`;
+      if (at.kind === null) {
+        return html`${this.#paneHeader("Add to loadout")}${this.#unlistedChips(dir, ctx)}${this.#addByName(picker, ctx)}`;
+      }
       const row = notListed(dir, ctx.view).find((one) => one.kind === at.kind && one.name === at.name);
       return row === undefined ? html`<p class="d">That file is no longer available.</p>`
         : html`${this.#paneHeader(`List ${row.name}`)}${this.#addOpen(row, picker, ctx)}`;
@@ -1019,27 +1022,43 @@ export class LoadoutPage extends LitElement {
     const canAct = !gateway() && !inWindow();
     const owner = at.piece === "item" ? (at.section === "user" ? "Yours" : `Held by ${at.section}`)
       : at.piece === "stray" ? `${harnessWord(at.harness)} folder` : "Yours";
+    const item = at.piece !== "item" ? null : ctx.view.items.find((one) => one.scope === at.section
+      && one.kind === at.kind && one.name === at.name) ?? null;
+    // A hook, permission rule or MCP server is an entry loadout writes, with no document.
+    const entry = at.piece === "item" && at.kind !== "skill" && at.kind !== "agent";
+    const what = item === null ? [] : whatLines(item, ctx.view.home);
     const selected = at.as ?? "source";
-    const documents = [{ key: "source", label: at.piece === "global" ? "Combined" : "Source", text: detail.text },
-      ...detail.forms.map((form) => ({ key: form.harness, label: harnessWord(form.harness), text: form.text })),
+    const forms = [...detail.forms.map((form) => ({ key: form.harness, label: harnessWord(form.harness), text: form.text })),
       ...detail.parts.map((part) => ({ key: part.harness, label: harnessWord(part.harness), text: part.text }))];
+    const documents = [{ key: "source", label: at.piece === "global" ? "Combined" : "Source", text: detail.text }, ...forms];
     const document = documents.find((one) => one.key === selected) ?? documents[0];
-    const summary = [owner, detail.description_chars > 0 ? `${detail.description_chars.toLocaleString()} description characters` : null]
+    // In the window, an agent's and the global instructions' forms stand side by side.
+    const sideBySide = inWindow() && forms.length > 1
+      && (at.piece === "global" || (at.piece === "item" && at.kind === "agent"));
+    const changedAt = detail.commits[0]?.at ?? null;
+    const summary = [owner, changedAt !== null ? this.#changedWords(changedAt, { start: true }) : null,
+      detail.description_chars > 0 ? `${detail.description_chars.toLocaleString()} description characters` : null]
       .filter((part): part is string => part !== null).join(". ");
-    return html`${this.#paneHeader(detail.name)}<p class="facts">${summary}.</p>
+    const kept = at.piece !== "item" ? [] : keptView(this.#keptLines?.value?.kept ?? [], ctx.view.home)
+      .filter((line) => line.kind === at.kind && line.name === at.name);
+    return html`${this.#paneHeader(detail.name)}<p class="facts" data-line="facts">${summary}.</p>
       ${detail.description !== null ? html`<h3>When agents load it</h3><p>${detail.description}</p>` : nothing}
-      ${detail.forms.length > 0 ? html`<h3>Harnesses</h3>${detail.forms.map((form) => html`<div class="lane">
+      ${detail.forms.length > 0 ? html`<h3>Harnesses</h3>${detail.forms.map((form) => html`<div class="lane"
+        data-lane=${form.harness}>
         <span class="harness">${harnessWord(form.harness)}</span><span class="lane-main"><b>${form.form ?? "not given"}</b>${
           form.state !== "ok" ? html` · ${form.state.replaceAll("-", " ")}` : nothing}${form.target !== null
             ? html`<span class="loss">${form.target}</span>` : nothing}${form.reason !== ""
-              ? html`<span class="loss">${form.reason}</span>` : nothing}${form.losses.map((loss) => html`<span class="loss">Lost in conversion: ${loss}</span>`)}</span>
+              ? html`<span class="loss">${form.reason}</span>` : nothing}${form.losses.map((loss) => html`<span class="loss">Lost in conversion: ${loss}</span>`)}${
+          kept.filter((line) => line.harness === form.harness).map((line) => this.#keptLine(line, canAct))}</span>
       </div>`)}` : nothing}
       ${canAct && at.piece === "item" && ctx.opened !== null ? this.#opened(ctx.opened,
         JSON.stringify([at.section, at.kind, at.name]), ctx) : nothing}
       ${canAct && at.piece === "global" ? this.#openedGlobal(openedGlobal(ctx.view), ctx) : nothing}
       ${canAct && at.piece === "stray" ? html`<p><button class="btn" type="button" @click=${() => void this.#moveIn(at)}>
         Move into your loadout…</button></p>` : nothing}
-      ${documents.length > 1 ? html`<moxi-ui-tabs label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
+      ${entry && what.length > 0 ? html`<h3>What it writes</h3><div class="what" data-part="what">${what.map((line) => html`<div
+        class="lane"><span class="harness">${line.label}</span><code class="lane-main">${line.text}</code></div>`)}</div>` : nothing}
+      ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
         if (event.detail.key !== null) this.#readAs(event.detail.key);
       }}>${documents.map((one) => html`<moxi-ui-tab key=${one.key} ?selected=${one.key === document.key}>${
         one.label}</moxi-ui-tab>`)}</moxi-ui-tabs>` : nothing}
@@ -1048,7 +1067,10 @@ export class LoadoutPage extends LitElement {
       ${detail.commits.length > 0 ? html`<h3>Changes</h3><ul class="changes">${detail.commits.map((commit) => html`<li>${
         times.date(commit.at, { words: true })} · ${commit.subject}</li>`)}${detail.older_commits > 0
           ? html`<li>and ${detail.older_commits} older</li>` : nothing}</ul>` : nothing}
-      <div class="reader"><moxi-ui-markdown show-contents .text=${document.text ?? ""}></moxi-ui-markdown></div>`;
+      ${entry ? nothing : sideBySide ? html`<div class="side" data-part="side-by-side">${forms.map((one) => html`<div
+        class="form" data-form=${one.key}><h3>${one.label}</h3>${one.text !== null
+          ? html`<moxi-ui-markdown .text=${one.text}></moxi-ui-markdown>` : html`<p class="d">not given</p>`}</div>`)}</div>`
+        : html`<div class="reader"><moxi-ui-markdown show-contents .text=${document.text ?? ""}></moxi-ui-markdown></div>`}`;
   }
 
   #bytes(value: number): string {
@@ -1110,26 +1132,6 @@ export class LoadoutPage extends LitElement {
     </div>`;
   }
 
-  /** The project's own sections, `Yours too`, then the skills modules took over. The first
-   * draws the harnesses' head row and the link to the project. */
-  #filteredItems(filtered: FilteredView, ctx: Ctx) {
-    const harnesses = ctx.view.harnesses;
-    const own = filtered.own;
-    const key = filtered.key;
-    const link = html`<a class="pl" href=${`/m/projects/open/${encodeURIComponent(key)}`} data-action="project-page"
-      @click=${(event: MouseEvent) => {
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        navigate("projects", `open/${encodeURIComponent(key)}`);
-      }}>${PROJECT_LINK}</a>`;
-    return html`
-      ${own.map((one, at) => this.#group(one.group, harnesses, ctx,
-                                          { head: at === 0, label: one.label, count: one.count, ...(at === 0 ? { link } : {}) }))}
-      ${this.#group(filtered.yours.group, harnesses, ctx,
-                    { head: own.length === 0, label: filtered.yours.label, count: filtered.yours.count })}
-      ${filtered.modules.map((group) => this.#group(group, harnesses, ctx, { head: false }))}`;
-  }
-
   // -- the line under an act -------------------------------------------------------------
 
   /** The line under the act the page put at `place`, if any. */
@@ -1146,7 +1148,6 @@ export class LoadoutPage extends LitElement {
     }
     const line = followLine(sent.job, sent.command, view, sent.stopped);
     const job = sent.job;
-    const kept = ended && job !== null ? keptLines(job.outcome?.kept ?? [], view.home) : [];
     const show = ended && this.#showing && job !== null ? showView(job, view) : null;
     return html`<div class="job" data-part="job" data-place=${sent.place ?? ""}>
       <div class="line"><span data-line="job">${line.line}</span>${ended && line.hasMore
@@ -1157,10 +1158,6 @@ export class LoadoutPage extends LitElement {
         ${show.problems.map((p) => html`<div class="p"><div class="line"><span>${p.sentence}</span><span class="w">${p.word}</span></div>
           <p>${p.where}</p><p>${p.fix}</p></div>`)}
         ${show.lines.map((text) => html`<p data-line="show-line">${text}</p>`)}</div>` : nothing}
-      ${kept.map((k, at) => html`<div class="kept" data-part="kept">
-        <div class="line"><span class="t" data-line="kept">${k.text}</span>${this.#copyButton(`kept:${at}`, k.copy)}</div>
-        <div class="line back"><span data-line="back">${k.before !== null ? `${k.before} ` : ""}<code>${k.back}</code> ${k.after}</span>${
-          this.#copyButton(`back:${at}`, k.back)}</div></div>`)}
     </div>`;
   }
 
@@ -1190,13 +1187,12 @@ export class LoadoutPage extends LitElement {
     const fine = placed.problems.length === 0;
     const allAtVerdict = !fine && placed.installAll === "verdict";
     return html`<section class="grp" data-group="placed"><div class="gk">What needs you</div><div class="gl">
-      <div class="line"><span class=${placed.heavy ? "h" : ""} data-line="verdict">${placed.verdict}</span>${fine
-        ? html`<span class="r d" data-line="counts">${placed.counts}</span>`
-        : allAtVerdict ? this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE, ctx) : nothing}</div>
+      <div class="line"><span class=${placed.heavy ? "h" : ""} data-line="verdict">${placed.verdict}</span>${
+        allAtVerdict ? this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE, ctx) : nothing}</div>
       ${allAtVerdict && typed ? this.#command(INSTALL_ALL, "install-all") : nothing}
       ${allAtVerdict ? this.#jobsAt(INSTALL_ALL_PLACE, ctx) : nothing}
       ${repeat(placed.problems, (problem) => problem.key, (problem) => this.#problem(problem, ctx))}
-      ${fine ? nothing : html`<div class="line counts sm"><span class="d" data-line="counts">${placed.counts}</span>${
+      ${fine ? nothing : html`<div class="line counts sm"><span class="d" data-line="others">${placed.others ?? ""}</span>${
         allAtVerdict ? nothing : this.#actButton(INSTALL_ALL, typed, INSTALL_ALL_PLACE, ctx, { quiet: true })}</div>
         ${!allAtVerdict && typed ? this.#command(INSTALL_ALL, "install-all") : nothing}
         ${allAtVerdict ? nothing : this.#jobsAt(INSTALL_ALL_PLACE, ctx)}`}
@@ -1222,84 +1218,40 @@ export class LoadoutPage extends LitElement {
 
   // -- Folder ----------------------------------------------------------------------------------
 
-  #folder(view: View, dir: SourceDir | null, empty: boolean) {
+  #folder(view: View, dir: SourceDir | null, empty: boolean, ctx: Ctx) {
     const folder = folderView(view, dir, { empty });
     if (folder === null) return nothing;
+    const canAct = !gateway() && !inWindow();
     return html`<section class="grp" data-group="folder"><div class="gk">Folder</div><div class="gl">
       <div class="line"><span><span data-line="folder">${folder.path}</span>${folder.line !== null
         ? html`<span class="d" data-line="uncommitted">  ${folder.line}</span>` : nothing}</span>
-        <a class="r d sm" href=${`/m/ui/${SETTINGS_ROUTE}`} data-action="settings"
-           @click=${(event: MouseEvent) => {
-             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-             event.preventDefault();
-             navigate("ui", SETTINGS_ROUTE);
-           }}>${SETTINGS_LINK}</a></div>
+        ${this.#settingsLink("r d sm")}</div>
       ${folder.names !== null ? html`<p class="d sm" data-line="names">${folder.names}</p>` : nothing}
+      ${notListed(dir, ctx.view).map((row) => html`<div class="ir" data-unlisted=${row.key}><span class="nm">${
+        row.name}<span class="k d">${row.line}</span></span>${canAct && !ctx.typed ? html`<button type="button"
+          class="o add" data-action="list-it" @click=${(event: Event) => this.#openPane(
+            { piece: "add", kind: row.kind, name: row.name }, event.currentTarget as Element)}>List it…</button>`
+          : nothing}</div>`)}
     </div></section>`;
   }
 
-  // -- the items -------------------------------------------------------------------------------
-
-  #items(ctx: Ctx) {
-    const items = itemsView(ctx.view);
-    return repeat(items.groups, (group) => group.key, (group, at) => this.#group(group, items.harnesses, ctx,
-                                                                             { head: at === 0 }));
+  /** `Settings › loadout`: the shell's Settings page, at loadout's part. */
+  #settingsLink(classes: string) {
+    return html`<a class=${classes} href=${`/m/ui/${SETTINGS_ROUTE}`} data-action="settings"
+      @click=${(event: MouseEvent) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate("ui", SETTINGS_ROUTE);
+      }}>${SETTINGS_LINK}</a>`;
   }
 
-  #group(group: GroupView, harnesses: readonly string[], ctx: Ctx,
-         { head, label = group.label, count = group.count, link = nothing }: GroupLabel) {
-    const scope = scopeOf(group.section);
-    const openKindHere = group.kinds === null ? null : openKind(ctx.openAt ?? this.#at, scope);
-    return html`<section class="grp" data-group=${group.key}><div class="gk"><span data-line="label">${label}</span>
-      <span class="n" data-line="count">${count}</span>${link}</div><div class="gl">
-      ${group.empty !== null ? html`<p class="d" data-line="empty">${group.empty}</p>` : html`<div class="grid"
-        style=${`--h: ${harnesses.length}`}>
-        ${head ? html`<div class="ir hd"><span class="nm"></span>${harnesses.map((harness) => html`<span class="c"
-          data-harness=${harness}>${harnessWord(harness)}</span>`)}<span class="o"></span></div>` : nothing}
-        ${group.kinds !== null
-          ? group.kinds.map((kind) => this.#kind(kind, scope, kind.kind === openKindHere, ctx))
-          : group.rows.map((row) => this.#item(row, ctx, { folded: false }))}
-        ${group.global !== null ? this.#global(group.global, ctx) : nothing}
-      </div>`}</div></section>`;
-  }
-
-  #cell(cell: CellView) {
-    return html`<span class="c ${TONES[cell.tone]}" data-harness=${cell.harness} data-word=${cell.word ?? ""}>${cell.word ?? ""}</span>`;
-  }
-
-  /** `Open`, or `Close` on what is open. */
-  #openButton(open: boolean, address: Address, back: Address, what: string) {
-    return html`<button type="button" class="o" data-action=${open ? "close" : "open"} aria-expanded=${open ? "true" : "false"}
-      aria-label=${`${open ? "Close" : "Open"} ${what}`}
-      @click=${() => this.#open(open ? back : address)}>${open ? "Close" : "Open"}</button>`;
-  }
-
-  #item(row: ItemRow, ctx: Ctx, { folded }: { folded: boolean }) {
-    const scope = row.item.scope;
-    const open = ctx.openAt !== null && opensItem(ctx.openAt, scope, row.kind, row.name) && ctx.opened !== null;
-    return html`<div class="ir" data-item=${row.key}><span class="nm">${row.name}<span class="k d">${
-      folded ? "" : row.kindWord}</span></span>
-      ${row.cells.map((cell) => this.#cell(cell))}${this.#openButton(open, itemAddress(scope, row.kind, row.name),
-                                                                     closed(this.#at, folded), row.name)}</div>
-      ${row.second !== null ? html`<p class="two d" data-line="second">${row.second}</p>` : nothing}
-      ${open ? this.#opened(ctx.opened!, row.key, ctx) : nothing}`;
-  }
-
-  #kind(kind: KindRow, scope: string, open: boolean, ctx: Ctx) {
-    return html`<div class="ir" data-kind=${kind.kind}><span class="nm">${kindFolded(kind.kind)}<span class="k d">${
-      kind.rows.length}</span></span>
-      ${kind.cells.map((cell) => html`<span class="c k ${TONES[cell.tone]}" data-harness=${cell.harness}>${cell.text ?? ""}</span>`)}${
-        this.#openButton(open, { piece: "kind", section: scope, kind: kind.kind }, NOTHING_OPEN, kind.label)}</div>
-      ${open ? html`<div class="kopen" data-part="kind">${kind.rows.map((row) => this.#item(row, ctx, { folded: true }))}</div>`
-        : nothing}`;
-  }
-
-  #global(row: GlobalRow, ctx: Ctx) {
-    const open = this.#at.piece === "global";
-    return html`<div class="ir" data-item="global"><span class="nm">${row.label}<span class="k d" data-line="mode">${
-      row.mode}</span></span>
-      ${row.cells.map((cell) => this.#cell(cell))}${this.#openButton(open, { piece: "global" }, NOTHING_OPEN, row.label)}</div>
-      ${open ? this.#openedGlobal(openedGlobal(ctx.view), ctx) : nothing}`;
+  /** One kept line: what was kept and where, the way back with `Copy`, and Dismiss. */
+  #keptLine(line: KeptView, canAct: boolean) {
+    return html`<div class="kept-line" data-kept=${line.copy}><span><span data-line="kept">${line.text}</span>
+      <span class="back d">${line.before !== null ? `${line.before} ` : ""}<code data-line="back">${line.back}</code> ${
+        line.after}</span></span><span class="kept-acts">${canAct ? html`${this.#copyButton(`back:${line.copy}`, line.back)}
+        <button class="act d" type="button" data-action="dismiss" @click=${() => void this.#dismissKept(line.copy)}>Dismiss</button>`
+        : nothing}</span></div>`;
   }
 
   // -- the opened item -------------------------------------------------------------------------
@@ -1443,29 +1395,17 @@ export class LoadoutPage extends LitElement {
     </div>`;
   }
 
-  // -- Not listed and Add ------------------------------------------------------------------------
+  // -- Add ------------------------------------------------------------------------------------------
 
-  /** Not listed: each file no section lists, with Add, and Add by name, which is always
-   * there: it lists what no file in the folder shows (a hook, a permission rule, an MCP
-   * server, or an item another section lists). Its line sits under an opened Add, else
-   * at the group's foot. */
-  #notListed(ctx: Ctx, dir: SourceDir | null) {
+  /** Add's first part: each file in the folder that no section lists, as a chip that opens
+   * Add on it with the section picker. Nothing while the folder isn't read or lists none. */
+  #unlistedChips(dir: SourceDir | null, ctx: Ctx) {
     const rows = notListed(dir, ctx.view);
-    const at = this.#at;
-    const byName = at.piece === "add" && at.kind === null;
-    const addOpen = at.piece === "add" && rows.some((row) => at.kind === row.kind && at.name === row.name);
-    const picker = pickerOf(ctx.view, this.#projects?.value ?? null);
-    return html`<section class="grp" data-group="unlisted"><div class="gk">Not listed</div><div class="gl">
-      ${rows.map((row) => {
-        const open = at.piece === "add" && at.kind === row.kind && at.name === row.name;
-        return html`<div class="ir" data-unlisted=${row.key}><span class="nm">${row.name}<span class="k d">${row.line}</span></span>
-          <button type="button" class="o add" data-action=${open ? "close" : "add"} aria-expanded=${open ? "true" : "false"}
-            @click=${() => this.#open(open ? NOTHING_OPEN : { piece: "add", kind: row.kind, name: row.name })}>${
-            open ? "Close" : "Add"}</button></div>
-          ${open ? this.#addOpen(row, picker, ctx) : nothing}`;
-      })}
-      ${byName ? this.#addByName(picker, ctx) : addOpen ? nothing : html`<div class="line byname">${this.#byNameButton()}</div>`}
-    </div></section>`;
+    if (rows.length === 0) return nothing;
+    return html`<h3>${UNLISTED}</h3><div class="chips" data-part="unlisted">${rows.map((row) => html`<button
+      type="button" class="chip" data-unlisted=${row.key} @click=${() => this.#open({ piece: "add", kind: row.kind,
+        name: row.name })}>${row.name}<span class="d">${kindWord(row.kind)}</span></button>`)}</div>
+      <h3>${BY_NAME}</h3>`;
   }
 
   #picker(picker: Picker) {
@@ -1590,13 +1530,6 @@ export class LoadoutPage extends LitElement {
       return true;
     });
   }
-
-  #emptyGlobal(view: View) {
-    const global = emptyGlobal(view);
-    return html`<section class="grp" data-group="global"><div class="gk">Global file</div><div class="gl">
-      <p><span data-line="mode">${global.mode}</span>${global.line !== null
-        ? html`<span class="d" data-line="mode-line">  ${global.line}</span>` : nothing}</p></div></section>`;
-  }
 }
 
 /** Where Replace's confirm is drawn: under its problem (`problem` its key), or in the opened
@@ -1607,15 +1540,6 @@ interface ConfirmAt {
   rows: ViewRow[];
   problem: string | null;
   item: Address | null;
-}
-
-/** How a group is labelled: drawn with the harnesses' head row or not, and in the filtered
- * view under its own label and count, with a link under them. */
-interface GroupLabel {
-  head: boolean;
-  label?: string;
-  count?: string;
-  link?: unknown;
 }
 
 /** What one drawing of the page shares between its parts. */

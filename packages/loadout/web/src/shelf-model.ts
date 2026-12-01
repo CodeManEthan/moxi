@@ -1,7 +1,9 @@
-// The shelf's sections and rows, from `/api/view` and `/api/items`. No DOM.
+// The shelf's sections and rows, from `/api/view` and `/api/items`, and the kept lines from
+// `/api/kept`. No DOM.
 
-import type { ItemSummary, ItemsRead, StraySummary, View, ViewItem } from "./feed.ts";
-import { harnessWord, kindWord } from "./words.ts";
+import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
+import { keptLines, parseId } from "./job-model.ts";
+import { harnessWord, homeForm, joinAnd, kindWord } from "./words.ts";
 
 export type ShelfSort = "az" | "changed";
 export type ShelfOnly = "claude" | null;
@@ -34,6 +36,8 @@ export interface Shelf {
   sections: ShelfSection[];
   rows: ShelfRow[];
   claude_only: number;
+  /** With a lens: how many of Your skills its harness gets, of how many; else null. */
+  lens: { given: number; of: number } | null;
 }
 
 export interface ShelfOptions {
@@ -45,17 +49,40 @@ export interface ShelfOptions {
 
 const keyOf = (scope: string, kind: string, name: string): string => JSON.stringify([scope, kind, name]);
 
+/** The harnesses that list an item but can't read it: Codex while its agents switch is off,
+ * as the view's `agents-off` notes say. */
+function unread(item: ViewItem, view: View): string[] {
+  return view.item_notes.filter((note) => note.code === "agents-off" && note.kind === item.kind
+    && note.name === item.name).map((note) => note.harness);
+}
+
 function gets(item: ViewItem, view: View): string[] {
   const listed = item.harnesses === null ? view.harnesses : item.harnesses;
   if (item.disabled.includes("*")) return [];
-  return listed.filter((harness) => !item.disabled.includes(harness));
+  const notRead = unread(item, view);
+  return listed.filter((harness) => !item.disabled.includes(harness) && !notRead.includes(harness));
 }
 
-function limitNote(given: string[], view: View): string | null {
+/** The note on a row only where a shown harness doesn't get the item, by why: `Claude Code
+ * only` (listed for it alone), `Off for Codex` (turned off there), `not read by Codex`
+ * (listed and on, but the harness reads none of its kind). */
+function limitNote(item: ViewItem, given: string[], view: View): string | null {
   const missing = view.shown.filter((harness) => !given.includes(harness));
   if (missing.length === 0) return null;
-  if (given.length === 1) return `${harnessWord(given[0])} only`;
-  return `Not read by ${missing.map(harnessWord).join(", ")}`;
+  if (item.disabled.includes("*")) return "Off for every harness";
+  const listed = item.harnesses === null ? view.harnesses : item.harnesses;
+  const notRead = unread(item, view);
+  const parts: string[] = [];
+  if (missing.some((harness) => !listed.includes(harness))) {
+    parts.push(`${joinAnd(listed.map(harnessWord))} only`);
+  }
+  const off = missing.filter((harness) => listed.includes(harness) && item.disabled.includes(harness));
+  if (off.length > 0) parts.push(`Off for ${joinAnd(off.map(harnessWord))}`);
+  const unreadShown = missing.filter((harness) => listed.includes(harness) && notRead.includes(harness));
+  if (unreadShown.length > 0) parts.push(`not read by ${joinAnd(unreadShown.map(harnessWord))}`);
+  if (parts.length === 0) return null;
+  const note = parts.join(" · ");
+  return note.charAt(0).toUpperCase() + note.slice(1);
 }
 
 function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
@@ -68,7 +95,7 @@ function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
     description: summary?.description ?? null,
     description_chars: summary?.description_chars ?? 0,
     changed_at: summary?.changed_at ?? null, uncommitted: summary?.uncommitted ?? false,
-    gets: given, note: limitNote(given, view),
+    gets: given, note: limitNote(item, given, view),
     dimmed: show !== null && !given.includes(show), project, stray: null,
   };
 }
@@ -137,5 +164,33 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
     label: "Held by projects", sublabel: project, rows: ordered(projectRows, sort) });
   if (strays.length > 0) sections.push({ key: "strays", label: "Loaded, but not in your loadout",
     sublabel: null, rows: ordered(strays, sort) });
-  return { sections, rows: sections.flatMap((section) => section.rows), claude_only: claudeOnly };
+  const skills = view.items.filter((item) => item.scope === "user" && item.kind === "skill");
+  const lens = show === null ? null
+    : { given: skills.filter((item) => gets(item, view).includes(show)).length, of: skills.length };
+  return { sections, rows: sections.flatMap((section) => section.rows), claude_only: claudeOnly, lens };
+}
+
+/** One kept line: `Your edit to <target> is kept at <copy>`, with the way back as a command
+ * to copy, and the item and harness its copy was kept for (null for a harness file, which
+ * holds several entries). */
+export interface KeptView {
+  text: string;
+  /** The copy's path, as `/api/kept-dismiss` names the line. */
+  copy: string;
+  /** How to put it back, dim, around `back`. */
+  before: string | null;
+  back: string;
+  after: string;
+  kind: string | null;
+  name: string | null;
+  harness: string | null;
+}
+
+export function keptView(kept: readonly KeptCopy[], home: string | null): KeptView[] {
+  const lines = keptLines(kept, home);
+  return kept.map((copy, at) => {
+    const id = parseId(copy.id);
+    return { ...lines[at], text: `Your edit to ${homeForm(copy.target, home)} is kept at ${homeForm(copy.copy, home)}`,
+             kind: id?.kind ?? null, name: id?.name ?? null, harness: id?.harness ?? null };
+  });
 }

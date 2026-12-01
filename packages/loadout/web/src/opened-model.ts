@@ -75,6 +75,26 @@ export function fromLine(item: ViewItem, home: string | null): string {
   return `From ${homeForm(item.source, home)}`;
 }
 
+/** What a hook, permission rule or MCP server writes, a line per key it has: `Event`,
+ * `Matcher` and `Command` for a hook, `Command` or `URL` for a server, `Allow`, `Ask` and
+ * `Deny` for a rule. None for a skill or an agent, whose document is read instead. */
+export function whatLines(item: ViewItem, home: string | null): Array<{ label: string; text: string }> {
+  const what = item.what;
+  if (what === null) return [];
+  const out: Array<{ label: string; text: string }> = [];
+  const add = (label: string, text: string | null): void => {
+    if (text !== null && text !== "") out.push({ label, text });
+  };
+  add("Event", what.event);
+  add("Matcher", what.matcher);
+  add("Command", what.command === null ? null : tildeCommand(what.command, home));
+  add("URL", what.url);
+  for (const [label, rules] of [["Allow", what.allow], ["Ask", what.ask], ["Deny", what.deny]] as const) {
+    add(label, rules === null ? null : rules.join(", "));
+  }
+  return out;
+}
+
 /** The opened item's first line split as the page draws it: `From` at the left, then
  * what it comes from, then the rest (a hook's command and when it runs) dim. */
 export function fromParts(from: string): { lead: string; rest: string | null } {

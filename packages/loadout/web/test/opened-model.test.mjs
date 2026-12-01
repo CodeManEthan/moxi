@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { commandOf, jobId, problemAct, replaceAct, shellWord } from "../src/acts-model.ts";
 import {
-  fromLine, fromParts, openedGlobal, openedItem, replaceArgv, rowWords, tildeCommand,
+  fromLine, fromParts, openedGlobal, openedItem, replaceArgv, rowWords, tildeCommand, whatLines,
 } from "../src/opened-model.ts";
 import { problemsOf } from "../src/placed-model.ts";
 import { ATLAS, FOLDER, fullView, HOME, item, row, USER, withRow } from "./fixtures.mjs";
@@ -174,4 +174,17 @@ test("From split as drawn, and a harness line's Replace as its command", () => {
                         { state: "blocked", replaceable: true, applies: "whole" });
   const lead = openedItem(whole, "atlas-api", "agent", "api-lead").lines.find((l) => l.harness === "codex");
   assert.deepEqual(replaceArgv(lead.replace), ["install", "--replace=agent:api-lead@codex"]);
+});
+
+test("a hook, rule or server shows what it writes, a line per key it has", () => {
+  const view = fullView();
+  const hook = view.items.find((one) => one.name === "guard-rm");
+  assert.deepEqual(whatLines(hook, HOME), [
+    { label: "Event", text: "PreToolUse" }, { label: "Matcher", text: "Bash" },
+    { label: "Command", text: "python3 ~/my-loadout/hooks/guard_rm.py" },
+  ]);
+  const rule = { ...hook, kind: "permissions", what: { event: null, matcher: null, command: null, url: null,
+    allow: ["git status", "git diff"], ask: null, deny: [] } };
+  assert.deepEqual(whatLines(rule, HOME), [{ label: "Allow", text: "git status, git diff" }]);
+  assert.deepEqual(whatLines(view.items[0], HOME), []);
 });

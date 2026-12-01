@@ -189,7 +189,7 @@ export function pathToWrite(address: Address, pathname: string): string | null {
 /**
  * Whether what `address` names is on the page now: null when it is (or the page has
  * nothing open), else the dim line the page shows at its foot as it opens with nothing
- * open. `unlisted` holds `<kind>/<name>` for each file Not listed shows; Add on a file
+ * open. `unlisted` holds `<kind>/<name>` for each file in the folder no section lists; Add on a file
  * is checked against it, and a filtered view against `projects`.
  */
 export function goneLine(address: Address, view: View, problems: readonly Problem[],
@@ -314,8 +314,8 @@ export interface FilteredView {
   modules: GroupView[];
 }
 
-/** The filtered view of project `key`, or null when no project has that key. Folder and
- * Not listed are hidden there. */
+/** The filtered view of project `key`, or null when no project has that key. The Folder
+ * lines are hidden there. */
 export function filteredView(key: string, projects: readonly Project[], view: View): FilteredView | null {
   const project = projectNamed(projects, key);
   if (project === null) return null;

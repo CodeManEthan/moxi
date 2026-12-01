@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { shelf } from "../src/shelf-model.ts";
+import { keptView, shelf } from "../src/shelf-model.ts";
 import { fullView } from "./fixtures.mjs";
 
 test("the shelf groups yours, module, project and stray items", () => {
@@ -41,4 +41,44 @@ test("find reads the name, description and project", () => {
     changed_at: null, uncommitted: false }], strays: [] };
   assert.deepEqual(shelf(data, facts, { find: "safely" }).rows.map((row) => row.name), ["held"]);
   assert.deepEqual(shelf(data, facts, { find: "alpha" }).rows.map((row) => row.name), ["held"]);
+});
+
+test("an item turned off for a harness reads Off for it, not Not read by it", () => {
+  const data = fullView();
+  const note = (name) => shelf(data, null).rows.find((row) => row.name === name).note;
+  assert.equal(note("write-changelog"), "Off for Codex");
+  assert.equal(note("review-diff"), "Claude Code and Codex only");
+  assert.equal(note("tidy-notes"), null);
+  data.items.push({ ...data.items[0], name: "all-off", disabled: ["*"] });
+  assert.equal(note("all-off"), "Off for every harness");
+});
+
+test("Codex's agents switch off: the agent reads not read by Codex and the Codex lens dims it", () => {
+  const data = fullView();
+  data.item_notes.push({ kind: "agent", name: "code-reviewer", harness: "codex", code: "agents-off" });
+  const shown = shelf(data, null, { show: "codex" });
+  const agent = shown.rows.find((row) => row.name === "code-reviewer");
+  assert.equal(agent.note, "Not read by Codex");
+  assert.equal(agent.gets.includes("codex"), false);
+  assert.equal(agent.dimmed, true);
+  assert.equal(shelf(data, null, { show: "claude" }).rows.find((row) => row.name === "code-reviewer").dimmed, false);
+});
+
+test("the lens counts Your skills its harness gets", () => {
+  const data = fullView();
+  assert.deepEqual(shelf(data, null, { show: "codex" }).lens, { given: 3, of: 4 });
+  assert.deepEqual(shelf(data, null, { show: "opencode" }).lens, { given: 3, of: 4 });
+  assert.equal(shelf(data, null).lens, null);
+});
+
+test("a kept line names the edit, the copy and the way back, and the harness it was kept for", () => {
+  const [line] = keptView([{ target: "/home/me/.codex/agents/code-reviewer.toml",
+    copy: "/home/me/.local/share/moxi/displaced/1/code-reviewer.toml", how: "replaced",
+    id: "agent:code-reviewer@codex", back: "mv a b" }], "/home/me");
+  assert.equal(line.text, "Your edit to ~/.codex/agents/code-reviewer.toml is kept at "
+    + "~/.local/share/moxi/displaced/1/code-reviewer.toml");
+  assert.equal(line.back, "mv a b");
+  assert.deepEqual([line.kind, line.name, line.harness], ["agent", "code-reviewer", "codex"]);
+  const [file] = keptView([{ target: "/t", copy: "/c", how: "copied", id: null, back: "cp /c /t" }], null);
+  assert.equal(file.harness, null);
 });

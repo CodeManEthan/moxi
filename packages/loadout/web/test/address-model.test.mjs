@@ -116,8 +116,8 @@ test("the filtered view: its line, Placed over its section and Your items, its o
   // whose record names no section.
   assert.deepEqual(filtered.placed.problems.map((p) => [p.section, p.name]),
                    [["atlas-api", "api-lead"], ["user", "tidy-notes"]]);
-  assert.equal(filtered.placed.verdict, "2 items need you");
-  assert.equal(filtered.placed.counts, "Claude Code 10 of 11 placed · Codex 8 of 9 · OpenCode 8 of 8");
+  assert.equal(filtered.placed.verdict, "2 placements need you");
+  assert.equal(filtered.placed.others, "The other 26 are placed as you chose");
   assert.deepEqual(filtered.own.map((o) => [o.label, o.count]), [["Atlas-API", "2 of its own"]]);
   assert.deepEqual(filtered.own[0].group.rows.map((r) => r.name), ["release-checklist", "api-lead"]);
   assert.deepEqual([filtered.yours.label, filtered.yours.count], ["Yours too", "8 items"]);

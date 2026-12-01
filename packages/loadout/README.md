@@ -206,29 +206,38 @@ to the top in heavier words, without a warning colour.
   `can't be read`), its section, harnesses and why, then the fix with its act, Install
   or Replace. A section that can't be placed (named by a project key without projects) is
   one problem, with the path to name it by when loadout recorded one. Install all runs a
-  whole install. The counts say how many items each harness gets and how many are
-  placed.
+  whole install. The line over the problems counts the placements (an item for one
+  harness) that need you, and the line under them the rest, placed as you chose.
 - **Folder** names your loadout folder and, in a git work tree, the files git hasn't
   committed; with repo, that a commit places them again. Its settings are a link away.
+  Each skill or agent file in the folder that no section lists has `List it…`, which
+  opens Add on it.
 - **The shelf** starts with global instructions and Your items, then skills handed over
   by modules, project-held items by project, and files loaded by a harness but not listed
   in the loadout. Find reads names, descriptions and projects. The Show lens dims what a
   harness does not get, `Claude only` filters, and items sort by name or recent change.
-- **The reading pane** shows the full description, one lane per harness, placement paths,
-  conversion losses, source files and sizes, and the last five commits. It renders the
-  source safely as Markdown; `Read it as` switches to a harness's generated form. The
-  global pane shows each harness's composed instructions. `j` and `k` walk the shelf,
-  Enter reads, `o` pops the pane into a read-only window, `/` finds and Esc closes.
+  A note under an item says only where a harness doesn't get it: `Claude Code only`,
+  `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch is off.
+- **The reading pane** shows who holds the item and when it last changed, the full
+  description, one lane per harness, placement paths, conversion losses, source files and
+  sizes, and the last five commits. It renders the source safely as Markdown; `Read it
+  as` switches to a harness's generated form. A hook, permission rule or MCP server shows
+  what it writes instead. The global pane shows each harness's composed instructions.
+  `j` and `k` walk the shelf, Enter reads, `o` pops the pane into a read-only window,
+  where an agent's or the global instructions' forms stand side by side, `/` finds, and
+  Esc closes a dialog first, then the pane.
 - Open an item to Turn off or Turn on per harness (Turn on for every harness when it is
   off through `@*`), Replace where something stands in the way, or Remove it from the
   section while leaving its files in the folder. A stray offers Move into your loadout.
-  Add opens in the pane, with files not listed first and the by-name form after them.
+  Add opens in the pane: the files in your folder that no section lists come first, each
+  opening Add on it with the section picker, and the by-name form after them.
 - **Replace** says what it would do before it does it: what it moves
   aside or keeps, and where, the diff between what is there and what loadout writes, what
   else the run changes, and what the diff leaves out. Every Replace keeps what it
   replaces (see "What a write keeps").
-- When a page job keeps a copy, its line remains above the shelf across later jobs until
-  the copy no longer exists or you dismiss the line. The command beside it puts the copy
+- When a page job keeps a copy, `Your edit to <target> is kept at <copy>` stays above the
+  shelf, and in the item's lane for that harness, across later jobs until the copy no
+  longer exists or you dismiss the line. The command under it, with `Copy`, puts the copy
   back.
 - With projects installed, `/m/loadout/project/<key>` shows only what that project's
   sessions load: its own sections and your items, with a menu of every project and a link

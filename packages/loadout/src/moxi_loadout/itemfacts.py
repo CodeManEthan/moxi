@@ -33,11 +33,14 @@ def _document(source: Path, kind: str) -> Path:
 
 
 def _source_of(done, scope: str, kind: str, name: str) -> Path | None:
+    """The file or folder a skill or agent is read from; None for a hook, permission rule
+    or MCP server, which is an entry in `loadout.toml` with no file of its own, so it gets
+    no document, files or git facts."""
+    if kind not in ("skill", "agent"):
+        return None
     for want in done.plan.wants:
         if (want.scope, want.kind, want.name) == (scope, kind, name) and want.source is not None:
             return Path(want.source)
-    if kind not in ("skill", "agent"):
-        return Path(done.plan.manifest.path)
     return None
 
 
