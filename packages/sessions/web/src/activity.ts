@@ -149,10 +149,19 @@ export function hideOnly(levels: Readonly<Record<Kind, Level>>, kind: Kind): Rec
     : levels[one] === "hidden" ? "shown" : levels[one]])) as Record<Kind, Level>;
 }
 
-/** How many of the thread's items are of each kind, drawn or hidden. */
-export function countsOf(items: readonly ThreadItem[]): Record<Kind, number> {
+/** Whether `item` is a paired shell start omitted at `minimal`, where the end carries the
+ * shell's one line. */
+export function omittedAtMinimal(item: ThreadItem, levels: Readonly<Record<Kind, Level>>): boolean {
+  return levels.bg === "minimal" && item.type === "shell" && !item.ended && item.paired;
+}
+
+/** How many of the thread's items are of each kind, drawn or hidden. When `levels` has
+ * Background at `minimal`, a shell with both its start and its end in the thread counts
+ * once, matching its one line. */
+export function countsOf(items: readonly ThreadItem[], levels?: Readonly<Record<Kind, Level>>): Record<Kind, number> {
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, 0])) as Record<Kind, number>;
   for (const item of items) {
+    if (levels !== undefined && omittedAtMinimal(item, levels)) continue;
     const kind = kindOf(item);
     if (kind !== null) counts[kind] += 1;
   }

@@ -63,7 +63,7 @@ import type { FrameElement, ListKeys, SwitchChange } from "/m/ui/client.js";
 import {
   bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, freshKeys, HIDE_LEVELS, HIDE_ONLY, hideOnly, hookWords,
   JUST_THE_CHAT, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS, LEVELS_ITEM,
-  LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions, parseLevels, parseMailPage,
+  LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, omittedAtMinimal, openQuestions, parseLevels, parseMailPage,
   parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, SHOW_ONLY, showOnly, spanBounds, startHooksOf,
   startWords, threadOf, toolsWords, toWords,
 } from "./activity.ts";
@@ -1239,12 +1239,11 @@ export class SessionThread extends SessionView {
     if (!this.#threading) return super.renderRecords(shown, rows);
     const operators = new Set(this.#operators ?? []);
     const items = this.#items(shown, rows);
-    this.#counts = countsOf(items);
     const levels = this.levels;
+    this.#counts = countsOf(items, levels);
     const drawn = items.filter((item) => {
+      if (omittedAtMinimal(item, levels)) return false;
       const kind = kindOf(item);
-      // A shell's one line is on its end where the thread has one, else on its start.
-      if (item.type === "shell" && !item.ended && item.paired && levels.bg === "minimal") return false;
       return kind === null || levels[kind] !== "hidden";
     });
     this.#tintFrom ??= loadedFrom(rows);

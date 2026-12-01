@@ -196,6 +196,7 @@ def test_which_shells_the_session_ran_are_background_items_by_time(full_shell, u
     thread = open_thread(page, route=CLAUDE)
     # At minimal each shell is one line: on its end where it has one, else on its start.
     expect(bg(thread)).to_have_count(2)
+    expect(page.locator(PANEL).locator('[data-part="activity"] .kchip[data-kind="bg"] .c')).to_have_text("2")
     expect(bg(thread).nth(0).locator(".mini")).to_contain_text("Shell · Serve the docs")
     expect(bg(thread).nth(1).locator(".mini")).to_contain_text("Shell · Run tests · exit 0")
     kinds = thread.locator(":scope > li").evaluate_all(
@@ -214,6 +215,7 @@ def test_which_shells_the_session_ran_are_background_items_by_time(full_shell, u
     shown_levels(page)
     thread = open_thread(page, route=CLAUDE)
     expect(bg(thread)).to_have_count(3)
+    expect(page.locator(PANEL).locator('[data-part="activity"] .kchip[data-kind="bg"] .c')).to_have_text("3")
     heads = bg(thread).locator(".card-head .sum")
     expect(heads).to_have_text(["Shell started · Run tests", "Shell started · Serve the docs",
                                 re.compile(r"^Shell finished · exit 0 · ran (?:\d+m )?\d+s$")])

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { countsOf, threadOf } from "../src/activity.ts";
+import { countsOf, DEFAULT_LEVELS, threadOf } from "../src/activity.ts";
 import {
   LAST_4_KB, paneTail, parseLiveTails, parseShells, ranWords, runningKeys, shellEndWords, shellKey, shellMiniWords, shellsPath,
   shellStartWords, shellStateWords, shellWhat, shownTail,
@@ -127,6 +127,9 @@ test("a shell's start and end are Background items in the thread's time order, i
   assert.deepEqual(a.map((item) => [item.kind, item.paired]), [["bg", true], ["bg", true]]);
   assert.equal(items.find((item) => item.type === "shell" && item.shell.id === "c").paired, false);
   assert.equal(countsOf(items).bg, 5);
+  assert.equal(countsOf(items, { ...DEFAULT_LEVELS, bg: "minimal" }).bg, 4);
+  assert.equal(countsOf(items, { ...DEFAULT_LEVELS, bg: "shown" }).bg, 5);
+  assert.equal(countsOf(items, { ...DEFAULT_LEVELS, bg: "hidden" }).bg, 5);
   // Unread shells add nothing.
   assert.deepEqual(threadOf(facts(rows, null)).map((item) => item.type), ["record", "record", "record"]);
 });
