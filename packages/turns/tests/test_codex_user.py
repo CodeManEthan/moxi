@@ -190,7 +190,7 @@ def hooks_list_stdio(program: str, cwd: Path, flags=()) -> list[dict]:
 
 
 def real_trust(tmp_path) -> dict[str, str]:
-    listed = {h["key"]: h["trustStatus"] for h in hooks_list(REAL_CODEX, tmp_path)}
+    listed = {h["key"]: h["trustStatus"] for h in hooks_list_stdio(REAL_CODEX, tmp_path)}
     out = {}
     for path, groups in _all_groups():
         for i, g in enumerate(groups):
