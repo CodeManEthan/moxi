@@ -74,6 +74,13 @@ test("shown times follow the shared zone and each clock", () => {
   }
 });
 
+test("today stays today east of UTC+12", () => {
+  for (const [zone, expected] of [["Pacific/Auckland", "16:00"], ["Pacific/Kiritimati", "17:00"]]) {
+    const shown = timeWord("2026-12-01T03:00:00Z", "2026-12-01", timesFor({ zone, clock: "24-hour" }));
+    assert.equal(shown, expected);
+  }
+});
+
 test("a marker's accessible name says the step, stage, round and state", () => {
   const check = COLUMNS[5];
   assert.equal(cellLabel(check, "B1", "billing-export", cell("failed", { word: "red" })),

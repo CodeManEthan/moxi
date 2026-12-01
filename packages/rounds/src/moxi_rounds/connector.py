@@ -503,7 +503,9 @@ def _shown_moment(at: Any) -> str | None:
         return None
 
 
-def _source_time(at: str) -> str:
+def _source_time(at: Any) -> str:
+    if not isinstance(at, str):
+        return "time not known"
     try:
         return times.moment(at)
     except (ValueError, OSError, OverflowError):
@@ -829,13 +831,13 @@ class Questions:
                 lead = receipt.get("to")
                 at = message.get("at") or receipt.get("at")
                 return (f"{where}: already sent to {lead} by an earlier identical call "
-                        f"at {times.moment(at)}; nothing sent "
+                        f"at {_source_time(at)}; nothing sent "
                         "again and nothing recorded")
             ruled = receipt.get("ruling") or {}
             if ruled.get("id"):
                 at = receipt.get("at")
                 return (f"{where}: already recorded by an earlier identical call, as "
-                        f"{ruled['id']} at {times.moment(at)}; nothing new recorded")
+                        f"{ruled['id']} at {_source_time(at)}; nothing new recorded")
             return f"{where}: already recorded by an earlier identical call; nothing new recorded"
         if state == pageacts.NOT_RUN:
             if receipt.get("to"):

@@ -805,7 +805,7 @@ def wait_facts(one: dict, *, format_times: bool = False) -> list[str]:
     the lead's mark that it is agents' work, if any, and how it was marked done or the
     command that marks it."""
     shown = times.moment if format_times else str
-    said = [waits.origin_line(one, format_time=format_times)]
+    said = [waits.origin_line(one, format_times=format_times)]
     if waits.is_misfiled(one):
         said.append(f"{waits.AGENTS_WORK}   record: {one['misfiled']}   by: "
                     f"{one['misfiled_by']}   at: {shown(one['misfiled_at'])}")
@@ -1024,9 +1024,9 @@ def _threads(state: states.State) -> list[dict]:
              "at": one.at} for one in state.threads]
 
 
-def thread_line(one: dict, *, format_time: bool = True) -> str:
+def thread_line(one: dict, *, format_times: bool = False) -> str:
     """A decision on a thread in a line."""
-    at = times.moment(one["at"]) if format_time else one["at"]
+    at = times.moment(one["at"]) if format_times else one["at"]
     return (f"thread {one['thread']}: {one['decision']} at v{one['version']}, "
             f"{at} by {one['by']}   record: {one['record']}")  # noqa: MX7 -- generated notes keep UTC ISO
 
@@ -1052,7 +1052,7 @@ def version_lines(listed: list[dict], standing: str | None = None,
     if standing is not None:
         lines.append(f"standing: {standing}")
     lines += tracing.lines(trace)
-    lines += [thread_line(one, format_time=format_times) for one in threads]
+    lines += [thread_line(one, format_times=format_times) for one in threads]
     lines += [f"pending in v{newest['version']}: {one['said']}"
               for one in newest["outstanding"]]
     return lines
@@ -1117,10 +1117,10 @@ def _ended(state: states.State, *,
             "left_open": list(left)}
 
 
-def ended_line(ended: dict, *, format_time: bool = False) -> str:
+def ended_line(ended: dict, *, format_times: bool = False) -> str:
     """How a round ended, in a line: `closed at <time>`, or `dropped by operator at
     <time>, record <pointer>` and where its questions went."""
-    at = times.moment(ended["at"]) if format_time else ended["at"]
+    at = times.moment(ended["at"]) if format_times else ended["at"]
     if ended["how"] == states.CLOSED:
         # Closing is nobody's act and carries no pointer.
         return f"{ended['how']} at {at}"  # noqa: MX7 -- generated notes keep UTC ISO
@@ -1184,7 +1184,7 @@ def as_text(found: Shown) -> str:
     if shown_as["checklist"] is not None:
         lines.append(f"checklist: {marks_line(shown_as['checklist'])}")
     if shown_as["ended"] is not None:
-        lines.append(f"ended: {ended_line(shown_as['ended'], format_time=True)}")
+        lines.append(f"ended: {ended_line(shown_as['ended'], format_times=True)}")
         lines += [f"  {decisions.left_open_line(one)}"
                   for one in shown_as["ended"]["left_open"]]
         if shown_as["ended"]["numbers"] is not None:

@@ -22,17 +22,22 @@ export function epoch(iso: string | null | undefined): number | null {
   return Number.isNaN(ms) ? null : ms / 1000;
 }
 
+/** A UTC moment that falls within `day` in the shown zone. */
+export function momentOnDay(day: string, clock: Times): string {
+  const first = `${day}T00:00:00Z`;
+  return clock.day(first) === day ? first : `${day}T23:59:59Z`;
+}
+
 /** A moment: its clock time today (`11:40`), else its date and time (`Nov 3 11:40`); `-`
  * when there is none. */
 export function timeWord(at: TimeAt | null | undefined, today: string, clock: Times): string {
   if (at === null || at === undefined || at === "") return "-";
-  return clock.near(at, { now: `${today}T12:00:00Z` });
+  return clock.near(at, { now: momentOnDay(today, clock) });
 }
 
-/** A pointer as shown to a person, with a trailing UTC stamp in the shared time form. */
-export function pointerWord(pointer: string, today: string, clock: Times): string {
-  const found = /^(.*)@(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z)$/.exec(pointer);
-  return found ? `${found[1]}@${timeWord(found[2], today, clock)}` : pointer;
+/** A record pointer as shown to a person, kept whole so it still names its record. */
+export function pointerWord(pointer: string): string {
+  return pointer;
 }
 
 /** How long ago a moment was: `7m` under an hour, `7h` under two days, else `2d`. */
@@ -971,7 +976,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     lines.push([holdsWords(item), asked("asked")].filter(Boolean).join("; ") + ".");
     if (item.replied) {
       const record = item.replied.record
-        ? pointerWord(item.replied.record, ctx.today, ctx.clock) : "no pointer";
+        ? pointerWord(item.replied.record) : "no pointer";
       lines.push(`You replied (${record}); not yet paired.`);
     }
     const since = sinceWords(item.since);
@@ -991,7 +996,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     lines.push(`${from}.`, HOLDS_CLOSE);
   } else if (ruling) {
     lines.push(...rulingWords(ruling.said, ruling.answers));
-    if (ruling.record) lines.push(`Recorded ${pointerWord(ruling.record, ctx.today, ctx.clock)}.`);
+    if (ruling.record) lines.push(`Recorded ${pointerWord(ruling.record)}.`);
     if (ruling.at) lines.push(`Ruled ${timeWord(ruling.at, ctx.today, ctx.clock)}.`);
     const newer = record.replaced_by;
     if (newer) {
@@ -1135,7 +1140,7 @@ export function dropReceipt(receipt: { state: string; reason?: string | null; re
     return [receipt.reason ?? "The drop was refused."];
   }
   const made = ["Dropped.", ...(receipt.record
-    ? [`Recorded with ${pointerWord(receipt.record, today, clock)}`] : [])];
+    ? [`Recorded with ${pointerWord(receipt.record)}`] : [])];
   for (const one of receipt.removed ?? []) made.push(`Removed ${tildePath(one, home)}`);
   for (const one of receipt.kept ?? []) made.push(`Kept ${tildePath(one.path, home)}: ${one.why ?? "it fails the removal rule"}`);
   for (const one of receipt.refs ?? []) made.push(`Ref ${one}`);

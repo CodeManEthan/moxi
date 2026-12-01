@@ -559,7 +559,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   if (isPageKind(draft.kind)) {
     lines.push({ text: `${kindWords(draft)}${draft.text && draft.kind === "done" ? `: "${draft.text}"` : ""}` });
     lines.push({ text: `Recorded by this page at ${time(receipt.at)}`, tone: "dim" });
-    if (receipt.record) lines.push({ text: pointerWord(receipt.record, today, clock), mono: true });
+    if (receipt.record) lines.push({ text: pointerWord(receipt.record), mono: true });
     if (state === "recorded-not-told") {
       lines.push({ text: `Not told: ${receipt.not_told ?? ""}`.trim(), tone: "failed", offer: "send-again" });
     } else if (message) {
@@ -593,7 +593,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   if (draft.kind === "words" && receipt.answered) {
     lines.push({ text: `"${draft.text ?? ""}"` });
     lines.push({ text: `${receipt.answered} marked answered at ${time(receipt.at)}`, tone: "done" });
-    if (receipt.record) lines.push({ text: pointerWord(receipt.record, today, clock), mono: true });
+    if (receipt.record) lines.push({ text: pointerWord(receipt.record), mono: true });
     lines.push({ text: receipt.to ? `Sent to ${receipt.to} to word and record` : (receipt.nobody ?? "recorded; nobody to tell"),
                  tone: "dim" });
     return lines;
@@ -609,7 +609,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
     if (found.actor) lines.push({ text: `by ${found.actor}`, tone: "dim" });
   } else if (found) {
     lines.push({ text: `Ruled as ${found.id} from ${found.record
-      ? pointerWord(found.record, today, clock) : "no pointer"}, not from this message`,
+      ? pointerWord(found.record) : "no pointer"}, not from this message`,
                  offer: "correct" });
   } else {
     lines.push({ text: `With ${to}, not recorded yet` });

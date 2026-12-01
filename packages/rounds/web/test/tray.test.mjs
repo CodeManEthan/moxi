@@ -319,7 +319,7 @@ test("a page-recorded act's receipt reads its record, its telling and what round
     record: "page:rounds/x@2026-11-21T11:40:00Z", at: AT, ruling: { id: "C4", text: "Keep the old export" },
     message: { to: "atlas", at: AT, id: "m1", delivery: "delivered" }, freed: ["B1"], left: 2 } };
   assert.deepEqual(receiptLines(pick, { today: TODAY, clock: UTC }).map((one) => one.text), [
-    "Pick b", "Recorded by this page at 11:40", "page:rounds/x@11:40", "Told atlas at 11:40, comms m1",
+    "Pick b", "Recorded by this page at 11:40", "page:rounds/x@2026-11-21T11:40:00Z", "Told atlas at 11:40, comms m1",
     "Recorded as C4: Keep the old export", "B1 can start",
   ]);
   assert.equal(receiptLines(pick, { today: TODAY, clock: UTC })[4].offer, "correct");
@@ -339,17 +339,15 @@ test("a page-recorded act's receipt reads its record, its telling and what round
                    ["Q1 parked", "1 question left"]);
 });
 
-test("a page receipt formats its record pointer in the shared zone and clock", () => {
+test("a page receipt keeps its record pointer whole", () => {
   const pick = { ...draft("pick", { chose: "b" }), receipt: {
     act: "x", holder: "kestrel/billing-export", item: "Q1", kind: "pick", state: "recorded",
     record: "page:rounds/x@2026-11-21T11:40:00Z", at: AT } };
-  for (const [clock, expected] of [["12-hour", "page:rounds/x@5:10 PM"],
-                                   ["24-hour", "page:rounds/x@17:10"]]) {
-    const text = receiptLines(pick, {
+  for (const clock of ["12-hour", "24-hour"]) {
+    const shown = receiptLines(pick, {
       today: TODAY, clock: timesFor({ zone: "Asia/Kolkata", clock }),
-    }).map((one) => one.text).join("\n");
-    assert.match(text, new RegExp(expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    noRawTimes(text, clock);
+    });
+    assert.equal(shown[2].text, "page:rounds/x@2026-11-21T11:40:00Z");
   }
 });
 
@@ -447,7 +445,7 @@ test("words a question was marked answered with read whom they went to, or that 
                  record: "page:rounds/w@2026-11-21T11:40:00Z", at: AT, answered: "Q1" };
   const told = { ...draft("words", { text: "yes" }), receipt: { ...base, to: "atlas" } };
   assert.deepEqual(receiptLines(told, { today: TODAY, clock: UTC }).map((one) => one.text), [
-    "\"yes\"", "Q1 marked answered at 11:40", "page:rounds/w@11:40", "Sent to atlas to word and record",
+    "\"yes\"", "Q1 marked answered at 11:40", "page:rounds/w@2026-11-21T11:40:00Z", "Sent to atlas to word and record",
   ]);
   const nobody = { ...draft("words", { text: "yes" }), receipt: { ...base, to: null, nobody: "recorded; nobody to tell" } };
   assert.equal(receiptLines(nobody, { today: TODAY, clock: UTC }).at(-1).text, "recorded; nobody to tell");

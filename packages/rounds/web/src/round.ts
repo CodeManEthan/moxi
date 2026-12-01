@@ -220,7 +220,7 @@ export class RoundsRound extends LitElement {
     if (round === null) {
       const unreadable = value.unreadable.some((one) => one.name === this.#name);
       return html`<section class="round" data-round=${this.#name}>
-        <p class="dim" data-line="not-open">${unreadable ? CANT_READ_ROUND : notOpenWords(value, this.#name)}</p>
+        <p class="dim" data-line="not-open">${unreadable ? CANT_READ_ROUND : notOpenWords(value, this.#name, times)}</p>
         <div>${link}</div></section>`;
     }
     const questions = questionLines(value, round.name);
@@ -251,7 +251,7 @@ export class RoundsRound extends LitElement {
     const read = this.#record?.read ?? null;
     if (read === null) return html`<div class="opened"><p class="dim">${READING}</p></div>`;
     if (read.kind === "failed") return html`<div class="opened"><p class="dim">${read.failure.why}</p></div>`;
-    if (read.kind === "gone") return html`<div class="opened"><p class="dim">${notOpenWords(value, this.#name)}</p></div>`;
+    if (read.kind === "gone") return html`<div class="opened"><p class="dim">${notOpenWords(value, this.#name, times)}</p></div>`;
     const head = stepHead(read.record, null);
     const { rest, next } = nextApart(stepSections(read.record, this.#ctx(value)));
     return html`<div class="opened" data-part="opened" data-step=${markKey(opened.column, opened.stage)}>
@@ -284,4 +284,3 @@ declare global {
     [TAG]: RoundsRound;
   }
 }
-
