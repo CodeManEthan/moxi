@@ -5,7 +5,7 @@ import {
   addressRoute, ageWord, arrange, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, pointerPath, popoverWidth,
-  recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
+  recordQuery, revealing, rulingQuery, sessionAt, sinceWords, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
@@ -353,6 +353,20 @@ test("a question's popover: holds and age, its options, its passage and the comm
     answer: "moxi rounds rule kestrel/a Q2 --chose K --record PTR",
   });
   assert.equal(pointerPath("file:versions/design-v1.md#Q1"), "versions/design-v1.md");
+});
+
+test("a question's popover says the reply not yet paired and the rulings made since", () => {
+  const view = itemView({
+    what: "question", answer: "x",
+    item: { holder: "kestrel/a", id: "Q2", text: "Keep landing?", blocks: ["B1"], at: "2026-11-21T01:00:00Z",
+            replied: { record: "comms:12" },
+            since: { count: 5, newest: [{ holder: "kestrel/a", id: "C9", text: "t" },
+                                        { holder: "kestrel/a", id: "C8", text: "t" },
+                                        { holder: "kestrel", id: "S4", text: "t" }] } },
+  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC });
+  assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired.",
+                                "Ruled since it was asked: a C9, C8, kestrel S4 (and 2 more)."]);
+  assert.equal(sinceWords({ count: 0, newest: [] }), "");
 });
 
 test("a decision's, a job's and a ruling's popover words", () => {

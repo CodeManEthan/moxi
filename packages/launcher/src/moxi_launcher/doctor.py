@@ -46,6 +46,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
+from moxi import harnesses as harness_table
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -70,7 +71,7 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     """Every row the launcher adds to `moxi doctor`. `read` stands in for running the
     harness in tests."""
     for harness in catalog.HARNESSES:
-        yield catalog_row(catalog.diff(harness, read=read))
+        yield from catalog_rows(catalog.diff(harness, read=read))
     yield queue_path_row()
     cache = joiner.cache_api()
     if cache is not None:
@@ -92,6 +93,18 @@ def child_rows() -> Iterator[Row]:
                   f"child launch {child.request_id} still runs after its parent session "
                   f"{child.child_of} ended",
                   f"moxi launcher end-child {child.request_id}")
+
+
+def catalog_rows(diff: catalog.Diff) -> Iterator[Row]:
+    """The catalog verdict and any table warning for one harness."""
+    yield catalog_row(diff)
+    facts = harness_table.known().get(diff.harness)
+    if facts is None or not (facts.programs or facts.tool_marks):
+        detail = (f"catalog {diff.harness} has no harnesses row naming its programs, so "
+                  "the agent test can't tell its shells from yours; add one: moxi config "
+                  f"set moxi harnesses --add '{{name = \"{diff.harness}\", programs = "
+                  "[...]}'")
+        yield Row(MODULE, f"catalog.{diff.harness}.table", "warn", detail)
 
 
 def catalog_row(diff: catalog.Diff) -> Row:
