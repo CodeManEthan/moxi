@@ -158,6 +158,19 @@ export function defineRow(): void {
       this.dispatchEvent(new CustomEvent(TOGGLE_EVENT, { bubbles: true, composed: true }));
     }
 
+    /** Marks a row that draws nothing, so it draws no divider either. An engine with no
+     *  custom states, or one that takes only `--` names, keeps no mark and throws nothing. */
+    #setEmpty(empty: boolean): void {
+      const states = this.#internals.states as CustomStateSet | undefined;
+      if (states === undefined) return;
+      try {
+        if (empty) states.add("empty");
+        else states.delete("empty");
+      } catch {
+        // Below the floor: no mark.
+      }
+    }
+
     #render(): void {
       const plan = rowPlan((name) => this.getAttribute(name));
       const lines = drawnLines(plan, this.#filled);
@@ -178,8 +191,7 @@ export function defineRow(): void {
       this.#three.replaceChildren(...(plan.note === null ? [] : [span("said", plan.note)]));
       this.#three.hidden = plan.note === null;
       this.#head.hidden = this.#lineOne.hidden && this.#two.hidden && this.#three.hidden;
-      if (this.#head.hidden && !plan.open) this.#internals.states.add("empty");
-      else this.#internals.states.delete("empty");
+      this.#setEmpty(this.#head.hidden && !plan.open);
 
       // Only a row that toggles takes the focus: on line one's pieces, as a button, or on
       // the lines as a whole when line one has no piece.

@@ -413,6 +413,35 @@ def test_line_one_of_a_row_with_toggles_is_a_button_whose_expanded_state_follows
     assert _stop(row) == {".head": [None, None, None], ".l1": ["0", "button", "true"]}
 
 
+#: An engine below the row's floor, made of the one the test runs: Firefox before 126
+#: has no custom states, and Chrome 123 and 124 refuse a name that doesn't start `--`.
+_OLD_STATES = {
+    "none": "() => undefined",
+    "dashed names only": """() => ({
+      add(name) { if (!name.startsWith("--")) throw new DOMException(name, "SyntaxError"); },
+      delete(name) { if (!name.startsWith("--")) throw new DOMException(name, "SyntaxError"); },
+      has() { return false; } })""",
+}
+
+
+@pytest.mark.parametrize("states", list(_OLD_STATES))
+def test_below_the_floor_a_row_still_draws_its_stop_and_button_and_nothing_throws(ui_page, states):
+    errors: list[str] = []
+    ui_page.on("pageerror", lambda err: errors.append(str(err)))
+    ui_page.evaluate("(getter) => Object.defineProperty(ElementInternals.prototype, 'states',"
+                     " { configurable: true, get: eval(getter) })", _OLD_STATES[states])
+    _place(ui_page, [("row", {"name": "proj-a", "fact": "cold", "toggles": ""}, [], None),
+                     ("none", {}, [], None),
+                     ("last", {"name": "proj-b"}, [], None)])
+    row = ui_page.locator("#row")
+    assert _stop(row) == {".head": [None, None, None], ".l1": ["0", "button", "false"]}
+    row.evaluate("(node) => node.setAttribute('open', '')")
+    expect(row.get_by_role("button", name="proj-a cold")).to_have_attribute("aria-expanded", "true")
+    ui_page.locator("#none").evaluate("(node) => node.setAttribute('name', 'proj-c')")
+    expect(ui_page.locator("#none")).to_contain_text("proj-c")
+    assert errors == []
+
+
 def test_a_row_with_toggles_and_no_line_one_keeps_its_lines_as_the_stop_with_no_role(ui_page):
     _place(ui_page, [("row", {"time": "19:07", "rest": "Done.", "toggles": ""}, ["Open"], None)])
     row = ui_page.locator("#row")

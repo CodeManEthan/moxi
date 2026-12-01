@@ -412,9 +412,12 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
     when the test failed.
 
     When `context_args` names `color_scheme`, the signed-in page also takes it through
-    `page.emulate_media`, which holds across its later navigations: in Firefox a
-    context's scheme never reaches a document the shell serves, as each is sent with
-    `Cross-Origin-Opener-Policy: same-origin`. A page a test opens itself takes
+    `page.emulate_media`, which holds across its later navigations to documents the shell
+    serves: in Firefox a context's scheme never reaches a document the shell serves, as
+    each is sent with `Cross-Origin-Opener-Policy: same-origin`. Firefox drops it when
+    the page moves to a document sent without that header (one a test routes itself), so
+    the test calls `page.emulate_media(color_scheme=...)` again after that navigation, as
+    `test_browser_borders.py` does for `/pair`. A page a test opens itself takes
     `page.emulate_media(color_scheme=...)` after its first navigation, as
     `test_browser_settings.py` does."""
     opened: list[Any] = []

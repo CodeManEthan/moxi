@@ -450,7 +450,12 @@ def test_shell_and_kit_elements_borders(ui_page, theme, mode, colour_set):
         # Hide #moxi-pages while taking the tab strip screenshot clip so the overlay band
         # doesn't cover the strip at the top of the panel.
         ui_page.evaluate("() => { document.getElementById('moxi-pages').hidden = true; }")
-        strip.evaluate("(el) => el.scrollIntoView({ block: 'center' })")
+        # Centre the strip at a whole-pixel scroll offset: Firefox takes a fractional offset from
+        # scrollIntoView and settles it a pixel away at its next paint, after the box is read.
+        strip.evaluate("""(el) => {
+          const box = el.getBoundingClientRect();
+          window.scrollTo(0, Math.round(window.scrollY + box.top - (window.innerHeight - box.height) / 2));
+        }""")
         strip_box = strip.bounding_box()
         assert strip_box is not None
         tab_boxes = [ui_page.locator(f"#kt-{idx}").locator(".tab").bounding_box() for idx in range(3)]
@@ -956,6 +961,9 @@ def test_gateway_page_borders(ui_contexts, mode, colour_set):
     page.route("**/pair.js", lambda route: route.fulfill(
         status=200, content_type="text/javascript; charset=utf-8", body=web_file("pair.js")))
     page.goto("/pair#fake-code")
+    # This routed document comes without the shell's Cross-Origin-Opener-Policy, and Firefox
+    # drops the scheme the landing page took when the page moves to it.
+    page.emulate_media(color_scheme=mode)
     expect(page.locator("main")).to_be_visible()
     # Add an input and a button inside main to inspect the adopted gateway stylesheet's rules.
     page.evaluate("""() => {
