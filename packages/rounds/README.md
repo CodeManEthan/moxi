@@ -1281,28 +1281,31 @@ workflows = [
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
 and a failed `ci.local` is run again; green then lands. Still red, the lander lists its
 failures: each test a failed job's log names in pytest's `FAILED` lines, or the job
-alone. It compares them with the target's own at the candidate's base: that commit's
-full run, read once it has ended and, when red, after one rerun of its failed jobs, and
-`ci.local` run there once when `local` failed. Each failed job is compared with the job
-of that run it stands for, as its workflow's `stands_for` names it, else the job of its
-own name. A test counts as the target's own only when that run fails the same test, in
-any job; a job of that run failing with no test named excuses no test. A job named alone
-(a whole-tree step, a setup step, a timeout) counts only when that run fails that job
-naming no test either, so a red target never excuses a candidate's whole-tree failure
-for a test it fails, nor a candidate's new test for a whole-tree failure of its own. A
-base whose full run was read already is taken from the queue file. Else, if the target
-moved off the base, the batch is rebuilt on it and nothing is pushed. A red batch is
-never carried onto that head. Otherwise the base
-is pushed to the target's `ci` ref for its full run, only now that the rerun stayed red,
-since a rerun that goes green would have spent a full run for nothing. Until the target's
-run is known the batch waits, and `queue` says on what; if the target moves meanwhile,
-the batch is rebuilt on it. With no failure the target
-lacks, the candidate lands, each member's `ci.read` and `queue.landed` naming the
-failures as `excused`. A new failure with one member ejects it with the failures. With
-two or more, the batch splits in two by join order, each half built on the target's
-head and run side by side by the same rule; the earlier half lands first, and a later
-half whose target moved is rebuilt on it. Members that join meanwhile wait until the
-split is done.
+alone. A job with no test id, such as a setup failure or timeout, names no member.
+
+For two or more members, the lander ranks test failures against each member's exact
+changed paths and the units its recorded `ci.reach` reached. A unique rank pulls that
+member out: the rest are built together first, then the likely cause is built alone.
+If no failure names one member, or several members may be responsible, each member is
+tested alone, side by side. Every group runs on the target's current head and requests
+that head's full run when built. No new path splits by join order.
+
+Each failed job is compared with the job of the target's full run that its workflow's
+`stands_for` names, else the job of its own name. A test is target-own when that run
+fails the same test in any job. A job named alone is target-own only when that run also
+fails the same job without naming a test. When the target job reached a result without
+the failure, the failure is new; when the target job did not reach a result, it is not
+compared. A requested comparison remains wanted after the target moves. If the target
+moves before an ordinary red candidate requests one, the batch ends and is rebuilt.
+
+A member that fails alone twice with a new failure gets one confirmation candidate on
+the target's current head. A green confirmation lands. A red confirmation gets the
+ordinary failed-job rerun, and the member is ejected only when the failure is new
+against the confirmation's own base. A target-own failure is excused. A not-compared
+or unavailable comparison holds the member aside after ending its batch, so it blocks
+neither other work nor the lander. A later full run at the missing comparison head can
+release or eject it. A lead can retry it with `moxi rounds finish ROUND B<n>` or leave
+with `moxi rounds finish ROUND B<n> --leave`.
 
 A red stacked batch reruns its failures at once, then waits for the batch below. Once
 that batch lands by fast-forward, the ordinary red path continues because the stacked

@@ -226,27 +226,20 @@ def test_a_red_batch_whose_m_was_read_compares_with_it_though_the_target_moved(
     assert main_pushes(fake) == []
 
 
-@pytest.mark.parametrize("older, held", [
-    (ci.PENDING, True), (ci.RED, True), (ci.ABSENT, False),
-], ids=["going", "red-awaiting-its-rerun", "no-run"])
-def test_a_push_waits_for_an_older_owed_heads_run_still_going(
-        repo, ready, fake, lander_pass, with_ref, older, held):
+@pytest.mark.parametrize("older", [ci.PENDING, ci.RED, ci.ABSENT],
+                         ids=["going", "red-awaiting-its-rerun", "no-run"])
+def test_a_requested_head_stays_wanted_after_the_target_moves(
+        repo, ready, fake, lander_pass, with_ref, older):
     first = a_red_batch_on(repo, ready, fake, lander_pass)
     assert main_pushes(fake) == [first]
     fake.words[first] = older
     second = hand_commit(repo, "hand.txt")
     fake.words[second] = ci.ABSENT
     lander_pass(4.0)
-    assert queue().batches[0].why == batching.MOVED_WHY
-    lander_pass(4.0)
-    assert queue().running().main == second
-    red_listed(lander_pass, fake, 5.0)
-    assert main_pushes(fake) == ([first] if held else [first, second])
-    if held:
-        fake.words[first] = ci.GREEN
-        lander_pass(8.0)
-        assert queue().main_at(first)["event"] == queue_file.GREEN
-        assert main_pushes(fake) == [first, second]
+    assert queue().batches[0].why is None
+    assert queue().running().main == first
+    assert first[:12] in queue().waiting_on["reason"]
+    assert main_pushes(fake) == [first]
 
 
 def test_two_batches_red_on_the_same_m_push_it_once(

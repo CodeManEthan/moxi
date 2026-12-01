@@ -182,7 +182,6 @@ class Batch:
     role: str | None = None
     group_id: str | None = None
     comparison: str | None = None
-    lone_failures: int = 0
 
 
 @dataclass
@@ -328,8 +327,7 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                       source=(tuple(event["source"]) if event.get("source") else None),
                       on=event.get("on"),
                       target=event.get("target"), role=event.get("role"),
-                      group_id=event.get("group_id"), comparison=event.get("comparison"),
-                      lone_failures=int(event.get("lone_failures") or 0))
+                      group_id=event.get("group_id"), comparison=event.get("comparison"))
         queue.batches.append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:

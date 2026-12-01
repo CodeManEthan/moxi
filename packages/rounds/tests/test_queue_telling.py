@@ -12,7 +12,7 @@ import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
     FULL, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready, repo)
 
-from moxi_rounds import batching, lander, leads, module, queue_file, queue_view, telling
+from moxi_rounds import batching, ci, lander, leads, module, queue_file, queue_view, telling
 from moxi_rounds.cli import main
 
 
@@ -123,6 +123,28 @@ def test_the_projects_lead_is_told_when_the_round_names_none(repo, ready, lander
     lander_pass()
     lander_pass()
     assert comms.to("proj-lead") and comms.to("coder")
+
+
+def test_a_confirmation_notice_is_written_once(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "tests/test_a.py::test_one"}]
+    fake.words[main_head] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    notices = [text for text in comms.to("lead-a") if "being confirmed alone" in text]
+    assert len(notices) == 1
+    assert sorted(one["to"] for one in told("confirmation")) == ["coder", "lead-a"]
+
+    lander_pass(2 * batching.ABSENT_S)
+    assert len([text for text in comms.to("lead-a")
+                if "being confirmed alone" in text]) == 1
+    assert len(told("confirmation")) == 2
 
 
 def test_a_builder_not_held_is_not_told_and_nothing_is_recorded_for_it(

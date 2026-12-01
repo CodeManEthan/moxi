@@ -1031,10 +1031,16 @@ def test_a_new_failure_with_one_member_gets_one_confirmation_then_is_ejected(
     fake.words[repo.rev("main")] = ci.GREEN
     lander_pass(0.0)
     lander_pass(0.0)
-    lander_pass(batching.ABSENT_S)
+    said = lander_pass(batching.ABSENT_S)
     initial, confirmation = queue().batches
     assert initial.why == batching.CONFIRM_WHY
     assert confirmation.role == batching.CONFIRMATION
+    assert any(f"testing {ROUND} B1 alone once more to confirm" in line
+               for line in said)
+    built = next(one for one in queue().events
+                 if one.get("event") == queue_file.BATCH
+                 and one.get("id") == confirmation.id)
+    assert "lone_failures" not in built
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
     lander_pass(batching.ABSENT_S)
     lander_pass(2 * batching.ABSENT_S)
@@ -1080,7 +1086,7 @@ def test_an_absent_confirmation_restarts_as_the_same_confirmation(
     assert restarted.group_id == first.group_id
 
 
-def test_a_red_candidate_waits_for_mains_run_and_ends_when_main_moves(
+def test_a_red_candidate_waits_for_a_requested_main_run_after_main_moves(
         repo, ready, fake, lander_pass):
     ready()
     fake.word, fake.failed = ci.RED, [IN_SCOPED]
@@ -1089,10 +1095,12 @@ def test_a_red_candidate_waits_for_mains_run_and_ends_when_main_moves(
     lander_pass(0.0)
     lander_pass(batching.ABSENT_S)
     assert queue().running() is not None and queue().waiting_on is not None
+    batch = queue().running()
     repo.commit("hand.txt", "a hand commit on main")
     lander_pass(batching.ABSENT_S)
-    assert queue().batches[-1].why == batching.MOVED_WHY
-    assert queue().member(ROUND, "B1").state == queue_file.QUEUED
+    assert queue().running().id == batch.id
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert queue().waiting_on["batch"] == batch.id
 
 
 def test_a_new_failure_splits_the_batch_and_the_earlier_green_half_lands_first(
@@ -1138,7 +1146,7 @@ def test_a_unique_exact_path_rank_builds_the_rest_then_the_suspect(
     lander_pass(0.0)
     parent = queue().running()
     lander_pass(0.0)
-    lander_pass(batching.ABSENT_S)
+    said = lander_pass(batching.ABSENT_S)
     ended = queue().batch(parent.id)
     assert ended.why == batching.DIAGNOSING_WHY
     rest, suspect = queue().running_batches()
@@ -1147,6 +1155,124 @@ def test_a_unique_exact_path_rank_builds_the_rest_then_the_suspect(
     assert [one[0] for one in suspect.members] == [ROUND]
     evidence = next(one for one in ended.runs if one["kind"] == batching.EVIDENCE)
     assert evidence["evidence"]["rank"] == "unique"
+    assert any(f"pulled out {ROUND} B1 as the likely cause" in line for line in said)
+
+
+def test_a_read_comparison_ranks_new_failures_without_not_compared_failures(
+        repo, ready, fake, lander_pass):
+    main_head = repo.rev("main")
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    new = {"job": "scoped", "test": "work.txt::test_one", "stands_for": "linux"}
+    not_compared = {"job": "web", "test": "other.txt::test_two"}
+    fake.word, fake.failed = ci.RED, [new, not_compared]
+    fake.words[main_head] = ci.RED
+    fake.failed_at[main_head] = [
+        {"job": "linux", "test": "tests/test_main.py::test_other"}]
+
+    lander_pass(0.0)
+    parent = queue().running()
+    queue_file.append("proj-a", {"event": queue_file.RED, "head": main_head,
+                                  "run": ["known"],
+                                  "failures": fake.failed_at[main_head],
+                                  "workflows": []})
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+
+    ended = queue().batch(parent.id)
+    assert ended.why == batching.DIAGNOSING_WHY
+    evidence = next(one for one in ended.runs if one["kind"] == batching.EVIDENCE)
+    assert evidence["evidence"]["rank"] == "unique"
+    assert evidence["evidence"]["suspect"] == [ROUND, "B1"]
+
+
+def test_a_timed_out_job_ranks_nobody_and_tests_each_member_alone(
+        repo, ready, fake, lander_pass):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+
+    lander_pass(0.0)
+    parent = queue().running()
+    lander_pass(0.0)
+    said = lander_pass(batching.ABSENT_S)
+
+    ended = queue().batch(parent.id)
+    assert ended.why == batching.EACH_ALONE_WHY
+    evidence = next(one for one in ended.runs if one["kind"] == batching.EVIDENCE)
+    assert evidence["evidence"]["rank"] == "none"
+    assert len(queue().running_batches()) == 2
+    assert any("no failure names a member: testing each alone" in line for line in said)
+
+
+def test_three_members_are_split_uniquely_at_most_twice(
+        repo, ready, fake, lander_pass):
+    third = "proj-a/c-round"
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    ready(third, branch="third", file="third.txt")
+    first_failure = {"job": "scoped", "test": "work.txt::test_one"}
+    second_failure = {"job": "scoped", "test": "other.txt::test_two"}
+    fake.word, fake.failed = ci.RED, [first_failure]
+    fake.words[repo.rev("main")] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    first_parent = next(one for one in queue().batches
+                        if one.why == batching.DIAGNOSING_WHY)
+    rest = next(one for one in queue().running_batches() if one.role == batching.REST)
+    suspect = next(one for one in queue().running_batches()
+                   if one.role == batching.SUSPECT)
+    fake.words[str(rest.candidate)] = ci.RED
+    fake.failed_at[str(rest.candidate)] = [second_failure]
+    fake.words[str(suspect.candidate)] = ci.PENDING
+
+    lander_pass(batching.ABSENT_S)
+    lander_pass(2 * batching.ABSENT_S)
+
+    unique = [one for one in queue().batches if one.why == batching.DIAGNOSING_WHY]
+    assert len(unique) == 2 == len(first_parent.members) - 1
+    assert [len(one.members) for one in unique] == [3, 2]
+
+
+def test_a_leave_during_the_red_rerun_rebuilds_the_survivor_in_the_same_pass(
+        repo, ready, fake, lander_pass, tmp_path):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    lander_pass(0.0)
+    parent = queue().running()
+    lander_pass(0.0)
+    joining.leave(OTHER, "B1", by="coder")
+
+    lander_pass(1.0)
+
+    assert queue().batch(parent.id).why == "a member left"
+    assert rebuilt_after(tmp_path, ROUND, parent.id)
+
+
+def test_a_leave_during_the_comparison_wait_rebuilds_the_survivor_in_the_same_pass(
+        repo, ready, fake, lander_pass, tmp_path):
+    main_head = repo.rev("main")
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[main_head] = ci.PENDING
+    queue_file.append("proj-a", {"event": queue_file.RED, "head": "f" * 40,
+                                  "run": ["old"], "failures": [IN_LINUX]})
+    lander_pass(0.0)
+    parent = queue().running()
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert queue().waiting_on["batch"] == parent.id
+    joining.leave(OTHER, "B1", by="coder")
+
+    lander_pass(batching.ABSENT_S + 1)
+
+    assert queue().batch(parent.id).why == "a member left"
+    assert rebuilt_after(tmp_path, ROUND, parent.id)
 
 
 def test_a_not_compared_lone_failure_holds_then_a_later_run_releases_it(
@@ -1168,12 +1294,12 @@ def test_a_not_compared_lone_failure_holds_then_a_later_run_releases_it(
 
     fake.failed_at[main_head] = [IN_LINUX]
     fake.full_run_ids[main_head] = "999"
+    reruns = list(fake.reruns)
     lander_pass(2 * batching.ABSENT_S)
-    assert queue().member(ROUND, "B1").state == queue_file.HELD
-    lander_pass(3 * batching.ABSENT_S)
     released = queue().running()
     assert released is not None and released.role == "released"
     assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert fake.reruns == reruns
 
 
 def test_a_held_member_whose_branch_moves_leaves_the_hold(

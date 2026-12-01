@@ -117,23 +117,25 @@ member finishes, as it does when `C` is already on the target.
 
 **Red** (`red`): a candidate whose CI reads red, or whose `ci.local` failed, has its
 failed jobs rerun once (`ci.local` run again for `local`); green then lands. Still red,
-its failures are listed (`failures.of_run`, the local job as `local`) and compared with
-the target's own at `M` (`target_failures`), each with the job of the target's run it
-stands for (`failures.is_own`): the target's full run at `M`, read once it
-has ended and, when red, after one rerun of its failed jobs, recorded `green` or `red`
-with its failures; and, when the candidate's `local` failed, `ci.local` run once at `M`.
-A run of `M` already read is taken from the queue file, and nothing is pushed. Else, if
-the target moved off `M`, the batch ends, to be rebuilt on it, with nothing pushed;
-otherwise `M` is pushed to the target's `ci` ref for its full run (`push_head`), only
-now that the rerun stayed red, since a rerun that goes green would have spent a full run
-for nothing. Until both are known the batch waits, recorded `waiting` (naming `M` as
-given up when the lander pushes it no more: a run pushed there by hand is still read);
-a target that moved off `M` meanwhile ends the batch, to be rebuilt on it. No failure
-the target lacks: the candidate lands, each member's `ci.read` naming the failures in
-`excused` and its `landed` event too. A new failure with one member ejects it as `CI red`, with the run
-and the new failures. With two or more, the batch is split in two by join order
-(`failures.halves`): it ends naming the halves, and the next passes build each as a
-batch of its own on the target's head then, run side by side by this same rule.
+its failures are listed (`failures.of_run`, the local job as `local`). With two or more
+members and no target run already known red, the lander ranks test ids against exact
+changed paths and each member's recorded `ci.reach`. One implicated member ends the
+parent as `diagnosing`: the rest are built together first and the suspect alone second.
+No implicated member, or several, ends it as `each-alone` and builds one source group
+per member. A job with no test id names nobody. Every group requests the target's full
+run at its own base when built.
+
+For one member, or when a target run is already known red, the failures are compared
+with the target's full run at `M` (`target_failures`) and, for a local failure, one
+`ci.local` run at `M`. An ordinary candidate requests that comparison only after its
+rerun stays red. Once requested, it remains wanted even if the target moves. A
+comparison records each failure as target-own, new or not compared. Target-own
+failures are excused. A new lone failure builds one confirmation candidate; only a new
+failure after that candidate's rerun and its own base comparison ejects the member. A
+not-compared or unavailable lone comparison ends the batch and holds the member aside,
+out of running batches and queue selection. A later hand-started target run or a lead's
+finish or leave releases that hold. With two or more members, new failures are ranked;
+when none is new, the not-compared failures are ranked instead.
 
 A red stacked batch reruns and lists its failures, then waits while its batch below still
 runs. If the lower batch lands by fast-forward, `M` is the target and the red path above
@@ -156,15 +158,16 @@ run read is recorded `green` or `red` with the landings it covers, which with sp
 reads can be several; the owner of a spell is the lead of the earliest covered landing
 with a lead, a likely owner, told every covered landing and its lead.
 
-**Several batches** may run as a stack, up to the project's `batches_at_once`, or as the
-halves of a split. A pass advances each oldest first, and a batch lands only when no
-older one still runs. A waiting member is stacked eagerly when the newest batch has
-been pushed and has no red, cancelled or absent reading. Split halves keep their
-side-by-side rule, do not count against the cap, and run alone: nothing stacks while a
-half or an unbuilt group remains. A half whose target moved, or that lost a member at
-the re-read, ends naming its remaining members as one group, which the next pass
-rebuilds on the target's head then. While the queue is paused, a group with no urgent
-member is not built and keeps no urgent member waiting.
+**Several batches** may run as a stack, up to the project's `batches_at_once`, or as
+source groups from an ended batch. A pass advances each oldest first, and a batch lands
+only when no older one still runs. A waiting member is stacked eagerly when the newest
+batch has been pushed and has no red, cancelled or absent reading. Source groups do not
+count against the cap and run alone: nothing stacks while one runs or remains unbuilt.
+A source group whose target moved, or that lost a member at the re-read, ends naming
+its remaining members as one group, which the next pass rebuilds on the target's head.
+Old join-order halves retain that regroup rule, but the red path creates no new halves.
+While the queue is paused, a group with no urgent member is not built and keeps no
+urgent member waiting.
 
 When a batch ends, its ref is removed from the remote, its local branch deleted,
 and the carry's branch `<branch>-carry` with it,
@@ -444,19 +447,6 @@ class _Pass:
             return self.main_read(queue_file.GREEN, head, read, [])
         if read.word != ci.RED:
             return None
-        runs = [one for one in queue.head_runs if one.get("head") == head]
-        rerun = next((one for one in reversed(runs)
-                      if one.get("kind") == RERUN
-                      and list(one.get("runs") or ()) == list(read.runs)), None)
-        if rerun is None:
-            said = self.ci.rerun(self.place, read.runs, failed=True)
-            queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
-                                          "kind": RERUN, "runs": list(read.runs),
-                                          "at_s": self.clock(), "code": said.code,
-                                          "said": said.said}, self.env)
-            return None
-        if not self.rerun_over(runs, rerun):
-            return None
         return self.main_read(queue_file.RED, head, read,
                               self.ci.failures(self.place, head, read))
 
@@ -597,7 +587,7 @@ class _Pass:
             **({} if role is None else {"role": role}),
             **({} if group_id is None else {"group_id": group_id}),
             **({} if role not in (REST, SUSPECT, EACH_ALONE, CONFIRMATION)
-                else {"comparison": main, "lone_failures": 0}),
+                else {"comparison": main}),
             **({} if on is None else {"on": on})}, self.env)
         for member, _build in merged:
             paths = rebuilt.get(member.line)
@@ -928,6 +918,10 @@ class _Pass:
                 and not _main_red(queue_file.read(self.repo, self.env)):
             self.diagnose(batch, members, failures)
             return
+        requested = batch.comparison is not None or _newest(batch.runs, COMPARISON) is not None
+        if not moved and not requested:
+            self.run_event(batch, COMPARISON, head=batch.main, state="requested")
+            requested = True
         own, stalled = self.target_failures(batch, local=local_red, push=not moved)
         if stalled:
             return
@@ -939,7 +933,7 @@ class _Pass:
                     self.hold(batch, members[0], failures, "unavailable")
                 else:
                     self.diagnose(batch, members, failures)
-            elif moved and batch.comparison is None:
+            elif moved and not requested:
                 groups = self.restart_groups(batch)
                 self.end_batch(batch, MOVED_WHY,
                                regroups=None if groups else self.regroups_of(batch),
@@ -951,7 +945,8 @@ class _Pass:
         if local_red:
             target_event["local_reached"] = True
         compared = failing.comparison(failures, target_event, own)
-        if _newest(batch.runs, COMPARISON) is None:
+        if not any(one.get("kind") == COMPARISON and one.get("state") == "read"
+                   for one in batch.runs):
             self.run_event(batch, COMPARISON, head=batch.main, state="read",
                            results=compared)
         target_own = [one["failure"] for one in compared
@@ -983,7 +978,7 @@ class _Pass:
             elif not_compared:
                 self.hold(batch, members[0], not_compared, "not compared")
             return
-        self.diagnose(batch, members, undecided)
+        self.diagnose(batch, members, new or not_compared)
 
     def batch_members(self, batch: queue_file.Batch) -> list[queue_file.Member]:
         """The members still in ``batch``, in its merge order."""
@@ -1000,6 +995,8 @@ class _Pass:
         groups = [{"id": group_id, "role": CONFIRMATION,
                    "members": [[member.name, member.stage, member.tip]]}]
         self.end_batch(batch, CONFIRM_WHY, groups=groups)
+        self.say(f"lander of {self.repo}: batch {batch.id}: testing {member.name} "
+                 f"{member.stage} alone once more to confirm")
         self.tell_member(
             member, "confirmation", f"confirmation:{group_id}:{member.line}",
             f"{member.name} {member.stage} is being confirmed alone in {self.repo}'s "
@@ -1039,6 +1036,8 @@ class _Pass:
             groups.append(self.group(batch, SUSPECT, [suspect]))
             self.end_batch(batch, DIAGNOSING_WHY, groups=groups,
                            extra={"rank": rank, "suspect": key})
+            self.say(f"lander of {self.repo}: batch {batch.id}: pulled out "
+                     f"{suspect.name} {suspect.stage} as the likely cause")
             for member in rest:
                 self.tell_member(member, "diagnosis", f"diagnosis:{batch.id}:rest:{member.line}",
                                  f"{member.name} {member.stage} is being tested in the rest "
@@ -1051,6 +1050,9 @@ class _Pass:
             return
         groups = [self.group(batch, EACH_ALONE, [one]) for one in members]
         self.end_batch(batch, EACH_ALONE_WHY, groups=groups, extra={"rank": rank})
+        found = ("several possible members" if rank == "several"
+                 else "no failure names a member")
+        self.say(f"lander of {self.repo}: batch {batch.id}: {found}: testing each alone")
         why = ("several builds may have caused the recorded failure" if rank == "several"
                else "no recorded failure names one build")
         for member, group in zip(members, groups, strict=True):
@@ -1236,10 +1238,9 @@ class _Pass:
                  "needs it: no longer waited for")
 
     def needed(self, head: str) -> bool:
-        """Whether the target's full run at `head` is still wanted, the target still at
-        `head`: a running red batch's `M` is `head` and its failures are listed (it
-        stayed red after its rerun), or main is known red, so the run may end the
-        spell."""
+        """Whether the target's full run at `head` is still wanted: a running red
+        batch's `M` is `head` and its failures are listed (it stayed red after its
+        rerun), or main is known red, so the run may end the spell."""
         queue = queue_file.read(self.repo, self.env)
         if not _main_red(queue) and not any(
                 (one.main == head and _newest(one.runs, FAILURES) is not None)

@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (checking, commissioning, finishing, joining, log, next_step,
-                         opening, queue_file, queue_log, verdicts, write)
+from moxi_rounds import (checking, commissioning, finishing, joining, lander, log,
+                         next_step, opening, queue_file, queue_log, verdicts, write)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -271,6 +271,22 @@ def test_leave_accepts_a_held_member_and_next_names_both_exits(ready, round_log)
     left = joining.leave(ROUND, "B1", by="lead")
     assert left.held and queue_file.read("proj-a").member(ROUND, "B1").state == (
         queue_file.LEFT)
+
+
+def test_finish_leave_of_a_held_member_starts_the_lander(
+        ready, round_log, monkeypatch, capsys):
+    tree = ready()
+    hold_member(tree, round_log)
+    started = []
+
+    def start(repo, *, env=None, spawn=None):
+        started.append(repo)
+        return lander.Started("direct", lander.log_file(repo))
+
+    monkeypatch.setattr(lander, "start", start)
+    assert main(["finish", ROUND, "B1", "--leave"]) == 0
+    assert started == ["proj-a"]
+    assert "it reads the held member's exit" in capsys.readouterr().out
 
 
 def test_a_member_whose_branch_moved_leaves_and_joins_again_at_the_back(

@@ -8,7 +8,7 @@ from test_queue_batch import (  # noqa: F401 -- fixtures
     OTHER, ROUND, Killed, back_from, configure, fake, lander_pass, queue, ready, repo)
 from test_queue_carry import install_reach, set_answers
 
-from moxi_rounds import batching, ci, queue_ci, queue_file, queue_view
+from moxi_rounds import batching, ci, joining, queue_ci, queue_file, queue_view
 from moxi_rounds import settings as own
 
 THIRD = "proj-a/c-round"
@@ -183,6 +183,46 @@ def test_a_kill_during_a_middle_cascade_finishes_it_and_its_descendant(
     assert middle.branch in fake.removed and top.branch in fake.removed
     assert repo.git("branch", "--list", middle.branch) == ""
     assert repo.git("branch", "--list", top.branch) == ""
+
+
+def test_a_stack_above_a_held_parent_cascades(
+        ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
+    lower, upper = make_stack(ready, fake, lander_pass)
+    member = queue().member(ROUND, "B1")
+    pass_obj(fake).hold(lower, member, [
+        {"job": "linux", "test": "tests/test_one.py::test_one"}], "not compared")
+    fake.full_read_fails = True
+
+    lander_pass()
+
+    ended = queue().batch(upper.id)
+    assert ended.why == f"the batch below, {lower.id}, ended: {batching.HELD_WHY}"
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+
+
+def test_a_leave_while_green_behind_rebuilds_the_survivor_in_the_same_pass(
+        ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    ready(OTHER, branch="other", file="other.txt")
+    ready(THIRD, branch="third", file="third.txt")
+    lander_pass()
+    lower, upper = queue().running_batches()
+    assert [one[0] for one in upper.members] == [OTHER, THIRD]
+    fake.words[str(lower.candidate)] = ci.PENDING
+    fake.words[str(upper.candidate)] = ci.GREEN
+    lander_pass()
+    assert queue().batch(upper.id).ended is False
+    joining.leave(THIRD, "B1", by="coder")
+
+    lander_pass()
+
+    assert queue().batch(upper.id).why == "a member left"
+    survivor = next(one for one in queue().running_batches() if one.source is not None)
+    assert [one[0] for one in survivor.members] == [OTHER]
 
 
 def test_split_halves_run_alone_and_never_take_a_stacked_batch(
