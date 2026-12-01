@@ -55,6 +55,23 @@ Every harness's lines and rows map into the same ten kinds of record:
 - `skill_load`, one skill that one of the harness's own skill mechanisms loaded, given
   only to a read that names the kind in `kinds`.
 
+A `skill_load` is one harness skill mechanism firing for one skill. Sessions gives each
+mechanism's own name, folder, id, turn, agent, time and outcome. It gives a failed load
+with `ok` false and an unfinished one with `final` false. A later read gives the record
+again when the outcome or folder arrives. A copy keeps the first load's id, so a caller
+can count it once. The harness ids are:
+
+- Claude Code's `Skill` tool-use id, or the lineage id of a typed load or preload;
+- Codex's injected-message id, command item id, or `skills.read` call id;
+- OpenCode's `skill` tool `callID` together with its message creation time.
+
+For Codex, reading a file its current skill list names is a skill mechanism and counts.
+Reading an unlisted `SKILL.md` does not. A command whose record cannot show whether it
+read a listed skill comes back as `unsure`, not as a load. A compacted rollout line is
+read only as a compaction marker; its nested replacement history is not read again.
+`SKILL_LOAD_VERSION` is 1. A caller that stores loads reads every source again when this
+number rises.
+
 A message says who submitted it, in `injected`. It is true when the harness's own field
 for where the message came from names something other than the person at the session's
 prompt: the harness itself, a plugin, a channel, another session or a background task.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A new `skill_load` record names the skill mechanisms Claude Code, Codex and OpenCode
+  record, with each harness's stable id, folder, outcome, turn and agent. Reads return it
+  only when `kinds` names it. Interface 8 adds `SkillLoad` and
+  `SKILL_LOAD_VERSION`; the version starts at 1 so a caller that stores loads can reread
+  old transcripts when the mapping changes.
 - The connector's `list_sessions` and `read_session` answers now carry every displayed
   fact in their structured values and render their text from those values. They add
   `around`, `around_shown`, `turns`, `heading`, `source`, `unscanned`, `changed_shown`
