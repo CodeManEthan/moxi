@@ -2330,6 +2330,91 @@ def test_a_model_that_already_has_a_user_row_has_its_prices_replaced():
     assert path.read_text(encoding="utf-8").count('id = "new-model-1"') == 1
 
 
+def test_a_save_for_a_model_with_only_a_past_dated_row_adds_a_row_and_keeps_the_old_one():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        input = 9.0
+        output = 19.0
+        cache_read = 0.9
+        cache_write_5m = 11.0
+        cache_write_1h = 12.0
+        to = 2026-11-01
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 2
+    dated = [row for row in rows if "to" in row]
+    undated = [row for row in rows if "to" not in row]
+    assert len(dated) == 1 and len(undated) == 1
+    assert (dated[0]["input"], dated[0]["output"]) == (9.0, 19.0)
+    assert (undated[0]["input"], undated[0]["output"], undated[0]["cache_read"],
+            undated[0]["cache_write_5m"], undated[0]["cache_write_1h"]) == (
+                1.25, 6.5, 0.125, 1.5625, 2.5)
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+    past = usage_api.model_facts(
+        "new-model-1", at=dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc).timestamp())
+    assert (past.input, past.output) == (9.0, 19.0)
+
+
+def test_a_save_for_a_model_with_only_a_prefix_row_adds_an_exact_row():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        match = "prefix"
+        input = 9.0
+        output = 19.0
+        cache_read = 0.9
+        cache_write_5m = 11.0
+        cache_write_1h = 12.0
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 2
+    prefix = [row for row in rows if row.get("match") == "prefix"]
+    exact = [row for row in rows if row.get("match", "exact") == "exact"]
+    assert len(prefix) == 1 and len(exact) == 1
+    assert (prefix[0]["input"], prefix[0]["output"]) == (9.0, 19.0)
+    assert (exact[0]["input"], exact[0]["output"]) == (1.25, 6.5)
+    assert usage_api.model_facts("new-model-1-turbo").input == 9.0
+    assert usage_api.model_facts("new-model-1").input == 1.25
+
+
+def test_a_save_replaces_the_undated_row_beside_a_dated_one():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        input = 9.0
+        output = 19.0
+        cache_read = 0.9
+        cache_write_5m = 11.0
+        cache_write_1h = 12.0
+        to = 2026-11-01
+
+        [[model]]
+        id = "new-model-1"
+        input = 2.0
+        output = 8.0
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 2
+    dated = [row for row in rows if "to" in row]
+    undated = [row for row in rows if "to" not in row]
+    assert (dated[0]["input"], dated[0]["output"]) == (9.0, 19.0)
+    assert (undated[0]["input"], undated[0]["output"], undated[0]["cache_read"],
+            undated[0]["cache_write_5m"], undated[0]["cache_write_1h"]) == (
+                1.25, 6.5, 0.125, 1.5625, 2.5)
+
+
 def test_a_save_with_only_input_and_output_is_refused_without_a_write():
     path = write_config("[index]\nworkers = 2\n")
     before = path.read_bytes()

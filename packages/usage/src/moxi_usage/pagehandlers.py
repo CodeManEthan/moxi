@@ -1262,7 +1262,8 @@ def _write_model_price(body: Mapping[str, Any]) -> dict[str, Any]:
         current = moxi.config.check_text(settings.MODULE, settings.schema(), source)
         rows = [dict(item) for item in current[settings.KEY]]
         for index, item in enumerate(rows):
-            if item["id"].strip() == model:
+            if (item["id"].strip() == model and item.get("match", "exact") == "exact"
+                    and "from" not in item and "to" not in item):
                 rows[index] = {**item, **row}
                 break
         else:
