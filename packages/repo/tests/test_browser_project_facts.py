@@ -12,6 +12,11 @@ page servers, on two installs:
 - The same without repo: no `Git hooks` row, nothing on a closed row, and nothing of
   repo's is read.
 
+The full install's tests run in both of `ui_times`' arrangements, each on a shell of its
+own whose time settings are set before its repos are made, so the refusal's record says its
+time in that arrangement's zone and clock. They check the break's time by its exact text
+and repo's lines with `ui_times.check`.
+
 The repos are made with the shell's own environment, so repo's records are under the
 shell's home where its page server reads them. git runs with the test's own global config
 and no system config, in the test's commands and the page servers alike.
@@ -25,6 +30,8 @@ import sys
 from pathlib import Path
 
 import pytest
+import repo_page_kit as kit
+from moxi_ui.testing.times import TimeArrangement
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
@@ -115,9 +122,26 @@ def seed(shell, *, hooks: bool) -> dict[str, Path]:
     return {"atlas-api": atlas, "kestrel-web": kestrel}
 
 
+@pytest.fixture(scope="module", params=["12-hour", "24-hour"])
+def shell_clock(request) -> str:
+    """The clock of the `ui_times` arrangement the full install's shell serves."""
+    return request.param
+
+
+@pytest.fixture
+def ui_times(shell_clock, ui_contexts):
+    """The arrangement for `shell_clock`, opening contexts as the ui kit's own does."""
+    def open_context(shell, arrangement, **context_args):
+        arrangement.apply(shell)
+        return ui_contexts(shell, **{**arrangement.context_args, **context_args})
+
+    return TimeArrangement(shell_clock, open_context)
+
+
 @pytest.fixture(scope="module")
-def full(ui_shells, tmp_path_factory):
+def full(ui_shells, tmp_path_factory, shell_clock):
     shell = ui_shells(**install(tmp_path_factory, FULL))
+    TimeArrangement(shell_clock).apply(shell)
     shell.roots = seed(shell, hooks=True)
     return shell
 
@@ -129,9 +153,8 @@ def without_repo(ui_shells, tmp_path_factory):
     return shell
 
 
-def page_on(ui_contexts, shell):
-    """A fresh page on `shell`, keeping the path of every request it makes in `page.asked`."""
-    page = ui_contexts(shell).pages[0]
+def watched(page):
+    """`page`, keeping the path of every request it makes in `page.asked`."""
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url.split("://", 1)[1].split("/", 1)[1]))
     page.asked = asked
@@ -167,10 +190,11 @@ def repo_reads(page) -> list[str]:
     return ["/" + path.split("?", 1)[0] for path in page.asked if path.startswith("m/repo/")]
 
 
-def test_a_broken_hook_is_heavy_on_the_closed_row_and_opened_with_its_pieces_and_link(full, ui_contexts):
-    page = page_on(ui_contexts, full)
+def test_a_broken_hook_is_heavy_on_the_closed_row_and_opened_with_its_pieces_and_link(full, ui_times):
+    page = watched(ui_times.context(full).pages[0])
     page.goto("/m/projects/")
-    expect(row(page, "atlas-api")).to_have_attribute("lead", BROKE)
+    when = kit.shown_when(kit.record_at(full, "push"), ui_times)
+    expect(row(page, "atlas-api")).to_have_attribute("lead", f"a git hook broke at {when}")
     expect(row(page, "atlas-api")).to_have_attribute("lead-heavy", "")
     item = opened(page, "atlas-api")
     lines = hooks_row(item).locator(".ol p")
@@ -178,6 +202,7 @@ def test_a_broken_hook_is_heavy_on_the_closed_row_and_opened_with_its_pieces_and
     expect(lines.nth(0).locator("strong")).to_have_text(BROKE)
     expect(lines.nth(1)).to_have_text("commit-rules")
     expect(lines.nth(1).locator("strong")).to_have_count(0)
+    ui_times.check(hooks_row(item))
     # Of repo's, the page reads only the component's script and /api/repos.
     assert set(repo_reads(page)) <= {"/m/repo/project-facts.js", "/m/repo/api/repos"}, page.asked
 
@@ -189,20 +214,22 @@ def test_a_broken_hook_is_heavy_on_the_closed_row_and_opened_with_its_pieces_and
     expect(panel.locator(f'[data-group=repos] moxi-ui-row[data-key="{full.roots["atlas-api"]}"]')) \
         .to_have_attribute("open", "")
     expect(page).to_have_url(re.compile(r"/m/repo/repo/atlas-api$"))
+    ui_times.check(panel)
 
 
-def test_a_refusal_is_said_opened_but_is_not_breakage(full, ui_contexts):
-    page = page_on(ui_contexts, full)
+def test_a_refusal_is_said_opened_but_is_not_breakage(full, ui_times):
+    page = watched(ui_times.context(full).pages[0])
     item = opened(page, "kestrel-web")
     lines = hooks_row(item).locator(".ol p")
     expect(lines.first).to_contain_text("refused")
     expect(hooks_row(item).locator("strong")).to_have_count(0)
     expect(item).not_to_have_attribute("lead", re.compile("broke"))
     expect(item).not_to_have_attribute("lead-heavy", "")
+    ui_times.check(hooks_row(item))
 
 
-def test_a_read_failing_after_a_good_one_leaves_no_piece_and_the_next_puts_them_back(full, ui_contexts):
-    page = page_on(ui_contexts, full)
+def test_a_read_failing_after_a_good_one_leaves_no_piece_and_the_next_puts_them_back(full, ui_times):
+    page = watched(ui_times.context(full).pages[0])
     item = opened(page, "atlas-api")
     expect(hooks_row(item)).to_have_count(1)
     expect(item).to_have_attribute("lead", BROKE)
@@ -214,10 +241,11 @@ def test_a_read_failing_after_a_good_one_leaves_no_piece_and_the_next_puts_them_
     shown_again(page)
     expect(hooks_row(item)).to_have_count(1)
     expect(item).to_have_attribute("lead", BROKE)
+    ui_times.check(hooks_row(item))
 
 
 def test_without_repo_nothing_is_drawn_and_nothing_of_repo_is_read(without_repo, ui_contexts):
-    page = page_on(ui_contexts, without_repo)
+    page = watched(ui_contexts(without_repo).pages[0])
     item = opened(page, "atlas-api")
     expect(item.locator('[data-label="Folder"]')).to_be_visible()
     page.wait_for_timeout(1_000)
