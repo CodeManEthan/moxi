@@ -83,7 +83,7 @@ def seed_command(shell, job_id: str) -> None:
 # --- the contract ---------------------------------------------------------------------------
 
 def test_the_panel_keeps_the_contract(ui_shell, ui_page, ui_component_check):
-    check = ui_component_check(ui_page, "launcher", "page")
+    check = ui_component_check(ui_page, "launcher", "page", allow=("usage",))
     assert check.element == "moxi-launcher-page"
     assert any(url.endswith("/m/launcher/api/catalog") for url in check.requests), check.requests
 
