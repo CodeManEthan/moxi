@@ -416,12 +416,15 @@ def _run_to_init(launcher: Any, req: Any, env: Mapping[str, str] | None
     `system/init`, at most `PROBE_S`, and end its process tree through the launcher
     (`end_headless`): the init (None when none came), the output read, and whether the
     process exited before its end; or why it could not start."""
+    from moxi import proc
+
     try:
         result = launcher.launch(req, env=env)
     except Exception as exc:  # noqa: BLE001 - a refusal or a launch log that can't be written
         return f"the probe could not be launched: {exc}"
     if result.pid is None:
         return f"the probe could not be launched: {result.reason or result.state}"
+    harness = proc.identity(result.pid)
     output = launcher.run_log(req.request_id, env)
     deadline = time.monotonic() + PROBE_S
     init, text, exited = None, "", False
@@ -431,7 +434,7 @@ def _run_to_init(launcher: Any, req: Any, env: Mapping[str, str] | None
             init = _first_init(text)
             if init is not None:
                 break
-            if _ended(result.pid):
+            if _ended(harness):
                 text, exited = _read(output), True
                 init = _first_init(text)
                 break
@@ -441,7 +444,6 @@ def _run_to_init(launcher: Any, req: Any, env: Mapping[str, str] | None
     finally:
         if not exited:
             launcher.end_headless(req.request_id, env=env)
-        _ended(result.pid)
     return init, text, exited
 
 
@@ -452,13 +454,14 @@ def _read(path: Path) -> str:
         return ""
 
 
-def _ended(pid: int) -> bool:
+def _ended(harness: Any) -> bool:
+    """Whether the probe's harness has ended: `harness` is its `ProcId`, read once at
+    launch (None when it had already gone). The harness is the child of the launcher's
+    waiter, not of this process, so it is told by its identity, never by
+    `proc.status`; a zombie its waiter has not yet reaped has ended."""
     from moxi import proc
 
-    try:
-        return proc.status(pid) is not None
-    except LookupError:
-        return True
+    return harness is None or not proc.alive(harness)
 
 
 def _first_init(text: str) -> dict | None:

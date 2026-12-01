@@ -1,6 +1,6 @@
 """The declare guard (`launcher.declare`): an agent's shell call that runs `moxi launcher
-run` with no `--declaration` is refused, and the refusal names the step that gives one,
-`moxi launcher declare`.
+run` or `moxi launcher queue add` with no `--declaration` is refused, and the refusal
+names the step that gives one, `moxi launcher declare`.
 
 **What it covers.** Claude Code's `Bash` and `PowerShell` tools and Codex's `Bash`, on the
 main loop and in subagents, as the wake guard does. turns' case-blind pre-filter (`MATCH`)
@@ -11,8 +11,9 @@ command, as PowerShell for Claude's `PowerShell` tool and Codex's `Bash` on Wind
 `sh` otherwise. Every command `read_shell` gives is read from its command word
 (`command_word_index`), and so is the text of each substitution in it and each script it
 hands a shell (`shell_scripts`), three shells deep at most, as the wake guard reads them.
-A command is a launch when its words from the command word are `moxi launcher run` or the
-launcher's shortcut `launcher run`, the program's last path part read case-blind and
+A command is a launch when its words from the command word are `moxi launcher run` or
+`moxi launcher queue add` (a queued launch), or the launcher's shortcut `launcher run` or
+`launcher queue add`, the program's last path part read case-blind and
 without `.exe` or `.cmd`. A launch passes when a word before `--` is `--help` or `-h`,
 `--declaration` followed by a word, or `--declaration=` with a value. What the reader
 doesn't read (a value, `eval`, a script file, a program its tables don't name) goes
@@ -123,16 +124,20 @@ def _read(text: str, dialect: str, depth: int) -> bool:
 
 
 def _bare_launch(words: Sequence[Any]) -> bool:
-    """Whether `words`, a command's words from its command word on, run a launch with no
-    declaration and no ask for help."""
+    """Whether `words`, a command's words from its command word on, run a launch or queue
+    one with no declaration and no ask for help."""
     if not words or any(word.is_sub for word in words[:3]):
         return False
     program = _program(words[0].text)
     texts = [word.text for word in words]
     if program == "moxi" and texts[1:3] == ["launcher", "run"]:
         rest = words[3:]
+    elif program == "moxi" and texts[1:4] == ["launcher", "queue", "add"]:
+        rest = words[4:]
     elif program == "launcher" and texts[1:2] == ["run"]:
         rest = words[2:]
+    elif program == "launcher" and texts[1:3] == ["queue", "add"]:
+        rest = words[3:]
     else:
         return False
     for i, word in enumerate(rest):

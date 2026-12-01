@@ -219,9 +219,11 @@
 // An entry covers a call when a pattern matches the whole tool name (`*` any run of
 // characters, every other character only itself), `who` takes the loop (an absent or empty
 // `agentId` is the main loop), and every `match` regex finds its input field, which must be
-// a string. The regexes compile with no flags but `i`, never `u`. The engines differ on a
-// few points no shared case can hold: JavaScript's `.` also stops at `\r`, U+2028 and
-// U+2029, its `\s` takes Unicode spaces, and its `$` does not match before a final newline.
+// a string. A field named `*` instead finds a matching string at any depth of the input,
+// through object values and array items. The regexes compile with no flags but `i`, never
+// `u`. The engines differ on a few points no shared case can hold: JavaScript's `.` also
+// stops at `\r`, U+2028 and U+2029, its `\s` takes Unicode spaces, and its `$` does not
+// match before a final newline.
 // For each call, in table order:
 //   1. nothing covers it: `next(e)` at once, with no trip;
 //   2. a data-only entry (no judge) covers it: refused with its `deny`, and `next` is
@@ -265,6 +267,11 @@
 // once the endpoint has ended or has no command), and is decided again once it comes. A
 // table that came stays when the endpoint ends; a headless session never holds question
 // mode's entry, even from an endpoint that sends it.
+// The tool-list stand-in: in a session whose launch stamped `MOXI_TURNS_TOOLS` (read once
+// with the record, at the first session.start; a read that throws counts as unset), every
+// tool call is refused with the tool-list refusal while no table has come, while the
+// table holds no `turns.tool-list` entry, and while the line's `stand_in` names
+// `tool_list`, before every other rule: the list fails closed.
 // The stand-ins: while the runner holds a table made from a config that reads, it refuses
 // by the same rules, with the same reasons, the calls of each fact the line's `stand_in`
 // names (`removal`, `no_nested_agents`, `ask_step`: a guard that is on didn't load), before
@@ -407,7 +414,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.4'
+const MOD_VERSION = '0.3.6'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -457,6 +464,11 @@ const PLAN_TOOLS = new Set(['ExitPlanMode', 'EnterPlanMode'])
  *  which a Python test holds equal. */
 export const NO_TABLE_REMOVAL_DENY = "turns' guard table, or its removal guard, didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person."
 export const NO_TABLE_NESTED_DENY = "turns' guard table, or its no-nested-agents guard, didn't load, so the no-nested-agents guard can't check this call; nothing ran. Finish what you can, then report to your parent agent what else needs doing."
+/** The tool-list stand-in's refusal: a copy of the Python `tool_list.NO_GUARD`, which a
+ *  Python test holds equal. */
+export const NO_TOOL_LIST_DENY = "turns' tool-list guard didn't load, so this session's tool list can't be checked; nothing ran"
+/** The tool-list guard's table id. */
+const TOOL_LIST_ID = 'turns.tool-list'
 export const NO_TABLE_ASK_DENY = "turns' guard table, or a guard that checks permission prompts, didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
 /** The argument a headless session's endpoint is spawned with, after its command. */
 export const GUARDS_ONLY = '--guards-only'
@@ -589,6 +601,9 @@ let tableSeen = false
 let guardsOk = true
 /** The facts whose stand-ins the last table's line named (`stand_in`). */
 let standIn: LastTable = NONE_ON
+/** Whether the last table's line named the tool-list stand-in (`stand_in` holds
+ *  `tool_list`). */
+let toolListStandIn = false
 /** The prompts waiting for a main turn, in the order seen. */
 let waiting: Seen[] = []
 /** The prompts of the main turn now running (or of the last one, until the next starts). */
@@ -637,6 +652,50 @@ async function ask($: Dollar, path: string, body: Json, boundMs: number): Promis
     return undefined
   })
   return Promise.race([sent, after<Json>($, boundMs)])
+}
+
+/** A context ask split across requests shorter than the mod HTTP call's 30 s limit. */
+const CONTEXT_POLL_MS = 20_000
+async function contextAsk($: Dollar, body: Json, boundMs: number): Promise<Json | undefined> {
+  let open = true
+  let askId: number | undefined
+  const waitMs = Math.min(CONTEXT_POLL_MS, boundMs)
+  const cancel = (): void => {
+    if (askId === undefined || hello === undefined || ended) return
+    const cancelled = askId
+    askId = undefined
+    void post($, hello.sock, '/ask/context', { ask: cancelled, cancel: true }).catch(err => {
+      log($, `/ask/context cancellation failed: ${String(err)}`)
+    })
+  }
+  const polling = async (): Promise<Json | undefined> => {
+    let request = { ...body, abandon_ms: boundMs }
+    while (open) {
+      const answer = await ask($, '/ask/context', { ...request, wait_ms: waitMs }, waitMs + MARGIN_MS)
+      if (!open) return undefined
+      if (answer === undefined) {
+        cancel()
+        return undefined
+      }
+      if (answer.pending !== true) {
+        askId = undefined
+        return answer
+      }
+      if (typeof answer.ask !== 'number' || !Number.isInteger(answer.ask)) {
+        cancel()
+        return undefined
+      }
+      askId = answer.ask
+      request = { ask: answer.ask }
+    }
+    return undefined
+  }
+  const expired = after<Json>($, boundMs).then(answer => {
+    open = false
+    cancel()
+    return answer
+  })
+  return Promise.race([polling(), expired])
 }
 
 // -- hook times ----------------------------------------------------------------------------
@@ -1608,7 +1667,7 @@ async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | n
   await writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
   // A new session's context is not known until its first reading.
   contextTokens = null
-  return ask($, '/ask/context', { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
+  return contextAsk($, { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
 }
 
 /** SessionStart's ready, made at session.start for a SessionStart whose hold ran out. The
@@ -1697,6 +1756,7 @@ function takeTable($: Dollar, v: unknown, m: Json): void {
   tableSeen = true
   guardsOk = m.guards_ok !== false
   standIn = parseStandIn(m.stand_in)
+  toolListStandIn = Array.isArray(m.stand_in) && m.stand_in.includes('tool_list')
   if (!guardsOk) log($, "the endpoint's table was made while turns' config didn't read; the three guards refuse by the record until a table made from a config that reads comes")
   const named = standInNames(standIn)
   if (named.length > 0) log($, `the endpoint names stand-ins for ${named.join(', ')}: a guard that is on didn't load`)
@@ -1756,9 +1816,41 @@ export function coverAskDeny(e: Json, facts: LastTable): string | null {
   return facts.askStep ? NO_TABLE_ASK_DENY : null
 }
 
-/** What refuses a call before its table decides, now: the pre-table rule while no table
- *  made from a config that reads is held, else the stand-ins the last line named. */
+/** Whether this session's launch stamped a tool list (`MOXI_TURNS_TOOLS`), read once at
+ *  the first session.start; a blank value counts as unset. */
+let toolsStamped = false
+
+/** Whether `value`, the stamp's read, stamps a tool list: text that is not blank. */
+export function toolListStamped(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+/** Read the tool-list stamp. A read that throws counts as unset and is logged: the
+ *  endpoint's own reading of the stamp still names the stand-in. Never throws. */
+async function readToolsStamp($: Dollar): Promise<boolean> {
+  try {
+    return toolListStamped(await $.env.get('MOXI_TURNS_TOOLS'))
+  } catch (err) {
+    log($, `the tool-list stamp could not be read: ${String(err)}`)
+    return false
+  }
+}
+
+/** The tool-list stand-in: in a session stamped with a tool list, every call is refused
+ *  while no table has come, while the table holds no tool-list entry, and while the line
+ *  names its stand-in (`toolListStandIn`). The refusal, or null. */
+export function toolListDeny(stamped: boolean, seen: boolean, table: readonly Guard[], named: boolean): string | null {
+  if (!stamped) return null
+  if (!seen || named || !table.some(g => g.id === TOOL_LIST_ID)) return NO_TOOL_LIST_DENY
+  return null
+}
+
+/** What refuses a call before its table decides, now: the tool-list stand-in, then the
+ *  pre-table rule while no table made from a config that reads is held, else the
+ *  stand-ins the last line named. */
 function earlyDenyNow(tool: unknown, agentId: unknown, input: Json): string | null {
+  const listed = toolListDeny(toolsStamped, tableSeen, guards, toolListStandIn)
+  if (listed !== null) return listed
   if (!tableGood()) return noTableDeny(tool, agentId, input, false, headless, lastTable)
   return coverDeny(tool, agentId, input, standIn)
 }
@@ -1804,12 +1896,29 @@ export function decide(table: readonly Guard[], tool: string, agentId: unknown, 
       d.broken.push(g)
       continue
     }
-    if (!g.match.every(([field, re]) => typeof input[field] === 'string' && re.test(input[field] as string))) continue
+    if (!g.match.every(([field, re]) => field === '*' ? anyString(input, re) : typeof input[field] === 'string' && re.test(input[field] as string))) continue
     d.covering.push(g)
     if (!g.judge) d.deny ??= g
     else d.ask.push(g)
   }
   return d
+}
+
+/** Whether `re` finds a string in `value`, through object values and array items. */
+function anyString(value: unknown, re: RegExp): boolean {
+  const pending: unknown[] = [value]
+  const seen = new Set<object>()
+  while (pending.length > 0) {
+    const item = pending.pop()
+    if (typeof item === 'string') {
+      if (re.test(item)) return true
+      continue
+    }
+    if (item === null || typeof item !== 'object' || seen.has(item)) continue
+    seen.add(item)
+    pending.push(...(Array.isArray(item) ? item : Object.values(item as Json)))
+  }
+  return false
 }
 
 /** A call's input: its envelope less the keys that are no argument of the tool. */
@@ -2055,7 +2164,7 @@ export const register: Register = on => {
       const first = headless === undefined
       const took = first ? takeDecision($, (e as Json).isInteractive) : null
       // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
-      const reading = first ? readLastTable($).then(t => { lastTable = t }) : undefined
+      const reading = first ? Promise.all([readLastTable($).then(t => { lastTable = t }), readToolsStamp($).then(t => { toolsStamped = t })]) : undefined
       // Spawned before `next`, so the endpoint's start overlaps the session's.
       await spawn($)
       await reading
@@ -2097,7 +2206,7 @@ export const register: Register = on => {
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
       if (w !== null && turnOpen === null) arm($, w, IDLE_FAIL_MS + hello.promptWaitMs + MARGIN_MS)
-      const answer = await ask($, '/ask/context', { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
+      const answer = await contextAsk($, { event: 'prompt', source: null, session_id: e.session_id, text: e.prompt ?? null, origin: originOf(e.prompt), opens: turnOpen === null }, hello.promptWaitMs + MARGIN_MS)
       if (w !== null && win === w && turnOpen === null) arm($, w, IDLE_FAIL_MS)
       return withContext(behind(hook, performance.now(), await next(e)), answer?.context)
     } finally {

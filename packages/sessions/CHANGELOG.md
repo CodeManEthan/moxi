@@ -1,7 +1,61 @@
 # Changelog
 
-## Unreleased
+## 0.2.11 (unreleased)
 
+- A Codex subagent thread's and an OpenCode child session's page names its parent session
+  in the head as a link to the parent's page, and its `Parent session` header fact is a
+  link there too.
+- Lines and the page name harnesses from the core harness table, including names added
+  or changed in Moxi's settings.
+- Harness folders and their home-variable names come from the core harness table. Session
+  roots and retention files now follow `USERPROFILE` when a Windows environment has no
+  `HOME`; Codex paths also expand a quoted `CODEX_HOME="~/x"`, an edge where Codex itself
+  does not expand the tilde.
+
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A session's address opens its own page. Its head names the session by the name comms
+  bound to it, else by the list's name, with where it runs, launcher's state of a running
+  launch, and its facts: `Session` (with the launch's effort, how many prompts a person
+  typed in it where sessions counts them, and usage's cost and context), turns' `Now` with the open questions that don't block it, the `Round` step,
+  `Cache`, and `Mail from`, who mailed the name, what it sent and the mail held for it,
+  each name opening its latest message. Under it, the Activity line counts the thread's
+  items in five kinds, with `Just the chat`; the levels are kept in the browser for
+  every session. The thread sets hooks, comms' mail, rounds' events and questions and
+  subagents' starts and ends by time among the session's messages, with the tool calls
+  between two messages folded, each kind's card bordered in its kind's colour. At the
+  desk a dock holds rounds' answers, the busy agents and comms' message box while the
+  session holds its name. Each module's pieces are read and drawn only where it is
+  installed.
+- On a session's page, `Resume` says what resuming costs while the session's cache is
+  cold: usage's figure for writing the context to the cache again, with the cache-write
+  price it used as its hover. Without usage or cache it is not shown.
+- The Activity line's chips open a `Levels` row: a `Hidden` / `Minimal` / `Shown` switch
+  per kind, `Show only` and `Hide only`. It starts open at a desk's width and closed on a
+  narrow screen.
+- A session's page has ui's reading pane. A Claude Code subagent opens there from the
+  dock, its Background card and the subagents list, and its address
+  `claude/<session>/<agent>` now opens the parent's page with the pane on it. At the desk,
+  `Questions N` opens the one answer place in the pane, rounds' answers for every running
+  session's open questions, and a question that arrives in another running session raises
+  ui's toast, whose `Show` opens it.
+- A session's page lists launcher's running sessions beside it, a `Running` column at a
+  desk's width and a `Session` picker on a narrow screen, each with where it runs, what
+  turns says is busy, its held mail, its open questions and launcher's state, opening its
+  page. The list's running rows show launcher's state too, a row whose session comms
+  binds shows the mail held for the name, and an opened row's `Read the transcript` is now
+  `Open`, to the session's page.
+- With the `projects` extra, the list's `Project` filter stands in `Folder`'s place, its
+  menu the projects that hold the listed sessions' folders, and the address keeps it as
+  `project`. A row, and a session's page, name where the session ran by the project that
+  holds its folder, else by the folder. The Projects page's `Sessions` link opens the
+  list narrowed to that project. Rows of `/api/list`, `/api/more` and `/api/session`
+  carry `project`, and `/api/folders` answers `projects` and `projects_detail`.
+- An opened session's foot and a session's transcript link `Resume`, which opens Home's
+  box on that session, where launcher can resume it: launcher's past-sessions entry for
+  the session says so (`/api/sessions?session=<id>`). A session launcher never launched,
+  a live one, every session without launcher, and every session on the phone, where Home
+  seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
+  its label reads `Resume command`.
 - The connector's `list_sessions` and `read_session` answers now carry every displayed
   fact in their structured values and render their text from those values. They add
   `around`, `around_shown`, `turns`, `heading`, `source`, `unscanned`, `changed_shown`
@@ -35,6 +89,15 @@
   field's placeholder reads `Find a session by its name, id or folder`. A find reads the
   last turn of each Claude Code session its id and folder did not match, once until the
   file changes, and the catalog keeps up to 50,000 names in place of 5,000.
+- `read_session`'s 40,000-character cap counts the whole answer, the text and the
+  structured rows as JSON together, where it counted the text alone and an answer could
+  run to about twice the cap. Past the cap the oldest turns go first on either side of
+  `around`, so a turn after `around`'s goes before a newer one; `around`'s turn, or the
+  last, still stays.
+- The `connector` extra brings the `secrets` extra with it, so
+  `moxi install sessions --with connector` alone gives `list_sessions` and
+  `read_session` that redact and answer, where before they refused `redaction-off` until
+  secrets was installed too.
 - `moxi sessions read --results` prints each tool result's output under its `Result:`
   line, and `--json` gives each tool result row `output`, `output_cut_chars` and
   `withheld_why`. The output is redacted with the read's redaction before it is cut to its

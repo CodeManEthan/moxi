@@ -13,10 +13,11 @@ sign-in, and the tools other modules provide through the group
 #: provider's section of `startup` (`Section`, `Reading`, `Provider.section`,
 #: `SECTION_KINDS`). Interface 3 is interface 2 plus the calling chat's session id handed
 #: to a provider and a provider's note above the sections (`Provider.on_chat_session`,
-#: `Provider.note`, `NOTE_MAX_CHARS`). A provider that has the connector only through an
+#: `Provider.note`, `NOTE_MAX_CHARS`). Interface 4 adds keyed sections, the shared
+#: identifier validator and portable filename mapping. A provider that has the connector only through an
 #: extra reaches it through `moxi.modules.load("connector", interface=N).api`, and never
 #: imports it at its own import time.
-INTERFACES = frozenset({1, 2, 3})
+INTERFACES = frozenset({1, 2, 3, 4})
 API = "moxi_connector.provider"
 #: `moxi connector`: on, off, status, check, log, code, grants and revoke.
 CLI = "moxi_connector.cli:main"
@@ -24,6 +25,7 @@ SUMMARY = ("The public MCP door for the Claude apps: the listener, the sign-in, 
            "and the tools other modules provide.")
 OPTIONAL = {
     "tunnel": "The public address, from Tailscale Funnel or a Cloudflare named tunnel",
+    "secrets": "Layered startup instructions, scanned for credentials and personal data",
 }
 GATED = {}
 #: The connector reads no variable of its prefix: no setting declares one.

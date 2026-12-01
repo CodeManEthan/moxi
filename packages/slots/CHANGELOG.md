@@ -2,6 +2,16 @@
 
 ## 0.1.2 (unreleased)
 
+- `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
+  --json`; it says whether the slot's one home pane runs its starting shell or has died.
+  An unnamed start now skips a free or ended slot whose home pane runs another program.
+  Named starts are unchanged.
+
+- The times slots shows follow the core's time settings (`time.zone`, `time.clock`)
+  through `moxi.times`: `list`'s and `show`'s hold, last launch, end and creation, and a
+  hold's "until" in refusals and launch notices, to the second. The registry and
+  `--json` keep epoch seconds. slots requires `moxi>=0.1.12`.
+- The package metadata records why its operating-system support remains Linux-only.
 - A new setting, `max_slots` (1 to 999, default 999), caps how many slots there may be.
   Under the module lock, a start with `create=True` that finds no slot to take,
   `create`, and `attach_argv` for a number that isn't a slot refuse `no-free-slot` when
@@ -31,8 +41,9 @@
   and with no server answering nothing is. `moxi slots list` and `show` print it in the
   state, as `missing, crashed`. slots itself never acts on it. `settle(slot, why)` ends
   a slot's crashed reading by recording why in place of an end, and refuses an occupied
-  slot. The reading needs Linux's boot id (`/proc/sys/kernel/random/boot_id`): on macOS
-  no slot reads crashed.
+  slot. The reading needs the boot's id: `/proc/sys/kernel/random/boot_id` on Linux,
+  `sysctl kern.bootsessionuuid` on macOS, where with no journal of an earlier boot's end
+  only a run with no end recorded reads crashed.
 
 - Each run records how it ended. Every `start` and `respawn` writes a fresh run token
   (`Last.run`) and the tmux server's id (`Last.server`, `<boot id>:<tmux pid>`) into the

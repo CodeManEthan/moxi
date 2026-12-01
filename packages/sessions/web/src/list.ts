@@ -10,7 +10,7 @@
 //
 // Every string here goes into the page as text.
 
-import { charCount, cutAt, fmtCount, HARNESS_LABELS, isHarness, routeOf } from "./views.ts";
+import { charCount, cutAt, fmtCount, harnessLabel, isHarness, routeOf } from "./views.ts";
 import type { FeedState } from "./views.ts";
 import type { FoldersAnswer, Group, ListAnswer, ListRow, MoreAnswer, Root } from "./list-feed.ts";
 import { countedKinds, factOf, lastAt, leadOf, ordered, whereText } from "./running.ts";
@@ -119,15 +119,22 @@ export type When =
   | { kind: "last"; days: number }
   | { kind: "range"; from: string | null; to: string | null };
 
-/** The filter line and the find field as the person left them. */
+/** The filter line and the find field as the person left them. `project` is a project's
+ * key, set where projects is installed and the line shows `Project` in `Folder`'s place;
+ * a filters value made before it was there reads as no project. */
 export interface Filters {
   folder: string | null;
+  project?: string | null;
   harness: string | null;
   when: When;
   find: string;
 }
 
-export const NO_FILTERS: Filters = { folder: null, harness: null, when: { kind: "any" }, find: "" };
+export const NO_FILTERS: Filters = { folder: null, project: null, harness: null, when: { kind: "any" }, find: "" };
+
+/** The project the filters are set to; null for none. */
+export const projectOf = (filters: Filters): string | null =>
+  typeof filters.project === "string" && filters.project !== "" ? filters.project : null;
 
 /** What a list is asked with: each filter as the route takes it, null when it is not set. */
 export interface Query {
@@ -136,6 +143,7 @@ export interface Query {
   since: number | null;
   until: number | null;
   folder: string | null;
+  project: string | null;
   find: string | null;
 }
 
@@ -171,6 +179,7 @@ export function queryOf(filters: Filters, today: string, zone: Zone = LOCAL): Qu
     since,
     until,
     folder: filters.folder !== null && filters.folder !== "" ? filters.folder : null,
+    project: projectOf(filters),
     find: findSent(filters.find),
   };
 }
@@ -178,21 +187,23 @@ export function queryOf(filters: Filters, today: string, zone: Zone = LOCAL): Qu
 /** Whether a query narrows the list: any filter or the find field is set. */
 export function isFiltered(query: Query): boolean {
   return query.harness !== null || query.since !== null || query.until !== null
-    || query.folder !== null || query.find !== null;
+    || query.folder !== null || query.project !== null || query.find !== null;
 }
 
 const sameQuery = (a: Query, b: Query): boolean =>
-  a.harness === b.harness && a.since === b.since && a.until === b.until && a.folder === b.folder && a.find === b.find;
+  a.harness === b.harness && a.since === b.since && a.until === b.until && a.folder === b.folder
+  && a.project === b.project && a.find === b.find;
 
-/** The filters as query keys. A filter that is not set is left out: the routes refuse an
- * empty value. */
-function filterKeys(query: Query, folder = true): URLSearchParams {
+/** The filters as query keys, but those named in `leave`. A filter that is not set is left
+ * out: the routes refuse an empty value. */
+function filterKeys(query: Query, leave: readonly ("folder" | "project")[] = []): URLSearchParams {
   const keys = new URLSearchParams();
   if (query.harness !== null) keys.set("harness", query.harness);
   if (query.since !== null) keys.set("since", String(query.since));
   if (query.until !== null) keys.set("until", String(query.until));
-  if (folder && query.folder !== null) keys.set("folder", query.folder);
+  if (!leave.includes("folder") && query.folder !== null) keys.set("folder", query.folder);
   if (query.find !== null) keys.set("find", query.find);
+  if (!leave.includes("project") && query.project !== null) keys.set("project", query.project);
   return keys;
 }
 
@@ -208,7 +219,13 @@ export function listPath(query: Query): string {
 
 /** `/api/folders`' request: the folders under every filter but `folder`. */
 export function foldersPath(query: Query): string {
-  return pathOf("api/folders", filterKeys(query, false));
+  return pathOf("api/folders", filterKeys(query, ["folder"]));
+}
+
+/** `/api/folders`' request for the Project menu: the projects under every filter but
+ * `project` (and `folder`, which the route does not take). */
+export function projectsPath(query: Query): string {
+  return pathOf("api/folders", filterKeys(query, ["folder", "project"]));
 }
 
 /** `/api/session`'s request for one session of the list. */
@@ -556,7 +573,7 @@ export const REST_MAX = 300;
 
 /** A harness as a sentence names it: `Claude Code`; one the page does not know, as sent. */
 export function harnessWords(harness: string): string {
-  return isHarness(harness) ? HARNESS_LABELS[harness] : harness;
+  return harnessLabel(harness);
 }
 
 /** A folder's last segment: `proj-a` for `/work/proj-a/`. */
@@ -582,14 +599,16 @@ export function folderWords(folder: string, home: string | null | undefined): st
 const count = (n: number, one: string, many: string): string => `${fmtCount(n)} ${n === 1 ? one : many}`;
 
 /**
- * Line one of a row. With a typed name: the name, and the folder's last segment as
- * `where`. Without one: `<folder's last segment> · started <day> <time>`, the folder's
- * last segment alone when the start was not read, and `<harness> session` in the
- * folder's place when the folder was not. Never an id, and never a title a harness made.
+ * Line one of a row. Where it runs is the key of the project that holds its folder, where
+ * the row names one, else the folder's last segment. With a typed name: the name, and
+ * where it runs as `where`. Without one: `<where it runs> · started <day> <time>`, where
+ * it runs alone when the start was not read, and `<harness> session` in its place when
+ * the folder was not read. Never an id, and never a title a harness made.
  */
-export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started">, today: string,
+export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project">, today: string,
                         zone: Zone = LOCAL): { name: string; where: string | null } {
-  const folder = typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
+  const folder = typeof row.project === "string" && row.project !== "" ? row.project
+    : typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
   if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: folder };
   const what = folder ?? `${harnessWords(row.harness)} session`;
   if (typeof row.started !== "number") return { name: what, where: null };
@@ -1058,9 +1077,13 @@ export const RANGE_FROM = "From";
 export const RANGE_TO = "To";
 export const NARROW_FOLDERS = "Narrow the folders";
 export const NO_FOLDERS = "No folder matches.";
+export const NARROW_PROJECTS = "Narrow the projects";
+export const NO_PROJECTS = "No project matches.";
+export const IN_NO_PROJECT = "No project holds a folder these sessions ran in.";
+export const PROJECTS_UNREAD = "Moxi couldn't read the projects";
 
 /** Which filter a menu is of. */
-export type FilterKey = "folder" | "harness" | "when";
+export type FilterKey = "folder" | "project" | "harness" | "when";
 
 /** One filter of the line: its label, the value it is set to in words, and whether it is
  * set (a set filter is drawn in the text colour). */
@@ -1104,21 +1127,27 @@ export function whenWords(when: When, today: string): string {
 
 /**
  * The filter line for the filters as the person left them: `Folder all · Harness all ·
- * When any time`, each with its value once set, and `Clear` when any is. Null while the
- * list has counted no session: there is nothing to narrow.
+ * When any time`, each with its value once set, and `Clear` when any is. With projects
+ * installed (`projects`) `Project` stands in `Folder`'s place. Null while the list has
+ * counted no session: there is nothing to narrow.
  */
-export function filterLine(state: ListState, filters: Filters): FilterLine | null {
+export function filterLine(state: ListState, filters: Filters, { projects = false }: { projects?: boolean } = {})
+  : FilterLine | null {
   if (state.all === 0) return null;
   const folder = filters.folder !== null && filters.folder !== "" ? filters.folder : null;
+  const project = projectOf(filters);
   const harness = filters.harness !== null && filters.harness !== "" ? filters.harness : null;
   const when = whenOf(filters.when);
+  const first: FilterView = projects
+    ? { key: "project", label: "Project", value: project ?? "all", set: project !== null }
+    : { key: "folder", label: "Folder", value: folder !== null ? lastSegment(folder) : "all", set: folder !== null };
   return {
     filters: [
-      { key: "folder", label: "Folder", value: folder !== null ? lastSegment(folder) : "all", set: folder !== null },
+      first,
       { key: "harness", label: "Harness", value: harness !== null ? harnessWords(harness) : "all", set: harness !== null },
       { key: "when", label: "When", value: whenWords(when, state.today), set: when.kind !== "any" },
     ],
-    clear: folder !== null || harness !== null || when.kind !== "any" ? CLEAR : null,
+    clear: folder !== null || project !== null || harness !== null || when.kind !== "any" ? CLEAR : null,
   };
 }
 
@@ -1203,6 +1232,46 @@ export function folderMenu(answer: FoldersAnswer | null, filters: Filters, narro
   return { all: { value: null, label: "All folders", dim: null, tail: null, checked: set === null }, items, line };
 }
 
+/** The Project menu: `All projects`, then the projects the listed sessions ran in. */
+export interface ProjectMenu {
+  all: MenuItem<null>;
+  items: MenuItem<string>[];
+  /** A dim line under them: why no project is listed. */
+  line: string | null;
+}
+
+/**
+ * The Project menu from `/api/folders`' answer: each project that holds a folder the
+ * sessions under the other filters ran in, by its key, and when its newest session
+ * changed (the time today, else the date), narrowed to the keys that hold `narrow`
+ * (without regard to case). With no project in the answer, the line says why: none
+ * matches the narrowing text, none holds those folders, or projects did not answer (its
+ * own sentence).
+ */
+export function projectMenu(answer: FoldersAnswer | null, filters: Filters, narrow: string, today: string,
+                            zone: Zone = LOCAL): ProjectMenu {
+  const set = projectOf(filters);
+  const text = narrow.trim().toLowerCase();
+  const held = answer?.projects ?? [];
+  const items = held.filter((row) => text === "" || row.key.toLowerCase().includes(text)).map((row): MenuItem<string> => {
+    const day = typeof row.changed === "number" ? zone.day(row.changed) : null;
+    return {
+      value: row.key,
+      label: row.key,
+      dim: null,
+      tail: day === null ? null : day === today ? zone.clock(row.changed as number) : dateWords(day, today),
+      checked: row.key === set,
+    };
+  });
+  let line: string | null = null;
+  if (answer !== null && answer.projects === null) {
+    line = answer.projects_detail !== null ? `${PROJECTS_UNREAD}: ${answer.projects_detail}` : `${PROJECTS_UNREAD}.`;
+  } else if (answer !== null && items.length === 0) {
+    line = held.length > 0 ? NO_PROJECTS : IN_NO_PROJECT;
+  }
+  return { all: { value: null, label: "All projects", dim: null, tail: null, checked: set === null }, items, line };
+}
+
 // -- reading and failing --------------------------------------------------------------------
 
 /** A line the list shows about its own reading, and whether it is a problem (drawn in
@@ -1218,7 +1287,8 @@ export interface StatusLine {
  * reading, before the first answer; else why there is no answer. A list read before a
  * failure stays drawn under the line.
  */
-export function statusLine(feed: FeedState<unknown>, what: "the list" | "more of the list" | "the folders" = "the list"): StatusLine | null {
+export function statusLine(feed: FeedState<unknown>,
+                           what: "the list" | "more of the list" | "the folders" | "the projects" = "the list"): StatusLine | null {
   if (feed.gone) return { state: "gone", line: GONE };
   if (feed.refused !== null) return { state: "refused", line: `Moxi couldn't read ${what}: ${feed.refused}` };
   if (feed.failure !== null) return { state: "failed", line: `Moxi couldn't read ${what}: ${feed.failure.why}` };

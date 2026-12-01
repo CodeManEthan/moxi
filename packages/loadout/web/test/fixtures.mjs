@@ -1,6 +1,10 @@
 // A `/api/view` answer to build tests from: the full install the drawing shows, with
 // helpers to change one row or item.
 
+import { setHarnessWords } from "../src/words.ts";
+
+setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+
 export const HOME = "/home/me";
 export const FOLDER = `${HOME}/my-loadout`;
 export const HARNESSES = ["claude", "codex", "opencode"];

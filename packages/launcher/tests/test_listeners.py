@@ -195,16 +195,22 @@ def start(harness, session_id, request_id, source="startup", **env):
 # -- the registration ----------------------------------------------------------------------
 
 
-def test_the_registration_names_three_rows_in_answer_order():
+def test_the_registration_names_its_rows_in_answer_order():
     assert listeners.LISTENERS == (
         (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
         (("start",), "moxi_launcher.listen_codex:answer"),
         (("start",), "moxi_launcher.listen_handoff:answer"),
+        (("prompt",), "moxi_launcher.listen_children:prompt",
+         {"wait_ms": "moxi_launcher.listen_children:wait_ms"}),
+        (("turn",), "moxi_launcher.listen_children:turn"),
+        (("invocation",), "moxi_launcher.listen_children:invocation"),
+        (("gone",), "moxi_launcher.listen_children:gone"),
     )
-    for _, target in listeners.LISTENERS:
-        module_name, _, attr = target.partition(":")
-        module = __import__(module_name, fromlist=[attr])
-        assert callable(getattr(module, attr))
+    for _, target, *options in listeners.LISTENERS:
+        for named in (target, *(options[0].values() if options else ())):
+            module_name, _, attr = named.partition(":")
+            module = __import__(module_name, fromlist=[attr])
+            assert callable(getattr(module, attr))
 
 
 def test_the_registration_module_imports_only_the_standard_library():

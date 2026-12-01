@@ -106,12 +106,13 @@ def context(values: Mapping[str, object], *, request_id: str,
     sees only those of the installed modules."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
+    launch_env = common.launch_env(values, child)
     links = installed() if modules is None else frozenset(modules)
     harness = values.get("harness") or "claude"
     own = catalog.linked(harness)
     if own is not None:
         links = links & frozenset(own)
-    who = by if by is not None else first.actor(env)
+    who = by if by is not None else first.actor(launch_env)
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))
     handoff_text = _read("handoff", values.get("handoff"))
@@ -127,7 +128,7 @@ def context(values: Mapping[str, object], *, request_id: str,
     trust = None
     if harness == "codex" and values.get("cwd"):
         trust = codex_trust.settle(
-            str(values["cwd"]), child,
+            str(values["cwd"]), launch_env,
             trust_cwd=bool(common.with_defaults(harness, values).get("trust_cwd")))
 
     comms = bool(values.get("identity")) and "comms" in links
@@ -141,17 +142,18 @@ def context(values: Mapping[str, object], *, request_id: str,
         with contextlib.suppress(handoffs.NoNotesDir):
             handoff_dir = str(handoffs.handoff_dir(str(values["cwd"]),
                                                    notes_dir=values.get("notes_dir") or None,
-                                                   env=env, create=create, create_own=False))
+                                                   env=launch_env, create=create,
+                                                   create_own=False))
 
     role_found = None
     if values.get("agent"):
         role_found = str(values["agent"]) in presets.roles(
-            harness, cwd=values.get("cwd") or None, env=env)
+            harness, cwd=values.get("cwd") or None, env=launch_env)
     host = host_script() if harness == "codex" else None
     additions = None
     if harness == "claude" and "turns" in links and not comms:
         granted = common.commands(values)
-        base = {**scrub(child, moxi_modules.session_env()),
+        base = {**scrub(launch_env, moxi_modules.session_env()),
                 **stamps(request_id, turns=True, granted=granted)}
         additions = launch_additions(cwd=str(values.get("cwd") or ""), env=base,
                                      session_id=session_id, granted=granted)
@@ -163,7 +165,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
-                   user_settings=user_settings, codex_trust=trust, runs_dir=str(Layout(MODULE).state_dir(env) / "runs"),
+                   user_settings=user_settings, codex_trust=trust,
+                   runs_dir=str(Layout(MODULE).state_dir(launch_env) / "runs"),
                    moxi=moxi_command(), host=host,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
@@ -220,9 +223,13 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     resumes when `request.resume_of` is set. It gives the launch lines their `posture`,
     and a relaunch with a handoff (`relaunch_of` and `handoff` set) the relaunch's header
     and, with `run`, the `RELAUNCH_ENV` stamp. A fork (`fork_of` set) names the session
-    it forks to its composer, and carries its `stamps` with the launch's own.
+    it forks to its composer, and carries its `stamps` with the launch's own; a child
+    fork carries its mark's stamps too (`api.ChildMark`).
     """
     values = dict(resolved.values)
+    children = tuple(getattr(resolved, "children", ()) or ())
+    if children:
+        values["children"] = [child.as_json() for child in children]
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
     replay = _replay(request)
@@ -262,6 +269,9 @@ def _replay(request) -> dict[str, object] | None:
     run = getattr(request, "run", None)
     stamped = {common.RELAUNCH_ENV: str(run)} if relaunched and run else {}
     stamped.update({str(k): str(v) for k, v in (getattr(request, "stamps", None) or {}).items()})
+    child = getattr(request, "child", None)
+    if child is not None:
+        stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
             "fork_of": getattr(request, "fork_of", None) or None,

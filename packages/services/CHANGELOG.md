@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The doctor's `project:<key>` rows, `off` while projects is not installed, now say so
+  in a field of their own: `moxi doctor --json` writes `"needs": "projects"` on them.
+  With a projects that is installed but won't load they carry none. Their words are
+  unchanged. services needs moxi 0.1.10 or later.
+
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The page needs moxi-ui 0.2.9, the first to define the kit's switch that the add
   panel's choices are drawn with, so the `ui` extra asks for moxi-ui 0.2.9 or later.
 - The add panel's choices of two or three (how it runs, what it is, the schedule, on or

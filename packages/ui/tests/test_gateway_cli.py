@@ -284,6 +284,7 @@ def test_on_checks_in_order_and_names_each_fix(env, tmp_path, monkeypatch):
     with pytest.raises(cli.Refused, match="moxi install ui --with tunnel"):
         verbs.cmd_enable(_ns(), print, env=env)
     world = World(monkeypatch, env, kind="unix")
+    world.runtime.chmod(0o777)
     with pytest.raises(cli.Refused, match="the gateway's socket"):
         verbs.cmd_enable(_ns(), print, env=env)
     assert world.ran == []  # nothing set, nothing started
@@ -345,10 +346,40 @@ def test_off_clears_the_switch_and_asks_about_the_entry(env, monkeypatch):
 def _facts(tmp_path, **kw) -> Facts:
     base = dict(system="linux", kind="tcp", runtime_dir=str(tmp_path / "r"),
                 state_dir=str(tmp_path / "s"), switch=True, port=8460, gateway_port=8461,
-                extra=True, tunnel="current", address=Address(), shell_running=True,
+                extra=True, extra_listed=True, tunnel="current", address=Address(), shell_running=True,
                 acts={"acts": False, "reason": "tcp"}, hold=8461)
     base.update(kw)
     return Facts(**base)
+
+
+@pytest.mark.parametrize(("listed", "needs"), [(True, None), (False, "ui[gateway]")])
+def test_the_off_rows_need_the_gateway_extra_only_while_it_is_not_installed(
+        tmp_path, listed, needs):
+    facts = _facts(tmp_path, switch=False, address=None, extra=listed, extra_listed=listed)
+    found = [doctor.gateway_row(facts), doctor.login_row(facts), doctor.audit_row(facts)]
+    assert [(r.name, r.state, r.needs) for r in found] == [
+        ("gateway", "off", needs), ("gateway login", "off", needs),
+        ("gateway audit", "off", needs)]
+    # The words are the same either way: only the mark tells an offer from a switch.
+    other = _facts(tmp_path, switch=False, address=None, extra_listed=not listed)
+    assert [r.detail for r in found] == [doctor.gateway_row(other).detail,
+                                         doctor.login_row(other).detail,
+                                         doctor.audit_row(other).detail]
+
+
+def test_the_gateway_extra_is_listed_by_the_listings_own_test(monkeypatch):
+    from moxi import cli
+
+    asked = []
+
+    def extra_installed(dist, extra):
+        asked.append((dist, extra))
+        return extra == "gateway" and installed
+
+    monkeypatch.setattr(cli, "extra_installed", extra_installed)
+    for installed in (True, False):
+        assert doctor.gateway_extra_listed() is installed
+    assert asked == [("moxi-ui", "gateway")] * 2
 
 
 def test_the_gateway_row_is_off_then_ok_with_what_it_serves(tmp_path):
