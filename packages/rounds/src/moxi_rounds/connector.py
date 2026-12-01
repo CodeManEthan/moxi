@@ -727,6 +727,8 @@ class Questions:
     def _mark(self, holder: str, item: str, digest: str) -> int:
         try:
             _name, state, _lead = answering.read(holder, self._settings())
+        except UnfencedTest:
+            raise
         except Exception:  # noqa: BLE001 - no readable log mints mark 0
             return 0
         for event in reversed(state.history):
@@ -801,6 +803,8 @@ class Questions:
                                        text=str(entry.get("words") or words))
                 try:
                     held = pageacts._read(holder, self._settings())  # noqa: SLF001
+                except UnfencedTest:
+                    raise
                 except Exception:  # noqa: BLE001 - the command names no held ruling then
                     held = None
                 cmd = pageacts.command(draft, held, pageacts.THIS_MESSAGE)
@@ -984,6 +988,8 @@ class Questions:
                 try:
                     _name, state, project_lead = answering.read(holder, self._settings())
                     own = state.lead
+                except UnfencedTest:
+                    raise
                 except Exception:  # noqa: BLE001 - no lead can be read then
                     own, project_lead = None, None
                 chain = [name for name in dict.fromkeys(
