@@ -585,7 +585,6 @@ CHILD_PRESET_SAVE = {
     "name": Field("string", max=QUERY_MAX), "values": CHILD_VALUE_TABLE,
     "cleared": _ROW_NAMES,
     "was": Field("table", required=False, items=CHILD_VALUES),
-    "create": Field("bool", required=False),
 }
 CHILD_PRESET_REMOVE = {"name": Field("string", max=QUERY_MAX),
                        "was": Field("table", required=False, items=CHILD_VALUES)}

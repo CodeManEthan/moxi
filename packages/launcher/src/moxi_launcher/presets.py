@@ -449,6 +449,14 @@ def check(file: str | os.PathLike | None = None, *, env: Mapping[str, str] | Non
     TOML, or holds a table it should not) is raised, not returned."""
     avail = _avail(available)
     found = presets if presets is not None else read(file, env=env)
+    return _all_problems(found, env, avail, per_where=False)
+
+
+def _all_problems(found: Presets, env: Mapping[str, str] | None, avail, *,
+                  per_where: bool) -> list[Problem]:
+    """Every problem of a read presets file, as `check` reports it; with
+    `per_where`, a child refusal is kept under every context that meets it instead
+    of only the first, which is the set a write compares before and after."""
     defaults, problems = _check_defaults(found.defaults, avail)
     left_out = frozenset(p.key for p in problems if p.code == RETIRED)
     problems += _bare_launch(defaults, avail)
@@ -457,10 +465,11 @@ def check(file: str | os.PathLike | None = None, *, env: Mapping[str, str] | Non
     for preset in found.all():
         problems += _preset_problems(preset, defaults, base_harness, avail, env,
                                      left_out=left_out)
-    return problems + _child_problems(found, base_harness, avail)
+    return problems + _child_problems(found, base_harness, avail, per_where=per_where)
 
 
-def _child_problems(found: Presets, base_harness: str, avail) -> list[Problem]:
+def _child_problems(found: Presets, base_harness: str, avail, *,
+                    per_where: bool = False) -> list[Problem]:
     """The file's child definitions and attachments checked in their launch contexts.
 
     A definition attached under defaults is checked for the defaults harness and every
@@ -476,13 +485,31 @@ def _child_problems(found: Presets, base_harness: str, avail) -> list[Problem]:
         return []
     cat = children.Catalogue.of(found.children)
     out: list[Problem] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, ...]] = set()
 
     def add(where: str, exc: children.ChildRefused) -> None:
-        mark = (exc.child, exc.code, exc.problem)
+        mark = (where, exc.child, exc.code, exc.problem) if per_where else \
+            (exc.child, exc.code, exc.problem)
         if mark not in seen:
             seen.add(mark)
             out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code))
+
+    def collect(where: str, name: str, values, harness: str, origin: str):
+        """Every problem of one resolved child in one context, added under `where`;
+        the `Child` when it has none. `check_child` runs first, so a refusal it
+        raises is kept beside the rest `check_child_problems` finds."""
+        conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
+            catalog.CONDITIONS[condition](h) is None)
+        try:
+            return children.check_child(name, values, harness, available=avail,
+                                        conditions=conditions, origin=origin)
+        except children.ChildRefused as exc:
+            add(where, exc)
+            for extra in children.check_child_problems(
+                    name, values, harness, available=avail, conditions=conditions,
+                    origin=origin):
+                add(where, extra)
+            return None
 
     contexts: dict[str, set[str]] = {name: set() for name in found.children}
     preset_contexts = [
@@ -508,32 +535,53 @@ def _child_problems(found: Presets, base_harness: str, avail) -> list[Problem]:
         for harness in sorted(contexts.get(name) or {base_harness}):
             try:
                 saved = cat.resolved(name)
-                conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
-                    catalog.CONDITIONS[condition](h) is None)
-                children.check_child(name, saved.values, harness, available=avail,
-                                     conditions=conditions, origin=saved.origin)
             except children.ChildRefused as exc:
                 add(f"child.{name}", exc)
+                try:
+                    own = cat.saved(name)
+                except children.ChildRefused as own_exc:
+                    add(f"child.{name}", own_exc)
+                    continue
+                for key_exc in children.check_child_keys(name, own.values, harness):
+                    add(f"child.{name}", key_exc)
+                continue
+            collect(f"child.{name}", name, saved.values, harness, saved.origin)
 
     effective = [("defaults", {}, base_harness), *preset_contexts]
     for where, nested_preset, harness in effective:
-        conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
-            catalog.CONDITIONS[condition](h) is None)
         attached = {**found.default_children, **nested_preset}
-        bad_from = next((name for name, values in attached.items() if "from" in values),
-                        None)
-        if bad_from is not None:
+        bad_from = {name for name, values in attached.items() if "from" in values}
+        for name in sorted(bad_from):
             add(where, children.ChildRefused(
-                "child-key", bad_from,
-                f"an attachment for child.{bad_from} cannot set from",
-                f"set from in [child.{bad_from}], or remove it from the attachment"))
-            continue
-        try:
-            children.resolve_on(cat, harness=harness, defaults=found.default_children,
-                                preset=nested_preset, available=avail,
-                                conditions=conditions)
-        except children.ChildRefused as exc:
-            add(where, exc)
+                "child-key", name,
+                f"an attachment for child.{name} cannot set from",
+                f"set from in [child.{name}], or remove it from the attachment"))
+        passed = []
+        for name in sorted(attached.keys() - bad_from):
+            try:
+                saved = cat.resolved(name)
+            except children.ChildRefused as exc:
+                add(where, exc)
+                for layer in (found.default_children.get(name, {}),
+                              nested_preset.get(name, {})):
+                    for key_exc in children.check_child_keys(name, layer, harness):
+                        add(where, key_exc)
+                continue
+            values = children.merge(
+                children.merge(saved.values, found.default_children.get(name, {})),
+                nested_preset.get(name, {}))
+            child = collect(where, name, values, harness, saved.origin)
+            if child is not None:
+                passed.append(child)
+        run_as: dict[str, str] = {}
+        for child in passed:
+            if child.name in run_as:
+                add(where, children.ChildRefused(
+                    "child-key", child.preset,
+                    f"child.{child.preset} and child.{run_as[child.name]} both run as "
+                    f"{child.name!r}", "give one of them another name"))
+            else:
+                run_as[child.name] = child.preset
     return out
 
 
@@ -1021,7 +1069,11 @@ class PresetExists(Refused):
 
     code = "preset-exists"
 
-    def __init__(self, kind: str, name: str):
+    def __init__(self, kind: str, name: str, *, where: str | None = None):
+        if kind == "attachment":
+            super().__init__(None, f"the child attachment {where} already exists",
+                             "edit that attachment, or detach it first")
+            return
         what = {"seat": "seat", "project": "project preset",
                 "child": "user child preset"}.get(kind, f"{kind} preset")
         super().__init__(None, f"a {what} named {name!r} already exists",
@@ -1234,7 +1286,7 @@ def save(kind: str, name: str, values: Mapping[str, object],
             if doc.as_string() == before:
                 kept[:] = [held or preset, problems, False]
                 raise _Unchanged
-            current_problems = check(presets=found, env=env, available=avail)
+            current_problems = _all_problems(found, env, avail, per_where=True)
             candidate, all_problems = _candidate(doc, env=env, available=avail)
             if errors := _new_errors(current_problems, all_problems):
                 raise Unsaved(errors)
@@ -1281,7 +1333,7 @@ def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
                 differ = _differ(held.values, was, _harness_of(held.values, found))
                 if differ:
                     raise PresetChanged(held.where, differ)
-            current_problems = check(presets=found, env=env, available=avail)
+            current_problems = _all_problems(found, env, avail, per_where=True)
             _drop_table(doc, kind, name)
             _, problems = _candidate(doc, env=env, available=avail)
             if errors := _new_errors(current_problems, problems):
@@ -1472,13 +1524,14 @@ def _new_errors(before: Sequence[Problem], after: Sequence[Problem]) -> list[Pro
 
 def _candidate(doc, *, env: Mapping[str, str] | None,
                available: Callable[[str], bool]) -> tuple[Presets, list[Problem]]:
-    """Reload and check the complete TOML candidate without replacing the user's file."""
+    """Reload and check the complete TOML candidate without replacing the user's file,
+    keeping every child refusal under each of its contexts."""
     text = doc.as_string()
     with tempfile.TemporaryDirectory(prefix="moxi-presets-") as candidate_dir:
         candidate = Path(candidate_dir) / FILE
         files.atomic_write(candidate, text)
         found = read(candidate, env=env)
-        return found, check(presets=found, env=env, available=available)
+        return found, _all_problems(found, env, available, per_where=True)
 
 
 def save_child(table: ChildTable, values: Mapping[str, object],
@@ -1513,8 +1566,9 @@ def save_child(table: ChildTable, values: Mapping[str, object],
             found = read(file, env=env)
             held = _child_held(found, table)
             if create and held is not None:
-                raise PresetExists("child" if table.parent == "child" else table.parent,
-                                   table.child)
+                if table.parent == "child":
+                    raise PresetExists("child", table.child)
+                raise PresetExists("attachment", table.child, where=table.where)
             if held is None and was is not None:
                 raise PresetChanged(table.where, list(was), gone=True)
             if held is not None and was is not None:
@@ -1540,7 +1594,7 @@ def save_child(table: ChildTable, values: Mapping[str, object],
             if doc.as_string() == before:
                 outcome[:] = [MappingProxyType(_mapping_copy(old)), [], False, False]
                 raise _Unchanged
-            current_problems = check(presets=found, env=env, available=avail)
+            current_problems = _all_problems(found, env, avail, per_where=True)
             candidate, problems = _candidate(doc, env=env, available=avail)
             if errors := _new_errors(current_problems, problems):
                 raise Unsaved(errors)
@@ -1600,7 +1654,7 @@ def remove_child(table: ChildTable, *, was: Mapping[str, object] | None = None,
                 if differ:
                     raise PresetChanged(table.where, differ)
             removed = MappingProxyType(_mapping_copy(held))
-            current_problems = check(presets=found, env=env, available=avail)
+            current_problems = _all_problems(found, env, avail, per_where=True)
             owner = _child_owner(doc, table, create=False)
             del owner[table.child]
             candidate, problems = _candidate(doc, env=env, available=avail)

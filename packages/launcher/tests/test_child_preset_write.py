@@ -91,6 +91,47 @@ def test_preexisting_child_errors_do_not_block_unrelated_child_writes_or_removal
     assert set(presets.read().children) == {"a", "x"}
 
 
+def test_attaching_an_already_broken_definition_is_refused_wherever_it_lands():
+    write('[child.broken]\nfrom = "missing"\n\n[seat.planner]\nharness = "claude"\n'
+          '\n[project.work]\nharness = "claude"\n')
+    original = text()
+    for table in (presets.ChildTable.attachment("seat", "broken", "planner"),
+                  presets.ChildTable.attachment("project", "broken", "work"),
+                  presets.ChildTable.attachment("defaults", "broken")):
+        with pytest.raises(presets.Unsaved):
+            presets.save_child(table, {}, available=every)
+        assert text() == original
+    with pytest.raises(presets.Unsaved):
+        presets.save("seat", "planner", {}, child_values={"broken": {}},
+                     available=every)
+    assert text() == original
+
+
+def test_adding_a_second_error_to_a_broken_definition_is_refused():
+    write('[child.a]\nfrom = "missing"\n')
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.definition("a"), {"bogus": 1},
+                           available=every)
+    assert text() == original
+    write("[child.a]\nbogus = 1\n")
+    original = text()
+    with pytest.raises(presets.Unsaved):
+        presets.save_child(presets.ChildTable.definition("a"),
+                           {"context_turns": "four"}, available=every)
+    assert text() == original
+
+
+def test_removing_a_broken_table_passes():
+    write('[child.broken]\nfrom = "missing"\n\n[seat.planner]\nharness = "claude"\n'
+          '\n[seat.planner.child.broken]\n')
+    presets.remove_child(presets.ChildTable.attachment("seat", "broken", "planner"),
+                         available=every)
+    assert presets.read().get("seat", "planner").children == {}
+    presets.remove_child(presets.ChildTable.definition("broken"), available=every)
+    assert presets.read().children == {}
+
+
 def test_removing_a_definition_still_referenced_is_refused_without_a_write():
     write("[child.reviewer]\ntarget = [\"slot\"]\ndelivery = \"with-prompt\"\n"
           "lifetime = \"until-report\"\n\n[seat.planner]\nharness = \"claude\"\n"
