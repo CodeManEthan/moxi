@@ -871,12 +871,18 @@ class _Pass:
 
     def red(self, batch: queue_file.Batch, read: queue_ci.Read, *, target: str,
             local_red: bool) -> None:
-        """The next step for a red candidate: rerun it once, list its failures, compare
-        them with the target's at `M`, and land it, eject its member, or split it. `M`
-        is pushed for a full run only once the rerun stays red and only while the
-        target is still at `M`; a target that moved before `M`'s run is read ends the
-        batch, to be rebuilt on it, with nothing pushed. A batch whose `M` has its full
-        run read compares with it whether or not the target moved since."""
+        """The next step for a red candidate: rerun it once, list its failures, and
+        then either rank its members (`diagnose`), or compare the failures with the
+        target's at `M` and land it excused, confirm or eject its lone member, hold
+        that member aside, or rank its members over the failures the comparison left.
+        Two or more members are ranked at once while `M`'s run is not yet read and main
+        is not known red. Otherwise the comparison at `M` is requested once the rerun
+        stays red while the target is still at `M` (a source group requested it when
+        built). A requested comparison is waited for, and `M` pushed or given up by
+        `no_run`'s rules, whether or not the target moved since; a target that moved
+        before anything was requested ends the batch, to be rebuilt on it, with
+        nothing pushed. A batch whose `M` has its full run read compares with it
+        whether or not the target moved since."""
         ci_red = read.word == ci.RED
         rerun = _newest(batch.runs, RERUN, why=RED_WHY)
         if rerun is None:
@@ -922,7 +928,7 @@ class _Pass:
         if not moved and not requested:
             self.run_event(batch, COMPARISON, head=batch.main, state="requested")
             requested = True
-        own, stalled = self.target_failures(batch, local=local_red, push=not moved)
+        own, stalled = self.target_failures(batch, local=local_red, push=requested)
         if stalled:
             return
         if own is None:
@@ -1238,9 +1244,10 @@ class _Pass:
                  "needs it: no longer waited for")
 
     def needed(self, head: str) -> bool:
-        """Whether the target's full run at `head` is still wanted: a running red
-        batch's `M` is `head` and its failures are listed (it stayed red after its
-        rerun), or main is known red, so the run may end the spell."""
+        """Whether the target's full run at `head` is still wanted: main is known red,
+        so the run may end the spell; a running red batch's `M` is `head` and its
+        failures are listed (it stayed red after its rerun); or a running batch's
+        comparison is `head`, the base a source group requested when built."""
         queue = queue_file.read(self.repo, self.env)
         if not _main_red(queue) and not any(
                 (one.main == head and _newest(one.runs, FAILURES) is not None)

@@ -1,5 +1,5 @@
 """A red run's failures: the tests a failed job's log names, the target's own among a
-candidate's, the halves of a split, and `QueueCi.failures` reading them with gh."""
+candidate's, and `QueueCi.failures` reading them with gh."""
 
 from __future__ import annotations
 
@@ -93,9 +93,7 @@ def test_with_no_stands_for_a_job_is_compared_by_its_own_name():
     assert failures.new([scoped], [{"job": "scoped", "test": None}]) == []
 
 
-def test_halves_split_in_order_the_first_the_larger():
-    assert failures.halves([1, 2, 3]) == ([1, 2], [3])
-    assert failures.halves([1, 2]) == ([1], [2])
+def test_said_names_each_failure_by_job_and_test():
     assert failures.said([SCOPED_ONE, {"job": "local", "test": None}]) == (
         "scoped: tests/test_a.py::test_one, local")
 

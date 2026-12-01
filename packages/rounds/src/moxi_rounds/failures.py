@@ -19,8 +19,6 @@ failed with no test named excuses no test. A failure whose log names no test (a
 whole-tree step, a setup step, a timeout) is the target's own only when the target's
 run has that job failing with no test named either, so a red target never excuses a
 candidate's whole-tree failure for a test it fails.
-
-`halves` splits a batch's members in two by join order, the first half the larger.
 """
 
 from __future__ import annotations
@@ -224,12 +222,6 @@ def _matrix_fields(pattern: str, name: str) -> tuple[str, ...] | None:
     return None if match is None else tuple(match.groups())
 
 
-def halves(members: Sequence) -> tuple[list, list]:
-    """`members` split in two in their order, the first half the larger."""
-    middle = (len(members) + 1) // 2
-    return list(members[:middle]), list(members[middle:])
-
-
 def said(failures: Sequence[Mapping]) -> str:
     """The failures in words: `job` or `job: test`, comma-separated."""
     return ", ".join(str(one.get("job")) if one.get("test") is None
@@ -238,4 +230,4 @@ def said(failures: Sequence[Mapping]) -> str:
 
 __all__ = ["FAILED_LINE", "FAILED_CONCLUSIONS", "tests_of_log", "failed_jobs", "of_run",
            "is_own", "new", "resolved_path", "unit_of", "fixed_unit", "evidence",
-           "comparison", "halves", "said"]
+           "comparison", "said"]

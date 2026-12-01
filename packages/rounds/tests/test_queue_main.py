@@ -242,6 +242,36 @@ def test_a_requested_head_stays_wanted_after_the_target_moves(
     assert main_pushes(fake) == [first]
 
 
+@pytest.mark.parametrize("word", [ci.ABSENT, queue_ci.CANCELLED])
+def test_with_no_ref_a_requested_head_is_given_up_though_the_target_moved_first(
+        repo, ready, fake, lander_pass, write_config, word):
+    write_config(config_text(table='director = "dir-a"'))
+    head = a_red_batch_on(repo, ready, fake, lander_pass, word=word)
+    assert gave_up() == []
+    hand_commit(repo, "hand.txt")
+    lander_pass(batching.ABSENT_S)
+    assert gave_up() == [(head, batching.NO_REF_WHY)]
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    assert queue().running() is None
+
+
+def test_a_requested_head_held_back_by_an_older_run_is_pushed_after_the_target_moves(
+        repo, ready, fake, lander_pass, with_ref):
+    older = repo.rev("main")
+    hand_commit(repo, "older.txt")
+    queue_file.append("proj-a", {"event": queue_file.RUN, "head": older,
+                                 "kind": batching.PUSHED, "ref": "ci/main",
+                                 "pushed_s": 0.0, "code": 0, "said": ""})
+    fake.words[older] = ci.PENDING
+    head = a_red_batch_on(repo, ready, fake, lander_pass)
+    assert main_pushes(fake) == []
+    hand_commit(repo, "hand.txt")
+    fake.words[older] = ci.GREEN
+    lander_pass(4.0)
+    assert main_pushes(fake) == [head]
+    assert queue().running().main == head
+
+
 def test_two_batches_red_on_the_same_m_push_it_once(
         repo, ready, fake, lander_pass, with_ref):
     head = a_red_batch_on(repo, ready, fake, lander_pass, others=True)

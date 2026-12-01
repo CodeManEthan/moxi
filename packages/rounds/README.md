@@ -1247,9 +1247,11 @@ stacked batch is carried or rebuilt by the same reach rule. If a lower batch end
 without landing, every batch above it ends too and its members return to their places.
 The next lander pass completes a cascade interrupted by a killed lander.
 
-Split halves keep their side-by-side rule, do not count against `batches_at_once`, and
-run alone. Nothing stacks while a half or an unbuilt split group remains. Stacking is
-eager, so the first member to join while one slot is open may run as a one-member batch.
+Source groups (survivors of a departure, a red batch's rest, suspect, each-alone and
+confirmation groups, a released hold, and old join-order halves) run beside other
+batches, do not count against `batches_at_once`, and run alone. Nothing stacks while a
+source group runs or an unbuilt one remains. Stacking is eager, so the first member to
+join while one slot is open may run as a one-member batch.
 
 **A scoped candidate.** A repo can check its candidates with a workflow of their own
 that runs only what the members change; the target's full run is then pushed only when
@@ -1295,8 +1297,10 @@ Each failed job is compared with the job of the target's full run that its workf
 fails the same test in any job. A job named alone is target-own only when that run also
 fails the same job without naming a test. When the target job reached a result without
 the failure, the failure is new; when the target job did not reach a result, it is not
-compared. A requested comparison remains wanted after the target moves. If the target
-moves before an ordinary red candidate requests one, the batch ends and is rebuilt.
+compared. A requested comparison remains wanted after the target moves: its head is
+still pushed, or given up after two pushes or, with no `ci.ref`, after reading absent,
+as before the move. If the target moves before an ordinary red candidate requests one,
+the batch ends and is rebuilt.
 
 A member that fails alone twice with a new failure gets one confirmation candidate on
 the target's current head. A green confirmation lands. A red confirmation gets the

@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 from test_finish import ignored_file_in, kept_write_locked
 
-from moxi_rounds import (batching, check_line, checking, ci, commissioning, finishing,
-                         joining, log, opening, places, queue_ci, queue_file, queue_log,
-                         queue_view, verdicts)
+from moxi_rounds import (batching, check_line, checking, ci, commissioning, dropping,
+                         finishing, joining, log, opening, places, queue_ci, queue_file,
+                         queue_log, queue_view, verdicts)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -1237,27 +1237,45 @@ def test_three_members_are_split_uniquely_at_most_twice(
     assert [len(one.members) for one in unique] == [3, 2]
 
 
-def test_a_leave_during_the_red_rerun_rebuilds_the_survivor_in_the_same_pass(
-        repo, ready, fake, lander_pass, tmp_path):
+def depart(how: str, tree, name: str = OTHER) -> None:
+    """`name` B1, whose worktree is `tree`, goes from its batch: it leaves, its branch
+    moves, or its build ends."""
+    if how == "leave":
+        joining.leave(name, "B1", by="coder")
+    elif how == "move":
+        tree.commit("moved.txt", "a commit after joining")
+    else:
+        dropping.drop_build(name, "B1", by="operator", record="comms:7654321",
+                            run_by="planner")
+
+
+DEPARTURES = ["leave", "move", "end"]
+
+
+@pytest.mark.parametrize("how", DEPARTURES)
+def test_a_departure_during_the_red_rerun_rebuilds_the_survivor_in_the_same_pass(
+        repo, ready, fake, lander_pass, tmp_path, how):
     ready()
-    ready(OTHER, branch="other", file="other.txt")
+    other = ready(OTHER, branch="other", file="other.txt")
     fake.word, fake.failed = ci.RED, [IN_SCOPED]
     lander_pass(0.0)
     parent = queue().running()
     lander_pass(0.0)
-    joining.leave(OTHER, "B1", by="coder")
+    depart(how, other)
 
     lander_pass(1.0)
 
     assert queue().batch(parent.id).why == "a member left"
+    assert queue().member(OTHER, "B1").state == queue_file.LEFT
     assert rebuilt_after(tmp_path, ROUND, parent.id)
 
 
-def test_a_leave_during_the_comparison_wait_rebuilds_the_survivor_in_the_same_pass(
-        repo, ready, fake, lander_pass, tmp_path):
+@pytest.mark.parametrize("how", DEPARTURES)
+def test_a_departure_during_the_comparison_wait_rebuilds_the_survivor_in_the_same_pass(
+        repo, ready, fake, lander_pass, tmp_path, how):
     main_head = repo.rev("main")
     ready()
-    ready(OTHER, branch="other", file="other.txt")
+    other = ready(OTHER, branch="other", file="other.txt")
     fake.word, fake.failed = ci.RED, [IN_SCOPED]
     fake.words[main_head] = ci.PENDING
     queue_file.append("proj-a", {"event": queue_file.RED, "head": "f" * 40,
@@ -1267,11 +1285,12 @@ def test_a_leave_during_the_comparison_wait_rebuilds_the_survivor_in_the_same_pa
     lander_pass(0.0)
     lander_pass(batching.ABSENT_S)
     assert queue().waiting_on["batch"] == parent.id
-    joining.leave(OTHER, "B1", by="coder")
+    depart(how, other)
 
     lander_pass(batching.ABSENT_S + 1)
 
     assert queue().batch(parent.id).why == "a member left"
+    assert queue().member(OTHER, "B1").state == queue_file.LEFT
     assert rebuilt_after(tmp_path, ROUND, parent.id)
 
 
