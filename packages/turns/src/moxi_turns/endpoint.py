@@ -427,6 +427,9 @@ class Endpoint:
         self._fork_tries: dict[str, int] = {}
         self._fork_chain: dict[str, str] = {}
         self._fork_reason: dict[str, str] = {}
+        #: Retry deliveries held until the adapter says the rejected round's completion
+        #: hook returned, by that rejected round's delivery id.
+        self._fork_retries: dict[str, str] = {}
         #: Fork deliveries whose invocations ended before or after their agent id arrived.
         self._cancelled_forks: set[str] = set()
         self.invocations = turns_invocations.Invocations(
@@ -1666,26 +1669,28 @@ class Endpoint:
                 self._hand_fork_cancel(d)
 
     def fork_ended(self, delivery_id: str, answer: str | None, *,
-                   outcome: str = "answer") -> None:
+                   outcome: str = "answer", defer_retry: bool = False) -> str:
         """The fork `delivery_id` asked for answered its task: `answer` is its final text,
         None when it had none. A child fork (its delivery carries a report check) is
         checked here, before its answer is returned: a refusal goes back as the next
         round's text while tries remain; an accepted answer is placed by its invocation
-        and only then is the round let end."""
+        and only then is the round let end. Returns the decision for an adapter that
+        gates that end: `accepted`, `nothing-found`, `retry`, `failed` or `retired`.
+        With `defer_retry`, a retry is handed to the adapter only after
+        `fork_released(delivery_id)`."""
         if outcome not in OUTCOMES:
             outcome = "error"
-        retry: Handed | None = None
         settled: list[Handed] = []
         final_answer = answer
         with self._lock:
             d = self._deliveries.get(delivery_id)
             if d is None or d.spec.kind != "fork" or d.state == _DONE:
-                return
+                return "retired"
             spec = d.spec.report
             if not isinstance(spec, Mapping):
                 self._settle(d, started=Started(None) if d.started is None else None,
                              ended=Ended(None, outcome, answer=answer))
-                return
+                return "accepted"
             verdict = self._check_fork_answer(d, answer)
             if verdict == "retry":
                 agent = d.agent
@@ -1696,8 +1701,11 @@ class Endpoint:
                 retry.state = _FORKING
                 retry.handed_at = time.monotonic()
                 self._fork_chain[retry.id] = delivery_id
-                self._worker.put(self._handoff(retry, self.harness.fork))
-                return
+                if defer_retry:
+                    self._fork_retries[delivery_id] = retry.id
+                else:
+                    self._worker.put(self._handoff(retry, self.harness.fork))
+                return verdict
             # Accepted or finally failed: settle this round and every round it retried.
             chain = [d]
             seen = delivery_id
@@ -1707,7 +1715,7 @@ class Endpoint:
                 if earlier is not None:
                     chain.append(earlier)
             settled = chain
-            if verdict in ("failed", "stale"):
+            if verdict in ("failed", "retired"):
                 final_answer = None
         for handed in settled:
             with self._lock:
@@ -1716,13 +1724,23 @@ class Endpoint:
                                  started=Started(None) if handed.started is None else None,
                                  ended=Ended(None, outcome if verdict != "failed" else "error",
                                              answer=final_answer))
+        return verdict
+
+    def fork_released(self, delivery_id: str) -> None:
+        """The adapter returned the checked round's completion hook. Hand its held retry
+        over now. Safe to repeat, including after the endpoint or invocation ended."""
+        with self._lock:
+            retry_id = self._fork_retries.pop(delivery_id, None)
+            retry = self._deliveries.get(retry_id) if retry_id is not None else None
+            if retry is None or retry.state != _FORKING or self._gone is not None:
+                return
+            self._worker.put(self._handoff(retry, self.harness.fork))
 
     # -- a child fork's report check ---------------------------------------------------
 
     def _check_fork_answer(self, d: Handed, answer: str | None) -> str:
-        """Under the lock: check a child fork round's answer. Returns `passed` (placed),
-        `retry` (refused, tries remain) or `failed` (finally refused or nothing to
-        place). Places an accepted report by its invocation before returning."""
+        """Under the lock: check a child fork round's answer. Return the adapter's
+        decision and place an accepted report by its invocation before returning."""
         spec = dict(d.spec.report)  # type: ignore[arg-type]
         invocation = str(spec.get("invocation") or "")
         child = str(spec.get("child") or d.spec.name or "child")
@@ -1757,18 +1775,18 @@ class Endpoint:
             turns_report.record({"parent": self.ledger.session_id, "child": child,
                                  "invocation": invocation, "outcome": "nothing-found",
                                  "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
-            return "passed"
+            return "nothing-found"
         if not self._place_child_report(invocation, answer or "", child):
             turns_report.record({"parent": self.ledger.session_id, "child": child,
                                  "invocation": invocation, "outcome": "late",
                                  "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
-            return "stale"
+            return "retired"
         turns_report.record({"parent": self.ledger.session_id, "child": child,
                              "invocation": invocation,
                              "outcome": "nothing-found" if verdict.verdict == "nothing-found"
                              else "passed",
                              "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
-        return "passed"
+        return "nothing-found" if verdict.verdict == "nothing-found" else "accepted"
 
     def _fork_retry_text(self, d: Handed) -> str:
         reason = self._fork_reason.get(d.agent or d.id, "it did not pass")

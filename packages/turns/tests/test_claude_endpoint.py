@@ -839,6 +839,38 @@ def test_a_fork_report_for_no_open_fork_changes_nothing(claude):
     assert d.wait_ended(2).answer == "first"
 
 
+def test_a_checked_fork_decision_replays_and_retry_waits_for_hook_release(
+        claude, tmp_path):
+    ep, runner = claude()
+    spec = {"invocation": "checked-1", "child": "reviewer", "fields": ["found"],
+            "references": [], "tries": 1, "nothing_found": "NOTHING",
+            "deliver_nothing_found": False, "cwd": str(tmp_path)}
+    ep.register_child("checked-1", "reviewer", delivery="while-running", launch_s=30)
+    d = ep.fork("check it", by="launcher", name="reviewer", fresh=True, report=spec)
+    ep.invocations.launched("checked-1", d.id)
+    assert runner.next_line()["delivery"] == d.id
+    runner.report(leg.R_FORK_STARTED, delivery=d.id, agent_id="agent-1")
+    body = {"seq": 20, "kind": leg.R_FORK_DONE, "delivery": d.id,
+            "answer": "missing", "reason": "answer", "is_aborted": False}
+    first = runner.post(leg.PATH_REPORT, body)
+    assert first["fork"] == {"delivery": d.id, "decision": "retry"}
+    assert runner.no_line()
+    assert runner.post(leg.PATH_REPORT, body) == first
+    assert runner.no_line()
+    runner.report(leg.R_FORK_RELEASED, seq=21, delivery=d.id)
+    retry = runner.next_line()
+    assert retry["op"] == leg.LINE_FORK_CONTINUE
+    assert retry["agent_id"] == "agent-1" and "missing field" in retry["text"]
+    runner.report(leg.R_FORK_STARTED, seq=22, delivery=retry["delivery"],
+                  agent_id="agent-1")
+    accepted = runner.report(leg.R_FORK_DONE, seq=23, delivery=retry["delivery"],
+                             answer="found: yes", reason="answer", is_aborted=False)
+    assert accepted["fork"] == {"delivery": retry["delivery"],
+                                 "decision": "accepted"}
+    runner.report(leg.R_FORK_RELEASED, seq=24, delivery=retry["delivery"])
+    assert ep.wait(d.id, "ended", 2).answer == "found: yes"
+
+
 def test_a_fork_started_with_no_agent_id_is_a_bad_report(claude):
     ep, runner = claude()
     s = turns.find(session_id="s-1")

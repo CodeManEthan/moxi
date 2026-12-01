@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { world } from './world'
 import type { World } from './world'
-import { WARM_UP, cancelFork, checkedForkNotice, heldFork, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
+import { WARM_UP, cancelFork, checkedForkNotice, checkedForkTurn, heldFork, holdCheckedForkNotice, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
 import type { Fork, ForkEngine } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -28,6 +28,8 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     sends: [] as { to: unknown; text: string }[],
     reports: [] as Json[],
     acceptReports: Promise.resolve() as Promise<void>,
+    acknowledge: true,
+    decision: 'accepted' as 'accepted' | 'nothing-found' | 'retry' | 'failed' | 'retired',
     spawnAnswer: options.spawn ?? { model: 'm', agentId: 'f1' } as Json | 'throw',
     sendAnswer: options.send ?? { isDelivered: true } as Json | 'throw',
     /** Lets every pending step run. */
@@ -46,8 +48,10 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     },
     /** A turn.complete in the agent's loop. */
     async end(agentId: string, answer: string, reason = 'answer') {
-      noteForkEnd(s.forks, agentId, { reason, isAborted: reason === 'aborted', answer })
+      const gate = noteForkEnd(s.forks, agentId, { reason, isAborted: reason === 'aborted', answer })
+      if (gate !== undefined) void checkedForkTurn(gate, async () => undefined)
       await this.settle()
+      return gate
     },
     kinds(): string[] {
       return s.reports.map(r => String(r.kind))
@@ -72,6 +76,9 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     async report(kind, fields) {
       s.reports.push({ kind, ...fields })
       await s.acceptReports
+      return kind === 'fork.done' && s.acknowledge
+        ? { fork: { delivery: fields.delivery, decision: s.decision } }
+        : {}
     },
   }
   return Object.assign(s, {
@@ -550,6 +557,7 @@ describe('a checked child fork notice', () => {
   test('the engine notice matches even when the engine marks it meta', () => {
     const text = '<task-notification><task-id>f1</task-id><result>answer</result></task-notification>'
     expect(checkedForkNotice(text, 'task-notification', new Set(['f1']))).toBe(true)
+    expect(checkedForkNotice('<task-notification><task-id>f10</task-id><result>f1</result></task-notification>', 'task-notification', new Set(['f1']))).toBe(false)
   })
 
   test('the runner waits for the endpoint to accept the answer', async () => {
@@ -564,9 +572,59 @@ describe('a checked child fork notice', () => {
     void done.then(() => { returned = true })
     await s.settle()
     expect(returned).toBe(false)
+    expect(s.kinds().at(-1)).toBe('fork.done')
     accept()
     await done
     expect(returned).toBe(true)
+    expect(s.kinds().slice(-2)).toEqual(['fork.done', 'fork.released'])
+  })
+
+  test('a retry is released only after the rejected completion hook returns', async () => {
+    let accept = () => {}
+    const accepted = new Promise<void>(resolve => { accept = resolve })
+    const s = stand()
+    s.acceptReports = accepted
+    s.decision = 'retry'
+    const done = s.forkOpts('d5', 'fresh task', { fresh: true, dropNotice: true })
+    await s.settle()
+    await s.end('f1', 'bad answer')
+    expect(s.kinds().at(-1)).toBe('fork.done')
+    accept()
+    await done
+    expect(s.kinds().slice(-2)).toEqual(['fork.done', 'fork.released'])
+  })
+
+  test('a missing endpoint acknowledgement releases failure, never acceptance', async () => {
+    const s = stand()
+    s.acknowledge = false
+    const done = s.forkOpts('d7', 'fresh task', { fresh: true, dropNotice: true })
+    await s.settle()
+    const gate = await s.end('f1', 'answer')
+    await done
+    expect(await gate?.decision).toBe('failed')
+    expect(s.kinds().slice(-3)).toEqual(['fork.done', 'fork.released', 'fork.lost'])
+  })
+
+  test('a native notice waits for the decision, then it and a late notice are dropped', async () => {
+    let accept = () => {}
+    const accepted = new Promise<void>(resolve => { accept = resolve })
+    const s = stand({ spawn: { model: 'm', agentId: 'notice-1' } })
+    s.acceptReports = accepted
+    const done = s.forkOpts('d6', 'fresh task', { fresh: true, dropNotice: true })
+    await s.settle()
+    const gate = await s.end('notice-1', 'answer')
+    expect(gate).toBeDefined()
+    const text = '<task-notification><task-id>notice-1</task-id><result>answer</result></task-notification>'
+    expect(checkedForkNotice(text, 'task-notification')).toBe(true)
+    let noticeReturned = false
+    const notice = holdCheckedForkNotice(text, 'task-notification')
+    void notice.then(() => { noticeReturned = true })
+    await s.settle()
+    expect(noticeReturned).toBe(false)
+    accept()
+    expect(await notice).toBe(true)
+    await done
+    expect(await holdCheckedForkNotice(text, 'task-notification')).toBe(true)
   })
 
   test('an ended invocation stops its running fork and releases its waiter', async () => {
@@ -576,12 +634,18 @@ describe('a checked child fork notice', () => {
       clock: { after: () => ({ cancel() {} }) },
       tool: { call: async (e: Json) => { calls.push(String(e.task_id)); return { isError: false } } },
     } as E
-    const forks = new Map<string, Fork>([[
-      'f1', { delivery: 'd1', ends: [], wake: () => { woke = true } },
-    ]])
+    const fork: Fork = {
+      delivery: 'd1', ends: [], wake: () => { woke = true },
+      dropNotice: true, checking: true,
+    }
+    const forks = new Map<string, Fork>([['f1', fork]])
+    const gate = noteForkEnd(forks, 'f1', {
+      reason: 'answer', isAborted: false, answer: 'answer',
+    })
     await cancelFork($, forks, 'f1')
     expect(calls).toEqual(['f1'])
     expect(woke).toBe(true)
     expect(forks.get('f1')?.cancelled).toBe('the invocation ended')
+    expect(await gate?.decision).toBe('failed')
   })
 })

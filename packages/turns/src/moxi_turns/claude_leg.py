@@ -26,7 +26,7 @@ The first line, always first, before the runner sends anything:
 
 A guards-only endpoint (`--guards-only`, a session nobody attends) sends only
 
-    {"op": "hello", "leg": 5, "mod_sock": "<absolute path>", "endpoint_version": "…",
+    {"op": "hello", "leg": 6, "mod_sock": "<absolute path>", "endpoint_version": "…",
      "pid": <endpoint pid>, "guards": [<entry>, ...], "guards_ok": bool,
      "stand_in": ["<fact>", ...]}
 
@@ -179,9 +179,11 @@ Then, in any order:
         the call step and the ask step, and the runner makes no after-tool ask for it. A call
         counts as the runner's own, judged by no guard, only when it carries no
         `agentId` at all; a call with an id the runner does not hold is judged and asked
-        after as any other. For a checked child fork, the runner waits for `fork.done` to
-        land at the endpoint before its line completes and drops the engine's matching
-        task notice, so the endpoint places the accepted answer once.
+        after as any other. For a checked child fork, its `turn.complete` hook waits for
+        `fork.done` to return the endpoint's decision. The runner returns that hook, then
+        reports `fork.released`; only then may a retry start. It drops the engine notice
+        with the exact task id, including a late notice, so only endpoint placement
+        supplies report text.
 
 Requests (runner and gate to endpoint, `POST` on `mod.sock`)
 ------------------------------------------------------------
@@ -225,7 +227,13 @@ own count from 1 for this load, and `kind`:
                                                     the fork's task round completed:
                                                     `answer` is its final text, `reason`
                                                     and `is_aborted` the round's
-                                                    `turn.complete`'s
+                                                    `turn.complete`'s. For a checked fork
+                                                    the response is `{fork: {delivery,
+                                                    decision}}`; decision is `accepted`,
+                                                    `nothing-found`, `retry`, `failed` or
+                                                    `retired`
+    fork.released  {delivery}                       the checked round's completion hook
+                                                    returned; an arranged retry may start
     fork.lost      {delivery, reason}               the fork never answered its task:
                                                     `reason` starts `denied` (the spawn
                                                     was refused) or `gone`
@@ -237,10 +245,12 @@ own count from 1 for this load, and `kind`:
                                                     why}], complete}`, sent once the
                                                     stop is done
 
-Reports are keyed by their window's delivery: an end for a window that is not the open
-one is logged and changes nothing. A `fork.*` report names a delivery handed to the
-runner on a `fork` or `fork.continue` line; one naming any other delivery, or one already settled, is
-logged and changes nothing. The bound is a report, not a close: the endpoint fails
+The endpoint caches report responses by `seq`; a resend gets the same decision without
+checking or placing the answer twice. Reports are keyed by their window's delivery: an
+end for a window that is not the open one is logged and changes nothing. A `fork.*`
+report names a delivery handed to the runner on a `fork` or `fork.continue` line; one
+naming any other delivery, or one already settled, is logged and changes nothing. The
+bound is a report, not a close: the endpoint fails
 the open window by it only while its prompt is not admitted (entry, below).
 
 A report is applied once, in `seq` order. One whose `seq` the endpoint has already
@@ -352,7 +362,7 @@ from . import hooktimes
 log = logging.getLogger("moxi.turns.claude")
 
 #: This leg's version.
-LEG = 5
+LEG = 6
 
 #: Whether the runner stops a `clear`'s shells after the clear. Claude Code may no longer
 #: find a task through `TaskStop` once `/clear` has run; until a live session shows it
@@ -391,10 +401,11 @@ R_SESSION, R_TURN_START, R_TURN_COMPLETE = "session", "turn.start", "turn.comple
 R_SUBMIT_CLOSE, R_SUBMIT_BOUND = "submit.close", "submit.bound"
 R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD = "append.done", "append.failed", "append.held"
 R_COMMAND_DONE = "command.done"
-R_FORK_STARTED, R_FORK_DONE, R_FORK_LOST = "fork.started", "fork.done", "fork.lost"
+R_FORK_STARTED, R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST = (
+    "fork.started", "fork.done", "fork.released", "fork.lost")
 REPORTS = (R_SESSION, R_TURN_START, R_TURN_COMPLETE, R_SUBMIT_CLOSE, R_SUBMIT_BOUND,
            R_APPEND_DONE, R_APPEND_FAILED, R_APPEND_HELD, R_COMMAND_DONE, R_FORK_STARTED,
-           R_FORK_DONE, R_FORK_LOST)
+           R_FORK_DONE, R_FORK_RELEASED, R_FORK_LOST)
 
 #: A submit window's ends: the three of every submit, and a held steer's `carried`.
 END_RESOLVE, END_DROP, END_FAIL, END_CARRIED = "resolve", "drop", "fail", "carried"
@@ -569,6 +580,6 @@ __all__ = ["LEG", "STOP_AFTER_CLEAR", "NOT_STOPPED_AFTER_CLEAR", "LINE_HELLO", "
            "PATH_GATE_ENTRY", "PATH_GATE_COMMAND", "PATH_HOOK_TIMES", "PATHS", "R_SESSION",
            "R_TURN_START", "R_TURN_COMPLETE", "R_SUBMIT_CLOSE", "R_SUBMIT_BOUND", "R_APPEND_DONE",
            "R_APPEND_FAILED", "R_APPEND_HELD",
-           "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
+           "R_COMMAND_DONE", "R_FORK_STARTED", "R_FORK_DONE", "R_FORK_RELEASED", "R_FORK_LOST", "REPORTS", "END_RESOLVE", "END_DROP", "END_FAIL", "END_CARRIED", "ENDS",
            "GATE_CODES", "NONCE_LINE", "LATE", "MAX_BODY",
            "BadRequest", "LineWriter", "LegServer"]

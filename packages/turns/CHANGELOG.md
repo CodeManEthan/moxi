@@ -10,9 +10,10 @@
 - The fork request takes a `name` and a fresh start (`Session.fork(name=, fresh=,
   report=)`): the runner labels the agent with the name and spawns a general
   subagent for a fresh child, drops the engine's notice of a checked child fork's
-  round, and a child fork's round answer is checked at its end before it is
-  returned, a refusal going back as the next round's text. A nothing-found answer
-  with delivery on travels on every route.
+  round, and holds that round's completion until the endpoint explicitly accepts,
+  retries, or retires its answer. A refusal goes back only after the held completion
+  hook returns. Duplicate reports replay the same decision without placing the answer
+  twice. A nothing-found answer with delivery on travels on every route.
 - A prompt listener row may ask for the session's recent turns (`recent_turns`
   option); on Claude Code the runner reads them from the session's messages.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
@@ -201,7 +202,7 @@
 - The endpoint's first line and each `guards` line carry `guards_ok`, whether turns'
   config read, and `stand_in`, the facts whose stand-ins the runner applies. An
   `/ask/guard` call may carry `transcript_path` at either step.
-- The Claude Code runner (0.3.6) guards headless runs (`claude -p`, scheduled jobs, SDK
+- The Claude Code runner (0.3.7) guards headless runs (`claude -p`, scheduled jobs, SDK
   runs): it spawns the endpoint with `--guards-only`, reads the record, and judges tool
   calls and permission asks by the table as in an interactive session; turn reports,
   Stop, ready, after-tool and usage still pass with no trip. A call the pre-table rule

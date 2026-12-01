@@ -262,11 +262,11 @@ def test_setup_refreshes_a_user_cache_holding_the_previous_runner_version(
     placed = claude_setup.placed_root()
     manifest = placed / "moxi-turns" / ".claude-plugin" / "plugin.json"
     data = json.loads(manifest.read_text())
-    manifest.write_text(json.dumps({**data, "version": "0.3.6"}))
+    manifest.write_text(json.dumps({**data, "version": "0.3.7"}))
     (fake_claude / "markets.json").write_text(json.dumps(
         [{"name": "moxi-turns", "source": "directory", "path": str(placed)}]))
     (fake_claude / "plugins.json").write_text(json.dumps([
-        {"id": "moxi-turns@moxi-turns", "scope": "user", "version": "0.3.5"},
+        {"id": "moxi-turns@moxi-turns", "scope": "user", "version": "0.3.6"},
         {"id": "moxi-turns-gate@moxi-turns", "scope": "user", "version": "0.1.0"},
     ]))
     (fake_claude / "log").unlink()
@@ -274,7 +274,7 @@ def test_setup_refreshes_a_user_cache_holding_the_previous_runner_version(
     lines = claude_setup.install_plugins()
     calls = [line for line in _log(fake_claude) if "--json" not in line]
     assert calls == ["plugin update moxi-turns@moxi-turns --scope user"]
-    assert any("from 0.3.5 to 0.3.6" in line for line in lines)
+    assert any("from 0.3.6 to 0.3.7" in line for line in lines)
 
 
 SKIPPED_LINE = ("turns: Claude Code not found; skipped its plugin. Run moxi install turns "

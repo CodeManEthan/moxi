@@ -130,7 +130,7 @@ def test_a_subagent_answer_is_checked_and_placed(parent):
     d = _fork(ep, harness)
     assert harness.forked[0].name == "sub"
     ep.fork_started(d.id, "a1")
-    ep.fork_ended(d.id, "found: the thing")
+    assert ep.fork_ended(d.id, "found: the thing") == "accepted"
     assert ep.wait(d.id, "ended", 5).answer == "found: the thing"
     assert ep.invocations.state("s1")["end"] == "passed"
 
@@ -139,12 +139,12 @@ def test_a_refused_subagent_answer_goes_back_as_the_next_round(parent):
     ep, harness = parent, parent.harness
     d = _fork(ep, harness)
     ep.fork_started(d.id, "a1")
-    ep.fork_ended(d.id, "no field here")
+    assert ep.fork_ended(d.id, "no field here") == "retry"
     assert ep.wait(d.id, "ended", 0) is None
     _wait_forked(harness, 2)
     assert "missing field" in harness.forked[1].text
     ep.fork_started(harness.forked[1].id, "a1")
-    ep.fork_ended(harness.forked[1].id, "found: fixed")
+    assert ep.fork_ended(harness.forked[1].id, "found: fixed") == "accepted"
     assert ep.wait(d.id, "ended", 5).answer == "found: fixed"
     assert ep.invocations.state("s1")["end"] == "passed"
 
@@ -159,7 +159,7 @@ def test_a_superseded_subagent_answer_goes_nowhere(parent):
     while not harness.cancelled_forks and time.monotonic() < deadline:
         time.sleep(0.01)
     assert harness.cancelled_forks[0].agent_id == "a1"
-    ep.fork_ended(d.id, "found: stale")
+    assert ep.fork_ended(d.id, "found: stale") == "retired"
     assert ep.wait(d.id, "ended", 5).answer is None
     assert not harness.submitted and not harness.appended
 
@@ -181,7 +181,7 @@ def test_an_unknown_subagent_answer_goes_nowhere(parent):
     d = ep.fork("do it", by="launcher", name="sub", report=spec)
     _wait_forked(harness)
     ep.fork_started(d.id, "a1")
-    ep.fork_ended(d.id, "found: unasked")
+    assert ep.fork_ended(d.id, "found: unasked") == "retired"
     assert ep.wait(d.id, "ended", 5).answer is None
     assert not harness.submitted and not harness.appended
 
@@ -207,7 +207,7 @@ def test_a_subagent_nothing_found_with_delivery_off_is_only_logged(parent):
     ep, harness = parent, parent.harness
     d = _fork(ep, harness)
     ep.fork_started(d.id, "a1")
-    ep.fork_ended(d.id, "NOTHING")
+    assert ep.fork_ended(d.id, "NOTHING") == "nothing-found"
     assert ep.invocations.state("s1")["end"] == "nothing-found"
 
 
@@ -216,7 +216,7 @@ def test_a_subagent_nothing_found_with_delivery_on_travels(parent):
     spec = {**SPEC, "invocation": "s2", "deliver_nothing_found": True}
     d = _fork(ep, harness, spec)
     ep.fork_started(d.id, "a1")
-    ep.fork_ended(d.id, "NOTHING")
+    assert ep.fork_ended(d.id, "NOTHING") == "nothing-found"
     assert ep.invocations.state("s2")["end"] == "passed"
 
 

@@ -17,7 +17,7 @@
 // endpoint's half, moxi_turns.claude_leg, states it in full; the runner's part:
 //
 // Endpoint to runner: one JSON object per line on the child's stdout, by `op`:
-//   hello    {op, leg: 5, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
+//   hello    {op, leg: 6, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
 //            endpoint_version, pid, stop_after_clear, guards, guards_ok, stand_in,
 //            after_tool_wait_ms, floors}
 //            the first line. Before it the runner sends nothing, and it sends nothing to an
@@ -72,7 +72,9 @@
 //              fork.started   {delivery, agent_id}  the fork's spawn resolved, or a
 //                             further round's text was delivered
 //              fork.done      {delivery, answer, reason, is_aborted}  its task round's
-//                             turn.complete; a checked fork waits for this report to land
+//                             turn.complete; a checked fork waits for the returned
+//                             endpoint decision
+//              fork.released  {delivery}  the checked completion hook returned
 //              fork.lost      {delivery, reason}  reason starts `denied` or `gone`
 //   /ask/context {event: ready|prompt, source, session_id}  -> {context: string | null}
 //                a ready adds `transcript_path` (the hook input's); a prompt adds `text` (the
@@ -413,7 +415,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.6'
+const MOD_VERSION = '0.3.7'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -429,7 +431,7 @@ const SEND_RETRY_MS = 100
 const QUEUE_MAX = 1000
 const GATE_DROP = /^moxi-turns-gate: .*\(([a-z-]+)\)$/
 const NONCE_LINE = 'moxi-turns-window: '
-const LEG = 5
+const LEG = 6
 const PLUGIN = 'moxi-turns'
 /** A fork's first round: one word, then its task comes as the first resumed round. */
 export const WARM_UP = 'Answer with only the word READY. Your real task comes in the next message.'
@@ -498,7 +500,7 @@ const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
 type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number }
 type Json = Record<string, unknown>
-type Report = { kind: string; fields: Json; seq: number; landed: Promise<void>; land: () => void }
+type Report = { kind: string; fields: Json; seq: number; landed: Promise<Json | undefined>; land: (answer?: Json) => void }
 /** One entry of the guard table, ready to match. */
 export type Guard = {
   id: string
@@ -541,12 +543,19 @@ export type NoteStands = 'held' | 'carried' | 'gone'
 export type Steer = { delivery: string; text: string }
 
 /** A turn.complete of a held fork. */
-type ForkEnd = { reason: unknown; isAborted: boolean; answer: unknown }
+export type ForkDecision = 'accepted' | 'nothing-found' | 'retry' | 'failed' | 'retired'
+export type ForkGate = {
+  decision: Promise<ForkDecision>
+  decide: (decision: ForkDecision) => void
+  released: Promise<void>
+  release: () => void
+}
+type ForkEnd = { reason: unknown; isAborted: boolean; answer: unknown; gate?: ForkGate }
 /** A fork the runner holds: its delivery, the ends it has not taken yet, and its waiter.
  *  `lapsed`: its round's bound ended it, and the fork's own turn.complete lets it go.
  *  `dropNotice`: the engine's notice of its finished round is dropped, so the agent
  *  reads its answer once, through the endpoint that checked it. */
-export type Fork = { delivery: string; ends: ForkEnd[]; wake: (() => void) | null; lapsed?: boolean; cancelled?: string; dropNotice?: boolean }
+export type Fork = { delivery: string; ends: ForkEnd[]; wake: (() => void) | null; lapsed?: boolean; cancelled?: string; dropNotice?: boolean; checking?: boolean; gate?: ForkGate }
 
 /** What a SessionStart's ready ask carries from its hook input. */
 type ReadyFacts = { source: unknown; session_id: unknown; transcript_path: unknown }
@@ -622,12 +631,31 @@ const held = new Map<string, Fork>()
 /** The agent ids whose engine notice of a finished round the runner drops: a checked
  *  child fork's, whose answer the endpoint places itself. */
 const dropNoticeAgents = new Set<string>()
+/** The latest checked decision for each child id. A late native notice waits on it and
+ *  is then dropped; settled promises are tombstones after the round leaves `held`. */
+const noticeDecisions = new Map<string, Promise<ForkDecision>>()
 
-/** Whether one prompt is the engine notice for a checked fork. Meta notices count. */
+/** The exact task id in one engine task notice, or null. Meta notices count. */
+export function checkedForkNoticeId(text: unknown, kind: unknown): string | null {
+  if (kind !== 'task-notification' || typeof text !== 'string') return null
+  const id = /<task-id>\s*([^<]+?)\s*<\/task-id>/.exec(text)?.[1]?.trim()
+  return id === undefined || id === '' ? null : id
+}
+
+/** Whether one prompt is the engine notice for a checked fork. */
 export function checkedForkNotice(text: unknown, kind: unknown,
   agents: ReadonlySet<string> = dropNoticeAgents): boolean {
-  return kind === 'task-notification' && typeof text === 'string'
-    && [...agents].some(id => text.includes(id))
+  const id = checkedForkNoticeId(text, kind)
+  return id !== null && agents.has(id)
+}
+
+/** Wait for the checked decision behind an engine notice. True means the caller drops
+ *  the notice; the resolved decision stays as the late-notice tombstone. */
+export async function holdCheckedForkNotice(text: unknown, kind: unknown): Promise<boolean> {
+  const id = checkedForkNoticeId(text, kind)
+  if (id === null || !dropNoticeAgents.has(id)) return false
+  await noticeDecisions.get(id)
+  return true
 }
 
 const log = ($: Dollar, text: string): void => {
@@ -699,13 +727,13 @@ function timeHook($: Dollar, event: string, w: Watch): void {
 
 // -- the report queue -------------------------------------------------------------------
 
-function report($: Dollar, kind: string, fields: Json): Promise<void> {
-  let land: () => void = () => {}
-  const landed = new Promise<void>(resolve => { land = resolve })
-  if (ended) return Promise.resolve()
+function report($: Dollar, kind: string, fields: Json): Promise<Json | undefined> {
+  let land: (answer?: Json) => void = () => {}
+  const landed = new Promise<Json | undefined>(resolve => { land = resolve })
+  if (ended) return Promise.resolve(undefined)
   if (queue.length >= QUEUE_MAX) {
     log($, `report queue full; ${kind} dropped`)
-    return Promise.resolve()
+    return Promise.resolve(undefined)
   }
   queue.push({ kind, fields, seq: 0, landed, land })
   void pump($)
@@ -731,9 +759,10 @@ async function pump($: Dollar): Promise<void> {
         seq += 1
         item.seq = seq
       }
+      let answer: Json | undefined
       for (;;) {
         try {
-          await post($, hello.sock, '/report', { seq: item.seq, kind: item.kind, ...item.fields })
+          answer = await post($, hello.sock, '/report', { seq: item.seq, kind: item.kind, ...item.fields })
           break
         } catch (err) {
           tries += 1
@@ -746,7 +775,7 @@ async function pump($: Dollar): Promise<void> {
         }
       }
       queue.shift()
-      item.land()
+      item.land(answer)
     }
   } finally {
     sending = false
@@ -755,7 +784,7 @@ async function pump($: Dollar): Promise<void> {
 }
 
 function dropQueue(): void {
-  for (const item of queue) item.land()
+  for (const item of queue) item.land(undefined)
   queue = []
 }
 
@@ -1077,7 +1106,39 @@ export type ForkEngine = {
   spawn: (args: { subagentType: string; prompt: string; description: string }) => Promise<{ agentId?: string; deny?: string }>
   send: (args: { to: { agentId: string }; text: string }) => Promise<{ isDelivered: boolean; reason?: string }>
   after: (ms: number, then: () => void) => { cancel: () => void }
-  report: (kind: 'fork.started' | 'fork.done' | 'fork.lost', fields: Json) => Promise<void>
+  report: (kind: 'fork.started' | 'fork.done' | 'fork.released' | 'fork.lost', fields: Json) => Promise<Json | undefined>
+}
+
+function newForkGate(): ForkGate {
+  let decide: (decision: ForkDecision) => void = () => {}
+  let release: () => void = () => {}
+  return {
+    decision: new Promise(resolve => { decide = resolve }),
+    decide,
+    released: new Promise(resolve => { release = resolve }),
+    release,
+  }
+}
+
+function decisionOf(answer: Json | undefined, delivery: string): ForkDecision | undefined {
+  const fork = answer?.fork
+  if (fork === null || typeof fork !== 'object' || Array.isArray(fork)) return undefined
+  const fields = fork as Json
+  if (fields.delivery !== delivery) return undefined
+  const decision = fields.decision
+  return decision === 'accepted' || decision === 'nothing-found' || decision === 'retry'
+    || decision === 'failed' || decision === 'retired' ? decision : undefined
+}
+
+/** Hold a checked child completion behind its endpoint decision, then mark the engine
+ *  hook released after the hook below has returned. */
+export async function checkedForkTurn<T>(gate: ForkGate, next: () => Promise<T>): Promise<T> {
+  await gate.decision
+  try {
+    return await next()
+  } finally {
+    gate.release()
+  }
 }
 
 /** The fork's next turn.complete, or undefined when none comes within `ms`. */
@@ -1096,15 +1157,21 @@ async function forkEnd(engine: ForkEngine, f: Fork, ms: number): Promise<ForkEnd
 
 /** A turn.complete in an agent's loop: a held fork's waiter takes it. One that ends a
  *  round its bound already ended lets the fork's id go, and nothing more. */
-export function noteForkEnd(forks: Map<string, Fork>, agentId: unknown, e: { reason: unknown; isAborted: unknown; answer: unknown }): void {
+export function noteForkEnd(forks: Map<string, Fork>, agentId: unknown, e: { reason: unknown; isAborted: unknown; answer: unknown }): ForkGate | undefined {
   const f = typeof agentId === 'string' ? forks.get(agentId) : undefined
-  if (f === undefined) return
+  if (f === undefined) return undefined
   if (f.lapsed === true) {
     forks.delete(agentId as string)
-    return
+    return undefined
   }
-  f.ends.push({ reason: e.reason, isAborted: e.isAborted === true, answer: e.answer })
+  const gate = f.dropNotice === true && f.checking === true ? newForkGate() : undefined
+  if (gate !== undefined && typeof agentId === 'string') {
+    f.gate = gate
+    noticeDecisions.set(agentId, gate.decision)
+  }
+  f.ends.push({ reason: e.reason, isAborted: e.isAborted === true, answer: e.answer, ...(gate === undefined ? {} : { gate }) })
   f.wake?.()
+  return gate
 }
 
 /** Stop a fork whose invocation ended, and release the round waiting on its answer. */
@@ -1112,6 +1179,7 @@ export async function cancelFork($: Dollar, forks: Map<string, Fork>, agentId: s
   const f = forks.get(agentId)
   if (f === undefined) return
   f.cancelled = 'the invocation ended'
+  f.gate?.decide('failed')
   f.wake?.()
   const deadline = after<undefined>($, SHELL_STOP_MS) as Promise<undefined>
   const result = await stopOne($, agentId, deadline)
@@ -1141,7 +1209,7 @@ export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, deli
     return lostBefore(`denied: the spawn failed: ${String(err)}`)
   }
   if (typeof agentId !== 'string' || agentId === '') return lostBefore('denied: the spawn named no agent')
-  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true }
+  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true, checking: opts.fresh === true }
   forks.set(agentId, f)
   if (f.dropNotice === true) dropNoticeAgents.add(agentId)
   void engine.report('fork.started', { delivery, agent_id: agentId })
@@ -1151,13 +1219,13 @@ export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, deli
       if (f.cancelled !== undefined) return forkLost(engine, forks, agentId, f, f.cancelled)
       return lapse(engine, f, `the fork did not answer within ${roundMs / 1000} s`)
     }
-    if (forks.get(agentId) === f) forks.delete(agentId)
-    await engine.report('fork.done', { delivery: f.delivery, answer: typeof end.answer === 'string' ? end.answer : null, reason: end.reason, is_aborted: end.isAborted })
+    await finishForkRound(engine, forks, agentId, f, end)
     return
   }
   const warm = await forkEnd(engine, f, WARM_UP_WAIT_MS)
   if (warm === undefined) return lapse(engine, f, `the warm-up did not complete within ${WARM_UP_WAIT_MS / 1000} s`)
   if (warm.reason !== 'answer' || warm.isAborted) return forkLost(engine, forks, agentId, f, `the warm-up ended ${warm.isAborted ? 'aborted' : String(warm.reason)}`)
+  f.checking = true
   await round(engine, forks, agentId, f, text, false, roundMs)
 }
 
@@ -1168,7 +1236,7 @@ export async function runRound(engine: ForkEngine, forks: Map<string, Fork>, del
     await engine.report('fork.lost', { delivery, reason: 'denied: a round of the fork is still open' })
     return
   }
-  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true || dropNoticeAgents.has(agentId) }
+  const f: Fork = { delivery, ends: [], wake: null, dropNotice: opts.dropNotice === true || dropNoticeAgents.has(agentId), checking: true }
   forks.set(agentId, f)
   if (f.dropNotice === true) dropNoticeAgents.add(agentId)
   await round(engine, forks, agentId, f, text, true, roundMs)
@@ -1177,6 +1245,7 @@ export async function runRound(engine: ForkEngine, forks: Map<string, Fork>, del
 /** The fork's delivery settles lost, gone, with no turn of it running: the runner lets go
  *  of its id. */
 function forkLost(engine: ForkEngine, forks: Map<string, Fork>, agentId: string, f: Fork, why: string): void {
+  f.gate?.decide('failed')
   if (forks.get(agentId) === f) forks.delete(agentId)
   void engine.report('fork.lost', { delivery: f.delivery, reason: `gone: ${why}` })
 }
@@ -1186,6 +1255,7 @@ function forkLost(engine: ForkEngine, forks: Map<string, Fork>, agentId: string,
  *  which reports nothing further. */
 function lapse(engine: ForkEngine, f: Fork, why: string): void {
   f.lapsed = true
+  f.gate?.decide('failed')
   void engine.report('fork.lost', { delivery: f.delivery, reason: `gone: ${why}` })
 }
 
@@ -1206,8 +1276,27 @@ async function round(engine: ForkEngine, forks: Map<string, Fork>, agentId: stri
     if (f.cancelled !== undefined) return forkLost(engine, forks, agentId, f, f.cancelled)
     return lapse(engine, f, `the fork did not answer within ${ms / 1000} s`)
   }
+  await finishForkRound(engine, forks, agentId, f, end)
+}
+
+/** Report one completed round. A checked round releases its engine hook only after the
+ *  endpoint's explicit decision, then tells the endpoint that a retry may start. */
+async function finishForkRound(engine: ForkEngine, forks: Map<string, Fork>, agentId: string, f: Fork, end: ForkEnd): Promise<void> {
+  const fields = { delivery: f.delivery, answer: typeof end.answer === 'string' ? end.answer : null, reason: end.reason, is_aborted: end.isAborted }
+  if (f.dropNotice !== true) {
+    if (forks.get(agentId) === f) forks.delete(agentId)
+    await engine.report('fork.done', fields)
+    return
+  }
+  const answer = await engine.report('fork.done', fields)
+  const decision = decisionOf(answer, f.delivery)
+  end.gate?.decide(decision ?? 'failed')
+  if (end.gate !== undefined) await end.gate.released
   if (forks.get(agentId) === f) forks.delete(agentId)
-  await engine.report('fork.done', { delivery: f.delivery, answer: typeof end.answer === 'string' ? end.answer : null, reason: end.reason, is_aborted: end.isAborted })
+  await engine.report('fork.released', { delivery: f.delivery })
+  if (decision === undefined) {
+    await engine.report('fork.lost', { delivery: f.delivery, reason: 'gone: the endpoint did not acknowledge the checked answer' })
+  }
 }
 
 /** The runner's own fork engine: `$`'s spawn, send and clock, and the report queue. */
@@ -1473,6 +1562,7 @@ function endpointEnded($: Dollar, why: string): void {
   if (ended) return
   ended = true
   log($, `the endpoint ended: ${why}`)
+  for (const f of held.values()) f.gate?.decide('failed')
   dropQueue()
   if (win !== null) {
     const w = win
@@ -2260,8 +2350,12 @@ export const register: Register = on => {
     const hook = watch()
     try {
       if (e.agentId === undefined && e.isAborted) dropMainLoopCalls()
-      if (e.agentId !== undefined) noteForkEnd(held, e.agentId, e)
-      if (e.agentId !== undefined || headless === true || ended) return behind(hook, performance.now(), await next(e))
+      const gate = e.agentId === undefined ? undefined : noteForkEnd(held, e.agentId, e)
+      if (e.agentId !== undefined) {
+        if (gate !== undefined) return behind(hook, performance.now(), await checkedForkTurn(gate, () => next(e)))
+        return behind(hook, performance.now(), await next(e))
+      }
+      if (headless === true || ended) return behind(hook, performance.now(), await next(e))
       turnOpen = null
       const mine = steers
       steers = []
@@ -2330,7 +2424,7 @@ export const register: Register = on => {
     const hook = watch()
     try {
       const kind = (e.origin as { kind?: unknown } | undefined)?.kind
-      if (checkedForkNotice(e.text, kind)) {
+      if (await holdCheckedForkNotice(e.text, kind)) {
         log($, 'the notice of a checked child fork is dropped: its report is placed by the endpoint')
         return { drop: 'moxi-turns: a checked child fork notice' }
       }
