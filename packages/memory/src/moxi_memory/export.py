@@ -186,11 +186,15 @@ def _inside(path: str, root: str) -> bool:
 
 def _own_checkout(out_dir: str, root: str) -> bool:
     """Whether export folder `out_dir` is project root `root`, holds it, or is in a linked
-    worktree of the root's repo, where a commit would go to the project's own repo."""
+    worktree of the root's repo at a place that is in the root or holds it, where a commit
+    would go to the project's own repo."""
     if _inside(root, out_dir):
         return True
     main_place = labels.main_tree_cwd(out_dir)
-    return main_place is not None and _inside(_real(main_place), root)
+    if main_place is None:
+        return False
+    main_place = _real(main_place)
+    return _inside(main_place, root) or _inside(root, main_place)
 
 
 def _place(row: table.Row | None) -> str | None:

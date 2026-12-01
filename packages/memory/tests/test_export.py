@@ -282,6 +282,26 @@ def test_an_export_into_the_projects_own_checkout_is_refused(world):
     assert not (world["wt"] / export.MANIFEST).exists()
 
 
+def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder(
+        tmp_path):
+    import subprocess
+
+    mono = tmp_path / "mono"
+    subprocess.run(["git", "init", "-q", str(mono)], check=True)
+    subprocess.run(["git", "-C", str(mono), "-c", "user.name=t", "-c",
+                    "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"],
+                   check=True)
+    tree = tmp_path / "mono-wt"
+    subprocess.run(["git", "-C", str(mono), "worktree", "add", "-q", str(tree)], check=True)
+    (mono / "api").mkdir()
+    session(mono / "api", "work")
+    run()
+    for push in (True, False):
+        done = export.export(mono / "api", to=tree, push=push)
+        assert not done.ok and "own checkout" in done.refused, push
+    assert not (tree / export.MANIFEST).exists() and not (tree / "sessions").exists()
+
+
 def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_main(
         tmp_path):
     import subprocess
