@@ -331,8 +331,9 @@ def test_an_unsafe_session_id_uses_turns_hashed_file_name(turns_env, tmp_path):
 
 
 @needs_node
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
 def test_the_stamped_sweep_removes_the_least_recently_written_sessions(turns_env,
-                                                                        tmp_path):
+                                                                        tmp_path, shape):
     results_dir = hookresults.harness_dir("opencode")
     results_dir.mkdir(parents=True)
     paths = [results_dir / name for name in
@@ -342,7 +343,7 @@ def test_the_stamped_sweep_removes_the_least_recently_written_sessions(turns_env
         os.utime(path, (100 + number, 100 + number))
     settings = {"guards_seen": str(seen.record_path()), "hook_results": str(results_dir)}
     run_plugin(tmp_path, [], ping=False, settings=settings,
-               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep")
+               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep", shape=shape)
     assert not paths[0].exists() and not paths[1].exists()
     assert paths[2].exists() and paths[3].exists()
     stamp = results_dir / hookresults.SWEEP_FILE
@@ -352,12 +353,13 @@ def test_the_stamped_sweep_removes_the_least_recently_written_sessions(turns_env
     later.write_bytes(b"x" * 70)
     os.utime(later, (50, 50))
     run_plugin(tmp_path, [], ping=False, settings=settings,
-               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep")
+               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep", shape=shape)
     assert later.exists(), "the fresh stamp should hold the second sweep"
 
 
 @needs_node
-def test_a_leftover_sweep_lock_does_not_stop_later_sweeps(turns_env, tmp_path):
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
+def test_a_leftover_sweep_lock_does_not_stop_later_sweeps(turns_env, tmp_path, shape):
     results_dir = hookresults.harness_dir("opencode")
     results_dir.mkdir(parents=True)
     paths = [results_dir / name for name in ("old.jsonl", "middle.jsonl", "new.jsonl")]
@@ -369,14 +371,15 @@ def test_a_leftover_sweep_lock_does_not_stop_later_sweeps(turns_env, tmp_path):
     os.utime(lock, (100, 100))
     settings = {"guards_seen": str(seen.record_path()), "hook_results": str(results_dir)}
     run_plugin(tmp_path, [], ping=False, settings=settings,
-               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep")
+               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep", shape=shape)
     kept = sum(path.stat().st_size for path in paths if path.exists())
     assert kept <= 160
     assert (results_dir / hookresults.SWEEP_FILE).is_file()
 
 
 @needs_node
-def test_a_sweep_lock_left_by_a_dead_process_is_taken_over(turns_env, tmp_path):
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
+def test_a_sweep_lock_left_by_a_dead_process_is_taken_over(turns_env, tmp_path, shape):
     results_dir = hookresults.harness_dir("opencode")
     results_dir.mkdir(parents=True)
     paths = [results_dir / name for name in ("old.jsonl", "middle.jsonl", "new.jsonl")]
@@ -387,7 +390,7 @@ def test_a_sweep_lock_left_by_a_dead_process_is_taken_over(turns_env, tmp_path):
     lock.write_text("999999999\n")
     settings = {"guards_seen": str(seen.record_path()), "hook_results": str(results_dir)}
     run_plugin(tmp_path, [], ping=False, settings=settings,
-               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep")
+               constants={"HARNESS_MAX_BYTES": "160"}, mode="wait-sweep", shape=shape)
     kept = sum(path.stat().st_size for path in paths if path.exists())
     assert kept <= 160
     assert (results_dir / hookresults.SWEEP_FILE).is_file()
