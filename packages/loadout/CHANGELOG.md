@@ -2,6 +2,12 @@
 
 ## 0.1.6 (unreleased)
 
+- Three doctor rows that are `off` because a module is not installed now say which in
+  a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing
+  projects), `git hook` while repo is absent (needing repo), and `module <name>` for an
+  adopted skill whose module is not installed (needing that module; one installed but
+  broken needs none). Their words are unchanged. loadout needs moxi 0.1.10 or later.
+
 - Lines and the page name harnesses from the core harness table, including names added
   or changed in Moxi's settings.
 - The page declares its harness names as a table whose keys are data, so the `ui`

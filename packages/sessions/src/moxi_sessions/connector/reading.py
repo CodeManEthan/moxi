@@ -45,15 +45,17 @@ on one line before the path cut (`Clean.line`). A line joined from pieces of the
 line only puts its time and a fixed label (`You`, `Call`, a kind) before its text. The
 secret-path test reads the raw input.
 
-The answer holds at most `ANSWER_MAX_CHARS` characters of text: the oldest turns go
-first, then the turns after the one that holds `around`, so that turn (or the last turn)
-always stays; inside that one turn, the rows farthest from the one nearest `around` (or
-from its last row) go first. `earlier` and `later` say turns or rows were left out on
-either side.
+The whole answer, its text part and its structured value as JSON together, holds at most
+`ANSWER_MAX_CHARS` characters: the oldest turns go first, whichever side of `around`
+they lie, and the turn that holds `around` (or the last turn) always stays; once it is
+the only turn left, its rows farthest from the one nearest `around` (or from its last
+row) go first. `earlier` and `later` say turns or rows were left out on either side, and
+each row names its turn, so a turn left out after `around`'s shows as a gap.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -190,6 +192,12 @@ READ_OUTPUT = {
 }
 
 
+def _json_chars(value: Any) -> int:
+    """How many characters `value` takes as the JSON the host sends: compact, and with
+    each character as itself."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
 def _render_row(row: Mapping[str, Any]) -> str:
     stamp = f"[{row['at_shown'] or '(no time)'}]"
     kind = row["kind"]
@@ -240,13 +248,21 @@ def render_read_session(value: Mapping[str, Any]) -> str:
 
 @dataclass
 class _Row:
-    """One row's structured value."""
+    """One row: its structured value and its turn's number."""
 
     data: dict[str, Any]
+    turn: int = 0
+
+    def shown(self) -> dict[str, Any]:
+        """The row's structured value as the answer gives it."""
+        return {"turn": self.turn,
+                **{k: v for k, v in self.data.items() if k != "_nearest"}}
 
     @property
     def cost(self) -> int:
-        return len(_render_row(self.data)) + 1
+        """The characters the row adds to the answer: its line and line break in the
+        text, and its value and comma in the structured value."""
+        return len(_render_row(self.data)) + 1 + _json_chars(self.shown()) + 1
 
 
 def _cut(text: str) -> tuple[str, bool]:
@@ -341,40 +357,47 @@ def _anchor(groups: list[list[Record]], at: float | None) -> int:
 
 @dataclass
 class _Capped:
-    turns: list[list[_Row]]
+    #: The turns kept, oldest first, each as its index in the turns given and its rows.
+    turns: list[tuple[int, list[_Row]]]
     earlier: bool = False
     later: bool = False
     cut: bool = False
-    first: int = 0
+
+
+def _turn_cost(rows: list[_Row]) -> int:
+    """The characters a turn adds: its rows, and the blank line before them."""
+    return sum(row.cost for row in rows) + 1 if rows else 0
 
 
 def cap(turns: list[list[_Row]], anchor: int, budget: int) -> _Capped:
-    """`turns` cut to `budget` characters: the oldest turns first, then the turns after
-    `anchor`; then inside the anchor turn, its rows farthest from its last row (or, with
-    a time asked, its row nearest it). `first` is the index of the first turn kept."""
-    out = _Capped([list(rows) for rows in turns])
-    total = sum(row.cost for rows in out.turns for row in rows)
-    while total > budget and anchor > 0:
-        total -= sum(row.cost for row in out.turns.pop(0))
-        anchor -= 1
-        out.first += 1
-        out.earlier = out.cut = True
-    while total > budget and len(out.turns) > anchor + 1:
-        total -= sum(row.cost for row in out.turns.pop())
-        out.later = out.cut = True
+    """`turns` cut to `budget` characters (each row's `cost`, and a blank line for each
+    turn that has rows): the oldest turns first, whichever side of `anchor`, which always
+    stays; then, once it is the only turn left, its rows farthest from its last row (or,
+    with a time asked, from its row nearest it)."""
+    out = _Capped([(n, list(rows)) for n, rows in enumerate(turns)])
+    total = sum(_turn_cost(rows) for _, rows in out.turns)
+    while total > budget and len(out.turns) > 1:
+        at = 1 if out.turns[0][0] == anchor else 0
+        n, rows = out.turns.pop(at)
+        total -= _turn_cost(rows)
+        out.cut = True
+        if n < anchor:
+            out.earlier = True
+        else:
+            out.later = True
     if total > budget and out.turns:
-        rows = out.turns[anchor]
+        n, rows = out.turns[0]
         keep = _nearest(rows)
-        order = sorted(range(len(rows)), key=lambda n: (-abs(n - keep), n))
+        order = sorted(range(len(rows)), key=lambda i: (-abs(i - keep), i))
         gone: set[int] = set()
-        for n in order:
-            if total <= budget or n == keep:
+        for i in order:
+            if total <= budget or i == keep:
                 break
-            total -= rows[n].cost
-            gone.add(n)
-            out.earlier = out.earlier or n < keep
-            out.later = out.later or n > keep
-        out.turns[anchor] = [row for n, row in enumerate(rows) if n not in gone]
+            total -= rows[i].cost
+            gone.add(i)
+            out.earlier = out.earlier or i < keep
+            out.later = out.later or i > keep
+        out.turns[0] = (n, [row for i, row in enumerate(rows) if i not in gone])
         out.cut = True
     return out
 
@@ -575,6 +598,7 @@ class Reader:
             for record in group:
                 row = row_of(record, redact, thoughts=thoughts)
                 if row is not None:
+                    row.turn = n + 1
                     rows.append(row)
                     times.append(record.time)
             turns.append(rows)
@@ -602,34 +626,31 @@ class Reader:
                          + (f": {raw_title}" if raw_title else ""))
         if heading == UNSCANNED:
             heading = None
-        head = [f"From a {label} session's transcript on this machine. {READ_SOURCE}"]
-        if heading is not None:
-            head.append(heading)
-        if work_dir:
-            head.append(f"folder: {work_dir}")
-        budget = ANSWER_MAX_CHARS - sum(len(line) + 1 for line in head) - 200
-        capped = cap(turns, anchor, budget)
+
+        def value_of(kept: list[tuple[int, list[_Row]]], *, earlier: bool, later: bool,
+                     cut: bool) -> dict[str, Any]:
+            return {
+                "session": session, "harness": harness, "harness_label": label,
+                "agent": agent, "kind": kind,
+                "title": title, "folder": work_dir, "heading": heading,
+                "source": READ_SOURCE, "around": iso_time(at),
+                "around_shown": shown_time(at), "turns": len(groups),
+                "unscanned": redact.unscanned, "earlier": earlier, "later": later,
+                "cut": cut, "rows": [row.shown() for _, rows in kept for row in rows],
+            }
+
+        # What the answer takes besides its rows, at its longest: the text with both
+        # sides left out, the cut said and the "No messages" lines, and the structured
+        # value with no rows and its flags as `false`.
+        fixed = (len(render_read_session(value_of([], earlier=True, later=True, cut=True)))
+                 + _json_chars(value_of([], earlier=False, later=False, cut=False)))
+        capped = cap(turns, anchor, ANSWER_MAX_CHARS - fixed)
         earlier = read.earlier or capped.earlier
         later = read.later or capped.later
-        out_rows: list[dict[str, Any]] = []
-        for n, rows in enumerate(capped.turns, capped.first + 1):
-            if not rows:
-                continue
-            for row in rows:
-                row.data.pop("_nearest", None)
-                out_rows.append({"turn": n, **row.data})
+        value = value_of(capped.turns, earlier=earlier, later=later, cut=capped.cut)
 
-        log.update(turns=len(capped.turns), rows=len(out_rows), cut=capped.cut,
+        log.update(turns=len(capped.turns), rows=len(value["rows"]), cut=capped.cut,
                    redactions=redact.redactions, unscanned=redact.unscanned)
-        value = {
-            "session": session, "harness": harness, "harness_label": label,
-            "agent": agent, "kind": kind,
-            "title": title, "folder": work_dir, "earlier": earlier, "later": later,
-            "heading": heading,
-            "source": READ_SOURCE, "around": iso_time(at),
-            "around_shown": shown_time(at), "turns": len(groups),
-            "unscanned": redact.unscanned, "cut": capped.cut, "rows": out_rows,
-        }
         return self.result(text=render_read_session(value), structured=value)
 
 

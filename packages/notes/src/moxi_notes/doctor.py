@@ -23,7 +23,7 @@ them:
   dir). `fail` when either can't be read: until it is fixed no allowance applies.
   `warn` for a `.secrets-allow-private` at the root, which secrets never reads.
 - topics: with projects installed, every `topic` row's folder exists and holds no `.git`;
-  `off` without projects.
+  `off`, needing projects, without projects.
 - exports: every row of the exports table keeps its rules and its clone is on `origin`'s
   default branch. `off` with no rows; `fail` naming each row with a problem; `warn` for a
   row whose passes took out files that stay in its remote's history, while the clone's
@@ -242,7 +242,7 @@ def _topics() -> Row:
 
     if not moxi.modules.available("projects"):
         return Row(MODULE, "topics", "off", "projects is not installed",
-                   "moxi install projects")
+                   "moxi install projects", needs="projects")
     loaded = moxi.modules.load("projects", interface=1)
     if not loaded.ok:
         return Row(MODULE, "topics", "warn", "projects can't be loaded, so topics can't "
