@@ -213,10 +213,6 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-#: The variable that moves usage's state root, including its index, readings, fired
-#: marks, worker-ceiling markers, stop latches and restart point.
-STATE_HOME_ENV = "MOXI_USAGE_STATE_HOME"
-
 #: Each name's home module, under this package; `UNKNOWN` is sessions'.
 _HOMES: dict[str, str] = {
     **dict.fromkeys(("model_facts", "models", "context_window", "table", "summary",
