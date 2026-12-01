@@ -893,17 +893,17 @@ read is not drawn: no empty place, no zero and no greyed control stands in for i
 
 ## In the Claude apps
 
-With its `connector` and `secrets` extras, sessions serves two read-only tools to the
-Claude apps through the connector, Moxi's public MCP host:
+With its `connector` extra, sessions serves two read-only tools to the Claude apps
+through the connector, Moxi's public MCP host:
 
 ```sh
-moxi install sessions --with connector,secrets
+moxi install sessions --with connector
 ```
 
-That installs `moxi-sessions[connector,secrets]`. The `connector` extra brings the host;
-the `secrets` extra brings secrets, whose redaction every tool needs. Install both: while
-secrets is missing, or one of its chat sets can't run, every tool refuses `redaction-off`
-and the `sessions redaction` row of `moxi doctor connector` says why.
+That installs `moxi-sessions[connector]`, which brings the host and, through sessions'
+own `secrets` extra, secrets, whose redaction every tool needs. While secrets is missing,
+or one of its chat sets can't run, every tool refuses `redaction-off` and the
+`sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
 (`claude`, `codex` or `opencode`), `since` (an age such as `7d` or `12h`, or an ISO 8601
@@ -936,10 +936,11 @@ records, since only a record says who wrote a message (`writer`, under Interface
 - A tool result is its size and whether it failed. No tool output shows.
 
 The header gives `session`, `harness`, `kind`, `title` and `folder` (its last part), and
-`earlier` and `later` say whether turns were left out on either side. An answer holds at
-most 40,000 characters of text: the oldest turns go first, so the turn around `around`
-(or the last turn) always stays, and inside one turn too long by itself, the rows
-farthest from that point go first. Refusals: `bad-session`, `unknown-session` (naming an
+`earlier` and `later` say whether turns were left out on either side. A whole answer,
+its text and its structured rows together, holds at most 40,000 characters: the oldest
+turns go first, on either side of `around`, and the turn around `around` (or the last
+turn) always stays; once it is the only turn left, its rows farthest from that point go
+first. Each row names its turn, so a turn left out after `around`'s shows as a gap. Refusals: `bad-session`, `unknown-session` (naming an
 archive folder that didn't answer, by its last part), `ambiguous`, `unknown-agent`,
 `unreadable`, `bad-around`, `redaction-off`, `busy` and `timeout`.
 

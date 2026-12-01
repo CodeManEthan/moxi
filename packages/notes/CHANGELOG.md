@@ -48,6 +48,13 @@
   filed and its
   title, a count of the items not shown, its path alone on a line, and up to four open
   items and follow-ups. It shows only a file whose digest proves it is `handoff`'s own and
+  whose path line shows whole and unchanged, else the next older one. The provider loads
+  the connector's interface 2, and without it serves its tools and no section; the
+  `connector` extra now needs connector 0.1.1.
+- `search_notes` cuts and folds words as memory's index does, through SQLite's
+  `unicode61` tokenizer with `remove_diacritics 2` and no stemmer, so `cafe` finds
+  `café`, as search_memory does. A path and a text are folded the same way. Where
+  SQLite has no FTS5, a character is folded by its decomposition without its accents.
   whose path line shows whole and unchanged, else the next older one. The provider
   requires the connector's interface 4; an older connector cannot load its tools or
   section. The `connector` extra now needs connector 0.1.2.
