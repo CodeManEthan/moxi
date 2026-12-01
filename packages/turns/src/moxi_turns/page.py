@@ -1,6 +1,8 @@
 """turns' page: the routes its page server answers, declared as data.
 
     GET /api/sessions   every session turns can reach, now, with the server's `now`
+    GET /api/shells     running Codex shell tails for one live session
+    GET /api/hooks      kept OpenCode hook results for one session
     GET /api/events     the stream; its one topic, `sessions`, is the same list without
                         `now`, sent whole at each change
 
@@ -45,6 +47,20 @@ _MAYBE_WHEN = lb.Out("float", nullable=True)
 READY = lb.Out("table", nullable=True, items={"source": _MAYBE, "session_id": _MAYBE,
                                               "at": _MAYBE_WHEN})
 
+#: One OpenCode refusal turns' plugin kept. Only its text is marked for redaction.
+HOOK_RESULT = lb.Out("table", items={
+    "at": _WHEN,
+    "harness": _TEXT,
+    "session_id": _TEXT,
+    "agent_id": _MAYBE,
+    "event": _TEXT,
+    "tool": _TEXT,
+    "tool_use_id": _TEXT,
+    "outcome": _TEXT,
+    "text": lb.Out("string", mark="redact"),
+    "text_bytes": lb.Out("int"),
+})
+
 #: One observation of a session, `facts()`: null until the first read answers.
 #: `session_id` is the id the reading was taken under; `turn_started_at` is the open
 #: turn's start, null when no turn is open and while an open turn waits for its tie.
@@ -84,6 +100,26 @@ AGENTS = lb.Out("table", nullable=True, items={
     "entries": lb.Out("list", items=AGENT),
     "complete": _FLAG,
 })
+
+#: One running Codex shell. `id` is its process id; `tail` is the newest output kept in
+#: memory, null before output arrives; `tail_cut` says older output was discarded; and
+#: `tail_at` is when the newest output arrived, null before any did.
+SHELL = lb.Out("table", items={
+    "id": _TEXT,
+    "tail": lb.Out("string", mark="redact", nullable=True),
+    "tail_cut": _FLAG,
+    "tail_at": _MAYBE_WHEN,
+})
+
+SHELLS = {
+    "entries": lb.Out("list", items=SHELL),
+    "complete": _FLAG,
+}
+
+SHELLS_QUERY = {
+    "harness": lb.Field("enum", values=("claude", "codex", "opencode")),
+    "session": lb.Field("string"),
+}
 
 #: One session. `key` is its endpoint's name, `<harness>-<nonce>`, fixed for the
 #: endpoint's life. The fields from `harness` to `trouble` are its `session` answer and its
@@ -140,6 +176,10 @@ LIST = {
 
 TOPIC = "sessions"
 
+#: The hook-results read accepts absent and unknown words so it can answer an empty list.
+HOOKS_QUERY = {key: lb.Field("string", required=False)
+               for key in ("harness", "session_id", "since")}
+
 
 def _target(name: str) -> str:
     return f"moxi_turns.pagehandlers:{name}"
@@ -159,10 +199,14 @@ PAGE = lb.Page(
     routes=(
         lb.Route("/api/sessions", "read", _target("sessions"),
                  returns={"now": _WHEN, **LIST}),
+        lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
+                 returns=SHELLS),
+        lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
+                 returns={"records": lb.Out("list", items=HOOK_RESULT)}),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={TOPIC: lb.Out("table", items=LIST)}),
     ),
 )
 
-__all__ = ["AGENT", "AGENTS", "BUDGET", "FACTS", "LIST", "PAGE", "REACH", "READY", "SESSION",
-           "TOPIC"]
+__all__ = ["AGENT", "AGENTS", "BUDGET", "FACTS", "HOOKS_QUERY", "HOOK_RESULT", "LIST",
+           "PAGE", "REACH", "READY", "SESSION", "SHELL", "SHELLS", "SHELLS_QUERY", "TOPIC"]

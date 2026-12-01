@@ -4,9 +4,11 @@ These carry the mapping's rules: a request per `token_usage_record` (or, in a le
 version's rollout, per counted `token_count`), its model from its own turn and its
 provider and window from the newest line that said them; a limits record for every
 `token_count` carrying `rate_limits`, and the same record from the app-server's payload;
-every line yielded as some record, recognised or not by the lists, a line that will not
-read as `malformed`; a state that carries between reads; a `kinds` filter that decodes
-fewer lines but gives the same records; and the three import marks, each as found.
+each hook mark as a hook record, with a paginated history's duplicate completed item
+left out; every other line yielded as some record, recognised or not by the lists, a line
+that will not read as `malformed`; a state that carries between reads; a `kinds` filter
+that decodes fewer lines but gives the same records; and the three import marks, each as
+found.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import json
 import pytest
 
 from moxi_sessions import codex
-from moxi_sessions.shape import (UNKNOWN, Limits, Malformed, Marker, Message, Other,
+from moxi_sessions.shape import (UNKNOWN, Hook, Limits, Malformed, Marker, Message, Other,
                                  Request, ToolCall, ToolResult)
 from moxi_sessions.testing import CodexRollout, rate_limits, token_usage, write_imports
 
@@ -350,6 +352,69 @@ def test_messages_reasoning_tool_calls_and_results(rollout):
     assert (out.call_id, out.output, out.is_error, out.size_bytes) == (
         call, "the notes", UNKNOWN, 9)
     assert (failed.output, failed.is_error) == ("denied", True)
+
+
+@pytest.mark.parametrize("history_mode", ["legacy", "paginated"])
+def test_each_codex_hook_mark_is_a_hook_record_in_each_history_mode(
+        sessions, history_mode):
+    r = CodexRollout(sessions, history_mode=history_mode)
+    turn = r.turn()
+    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
+    r.item("message", role="user", content=[
+        {"type": "input_text", "text":
+         '<hook_prompt hook_run_id="run-1">reply &lt;id&gt; &amp; wait</hook_prompt>'},
+        {"type": "input_text", "text":
+         '<hook_prompt hook_run_id="run-2">finish the check</hook_prompt>'},
+    ])
+    if history_mode == "paginated":
+        r.event("item_completed", turn_id=turn,
+                item={"type": "HookPrompt", "id": "run-2",
+                      "text": "finish the check", "hookRunId": "run-2"})
+    command = r.tool_call("shell", {"command": "rm -rf build"}, kind="function_call")
+    command_output = "Command blocked by PreToolUse hook: unsafe. Command: rm -rf build"
+    r.tool_output(command, command_output, kind="function_call_output")
+    tool = r.tool_call("spawn_agent", {"message": "do it"})
+    tool_output = "Tool call blocked by PreToolUse hook: unavailable. Tool: spawn_agent"
+    r.tool_output(tool, tool_output)
+
+    path = r.write()
+    records = read(path)
+    hooks = of(records, Hook)
+
+    assert [(h.event, h.label, h.outcome, h.text) for h in hooks] == [
+        (None, None, "added", "the start context"),
+        ("Stop", None, "refused", "reply <id> & wait"),
+        ("Stop", None, "refused", "finish the check"),
+        ("PreToolUse", None, "refused", command_output),
+        ("PreToolUse", None, "refused", tool_output),
+    ]
+    assert all(h.turn_id == turn for h in hooks)
+    assert all(h.session_id == r.thread_id and h.time is not UNKNOWN for h in hooks)
+    assert [m.text for m in of(records, Message)] == []
+    assert [result.output for result in of(records, ToolResult)] == [command_output,
+                                                                     tool_output]
+    assert not any(record.raw_kind == "event_msg/item_completed" for record in records)
+    assert read(path, kinds={"hook"}) == hooks
+
+
+def test_a_rollout_without_hook_content_kinds_keeps_its_existing_records(rollout):
+    rollout.user("ordinary developer context", role="developer")
+    turn = rollout.turn()
+    rollout.user("a person wrote this")
+    call = rollout.tool_call("exec", "date")
+    rollout.tool_output(call, "ordinary output")
+
+    records = read(rollout.write())
+
+    assert of(records, Hook) == []
+    messages = of(records, Message)
+    assert [(m.role, m.text, m.injected, m.turn_id) for m in messages] == [
+        ("developer", "ordinary developer context", True, UNKNOWN),
+        ("user", "a person wrote this", UNKNOWN, turn),
+    ]
+    [result] = of(records, ToolResult)
+    assert (result.call_id, result.output, result.is_error) == (
+        call, "ordinary output", UNKNOWN)
 
 
 def test_other_lines_say_whether_their_kind_is_known(rollout):
