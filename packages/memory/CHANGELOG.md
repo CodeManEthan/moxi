@@ -20,7 +20,8 @@
   of the time setting, where it was the process's local midnight.
 - `search_memory`'s text part shows each hit's time in the zone and clock of the time
   settings, as `moxi memory search` does, where it was the connector's local time in 24
-  hours. Each hit's `at` in the structured answer stays UTC ISO 8601.
+  hours. Each hit's `at` in the structured answer is ISO 8601 with the shown zone's
+  offset.
 - The connector's `search_memory` and `recall` answers now carry every displayed fact
   in their structured values and render their text from those values. Search hits add
   `at_shown` and `line`; both answers add `source` and `unscanned`. Raw hit times use ISO

@@ -947,7 +947,8 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 `harness` (`claude`, `codex` or `opencode`), `results`, `subagents`, `scratch` and
 `forks` (each off by default, as the flags of `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
-(the subagent's id, or null), `harness`, `at` in UTC, `project`, `kind` (`user`,
+(the subagent's id, or null), `harness`, `at` as ISO 8601 with the shown zone's offset,
+`project`, `kind` (`user`,
 `assistant`, `tool` or `result`), `writer`, `failed`, `snippet` and `every_word` (whether
 it holds every word). Beside the hits,
 `rows` counts the rows the search looked through after its filters, whatever the words;
@@ -955,7 +956,8 @@ it holds every word). Beside the hits,
 running, archive folders not read whole); `cut` says the search stopped at its time
 limit; and `widened` says any-word hits were added to fill the list. The text part, which
 the person reads through their chat, gives each hit's time as `moxi memory search` does,
-in the zone and clock of Moxi's time settings; `at` stays UTC for the agent to pass on.
+in the zone and clock of Moxi's time settings; `at` uses ISO 8601 with that zone's offset
+for the agent to pass on.
 
 **Rows record their writer.** Each row memory stores names who wrote it, from sessions'
 `writer`: `person` (typed at the prompt), `model` (the model's own turn or tool call),
