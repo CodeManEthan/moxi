@@ -192,7 +192,11 @@ export class RoundsRound extends LitElement {
         this.#openStep(now && now.column === step.column && now.stage === step.stage ? null : step);
       },
       isCardOpen: () => false,
-      onName: () => this.#toPage(),
+      onCard: () => this.#toPage(),
+      onSession: () => this.#toPage(),
+      roundSession: () => null,
+      motion: () => null,
+      sessions: false,
     };
   }
 
@@ -284,5 +288,4 @@ declare global {
     [TAG]: RoundsRound;
   }
 }
-
 

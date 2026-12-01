@@ -33,8 +33,9 @@
 // read again when its round's `rev` changes, and a sent correction finds the ruling that
 // supersedes the one it corrects from the corrected ruling's record. A round card's newest
 // rulings each open that ruling's view, which offers its correction. With turns
-// installed it reads turns' sessions, so a builder whose worktree is one live session's
-// folder links to its row.
+// installed it reads turns' sessions for each build worker's live state. With sessions
+// installed, recorded workers and build starts link to the Sessions page. With comms
+// installed, a round name prefers the live session holding its lead's name.
 // It reads `/api/agents` once, and again when the To picker opens: the agents comms
 // knows, and whether the page server sends through comms at all.
 
@@ -55,13 +56,15 @@ import {
   LOCAL, markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
   parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
-  READ_PASSAGE, READING, READING_AFTER_MS, recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, SHOW_LINE,
+  lineMotion, READ_PASSAGE, READING, READING_AFTER_MS, recentMotion, recordQuery, revealing, roundSession, rulingQuery,
+  sheetMarks, sheetQuestions, SHOW_LINE,
   slugOf, stateWords, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
   stripStep, stripTabs, UNREADABLE_LEAD, unreadableWords, WAITING_LEAD, waitingCounts, walkFoot, WALK_BUTTON,
   walkStep, dropLines, dropReceipt, hasOpenBuild, leadFromProject, leadOf, PARKED_HEAD, parkedGroups, parkedWords, parkingWords,
   preparedView, RECOMMENDED,
 } from "./model.ts";
-import type { Address, Context, DropFacts, Filter, GroupView, Held, Item, ItemView, Piece, Section, ViewKind } from "./model.ts";
+import type { Address, Context, DropFacts, Filter, GroupView, Held, Item, ItemView, LiveSession, Piece,
+  RosterSession, Section, ViewKind } from "./model.ts";
 import {
   chipOf, correctionFound, draftOf, EACH, eachLeadWords, goesOnSend, isAnswerable, kindWords, messageWords,
   correctableRuling, leadsKnown, mintId, overCap, recipientWords, RULE_LINE, RULE_LINE_ALONE,
@@ -223,12 +226,15 @@ export class RoundsPage extends LitElement {
     .key-code { display: grid; grid-template-columns: 120px 1fr; gap: 10px; margin: 2px 0; }
     .key-code .code { font-weight: 600; white-space: nowrap; }
 
-    .phone .round { display: block; width: 100%; text-align: left; background: none; border: 0;
-                    border-bottom: 1px solid var(--moxi-border); padding: 10px 2px; cursor: pointer; }
+    .phone .roundbox { border: 1px solid var(--moxi-border); border-radius: 6px; margin-bottom: 6px; padding: 10px 8px; }
+    .phone .round { display: block; width: 100%; text-align: left; background: none; border: 0; color: inherit;
+                    padding: 0; text-decoration: none; }
+    .phone a.round { cursor: pointer; }
     .phone .round .top { display: flex; align-items: center; gap: 8px; }
     .phone .round .slug { font-weight: 600; font-size: 15px; display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
     .phone .round .grow { flex: 1; }
     .phone .round .phrase { display: block; padding: 4px 0 0; white-space: normal; min-width: 0; contain: none; }
+    .phone .sheetbtn { margin-top: 8px; }
     .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
     .phone .recent .strong { overflow-wrap: anywhere; }
     .phone .recent .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
@@ -272,7 +278,9 @@ export class RoundsPage extends LitElement {
   #feed: Feed<Board> | null = null;
   #stop: (() => void) | null = null;
   #stopSessions: (() => void) | null = null;
-  #sessions: { key: string; cwd: string | null }[] = [];
+  #stopRoster: (() => void) | null = null;
+  #sessions: LiveSession[] = [];
+  #roster: RosterSession[] = [];
   #address: Address | null = null;
   #anchor: Anchor = { kind: "board" };
   /** The open record: its route, what was read, its round's `rev` then, and `#acts` when
@@ -327,6 +335,7 @@ export class RoundsPage extends LitElement {
       if (this.#feed === feed) this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
     });
     if (installed("turns")) void this.#readSessions();
+    if (installed("sessions") && installed("comms")) void this.#readRoster();
     void this.#readAgents();
     this.#timers.push(window.setTimeout(() => { this.#slow = true; this.requestUpdate(); }, READING_AFTER_MS),
                       window.setInterval(() => this.requestUpdate(), REDRAW_MS));
@@ -340,6 +349,7 @@ export class RoundsPage extends LitElement {
     this.#feed = null;
     this.#stop?.();
     this.#stopSessions?.();
+    this.#stopRoster?.();
     this.#media?.removeEventListener("change", this.#onMedia);
     this.#timers.forEach((one) => { window.clearTimeout(one); window.clearInterval(one); });
     document.removeEventListener("visibilitychange", this.#onVisible);
@@ -396,14 +406,44 @@ export class RoundsPage extends LitElement {
     const take = (data: unknown) => {
       const rows = (data as { sessions?: unknown } | null)?.sessions;
       this.#sessions = Array.isArray(rows)
-        ? rows.filter((one) => typeof one?.key === "string")
-            .map((one) => ({ key: one.key as string, cwd: typeof one.cwd === "string" ? one.cwd : null }))
+        ? rows.filter((one) => typeof one?.harness === "string")
+            .map((one): LiveSession => {
+              const facts = typeof one.facts === "object" && one.facts !== null
+                && typeof one.facts.turn_open === "boolean" ? { turn_open: one.facts.turn_open as boolean } : null;
+              const agents = typeof one.agents === "object" && one.agents !== null && Array.isArray(one.agents.entries)
+                && typeof one.agents.complete === "boolean" ? {
+                  complete: one.agents.complete as boolean,
+                  entries: one.agents.entries.filter((agent: unknown) => typeof (agent as any)?.id === "string")
+                    .map((agent: any) => ({ id: agent.id as string,
+                      kind: typeof agent.kind === "string" ? agent.kind : "",
+                      state: typeof agent.state === "string" ? agent.state : "",
+                      final: typeof agent.final === "boolean" ? agent.final : null })),
+                } : null;
+              return { harness: one.harness as string,
+                session_id: typeof one.session_id === "string" ? one.session_id : null,
+                facts, agents, read_error: typeof one.read_error === "string" ? one.read_error : null };
+            })
         : [];
       this.requestUpdate();
     };
     const answer = await api("turns", "api/sessions");
     if (answer.status === 200) take(answer.data);
     if (this.isConnected) this.#stopSessions = subscribe("turns", "sessions", take);
+  }
+
+  async #readRoster(): Promise<void> {
+    const take = (data: unknown) => {
+      const value = data as { state?: unknown; rows?: unknown } | null;
+      this.#roster = value?.state === "up" && Array.isArray(value.rows) ? value.rows
+        .filter((one) => typeof one?.qualified === "string")
+        .map((one): RosterSession => ({ qualified: one.qualified as string, live: one.live === true,
+          harness: typeof one.harness === "string" ? one.harness : null,
+          session: typeof one.session_id === "string" ? one.session_id : null })) : [];
+      this.requestUpdate();
+    };
+    const answer = await api("comms", "api/roster");
+    if (answer.status === 200) take(answer.data);
+    if (this.isConnected) this.#stopRoster = subscribe("comms", "roster", take);
   }
 
   // --- what is open ------------------------------------------------------------------------
@@ -718,7 +758,7 @@ export class RoundsPage extends LitElement {
   #ctx(value: Board): Context {
     return {
       today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: LOCAL,
-      sessionAt: installed("turns") ? (worktree) => sessionAt(worktree, this.#sessions, value.home) : undefined,
+      sessions: installed("sessions"),
       kindOf: (round, id) => {
         const found = itemsOf(value).find((one) => one.holder === round && one.id === id);
         return found ? found.kind : null;
@@ -766,11 +806,13 @@ export class RoundsPage extends LitElement {
         ${value.recent.map((entry) => {
           const card = stripCard(entry, now);
           const key = stripKey(entry);
+          const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
+          const motionAt = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
           return html`<button type="button" class="card" data-card=${key} aria-expanded=${open === key ? "true" : "false"}
               aria-label=${card.label} @click=${() => this.#openStrip(entry)}>
             <span class="top"><span class="slug"><span class="strong">${card.slug}</span>
               <span class="dim">${card.stage}</span></span><span class="dim age">${card.age}</span></span>
-            <span class="bottom">${smallRail(entry.cells, card.label)}<span class="on">${card.on}</span></span>
+            <span class="bottom">${smallRail(entry.cells, card.label, { motion, at: motionAt })}<span class="on">${card.on}</span></span>
           </button>`;
         })}</div>`}`;
   }
@@ -836,13 +878,16 @@ export class RoundsPage extends LitElement {
    * the page's. */
   #lineHost(many: boolean): LineHost {
     return {
-      unfolded: this.#unfolded, many, now: this.#feed?.now() ?? null,
+      unfolded: this.#unfolded, many, now: this.#feed?.now() ?? null, sessions: installed("sessions"),
       flip: (key) => this.#flip(key),
       isOpenLine: (round, line) => this.#isOpenLine(round, line),
       openKey: (round, line) => this.#openKey(round, line),
       onMark: (event, round) => this.#onMark(event, round),
       isCardOpen: (round) => this.#address?.kind === "round" && this.#address.round === round.name,
-      onName: (round) => this.#toggle({ kind: "round", round: round.name }),
+      onCard: (round) => this.#toggle({ kind: "round", round: round.name }),
+      onSession: (route) => navigate("sessions", route),
+      roundSession: (round) => installed("sessions") ? roundSession(round, this.#roster) : null,
+      motion: (line) => installed("turns") ? lineMotion(line, this.#feed?.value?.columns ?? [], this.#sessions) : null,
     };
   }
 
@@ -1074,10 +1119,10 @@ export class RoundsPage extends LitElement {
       return html`<button type="button" class="linkish ${classes}" @click=${() => this.#open(to, { anchor })}>${piece.text}</button> `;
     }
     if (piece.session) {
-      const route = `session/${encodeURIComponent(piece.session)}`;
-      return html`<a class=${classes} href=${`/m/turns/${route}`} @click=${(event: Event) => {
+      const route = piece.session;
+      return html`<a class=${classes} href=${`/m/sessions/${route}`} @click=${(event: Event) => {
         event.preventDefault();
-        navigate("turns", route);
+        navigate("sessions", route);
       }}>${piece.text}</a>`;
     }
     return html`<span class=${classes}>${piece.text}</span>`;
@@ -1426,8 +1471,10 @@ export class RoundsPage extends LitElement {
                                                   : undefined;
     const recent = html`<div class="group">${STRIP_HEAD}</div>${value.recent.slice(0, 5).map((entry) => {
       const card = stripCard(entry, now);
+      const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
+      const motionAt = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
       return html`<div class="recent"><span class="strong">${card.slug}</span><span class="dim">${card.stage}</span>
-        ${smallRail(entry.cells, card.label)}<span class="on">${card.on}</span>
+        ${smallRail(entry.cells, card.label, { motion, at: motionAt })}<span class="on">${card.on}</span>
         <span class="dim">${card.age}</span></div>`;
     })}`;
     return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">
@@ -1436,14 +1483,25 @@ export class RoundsPage extends LitElement {
       ${value.rounds.length + value.unreadable.length === 0 ? this.#empty(value) : nothing}
       ${groups.map((view, n) => html`<div class="group">${view.label}<span class="dim">
           ${view.rounds.length + view.unreadable.length}</span></div>
-        ${view.rounds.map((round) => html`<button type="button" class="round" data-name=${round.name}
-            @click=${() => this.#open({ kind: "round", round: round.name })}>
-          <span class="slug">${round.slug}</span>
-          <span class="top">${smallRail(round.lines[0].cells, round.slug)}<span class="grow"></span>
-            <span class="dim">${ageWord(round.last_at, now)}</span></span>
-          <span class="phrase">${phraseView(round.phrase)}</span></button>`)}
-        ${view.unreadable.map((one) => html`<div class="round"><span class="slug">${slugOf(one.name)}</span>
-          <span class="w-bad">${UNREADABLE_LEAD}</span> <span class="dim">${unreadableWords(one)}</span></div>`)}
+        ${view.rounds.map((round) => {
+          const lead = installed("sessions") ? roundSession(round, this.#roster) : null;
+          const line = round.lines[0];
+          const motion = installed("turns") ? lineMotion(line, value.columns, this.#sessions) : null;
+          const motionAt = line.cells.findIndex((cell, index) => value.columns[index]?.part === "stage"
+            && cell?.here && cell.state === "owed");
+          const row = html`<span class="slug">${round.slug}</span>
+            <span class="top">${smallRail(line.cells, round.slug, { motion, at: motionAt })}<span class="grow"></span>
+              <span class="dim">${ageWord(round.last_at, now)}</span></span>
+            <span class="phrase">${phraseView(round.phrase)}</span>`;
+          return html`<div class="roundbox" data-box=${round.name}>
+            ${lead ? html`<a class="round" data-name=${round.name} href=${`/m/sessions/${lead.route}`} title=${lead.title}
+                @click=${(event: Event) => { event.preventDefault(); navigate("sessions", lead.route); }}>${row}</a>`
+              : html`<div class="round" data-name=${round.name}>${row}</div>`}
+            <button type="button" class="btn sheetbtn" @click=${() => this.#open({ kind: "round", round: round.name })}>
+              Open round details</button></div>`;
+        })}
+        ${view.unreadable.map((one) => html`<div class="roundbox"><div class="round"><span class="slug">${slugOf(one.name)}</span>
+          <span class="w-bad">${UNREADABLE_LEAD}</span> <span class="dim">${unreadableWords(one)}</span></div></div>`)}
         ${n === 0 && view.group === "yours" ? recent : nothing}`)}
       ${groups[0]?.group !== "yours" ? recent : nothing}
       ${this.#foot(value)}
@@ -1458,7 +1516,7 @@ export class RoundsPage extends LitElement {
       <div class="strong sheetslug">${round.slug}</div>
       <div class="dim">${round.project}</div>
       ${round.description ? html`<p>${round.description}</p>` : nothing}
-      <moxi-ui-rail vertical>${sheetMarks(round, value.columns).map((mark) => html`<moxi-ui-mark
+      <moxi-ui-rail vertical>${sheetMarks(round, value.columns, this.#sessions).map((mark) => html`<moxi-ui-mark
         ${attributes(mark.attributes)}></moxi-ui-mark>`)}</moxi-ui-rail>
       ${questions.length ? html`${questions.map((one) => html`<p>${one}</p>`)}<p class="dim">${AT_DESK}</p>` : nothing}
     </div>`;
