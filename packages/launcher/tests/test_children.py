@@ -141,6 +141,7 @@ def test_from_a_name_nobody_ships_is_refused_unknown():
     with pytest.raises(children.ChildRefused) as caught:
         children.Catalogue.of({"a": {"from": "nobody"}}, entries=()).resolved("a")
     assert caught.value.code == "unknown-child"
+    assert caught.value.child == "a" and "nobody" in caught.value.problem
 
 
 # -- the key checks ------------------------------------------------------------------------
@@ -194,9 +195,9 @@ def test_a_fork_setting_a_copied_row_is_refused():
     assert got.code == "child-fork-row" and "model" in got.problem
 
 
-def test_a_fresh_child_takes_a_copied_row_but_is_not_built_yet():
-    got = refused({**RUNS, "start": "fresh", "model": "opus"})
-    assert got.code == "not-yet" and "start" in got.problem
+def test_a_fresh_child_takes_a_copied_row():
+    child = check({**RUNS, "start": "fresh", "model": "opus"})
+    assert child.settings["rows"]
 
 
 def test_a_bad_catalog_row_value_is_refused_naming_the_row():
@@ -205,15 +206,8 @@ def test_a_bad_catalog_row_value_is_refused_naming_the_row():
 
 
 @pytest.mark.parametrize("values, words", [
-    ({"start": "fresh"}, "start"),
-    ({"route": "subagent"}, "route"),
-    ({"hold": "timed"}, "hold"),
-    ({"delivery": "while-running"}, "delivery"),
-    ({"late_report": "log"}, "late_report"),
     ({"lifetime": "with-parent"}, "lifetime"),
     ({"target": ["headless", "slot"]}, "headless"),
-    ({"hold": "none"}, "hold = \"none\""),
-    ({"report": {"to": "parent", "deliver_nothing_found": True}}, "deliver_nothing_found"),
     ({"run_limit_s": 60}, "run limits"),
 ])
 def test_a_value_not_built_yet_is_refused_not_yet(values, words):
@@ -419,8 +413,9 @@ def test_presets_check_tells_a_bad_child_once(slots_run):
 
 def test_presets_check_tells_a_saved_child_turned_on_nowhere(slots_run):
     write('[child.lone]\nstart = "spawn"\n')
-    (found,) = presets.check(available=every)
-    assert found.where == "child.lone" and found.code == "child-key"
+    found = presets.check(available=every)
+    assert any(problem.where == "child.lone" and problem.code == "child-key"
+               and "start" in problem.problem for problem in found)
 
 
 # -- the command line ----------------------------------------------------------------------
@@ -539,3 +534,56 @@ def test_a_session_child_is_named_after_itself_and_its_parent():
         "probe-20261129-0900-moxi-planner"
     assert len(children.session_name("probe", "x" * 200)) <= 63
     assert children.session_name("probe", "") == "probe"
+
+
+def test_the_built_child_values_are_accepted():
+    fresh = check({**RUNS, "start": "fresh", "context": "recent-turns", "context_turns": 5})
+    assert fresh.settings["context"] == "recent-turns"
+    timed = check({**RUNS, "hold": "timed", "hold_s": 5})
+    assert timed.settings["hold"] == "timed"
+    none_hold = check({**RUNS, "hold": "none", "delivery": "while-running"})
+    assert none_hold.settings["hold"] == "none"
+    late = check({**RUNS, "delivery": "with-prompt", "late_report": "next-prompt"})
+    assert late.settings["late_report"] == "next-prompt"
+    delivered = check({**RUNS, "report": {"to": "parent", "deliver_nothing_found": True}})
+    assert delivered.settings["report"]["deliver_nothing_found"] is True
+    subagent = check({**RUNS, "route": "subagent"})
+    assert subagent.settings["route"] == "subagent"
+
+
+def test_a_subagent_on_a_harness_with_no_fork_request_is_refused():
+    got = refused({**RUNS, "route": "subagent"}, harness="codex")
+    assert got.code == "child-needs" and "codex" in got.problem.lower()
+
+
+@pytest.mark.parametrize("values", [
+    {**RUNS, "start": "fresh"},
+    {**RUNS, "start": "fresh", "harness": "codex"},
+])
+def test_no_child_route_accepts_codex(values):
+    got = refused(values, harness="codex" if "harness" not in values else "claude")
+    assert got.code == "child-needs" and "Codex" in got.problem
+
+
+@pytest.mark.parametrize("values", [
+    {**RUNS, "route": "subagent", "start": "fresh", "effort": "low"},
+])
+def test_a_subagent_refuses_child_rows_it_cannot_enforce(values):
+    got = refused(values)
+    assert got.code == "child-needs" and "subagent" in got.problem
+
+
+def test_a_fresh_subagent_accepts_its_model():
+    got = check({**RUNS, "route": "subagent", "start": "fresh", "model": "sonnet"})
+    assert got.settings["rows"]["model"] == "sonnet"
+
+
+def test_a_fork_subagent_refuses_its_model():
+    got = refused({**RUNS, "route": "subagent", "model": "sonnet"})
+    assert got.code == "child-fork-row" and "model" in got.problem
+
+
+def test_a_subagent_accepts_its_tool_limit():
+    got = check({**RUNS, "route": "subagent", "tool_limit": "listed",
+                 "tool_limit_list": ["read", "search"]})
+    assert got.settings["rows"]["tool_limit"] == "listed"

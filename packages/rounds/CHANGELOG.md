@@ -76,9 +76,15 @@
   again (`superseded`), when the agent that started the build claims a role another
   agent holds (`yielded`, at once), when the same known agent claims another build of
   any open round (`moved`), or when the build ends (`build`). The page's board serves
-  each line's `workers` and `started_in`, each round's `started_in` and a stage step's
-  record's two; `moxi rounds show` lists them for each open build, and `--json` for
-  every build.
+  each line's `workers` and `started_in`, each recent build's exact workers, each
+  round's `started_in` and a stage step's two; `moxi rounds show` lists them for each
+  open build, and `--json` for every build.
+- With turns installed, the page marks an owed build step moving while its current
+  recorded worker is busy and stalled when that worker has ended or gone idle. The
+  board, recent-build strip and phone use the same reading. With sessions installed,
+  stage headings and worker facts link to their recorded session, and a round name
+  links to its live lead or newest build start. The phone puts each round in a box and
+  keeps `Open round details` separate from that session link.
 - Each step's times: every cell of the page's board carries `from_at`, when its step
   last became due, and `done_at`, when it last became settled, each null where rounds
   can't name it. A build's step settles when its first commit past its base was
