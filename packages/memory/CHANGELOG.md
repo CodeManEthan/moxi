@@ -2,6 +2,13 @@
 
 ## 0.1.1 (unreleased)
 
+- `moxi doctor memory`'s `links` row splits. Each link to a module that isn't installed
+  (comms, the launcher or notes) is an `off` row of its own, `<m> link`, with the same
+  words as before and `needs` naming the module, so a page that leaves out rows about
+  missing modules leaves it out too. The `links` row keeps the links that load, fail to
+  load, or reach an installed module without memory's interface, and is not given when
+  none of the three is installed. memory's floor on `moxi` rises to 0.1.10, the first
+  core whose rows take `needs`.
 - Setup names harnesses from the core harness table, including names added or changed in
   Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.

@@ -565,7 +565,9 @@ installed once any tunnel is, so it leaves an older tunnel as it is; `moxi ui ga
 `moxi doctor ui` shows three gateway rows: `gateway` (its address, endpoint, devices and
 whether the phone's acts are mounted, or what stops it), `gateway login` (whether the shell
 starts at login while the gateway is on) and `gateway audit` (the audit log's directory 0700
-and its files 0600).
+and its files 0600). While the `gateway` extra is not installed, as `moxi modules` lists it,
+each of them that is `off` carries `needs: ui[gateway]` in `moxi doctor --json`; with the
+extra, an `off` row is the switch turned off and carries none.
 
 ## The check a page makes before it writes
 

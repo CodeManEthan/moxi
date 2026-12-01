@@ -56,6 +56,16 @@
   the core's agent test answers there as it does in the test: a save that turns a timer
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
+- The kept doctor run (`/m/ui/api/checks`, the topic `ui.checks`) and the doctor route
+  (`/m/ui/api/doctor`) carry each row's `needs` from `moxi doctor --json`: the module, or
+  `<module>[<extra>]`, an `off` row is about while it is not installed, else null. A
+  value not in that form is kept as null, so it can't carry a path, and goes to the
+  phone as sent; a `checks.json` kept from before reads with null.
+- The doctor's `gateway`, `gateway login` and `gateway audit` rows, when `off` while the
+  `gateway` extra is not installed (by the test `moxi modules` lists it with), now say so
+  in a field of their own: `"needs": "ui[gateway]"`. With the extra they are a switch
+  that is off and carry none. Their words are unchanged. ui needs moxi 0.1.10 or later.
+
 - The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
   `<moxi-ui-frame>`, a list with a pane beside it that any control opens, at a width the
   page may set (`pane-width-px`), the pane taking the list's place under the shell's

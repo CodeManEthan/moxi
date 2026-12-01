@@ -7,6 +7,10 @@
   the UTC stamp), and `handoff`'s refusal after a full hour names when the next can be
   filed, with its weekday and date when that is the next day, in place of a UTC time.
   notes requires `moxi>=0.1.12`.
+- The doctor's `topics` row, `off` while projects is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "projects"` on it. Its words
+  are unchanged. notes needs moxi 0.1.10 or later.
+
 - `handoff` now requires the shared Moxi identifier and files under
   `chat-handoffs/by-identifier/id-<identifier>/` with a matching header. Newest
   selection, duplicate detection and the hourly cap are independent for each identifier.

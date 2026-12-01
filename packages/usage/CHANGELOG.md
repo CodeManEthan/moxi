@@ -136,6 +136,10 @@
   percent wins only among readings observed within 15 minutes of the newest
   (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
   row stuck on its old number.
+- The doctor's `turns` row, `off` while turns is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "turns"` on it. Its words
+  are unchanged. usage needs moxi 0.1.10 or later.
+
 - The restart point is worked out live, in each session, from its own calls: the main
   session and each of its agents take S, P, g, w and r from their own requests as they
   come, g blending a shipped starting growth of 1,500 tokens (counted as 10 calls) with

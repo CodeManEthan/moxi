@@ -245,6 +245,10 @@
 
 ## 0.2.9 (unreleased)
 
+- The doctor's `Codex extra` row, `off` while the `codex` extra is not installed, now
+  says so in a field of its own: `moxi doctor --json` writes `"needs": "turns[codex]"`
+  on it. Its words are unchanged. turns needs moxi 0.1.10 or later.
+
 - `start.order`'s default gains `fleet` last: `["launcher", "comms", "notes", "memory",
   "fleet"]`. fleet's start row answers only a fleet lead's session, and an entry with
   nothing to say takes no start room, so no other session's start context changes.

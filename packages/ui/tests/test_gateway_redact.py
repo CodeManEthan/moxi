@@ -300,15 +300,19 @@ KEPT = {"at": "2026-11-15T08:00:00Z", "running": False, "error": "/var/lib/someo
                  {"module": "repo", "name": "spec ~/code/proj-c nightly", "state": "ok",
                   "detail": "last commit at 08:00", "fix": None},
                  {"module": "turns", "name": "start list: run:/var/lib/someone/bin/ctx",
-                  "state": "warn", "detail": "not a program", "fix": None}]}
-#: What the phone gets of `KEPT`.
+                  "state": "warn", "detail": "not a program", "fix": None},
+                 {"module": "ui", "name": "gateway", "state": "off",
+                  "detail": "gateway.enabled is off", "fix": None, "needs": "ui[gateway]"}]}
+#: What the phone gets of `KEPT`: a row's `needs` goes as sent.
 KEPT_ON_THE_PHONE = {**KEPT, "error": None, "rows": [
     {"module": "repo", "name": "hooks proj-b", "state": "warn", "detail": None, "fix": None},
     {"module": "turns", "name": "guard", "state": "fail", "detail": None, "fix": None},
     {"module": "repo", "name": "spec proj-c nightly", "state": "ok", "detail": None,
      "fix": None},
     {"module": "turns", "name": "start list: run:ctx", "state": "warn", "detail": None,
-     "fix": None}]}
+     "fix": None},
+    {"module": "ui", "name": "gateway", "state": "off", "detail": None, "fix": None,
+     "needs": "ui[gateway]"}]}
 
 
 def test_the_phones_checks_send_each_name_scrubbed_and_no_text_of_the_checks_own(
