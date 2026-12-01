@@ -50,7 +50,8 @@ def own_dir(ui_shell):
 def test_home_with_nothing_open_puts_the_caret_in_the_box(ui_page):
     piece = kit.open_home(ui_page)
     expect(piece.locator("textarea")).to_be_focused()
-    expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+    # The band lies under the top line, shown, and takes no focus.
+    expect(ui_page.locator("#moxi-pages")).to_be_visible()
 
 
 def test_a_band_opened_before_the_piece_arrives_stays_open_as_the_box_takes_the_caret(ui_page):
@@ -62,8 +63,9 @@ def test_a_band_opened_before_the_piece_arrives_stays_open_as_the_box_takes_the_
         else:
             held.append(route)
 
-    # Everything of the launcher's waits, the piece's script and its reads, until the band
-    # is open.
+    # At a phone's width the band is the layer its button opens. Everything of the
+    # launcher's waits, the piece's script and its reads, until the band is open.
+    ui_page.set_viewport_size({"width": 700, "height": 800})
     ui_page.route("**/m/launcher/**", hold)
     with ui_page.expect_request("**/m/launcher/**"):
         ui_page.goto("/m/ui/")

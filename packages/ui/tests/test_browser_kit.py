@@ -267,10 +267,12 @@ def test_the_list_keys_walk_read_find_and_close(ui_contexts):
 
 
 def test_with_the_band_of_pages_open_escape_closes_the_band_alone(ui_contexts):
-    page = _kit(ui_contexts, "light", DESK, "kit/item/kestrel")
+    # At a phone's width the band is the layer over the page its button opens.
+    page = _kit(ui_contexts, "light", {"width": 700, "height": 800}, "kit/item/kestrel")
     frame = _frame(page)
     expect(frame).to_have_attribute("open", "")
     band, button = page.locator("#moxi-pages"), page.locator("#moxi-pages-button")
+    expect(band).to_be_hidden()
     button.click()
     expect(band).to_be_visible()
     # The list behind the band takes no key.
@@ -283,6 +285,19 @@ def test_with_the_band_of_pages_open_escape_closes_the_band_alone(ui_contexts):
     # With the band closed, the next Escape is the pane's.
     page.keyboard.press("Escape")
     expect(frame).not_to_have_attribute("open", "")
+
+
+def test_with_the_band_shown_under_the_top_line_the_keys_and_escape_are_the_pages(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK, "kit/item/kestrel")
+    frame = _frame(page)
+    expect(frame).to_have_attribute("open", "")
+    expect(page.locator("#moxi-pages")).to_be_visible()
+    page.locator("body").click(position={"x": 5, "y": 5})
+    page.keyboard.press("j")
+    expect(page).not_to_have_url(re.compile(r"/kit/item/kestrel$"))
+    page.keyboard.press("Escape")
+    expect(frame).not_to_have_attribute("open", "")
+    expect(page.locator("#moxi-pages")).to_be_visible()
 
 
 def test_with_a_popover_open_escape_is_the_popovers_alone(ui_contexts):

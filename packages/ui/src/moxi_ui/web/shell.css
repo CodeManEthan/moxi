@@ -93,7 +93,8 @@ code { font-family: var(--moxi-font-mono); }
 .moxi-back-into:hover { color: var(--moxi-text); }
 #moxi-shell[data-window] .moxi-panel { max-width: 1180px; }
 
-/* The band: a layer over the page from the top edge, its names under the top line.
+/* The band at a phone's width: a layer over the page from the top edge, its names under
+   the top line. Wider (`data-docked`) it lies under the top line and moves the page down.
    Names that do not fit one row wrap onto further rows; none splits. */
 .moxi-pages {
   position: absolute;
@@ -109,6 +110,11 @@ code { font-family: var(--moxi-font-mono); }
   border-bottom: 1px solid var(--moxi-border);
   font-size: 14px;
   line-height: 20px;
+}
+
+.moxi-pages[data-docked] {
+  position: relative;
+  padding: 14px 32px;
 }
 
 .moxi-pages-group { display: flex; flex-wrap: wrap; gap: 8px 20px; min-width: 0; }

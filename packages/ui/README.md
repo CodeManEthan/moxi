@@ -95,6 +95,16 @@ the core's README lists them). [docs/settings.md](https://github.com/CodeManEtha
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
 
+## The band of pages
+
+The band lists every page by name under the top line, the day's pages first and the
+setup pages after. Wider than a phone (above 720 px) it is shown until you hide it: the
+current page's name in the top line hides it and shows it again, the browser keeps that
+choice in its `localStorage` item `moxi-ui-band`, and a pick, Escape or a click on the
+page leaves it as it is. At a phone's width it starts hidden and is a layer over the page:
+the page's name opens it, and a pick, Escape, a click outside it or the focus leaving
+closes it; that open and close is not kept. The window form has no band.
+
 ## A module's page in the band
 
 A module's component named `page`, with `place: "page"`, is a name in the band of pages
@@ -171,9 +181,9 @@ keyLine.textContent = keys.line;  // "j k move, Enter read, o pop out, / find, E
 - `listKeys(on)` takes `j`, `k`, Enter, `o`, `/` and Escape on the document, each calling
   the page's handler; a key with no handler is not taken. The keys are quiet while a field
   is typed in (Escape leaves the field), while the confirm sheet is open (Escape closes
-  the sheet alone), while the shell's band of pages is open (Escape closes the band
-  alone) and while a popover is open (Escape sends the popover's `moxi-popover-close`
-  alone; one that is `hidden` is not open). Call `keys.stop()` when the page leaves. On
+  the sheet alone), while the shell's band of pages is open over the page at a phone's
+  width (Escape closes the band alone) and while a popover is open (Escape sends the
+  popover's `moxi-popover-close` alone; one that is `hidden` is not open). Call `keys.stop()` when the page leaves. On
   the phone and in the window form no key is taken.
 - `popOut(module, route)` opens the route in its own window in the shell's window form,
   at `/w/<module>/<route>`: the page alone, under one line naming the page and the item

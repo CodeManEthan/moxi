@@ -2,6 +2,13 @@
 
 ## 0.2.9 (unreleased)
 
+- The band of pages is shown by default wider than a phone (above 720 px). There it lies
+  under the top line and moves the page down rather than covering it, and stays shown
+  across a pick, Escape and a click on the page. The page's name in the top line hides it
+  and shows it again, and the browser keeps that choice (`localStorage` item
+  `moxi-ui-band`) across moves and reloads. At a phone's width the band is unchanged: a
+  layer over the page that starts hidden, opens from the page's name and closes on a pick.
+  The list keys stay with the page while the band is shown under the top line.
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.
