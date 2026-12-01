@@ -2,6 +2,9 @@
 
 ## 0.1.2 (unreleased)
 
+- When a run ends, its slot switches to its shell window instead of leaving the dead
+  run window selected.
+
 - The package metadata records why its operating-system support remains Linux-only.
 - A new setting, `max_slots` (1 to 999, default 999), caps how many slots there may be.
   Under the module lock, a start with `create=True` that finds no slot to take,
