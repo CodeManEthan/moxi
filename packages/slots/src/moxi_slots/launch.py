@@ -41,13 +41,11 @@ import time
 from collections.abc import Mapping, Sequence
 from os import PathLike
 
-from . import launchfile, panes, registry, runs, server, tmux
+from . import backend, launchfile, panes, registry, runs, tmux
 from .errors import Refused, SlotsError, TmuxError, TryAgain, UsageError
-from .model import (ENDED, FREE, MISSING, OCCUPIED, RUN_MARK, Ended, Last, Placed, Slot,
+from .model import (FREE, MISSING, OCCUPIED, RUN_MARK, Ended, Last, Placed, Slot,
                     check_holder, check_label, check_meta, launchable, session_name)
-from .registry import Row
-from .slots import (_holder_of, _lowest_free, make_session, refuse_past_cap, resolve,
-                    until_words)
+from .slots import _holder_of, resolve, until_words
 
 #: The `pane-died` hook's index on a run window; the hook signals `wait_ended`.
 HOOK = "pane-died[64]"
@@ -238,61 +236,17 @@ def start(slot: int | str | None, argv: Sequence[str], *, env: Mapping[str, str]
                          "start into a named slot never creates it: create it first "
                          "(`moxi slots create N`)")
     argv, env, cwd, meta = _checked(argv, env, cwd, label, meta, hold, status_trusted)
-    script = launchfile.trampoline()
-    server.ensure()
-    with registry.locked():
-        launchfile.sweep()
-        reg = registry.read()
-        seen = panes.read()
-        listing = panes.join(reg, seen)
-        made = made_new = False
-        if slot is None:
-            found = next((s for s in listing.slots if _takes(s, hold, create=create)),
-                         None)
-            if found is not None and found.state == MISSING:
-                number = found.number
-                make_session(number)
-                reg.rows[number].created = time.time()
-                made = True
-                found = None
-                seen = panes.read()
-            elif found is not None:
-                number = found.number
-            elif create:
-                refuse_past_cap(reg, 1, launch=True)
-                number = _lowest_free(reg, listing)
-                if number is None:
-                    raise Refused("no-free-slot", "every number from 1 to 999 is a slot "
-                                                  "and none takes a launch")
-                make_session(number)
-                reg.rows[number] = Row(time.time())
-                made = made_new = True
-                seen = panes.read()
-            else:
-                raise Refused("no-free-slot", "no slot is free; `moxi slots create` makes "
-                                              "one, or start with create=True")
-        else:
-            number = resolve(slot, reg)
-            found = _registered(listing.find(number), number, reg)
-            _taken(found, number, hold, occupied="occupied")
-        try:
-            path, window_id, pane_id = _place(number, found, seen, reg, script, argv, env,
-                                              cwd, label, meta, hold,
-                                              status_trusted=status_trusted)
-        except BaseException:
-            if made:
-                registry.write(reg)
-            raise
-        failure = _record(reg)
-    return _verdict(number, path, window_id, pane_id, failure, made_new=made_new)
+    return backend.current().start_run(
+        slot, argv, env=env, cwd=cwd, label=label, meta=meta, hold=hold,
+        create=create, status_trusted=status_trusted)
 
 
 def respawn(slot: int | str, argv: Sequence[str], *, env: Mapping[str, str],
             cwd: str | PathLike, label: str, meta: dict | None = None,
             hold: str | None = None, status_trusted: bool = True) -> Placed:
-    """Run the next launch in a slot's ended run pane, keeping its pane id (relaunch's
-    call). Refuses `no-slot`, `missing`, `live-pane` (the run pane is live; nothing kills
-    it) and `held` (another holder's live hold). The rest is as `start`.
+    """Run the next launch in a slot's ended run place (relaunch's call). Refuses
+    `no-slot`, `missing`, `live-pane` (the run pane is live; nothing kills it) and
+    `held` (another holder's live hold). The rest is as `start`.
 
     `missing` from `respawn` has two causes, told apart by `Slot.state` (from `show`):
     `missing`, the slot has no session, and `create(n)` makes it again; `free`, the
@@ -300,59 +254,20 @@ def respawn(slot: int | str, argv: Sequence[str], *, env: Mapping[str, str],
     if slot is None:
         raise UsageError("respawn names the slot whose run pane it reuses")
     argv, env, cwd, meta = _checked(argv, env, cwd, label, meta, hold, status_trusted)
-    script = launchfile.trampoline()
-    server.ensure()
-    with registry.locked():
-        launchfile.sweep()
-        reg = registry.read()
-        seen = panes.read()
-        listing = panes.join(reg, seen)
-        number = resolve(slot, reg)
-        found = _registered(listing.find(number), number, reg)
-        _taken(found, number, hold, occupied="live-pane")
-        if found.state != ENDED:
-            raise Refused("missing", f"slot {number} has no run pane to reuse; `start` "
-                                     "places a launch there")
-        path, window_id, pane_id = _place(number, found, seen, reg, script, argv, env,
-                                          cwd, label, meta, hold,
-                                          status_trusted=status_trusted)
-        failure = _record(reg)
-    return _verdict(number, path, window_id, pane_id, failure)
+    return backend.current().respawn_run(
+        slot, argv, env=env, cwd=cwd, label=label, meta=meta, hold=hold,
+        status_trusted=status_trusted)
 
 
 def wait_ended(slot: int | str, *, pane_id: str, timeout_s: float) -> Ended:
     """Wait at most `timeout_s` seconds for slot `slot`'s pane `pane_id` to end.
 
-    The run window's `pane-died` hook signals a `wait-for` channel named for the pane;
-    the wait wakes on it, or once a second, and then reads `pane_dead`. The hook only
-    wakes it; the read decides. A pane tmux no longer has counts as ended (`gone`).
-    Refuses (`UsageError`) a pane that is not in that slot's session."""
+    A pane the server no longer has counts as ended (`gone`). Refuses (`UsageError`) a
+    pane that is not in that slot's session."""
     if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s < 0:
         raise UsageError(f"timeout_s is a number of seconds, not {timeout_s!r}")
     number = resolve(slot, registry.read())
-    deadline = time.monotonic() + timeout_s
-    seen = launchfile.read_pane(pane_id)
-    if seen.exists and seen.session != session_name(number):
-        raise UsageError(f"pane {pane_id} is not slot {number}'s (it is in "
-                         f"{seen.session})")
-    channel = CHANNEL + pane_id.lstrip("%")
-    if seen.exists and not seen.dead:
-        tmux.call("set-hook", "-w", "-t", seen.window_id, HOOK, f"wait-for -S {channel}")
-    while True:
-        seen = launchfile.read_pane(pane_id)
-        if not seen.exists:
-            return Ended(number, pane_id, ended=True, dead_status=None, gone=True)
-        if seen.dead:
-            return Ended(number, pane_id, ended=True, dead_status=seen.dead_status)
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return Ended(number, pane_id, ended=False)
-        try:
-            woke = tmux.attempt("wait-for", channel, timeout=min(1.0, left))
-        except TryAgain:
-            continue
-        if not woke.ok:
-            time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+    return backend.current().wait_ended(number, pane_id=pane_id, timeout_s=float(timeout_s))
 
 
 __all__ = ["HOOK", "SHELL_HOOK", "CHANNEL", "tmux_text", "shell_hook_args", "start",

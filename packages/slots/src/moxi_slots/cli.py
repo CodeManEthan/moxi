@@ -161,12 +161,12 @@ def _add_show(verbs) -> None:
 
 
 def _run_show(args) -> int:
-    from . import panes, registry
+    from . import backend, registry
     from .slots import resolve
 
     reg = registry.read()
     number = resolve(_number(args.slot), reg)
-    listing = panes.listing(reg)
+    listing = backend.current().snapshot(reg)
     found = listing.find(number)
     if found is None:
         raise Refused("no-slot", f"there is no slot {args.slot}; `moxi slots list` shows "

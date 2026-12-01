@@ -59,21 +59,16 @@ def label(kind: str) -> str:
 
 
 def supported() -> Support:
-    """Whether slots can be used here: a system it runs on, and a recorded tmux.
+    """Whether slots can be used here: a system it runs on, and a configured backend.
 
-    It runs no program: the tmux check is that the recorded path names an executable
-    file (`SETUP` checked its version when it recorded it).
+    It runs no program: the check is that the recorded backend executable exists on disk.
     """
     kind = system()
     if not system_ok(kind):
         return Support(ok=False, why=f"{WHERE}, not {label(kind)}; {WITHOUT}")
-    from .settings import NotSetUp, tmux_path
+    from . import backend
 
-    try:
-        tmux_path()
-    except NotSetUp as exc:
-        return Support(ok=False, why=str(exc))
-    return Support(ok=True)
+    return backend.current().supported()
 
 
 def unsupported_words(kind: str | None = None) -> str:

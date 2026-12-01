@@ -60,9 +60,9 @@ from pathlib import Path
 
 from moxi import files
 
-from . import places, tmux
+from . import backend, places, tmux
 from .errors import Refused, TmuxError, UsageError
-from .model import NOT_SETTLED, Answer, PaneUse, Seen, session_target
+from .model import NOT_SETTLED, Answer, PaneUse, Seen
 from .screens import ENDED, GONE, Match, Screen, find, is_rule, match, rows
 
 #: Seconds between reads while waiting for the screen to settle.
@@ -351,7 +351,7 @@ def read_screen(slot: int | str, screens) -> Seen:
     number, pane_id = _run_pane(slot)
     if pane_id is None:
         return Seen(None, full=False, why=f"slot {number} has no run pane")
-    frame = TmuxPane(number, pane_id).read()
+    frame = backend.current().open_pane(number, pane_id).read()
     held = None if frame is None else find(screens, frame.text, frame.width,
                                            in_mode=frame.in_mode)
     if frame is not None and held is None:
@@ -374,7 +374,7 @@ def answer_screen(slot: int | str, screen: Screen, wait_s: float = 5) -> Answer:
     number, pane_id = _run_pane(slot)
     if pane_id is None:
         return Answer("no-pane", screen, f"slot {number} has no run pane")
-    pane = TmuxPane(number, pane_id)
+    pane = backend.current().open_pane(number, pane_id)
     done = drive(pane, screen, float(wait_s))
     seen = None
     if done.frame is not None or done.outcome == "no-pane":
@@ -437,33 +437,13 @@ def prune(mismatches_dir: Path | None = None, keep: int = KEEP) -> list[str]:
 # -- pane use --------------------------------------------------------------------------------
 
 def pane_use(slot: int | str) -> PaneUse:
-    """How the slot's run pane is in use, in one tmux call: whether the pane is in a tmux
-    mode (copy mode sends keys to tmux, not to the program), the attached clients'
-    latest activity, and the run window's last output or input. A launcher's check for
-    a person takes the first two, never the run window's activity."""
+    """How the slot's run pane is in use: whether the pane is in a multiplexer mode, the
+    attached clients' latest activity, and the run window's last activity. A launcher's
+    check for a person takes the first two, never output activity."""
     number, pane_id = _run_pane(slot)
     if pane_id is None:
         return PaneUse(number, None)
-    result = tmux.attempt("display-message", "-p", "-t", pane_id,
-                          "#{pane_id}\t#{pane_in_mode}\t#{window_activity}"
-                          "\t#{session_attached}",
-                          ";", "list-clients", "-t", session_target(number), "-F",
-                          "#{client_activity}")
-    lines = result.out.splitlines()
-    parts = lines[0].split("\t") if lines else []
-    if len(parts) != 4 or parts[0] != pane_id:
-        if result.ok or tmux.no_server(result.err) or "can't find" in result.err:
-            return PaneUse(number, None)
-        raise TmuxError(f"tmux display-message failed (exit {result.code}): "
-                        f"{result.err.strip() or 'no message'}")
-    if not result.ok and not tmux.no_server(result.err):
-        raise TmuxError(f"tmux list-clients failed (exit {result.code}): "
-                        f"{result.err.strip() or 'no message'}")
-    clients = [int(x) for x in (line.strip() for line in lines[1:]) if x.isdigit()]
-    return PaneUse(number, pane_id, parts[1] not in ("", "0"),
-                   int(parts[3]) if parts[3].isdigit() else 0,
-                   float(max(clients)) if clients else None,
-                   float(parts[2]) if parts[2].isdigit() else None)
+    return backend.current().pane_use(number, pane_id)
 
 
 __all__ = ["POLL", "STABLE", "KEY_POLL", "SETTLE_GAP", "SETTLE_BOUND", "ENDED_WAIT",
