@@ -95,10 +95,11 @@ moved during is caught by step 3.
 `[projects.<key>.lanes.<name>]` tables name (`sending`). Only a run of the repo's check
 as this machine would run it may go: the scoped check and `--full` in a queue project,
 `--full` in a project with CI, the declared check in any other; a check by CI and a
-command step of the user's own run here. Such a run chooses where it runs before it
-takes any place here (`_choose`): here when a place is free now, else the first lane, in
-the project's order, that takes it now, else here, waiting in line. `urgent` asks no
-lane; `lane` sends it to that lane, waiting in that machine's line. A run on a lane runs
+command step of the user's own run here. Such a run tries here first. When it must wait,
+one coordinated ticket keeps its local place and owns the head of each eligible lane;
+those lanes are polled until one or this machine takes it (`_choose`). `urgent` asks no
+lane; `lane` sends it by the ordinary protocol to that lane, waiting in that machine's
+line. A run on a lane runs
 the lane's words (`lane_words`), holds no place here, and is recorded with `lane`,
 `lane_host` and `lane_check_lock` in place of `check_lock`, its argv filled with this
 machine's root. The gate compares it with the words that lane's table gives now, picked
@@ -114,7 +115,7 @@ import re
 import shlex
 import subprocess
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -921,20 +922,293 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
                                     timeout_s=found.timeout_s, fix=fix)
         return code, duration_s, output, taken
-    for one in found.lanes:
+    return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
+                               initial_why=why, one_cycle=not held.wait)
+
+
+LANE_POLL_S = 5.0
+LANE_RECONNECT_S = 30.0
+
+
+def _coordinated_fields(found: _Look, held: _Held) -> dict:
+    build = found.build
+    return {**check_line.me(), write.ROUND: held.name,
+            "stage": None if build is None else build.stage, "step": held.step,
+            "repo": None if build is None else build.repo,
+            "lanes": list(found.lanes)}
+
+
+def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
+                       ticket: Path, output: Path | None,
+                       close: Callable[[], None]) -> tuple | None:
+    """Run locally when the coordinated ticket is first and a place is free now."""
+    try:
+        taken = keep.enter_context(check_line.coordinated_place(
+            lock_file(held.env), ticket, _coordinated_fields(found, held),
+            memory_mib=found.memory_mib, at_once=held.at_once,
+            need_mib=held.need_mib,
+            available=held.available or check_line.available_mib))
+    except check_line.NotFree:
+        return None
+    close()
+    output = output or _output_file(found.scratch)
+    code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
+                                timeout_s=found.timeout_s, fix=fix)
+    return code, duration_s, output, taken
+
+
+def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Path:
+    """Retry a refused restore for one stale-ticket interval."""
+    deadline = time.monotonic() + check_line.TICKET_STALE_S
+    while True:
+        restored = check_line.restore(lock_path, away, lane)
+        if restored is not None:
+            return restored
+        if time.monotonic() >= deadline:
+            check_line.leave(lock_path, away)
+            raise Refused([Unmet(
+                f"the check ticket {away} could not be restored after "
+                f"{check_line.TICKET_STALE_S:g} s, so nothing ran",
+                again)])
+        time.sleep(check_line.LINE_POLL_S)
+
+
+def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
+                        settings, initial_why: list[str], one_cycle: bool) -> tuple:
+    """Keep trying local admission and automatic lanes. A plain wait owns and polls
+    all of its lane heads; a no-wait cycle asks headed lanes one at a time."""
+    from . import sending
+
+    lock_path = lock_file(held.env)
+    say = held.say or (lambda _line: None)
+    ticket = check_line.take(lock_path, _coordinated_fields(found, held))
+    output: Path | None = None
+    why = list(initial_why)
+    if one_cycle:
         try:
-            return _on_lane(found, one, settings=settings, wait=False, say=say,
-                            name=held.name)
-        except sending.Lost as exc:
-            raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
+            return _coordinated_once(found, fix, held=held, keep=keep, settings=settings,
+                                     ticket=ticket, output=output, why=why, say=say)
+        finally:
+            current = check_line.ticket_at(ticket)
+            if current is not None:
+                check_line.release_lanes(lock_path, current)
+                check_line.leave(lock_path, ticket)
+
+    polls: dict[str, sending.PollSession] = {}
+    next_try = {lane: 0.0 for lane in found.lanes}
+    reconnect = {lane: 0.0 for lane in found.lanes}
+    last_reason: dict[str, str] = {}
+    last_progress = time.monotonic()
+    previous_state: tuple | None = None
+
+    def close_all(except_lane: str | None = None) -> None:
+        for lane, poll in tuple(polls.items()):
+            if lane == except_lane:
+                continue
+            poll.close()
+            polls.pop(lane, None)
+
+    try:
+        while True:
+            local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
+                                        output=output, close=close_all)
+            if local is not None:
+                return local
+            owned = set(check_line.own_lanes(lock_path, ticket))
+            for lane in tuple(polls):
+                if lane not in owned:
+                    polls.pop(lane).close()
+            now = time.monotonic()
+            for lane in found.lanes:
+                if lane not in owned:
+                    continue
+                if lane not in polls and now >= reconnect[lane]:
+                    request, _here, machine = _lane_request(
+                        found, lane, settings=settings, wait=False, poll=True,
+                        name=held.name)
+                    try:
+                        polls[lane] = sending.PollSession(lane, machine, request, say=say)
+                    except sending.LaneError as exc:
+                        reconnect[lane] = now + LANE_RECONNECT_S
+                        if last_reason.get(lane) != exc.reason:
+                            say(f"{exc.reason}; still trying this machine")
+                            last_reason[lane] = exc.reason
+                        continue
+                poll = polls.get(lane)
+                if poll is not None and now >= next_try[lane] and poll.answer_by is None:
+                    try:
+                        poll.ask(now)
+                        next_try[lane] = now + LANE_POLL_S
+                    except sending.LaneError as exc:
+                        polls.pop(lane, None)
+                        reconnect[lane] = now + LANE_RECONNECT_S
+                        if last_reason.get(lane) != exc.reason:
+                            say(f"{exc.reason}; still trying this machine")
+                            last_reason[lane] = exc.reason
+            tick = time.monotonic() + check_line.LINE_POLL_S
+            placed: tuple[str, sending.PollSession] | None = None
+            for lane, poll in tuple(polls.items()):
+                try:
+                    answer = poll.read(tick)
+                except sending.LaneError as exc:
+                    polls.pop(lane, None)
+                    poll.close()
+                    reconnect[lane] = time.monotonic() + LANE_RECONNECT_S
+                    if last_reason.get(lane) != exc.reason:
+                        say(f"{exc.reason}; still trying this machine")
+                        last_reason[lane] = exc.reason
+                    continue
+                if answer is None:
+                    continue
+                kind, value = answer
+                if kind == "busy":
+                    reason = f"lane {lane} ({poll.lane['host']}) is busy: {value}"
+                    if last_reason.get(lane) != reason:
+                        say(f"{reason}; still trying this machine")
+                        say(check_line._held_words(lock_path, held.at_once, 0))
+                        last_reason[lane] = reason
+                elif kind == "placed":
+                    placed = lane, poll
+                    break
+            if placed is None:
+                active = frozenset(one.n for one in check_line.tickets(lock_path)
+                                   if not one.dead)
+                state = (check_line._shared_state(lock_path, active, held.at_once),
+                         tuple(sorted((lane, owner["wait"], owner["turn"])
+                                      for lane, owner in
+                                      check_line.lane_owners(lock_path).items())),
+                         tuple(sorted(last_reason.items())))
+                now = time.monotonic()
+                if previous_state is not None and state != previous_state:
+                    last_progress = now
+                previous_state = state
+                if now - last_progress >= check_line.STALL_S:
+                    raise Refused([Unmet(
+                        f"check line stalled for {check_line.STALL_S:g} s while waiting "
+                        "for this machine or an eligible lane",
+                        f"run the check again: {held.again}")])
+                remaining = tick - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+                continue
+            lane, poll = placed
+            local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
+                                        output=output, close=close_all)
+            if local is not None:
+                return local
+            away = check_line.place_away(lock_path, ticket, lane)
+            if away is None:
+                polls.pop(lane, None).close()
+                continue
+            polls.pop(lane, None)
+            close_all()
+            output = output or _output_file(found.scratch)
+            _request, here, _machine = _lane_request(
+                found, lane, settings=settings, wait=False, poll=True, name=held.name)
+            try:
+                ran = poll.finish(worktree=found.worktree, output=output,
+                                  brought=found.brought)
+            except sending.NotReady as exc:
+                say(f"{exc.reason}; so another place is tried")
+                ticket = _restore_ticket(lock_path, away, lane, again=held.again)
+                continue
+            except sending.Lost as exc:
+                check_line.leave(lock_path, away)
+                raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
+            except RoundsError:
+                check_line.leave(lock_path, away)
+                raise
+            check_line.leave(lock_path, away)
+            return (ran.exit_code, ran.duration_s, output,
+                    _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+    finally:
+        close_all()
+        current = check_line.ticket_at(ticket)
+        if current is not None:
+            check_line.release_lanes(lock_path, current)
+            check_line.leave(lock_path, ticket)
+
+
+def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
+                      settings, ticket: Path, output: Path | None, why: list[str],
+                      say) -> tuple:
+    """One local-first, sequential no-wait cycle."""
+    from . import sending
+
+    lock_path = lock_file(held.env)
+    for lane in found.lanes:
+        local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
+                                    output=output, close=lambda: None)
+        if local is not None:
+            return local
+        if lane not in check_line.own_lanes(lock_path, ticket, lanes=[lane]):
+            why.append(f"lane {lane} has an earlier eligible check")
+            continue
+        request, here, machine = _lane_request(found, lane, settings=settings,
+                                               wait=False, poll=True, name=held.name)
+        try:
+            poll = sending.PollSession(lane, machine, request, say=say)
+            poll.ask()
         except sending.LaneError as exc:
-            say(f"{exc.reason}; so it is not used for this check")
             why.append(exc.reason)
-    if not held.wait:
-        raise Refused([Unmet("; ".join(why), f"run it again once those are done: "
-                             f"{held.again}, or leave --no-wait out to wait in line")])
-    return _run(found, found.argv, found.timeout_s, fix, held=held,
-                memory_mib=found.memory_mib, keep=keep)
+            check_line.release_lanes(lock_path, check_line.ticket_at(ticket) or {})
+            continue
+        try:
+            while True:
+                tick = time.monotonic() + check_line.LINE_POLL_S
+                try:
+                    answer = poll.read(tick)
+                except sending.LaneError as exc:
+                    why.append(exc.reason)
+                    break
+                if answer is None:
+                    local = _local_coordinated(found, fix, held=held, keep=keep,
+                                                ticket=ticket, output=output,
+                                                close=poll.close)
+                    if local is not None:
+                        return local
+                    continue
+                kind, value = answer
+                if kind == "busy":
+                    why.append(f"lane {lane} ({machine['host']}) is busy: {value}")
+                    break
+                local = _local_coordinated(found, fix, held=held, keep=keep,
+                                            ticket=ticket, output=output,
+                                            close=poll.close)
+                if local is not None:
+                    return local
+                away = check_line.place_away(lock_path, ticket, lane)
+                if away is None:
+                    why.append(f"lane {lane} lost its place before the bundle")
+                    break
+                output = output or _output_file(found.scratch)
+                try:
+                    ran = poll.finish(worktree=found.worktree, output=output,
+                                      brought=found.brought)
+                except sending.NotReady as exc:
+                    why.append(exc.reason)
+                    ticket = _restore_ticket(lock_path, away, lane, again=held.again)
+                    break
+                except sending.Lost as exc:
+                    check_line.leave(lock_path, away)
+                    raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
+                except RoundsError:
+                    check_line.leave(lock_path, away)
+                    raise
+                check_line.leave(lock_path, away)
+                return (ran.exit_code, ran.duration_s, output,
+                        _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+        finally:
+            poll.close()
+            current = check_line.ticket_at(ticket)
+            if current is not None:
+                check_line.release_lanes(lock_path, current)
+    current = check_line.ticket_at(ticket)
+    if current is not None:
+        check_line.release_lanes(lock_path, current)
+        check_line.leave(lock_path, ticket)
+    raise Refused([Unmet("; ".join(why), f"run it again once those are done: "
+                         f"{held.again}, or leave --no-wait out to wait in line")])
 
 
 def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -> tuple:
@@ -943,6 +1217,20 @@ def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -
     lane table's, else the check's, else `DEFAULT_TIMEOUT_S`); its `memory_mib`
     (`lane_memory_mib`), its preflight and its machine's shared lock. Gives what `_run`
     gives, with an `_OnLane`. Raises what `sending.send` raises."""
+    from . import sending
+
+    request, here, machine = _lane_request(found, lane, settings=settings, wait=wait,
+                                           poll=False, name=name)
+    output = _output_file(found.scratch)
+    ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
+                       brought=found.brought, say=say)
+    return (ran.exit_code, ran.duration_s, output,
+            _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+
+
+def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
+                  name: str) -> tuple[dict, list[str], Mapping]:
+    """The request, locally filled argv and machine table for one lane."""
     from . import sending
 
     build = found.build
@@ -962,12 +1250,8 @@ def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -
         tip=found.tip, into=build.target, into_head=found.into_head, argv=far,
         timeout_s=limit, memory_mib=lane_memory_mib(settings, build.repo, lane),
         preflight=used.get("preflight") or (), wait=wait,
-        shared_lock=machine["shared_lock"])
-    output = _output_file(found.scratch)
-    ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
-                       brought=found.brought, say=say)
-    return (ran.exit_code, ran.duration_s, output,
-            _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+        shared_lock=machine["shared_lock"], poll=poll)
+    return request, here, machine
 
 
 def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output: Path,
