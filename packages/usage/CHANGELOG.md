@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (unreleased)
+
+- The dearest-sessions line and the page name session harnesses from the core harness
+  table. The plan-limit lines keep their plan names.
 
 - Module interface 7 publishes `STATE_HOME_ENV` (`MOXI_USAGE_STATE_HOME`), the locator
   that moves the index, readings, marks, worker-ceiling markers, stop latches and restart

@@ -7,13 +7,14 @@ import {
   parseSession, READ_TAIL, sortRows, STOPPED_LINE, timed, untimedFact, WAITING_LINE, WAITING_MS, WATCH_COMMAND,
   watcherRow, watching, namesBy,
 } from "../src/model.ts";
-import { sessionName } from "../src/words.ts";
+import { sessionName, setHarnessWords } from "../src/words.ts";
 
 const iso = (at) => new Date(at * 1000).toISOString();
 const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slice(11, 19), day: (at) => iso(at).slice(0, 10) };
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
 const NOW = at("2026-11-10T19:09:00");
+setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
 
 const row = (session, extra = {}) => ({ session, harness: "claude", kind: "warm", last_request: NOW - 60, ttl: 3600,
   warn_before: 900, seen_at: NOW - 5, stale_after: 30, code: null, ...extra });

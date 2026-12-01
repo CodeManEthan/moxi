@@ -895,6 +895,7 @@ def test_status_cuts_the_lane_facts_and_held_reasons_to_declared_lists(seeded):
     finally:
         conn.close()
     body = get("/api/status")
+    assert body["harness_names"]["grok"] == "Grok Build"
     by_lane = {lane["lane"]: lane for lane in body["lanes"]}
     assert set(by_lane) == {"claude", "codex", "opencode"}
     claude, codex = by_lane["claude"], by_lane["codex"]
