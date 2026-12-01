@@ -729,7 +729,8 @@ def row(rows):
 
 def test_the_row_is_off_for_a_loadout_dir_in_no_work_tree(repo, loadout_dir):
     kit.configure(loadout_dir)
-    assert row(doctor.rows()).state == "off"
+    found = row(doctor.rows())
+    assert found.state == "off" and found.needs is None
 
 
 def test_the_row_is_off_with_repo_absent_saying_what_repo_would_do(no_repo, loadout_dir):
@@ -737,6 +738,7 @@ def test_the_row_is_off_with_repo_absent_saying_what_repo_would_do(no_repo, load
     found = row(doctor.rows())
     assert found.state == "off" and "with repo, a commit reinstalls" in found.detail
     assert found.fix == "moxi install loadout --with repo"
+    assert found.needs == "repo"
 
 
 def test_the_row_warns_while_the_setting_is_on_and_a_piece_is_unregistered(repo, loadout_dir):
@@ -755,6 +757,7 @@ def test_the_row_is_off_while_the_setting_is_off(repo, loadout_dir):
     config.set_value("loadout", "reinstall_on_commit", "false", by="test")
     found = row(doctor.rows())
     assert found.state == "off" and "reinstall_on_commit" in found.detail
+    assert found.needs is None
 
 
 def test_the_row_warns_on_a_piece_disabled_in_repo(repo, loadout_dir):
