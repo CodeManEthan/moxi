@@ -166,7 +166,8 @@ TIMING = lb.Out("table", nullable=True, items={
 #:   slots.
 #: - `has_settings` True for a module row whose module has settings.
 #: - A user row's `argv` (written), `cwd`, `unit` (adopted), `schedule` (`every 5m`, `at
-#:   09:00 on mon,fri`), `health` (its health command), `project`, `removing` and
+#:   9:00 AM, 5:30 PM on mon, fri`, its times in the clock setting and `machine time` after
+#:   them when `in_machine_zone` is False), `health` (its health command), `project`, `removing` and
 #:   `platform` (the system it was added on); null or False for a module row.
 #: - `stopped`: a daemon's recorded stop by hand, UTC, a user's or a module's; else null.
 #: - `launches_session` True for a row whose runs launch an agent session, so its runs
@@ -216,13 +217,16 @@ PROBLEM = lb.Out("table", items={"module": _TEXT, "reason": _SAYS})
 #: asked the supervisor (UTC, ISO 8601 with `Z`), null on an error. The stream publishes
 #: when anything but `at` changed, and at least once a minute. `rows` is the user's rows,
 #: then every installed module's daemons and timers; `problems` the modules whose
-#: run-time declarations failed. `/api/rows` answers it, and each `rows` event carries it.
+#: run-time declarations failed. `in_machine_zone` is False when times are shown in a zone
+#: other than the machine's own, which every timer's schedule runs in, so a schedule's
+#: times say `machine time`. `/api/rows` answers it, and each `rows` event carries it.
 ROWS = {
     "state": _TEXT,
     "detail": _MAYBE_SAYS,
     "at": _MAYBE,
     "rows": lb.Out("list", items=ROW),
     "problems": lb.Out("list", items=PROBLEM),
+    "in_machine_zone": _FLAG,
 }
 
 #: One run line from the gate: when, `ran`, `off`, `not-started` or `unreadable`, the
@@ -234,7 +238,7 @@ RUN = lb.Out("table", items={
     "seconds": lb.Out("float", nullable=True),
 })
 
-#: A timer's runs on the page server's local day, of the newest 500 run lines read:
+#: A timer's runs on today's date in the shown zone, of the newest 500 run lines read:
 #: how many, how many failed, and `more` when all 500 are today's, so there may be more.
 TODAY = lb.Out("table", nullable=True, items={
     "runs": lb.Out("int"),
