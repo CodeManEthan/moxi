@@ -1,7 +1,7 @@
 {
   "name": "moxi-launcher-web",
   "private": true,
-  "description": "The launcher module's web sources: its panel, the piece for Home's main spot, Home's Sessions row, the launched sessions' state and one session's state.",
+  "description": "The launcher module's web sources: its panel, the piece for Home's main spot, Home's Sessions row, Home's Launches row, the run queue, the launched sessions' state, one session's state, and its facts for the Projects page.",
   "license": "MIT",
   "type": "module",
   "scripts": {
