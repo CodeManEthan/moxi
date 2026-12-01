@@ -18,6 +18,8 @@ import loadout_kit as kit
 import pytest
 from moxi_dev.testing import timed_slack
 
+from moxi import times
+
 from moxi_loadout import doctor, gitpiece, install, repo_link, setup
 
 GLOBS = ("packages/loadout/src/moxi_loadout/gitpiece.py",
@@ -611,7 +613,7 @@ def test_status_says_first_when_the_last_reinstall_failed_until_a_clean_install(
     gitpiece.run(Ctx("post-commit", tree))
     at = records()["reinstall"]["at"]
     shown = install.status()
-    assert shown.text()[0] == (f"The last automatic reinstall failed ({at}): "
+    assert shown.text()[0] == (f"The last automatic reinstall failed ({times.moment(at)}): "
                                "run moxi doctor loadout")
     failed = shown.as_json()["reinstall_failed"]
     assert failed["at"] == at and "exited 3" in failed["text"]
