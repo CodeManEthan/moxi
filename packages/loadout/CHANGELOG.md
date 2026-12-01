@@ -14,6 +14,9 @@
 
 ## 0.1.5 (unreleased)
 
+- `status`'s line for a failed automatic reinstall shows its time in the core's time
+  settings (`time.zone`, `time.clock`) through `moxi.times`; `--json` keeps the record's
+  UTC stamp. loadout requires `moxi>=0.1.12`.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A project's Codex skills go to `.codex/skills` by default (`project_folders.codex.skills`),
   in place of `.agents/skills`, which other harnesses (Antigravity among them) read too.
