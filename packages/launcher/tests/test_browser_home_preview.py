@@ -121,7 +121,8 @@ def pick_run(piece, lead: str) -> None:
 
 def preview(page, piece) -> tuple[dict, Any]:
     """`Preview` picked in the button's menu: the body it sent, and the preview drawn."""
-    entry = open_run(piece).locator('[data-act="preview"]')
+    # A dim row until the button can launch, which ignores a click: wait for the button.
+    entry = open_run(piece).locator('button[data-act="preview"]')
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
         entry.click()
     shown = piece.locator('.shown [data-part="preview"]')
