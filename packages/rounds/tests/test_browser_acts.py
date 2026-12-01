@@ -1,12 +1,13 @@
 """Acting from rounds' page in a browser, through a real shell whose page server finds
 comms installed with no daemon of its own to send through: the page records its own
-kinds and reads `recorded, not told`, and an answer in the operator's own words, which
-only a message carries, stays a draft with comms' words. One test per act: a pick with
-its receipt, and an own-words answer kept as a draft with comms' words (the sent receipt,
-which needs a message comms takes, is the in-process and Node tests'); a correction from a
+kinds and reads `recorded, not told`, and an answer in the operator's own words marks its
+question answered with nobody told, since comms takes no message to anyone. One test per
+act: a pick with its receipt, and an own-words answer marked answered with nobody told
+(the sent receipt, which needs a message comms takes, is the in-process and Node
+tests'); a correction from a
 pick's receipt; a parked question opened from the foot and unparked; and a question the
 page parked itself, unparked from its popover while the park's row stands, then
-answered."""
+answered; and a question closed by an earlier ruling named in its popover."""
 
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 SMALL = ("ui", "rounds", "projects")
 ROUND = "kestrel/billing-export"
+#: The ruling the shell records, and the question it answers.
+EARLIER: list = []
 
 
 @pytest.fixture(scope="module")
@@ -30,7 +33,8 @@ def ui_shell_options():
 
 @pytest.fixture(scope="module")
 def shell(ui_shell):
-    """The shell, with one round of five questions under its home, the fourth parked."""
+    """The shell, with one round of six questions under its home, the fourth parked, and
+    a ruling that answers the sixth (`EARLIER`)."""
     with page_kit.under(ui_shell):
         notes = page_kit.shell_home(ui_shell) / "notes"
         page_kit.add_project("kestrel", notes)
@@ -47,6 +51,9 @@ def shell(ui_shell):
         asking.ask(ROUND, "Which archive does the export use?", by="scout", origin=page_kit.PTR,
                    options=("cold=the cold archive", "warm=the warm archive"))
         ruling.rule(ROUND, item="park:Q4", record=page_kit.PTR, by="lead")
+        EARLIER.append(ruling.rule(ROUND, text="Exports keep the old names.",
+                                   said="the operator's words", record=page_kit.PTR, by="lead"))
+        EARLIER.append(asking.ask(ROUND, "Does the ledger export keep its name?", by="scout", origin=page_kit.PTR))
     return ui_shell
 
 
@@ -68,7 +75,7 @@ def open_in_rounds(shell) -> list[str]:
     return [one.id for one in found.get("open", ()) if one.holder == ROUND]
 
 
-def test_a_pick_reads_its_receipt_and_refused_own_words_stay_a_draft(shell, ui_page, ui_press):
+def test_a_pick_reads_its_receipt_and_own_words_nobody_can_be_told_are_marked_answered(shell, ui_page, ui_press):
     panel = open_panel(ui_page, f"question/{ROUND}/Q1")
     pop = panel.locator(".pop")
     ui_press(pop.get_by_role("button", name="old the old name"))
@@ -95,11 +102,13 @@ def test_a_pick_reads_its_receipt_and_refused_own_words_stay_a_draft(shell, ui_p
     expect(sent).to_contain_text("Recorded as C")
     expect(sent).to_contain_text("Not told: ")
     expect(sent.get_by_role("button", name="Send again").first).to_be_visible()
-    # The message that would carry the operator's own words was refused, so nothing
-    # recorded them: the row stays a draft, with comms' words, to send again.
+    # comms refused every name the words could go to, so the question is marked answered
+    # with the words kept on the record and nobody told.
     words = answers.locator(".trow", has_text="Your words")
-    expect(words).to_contain_text("comms did not send it")
-    expect(words.get_by_role("button", name="Send now to atlas")).to_be_visible()
+    expect(words).to_contain_text("Q2 marked answered at")
+    expect(words).to_contain_text("recorded; nobody to tell")
+    expect(words.get_by_role("button", name="Send now to atlas")).to_have_count(0)
+    assert "Q2" not in open_in_rounds(shell)
 
     panel = open_panel(ui_page, f"question/{ROUND}/Q1")
     expect(panel.locator(".pop")).to_contain_text("Recorded by this page at")
@@ -166,3 +175,22 @@ def test_a_question_the_page_parked_is_unparked_and_answered_from_its_popover(sh
     ui_press(pop.get_by_role("button", name="Send now to atlas"))
     expect(pop).to_contain_text("Recorded as C")
     expect(pop.get_by_role("button", name="Add to answers")).to_have_count(0)
+
+
+def test_a_question_an_earlier_ruling_answers_is_closed_from_its_popover(shell, ui_page, ui_press):
+    earlier, asked = EARLIER
+    panel = open_panel(ui_page, f"question/{ROUND}/{asked.id}")
+    pop = panel.locator(".pop")
+    pop.get_by_role("textbox", name="Answered by an earlier ruling").fill(earlier.id)
+    ui_press(pop.get_by_role("button", name="Add to answers"))
+    answers = tray(panel)
+    row = answers.locator(".trow", has_text=f"{ROUND} {asked.id}")
+    expect(row).to_contain_text(f"Answered by {earlier.id}")
+    expect(row).to_contain_text("page records it on Send")
+    ui_page.keyboard.press("Escape")
+    ui_press(row.get_by_role("button", name="Send now to atlas"))
+    expect(row).to_contain_text(f"Answered by {earlier.id}: Exports keep the old names.")
+    # Recorded with the earlier ruling's own pointer, and closed: rounds no longer reads
+    # it open.
+    expect(row).to_contain_text(page_kit.PTR)
+    assert asked.id not in open_in_rounds(shell)

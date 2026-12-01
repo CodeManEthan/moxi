@@ -14,7 +14,7 @@ import pytest
 import moxi.store
 from moxi import modules
 from moxi_sessions import api as sessions
-from moxi_usage import doctor, index, models, readings, store
+from moxi_usage import doctor, index, models, notices, readings, store
 
 from conftest import doc, write_config
 
@@ -67,7 +67,8 @@ def rollout(thread, **kw):
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
     assert [r.name for r in found] == ["models.snapshot", "models.unpriced", "index",
-                                       "codex.imports", "marks", "turns", "windows"]
+                                       "codex.imports", "marks", "turns", "notices",
+                                       "windows"]
     assert {r.module for r in found} == {"usage"}
 
 
@@ -497,13 +498,15 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert found.ok, found.reason
     assert found.doctor == "moxi_usage.doctor:rows"
     assert set(found.stores) == {"index", "index_lock", "readings", "marks", "ceiling",
-                                 "stop", "restart_point", "snapshot"}
+                                 "stop", "restart_point", "snapshot", "notices"}
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
     assert set(found.session_env) == {"MOXI_USAGE_WARN_AT", "MOXI_USAGE_CROSSING_AT",
                                       "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
-    assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets"}
+    assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets",
+                                   "comms"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
-    assert not found.timers
+    assert set(found.timers) == {"notice"}
+    assert found.reserved_names == ("usage",)
     # each store's path is the one the code writes
     from moxi.paths import Layout
 
@@ -515,6 +518,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert where["index"] == store.index_path()
     assert where["index_lock"] == store.lock_path()
     assert where["readings"] == readings.path()
+    assert where["notices"] == notices.path()
     assert where["snapshot"] == models.snapshot_path()
     from moxi_usage import stop
 

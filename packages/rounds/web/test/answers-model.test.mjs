@@ -139,8 +139,11 @@ test("a send carries only the block's questions' drafts, and leaves every other 
   const reach = { comms: true, to: "atlas", leadOf: () => "atlas" };
   const going = toSend(tray, [Q1, Q2], reach);
   assert.deepEqual(going.map((one) => one.item), ["Q1", "Q2"]);
-  // With no comms, own words are not sent.
-  assert.deepEqual(toSend(tray, [Q1, Q2], { ...reach, comms: false }).map((one) => one.item), ["Q1"]);
+  // With no comms, a pick and own words are both recorded.
+  assert.deepEqual(toSend(tray, [Q1, Q2], { ...reach, comms: false }).map((one) => one.item), ["Q1", "Q2"]);
+  // With no lead, own words still go, so the asker can be told or the page records them.
+  const noLead = { comms: true, to: "each", leadOf: () => null };
+  assert.deepEqual(toSend(tray, [Q1, Q2], noLead).map((one) => one.item), ["Q2"]);
 });
 
 test("the Send button counts the answers, and says Record with no comms", () => {

@@ -62,9 +62,9 @@ import {
 } from "./model.ts";
 import type { Address, Context, DropFacts, Filter, GroupView, Held, Item, ItemView, Piece, Section, ViewKind } from "./model.ts";
 import {
-  chipOf, correctionFound, draftOf, EACH, eachLeadWords, isAnswerable, isPageKind, kindWords, messageWords,
+  chipOf, correctionFound, draftOf, EACH, eachLeadWords, goesOnSend, isAnswerable, kindWords, messageWords,
   correctableRuling, leadsKnown, mintId, overCap, recipientWords, RULE_LINE, RULE_LINE_ALONE,
-  sameRuling, sendable, sendWords, sharedTray, Tray, trayKey,
+  sameRuling, sendable, sendNowWords, sendWords, sharedTray, Tray, trayKey,
 } from "./tray.ts";
 import type { Draft, Kind, Reach, Receipt, RulingOf, Store } from "./tray.ts";
 import { receiptView, sentRow, trayRow } from "./tray-view.ts";
@@ -87,15 +87,18 @@ type Anchor = { kind: "board" } | { kind: "strip"; card: string } | { kind: "par
 type ItemRef = { kind: ViewKind; holder: string; id: string };
 
 /** What the open popover's answer form holds: the choice made (an option, accept or
- * reject, a done job), the words typed, and which box is open. */
+ * reject, a done job), the words typed, the earlier ruling named as a
+ * question's answer, and which box is open. */
 interface Form {
   choice: { kind: Kind; chose: string | null } | null;
   text: string;
+  /** The earlier ruling that answers a question, as typed: an `answered-by` draft. */
+  ruling: string;
   /** `correct` while `Not what I said…`'s box is open, with the ruling it corrects. */
   correcting: string | null;
 }
 
-const EMPTY_FORM: Form = { choice: null, text: "", correcting: null };
+const EMPTY_FORM: Form = { choice: null, text: "", ruling: "", correcting: null };
 
 /** The drop's confirm while it is open: its act id, minted when it opens, its facts and
  * the drop's receipt. */
@@ -235,6 +238,9 @@ export class RoundsPage extends LitElement {
     .option .rec { margin-left: auto; color: var(--moxi-text-dim); font-size: 11px; white-space: nowrap; }
     textarea { font: inherit; color: inherit; background: var(--moxi-bg); border: 1px solid var(--moxi-border);
                border-radius: 6px; padding: 6px 8px; width: 100%; box-sizing: border-box; min-height: 54px; resize: vertical; }
+    .answer .ruling { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+    .answer .ruling input { font: inherit; color: inherit; background: var(--moxi-bg); border: 1px solid var(--moxi-border);
+                            border-radius: 6px; padding: 4px 8px; min-width: 0; flex: 1 1 12em; }
     .receipt { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
     .tray { border: 1px solid var(--moxi-border-strong); border-radius: 8px; padding: 10px 14px; margin-bottom: 20px;
             display: flex; flex-direction: column; gap: 8px; }
@@ -1079,7 +1085,7 @@ export class RoundsPage extends LitElement {
     const option = options.find((one) => one.key === event.key) ?? options[at];
     if (!option) return false;
     event.preventDefault();
-    this.#form = { ...this.#form, choice: { kind: "pick", chose: option.key } };
+    this.#form = { ...this.#form, choice: { kind: "pick", chose: option.key }, ruling: "" };
     this.requestUpdate();
     return true;
   }
@@ -1091,6 +1097,8 @@ export class RoundsPage extends LitElement {
     const text = form.text.trim();
     if (form.correcting) return text ? draftOf(item.holder, form.correcting, "correct", { text, about }) : null;
     if (item.kind === "question" && record.item?.state === "parked") return draftOf(item.holder, item.id, "unpark", { about });
+    const ruling = form.ruling.trim();
+    if (item.kind === "question" && ruling) return draftOf(item.holder, item.id, "answered-by", { ruling, about });
     if (form.choice) {
       return draftOf(item.holder, item.id, form.choice.kind, {
         chose: form.choice.chose, about, text: form.choice.kind === "done" && this.#hasComms() ? text : null });
@@ -1240,7 +1248,8 @@ export class RoundsPage extends LitElement {
       ${prepared ? html`<div class="dim">${prepared.line}</div>` : nothing}
       ${view.options.map((one) => open && item.kind === "question"
         ? html`<button type="button" class="option pick" aria-pressed=${chosen === one.key ? "true" : "false"}
-            @click=${() => { this.#form = { ...this.#form, choice: { kind: "pick", chose: one.key } }; this.requestUpdate(); }}>
+            @click=${() => { this.#form = { ...this.#form, choice: { kind: "pick", chose: one.key }, ruling: "" };
+                             this.requestUpdate(); }}>
             <span class="k">${one.key}</span><span>${one.text}</span>
             ${prepared?.recommend === one.key ? html`<span class="rec">${RECOMMENDED}</span>` : nothing}</button>`
         : html`<div class="option"><span class="k">${one.key}</span><span>${one.text}</span>
@@ -1265,7 +1274,11 @@ export class RoundsPage extends LitElement {
     if (answerable && item.kind === "question" && state === "parked") {
       form = html`<div class="acts"><span>Unpark takes the parking back: the question is open again.</span></div>`;
     } else if (answerable && item.kind === "question") {
-      form = box("Or answer in your own words");
+      form = html`${box("Or answer in your own words")}<label class="ruling"><span>Or answered by an earlier ruling</span>
+        <input type="text" aria-label="Answered by an earlier ruling" placeholder="C3, S2 or project/round:C4"
+          .value=${this.#form.ruling} @input=${(event: Event) => {
+            this.#form = { ...this.#form, ruling: (event.target as HTMLInputElement).value, choice: null };
+            this.requestUpdate(); }}></label>`;
     } else if (answerable && item.kind === "decision") {
       form = html`<div class="acts">${choose("accept", "Accept")}${choose("reject", "Reject")}</div>`;
     } else if (answerable && item.kind === "ruling") {
@@ -1279,14 +1292,12 @@ export class RoundsPage extends LitElement {
         ? box("A note for the lead (optional)") : nothing}`;
     }
     const draft = answerable ? this.#formDraft(item, record) : null;
-    const to = draft ? recipientWords(draft, reach) : null;
-    const canNow = draft !== null && (comms ? to !== null : isPageKind(draft.kind));
     const parkedNow = item.kind === "question" && state === "parked";
     const acts = answerable ? html`<div class="acts">
         <button type="button" class="btn accent" ?disabled=${draft === null} @click=${() => this.#add(item, record)}>
           ${parkedNow ? "Unpark" : "Add to answers"}</button>
-        ${canNow ? html`<button type="button" class="btn" ?disabled=${this.#sending}
-          @click=${() => void this.#sendNow(item, record)}>${comms ? `Send now to ${to}` : "Record now"}</button>`
+        ${draft !== null && goesOnSend(draft, reach) ? html`<button type="button" class="btn" ?disabled=${this.#sending}
+          @click=${() => void this.#sendNow(item, record)}>${sendNowWords(draft, reach)}</button>`
           : nothing}
         ${item.kind === "question" && state === "open" ? html`${comms ? html`<button type="button" class="btn"
             @click=${() => this.#add(item, record, draftOf(item.holder, item.id, "explain",

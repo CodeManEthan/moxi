@@ -552,7 +552,12 @@ doesn't authenticate them.
 The session reports ride `bind` and every `activity`. A Claude session's adapter sends
 `session_id`, `projects_root` (where its session's Claude Code writes transcripts),
 `turned` (whether a turn has been seen in that session) and `endpoint` (whether it has
-found the session's Moxi turns endpoint). A turn's start sends an `activity` at once, so the daemon learns
+found the session's Moxi turns endpoint). Every adapter's `bind` also names `folder`, the
+absolute path of the folder its session was launched in (a Claude adapter's own working
+folder, a Codex or OpenCode roster row's `cwd`, a module's own process's). The daemon
+keeps it on the binding, taken only from the `bind` that made it, and a relative path is
+dropped; comms' tools hand it to a module that keeps questions as the sender's folder,
+and it is never answered to anyone. A turn's start sends an `activity` at once, so the daemon learns
 `turned` before the turn ends; it releases nothing. The daemon reads a missing transcript
 as `fresh` only on that evidence. A bound name whose adapter reports `endpoint: false`
 reads `waiting` to a sender (`session` answers `endpoint` and `endpoint_for`, `agents`

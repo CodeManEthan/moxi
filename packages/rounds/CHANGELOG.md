@@ -2,6 +2,25 @@
 
 ## 0.1.6 (unreleased)
 
+- `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` marks a waiting item from
+  an ended build as agents' work while leaving it open and holding the close. The
+  verdict teaches that agents' work is a finding, not a wait. `list --waiting` now puts
+  the operator's items under `Waiting on you` and agents' work under `Owed by agents,
+  not you`; `--summary` counts the operator's questions, decisions and jobs by project
+  without reading git.
+- Open questions carry the rulings made since they were asked and any still-unpaired
+  reply. An answer in comms or on the page marks a paired question answered and tells
+  its asker or lead to word it; a reply to a message that put several questions leaves
+  each listed until an agent pairs it. `rule --answered-by REF` closes a question from
+  an earlier standing ruling or round ruling, and `mark --reopen` takes back an
+  answered mark.
+- rounds joins `moxi.comms.asks`: questions named by a comms send are checked before the
+  post, rendered with it, recorded after it, and matched against every question in the
+  project so an open or already-answered question is not asked again.
+- The `connector` extra now serves the read-only `open_questions` tool, with optional
+  project, round and comms-message filters, structured counts and items, a 6,000-character
+  answer bound, and chat redaction with local-path cutting. The `startup` questions
+  section also counts waits marked as agents' work.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - New project setting `batches_at_once`, also available under `[defaults]`, sets how
   many merge-queue batches may run at once. It is a whole number of at least 1 and

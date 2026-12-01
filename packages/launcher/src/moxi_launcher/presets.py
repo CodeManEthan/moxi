@@ -57,7 +57,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from moxi import exit as codes
-from moxi import files, modules
+from moxi import files, modules, place
 from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
@@ -1529,24 +1529,11 @@ def roles(harness: str, *, cwd: str | os.PathLike | None = None,
 
 
 def _agents_dir(harness: str, env: Mapping[str, str]) -> Path | None:
-    configured = ""
     try:
-        core = load_config("moxi", Schema.from_resource("moxi", "settings.toml"),
-                           env=env)
-        for entry in core["harnesses"]:
-            if isinstance(entry, dict) and entry.get("name") == harness:
-                configured = str(entry.get("agents") or "")
-                break
-    except (ConfigError, OSError, KeyError):
-        configured = ""
-    if configured:
-        return Path(configured).expanduser()
-    if harness == "claude":
-        base = env.get("CLAUDE_CONFIG_DIR")
-        return (Path(base).expanduser() if base else Path.home() / ".claude") / "agents"
-    if harness == "codex":
-        return Path.home() / ".codex" / "agents"
-    return None
+        row = place.harnesses(env=env)[0].get(harness)
+    except (ConfigError, OSError, KeyError, LookupError):
+        return None
+    return None if row is None else row.agents
 
 
 def _front_matter_name(file: Path) -> str | None:
@@ -2010,7 +1997,7 @@ def resolve(request, *, presets: Presets | None = None,
     tool_limit.refuse(harness, values,
                       typed=frozenset(n for n, s in sources.items() if s == TYPED), env=env)
     kids = _children_on(request, found=presets, preset=preset, harness=harness,
-                      available=avail, env=env)
+                        identity=identity, available=avail, env=env)
     links = {name for name, on in (
         ("turns", turns), ("comms", identity is not None or posture.startswith(WITH)),
         ("projects", project is not None), ("slots", target == "slot"),
@@ -2029,7 +2016,7 @@ def resolve(request, *, presets: Presets | None = None,
 
 
 def _children_on(request, *, found: Presets | None, preset: Preset | None, harness: str,
-                 available, env) -> list:
+                 identity: str | None, available, env) -> list:
     """The children a launch turns on, resolved and checked
     (`moxi_launcher.children.resolve_on`): `[defaults.child.*]`, the preset's nested
     tables, and `--child`, less `--leave-out child.NAME`."""
@@ -2044,7 +2031,8 @@ def _children_on(request, *, found: Presets | None, preset: Preset | None, harne
     return children.resolve_on(
         cat, harness=harness, defaults=found.default_children, preset=nested_preset,
         typed=typed, left_out=tuple(getattr(request, "left_out", None) or ()),
-        available=available, conditions=lambda name: catalog.CONDITIONS[name](harness) is None)
+        available=available, conditions=lambda name: catalog.CONDITIONS[name](harness) is None,
+        has_parent_name=bool(identity))
 
 
 def _settle_identity_and_mode(

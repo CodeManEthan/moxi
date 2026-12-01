@@ -22,6 +22,8 @@
 - Status prints one app-neutral setup line and instruction versions and counts without
   bodies or absolute paths. The README gives the separate `Moxi identifier: IDENTIFIER`
   declaration and treats Handoff and Start-up context as information.
+- The provider interface's `questions` section counts gain `misfiled`: where a section
+  counts waits, how many are marked as agents' own work.
 - Interface 3, `moxi_connector.provider`: interface 2 plus `Provider.on_chat_session`,
   `Provider.note` and `NOTE_MAX_CHARS`. `on_chat_session`, a plain function of one `str`,
   takes the calling chat's own session id from `startup`; the connector calls it in a

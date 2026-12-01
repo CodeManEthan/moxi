@@ -103,8 +103,9 @@ later gives the kind finds the contract in the module it loads anyway:
 
 - `questions`: what waits on the user's answer. Title `Questions and decisions for you`.
   `counts` `questions`, `decisions` and `unreadable` (how many records of them couldn't
-  be read, so the list may be short), and `waits` where the section counts them. Lines:
-  the counts (`28 questions and 7 decisions wait on you.`, or `No
+  be read, so the list may be short), and `waits`, `misfiled`, where the section counts
+  waits: how many of them are marked as agents' own work. Lines: the counts (`28
+  questions and 7 decisions wait on you.`, or `No
   questions or decisions wait on you in <module>.`); then, where shown, one line of other
   waiting items; the questions by where they belong, most first (`Questions: acp 18,
   cloud 4.`); the decisions the same way; a line when records couldn't be read; then

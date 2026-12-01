@@ -7,8 +7,8 @@ from __future__ import annotations
 import pytest
 from moxi import cli
 
-from moxi_rounds import (asking, holds, index, log, marking, moving, opening, options,
-                         questions, ruling, state, write)
+from moxi_rounds import (answering, api, asking, holds, index, log, marking, moving,
+                         opening, options, questions, ruling, state, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, BadName, Locked, NoRound, Refused
 
@@ -149,6 +149,39 @@ def test_an_adopted_question_keeps_where_it_came_from_who_asked_it_and_when(roun
     assert [(change.state, change.moved_to, change.actor, change.at, change.ruling)
             for change in left.changes] == [("moved", f"{A}:Q1", "curator", MOVED_AT,
                                              None)]
+
+
+def test_an_answered_question_stays_answered_when_it_is_adopted(rounds):
+    ask("proj-a")
+    log.append(project_log(rounds), "question.put", {"id": "P1", "record": "comms:21"},
+               by="comms")
+    answering.mark_answered("proj-a", "P1", record="comms:22", words="Yes", by="page",
+                            comms=None, at="2026-01-03T00:00:00Z")
+
+    moving.adopt(A, "P1", by="curator")
+
+    found = question(round_log(rounds), "Q1")
+    assert found.answered == state.Mark(record="comms:22", words="Yes", told=None,
+                                        by="page", at="2026-01-03T00:00:00Z")
+    assert found.put == ("comms:21",) and found.replied is None
+    items = api.operator_items()
+    assert (A, "Q1") not in [(one["round"], one["id"]) for one in items["open"]]
+    assert (A, "Q1") in [(one["round"], one["id"]) for one in items["answered"]]
+
+
+def test_a_reply_mark_comes_with_a_question_moved_to_the_project_list(rounds):
+    ask(A)
+    log.append(round_log(rounds), "question.put", {"id": "Q1", "record": "comms:21"},
+               by="comms")
+    answering.write_marks(A, [{"id": "Q1", "record": "comms:22", "told": "scout"}],
+                          answered=False, by="comms", at="2026-01-03T00:00:00Z")
+
+    moving.move("proj-a", f"{A}:Q1", record="comms:20", by="planner")
+
+    found = question(project_log(rounds), "P1")
+    assert found.replied == state.Mark(record="comms:22", words=None, told="scout",
+                                       by="comms", at="2026-01-03T00:00:00Z")
+    assert found.put == ("comms:21",) and found.answered is None
 
 
 def test_a_question_that_is_the_operators_own_stays_the_operators_own_when_adopted(rounds):
