@@ -2,6 +2,11 @@
 
 ## 0.2.11 (unreleased)
 
+- Every time turns shows follows the core time zone and clock settings: the panel's
+  since-times, start times, `Last read` and `can't read since`, through ui's shared
+  formatter, and `moxi turns reports` and the doctor's `codex limits` row through
+  `moxi.times`. A day on the panel is cut in that zone, not the browser's. A time in
+  another year now reads `2025-11-03 09:40`, where the panel said `Nov 3 09:40`.
 - Claude's runner polls long context asks in requests below the mod API's 30-second HTTP
   limit, so a held prompt keeps its full configured bound and receives the context that
   ends the hold. An ask the runner abandons is cancelled when its id is known and expires
