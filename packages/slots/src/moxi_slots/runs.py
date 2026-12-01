@@ -103,13 +103,16 @@ def boot_id(platform_name: str | None = None) -> str | None:
     """This boot's id, or None where it can't be read: Linux's
     `/proc/sys/kernel/random/boot_id`, read each time; macOS's `sysctl
     kern.bootsessionuuid`, read once per process (a failed read is asked again);
-    None on any other system. `platform_name` stands in for `sys.platform`."""
+    Windows' boot time in whole seconds; None on any other system. `platform_name`
+    stands in for `sys.platform`."""
     global _mac_boot
     name = sys.platform if platform_name is None else platform_name
     if name == "darwin":
         if _mac_boot is None:
             _mac_boot = _sysctl_boot()
         return _mac_boot
+    if name in ("win32", "cygwin"):
+        return _windows_boot()
     if not name.startswith("linux"):
         return None
     try:
@@ -117,6 +120,16 @@ def boot_id(platform_name: str | None = None) -> str | None:
     except OSError:
         return None
     return text or None
+
+
+def _windows_boot() -> str | None:
+    """Windows' boot time in whole seconds since the epoch, or None when unread."""
+    import psutil
+
+    try:
+        return str(int(psutil.boot_time()))
+    except (OSError, psutil.Error):
+        return None
 
 
 def _sysctl_boot() -> str | None:
@@ -139,11 +152,18 @@ def _sysctl_boot() -> str | None:
     return out.strip() or None
 
 
-def server_id(pid: int | None, boot: str | None = None) -> str | None:
-    """`<boot id>:<tmux pid>` of a server, or None when either is unknown."""
+def server_id(pid: int | None, boot: str | None = None, *,
+              started: float | None = None) -> str | None:
+    """`<boot id>:<process identity>` of a server, or None when either is unknown.
+
+    With `started` (the server's process start time, epoch seconds), the process
+    identity includes the start time in milliseconds (`<pid>@<started_ms>`) so a reused
+    pid after a server restart never matches."""
     boot = boot_id() if boot is None else boot
     if boot is None or pid is None:
         return None
+    if started is not None:
+        return f"{boot}:{pid}@{int(round(started * 1000))}"
     return f"{boot}:{pid}"
 
 
@@ -315,7 +335,8 @@ def crashed(state: str, last: Last | None, current: ServerNow | None) -> bool:
     `current`, the server answering now (None: none answers, and nothing is crashed)."""
     if current is None or state == OCCUPIED or last is None or last.server is None:
         return False
-    if last.server == server_id(current.pid):
+    current_id = current.server_id if current.server_id is not None else server_id(current.pid)
+    if last.server == current_id:
         return False
     if ended_by_itself(last):
         return False
@@ -334,10 +355,11 @@ def _number(text: str) -> int | None:
 
 def write_ended(number: int, token: str, status: int | None, signal: int | None,
                 at: float | None, *, state_dir: Path | None = None,
-                timeout_s: float = LOCK_WAIT_S) -> bool:
+                timeout_s: float = LOCK_WAIT_S,
+                only_if_absent: bool = False) -> bool:
     """Write `last.ended` for slot `number` when its `last.run` is `token`; True when
-    written. `at` None is now. Raises `TryAgain` when the lock is not had in
-    `timeout_s` seconds."""
+    written. `at` None is now. With `only_if_absent`, writes nothing when `last.ended` is
+    already recorded. Raises `TryAgain` when the lock is not had in `timeout_s` seconds."""
     path = lock = None
     if state_dir is not None:
         path, lock = Path(state_dir) / "slots.json", Path(state_dir) / "slots.lock"
@@ -345,6 +367,8 @@ def write_ended(number: int, token: str, status: int | None, signal: int | None,
         reg = registry.read(path)
         row = reg.rows.get(number)
         if row is None or row.last is None or row.last.run != token:
+            return False
+        if only_if_absent and row.last.ended is not None:
             return False
         ended = RunEnd(time.time() if at is None else float(at), status, signal)
         row.last = _with_ended(row.last, ended)

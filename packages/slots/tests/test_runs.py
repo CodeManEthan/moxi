@@ -245,8 +245,14 @@ def test_a_failed_macos_read_is_none_and_asked_again(monkeypatch, fake):
 
 def test_another_system_has_no_boot_id_and_runs_nothing(monkeypatch):
     calls = _fake_sysctl(monkeypatch)
-    assert _real_boot_id("win32") is None
     assert _real_boot_id("freebsd14") is None
+    assert calls == []
+
+
+def test_windows_boot_id_reads_boot_time_without_sysctl(monkeypatch):
+    calls = _fake_sysctl(monkeypatch)
+    got = _real_boot_id("win32")
+    assert got is not None and got.isdigit()
     assert calls == []
 
 
@@ -263,3 +269,35 @@ def test_server_ids_need_both_parts():
     assert runs.server_id(5, "b") == "b:5"
     assert runs.server_id(None, "b") is None
     assert runs.server_id(5) == f"{BOOT}:5"
+
+
+def test_windows_server_id_distinguishes_a_reused_pid():
+    first = runs.server_id(420, "1700000000", started=1700000100.25)
+    reused = runs.server_id(420, "1700000000", started=1700000500.75)
+    assert first != reused
+    last = Last(1700000110.0, "agent", run="r1", server=first)
+    same_server = ServerNow(420, 1700000100.25, server_id=first)
+    restarted_same_pid = ServerNow(420, 1700000500.75, server_id=reused)
+    assert not runs.crashed(MISSING, last, same_server)
+    assert runs.crashed(MISSING, last, restarted_same_pid)
+
+
+def test_only_if_absent_keeps_trusted_end_and_untrusted_end_never_reads_clean():
+    from moxi_slots.registry import Registry, Row
+
+    last = Last(10.0, "agent", run="tok1", server="b:1", status_trusted=True)
+    registry.write(Registry({1: Row(1.0, last=last)}))
+    assert runs.write_ended(1, "tok1", 0, None, 20.0)
+    assert not runs.write_ended(1, "tok1", None, None, 25.0, only_if_absent=True)
+    kept = registry.read().rows[1].last
+    assert kept is not None and kept.ended is not None and kept.ended.status == 0
+    assert runs.ended_by_itself(kept)
+
+    # An untrusted end (status=None, signal=None) never reads as ended by itself.
+    last2 = Last(10.0, "agent", run="tok2", server="b:1", status_trusted=True)
+    registry.write(Registry({2: Row(1.0, last=last2)}))
+    assert runs.write_ended(2, "tok2", None, None, 25.0, only_if_absent=True)
+    untrusted = registry.read().rows[2].last
+    assert untrusted is not None and untrusted.ended is not None
+    assert untrusted.ended.status is None and untrusted.ended.signal is None
+    assert not runs.ended_by_itself(untrusted)

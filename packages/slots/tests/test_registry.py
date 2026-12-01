@@ -12,9 +12,9 @@ import pytest
 
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_slots import places, registry
-from moxi_slots.errors import RegistryError, TryAgain
+from moxi_slots.errors import Refused, RegistryError, TryAgain
 from moxi_slots.model import Hold, Last
-from moxi_slots.registry import Registry, Row
+from moxi_slots.registry import BackendRow, JobRecord, ProcRef, Registry, Row
 
 pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/registry.py")
 
@@ -71,7 +71,7 @@ def test_a_write_drops_holds_that_ran_out():
     assert back.rows[1].hold is None and back.rows[2].hold.holder == "new"
 
 
-@pytest.mark.parametrize("text", ["not json", "[]", '{"version": 3, "slots": {}}',
+@pytest.mark.parametrize("text", ["not json", "[]", '{"version": 4, "slots": {}}',
                                   '{"version": true, "slots": {}}',
                                   '{"version": 1}', '{"version": 1, "slots": {"0": {}}}',
                                   '{"version": 1, "slots": {"x": {"created": 1}}}',
@@ -79,12 +79,79 @@ def test_a_write_drops_holds_that_ran_out():
                                   '{"version": 1, "slots": {"1": {"created": 1, '
                                   '"hold": {"holder": "h"}}}}',
                                   '{"version": 2, "slots": {"1": {"created": 1, '
-                                  '"hold": {"holder": "h", "until": "x"}}}}'])
+                                  '"hold": {"holder": "h", "until": "x"}}}}',
+                                  '{"version": 2, "slots": {"1": {"created": 1, '
+                                  '"backend": {"kind": "wezterm", "server": "s"}}}}',
+                                  '{"version": 2, "slots": {}, "jobs": {}}',
+                                  '{"version": 3, "slots": {"1": {"created": 1, '
+                                  '"backend": {"kind": "wezterm"}}}}',
+                                  '{"version": 3, "slots": {"1": {"created": 1, '
+                                  '"backend": {"kind": "wezterm", "server": "s", '
+                                  '"worker_proc": {"pid": true, "started": 1.0}}}}}',
+                                  '{"version": 3, "slots": {}, "jobs": {"j": {"kind": "w"}}}'])
 def test_a_registry_slots_cannot_read_raises_naming_the_file(text):
     places.registry().parent.mkdir(parents=True, exist_ok=True)
     places.registry().write_text(text)
     with pytest.raises(RegistryError, match="slots.json"):
         registry.read()
+
+
+def test_registry_v3_writes_v3_only_while_a_backend_record_or_job_is_present():
+    reg = Registry({1: Row(10.0)})
+    registry.write(reg)
+    data = json.loads(places.registry().read_text())
+    assert data["version"] == 2 and "jobs" not in data and "backend" not in data["slots"]["1"]
+
+    backend_row = BackendRow(
+        kind="wezterm",
+        server="1700000000:42@1700000100000",
+        window_id="1",
+        home_tab_id="2",
+        home_pane_id="3",
+        run_tab_id="4",
+        run_pane_id="5",
+        worker_endpoint="run-abc",
+        worker_token="tok-1",
+        worker_proc=ProcRef(100, 1700000105.5),
+        child_proc=ProcRef(200, 1700000106.25),
+        exec_outcome="started",
+        exec_line="started",
+    )
+    job_rec = JobRecord(
+        kind="wezterm",
+        server="1700000000:42@1700000100000",
+        window_id="9",
+        tab_id="10",
+        pane_id="11",
+        worker_endpoint="job-xyz",
+        worker_token="jtok-1",
+        worker_proc=ProcRef(300, 1700000200.0),
+        child_proc=ProcRef(301, 1700000201.0),
+    )
+    reg.rows[1].backend = backend_row
+    reg.jobs["build"] = job_rec
+    registry.write(reg)
+    data = json.loads(places.registry().read_text())
+    assert data["version"] == 3
+    back = registry.read()
+    assert back.rows[1].backend == backend_row
+    assert back.jobs == {"build": job_rec}
+
+    # Dropping the slot backend record keeps v3 while a job record remains.
+    back.rows[1].backend = None
+    registry.write(back)
+    assert json.loads(places.registry().read_text())["version"] == 3
+
+    # Dropping the last job record returns the file to v2.
+    back.jobs.clear()
+    registry.write(back)
+    data = json.loads(places.registry().read_text())
+    assert data["version"] == 2 and "jobs" not in data and "backend" not in data["slots"]["1"]
+
+
+def test_batch_argv_is_a_valid_refusal_reason():
+    err = Refused("batch-argv", "tool.cmd cannot take batch special characters")
+    assert err.reason == "batch-argv"
 
 
 def test_the_lock_not_had_in_its_wait_is_try_again():
