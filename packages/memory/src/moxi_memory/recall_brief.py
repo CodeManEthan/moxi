@@ -455,7 +455,7 @@ def _part_lines(part: Part) -> list[str]:
         lines.append(f"(past sessions could not be searched: {part.error})")
     for hit in part.hits:
         when = show(hit.time) if hit.time is not None else "-"
-        lines.append(f"- session {hit.session_id} ({hit.harness}), {when}, project "
+        lines.append(f"- session {hit.session_id} ({hit.harness}), {when}, project "  # noqa: MX7 -- when is clock.show
                      f"{hit.project or '-'}: {hit.snippet}")
         lines.append(f"  {read_line(hit)}")
     for path, note_lines in part.notes:

@@ -1,2 +1,0 @@
-packages/statusline/src/moxi_statusline/clock.py: return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if when is None
-packages/statusline/src/moxi_statusline/status.py: out.append(f"Saved line: {kept.describe()}{when}")

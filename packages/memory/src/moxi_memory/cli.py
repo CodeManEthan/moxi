@@ -134,7 +134,7 @@ def incomplete(result) -> list[str]:
     if result.rebuilding is not None:
         since = (show(result.rebuilding) if result.rebuilding
                  else "a moment ago")
-        lines.append(f"rebuild running since {since}; sessions since then are not in "
+        lines.append(f"rebuild running since {since}; sessions since then are not in "  # noqa: MX7 -- since is clock.show
                      "these results")
     if result.unread:
         n = len(result.unread)
@@ -152,7 +152,7 @@ def _missing_message(exc, rebuilding: float | None) -> str:
             else f"the index can't be read ({exc})")
     if rebuilding is not None:
         since = show(rebuilding) if rebuilding else "a moment ago"
-        return (f"{what}; a rebuild is running since {since}. "
+        return (f"{what}; a rebuild is running since {since}. "  # noqa: MX7 -- since is clock.show
                 f"See `{WATCH}` for how far it is.")
     return (f"{what}. See `{WATCH}`. `moxi memory reindex` starts a detached rebuild; "
             "this search can't wait for it.")
@@ -227,7 +227,7 @@ def _asked(what: str, go, out) -> None:
     print(f"asked for {what} in the background (process {pid})", file=out)
     if running is not None:
         at = f"at {show(running)}" if running else "a moment ago"
-        print(f"it is queued behind the rebuild that started {at}, and runs when that "
+        print(f"it is queued behind the rebuild that started {at}, and runs when that "  # noqa: MX7 -- at is clock.show
               "rebuild ends", file=out)
     else:
         print("it runs now, or, if an ingest holds memory's writer lock, as soon as that "
@@ -355,7 +355,7 @@ def _status(args, out, prog: str) -> int:
     else:
         since = show(s.rebuilding) if s.rebuilding else "a moment ago"
         pid = f" (process {s.rebuild_pid})" if s.rebuild_pid else ""
-        print(f"rebuild: running since {since}{pid}", file=out)
+        print(f"rebuild: running since {since}{pid}", file=out)  # noqa: MX7 -- since is clock.show
     if s.waiting is None:
         print("request waiting: none", file=out)
     else:

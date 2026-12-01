@@ -133,7 +133,7 @@ def format_line(line: dict, *, now: float | None = None) -> str:
     session = line.get("session") or "-"
     state = line.get("state") or "-"
     if state == recalls.OFF:
-        return f"-  {state}  {when}  session {session}  {line.get('reason') or ''}".rstrip()
+        return f"-  {state}  {when}  session {session}  {line.get('reason') or ''}".rstrip()  # noqa: MX7 -- when is clock.show
     rounds = line.get("rounds") or []
     parts = [str(line.get("recall") or "-"), state, when, f"session {session}",
              str(line.get("start") or "-"), json.dumps(line.get("head") or "",
@@ -185,7 +185,7 @@ def round_lines(line: dict) -> list[str]:
                 said = said[:ANSWER_CHARS - 3] + "..."
         else:
             said = f"(no answer: {r.get('lost') or 'none yet'})"
-        out.append(f"round {r.get('round', '?')}  {when}  {said}")
+        out.append(f"round {r.get('round', '?')}  {when}  {said}")  # noqa: MX7 -- when is clock.show
     return out
 
 
