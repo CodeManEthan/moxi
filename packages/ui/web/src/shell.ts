@@ -82,6 +82,13 @@ export function isHomeRoute(route: string): boolean {
   return bare === "" || /^box\/(resume|name|project)\/[^/]+$/.test(bare);
 }
 
+/** Whether `route`, ui's own after `/m/ui/`, is the Modules page's: `modules` or a route
+ * under it. */
+export function isModulesRoute(route: string): boolean {
+  const bare = route.replace(/\/+$/, "");
+  return bare === "modules" || bare.startsWith("modules/");
+}
+
 /** A page's group in the band: the pages of a day's work, then the pages that set Moxi up. */
 export type Group = "daily" | "setup";
 
@@ -119,13 +126,15 @@ export function bandEntries(modules: PanelModule[]): BandEntry[] {
           ...of("setup"), { module: "ui", route: "modules", title: "Modules", group: "setup" }];
 }
 
-/** Whether the band's `entry` is the page at `at`. No entry is current on a settings
- * route, or on a route of the shell's own that is neither Home nor Modules. */
+/** Whether the band's `entry` is the page at `at`. Modules is current on `modules` and
+ * every route under it. No entry is current on a settings route, or on a route of the
+ * shell's own that is neither Home nor Modules. */
 export function isCurrent(entry: { module: string; route: string }, at: { module: string; route: string } | null): boolean {
   if (at === null || at.module !== entry.module) return false;
   if (entry.module !== "ui") return true;
   const route = at.route.replace(/\/+$/, "");
   if (entry.route === "" && isHomeRoute(route)) return true;
+  if (entry.route === "modules" && isModulesRoute(route)) return true;
   return route === entry.route;
 }
 
@@ -139,7 +148,7 @@ export function pageName(at: { module: string; route: string } | null, modules: 
   if (at.module === "ui") {
     const route = at.route.replace(/\/+$/, "");
     if (isHomeRoute(route)) return "Home";
-    if (route === "modules") return "Modules";
+    if (isModulesRoute(route)) return "Modules";
     return route === "settings" || route.startsWith("settings/") ? "Settings" : null;
   }
   return modules.find((item) => item.name === at.module)?.page?.title ?? null;
