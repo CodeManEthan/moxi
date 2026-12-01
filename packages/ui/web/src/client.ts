@@ -305,8 +305,9 @@ export interface FormElement extends HTMLElement {
  * `<moxi-ui-row>`, the two-line row of a list, defined by this script. It draws what its
  * attributes carry and nothing for one that is unset:
  *
- * - line one: `name`; `where`, dim, after it; `fact` at the right end, dim, or in the text
- *   colour at weight 600 with `fact-heavy`. When the line is too narrow the name and
+ * - line one: `name`; `where`, dim, after it; `fact` at the right end, dim, in the text
+ *   colour with `fact-strong`, or in the text colour at weight 600 with `fact-heavy`
+ *   (which wins over `fact-strong`). When the line is too narrow the name and
  *   where are cut before the fact is.
  * - line two, a middle dot between each two phrases: `lead` (dim, or weight 600 with
  *   `lead-heavy`); `lead-more`; `time` and `rest` as one phrase, with `You:` before the

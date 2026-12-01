@@ -151,6 +151,13 @@ export interface ModuleView {
   components: Array<{ name: string; title: string; doc: string; place: string; home: boolean; contract: number;
                       home_as?: "main" | "row" | null; order?: number | null }>;
   refused: Array<{ name: string; reason: string }>;
+  /** The installed modules its distribution requires outright. */
+  requires: string[];
+  /** Its extras, each with the sentence that says what it brings and whether it is
+   * installed. */
+  optional: Array<{ extra: string; sentence: string; installed: boolean }>;
+  /** Whether the Settings page has a section for it. */
+  has_settings: boolean;
 }
 
 /** A module's state in words, with its tone. */
@@ -239,6 +246,8 @@ export interface DoctorRow {
   state: string;
   detail: string;
   fix: string | null;
+  /** The module the row is about when it was not installed, on an `off` row; else null. */
+  needs?: string | null;
 }
 
 const ORDER: Record<string, number> = { fail: 0, warn: 1, off: 2, ok: 3 };

@@ -44,6 +44,7 @@ const CSS = `
 .where::before { content: ""; display: inline-block; width: 10px; }
 .fact { flex: 0 0 auto; max-width: 100%; margin-left: auto; padding-left: 14px;
         color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
+.fact.lit { color: var(--moxi-text); }
 .fact.strong, .lead.strong { color: var(--moxi-text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .said { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .l2.acted .said { padding-right: 18px; }
@@ -161,7 +162,7 @@ export function defineRow(): void {
       const lines = drawnLines(plan, this.#filled);
 
       this.#one.replaceChildren(...plan.one.map((piece) =>
-        span(piece.strong ? `${piece.kind} strong` : piece.kind, piece.text)));
+        span(piece.strong ? `${piece.kind} strong` : piece.lit ? `${piece.kind} lit` : piece.kind, piece.text)));
       this.#one.hidden = plan.one.length === 0;
       this.#actsOne.hidden = !this.#filled.has("acts-one");
       this.#lineOne.hidden = !lines.drawsOne;
