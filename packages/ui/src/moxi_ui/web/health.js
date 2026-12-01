@@ -4,6 +4,7 @@ var N=globalThis,R=N.ShadowRoot&&(N.ShadyCSS===void 0||N.ShadyCSS.nativeShadow)&
     :host { display: block; min-width: 0; font-size: 14px; }
     * { box-sizing: border-box; }
     .check { padding: 7px 0; }
+    .check + .check { border-top: 1px solid var(--moxi-border); }
     .line { display: flex; justify-content: space-between; align-items: baseline; gap: 18px; }
     .line > :first-child { min-width: 0; overflow-wrap: anywhere; }
     .line > :last-child { flex: none; }
@@ -12,7 +13,7 @@ var N=globalThis,R=N.ShadowRoot&&(N.ShadyCSS===void 0||N.ShadyCSS.nativeShadow)&
     .failing { font-weight: 600; }
     code { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); }
     .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 18px; padding: 8px 0 3px;
-            font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
+            border-top: 1px solid var(--moxi-border); font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     .sep { margin: 0 8px; }
     a { color: var(--moxi-text); text-decoration: none; }
     button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }

@@ -25,6 +25,7 @@ const TAG = "moxi-ui-row";
 
 const CSS = `
 :host { display: block; min-width: 0; font-size: 14px; color: var(--moxi-text); }
+:host(:not(:last-of-type):not(:state(empty))) { border-bottom: 1px solid var(--moxi-border); }
 :host([hidden]) { display: none; }
 :host([open]) { padding-bottom: 10px; }
 *, *::before, *::after { box-sizing: border-box; }
@@ -83,6 +84,7 @@ export function defineRow(): void {
   let sheet: CSSStyleSheet | null = null;
 
   class MoxiRow extends HTMLElement {
+    #internals = this.attachInternals();
     #head = document.createElement("div");
     #lineOne = document.createElement("div");
     #one = document.createElement("div");
@@ -176,6 +178,8 @@ export function defineRow(): void {
       this.#three.replaceChildren(...(plan.note === null ? [] : [span("said", plan.note)]));
       this.#three.hidden = plan.note === null;
       this.#head.hidden = this.#lineOne.hidden && this.#two.hidden && this.#three.hidden;
+      if (this.#head.hidden && !plan.open) this.#internals.states.add("empty");
+      else this.#internals.states.delete("empty");
 
       // Only a row that toggles takes the focus: on line one's pieces, as a button, or on
       // the lines as a whole when line one has no piece.

@@ -179,7 +179,7 @@ var yt=globalThis,$t=yt.ShadowRoot&&(yt.ShadyCSS===void 0||yt.ShadyCSS.nativeSha
   .grp .gk small button { color: var(--moxi-text); }
   moxi-ui-row > button.do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
   moxi-ui-row > button.fix { font-size: 13px; line-height: 18px; color: var(--moxi-text); }
-  moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
+  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
   .one { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 7px 0;
          color: var(--moxi-text-dim); }
   .one button { flex: none; color: var(--moxi-text-dim); }

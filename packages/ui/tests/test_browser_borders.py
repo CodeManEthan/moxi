@@ -1,0 +1,989 @@
+"""Computed edges of every kit surface in a browser, across all four colour sets and both
+widths (1280 px and 390 px).
+
+Every surface with an edge asserts its computed width, solid style and colour against a
+probe painted with the listed theme token in the same root. Non-surfaces assert no edge.
+List dividers are read on three rows in one list so only the boundaries between rows carry
+a line. The tab strip's open bottom under the selected tab and Settings' grid table line
+across a column gap are each read from a 1 px screenshot clip."""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+import time
+import zlib
+from pathlib import Path
+
+import pytest
+from moxi import modules
+from moxi_ui.checks import CHECKS_FILE
+from moxi_ui.gateway.access import web_file
+from moxi_ui.testing.shell import TestShell
+from playwright.sync_api import expect
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
+
+TOKENS = json.loads((Path(__file__).resolve().parents[1] / "web" / "tokens.json").read_text())
+
+# The four colour sets, as the theme and mode that show each.
+SETS = [
+    ("plain", "light", "plain-day"),
+    ("plain", "dark", "plain-night"),
+    ("midnight-neon", "light", "calm-workbench"),
+    ("midnight-neon", "dark", "midnight-neon"),
+]
+WIDTHS = [1280, 390]
+SIDES = ("top", "right", "bottom", "left")
+
+# Reads every side's border width, style and colour on `el`, plus any named theme tokens
+# probed inside `el`'s own root (shadow root or document), so computed colours are resolved
+# in the exact same root as the element.
+_JS_READ_EDGES = """(el, tokens) => {
+  const cs = getComputedStyle(el);
+  const root = el.getRootNode();
+  const host = root instanceof ShadowRoot ? root : document.body;
+  const probe = (name) => {
+    const node = document.createElement("span");
+    node.style.color = `var(--moxi-${name})`;
+    host.append(node);
+    const colour = getComputedStyle(node).color;
+    node.remove();
+    return colour;
+  };
+  const sides = {};
+  for (const side of ["top", "right", "bottom", "left"]) {
+    sides[side] = {
+      width: cs.getPropertyValue(`border-${side}-width`),
+      style: cs.getPropertyValue(`border-${side}-style`),
+      color: cs.getPropertyValue(`border-${side}-color`),
+    };
+  }
+  const resolved = {};
+  for (const name of tokens) resolved[name] = probe(name);
+  return { sides, tokens: resolved, background: cs.backgroundColor };
+}"""
+
+_JS_SET_THEME = """([theme, mode]) => {
+  document.documentElement.dataset.theme = mode;
+  document.documentElement.dataset.themeName = theme;
+}"""
+
+
+def _rgb_tuple(colour: str) -> tuple[int, int, int]:
+    """Parses `rgb(r, g, b)` or `rgba(r, g, b, a)` into `(r, g, b)`."""
+    inner = colour[colour.index("(") + 1 : colour.rindex(")")]
+    parts = [int(float(part.strip())) for part in inner.split(",")[:3]]
+    return (parts[0], parts[1], parts[2])
+
+
+def _hex_rgb(hex_value: str) -> str:
+    return "rgb({}, {}, {})".format(*(int(hex_value[i : i + 2], 16) for i in (1, 3, 5)))
+
+
+def _decode_png_row(png_bytes: bytes) -> list[tuple[int, int, int]]:
+    """Decodes the first scanline of a 1 px-high 8-bit RGB/RGBA PNG into `(r, g, b)` pixels."""
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    offset = 8
+    width = height = bit_depth = colour_type = 0
+    idat = bytearray()
+    while offset < len(png_bytes):
+        length, kind = struct.unpack(">I4s", png_bytes[offset : offset + 8])
+        chunk = png_bytes[offset + 8 : offset + 8 + length]
+        offset += 12 + length
+        if kind == b"IHDR":
+            width, height, bit_depth, colour_type = struct.unpack(">IIBB", chunk[:10])
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+        elif kind == b"IEND":
+            break
+    assert height == 1 and bit_depth == 8 and colour_type in (2, 6), (width, height, bit_depth, colour_type)
+    bpp = 3 if colour_type == 2 else 4
+    raw = zlib.decompress(bytes(idat))
+    filter_kind = raw[0]
+    row = bytearray(raw[1 : 1 + width * bpp])
+    if filter_kind == 1:  # Sub
+        for i in range(bpp, len(row)):
+            row[i] = (row[i] + row[i - bpp]) & 0xFF
+    elif filter_kind == 3:  # Average (prior row is all zeros for row 0)
+        for i in range(bpp, len(row)):
+            row[i] = (row[i] + (row[i - bpp] >> 1)) & 0xFF
+    elif filter_kind == 4:  # Paeth (prior row is all zeros for row 0)
+        for i in range(bpp, len(row)):
+            row[i] = (row[i] + row[i - bpp]) & 0xFF
+    elif filter_kind not in (0, 2):
+        raise AssertionError(f"unsupported PNG filter {filter_kind}")
+    return [(row[i], row[i + 1], row[i + 2]) for i in range(0, len(row), bpp)]
+
+
+def _set_view(page, theme: str, mode: str, width: int) -> None:
+    page.set_viewport_size({"width": width, "height": 900})
+    page.evaluate(_JS_SET_THEME, [theme, mode])
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+
+def _assert_edges(locator, expected: dict[str, tuple[str, str, str] | None], *, label: str) -> dict:
+    """Asserts every side of `locator` against `expected`.
+
+    Each side maps to `(width, style, token_or_rgba)` or `None` (no edge). Sides omitted
+    from `expected` must have no edge (`0px`, `none`). A colour starting with `rgba(` is
+    compared literally; any other name is probed as `--moxi-<name>` in the same root."""
+    tokens = sorted({
+        spec[2] for spec in expected.values()
+        if spec is not None and not spec[2].startswith("rgba(")
+    })
+    info = locator.evaluate(_JS_READ_EDGES, tokens)
+    for side in SIDES:
+        spec = expected.get(side)
+        got = info["sides"][side]
+        if spec is None:
+            assert got["width"] == "0px" and got["style"] == "none", f"{label} {side}: expected none, got {got}"
+        else:
+            want_width, want_style, want_colour = spec
+            resolved = want_colour if want_colour.startswith("rgba(") else info["tokens"][want_colour]
+            assert got["width"] == want_width, f"{label} {side} width: {got}"
+            assert got["style"] == want_style, f"{label} {side} style: {got}"
+            assert got["color"] == resolved, f"{label} {side} color: got {got['color']}, want {resolved} ({want_colour})"
+    return info
+
+
+def _all_sides(token: str, width: str = "1px", style: str = "solid") -> dict[str, tuple[str, str, str]]:
+    return {side: (width, style, token) for side in SIDES}
+
+
+def _assert_top_dividers(rows, *, label: str, extra: dict[str, tuple[str, str, str]] | None = None) -> None:
+    """Asserts a 3-row list using top dividers: row 0 has no top/bottom divider, rows 1-2
+    have a 1 px solid border top divider and no bottom divider."""
+    expect(rows).to_have_count(3)
+    base = dict(extra or {})
+    _assert_edges(rows.nth(0), base, label=f"{label}[0]")
+    for idx in (1, 2):
+        _assert_edges(rows.nth(idx), {**base, "top": ("1px", "solid", "border")}, label=f"{label}[{idx}]")
+
+
+def _assert_bottom_dividers(rows, *, label: str) -> None:
+    """Asserts a list using bottom dividers: every row except the last has a 1 px solid
+    border bottom divider, and the last has none."""
+    count = rows.count()
+    assert count >= 3, f"{label}: expected at least 3 rows, got {count}"
+    for idx in range(count - 1):
+        _assert_edges(rows.nth(idx), {"bottom": ("1px", "solid", "border")}, label=f"{label}[{idx}]")
+    _assert_edges(rows.nth(count - 1), {}, label=f"{label}[{count - 1}]")
+
+
+def _clip_row_pixels(page, x: float, y: float, width: float) -> list[tuple[int, int, int]]:
+    png = page.screenshot(clip={"x": x, "y": y, "width": max(1, int(width)), "height": 1})
+    return _decode_png_row(png)
+
+
+def _token_in_doc(page, name: str) -> str:
+    return page.evaluate("""(name) => {
+      const probe = document.createElement("span");
+      probe.style.color = `var(--moxi-${name})`;
+      document.body.append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    }""", name)
+
+
+# --- 1. Shell document and client.js kit elements ----------------------------------------
+
+_JS_MOUNT_KIT = """async () => {
+  const client = await import("/m/ui/client.js");
+  const panel = document.getElementById("moxi-panel");
+  const wrap = document.createElement("div");
+  wrap.id = "kit-surfaces";
+
+  // Form with every control: text (valid + invalid), select, textarea, buttons, toggle, badge.
+  const form = document.createElement("moxi-ui-form");
+  form.id = "kit-form";
+  form.mode = "submit";
+  form.fields = [
+    { name: "alpha", label: "Alpha", type: "string", value: "ok", posture: true },
+    { name: "bad", label: "Bad", type: "int", value: 1 },
+    { name: "choice", label: "Choice", type: "enum", value: "one", values: ["one", "two"] },
+    { name: "cfg", label: "Cfg", type: "table", value: "a = 1\\n" },
+    { name: "items", label: "Items", type: "list", value: ["one"] },
+    { name: "flags", label: "Flags", type: "table", switch_table: true,
+      entries: [{ key: "flags.a", name: "a", label: "Flag A", value: true }] },
+  ];
+  wrap.append(form);
+
+  // Three kit rows in one list.
+  const rowList = document.createElement("div");
+  rowList.id = "kit-rows";
+  for (const name of ["first", "second", "third"]) {
+    const row = document.createElement("moxi-ui-row");
+    row.setAttribute("name", name);
+    row.setAttribute("rest", "line two");
+    rowList.append(row);
+  }
+  wrap.append(rowList);
+
+  // Segmented switch.
+  const sw = document.createElement("moxi-ui-switch");
+  sw.id = "kit-switch";
+  sw.setAttribute("label", "Mode");
+  sw.setAttribute("value", "a");
+  for (const val of ["a", "b"]) {
+    const seg = document.createElement("moxi-ui-segment");
+    seg.setAttribute("value", val);
+    seg.textContent = val.toUpperCase();
+    sw.append(seg);
+  }
+  wrap.append(sw);
+
+  // Strip of three tabs, the second selected.
+  const tabs = document.createElement("moxi-ui-tabs");
+  tabs.id = "kit-tabs";
+  tabs.setAttribute("label", "Views");
+  for (const [idx, label] of ["One", "Two", "Three"].entries()) {
+    const tab = document.createElement("moxi-ui-tab");
+    tab.id = `kt-${idx}`;
+    tab.setAttribute("key", label.toLowerCase());
+    if (idx === 1) tab.setAttribute("selected", "");
+    tab.textContent = label;
+    tabs.append(tab);
+  }
+  wrap.append(tabs);
+
+  // Strip with a closable tab to check the gap separator and closable tab edges.
+  const closableTabs = document.createElement("moxi-ui-tabs");
+  closableTabs.id = "kit-tabs-closable";
+  closableTabs.setAttribute("label", "Closable views");
+  const fixedTab = document.createElement("moxi-ui-tab");
+  fixedTab.id = "ktc-0";
+  fixedTab.setAttribute("key", "fixed");
+  fixedTab.setAttribute("selected", "");
+  fixedTab.textContent = "Fixed";
+  const closeTab = document.createElement("moxi-ui-tab");
+  closeTab.id = "ktc-1";
+  closeTab.setAttribute("key", "open");
+  closeTab.setAttribute("closable", "");
+  closeTab.textContent = "Session";
+  closableTabs.append(fixedTab, closeTab);
+  wrap.append(closableTabs);
+
+  // Marks: meter, spark, rail.
+  const meter = document.createElement("moxi-ui-meter");
+  meter.id = "kit-meter";
+  meter.setAttribute("value", "40");
+  meter.textContent = "40%";
+  const spark = document.createElement("moxi-ui-spark");
+  spark.id = "kit-spark";
+  spark.setAttribute("values", "1 3 2 5");
+  const rail = document.createElement("moxi-ui-rail");
+  rail.id = "kit-rail";
+  for (const [idx, state] of ["done", "todo"].entries()) {
+    const mark = document.createElement("moxi-ui-mark");
+    mark.setAttribute("key", `m${idx}`);
+    mark.setAttribute("state", state);
+    mark.setAttribute("word", state);
+    if (idx === 0) mark.setAttribute("settled", "");
+    rail.append(mark);
+  }
+  wrap.append(meter, spark, rail);
+
+  // Reading frame (desk + phone) and windowed reading frame.
+  const frame = document.createElement("moxi-ui-frame");
+  frame.id = "kit-frame";
+  frame.setAttribute("back", "Items");
+  frame.setAttribute("label", "Item one");
+  const listSlot = document.createElement("div");
+  listSlot.textContent = "List";
+  const paneSlot = document.createElement("div");
+  paneSlot.slot = "pane";
+  const md = document.createElement("moxi-ui-markdown");
+  md.id = "kit-md";
+  md.setAttribute("show-contents", "");
+  md.text = [
+    "# Heading",
+    "",
+    "Paragraph with `inline` code.",
+    "",
+    "```py",
+    "x = 1",
+    "```",
+    "",
+    "> A quoted line.",
+    "",
+    "---",
+    "",
+    "| Col A | Col B |",
+    "| --- | --- |",
+    "| val 1 | val 2 |",
+  ].join("\\n");
+  paneSlot.append(md);
+  frame.append(listSlot, paneSlot);
+  wrap.append(frame);
+
+  const winFrame = document.createElement("moxi-ui-frame");
+  winFrame.id = "kit-frame-windowed";
+  winFrame.setAttribute("open", "");
+  const winPane = document.createElement("div");
+  winPane.slot = "pane";
+  winPane.textContent = "Windowed";
+  winFrame.append(winPane);
+  wrap.append(winFrame);
+
+  // Popover anchored to a button.
+  const anchor = document.createElement("button");
+  anchor.id = "kit-anchor";
+  anchor.type = "button";
+  anchor.textContent = "Anchor";
+  const pop = document.createElement("moxi-ui-popover");
+  pop.id = "kit-popover";
+  pop.setAttribute("label", "Details");
+  pop.textContent = "Popover content";
+  wrap.append(anchor, pop);
+
+  panel.replaceChildren(wrap);
+  winFrame.setAttribute("windowed", "");
+  form.setError("bad", "must be a number");
+  frame.show();
+  pop.anchor = anchor;
+
+  // Toast with an action button.
+  window.__toastHandle = client.toast("Saved `item`.", { label: "Undo", run: () => {} });
+}"""
+
+_JS_OPEN_CONFIRM = """() => {
+  const sheet = document.createElement("moxi-ui-confirm");
+  sheet.id = "kit-confirm";
+  document.body.append(sheet);
+  window.__confirmPromise = sheet.ask(
+    {
+      title: "Apply change",
+      lines: [
+        "Plain line.",
+        { text: "old line", mark: "removed" },
+        { text: "new line", mark: "added" },
+      ],
+      body: { key: "value" },
+    },
+    () => new Promise(() => {}),
+  );
+}"""
+
+
+@pytest.mark.parametrize(("theme", "mode", "colour_set"), SETS)
+def test_shell_and_kit_elements_borders(ui_page, theme, mode, colour_set):
+    ui_page.evaluate(_JS_MOUNT_KIT)
+    # Unhide shell's band and message bands to inspect their edges.
+    ui_page.evaluate("""() => {
+      for (const id of ["moxi-pages", "moxi-notice", "moxi-status", "moxi-band"]) {
+        const node = document.getElementById(id);
+        node.hidden = false;
+        if (!node.textContent.trim()) node.textContent = "Message";
+      }
+    }""")
+
+    for width in WIDTHS:
+        _set_view(ui_page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+
+        # Shell document surfaces (shell.css).
+        _assert_edges(ui_page.locator(".moxi-top"), {}, label=f"moxi-top {tag}")
+        _assert_edges(ui_page.locator("#moxi-pages"), {"bottom": ("1px", "solid", "border-strong")},
+                      label=f"moxi-pages {tag}")
+        for band_id in ("moxi-notice", "moxi-status", "moxi-band"):
+            _assert_edges(ui_page.locator(f"#{band_id}"),
+                          {"top": ("1px", "solid", "border"), "bottom": ("1px", "solid", "border")},
+                          label=f"{band_id} {tag}")
+        for ground in (".moxi-panel", "body", "#moxi-shell"):
+            _assert_edges(ui_page.locator(ground), {}, label=f"{ground} {tag}")
+
+        # Form (<moxi-ui-form>).
+        form = ui_page.locator("#kit-form")
+        _assert_edges(form.locator(".field").first, {"bottom": ("1px", "solid", "border")},
+                      label=f"form .field {tag}")
+        _assert_edges(form.locator("input[data-control=alpha]"), _all_sides("border-strong"),
+                      label=f"form input {tag}")
+        _assert_edges(form.locator("input[data-control=bad]"), _all_sides("error"),
+                      label=f"form invalid input {tag}")
+        _assert_edges(form.locator("select[data-control=choice]"), _all_sides("border-strong"),
+                      label=f"form select {tag}")
+        _assert_edges(form.locator("textarea[data-control=cfg]"), _all_sides("border-strong"),
+                      label=f"form textarea {tag}")
+        _assert_edges(form.locator("button:not(.submit)").first, _all_sides("border-strong"),
+                      label=f"form button {tag}")
+        _assert_edges(form.locator("button.submit"), _all_sides("accent"),
+                      label=f"form submit {tag}")
+        _assert_edges(form.locator(".toggle"), {"left": ("2px", "solid", "border")},
+                      label=f"form .toggle {tag}")
+        _assert_edges(form.locator(".badge"), _all_sides("border"), label=f"form .badge {tag}")
+
+        # Popover (<moxi-ui-popover>).
+        _assert_edges(ui_page.locator("#kit-popover"), _all_sides("border-strong"),
+                      label=f"popover {tag}")
+
+        # Kit rows (<moxi-ui-row>, three rows in one list).
+        _assert_bottom_dividers(ui_page.locator("#kit-rows > moxi-ui-row"), label=f"moxi-ui-row {tag}")
+
+        # Segmented switch (<moxi-ui-switch>).
+        _assert_edges(ui_page.locator("#kit-switch"), _all_sides("border"), label=f"switch {tag}")
+        _assert_edges(ui_page.locator("#kit-switch moxi-ui-segment[value=a]"), _all_sides("accent"),
+                      label=f"switch chosen {tag}")
+        _assert_edges(ui_page.locator("#kit-switch moxi-ui-segment[value=b]"),
+                      _all_sides("rgba(0, 0, 0, 0)"), label=f"switch unchosen {tag}")
+
+        # Tabs (<moxi-ui-tabs>, three tabs with the second selected).
+        tabs = ui_page.locator("#kit-tabs")
+        strip = tabs.locator(".strip")
+        for idx in range(3):
+            tab_el = ui_page.locator(f"#kt-{idx}").locator(".tab")
+            info = _assert_edges(tab_el, {
+                "top": ("1px", "solid", "border"),
+                "left": ("1px", "solid", "border"),
+                "right": ("1px", "solid", "border"),
+            }, label=f"tab[{idx}] {tag}")
+            if idx == 1:
+                assert info["background"] == _token_in_doc(ui_page, "bg"), (tag, info["background"])
+        accent = _token_in_doc(ui_page, "accent")
+        bar_bg = ui_page.locator("#kt-1").locator(".cell").evaluate(
+            "(node) => getComputedStyle(node, '::after').backgroundColor")
+        assert bar_bg == accent, (tag, bar_bg, accent)
+
+        # Hide #moxi-pages while taking the tab strip screenshot clip so the overlay band
+        # doesn't cover the strip at the top of the panel.
+        ui_page.evaluate("() => { document.getElementById('moxi-pages').hidden = true; }")
+        strip.evaluate("(el) => el.scrollIntoView({ block: 'center' })")
+        strip_box = strip.bounding_box()
+        assert strip_box is not None
+        tab_boxes = [ui_page.locator(f"#kt-{idx}").locator(".tab").bounding_box() for idx in range(3)]
+        assert all(box is not None for box in tab_boxes)
+        clip_y = math.floor(strip_box["y"] + strip_box["height"] + 0.5) - 1
+        clip_x = int(strip_box["x"])
+        row_pixels = _clip_row_pixels(ui_page, clip_x, clip_y, strip_box["width"])
+        want_bg = _rgb_tuple(_token_in_doc(ui_page, "bg"))
+        want_border = _rgb_tuple(_token_in_doc(ui_page, "border"))
+        # 4 px inside the selected tab's left edge: clear of the accent bar (8 px in).
+        sel_x = int(round(tab_boxes[1]["x"])) + 4 - clip_x
+        assert row_pixels[sel_x] == want_bg, (
+            f"selected tab open bottom {tag}: pixel at +{sel_x} (clip_y={clip_y}, box={strip_box}) "
+            f"is {row_pixels[sel_x]}, want bg {want_bg}")
+        for idx in (0, 2):
+            mid_x = int(round(tab_boxes[idx]["x"] + tab_boxes[idx]["width"] / 2)) - clip_x
+            assert row_pixels[mid_x] == want_border, (
+                f"unselected tab[{idx}] bottom {tag}: pixel at +{mid_x} (clip_y={clip_y}, box={strip_box}) "
+                f"is {row_pixels[mid_x]}, want border {want_border}")
+        ui_page.evaluate("() => { document.getElementById('moxi-pages').hidden = false; }")
+
+        # Closable tab gap separator and closable tab edges.
+        gap_style = ui_page.locator("#ktc-1").locator(".cell").evaluate("""(node) => {
+          const cs = getComputedStyle(node, "::before");
+          return { width: cs.width, background: cs.backgroundColor };
+        }""")
+        assert gap_style["width"] == "1px" and gap_style["background"] == _token_in_doc(ui_page, "border"), (
+            tag, gap_style)
+        _assert_edges(ui_page.locator("#ktc-1").locator(".tab"), {
+            "top": ("1px", "solid", "border"),
+            "left": ("1px", "solid", "border"),
+            "right": ("1px", "solid", "border"),
+        }, label=f"closable tab {tag}")
+
+        # Marks: meter, spark, rail.
+        meter_info = _assert_edges(ui_page.locator("#kit-meter").locator(".bar"), {},
+                                   label=f"meter .bar {tag}")
+        assert meter_info["background"] == _token_in_doc(ui_page, "track"), (tag, meter_info)
+        _assert_edges(ui_page.locator("#kit-spark"), {}, label=f"spark {tag}")
+        _assert_edges(ui_page.locator("#kit-spark").locator("svg"), {}, label=f"spark svg {tag}")
+        _assert_edges(ui_page.locator("#kit-rail"), {}, label=f"rail {tag}")
+
+        # Toast (<moxi-ui-toasts>).
+        toast_el = ui_page.locator("moxi-ui-toasts .toast")
+        _assert_edges(toast_el, _all_sides("border"), label=f"toast {tag}")
+        _assert_edges(toast_el.locator("button"), {}, label=f"toast button {tag}")
+
+        # Reading frame (<moxi-ui-frame>).
+        pane = ui_page.locator("#kit-frame").locator(".pane")
+        if width == 1280:
+            _assert_edges(pane, {"left": ("1px", "solid", "border-strong")}, label=f"frame .pane {tag}")
+        else:
+            _assert_edges(pane, {}, label=f"frame .pane {tag}")
+        _assert_edges(ui_page.locator("#kit-frame").locator(".back"), {}, label=f"frame .back {tag}")
+        _assert_edges(ui_page.locator("#kit-frame-windowed").locator(".pane"), {},
+                      label=f"windowed frame .pane {tag}")
+
+        # Markdown reader (<moxi-ui-markdown>).
+        md = ui_page.locator("#kit-md")
+        _assert_edges(md.locator("pre"), _all_sides("border"), label=f"markdown pre {tag}")
+        _assert_edges(md.locator("pre code"), {}, label=f"markdown pre code {tag}")
+        _assert_edges(md.locator("p code"), _all_sides("border"), label=f"markdown inline code {tag}")
+        _assert_edges(md.locator("th").first, _all_sides("border"), label=f"markdown th {tag}")
+        _assert_edges(md.locator("td").first, _all_sides("border"), label=f"markdown td {tag}")
+        _assert_edges(md.locator("blockquote"), {"left": ("3px", "solid", "border-strong")},
+                      label=f"markdown blockquote {tag}")
+        _assert_edges(md.locator("hr"), {"top": ("1px", "solid", "border")}, label=f"markdown hr {tag}")
+        _assert_edges(md.locator(".toc button").first, {}, label=f"markdown .toc button {tag}")
+
+        # Confirm sheet (<moxi-ui-confirm>), opened and closed cleanly per width.
+        ui_page.evaluate(_JS_OPEN_CONFIRM)
+        confirm = ui_page.locator("#kit-confirm")
+        expect(confirm.locator("dialog")).to_be_visible()
+        _assert_edges(confirm.locator("dialog"), _all_sides("border-strong"), label=f"confirm dialog {tag}")
+        _assert_edges(confirm.locator("pre"), _all_sides("border"), label=f"confirm pre {tag}")
+        _assert_edges(confirm.locator(".change"), _all_sides("border"), label=f"confirm .change {tag}")
+        _assert_edges(confirm.locator(".change > div").first, {}, label=f"confirm .change line {tag}")
+        _assert_edges(confirm.locator("button:not(.go)"), _all_sides("border-strong"),
+                      label=f"confirm cancel {tag}")
+        _assert_edges(confirm.locator("button.go"), _all_sides("accent"), label=f"confirm go {tag}")
+        confirm.locator("button:not(.go)").click()
+        expect(confirm).to_have_count(0)
+
+
+# --- 2. Home and Health row --------------------------------------------------------------
+
+_FAKE_CHECKS_ROWS = [
+    {"module": "ui", "name": "check-one", "state": "fail", "detail": "First issue", "fix": "moxi fix 1"},
+    {"module": "ui", "name": "check-two", "state": "fail", "detail": "Second issue", "fix": "moxi fix 2"},
+    {"module": "ui", "name": "check-three", "state": "warn", "detail": "Third issue", "fix": "moxi fix 3"},
+]
+
+
+@pytest.fixture(scope="module")
+def ui_only_shell(ui_shells, tmp_path_factory):
+    home_dir = tmp_path_factory.mktemp("ui-only-borders")
+    state_dir = TestShell(home_dir).state_dir("ui")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    run = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "rows": _FAKE_CHECKS_ROWS, "error": None}
+    (state_dir / CHECKS_FILE).write_text(json.dumps(run))
+    leave_out = [found.name for found in modules.scan() if found.name != "ui"]
+    return ui_shells(home=home_dir, leave_out=leave_out)
+
+
+@pytest.mark.parametrize(("theme", "mode", "colour_set"), SETS)
+def test_home_and_health_borders(ui_only_shell, ui_contexts, theme, mode, colour_set):
+    page = ui_contexts(ui_only_shell).pages[0]
+    page.goto("/m/ui/")
+    home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+    health_entry = home.locator(".entry[data-row='ui.health']")
+    health_row_btn = health_entry.locator("button.row")
+    expect(health_row_btn).to_be_visible()
+
+    # Closed row first, then open it to inspect .seat, three .check rows, and .foot.
+    for width in WIDTHS:
+        _set_view(page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+        _assert_edges(home.locator(".spot"), {}, label=f"home .spot {tag}")
+        _assert_edges(home.locator(".rows"), {"top": ("1px", "solid", "border")}, label=f"home .rows {tag}")
+        _assert_edges(health_row_btn, {"bottom": ("1px", "solid", "border")}, label=f"home .row {tag}")
+
+    health_row_btn.click()
+    health = health_entry.locator("moxi-ui-health")
+    expect(health.locator(".check")).to_have_count(3)
+    for width in WIDTHS:
+        _set_view(page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+        _assert_edges(health_entry.locator(".seat"), {"bottom": ("1px", "solid", "border")},
+                      label=f"home .seat {tag}")
+        _assert_top_dividers(health.locator(".check"), label=f"health .check {tag}")
+        _assert_edges(health.locator(".foot"), {"top": ("1px", "solid", "border")},
+                      label=f"health .foot {tag}")
+
+
+# --- 3. Modules view and Servers block ---------------------------------------------------
+
+_FAKE_DOCTOR = {
+    "error": None,
+    "rows": [
+        {"name": "alpha", "state": "fail", "detail": "Failed check", "fix": "moxi fix"},
+        {"name": "beta", "state": "warn", "detail": "Warning check", "fix": ""},
+        {"name": "gamma", "state": "ok", "detail": "Passing check", "fix": ""},
+    ],
+}
+
+_FAKE_SERVERS = {
+    "servers": [
+        {"module": "alpha", "state": "running", "pid": 1001, "version": "0.1.0", "transport": "unix",
+         "starts": 1, "crashes": 0},
+        {"module": "beta", "state": "draining", "pid": 1002, "version": "0.1.0", "transport": "unix",
+         "starts": 2, "crashes": 0},
+        {"module": "gamma", "state": "failed", "starts": 3, "crashes": 0, "failed_in_row": 3,
+         "last_exit": 1},
+        {"module": "delta", "state": "idle", "starts": 0, "crashes": 0},
+    ],
+}
+
+
+@pytest.mark.parametrize(("theme", "mode", "colour_set"), SETS)
+def test_modules_and_servers_borders(ui_only_shell, ui_contexts, theme, mode, colour_set):
+    page = ui_contexts(ui_only_shell).pages[0]
+    page.route("**/m/ui/api/doctor*", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(_FAKE_DOCTOR)))
+    page.goto("/m/ui/modules")
+    view = page.locator("#moxi-panel > moxi-ui-page")
+    ui_card = view.locator(".list .card[data-module='ui']")
+    expect(ui_card).to_be_visible()
+    # Trigger Check to draw three doctor rows inside the card, and set a module error so
+    # `.problem` renders too.
+    ui_card.get_by_role("button", name="Check").click()
+    expect(ui_card.locator("ul.rows li")).to_have_count(3)
+    view.evaluate("""(node) => {
+      node.modules = { ...node.modules, error: "Sample module error" };
+    }""")
+    problem = view.locator("p.problem").filter(has_text="Sample module error")
+    expect(problem).to_be_visible()
+
+    # Wait for the servers block's first SSE snapshot, then populate all four state tones (ok, warn, fail, none).
+    servers = view.locator("moxi-ui-servers")
+    expect(servers).to_be_attached()
+    expect(servers.locator("p, ul").first).not_to_have_text("Waiting for the shell…")
+    servers.evaluate("(node, data) => { node.value = data; }", _FAKE_SERVERS)
+    expect(servers.locator("li[data-module='alpha']")).to_be_visible()
+    expect(servers.locator("li")).to_have_count(4)
+
+    for width in WIDTHS:
+        _set_view(page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+        _assert_edges(ui_card, _all_sides("border-strong"), label=f"page .card {tag}")
+        _assert_edges(ui_card.locator(".head .tag").first, _all_sides("border"), label=f"page .tag {tag}")
+        _assert_edges(problem, _all_sides("border"), label=f"page .problem {tag}")
+        _assert_edges(ui_card.get_by_role("button", name="Check"), _all_sides("border-strong"),
+                      label=f"page button {tag}")
+
+        # Doctor rows: left 3 px state colour + 1 px border divider between rows.
+        rows = ui_card.locator("ul.rows li")
+        _assert_edges(rows.nth(0), {"left": ("3px", "solid", "error")}, label=f"doctor row[0] {tag}")
+        _assert_edges(rows.nth(1), {"left": ("3px", "solid", "warn"), "top": ("1px", "solid", "border")},
+                      label=f"doctor row[1] {tag}")
+        _assert_edges(rows.nth(2), {"left": ("3px", "solid", "ok"), "top": ("1px", "solid", "border")},
+                      label=f"doctor row[2] {tag}")
+
+        # Servers block: top/right/bottom 1 px border-strong, left 3 px state colour or border-strong.
+        for mod, left_token in (("alpha", "ok"), ("beta", "warn"), ("gamma", "error"), ("delta", "border-strong")):
+            _assert_edges(servers.locator(f"li[data-module='{mod}']"), {
+                "top": ("1px", "solid", "border-strong"),
+                "right": ("1px", "solid", "border-strong"),
+                "bottom": ("1px", "solid", "border-strong"),
+                "left": ("3px", "solid", left_token),
+            }, label=f"servers li[{mod}] {tag}")
+
+
+# --- 4. Settings page and Phones ---------------------------------------------------------
+
+def _fake_settings_sections() -> dict[str, dict]:
+    ui_keys = [
+        {"name": "plain.one", "label": "Plain one", "type": "string", "common": True,
+         "value": "hello", "default": "hello", "json": '"hello"', "default_json": '"hello"', "changed": False},
+        {"name": "plain.two", "label": "Plain two", "type": "enum", "pick": True, "common": True,
+         "values": ["north", "south"], "value": "north", "default": "north",
+         "json": '"north"', "default_json": '"north"', "changed": False},
+        {"name": "plain.three", "label": "Plain three", "type": "bool", "common": True,
+         "hurts": {"when": "on", "says": "Restarts things.", "confirm": "Turn on", "stays": False},
+         "value": False, "default": False, "json": "false", "default_json": "false", "changed": False},
+        {"name": "tags.list", "label": "Tags", "type": "list", "items": "string", "common": True,
+         "value": ["alpha", "beta"], "default": [], "json": '["alpha","beta"]', "default_json": "[]", "changed": True},
+        {"name": "long.text", "label": "Long text", "type": "string", "long": True, "common": True,
+         "value": "first line\nsecond line", "default": "", "json": '"first line\\nsecond line"',
+         "default_json": '""', "changed": True},
+        {"name": "lines.list", "label": "Lines list", "type": "list", "items": "string", "lines": True, "common": True,
+         "value": ["line 1", "line 2", "line 3"], "default": [], "json": '["line 1","line 2","line 3"]',
+         "default_json": "[]", "changed": True},
+        {"name": "map.flags", "label": "Switch map", "type": "table", "switch_table": True, "common": True,
+         "entries": [
+             {"key": "map.flags.a", "name": "a", "label": "Entry A", "value": False, "default": False},
+             {"key": "map.flags.b", "name": "b", "label": "Entry B", "value": False, "default": False},
+             {"key": "map.flags.c", "name": "c", "label": "Entry C", "value": False, "default": False},
+         ]},
+        {"name": "grid.rows", "label": "Grid rows", "type": "list", "columns": ["Name", "Command"], "common": True,
+         "value": [
+             {"Name": "one", "Command": "cmd 1"},
+             {"Name": "two", "Command": "cmd 2"},
+             {"Name": "three", "Command": "cmd 3"},
+         ],
+         "default": [],
+         "json": json.dumps([
+             {"Name": "one", "Command": "cmd 1"},
+             {"Name": "two", "Command": "cmd 2"},
+             {"Name": "three", "Command": "cmd 3"},
+         ]),
+         "default_json": "[]", "changed": True},
+        {"name": "extra.hidden", "label": "Extra setting", "type": "string", "group": "Extra",
+         "value": "x", "default": "x", "json": '"x"', "default_json": '"x"', "changed": False},
+        {"name": "defaults.mode", "label": "Default mode", "type": "string",
+         "table_title": "Custom table", "table_line": "Stored apart.", "table_file": "~/.config/moxi/custom.toml",
+         "value": "fast", "default": "fast", "json": '"fast"', "default_json": '"fast"', "changed": False},
+        {"name": "gateway.enabled", "label": "Phone access", "type": "bool", "terminal": "moxi ui gateway enable",
+         "value": True, "default": False, "json": "true", "default_json": "false", "changed": True},
+        {"name": "gateway.port", "label": "Phone port", "type": "int",
+         "value": 8461, "default": 8461, "json": "8461", "default_json": "8461", "changed": False},
+    ]
+    moxi_keys = [
+        {"name": "core.one", "label": "Plain core", "type": "string", "common": True,
+         "value": "a", "default": "a", "json": '"a"', "default_json": '"a"', "changed": False},
+        {"name": "core.else", "label": "Plain elsewhere", "type": "string", "elsewhere": "Edit this on its page.",
+         "value": "b", "default": "b", "json": '"b"', "default_json": '"b"', "changed": False},
+    ]
+    return {
+        "ui": {"module": "ui", "file": "~/.config/moxi/ui.toml", "readonly": False, "error": None,
+               "count": 5, "keys": ui_keys},
+        "moxi": {"module": "moxi", "file": "~/.config/moxi/moxi.toml", "readonly": False, "error": None,
+                 "count": 0, "keys": moxi_keys},
+    }
+
+
+_FAKE_GATEWAY_STATE = {
+    "installed": True,
+    "switch": True,
+    "on": True,
+    "host": "moxi.tail.ts.net",
+    "port": 8461,
+    "exposure": "tailnet",
+    "reads_only": True,
+    "problem": None,
+}
+
+_FAKE_DEVICES = {
+    "devices": [
+        {"id": "d1", "name": "Phone One", "created": 1793527200, "used": 1796032800,
+         "passkey": True, "stale": False, "host": "moxi.tail.ts.net", "provider": "tailscale"},
+        {"id": "d2", "name": "Phone Two", "created": 1793613600, "used": 1796036400,
+         "passkey": True, "stale": False, "host": "moxi.tail.ts.net", "provider": "tailscale"},
+        {"id": "d3", "name": "Phone Three", "created": 1793700000, "used": 1796040000,
+         "passkey": False, "stale": False, "host": "moxi.tail.ts.net", "provider": "tailscale"},
+    ],
+}
+
+_FAKE_LOG = {
+    "rows": [{"at": "2026-11-30T12:00:00Z", "kind": "signin", "device": "d1", "detail": "Phone One"}],
+    "signins": [{"device": "d1", "at": ["2026-11-30T12:00:00Z"]}],
+}
+
+
+@pytest.mark.parametrize(("theme", "mode", "colour_set"), SETS)
+def test_settings_and_phones_borders(ui_page, theme, mode, colour_set):
+    sections = _fake_settings_sections()
+
+    def handle_settings(route):
+        url = route.request.url
+        mod = "ui" if "module=ui" in url else "moxi"
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({
+            "listed": ["moxi", "ui"],
+            "error": None,
+            "sections": [sections[mod]],
+        }))
+
+    ui_page.route("**/m/ui/api/settings*", handle_settings)
+    ui_page.route("**/m/ui/api/gateway/state", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(_FAKE_GATEWAY_STATE)))
+    ui_page.route("**/m/ui/api/gateway/devices", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(_FAKE_DEVICES)))
+    ui_page.route("**/m/ui/api/gateway/pair", lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body=json.dumps({"url": "https://moxi.tail.ts.net/pair#code123", "until": 4102444800})))
+    ui_page.route("**/m/ui/api/gateway/log", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(_FAKE_LOG)))
+
+    ui_page.goto("/m/ui/settings/ui")
+    settings = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-settings")
+    expect(settings.locator(".set[data-key='grid.rows']")).to_be_visible()
+    phones = settings.locator("moxi-ui-phones")
+    expect(phones.locator(".dev[data-device]")).to_have_count(3)
+
+    # Open the lines editor (three items) and inspect wide first, then open textarea later.
+    lines_row = settings.locator(".set[data-key='lines.list']")
+    lines_row.locator("[data-act=edit]").click()
+    expect(lines_row.locator(".items .item")).to_have_count(3)
+
+    # Open Activity log and Pair a phone in Phones.
+    phones.locator(".act button").click()
+    expect(phones.locator(".log")).to_be_visible()
+    phones.locator("button[data-act=pair]").click()
+    expect(phones.locator(".pair")).to_be_visible()
+    # Open Revoke on the first phone so `.btn` (danger) and `.devc + .dev` both render.
+    phones.locator(".dev[data-device='d1'] button[data-act=revoke]").click()
+    expect(phones.locator(".devc .btn")).to_be_visible()
+
+    for width in WIDTHS:
+        _set_view(ui_page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+
+        # Layout & column dividers.
+        _assert_edges(settings.locator(".cols"), {"top": ("1px", "solid", "border")},
+                      label=f"settings .cols {tag}")
+        if width == 1280:
+            _assert_edges(settings.locator(".mods"), {}, label=f"settings .mods {tag}")
+        else:
+            _assert_edges(settings.locator(".mods"), {"bottom": ("1px", "solid", "border")},
+                          label=f"settings .mods {tag}")
+        _assert_edges(settings.locator(".mods .total"), {"top": ("1px", "solid", "border")},
+                      label=f"settings .mods .total {tag}")
+
+        # Setting row dividers (first three adjacent .set rows).
+        set_rows = settings.locator(".pane > .set")
+        _assert_edges(set_rows.nth(0), {}, label=f"settings .set[0] {tag}")
+        _assert_edges(set_rows.nth(1), {"top": ("1px", "solid", "border")}, label=f"settings .set[1] {tag}")
+        _assert_edges(set_rows.nth(2), {"top": ("1px", "solid", "border")}, label=f"settings .set[2] {tag}")
+
+        # Switch map entries (three .entry rows).
+        _assert_top_dividers(settings.locator(".entries .entry"), label=f"settings .entry {tag}")
+
+        # Lines list items (three .item rows; "Add a line" span after them has no top edge).
+        _assert_top_dividers(lines_row.locator(".items .item"), label=f"settings .items .item {tag}")
+        _assert_edges(lines_row.locator(".items > span"), {}, label=f"settings lines add {tag}")
+
+        # Grid table (header row + three body rows) and 1 px clip across a column gap.
+        table = settings.locator(".set[data-key='grid.rows'] .table")
+        trows = table.locator("[role=row]")
+        expect(trows).to_have_count(4)
+        _assert_bottom_dividers(trows, label=f"settings .table row {tag}")
+        table.evaluate("(el) => el.scrollIntoView({ block: 'center' })")
+        h0 = table.locator("[role=columnheader]").nth(0).bounding_box()
+        h1 = table.locator("[role=columnheader]").nth(1).bounding_box()
+        r0 = trows.nth(0).bounding_box()
+        r1 = trows.nth(1).bounding_box()
+        assert h0 is not None and h1 is not None and r0 is not None and r1 is not None
+        assert abs(r1["y"] - (r0["y"] + r0["height"])) <= 0.5, (tag, r0, r1)
+        gap_x = int(round((h0["x"] + h0["width"] + h1["x"]) / 2))
+        line_y = math.floor(r0["y"] + r0["height"] + 0.5) - 1
+        gap_pixels = _clip_row_pixels(ui_page, gap_x, line_y, 1)
+        want_border = _rgb_tuple(_token_in_doc(ui_page, "border"))
+        assert gap_pixels[0] == want_border, (
+            f"settings table column gap {tag}: (gap_x={gap_x}, line_y={line_y}, r0={r0}) "
+            f"got {gap_pixels[0]}, want {want_border}")
+
+        # Controls: text input, pick select, switch, token, wide, section dividers, save, find.
+        _assert_edges(settings.locator("input[data-control='plain.one']"), _all_sides("border"),
+                      label=f"settings .fld {tag}")
+        _assert_edges(settings.locator(".pick select.fld"), _all_sides("border"),
+                      label=f"settings .pick select.fld {tag}")
+        _assert_edges(settings.locator("button.sw[data-control='plain.three']"), _all_sides("text-dim"),
+                      label=f"settings .sw {tag}")
+        _assert_edges(settings.locator(".tok").first, _all_sides("border-strong"),
+                      label=f"settings .tok {tag}")
+        _assert_edges(settings.locator(".set[data-key='long.text'] .wide"), _all_sides("border"),
+                      label=f"settings .wide {tag}")
+        _assert_edges(settings.locator(".subh[data-group='phone']"), {"top": ("1px", "solid", "border")},
+                      label=f"settings .subh {tag}")
+        _assert_edges(settings.locator(".more"), {"top": ("1px", "solid", "border")},
+                      label=f"settings .more {tag}")
+        _assert_edges(settings.locator(".tblh"), {"top": ("1px", "solid", "border")},
+                      label=f"settings .tblh {tag}")
+        _assert_edges(settings.locator(".save"), {"top": ("1px", "solid", "border")},
+                      label=f"settings .save {tag}")
+        _assert_edges(settings.locator(".save .btn"), _all_sides("border"),
+                      label=f"settings .btn {tag}")
+        _assert_edges(settings.locator(".find"), _all_sides("border"), label=f"settings .find {tag}")
+
+        # Focus search box: `.find:focus-within` takes border-strong.
+        settings.locator(".find input").focus()
+        _assert_edges(settings.locator(".find"), _all_sides("border-strong"),
+                      label=f"settings .find focused {tag}")
+        settings.locator(".find input").blur()
+
+        # Phones rows, danger Revoke button, Activity divider, pair and log non-surfaces.
+        devs = phones.locator(".dev[data-device]")
+        _assert_top_dividers(devs, label=f"phones .dev {tag}")
+        _assert_edges(phones.locator(".devc .btn"), _all_sides("danger"), label=f"phones .btn {tag}")
+        _assert_edges(phones.locator(".act"), {"top": ("1px", "solid", "border")},
+                      label=f"phones .act {tag}")
+        _assert_edges(phones.locator(".pair"), {}, label=f"phones .pair {tag}")
+        _assert_edges(phones.locator(".log"), {}, label=f"phones .log {tag}")
+
+    # Open textarea.fld, make an unsaved edit (`.set.un .fld`, `.btn.acc`), confirm a hurting
+    # change (`.btn.wn`), and search to cover `.cols.res .ln` and `.aside`.
+    settings.locator(".set[data-key='long.text'] [data-act=edit]").click()
+    expect(settings.locator(".set[data-key='long.text'] textarea.fld")).to_be_visible()
+    settings.locator("input[data-control='plain.one']").fill("changed")
+    settings.locator("button.sw[data-control='plain.three']").click()
+    for width in WIDTHS:
+        _set_view(ui_page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+        _assert_edges(settings.locator(".set[data-key='long.text'] textarea.fld"), _all_sides("border"),
+                      label=f"settings textarea.fld {tag}")
+        _assert_edges(settings.locator(".set.un input[data-control='plain.one']"), _all_sides("border-strong"),
+                      label=f"settings .set.un .fld {tag}")
+        _assert_edges(settings.locator(".save .btn.acc"), _all_sides("accent"),
+                      label=f"settings .btn.acc {tag}")
+
+    # Press Save to open the hurting-change confirmation with `.btn.wn`.
+    settings.locator(".save .btn.acc").click()
+    expect(settings.locator(".save .btn.wn")).to_be_visible()
+    for width in WIDTHS:
+        _set_view(ui_page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+        _assert_edges(settings.locator(".save .btn.wn"), _all_sides("danger"),
+                      label=f"settings .btn.wn {tag}")
+    # Discard pending edits so search and navigation proceed cleanly.
+    settings.locator(".save button.link").click()
+    settings.locator(".save button.link").click()
+
+    # Search for "Plain" (matches both moxi and ui -> `.cols.res .ln`, plus `core.else` -> `.aside`).
+    find_input = settings.locator(".find input")
+    find_input.fill("Plain")
+    expect(settings.locator(".cols.res .ln").first).to_be_visible()
+    expect(settings.locator(".aside").first).to_be_visible()
+    for width in WIDTHS:
+        _set_view(ui_page, theme, mode, width)
+        tag = f"{colour_set}@{width}"
+        _assert_edges(settings.locator(".cols.res .mods.ln").first, {"top": ("1px", "solid", "border")},
+                      label=f"settings .cols.res .ln {tag}")
+        _assert_edges(settings.locator(".aside").first, {"top": ("1px", "solid", "border")},
+                      label=f"settings .aside {tag}")
+
+    # Failed read state (`.failed button`) and non-after `.foot` on an empty module.
+    ui_page.unroute("**/m/ui/api/settings*")
+    ui_page.route("**/m/ui/api/settings*", lambda route: route.fulfill(
+        status=500, content_type="application/json", body=json.dumps({"error": "boom"})))
+    ui_page.goto("/m/ui/settings")
+    failed = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-settings .failed button")
+    expect(failed).to_be_visible()
+    for width in WIDTHS:
+        _set_view(ui_page, theme, mode, width)
+        _assert_edges(failed, _all_sides("border-strong"), label=f"settings .failed button {colour_set}@{width}")
+
+    ui_page.unroute("**/m/ui/api/settings*")
+    ui_page.route("**/m/ui/api/settings*", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps({
+            "listed": ["moxi"],
+            "error": None,
+            "sections": [{"module": "moxi", "file": "~/.config/moxi/moxi.toml", "readonly": False,
+                          "error": None, "count": 0, "keys": []}],
+        })))
+    ui_page.goto("/m/ui/settings")
+    foot = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-settings .foot")
+    expect(foot).to_be_visible()
+    for width in WIDTHS:
+        _set_view(ui_page, theme, mode, width)
+        _assert_edges(foot, {"top": ("1px", "solid", "border")}, label=f"settings .foot {colour_set}@{width}")
+
+
+# --- 5. Gateway sign-in / pairing page ---------------------------------------------------
+
+@pytest.mark.parametrize(("mode", "colour_set"), [("light", "plain-day"), ("dark", "plain-night")])
+def test_gateway_page_borders(ui_contexts, mode, colour_set):
+    page = ui_contexts(color_scheme=mode).pages[0]
+    page.route("**/pair", lambda route: route.fulfill(
+        status=200, content_type="text/html; charset=utf-8", body=web_file("pair.html")))
+    page.route("**/pair.js", lambda route: route.fulfill(
+        status=200, content_type="text/javascript; charset=utf-8", body=web_file("pair.js")))
+    page.goto("/pair#fake-code")
+    expect(page.locator("main")).to_be_visible()
+    # Add an input and a button inside main to inspect the adopted gateway stylesheet's rules.
+    page.evaluate("""() => {
+      const main = document.querySelector("main");
+      const fld = document.createElement("input");
+      fld.id = "gw-input";
+      const btn = document.createElement("button");
+      btn.id = "gw-button";
+      btn.textContent = "Continue";
+      main.append(fld, btn);
+    }""")
+    want_border = _hex_rgb(TOKENS["border"]["$extensions"]["moxi"]["sets"][colour_set])
+    want_accent = _hex_rgb(TOKENS["accent"]["$extensions"]["moxi"]["sets"][colour_set])
+    for width in WIDTHS:
+        page.set_viewport_size({"width": width, "height": 900})
+        for side in SIDES:
+            fld_cs = page.locator("#gw-input").evaluate(
+                "(el, s) => ({w: getComputedStyle(el)[`border-${s}-width`],"
+                " st: getComputedStyle(el)[`border-${s}-style`],"
+                " c: getComputedStyle(el)[`border-${s}-color`]})", side)
+            assert fld_cs == {"w": "1px", "st": "solid", "c": want_border}, (colour_set, width, side, fld_cs)
+            btn_cs = page.locator("#gw-button").evaluate(
+                "(el, s) => ({w: getComputedStyle(el)[`border-${s}-width`],"
+                " st: getComputedStyle(el)[`border-${s}-style`],"
+                " c: getComputedStyle(el)[`border-${s}-color`]})", side)
+            assert btn_cs == {"w": "1px", "st": "solid", "c": want_accent}, (colour_set, width, side, btn_cs)

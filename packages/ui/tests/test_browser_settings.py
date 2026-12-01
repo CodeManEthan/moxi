@@ -1210,13 +1210,14 @@ def test_a_control_sits_at_the_right_of_its_label_and_more_keeps_show_on_its_fir
     show = more.get_by_role("button", name="Show")
     assert _same_line(show, more.locator("b"))
     assert _right(show) == pytest.approx(_right(more), abs=1)
-    # Look is its pick and a caret at the row's right, not a boxed list.
+    # Look is its pick at the row's right with its caret inset inside the border.
     view = _settings(page, "settings/ui")
     look = _row(view, "theme.palette")
     pick = look.locator("select[data-control='theme.palette']")
     assert pick.evaluate("el => getComputedStyle(el).appearance") == "none"
+    assert _right(pick) == pytest.approx(_right(look), abs=1)
     expect(look.locator(".caret")).to_have_text("▾")
-    assert _right(look.locator(".caret")) == pytest.approx(_right(look), abs=3)
+    assert _right(look.locator(".caret")) == pytest.approx(_right(pick) - 6, abs=2)
 
 
 def test_the_small_install_lists_the_core_and_ui_and_has_no_phone_group(ui_shells, ui_contexts):

@@ -2,6 +2,11 @@
 
 ## 0.2.9 (unreleased)
 
+- The kit's surfaces and tabs draw their edges: cards, the pages band, page-server boxes
+  and the desktop reading pane use `--moxi-border-strong`; rows, list dividers, tags,
+  badges, switches, toasts, inline Markdown code and Settings' pick selects and grid
+  tables draw 1 px `--moxi-border` edges; and each tab is edged top, left and right with
+  the selected tab open onto its view.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Every page's existing borders are now visible: `border` and `border-strong` hold
   3:1 against all four page backgrounds. The plain theme now distinguishes raised

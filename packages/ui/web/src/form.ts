@@ -21,7 +21,8 @@ form { display: grid; gap: calc(var(--moxi-gap) * 2); margin: 0; }
 .field.off { opacity: 0.6; }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--moxi-gap); }
 label, .label { font-family: var(--moxi-font-mono); font-size: var(--moxi-font-size-sm); font-weight: 600; overflow-wrap: anywhere; }
-.badge { padding: 0 6px; border-radius: var(--moxi-radius); background: var(--moxi-warn-soft); color: var(--moxi-warn); font-size: var(--moxi-font-size-sm); }
+.badge { padding: 0 6px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
+         background: var(--moxi-warn-soft); color: var(--moxi-warn); font-size: var(--moxi-font-size-sm); }
 p { margin: 0; overflow-wrap: anywhere; }
 .help { color: var(--moxi-text-dim); }
 .note { color: var(--moxi-text-faint); font-size: var(--moxi-font-size-sm); }

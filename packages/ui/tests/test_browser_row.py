@@ -147,7 +147,7 @@ def test_every_attribute_is_drawn_in_its_place_and_an_unset_one_is_not(ui_page):
     for piece in (".where", ".fact", ".dot", ".lead", ".lead-more", ".time", ".you", ".rest", ".tail"):
         expect(bare.locator(piece)).to_have_count(0)
     one = bare.evaluate("(node) => node.getBoundingClientRect().height")
-    assert one == 34  # 7 + 20 + 7
+    assert one == 35  # 7 + 20 + 7 + 1 px divider
     assert full.evaluate("(node) => node.getBoundingClientRect().height") == one + 18 + 18
     # The where follows the name, 10 px after it, with or without a fact.
     for row in (full, ui_page.locator("#named")):
@@ -534,7 +534,7 @@ def test_a_row_whose_only_act_is_in_acts_one_is_one_line_with_the_act_after_the_
     expect(row.locator(".l2")).to_be_hidden()
     expect(row.locator(".one")).to_be_visible()
     height = ui_page.locator("#plain").evaluate("(node) => node.getBoundingClientRect().height")
-    assert height == 34
+    assert height == 35  # 7 + 20 + 7 + 1 px divider
     assert _box(row)["height"] == height
     # The act is at line one's right end, after the fact, on the same line.
     fact, open_ = _box(row.locator(".fact")), _box(act)
@@ -549,7 +549,7 @@ def test_a_row_whose_only_act_is_in_acts_one_is_one_line_with_the_act_after_the_
     alone = ui_page.locator("#alone")
     expect(alone.locator(".l1")).to_be_hidden()
     expect(alone.locator(".l2")).to_be_hidden()
-    assert _box(alone)["height"] == 34
+    assert _box(alone)["height"] == 35
     assert abs(_box(alone.get_by_role("button", name="Add"))["right"] - _box(alone)["right"]) < 1
     # A row without the slot filled draws as before: no room is kept for it.
     expect(ui_page.locator("#plain .acts-one")).to_be_hidden()

@@ -52,6 +52,7 @@ var gt=globalThis,xt=gt.ShadowRoot&&(gt.ShadyCSS===void 0||gt.ShadyCSS.nativeSha
     .link:disabled { opacity: 0.6; cursor: not-allowed; }
     .dev { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 18px;
            font-size: 14px; line-height: 20px; padding: 7px 0; }
+    .dev + .dev, .devc + .dev { border-top: 1px solid var(--moxi-border); }
     .dev .d { color: var(--moxi-text-dim); margin-left: 10px; }
     .dev > span:first-child { flex: 1 1 0; min-width: 0; }
     .dev > button { margin-left: auto; }
@@ -145,6 +146,7 @@ var gt=globalThis,xt=gt.ShadowRoot&&(gt.ShadyCSS===void 0||gt.ShadyCSS.nativeSha
   .mods .error { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); margin-top: 10px; }
   .pane { min-width: 0; padding-top: 5px; }
   .set { padding: 7px 0; }
+  .set + .set { border-top: 1px solid var(--moxi-border); }
   .l1 { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; min-height: 28px;
         font-size: 14px; line-height: 20px; column-gap: 14px; row-gap: 4px; }
   .lb { min-width: 0; overflow-wrap: anywhere; }
@@ -164,9 +166,9 @@ var gt=globalThis,xt=gt.ShadowRoot&&(gt.ShadyCSS===void 0||gt.ShadyCSS.nativeSha
   .fld:disabled, button:disabled { opacity: 0.6; cursor: not-allowed; }
   select.fld { text-align: left; }
   .pick { position: relative; display: inline-flex; align-items: center; }
-  .pick select.fld { appearance: none; border-color: transparent; padding: 3px 18px 3px 9px; text-align: right;
+  .pick select.fld { appearance: none; padding: 3px 20px 3px 9px; text-align: right;
                      text-align-last: right; cursor: pointer; }
-  .pick .caret { position: absolute; right: 2px; font-size: 12px; line-height: 1; color: var(--moxi-text-dim);
+  .pick .caret { position: absolute; right: 6px; font-size: 12px; line-height: 1; color: var(--moxi-text-dim);
                  pointer-events: none; }
   .unit { color: var(--moxi-text-dim); font-size: 13px; }
   .sw { display: inline-block; position: relative; width: 26px; height: 14px; padding: 0; border-radius: 7px;
@@ -179,12 +181,16 @@ var gt=globalThis,xt=gt.ShadowRoot&&(gt.ShadyCSS===void 0||gt.ShadyCSS.nativeSha
   .tok { padding: 4px 7px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
   .wide { display: block; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); padding: 5px 9px;
           font-size: 13px; line-height: 18px; margin: 3px 0 2px; overflow-wrap: anywhere; }
-  .entries { display: grid; gap: 2px; padding: 2px 0 2px 16px; }
+  .entries { display: grid; gap: 0; padding: 2px 0 2px 16px; }
   .entry { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; column-gap: 14px;
-           font-size: 14px; line-height: 20px; min-height: 26px; }
+           font-size: 14px; line-height: 20px; min-height: 26px; padding: 3px 0; }
+  .entries .entry + .entry { border-top: 1px solid var(--moxi-border); }
   .entry .l2 { flex-basis: 100%; }
-  .table { display: grid; column-gap: 8px; row-gap: 6px; align-items: center; font-size: 13px; line-height: 18px;
+  .table { display: grid; column-gap: 8px; row-gap: 0; align-items: center; font-size: 13px; line-height: 18px;
            padding: 4px 0; overflow-x: auto; }
+  .table .trow { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center;
+                 padding: 3px 0; }
+  .table .trow:not(:last-child) { border-bottom: 1px solid var(--moxi-border); }
   .table .h { color: var(--moxi-text-dim); }
   .table .fld { font-size: 13px; padding: 3px 8px; min-width: 0; width: 100%; }
   .subh { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); border-top: 1px solid var(--moxi-border);
@@ -229,6 +235,7 @@ var gt=globalThis,xt=gt.ShadowRoot&&(gt.ShadyCSS===void 0||gt.ShadyCSS.nativeSha
                  font-size: 13px; line-height: 18px; resize: vertical; }
   .items { display: grid; gap: 4px; margin: 3px 0 2px; }
   .items .item { display: flex; align-items: center; gap: 8px; }
+  .items .item + .item { border-top: 1px solid var(--moxi-border); padding-top: 4px; }
   .items .fld { flex: 1 1 auto; min-width: 0; font-size: 13px; }
   .save { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; justify-content: space-between;
           align-items: center; gap: 8px 18px; border-top: 1px solid var(--moxi-border); margin-top: 6px; padding: 12px 0;
@@ -405,13 +412,13 @@ var gt=globalThis,xt=gt.ShadowRoot&&(gt.ShadyCSS===void 0||gt.ShadyCSS.nativeSha
           <span><button type="button" class="link dim" data-act="add" ?disabled=${r}
             @click=${()=>this.#d(t,n,[...a,""])}>Add a line</button></span></div>`}case"rows":{let a=this.#M(t,n),u=n.json!==void 0?w(n):null,c=(f,x)=>g=>{let b=Array.isArray(u)?u[f]?.[x]:void 0;if(b===void 0||typeof b=="string")return g;try{return JSON.parse(g)}catch{return g}},h=(f,x,g)=>{this.#g.set(`${t}/${s.name}/${f}.${x}`,g);let b=c(f,x)(g);this.#d(t,n,a.map((k,A)=>A===f?{...k,[x]:b}:k))},m=`repeat(${o.columns.length}, minmax(0, 1fr)) auto`;return d`<div class="table" role="table" aria-label=${s.label}
             ${kn(f=>f?.style.setProperty("grid-template-columns",m))}>
-          ${o.columns.map(f=>d`<span class="h" role="columnheader">${f}</span>`)}<span></span>
-          ${o.rows.map((f,x)=>d`${o.columns.map(g=>d`<input class="fld" type="text"
+          <div class="trow" role="row">${o.columns.map(f=>d`<span class="h" role="columnheader">${f}</span>`)}<span></span></div>
+          ${o.rows.map((f,x)=>d`<div class="trow" role="row">${o.columns.map(g=>d`<input class="fld" type="text"
               aria-label=${`${g}, row ${x+1}`} data-cell=${`${x}.${g}`} ?disabled=${r}
               .value=${C(this.#it(`${t}/${s.name}/${x}.${g}`,c(x,g),f[g],sr(f[g])))}
               @input=${b=>h(x,g,b.target.value)}>`)}
             <button type="button" class="link dim" data-act="remove" ?disabled=${r}
-              @click=${()=>this.#d(t,n,a.filter((g,b)=>b!==x))}>Remove</button>`)}
+              @click=${()=>this.#d(t,n,a.filter((g,b)=>b!==x))}>Remove</button></div>`)}
         </div>`}case"switches":return d`<div class="entries">${o.toggles.map(a=>this.#Et(t,n,s,a,r))}</div>`;default:return p}}#Et(t,n,s,r,o){let l=this.#t.pending,a=this.#t.sections.get(t),u=l.heldLine(t,a?.keys??[n],r.key),c=l.noteOf(t,r.key),h=(Array.isArray(n.entries)?n.entries:[]).find(f=>f?.key===r.key),m=[r.line,r.locked?fe:null].filter(f=>f!==null);return d`<div class=${u!==null?"entry un":"entry"} data-entry=${r.key}>
       <span>${r.label}</span>
       <button type="button" class="sw" role="switch" aria-checked=${String(r.on)} aria-label=${`${s.label} ${r.label}`}
@@ -458,13 +465,14 @@ var gt=globalThis,xt=gt.ShadowRoot&&(gt.ShadyCSS===void 0||gt.ShadyCSS.nativeSha
   .grid { display: grid; gap: calc(var(--moxi-gap) * 2); grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
           margin-bottom: calc(var(--moxi-gap) * 3); }
   .list { display: grid; gap: var(--moxi-gap); margin-bottom: calc(var(--moxi-gap) * 3); }
-  .card { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--moxi-border);
+  .card { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--moxi-border-strong);
           border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised); }
   .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--moxi-gap); }
   .head .grow { flex: 1; }
   .dim { color: var(--moxi-text-dim); }
   .small { font-size: var(--moxi-font-size-sm); }
-  .tag { padding: 0 6px; border-radius: var(--moxi-radius); font-size: var(--moxi-font-size-sm); }
+  .tag { padding: 0 6px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
+         font-size: var(--moxi-font-size-sm); }
   .ok { color: var(--moxi-ok); }
   .off { color: var(--moxi-text-dim); }
   .warn { color: var(--moxi-warn); }
@@ -479,13 +487,15 @@ var gt=globalThis,xt=gt.ShadowRoot&&(gt.ShadyCSS===void 0||gt.ShadyCSS.nativeSha
   button:hover:not(:disabled) { background: var(--moxi-bg-hover); }
   button:disabled { cursor: progress; }
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
-  ul.rows { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-  ul.rows li { display: grid; gap: 2px; padding: 4px 8px; border-left: 3px solid var(--moxi-border); }
+  ul.rows { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+  ul.rows li { display: grid; gap: 2px; padding: 6px 8px; border-left: 3px solid var(--moxi-border); }
+  ul.rows li + li { border-top: 1px solid var(--moxi-border); }
   ul.rows li.ok { border-left-color: var(--moxi-ok); }
   ul.rows li.warn { border-left-color: var(--moxi-warn); }
   ul.rows li.fail { border-left-color: var(--moxi-error); }
   ul.rows li > * { color: var(--moxi-text); }
-  .problem { padding: 8px 12px; border-radius: var(--moxi-radius); background: var(--moxi-error-soft); color: var(--moxi-error); }
+  .problem { padding: 8px 12px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
+             background: var(--moxi-error-soft); color: var(--moxi-error); }
 `;function cr(i){let e=document.createElement("p");e.className="small dim",e.dataset.line="reading",e.textContent="Reading…";let t=new ResizeObserver(()=>{i.offsetHeight!==0&&(t.disconnect(),e.remove())});return t.observe(i),e}var Me=class extends ${constructor(){super(...arguments);this.route="";this.modules=null;this.checks=new Map;this.#t="none";this.#c="";this.#e=[];this.#s="";this.#l=0}static{this.styles=dr}static{this.properties={route:{type:String},modules:{state:!0},checks:{state:!0}}}#t;#c;#e;#s;#l;connectedCallback(){super.connectedCallback();let t=(this.getAttribute("route")??this.route??"").replace(/^\/+|\/+$/g,"");Di(t)?this.#t="home":t==="modules"?(this.#t="modules",this.#e.push(Ui("ui","modules",n=>{this.modules=n})),this.#e.push(Ui("ui","servers",()=>{}))):t==="settings"||t.startsWith("settings/")?(this.#t="settings",this.#c=t):this.#t="none"}disconnectedCallback(){super.disconnectedCallback();for(let t of this.#e)t();this.#e=[]}render(){return this.#t==="home"?d`<moxi-ui-home></moxi-ui-home>`:this.#t==="modules"?this.#u():this.#t==="settings"?this.#a():d`<h1>Nothing is here</h1>
       <p>${this.#r("ui","modules","Open the modules view")}.</p>`}updated(t){super.updated(t),this.#t==="modules"&&t.has("modules")&&this.#i()}#r(t,n,s){return d`<a href=${`/m/${t}/${n}`} @click=${r=>{r.button!==0||r.metaKey||r.ctrlKey||r.shiftKey||r.altKey||(r.preventDefault(),or(t,n))}}>${s}</a>`}#u(){let t=this.modules,n=t===null?[]:ee(t.modules);return d`
       ${Ce()?p:d`<div class="bar">${this.#r("ui","settings","Settings")}</div>`}
