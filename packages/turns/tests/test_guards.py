@@ -149,6 +149,8 @@ def test_a_sound_guard_of_every_kind_has_no_problems():
         Guard("removal", {"claude": ("Bash",)}, match={"command": REMOVAL_MATCH},
               match_flags="i", judge="moxi_turns.guards.removal:judge",
               switch="guards.removal", doc="refuse shell removals"),
+        Guard("any-string", {"claude": ("*",)}, match={"*": "agy"},
+              judge="pkg.person:judge"),
         Guard("calendar", {"claude": ("mcp__*Google_Calendar__*",)}, deny="not here"),
         Guard("nested", {"claude": ("Agent", "Task"), "codex": ("spawn_agent",)},
               who="agents", deny="no", switch="guards.no_nested_agents"),
@@ -235,6 +237,8 @@ def test_match_compiles_ascii_and_case_blind_under_i():
     assert guards.compile_match(Guard("x", {}, deny="no")) == {}
     assert guards.compile_match(Guard("x", {}, match={"a": "A"}, deny="n"))["a"].search(
         "a") is None
+    assert guards.compile_match(Guard("x", {}, match={"*": "agy"}, deny="n"))["*"].search(
+        "agy")
 
 
 # -- module guards ---------------------------------------------------------------------

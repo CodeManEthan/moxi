@@ -89,6 +89,17 @@ def lookup(key: str) -> str:
         raise _translate(exc) from exc
 
 
+def absent() -> bool:
+    """True when projects is not installed: its package can't be imported, or no
+    `moxi-projects` distribution announces it. One that is there but won't load is not
+    absent."""
+    import moxi.modules
+
+    if not moxi.modules.available(PROJECTS):
+        return True
+    return moxi.modules.load(PROJECTS).state == moxi.modules.ABSENT
+
+
 def known_keys() -> frozenset[str] | None:
     """Every project key projects has, folded to compare ignoring case, or None while
     projects is not installed or won't load (rows keep their keys meanwhile). Raises as
@@ -105,4 +116,4 @@ def known_keys() -> frozenset[str] | None:
         raise _translate(exc) from exc
 
 
-__all__ = ["INTERFACE", "refuse_remove", "lookup", "known_keys"]
+__all__ = ["INTERFACE", "absent", "refuse_remove", "lookup", "known_keys"]

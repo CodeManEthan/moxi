@@ -10,6 +10,8 @@ a ledger of what each owner placed.
     apply(steps, replace=False, accept_diff=False, ask=None)
                                          carry a plan out (`Placed` per placement left)
     status(owner)                        each placement of `owner` read against the disk
+    targets()                            every owner's placed targets, and where each
+                                         target's directory came from
     remove(owner)                        remove every placement of `owner`
     adopt(from_owner, to_owner, placed, seeded=False)
                                          hand placements from one owner to another
@@ -302,6 +304,24 @@ class Placed:
     path: Path
     form: str
     state: str
+
+
+@dataclass(frozen=True)
+class Target:
+    """One placed target of any owner, as `targets` lists it: `path` is its target,
+    `target_dir` the directory it lies in, `source` where that directory came from
+    (`"built-in"` for the built-in default, `"setting"` for a directory a setting
+    names), and `key` the setting's key when `source` is `"setting"` and the core's
+    table names it, else None."""
+
+    owner: str
+    kind: str
+    harness: str
+    name: str
+    path: Path
+    target_dir: Path
+    source: str
+    key: str | None
 
 
 @dataclass(frozen=True)
@@ -1301,6 +1321,47 @@ def _displace(path: str, stamp: str, harness: str, name: str) -> Path:
     os.makedirs(dest.parent, exist_ok=True)
     _move(path, str(dest))
     return dest
+
+
+def targets() -> list[Target]:
+    """Every owner's placed targets, by owner then target, each with the source of the
+    directory setting it lies under: `"built-in"` when the harness row's directory
+    is the built-in default, `"setting"` with key `"harnesses"` when the person's
+    own row names the directory, and `"setting"` with no key for a placement at an
+    explicit `dest`, whose directory a caller chose outside the harness table. Reads the ledger
+    and the core settings only: it writes nothing and moves nothing."""
+    ledger = _read_ledger()
+    settings = _core_settings()
+    raw: dict[str, dict] = {}
+    for row in settings["harnesses"]:
+        if isinstance(row, dict) and isinstance(row.get("name"), str) \
+                and row["name"] not in raw:
+            raw[row["name"]] = row
+    found: list[Target] = []
+    for owner in sorted(ledger):
+        placed = ledger[owner].get("placed", {})
+        for key in sorted(placed):
+            entry = placed[key]
+            if not isinstance(entry, dict):
+                continue
+            kind = entry.get("kind", "skill")
+            dir_key = "skills" if kind == "skill" else "agents"
+            if entry.get("dest"):
+                source, setting_key = "setting", None
+            else:
+                row = raw.get(entry.get("harness", ""))
+                value = row.get(dir_key, "") if row is not None else ""
+                if isinstance(value, str) and value:
+                    source, setting_key = "setting", "harnesses"
+                elif row is not None:
+                    source, setting_key = "built-in", None
+                else:
+                    source, setting_key = "setting", None
+            path = Path(key)
+            found.append(Target(owner, kind, entry.get("harness", ""),
+                                entry.get("name", path.name), path, path.parent,
+                                source, setting_key))
+    return found
 
 
 def placed_targets() -> frozenset[str]:

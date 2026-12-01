@@ -9,7 +9,8 @@ services knows, and repeat none of those:
   while it stays locked. A missing store is `ok`: the first add makes it.
 - `services/<name>`, one per user row: the row's verdict, with its reason and fix.
 - `project:<key>`, for a project key rows carry: `off` while projects is not installed
-  (the rows keep their keys), `warn` for a key projects does not have.
+  (the rows keep their keys; needing projects, unless it is there but won't load),
+  `warn` for a key projects does not have.
 
 They finish inside the doctor's limit whatever the row count: the one supervisor read
 gets `STATUS_SECONDS` in a worker thread, past which every row is `warn`, "unknown: the
@@ -72,11 +73,12 @@ def _projects(found) -> Iterator[Row]:
                   f"projects could not be read, so the rows' project keys were not "
                   f"checked: {exc.reason}", exc.fix)
         return
+    needs = "projects" if known is None and projects_link.absent() else None
     for key in sorted(keys, key=lambda k: (k.casefold(), k)):
         names = ", ".join(keys[key])
         if known is None:
             yield Row(MODULE, f"project:{key}", "off",
-                      f"projects is not installed; {names} keep the key")
+                      f"projects is not installed; {names} keep the key", needs=needs)
         elif key.casefold() not in known:
             yield Row(MODULE, f"project:{key}", "warn",
                       f"projects has no project {key}, which {names} name",

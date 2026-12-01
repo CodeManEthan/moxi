@@ -73,10 +73,11 @@ def answer(items, args=None, **kw):
 
 def test_the_tool_is_read_only_bounded_and_has_the_exact_description():
     state, provider = built(found())
-    [tool] = provider.tools
+    tool = next(one for one in provider.tools if one.name == "open_questions")
 
     assert tool.name == "open_questions" and tool.description == connector.DESCRIPTION
-    assert "offers answer" not in tool.description and "read-back" not in tool.description
+    assert "If this connector also offers answer" in tool.description
+    assert "read-back" not in tool.description
     assert tool.annotations == {"readOnlyHint": True, "destructiveHint": False,
                                 "idempotentHint": True, "openWorldHint": False}
     assert tool.output_schema is connector.TOOL_OUTPUT
