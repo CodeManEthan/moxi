@@ -305,6 +305,7 @@ def test_a_running_codex_shell_shows_turns_newer_tail_read_every_2_s(full_shell,
     dock_shells(page).first.click()
     view = pane(page)
     expect(view.locator('[data-line="state"]')).to_have_text("running")
+    expect(view.locator('[data-line="description"]')).to_have_count(0)
     expect(view.locator('[data-line="cwd"]')).to_have_text("/work/docs")
     expect(view.locator('[data-line="exit"]')).to_have_count(0)
     tail = view.locator('[data-part="tail"]')
@@ -426,3 +427,54 @@ def test_a_failed_shells_read_drops_only_the_shells(full_shell, ui_contexts, ui_
     expect(page.locator(PANEL).locator('[data-part="activity"] .kchip[data-kind="bg"] .c')).to_have_text("0")
     ui_width_check(page, width=PHONE)
     expect(thread.locator('li.msg[data-role="user"]').first).to_be_visible()
+
+
+def test_on_the_phone_a_redacted_shell_reads_hidden_for_command_description_and_tail(
+    full_shell, ui_contexts, ui_width_check,
+):
+    page = ui_contexts(full_shell, service_workers="block").pages[0]
+    Shells(page)
+    shown_levels(page)
+
+    page.add_init_script(
+        "if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();"
+        "new MutationObserver(() => {"
+        " if (document.documentElement) document.documentElement.dataset.gateway = 'on';"
+        "}).observe(document, { childList: true });"
+    )
+    page.route(
+        "**/m/sessions/api/shells?*",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({
+                "entries": [{
+                    "id": TESTS_TASK,
+                    "agent": None,
+                    "command": None,
+                    "description": None,
+                    "cwd": None,
+                    "started_at": T["tests"],
+                    "noted_at": T["tests"],
+                    "status": "completed",
+                    "ended_at": T["ended"],
+                    "exit_code": 0,
+                    "tail": None,
+                    "tail_cut": False,
+                    "tail_at": T["ended"],
+                }],
+                "complete": True,
+            }),
+        ),
+    )
+    thread = open_thread(page, route=CLAUDE)
+    expect(page.locator("html")).to_have_attribute("data-gateway", "on")
+    card = bg(thread).nth(1)
+    card.locator(".card-head").click()
+    expect(card.locator("pre.box")).to_have_text("(hidden)")
+    card.get_by_role("button", name="Show its output").click()
+    view = pane(page)
+    expect(view.locator('[data-line="command"]')).to_have_text("(hidden)")
+    expect(view.locator('[data-line="description"]')).to_have_text("(hidden)")
+    expect(view.locator('[data-part="tail"]')).to_have_text("(hidden)")
+    ui_width_check(page, width=PHONE)

@@ -934,7 +934,7 @@ export class SessionThread extends SessionView {
     const hidden = gateway();
     const shown = (value: string | null): string | null => value ?? (hidden ? "(hidden)" : null);
     const command = shown(shell.command);
-    const description = shell.description;
+    const description = shown(shell.description);
     const tail = paneTail(shell, running ? this.#tails?.get(shell.id) ?? null : null, running);
     const output = shown(tail.tail);
     const state = shellStateWords(shell, running);
