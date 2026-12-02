@@ -1720,7 +1720,9 @@ lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends
 1. no tick has finished for `watch.queue_stop_minutes` (default 10, 3 to 1440): one hung,
    or none ran;
 2. the last `watch.queue_failed_runs` ticks (default 3, 1 to 60) failed, or couldn't read
-   the launcher's config;
+   the launcher's config; or ticks run while the config holds a value of the wrong type
+   (the gate reads only the switch, but a tick reads the whole file, takes the queue as
+   off and launches nothing);
 3. ticks run but none has taken the queue's lock for `watch.queue_stop_minutes`;
 4. the queue was switched off (`queue.enabled`), after the watch has seen it run.
 

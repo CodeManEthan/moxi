@@ -129,13 +129,12 @@ from moxi.config import ConfigError
 
 from . import (catalog, live, presets, queue, queue_store, room, rotation, store, targets,
                waiter)
+from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The queue's lock file and the file holding each entry's last room answer, beside the
 #: launch log.
 LOCK_NAME = "queue.lock"
 ROOM_NAME = "queue-room.json"
-#: The stamp a tick that took the lock writes as it leaves, beside the launch log.
-STAMP_NAME = "queue-tick.json"
 #: How long a queued run's waiter waits for the lock before it leaves its end to a tick.
 SETTLE_WAIT_S = 60.0
 #: How often a slot run's waiter reads whether its session still runs, in seconds.
@@ -250,10 +249,6 @@ class Ticked:
     exit_code: int = codes.OK
 
 
-def state_dir(env: Mapping[str, str] | None = None) -> Path:
-    return store.path(env).parent
-
-
 def lock_path(env: Mapping[str, str] | None = None) -> Path:
     return state_dir(env) / LOCK_NAME
 
@@ -310,11 +305,6 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                       {"outcome": "busy"})
 
 
-def stamp_path(env: Mapping[str, str] | None = None) -> Path:
-    """`queue-tick.json` beside the launch log."""
-    return state_dir(env) / STAMP_NAME
-
-
 def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) -> None:
     """Write the stamp of a tick that took the lock: when it left, its outcome
     (`raised` when it ended on a fault, `done` None) and whether the switch was on. A
@@ -327,17 +317,6 @@ def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) ->
         files.atomic_write(stamp_path(env), json.dumps(body) + "\n")
     except OSError:
         pass
-
-
-def read_stamp(env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
-    """The newest tick stamp, or None when there is none or it doesn't read as one."""
-    try:
-        value = json.loads(stamp_path(env).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(value, dict) or not isinstance(value.get("at"), str):
-        return None
-    return value
 
 
 class _Tick:

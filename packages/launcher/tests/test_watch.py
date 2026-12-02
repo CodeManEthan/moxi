@@ -6,6 +6,7 @@ switch, and the cold-lead alert once per spell, only for a round's lead with wor
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import os
 import subprocess
@@ -150,10 +151,12 @@ def test_a_number_outside_its_bounds_is_read_as_the_nearer_end():
 # -- the readings ------------------------------------------------------------------------
 
 
-def read(lines, stamp_minutes_ago=0.5, *, seen_on=True, stop_minutes=10, failed_runs=3):
+def read(lines, stamp_minutes_ago=0.5, *, seen_on=True, stop_minutes=10, failed_runs=3,
+         config_broken=False):
     stamp = None if stamp_minutes_ago is None else {"at": at(stamp_minutes_ago)}
     return watch.stop_reading(lines, stamp, now=NOW, stop_minutes=stop_minutes,
-                              failed_runs=failed_runs, seen_on=seen_on)
+                              failed_runs=failed_runs, seen_on=seen_on,
+                              config_broken=config_broken)
 
 
 def test_current_run_lines_and_stamp_read_no_stop():
@@ -191,6 +194,19 @@ def test_unreadable_config_ticks_read_failing_with_the_config_words():
     assert found.code == watch.FAILING
     assert found.words == ("the queue's last 3 ticks couldn't read the launcher's config; "
                            "fix the file (moxi doctor launcher names the error)")
+
+
+def test_ticks_that_run_while_the_config_fails_its_read_read_failing():
+    lines = every_minute(30)
+    found = read(lines, config_broken=True)
+    assert found.code == watch.FAILING
+    assert found.words == ("the queue's ticks can't read the launcher's config, so they "
+                           "launch nothing; fix the file (moxi doctor launcher names the "
+                           "error)")
+    assert found.at == at(0) and found.anchor == at(1)
+    assert read(lines) is None
+    assert read(every_minute(30, 1) + [run_line(0, "off")], config_broken=True).code \
+        == watch.SWITCHED_OFF
 
 
 def test_ticks_that_run_but_never_take_the_lock_read_lock_held():
@@ -416,6 +432,89 @@ def test_a_watch_value_of_the_wrong_type_reads_as_a_broken_config():
     Layout("launcher").config_file().write_text(
         "[watch]\nenabled = true\nqueue_stop_minutes = \"ten\"\n", encoding="utf-8")
     assert queue_pass(teller(), now=NOW + 60).source == "copied"
+
+
+def wrong_typed_config():
+    """A config that parses, with the queue and the watch on, and one value of the wrong
+    type: the gate reads the switch as on, the schema read fails."""
+    Layout("launcher").config_file().write_text(
+        "[queue]\nenabled = true\nkeep_days = \"ten\"\n\n[watch]\nenabled = true\n",
+        encoding="utf-8")
+
+
+def test_ticks_that_run_on_a_wrong_typed_config_launch_nothing_and_are_told():
+    turn_on()
+    config.set_value("launcher", "queue.enabled", value=True, by="test")
+    write_runs(*every_minute(30, 1))
+    comms = teller()
+    assert queue_pass(comms, now=NOW - 60).reading is None
+    wrong_typed_config()
+    with pytest.raises(config.ConfigError):
+        watch.read_settings()
+    ticked = tick.tick(teller=None, room_api=None)
+    assert ticked.lines == ("the queue is off (queue.enabled): nothing launched",)
+    assert tick.read_stamp()["enabled"] is False
+    write_runs(run_line(0))
+    found = queue_pass(comms)
+    assert found.source == "copied" and found.reading.code == watch.FAILING
+    [told] = comms.api.tells
+    assert told.key == ("queue-stop", "failing", at(1))
+    assert "can't read the launcher's config, so they launch nothing" in told.text
+    assert watch.read_record().stop.told
+    queue_pass(comms, now=NOW + 60)
+    assert len(comms.api.tells) == 1
+
+
+def test_an_open_stop_gets_no_runs_again_line_while_the_config_is_wrong_typed():
+    turn_on()
+    config.set_value("launcher", "queue.enabled", value=True, by="test")
+    write_runs(*every_minute(60, 20))
+    comms = teller()
+    assert queue_pass(comms).reading.code == watch.NO_TICK
+    wrong_typed_config()
+    write_runs(*[{**run_line(0), "at": watch.iso(NOW + 60 * m)} for m in (1, 2, 3)])
+    write_stamp(-3)
+    found = queue_pass(comms, now=NOW + 200)
+    assert found.reading.code == watch.FAILING and found.stop.code == watch.NO_TICK
+    assert [t.key[0] for t in comms.api.tells] == ["queue-stop"]
+
+
+# -- a tick module that won't import -----------------------------------------------------
+
+
+def break_import(monkeypatch, name):
+    """`moxi_launcher.<name>` fails to import for the test, as a fault in it would."""
+    import moxi_launcher
+
+    monkeypatch.delattr(moxi_launcher, name)
+    monkeypatch.setitem(sys.modules, f"moxi_launcher.{name}", None)
+    with pytest.raises(ImportError):
+        importlib.import_module(f"moxi_launcher.{name}")
+
+
+def test_a_tick_module_that_won_t_import_still_has_its_failing_ticks_told(monkeypatch):
+    turn_on()
+    write_runs(*every_minute(30, 3), *[run_line(m, "ran", 1) for m in (2, 1, 0)])
+    write_stamp(3)
+    break_import(monkeypatch, "tick")
+    comms = teller()
+    found = queue_pass(comms)
+    assert found.reading.code == watch.FAILING
+    [told] = comms.api.tells
+    assert told.key == ("queue-stop", "failing", at(3))
+    assert watch.read_record().stop.told
+
+
+def test_a_cold_half_that_won_t_import_leaves_the_queue_s_tell_kept(monkeypatch):
+    turn_on()
+    write_runs(*every_minute(30, 3), *[run_line(m, "ran", 1) for m in (2, 1, 0)])
+    break_import(monkeypatch, "api")
+    comms, said = teller(), []
+    found = watch.run(now=NOW, comms=comms, rounds_api=FakeRounds("rounds-lead"),
+                      say=said.append)
+    assert found.reading.code == watch.FAILING and len(comms.api.tells) == 1
+    assert watch.read_record().stop.told
+    assert any("the cold leads can't be read" in line for line in said)
 
 
 # -- the tick's stamp and the doctor -----------------------------------------------------

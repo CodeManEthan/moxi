@@ -19,12 +19,17 @@ this one. Each pass reads its settings itself:
 
 **The queue stop.** The watch never takes the queue's lock. It reads the gate's run lines
 of `launcher/queue` (`moxi.units.last_runs`) and the stamp a tick that took the lock
-writes (`tick.read_stamp`), and the first of these readings that holds is a stop:
+writes (`tick_stamp.read_stamp`, which doesn't import the tick, so a tick module that
+won't import leaves the readings standing), and the first of these readings that holds is
+a stop:
 
 1. `no-tick`: the newest run line ended more than `watch.queue_stop_minutes` ago (a tick
    hung, or none ran);
 2. `failing`: the newest `watch.queue_failed_runs` lines each have result `unreadable` or
-   `not-started`, or a non-zero exit;
+   `not-started`, or a non-zero exit; or the newest line ran while the launcher's config
+   doesn't read with its schema (a value of the wrong type passes the gate, which reads
+   only the switch, but the tick reads the whole file as the watch does, takes the queue
+   as off and launches nothing);
 3. `lock-held`: the newest line ran, but the stamp is older than
    `watch.queue_stop_minutes` (a tick or a waiter holds the lock);
 4. `switched-off`: the newest line is `off`, after the watch has seen the queue run
@@ -45,7 +50,9 @@ read of its session (`recycle.cache_read`) must be `cold`, past its expiry by
 work out: subagents at work, agents it directs at work, or open holds. Both hold: the lead
 is told once per cold spell, under `("cold-lead", <request id>, <session id>, <its last
 request>)`, with comms' heads-up where comms offers it (interface 6). A plain harness's
-session (cache reads none) and a lead started by hand (no launch) are never read.
+session (cache reads none) and a lead started by hand (no launch) are never read. This
+half reads the launch log through the modules the tick shares; when it fails (one of them
+won't import), the pass says so, keeps the spells it had, and the queue's half stands.
 
 **The record.** `watch.json` beside the launch log: the settings copied, `queue_seen_on`,
 the open stop and the open cold spells, each with its key and whether it was told. It is
@@ -271,16 +278,16 @@ class Record:
 
 def path(env: Mapping[str, str] | None = None) -> Path:
     """`watch.json` beside the launch log."""
-    from . import tick
+    from . import tick_stamp
 
-    return tick.state_dir(env) / FILE
+    return tick_stamp.state_dir(env) / FILE
 
 
 def lock_path(env: Mapping[str, str] | None = None) -> Path:
     """The lock a pass holds, beside the record."""
-    from . import tick
+    from . import tick_stamp
 
-    return tick.state_dir(env) / LOCK
+    return tick_stamp.state_dir(env) / LOCK
 
 
 def read_record(env: Mapping[str, str] | None = None) -> Record:
@@ -375,11 +382,12 @@ def _newest_good(lines: Sequence[Mapping[str, Any]], before: int) -> str | None:
 
 
 def stop_reading(lines: Sequence[Mapping[str, Any]], stamp: Mapping[str, Any] | None, *,
-                 now: float, stop_minutes: int, failed_runs: int,
-                 seen_on: bool) -> Reading | None:
+                 now: float, stop_minutes: int, failed_runs: int, seen_on: bool,
+                 config_broken: bool = False) -> Reading | None:
     """The first reading of the module docstring's four that holds, or None. `lines` are
     the queue's run lines, oldest first; `stamp` the tick's stamp (None when there is
-    none); `now` epoch seconds; `seen_on` whether the watch has seen the queue run."""
+    none); `now` epoch seconds; `seen_on` whether the watch has seen the queue run;
+    `config_broken` whether the launcher's config failed the read the tick makes."""
     lines = [line for line in lines if _ended(line) is not None]
     if not lines:
         return None
@@ -405,6 +413,11 @@ def stop_reading(lines: Sequence[Mapping[str, Any]], stamp: Mapping[str, Any] | 
             words = (f"the queue's last {n} ticks failed ({newest.get('result')}, exit "
                      f"{newest.get('exit')})")
         return Reading(FAILING, words, at, anchor)
+    if config_broken and newest.get("result") == "ran":
+        at = str(newest.get("at"))
+        return Reading(FAILING, "the queue's ticks can't read the launcher's config, so "
+                       "they launch nothing; fix the file (moxi doctor launcher names the "
+                       "error)", at, _newest_good(lines, len(lines) - 1) or at)
     if newest.get("result") == "ran" and stamp is not None:
         stamped = epoch(stamp.get("at"))
         if stamped is not None and now - stamped > bound_s:
@@ -782,10 +795,15 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
                 pass
     told: list[Told] = []
     record, reading = _queue(record, current, now=now, env=env, comms=found_comms,
-                             dry_run=dry_run, told=told, say=say)
-    record = _cold(record, current, now=now, env=env, comms=found_comms,
-                   rounds_api=rounds_api, cache=cache, turns=turns, directing=directing,
-                   running=running, dry_run=dry_run, told=told, say=say)
+                             config_broken=source == "copied", dry_run=dry_run, told=told,
+                             say=say)
+    try:
+        record = _cold(record, current, now=now, env=env, comms=found_comms,
+                       rounds_api=rounds_api, cache=cache, turns=turns,
+                       directing=directing, running=running, dry_run=dry_run, told=told,
+                       say=say)
+    except Exception as exc:  # noqa: BLE001 -- the cold half failed: the queue's stands
+        say(f"launcher watch: the cold leads can't be read ({_words(exc)})")
     if not dry_run:
         _write_record(record, env)
     return Watched(enabled=True, source=source, reading=reading, stop=record.stop,
@@ -793,12 +811,13 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
 
 
 def _queue(record: Record, current: Settings, *, now: float,
-           env: Mapping[str, str] | None, comms: Comms | None, dry_run: bool,
-           told: list[Told], say: Callable[[str], None]) -> tuple[Record, Reading | None]:
+           env: Mapping[str, str] | None, comms: Comms | None, config_broken: bool,
+           dry_run: bool, told: list[Told],
+           say: Callable[[str], None]) -> tuple[Record, Reading | None]:
     """The queue's part of a pass: read the stop, tell it or its end."""
     from moxi import units
 
-    from . import tick
+    from . import tick_stamp
 
     try:
         lines = units.last_runs(MODULE, "queue", RUN_LINES)
@@ -807,10 +826,10 @@ def _queue(record: Record, current: Settings, *, now: float,
         lines = []
     if lines and lines[-1].get("result") == "ran":
         record = replace(record, queue_seen_on=True)
-    reading = stop_reading(lines, tick.read_stamp(env), now=now,
+    reading = stop_reading(lines, tick_stamp.read_stamp(env), now=now,
                            stop_minutes=current.queue_stop_minutes,
                            failed_runs=current.queue_failed_runs,
-                           seen_on=record.queue_seen_on)
+                           seen_on=record.queue_seen_on, config_broken=config_broken)
     stop = record.stop
     names = current.queue_stop_to
     if reading is not None:

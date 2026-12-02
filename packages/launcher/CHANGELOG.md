@@ -7,8 +7,8 @@
   With `watch.enabled` on it tells the queue owner and each name in
   `watch.queue_stop_to` once when the queue stops (no tick finished for
   `watch.queue_stop_minutes`, the last `watch.queue_failed_runs` ticks failed or
-  couldn't read the config, ticks never take the lock, or the queue was switched off
-  after running) and once more when it runs again; and, with rounds installed (the new
+  couldn't read the config, ticks run while the config holds a value of the wrong type,
+  ticks never take the lock, or the queue was switched off after running) and once more when it runs again; and, with rounds installed (the new
   `rounds` extra), tells a round's lead once per cold spell when its launched session
   has been cold for `watch.cold_notice_minutes` with work out. `moxi launcher watch
   [--dry-run] [--json]` runs one pass. A tick that takes the queue's lock writes
