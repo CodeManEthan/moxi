@@ -21,7 +21,7 @@ as unset):
 `<Roaming>` and `<Local>` are the user's roaming and local application data folders:
 `WIN_PD_OVERRIDE_APPDATA` and `WIN_PD_OVERRIDE_LOCAL_APPDATA` when set and not blank (the
 names platformdirs and test shells use), else the folders the shell gives for the user,
-whatever `%APPDATA%` and `%LOCALAPPDATA%` say. Only config roams: data holds machine paths
+whatever `%APPDATA%` and `%LOCALAPPDATA%` say; `windows_dirs(env)` gives the two. Only config roams: data holds machine paths
 and SQLite files that must not follow a profile to another machine.
 
 `~` in a default is the home folder the environment gives (`home(env)`): `HOME` on Linux
@@ -249,7 +249,7 @@ class Layout:
         if home := self._own(effective_env, "HOME") or effective_env.get(HOME_ENV):
             return Path(home) / kind
         if _WINDOWS:
-            roaming, local = _windows_dirs(effective_env)
+            roaming, local = windows_dirs(effective_env)
             return Path(roaming if kind == "config" else local) / self.namespace / kind
         if kind == "runtime":
             if xdg := effective_env.get("XDG_RUNTIME_DIR"):
@@ -633,7 +633,7 @@ def _account_home() -> str | None:
         return None
 
 
-def _windows_dirs(env: Mapping[str, str] | None = None) -> tuple[str, str]:
+def windows_dirs(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     """The user's roaming and local application data folders (Windows only), placed by
     `env` alone.
 
@@ -885,8 +885,8 @@ def _arm() -> None:
 __all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",
            "ANCHOR_HOME_ENV", "TERMINAL_RECORD", "Layout", "NoAnchor", "core", "core_lock",
            "device_id", "device_label", "socket_path", "script", "python", "home",
-           "claude_home", "which", "anchor_dir", "terminal_record", "REAL_PLACES_ENV",
-           "UnfencedTest", "running_under_pytest", "publish_real_places",
+           "claude_home", "windows_dirs", "which", "anchor_dir", "terminal_record",
+           "REAL_PLACES_ENV", "UnfencedTest", "running_under_pytest", "publish_real_places",
            "register_fence"]
 
 _arm()

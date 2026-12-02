@@ -49,6 +49,9 @@ export interface ListRow {
   /** The key of the project that holds the session's folder; null where none does, the
    * folder was not read, or projects did not answer. Absent from an older server. */
   project?: string | null;
+  /** The kind of root holding this session (`live`, `cowork`, `cloud`, `uploaded`,
+   * `archive`). Absent from an older server, where it reads as `live`. */
+  held_in?: string;
 }
 
 /** One group of a list. Every group has `key`, `count` and `before`; `recent`, a day and
@@ -178,7 +181,7 @@ function isRow(value: unknown): boolean {
   if (!isTable(value) || !isText(value.harness) || !isText(value.session)) return false;
   return orNull(value.changed, isNumber) && orNull(value.started, isNumber) && orNull(value.subagents, isNumber)
     && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage)
-    && orNull(value.project, isText);
+    && orNull(value.project, isText) && orNull(value.held_in, isText);
 }
 
 function isGroup(value: unknown): boolean {
