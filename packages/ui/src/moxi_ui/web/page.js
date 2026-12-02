@@ -86,16 +86,16 @@ var St=globalThis,At=St.ShadowRoot&&(St.ShadyCSS===void 0||St.ShadyCSS.nativeSha
   moxi-ui-row > .ver { font-size: 13px; color: var(--moxi-text-dim); margin-left: 14px; }
   moxi-ui-row > button.do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); margin-left: 14px; }
   moxi-ui-row > button.do:hover { color: var(--moxi-text); }
-  /* An opened row: a dim label at the left of each line. */
+  /* An opened row: a dim label at the left of each line, its words kept whole. */
   .det { padding: 4px 0 8px; border-top: 1px solid var(--moxi-border); margin-top: 2px; }
-  .det .r { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 0 8px; padding: 2px 0; }
-  .det .k { color: var(--moxi-text-dim); font-size: 13px; line-height: 20px; }
+  .det .r { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 0 8px; padding: 2px 0; }
+  .det .k { color: var(--moxi-text-dim); font-size: 13px; line-height: 20px; overflow-wrap: normal; }
   .det .f { min-width: 0; }
   .det .f > .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 18px; }
   .det .f > .top > .right { margin-left: auto; font-size: 13px; }
   .det .pair { display: grid; grid-template-columns: minmax(6em, max-content) minmax(0, 1fr); gap: 0 14px; }
   .det .pair > :first-child { overflow-wrap: anywhere; }
-  .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 84px; font-size: 13px; }
+  .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 96px; font-size: 13px; }
   .det .blocks { padding: 6px 0 0; }
   .det .blocks .placed { display: grid; gap: 10px; }
   .det .blocks[data-held] { min-height: 100vh; }

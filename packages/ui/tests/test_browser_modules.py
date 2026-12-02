@@ -683,6 +683,41 @@ def test_the_page_fits_each_width_with_no_heading_accent_or_colour_for_bad_news(
     assert set(found["used"]) <= set(found["plain"]), found
 
 
+# Each label of the opened row's lines, with the lines each of its words is drawn on and
+# whether the label ends before its line's value begins.
+_LABELS = """() => {
+  const root = document.querySelector("#moxi-panel > moxi-ui-page").shadowRoot.querySelector("moxi-ui-modules");
+  return [...root.shadowRoot.querySelectorAll(".det .r > .k")].map((label) => {
+    const text = label.firstChild;
+    const words = [];
+    for (const word of text.data.matchAll(/\\S+/g)) {
+      const range = document.createRange();
+      range.setStart(text, word.index);
+      range.setEnd(text, word.index + word[0].length);
+      words.push([word[0], range.getClientRects().length]);
+    }
+    const value = label.nextElementSibling.getBoundingClientRect();
+    return { label: text.data, words, fits: label.getBoundingClientRect().right <= value.left };
+  });
+}"""
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@WIDTHS
+def test_each_label_of_an_opened_row_keeps_its_words_whole_beside_its_line(
+        broken, ui_contexts, width, scheme):
+    page = ui_contexts(broken, color_scheme=scheme).pages[0]
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto("/m/ui/modules/fixture")
+    expect(page.locator(f"{PAGE} .item[data-module=fixture] [data-line=Components]")).to_be_visible()
+    settled(page)
+    labels = page.evaluate(_LABELS)
+    assert "Components" in [found["label"] for found in labels], labels
+    for found in labels:
+        assert all(lines == 1 for _, lines in found["words"]), found
+        assert found["fits"], found
+
+
 def test_checked_today_reads_its_exact_time_in_the_settings_zone_and_clock(
         ui_browser, ui_shells, ui_times, fixture_site):
     days = Days(zone=ui_times.zone)
