@@ -1564,12 +1564,15 @@ it ran in.
 
 The base job is an ordinary queue job: `work` the table's, folder `repo`, the base brief,
 actor `queue`, and no preset, model, effort, folders, budget, declaration or bound of its
-own, so it resolves as a job of that work with no settings of its own. It is walked at the place of
-the job whose decision made it, just before that job, and walks only its own entry and passes room, lane backoff, `max_running` and the folder gate (a job in
-`repo` itself makes it wait `folder-busy`; point `repo` at a worktree of its own to
-avoid that). It tells the jobs holding for it. It never continues: a run that would
-continue fails `base-not-done`. Its build is ready when it ends `done` and the base is
-eligible; any other end fails the build, and the jobs held for it start fresh.
+own, so it resolves as a job of that work with no settings of its own. It is walked at
+the current place of the job whose decision made it, just before that job, so a rank that
+job gains or loses moves the base with it; once that job is not walked (started, held or
+ended) the base walks at its own place. It walks only its own entry and passes room, lane
+backoff, `max_running` and the folder gate (a job in `repo` itself makes it wait
+`folder-busy`; point `repo` at a worktree of its own to avoid that). It tells the jobs
+holding for it. It never continues: a run that would continue fails `base-not-done`. Its
+build is ready when it ends `done` and the base is eligible; any other end fails the
+build, and the jobs held for it start fresh.
 
 A base is eligible while its session resolves, it ended less than `max_age_s` ago, the
 ref still names the commit it read, its brief and inputs are unchanged (SHA-256 over the
@@ -1646,7 +1649,7 @@ without waiting, so a slow tick never runs twice, then:
    entry with a place and room, its request id stored on the job before the launch, its
    declaration on its first run only. Where that entry has a fork-base table for the
    job's work, the job forks the base, holds `base-building <job>`, or starts fresh, as
-   "Fork bases" says; a base job made there is walked at the job's place;
+   "Fork bases" says; a base job made there is walked at the job's current place;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    for each set of reasons (their codes and entries, never usage's words), when room or
    an entry holds it: the walk's reasons, `person-only`, `harness-not-in-rotation` or

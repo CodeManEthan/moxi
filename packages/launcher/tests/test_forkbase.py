@@ -460,6 +460,31 @@ def test_a_base_job_walks_at_the_place_of_the_job_that_made_it(world):
         find("a").seq]
 
 
+def test_a_base_job_walks_at_its_makers_current_rank(world):
+    world.write()
+    world.add("inside", worktree=".", work="build")  # the repository itself, running
+    world.add("early", worktree=".", work="build")  # queued before, waits on the folder
+    for job_id in "abcdef":
+        world.add(job_id)
+    conn = store.connect()
+    try:
+        queue_store.write_first_ranks(conn, ["inside", "a"])
+        run()
+        base = base_job()
+        assert base.state == "waiting" and base.reason == "folder-busy inside"
+        queue_store.write_first_ranks(conn, ["inside", "a"], clear=True)
+        queue_store.write_first_ranks(conn, ["f"])
+        order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
+        # a lost its rank, so the base walks just before a in added order, behind f.
+        assert order == ["f", "early", base.job_id, *"abcde"]
+        queue_store.update(conn, find("a").seq, state="held", reason="by hand")
+        order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
+        # a is no longer walked, so the base walks at its own place.
+        assert order == ["f", "early", *"bcde", base.job_id]
+    finally:
+        conn.close()
+
+
 def test_an_again_copy_of_a_base_job_is_an_ordinary_job(world):
     world.write()
     for job_id in "abcdef":

@@ -9,9 +9,9 @@ and HEAD it started on, its waiter and its end; its hand-off file is not stored,
 `queue/<job id>/<run number>.md` beside the launch log). `seq` orders the jobs
 as they were added. The `first_rank` settings key puts a job before those in added order;
 within the continuing and waiting groups, `walk_order` sorts ranked jobs by rank and then
-the rest by `seq`; a base job with no rank of its own takes the rank and `seq` of the job
-whose decision made it, just before that job. Only `write_first_ranks` writes or removes
-that key. `update` keeps the
+the rest by `seq`; a base job with no rank of its own walks just before the job whose
+decision made it, at that job's current rank and `seq`, while that job is walked, and at its
+own place when it is not. Only `write_first_ranks` writes or removes that key. `update` keeps the
 stored value through every other settings write. A job id is held by at most one job not
 yet ended, compared without case; an ended job's id may be taken again.
 
@@ -321,16 +321,24 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
-def walk_key(job: Job) -> tuple[bool, int, int, int]:
+def walk_key(job: Job, walked: Mapping[int, Job]) -> tuple[bool, int, int, int]:
     """A job's order within its continuing or waiting group. A base job with no rank of
     its own is ordered just before the job whose decision made it, by that job's rank and
-    `seq` as they were then."""
+    `seq` now, when `walked` (the walked jobs by `seq`) holds that job; else at its own
+    place."""
     rank, seq, before = job.first_rank, job.seq, 1
     made = job.settings.get("base")
-    if rank is None and isinstance(made, Mapping) and _whole(made.get("seq")):
-        rank = made.get("rank") if _whole(made.get("rank")) else None
-        seq, before = made["seq"], 0
+    maker = (walked.get(made["seq"]) if rank is None and isinstance(made, Mapping)
+             and _whole(made.get("seq")) else None)
+    if maker is not None:
+        rank, seq, before = maker.first_rank, maker.seq, 0
     return (rank is None, rank if rank is not None else 0, seq, before)
+
+
+def walked_by_seq(jobs: Iterable[Job]) -> dict[int, Job]:
+    """The walked jobs among `jobs` (those `PICKABLE`) by `seq`: what `walk_key` reads a
+    base job's maker from."""
+    return {job.seq: job for job in jobs if job.state in PICKABLE}
 
 
 def _whole(value: object) -> bool:
@@ -341,8 +349,11 @@ def walk_order(jobs: Iterable[Job]) -> list[Job]:
     """The jobs the pick walks: continuations, then waiting jobs, each by rank and
     added order."""
     found = list(jobs)
-    return (sorted((job for job in found if job.state == "continuing"), key=walk_key)
-            + sorted((job for job in found if job.state == "waiting"), key=walk_key))
+    walked = walked_by_seq(found)
+    return (sorted((job for job in found if job.state == "continuing"),
+                   key=lambda job: walk_key(job, walked))
+            + sorted((job for job in found if job.state == "waiting"),
+                     key=lambda job: walk_key(job, walked)))
 
 
 def positions(jobs: Iterable[Job]) -> dict[int, int]:
@@ -490,8 +501,8 @@ def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation:
              harness: str, cwd: str, brief: str, settings: Mapping[str, Any],
              made_by: Job | None = None, at: str | None = None) -> tuple[Job, Base]:
     """Add a base build of `key` and its base job, waiting, in one transaction. The job's
-    settings get `base`, naming the build and its entry, and the rank and `seq` of
-    `made_by`, the job whose decision made it, whose place it walks at (`walk_key`).
+    settings get `base`, naming the build and its entry, and the `seq` of `made_by`, the
+    job whose decision made it, at whose current place it walks (`walk_key`).
     Raises `IdInUse` as `add` does."""
     store._check_size("brief", brief)
     when = at or store.now()
@@ -511,7 +522,7 @@ def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation:
         base_id = int(cursor.lastrowid)
         made = {"id": base_id, "entry": entry}
         if made_by is not None:
-            made.update(rank=made_by.first_rank, seq=made_by.seq)
+            made["seq"] = made_by.seq
         kept = {**{k: v for k, v in settings.items() if k != FIRST_RANK}, "base": made}
         cursor = conn.execute(
             "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain, "
@@ -781,4 +792,4 @@ __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "P
            "event_line", "events", "events_log", "find", "get", "get_event", "has_once",
            "ids_like", "jobs", "last_chain_done", "last_event", "last_once", "mark_last_run", "of_request",
            "positions", "set_told", "sweep", "trying", "untold", "update", "walk_key",
-           "walk_order", "write_first_ranks"]
+           "walk_order", "walked_by_seq", "write_first_ranks"]

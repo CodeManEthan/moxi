@@ -2171,12 +2171,13 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
         lines.append("  none: agent jobs need a rotation entry; command jobs need none")
     running = [j for j in jobs if j.state in ("launching", "running")]
     waiting = []
+    walked = queue_store.walked_by_seq(jobs)
     for group in ("continuing", "waiting"):
         waiting += sorted(
             (j for j in jobs if j.state == group or (
                 j.state == "held"
                 and (j.settings.get("held_from") or "waiting") == group)),
-            key=queue_store.walk_key)
+            key=lambda j: queue_store.walk_key(j, walked))
     pos = queue_store.positions(jobs)
     ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
                    reverse=True)[:LIST_ENDED]
