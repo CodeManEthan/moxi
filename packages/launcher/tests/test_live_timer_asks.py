@@ -1,21 +1,24 @@
-"""Live: cache's timer asks the launcher's three subscriptions about two Claude sessions,
-one the launch log holds and one it doesn't, and the launcher's job decides from its own
-launch record alone. Marked `live`, deselected by a plain run, and run only with
+"""Live: cache's timer asks the launcher's three subscriptions about three Claude
+sessions, two the launch log holds and one it doesn't, and the launcher's job decides from
+its own launch record alone. Marked `live`, deselected by a plain run, and run only with
 `MOXI_TEST_LIVE=1` (`pytest -m live`).
 
-No Claude runs. Two real child processes stand for the two sessions' Claude processes; a
+No Claude runs. Three real child processes stand for the sessions' Claude processes; a
 stand-in `claude` in a folder of the test's own prints `agents --json` naming them; each
 session's transcript is written so its cache's expiry falls where the test needs it. The
-first session's launch row is written through the launcher's store, with keep-warm on and
-`recycle_on_expiry = clear`; the second has none. Then the test moves both clocks through
-the keep-warm window, the compact window and past the expiry, with the launcher's
-`asks.quiet_lines` on, and once more with it off, and reads what each ask wrote: its
-own output file, the timer's line for it and the watcher's log.
+first two sessions' launch rows are written through the launcher's store, each with
+keep-warm on and `recycle_on_expiry = clear`; the third has none. Then the test moves
+the clocks through the keep-warm window, the compact window and past the expiry, with the
+launcher's `asks.quiet_lines` on, and once more with it off, and reads what each ask
+wrote: its own output file, the timer's line for it and the watcher's log.
 
-No turns endpoint claims the first session, since no Claude runs, so its asks find its
-launch and end at the launch's claim (`unclaimed`, a fault, which writes at every ask)
-before any cache read. The quiet ends a claimed launch reaches after the cache read (the
-compact window's `warm` for a `clear` launch) are the unit tests' (`test_recycle`).
+The second session's launch is claimed, its claim naming the session's own child, and
+turns is the launcher's fake (`launcher_fake_turns`) on the launcher's turns seam, which
+finds that session live with a turn open. So its asks go past the claim to their reads
+and end quietly: the compact cross-ask at the cache read (`warm`, since a `clear` launch
+does not compact), and the keep-warm and expiry asks at the open turn (`busy`). The first
+session's launch is never claimed, so its asks end at the claim (`unclaimed`, a fault,
+which writes at every ask) before any cache read.
 
 Every home the processes read (the Moxi home, the anchor, HOME and the XDG and Windows
 folders, Claude's config folder) is a folder of the test's own; no `MOXI_<M>_...` locator
@@ -27,7 +30,12 @@ The other installs cache's watcher as a unit of this system's supervisor in that
 a launch agent under launchd, or a Task Scheduler task, when the run sets
 `MOXI_TEST_REAL_SUPERVISOR=1`. A task's PATH is the user's stored PATH, so on Windows
 the run also names, in `MOXI_TEST_CLAUDE_BIN`, a folder on it holding a copy of the
-stand-in (`STAND_IN`). It is skipped on Linux, where a systemd user unit is read only
+stand-in (`STAND_IN`). A unit runs with only its home and PATH, so the run also gives the
+supervisor's Python processes the turns seam: `MOXI_LAUNCHER_TURNS` naming the fake,
+this tests folder on their import path, and `LAUNCHER_FAKE_TURNS` naming the folder
+`turns` two folders above their Moxi home, where the test writes the fake's script, and
+says so with `MOXI_TEST_TURNS_SEAM=1`.
+It is skipped on Linux, where a systemd user unit is read only
 from the account's own config folder, which the test fence keeps out, and where cache is
 installed editable, since units are written only for an installed package.
 """
@@ -44,6 +52,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+import launcher_fake_turns as fake_turns
 import pytest
 from moxi_dev.testing import wait_for
 from moxi_sessions.api import testing
@@ -59,6 +68,8 @@ TICK_S = 1
 HOUR = 3600
 #: How long one ask may take to be asked, run and reaped.
 ASK_S = 90
+#: How far an ask's clock may read from the newest request the test placed.
+PLACED_S = 1
 #: The three subscriptions by name, and where in each one's window the clock is placed:
 #: seconds after the cache's expiry, so the keep-warm and compact windows are negative.
 KEEP_WARM, COMPACT = cachetimers.KEEP_WARM, cachetimers.COMPACT_BEFORE_EXPIRY
@@ -81,6 +92,12 @@ STAND_IN = {
 #: fence empties a test's own): on Windows a task's PATH is the user's stored one, so the
 #: supervisor test needs the stand-in in a folder on it.
 CLAUDE_BIN = os.environ.get("MOXI_TEST_CLAUDE_BIN")
+#: Whether the run gave the supervisor's processes the turns seam, from the environment
+#: pytest started with: the fake turns, scripted from the folder `turns` two folders above
+#: their Moxi home, as the stand-in `claude` finds its list.
+TURNS_SEAM = os.environ.get("MOXI_TEST_TURNS_SEAM") == "1"
+#: This tests folder, which holds the fake turns the seam names.
+TESTS = Path(__file__).resolve().parent
 #: The Moxi variables the fence hands down that the test's processes keep: the write
 #: guard's real places, the run's pid and the opt-in to the real supervisor.
 KEPT = ("MOXI_REAL_PLACES", "MOXI_TEST_RUN_PID", "MOXI_TEST_REAL_SUPERVISOR")
@@ -88,19 +105,23 @@ KEPT = ("MOXI_REAL_PLACES", "MOXI_TEST_RUN_PID", "MOXI_TEST_REAL_SUPERVISOR")
 #: the terminal record units take their PATH from, and the first session's launch row.
 SETUP = r"""
 import sys
-from moxi import config, terminal
+from moxi import config, proc, terminal
 from moxi.paths import Layout
 from moxi_launcher import store
-session, cwd, projects, tick = sys.argv[1:5]
+unclaimed, claimed, claimed_pid, cwd, projects, tick = sys.argv[1:7]
 config.set_value("cache", "watch.tick_s", int(tick), by="live test")
 config.set_value("sessions", "claude.projects", projects, by="live test")
 config.set_value("launcher", "asks.quiet_lines", True, by="live test")
 terminal.write()
 conn = store.connect()
-store.insert(conn, request_id="live-" + session[:8], by="live test", harness="claude",
-             target="terminal", cwd=cwd,
-             values={"keep_warm": "on", "recycle_on_expiry": "clear"}, argv=["claude"],
-             env={}, posture="operator", session_id=session)
+for session in (unclaimed, claimed):
+    store.insert(conn, request_id="live-" + session[:8], by="live test", harness="claude",
+                 target="terminal", cwd=cwd,
+                 values={"keep_warm": "on", "recycle_on_expiry": "clear"},
+                 argv=["claude"], env={}, posture="operator", session_id=session)
+endpoint = proc.identity(int(claimed_pid))
+assert store.claim(conn, "live-" + claimed[:8], harness="claude", session_id=claimed,
+                   endpoint=f"{endpoint.pid}@{endpoint.started:.6f}") is not None
 conn.close()
 print(Layout("cache").state_dir())
 """
@@ -121,7 +142,8 @@ class Home:
     env: dict[str, str]
     projects: Path
     state: Path
-    launched: str
+    unclaimed: str
+    claimed: str
     unlaunched: str
     children: list[subprocess.Popen]
     log: Path
@@ -136,7 +158,7 @@ class Home:
         """Write both transcripts so each cache expires `after_expiry` seconds before now
         (after it, when negative); return the newest request's time."""
         last = time.time() - HOUR - after_expiry
-        for session in (self.launched, self.unlaunched):
+        for session in self.sessions:
             t = testing.ClaudeTranscript(self.projects, session_id=session, project="live",
                                          start=last - 1)
             t.user("hello")
@@ -144,6 +166,16 @@ class Home:
                                                 cache_write_1h=500)).text()
             t.write()
         return last
+
+    @property
+    def sessions(self) -> tuple[str, str, str]:
+        return self.unclaimed, self.claimed, self.unlaunched
+
+    def role(self, session: str) -> str:
+        """The session's part: `unclaimed` (launched, never claimed), `claimed` (launched
+        and claimed, live through the fake turns) or `unlaunched`."""
+        return {self.unclaimed: "unclaimed", self.claimed: "claimed"}.get(session,
+                                                                         "unlaunched")
 
     def timer_lines(self) -> list[dict]:
         path = self.state / "timer.jsonl"
@@ -159,8 +191,8 @@ class Home:
 
 def make_home(tmp_path: Path) -> Home:
     root = tmp_path / "live"
-    home, bin_dir, work = root / "home", root / "bin", root / "work"
-    for made_dir in (home, bin_dir, work):
+    home, bin_dir, work, turns_dir = root / "home", root / "bin", root / "work", root / "turns"
+    for made_dir in (home, bin_dir, work, turns_dir):
         made_dir.mkdir(parents=True)
     env = {name: value for name, value in os.environ.items()
            if name not in DROPPED and not (name.startswith("MOXI_") and name not in KEPT)}
@@ -175,44 +207,58 @@ def make_home(tmp_path: Path) -> Home:
                    LOCALAPPDATA=str(home / "AppData" / "Local"))
     env["PATH"] = os.pathsep.join([str(bin_dir), str(Path(sys.executable).parent),
                                    env.get("PATH", "")])
+    env.update({fake_turns.SEAM: fake_turns.__name__, fake_turns.DIR: str(turns_dir),
+                "PYTHONPATH": os.pathsep.join(filter(None, [str(TESTS),
+                                                            env.get("PYTHONPATH")]))})
     children = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1800)"],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL) for _ in range(2)]
+                                 stderr=subprocess.DEVNULL) for _ in range(3)]
     try:
-        return _set_up(root, env, bin_dir, work, children)
+        return _set_up(root, env, bin_dir, work, turns_dir, children)
     except BaseException:
         for child in children:
             child.kill()
         raise
 
 
-def _set_up(root: Path, env: dict[str, str], bin_dir: Path, work: Path,
+def _set_up(root: Path, env: dict[str, str], bin_dir: Path, work: Path, turns_dir: Path,
             children: list[subprocess.Popen]) -> Home:
-    launched, unlaunched = str(uuid.uuid4()), str(uuid.uuid4())
+    unclaimed, claimed, unlaunched = (str(uuid.uuid4()) for _ in range(3))
     agents = root / "agents.json"
     agents.write_text(json.dumps([
         {"pid": child.pid, "cwd": str(work), "kind": "interactive", "startedAt": 1,
          "sessionId": session, "name": "live", "status": "idle"}
-        for child, session in zip(children, (launched, unlaunched))]), encoding="utf-8")
+        for child, session in zip(children, (unclaimed, claimed, unlaunched))]),
+        encoding="utf-8")
+    claimed_pid = children[1].pid
+    (turns_dir / "script.json").write_text(json.dumps({"sessions": {claimed: {
+        "pid": claimed_pid, "endpoint_pid": claimed_pid, "turn_open": True,
+        "turn_number": 1}}}), encoding="utf-8")
     name, text = STAND_IN[os.name]
     fake = bin_dir / name
     fake.write_text(text, newline="")
     fake.chmod(0o755)
     projects = root / "claude" / "projects"
     projects.mkdir(parents=True)
-    made = Home(root, env, projects, Path(), launched, unlaunched, children, Path())
-    made.state = Path(made.py(SETUP, launched, str(work), str(projects),
-                              str(TICK_S)).strip().splitlines()[-1])
+    made = Home(root, env, projects, Path(), unclaimed, claimed, unlaunched, children,
+                Path())
+    made.state = Path(made.py(SETUP, unclaimed, claimed, str(claimed_pid), str(work),
+                              str(projects), str(TICK_S)).strip().splitlines()[-1])
     made.log = made.state / "logs" / "watch.log"
     return made
 
 
-def asks_in(home: Home, since: float, subscriber: str) -> dict[str, dict]:
-    """The reaped asks of `subscriber` asked at or after `since`, first per session."""
+def asks_in(home: Home, since: float, placed: float, subscriber: str) -> dict[str, dict]:
+    """The reaped asks of `subscriber` about the clocks `Home.place` placed at `since`
+    with their newest request at `placed`, first per session: asked no earlier than a
+    tick before `since`, since a tick that started just before the clocks were placed
+    reads them and its asks carry the tick's start, and about a clock that read `placed`,
+    since an earlier window's ask may fall inside that tick."""
     found: dict[str, dict] = {}
     for line in home.timer_lines():
-        if (line.get("subscriber") == subscriber and line.get("at", 0) >= since
-                and line.get("ended") is not None):
+        if (line.get("subscriber") == subscriber and line.get("ended") is not None
+                and line.get("at", 0) >= since - TICK_S
+                and abs((line.get("last_request") or 0) - placed) <= PLACED_S):
             found.setdefault(line["session"], line)
     return found
 
@@ -228,19 +274,19 @@ def word_of(text: str) -> str | None:
 
 
 def run_pass(home: Home, windows, *, quiet_lines: bool) -> list[dict]:
-    """Place both clocks in each window in turn and wait for its subscription's ask about
-    both sessions to be reaped. Returns one row per ask."""
+    """Place the clocks in each window in turn and wait for its subscription's ask about
+    every session to be reaped. Returns one row per ask."""
     home.py("from moxi import config; import sys; "
             "config.set_value('launcher', 'asks.quiet_lines', sys.argv[1] == 'on', "
             "by='live test')", "on" if quiet_lines else "off")
     rows = []
     for subscriber, after in windows:
         since = time.time()
-        home.place(after)
-        reaped = wait_for(lambda: (lambda got: got if len(got) == 2 else None)(
-                              asks_in(home, since, subscriber)),
+        placed = home.place(after)
+        reaped = wait_for(lambda: (lambda got: got if len(got) == len(home.sessions)
+                                   else None)(asks_in(home, since, placed, subscriber)),
                           timeout=ASK_S, interval=0.5,
-                          what=lambda: f"{subscriber}'s asks about both sessions; the "
+                          what=lambda: f"{subscriber}'s asks about every session; the "
                                        f"timer log ends {home.timer_lines()[-4:]}; the "
                                        f"watcher's log ends {home.watcher_log()[-1500:]}")
         for session, line in reaped.items():
@@ -248,14 +294,14 @@ def run_pass(home: Home, windows, *, quiet_lines: bool) -> list[dict]:
             text = Path(output).read_text(encoding="utf-8", errors="replace") \
                 if output and Path(output).exists() else None
             rows.append({"subscriber": subscriber, "session": session,
-                         "launched": session == home.launched, "exit": line["exit"],
+                         "role": home.role(session), "exit": line["exit"],
                          "file": output, "text": text,
                          "word": word_of(text) if text else None,
                          "wall_s": round(line["ended"] - line["at"], 2),
                          "child": line.get("child")})
     for row in rows:
         print(f"quiet_lines={'on' if quiet_lines else 'off'} {row['subscriber']} "
-              f"{'launched' if row['launched'] else 'unlaunched'}: exit {row['exit']}, "
+              f"{row['role']}: exit {row['exit']}, "
               f"file {row['file']}, said {row['text']!r}, reaped {row['wall_s']} s after "
               f"its ask")
     return rows
@@ -263,29 +309,38 @@ def run_pass(home: Home, windows, *, quiet_lines: bool) -> list[dict]:
 
 def check_first_pass(home: Home, rows: list[dict]) -> None:
     """With `asks.quiet_lines` on every ask writes its verdict line, read from its file and
-    from the watcher's log with the subscriber and session before it."""
+    from the watcher's log with the subscriber and session before it. The claimed
+    session's compact cross-ask ends quietly at its cache read (`warm`), and its other
+    asks at the open turn (`busy`)."""
     log = home.watcher_log()
     for row in rows:
         assert row["text"] and row["text"].startswith(f"session {row['session']}: "), row
         assert f"{row['subscriber']} {row['session']}: session {row['session']}: " in log, \
             (row, log[-3000:])
-        if row["launched"]:
-            assert row["word"] not in ("not-launched", "off"), row
-        else:
+        if row["role"] == "unlaunched":
             assert row["word"] == "not-launched", row
             assert row["exit"] == 0, row
+        else:
+            assert row["word"] not in ("not-launched", "off"), row
+        if row["role"] == "claimed":
+            assert row["exit"] == 0, row
+            assert row["word"] == ("warm" if row["subscriber"] == COMPACT else "busy"), row
 
 
 def check_second_pass(home: Home, rows: list[dict], before: str) -> None:
-    """With it off, an ask about the unlaunched session and each quiet end about the
-    launched one leave no file and nothing in the watcher's log; an act, a block's start
-    or a fault about the launched one leaves its line."""
+    """With it off, an ask about the unlaunched session and each quiet end about a
+    launched one (every ask about the claimed one) leave no file and nothing in the
+    watcher's log; an act, a block's start or a fault about a launched one (every ask
+    about the unclaimed one) leaves its line."""
     log = home.watcher_log()[len(before):]
     for row in rows:
         quiet = row["exit"] == 0 and (row["word"] is None or row["word"] in job.QUIET_WORDS)
-        if not row["launched"]:
+        if row["role"] == "unlaunched":
             assert row["file"] is None and row["text"] is None, row
             assert row["exit"] == 0, row
+            assert row["session"] not in log, log
+        elif row["role"] == "claimed":
+            assert row["exit"] == 0 and row["file"] is None and row["text"] is None, row
             assert row["session"] not in log, log
         elif quiet:
             assert row["file"] is None, row
@@ -374,6 +429,9 @@ def test_the_launch_record_chooses_with_the_watcher_under_the_supervisor(tmp_pat
     if WINDOWS and not CLAUDE_BIN:
         pytest.skip("a task's PATH is the user's stored PATH: name a folder on it that "
                     "holds the stand-in claude in MOXI_TEST_CLAUDE_BIN")
+    if not TURNS_SEAM:
+        pytest.skip("a unit runs with only its home and PATH: give the supervisor's "
+                    "processes the turns seam, then set MOXI_TEST_TURNS_SEAM=1")
     home = make_home(tmp_path)
     try:
         print(home.py(UNITS, "install"))
