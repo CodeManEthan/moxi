@@ -591,7 +591,8 @@ may be the copy's. Then one skill loaded more than once in one turn of one agent
 mechanisms, is one load, counted under the first one's mechanism: two `Skill` calls, or a
 typed `/NAME` and a `Skill` call. The same skill in two subagents of one turn is two
 loads. A subagent's or a spawned thread's loads count toward the main session it descends
-from.
+from. A transcript that names no session counts as a session of its own, listed as
+`file:` and a digest of where the index keeps it.
 
 **The rows.** One per harness, skill name, folder and mechanism (`via`: `skill`, `typed`,
 `preload`, `injected`, `listed_read`, `skills_read`), with `counts` (one per day), `loads`,
@@ -624,8 +625,8 @@ count or a date:
   reader reads.
 - `unsure`: records the count left out because it could not tell them (a Codex command
   that names a listed skill's file but that Codex recorded in another form, a read in a
-  thread whose skill list can't be read, a forked rollout's load with no id), one entry per
-  harness, name and folder. These do not clear `complete`; a page draws no zero for the
+  thread whose skill list can't be read, a forked rollout's load with no id) and loads
+  with no time, which no day can hold, one entry per harness, name and folder. These do not clear `complete`; a page draws no zero for the
   skill they name.
 
 A harness with no transcripts on the machine (its live lane `absent`) is not missing.

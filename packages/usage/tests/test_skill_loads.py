@@ -6,6 +6,7 @@ stored claims agree with the claimed views. Every id, name and path is made up."
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -439,6 +440,26 @@ def test_a_failed_or_unsure_record_is_not_counted_and_unsure_is_named(conn):
     assert found.total["missing"] == [skills.entry("unsure", harness="claude", count=1,
                                                    name="review", skill_dir=SKILL_DIR)]
     assert found.total["complete"]                 # unsure alone leaves it complete
+
+
+def test_a_load_with_no_time_is_not_counted_and_is_named_unsure(conn):
+    put(conn, "/p/a.jsonl", [load("toolu_1", at=None), load("toolu_2", at=None, ok=0,
+                                                         turn="t2", name="notes")])
+    found = counted(conn)
+    assert found.rows == []
+    # the failed one is no load, so only the other is named
+    assert found.total["missing"] == [skills.entry("unsure", harness="claude", count=1,
+                                                   name="review", skill_dir=SKILL_DIR)]
+    assert found.total["complete"]
+
+
+def test_a_file_that_names_no_session_counts_under_an_id_from_its_place(conn):
+    put(conn, "/p/first.jsonl", [], session_id=SESSION_B)
+    put(conn, "/p/loose.jsonl", [load("toolu_1")], session_id=None)
+    digest = hashlib.blake2b(b"claude\0/p/loose.jsonl\0", digest_size=8).hexdigest()
+    found = counted(conn)
+    assert found.total["sessions"] == [{"harness": "claude", "session": f"file:{digest}"}]
+    assert found.rows[0]["in"] == [0]
 
 
 def test_spell_dir_reads_backslashes_trailing_slashes_and_drive_letters():

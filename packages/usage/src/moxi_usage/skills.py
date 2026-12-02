@@ -16,7 +16,9 @@ first load falls in it.
 **The main session** a load counts toward is its file's: a Claude Code subagent's or
 workflow agent's file carries its main session's id; any other file's `parent_session` is
 followed while a file in the index holds that session, and the climb ends at the last
-session found.
+session found. A file that names no session counts as a session of its own, served as
+`file:` and a digest of its lane, path and part, so the id stays the same when the index
+is built again.
 
 **Folders** are served spelled one way (`spell_dir`): `\\` read as `/`, a trailing `/`
 dropped, and a path that starts with a drive letter lower-cased, so a page compares two
@@ -41,7 +43,9 @@ date, `complete` only when no code but `unsure` holds:
   day the count runs from), or how long it keeps them can't be read (both null).
 * `archived`: Codex rollouts in Codex's archive folder changed in the window (`count`).
 * `unsure`: the records the count left out because it could not tell them, one entry
-  per harness, name and folder (`count`). It withholds a zero only from what it names.
+  per harness, name and folder (`count`): the records sessions hands as `unsure`, and the
+  loads with no time, which no day can hold. It withholds a zero only from what it
+  names.
 
 A harness whose live lane is `absent` (no root on the machine, nothing held) has no
 transcripts, so no code names it.
@@ -50,6 +54,7 @@ transcripts, so no code names it.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -103,13 +108,20 @@ def window(zone: Any, now: float) -> tuple[list[dt.date], float, float]:
 
 _LOADS_SQL = (
     "SELECT l.key, l.id, l.harness, l.name, l.dir, l.via, l.turn, l.agent, l.at,"
-    " f.id AS file_id, f.kind, f.session_id, f.parent_session"
+    " f.lane, f.path, f.part, f.kind, f.session_id, f.parent_session"
     " FROM loads l JOIN files f ON f.id = l.file_id"
     " WHERE l.won = 1 AND f.excluded IS NULL AND (l.ok IS NULL OR l.ok != 0)"
     " AND l.via != 'unsure' AND l.at IS NOT NULL AND l.at < :hi"
     " AND (l.at >= :lo OR l.turn IN ("
     "  SELECT turn FROM loads WHERE won = 1 AND turn IS NOT NULL"
     "  AND at >= :lo AND at < :hi))")
+
+
+def _file_session(lane: str, path: str, part: str) -> str:
+    """The session a file that names none counts as: `file:` and 16 hex digits of
+    BLAKE2b over its lane, path and part, joined with NUL."""
+    text = "\0".join((lane, path, part))
+    return "file:" + hashlib.blake2b(text.encode("utf-8"), digest_size=8).hexdigest()
 
 
 class _Sessions:
@@ -128,7 +140,7 @@ class _Sessions:
     def main(self, harness: str, row: Mapping[str, Any]) -> str:
         session = row["session_id"]
         if session is None:
-            return f"file:{row['file_id']}"
+            return _file_session(row["lane"], row["path"], row["part"])
         if harness == "claude" and row["kind"] in ("subagent", "workflow"):
             return session
         seen = {session}
@@ -326,13 +338,15 @@ def _archived(archive_dir: str, lo: float) -> int:
 
 def unsure(conn: sqlite3.Connection, *, lo: float, hi: float) -> list[dict[str, Any]]:
     """The `unsure` entries: per harness, name and folder (spelled as served), how many
-    records the count could not tell, of those whose time falls in the window or is not
-    known."""
+    records the count could not tell: `unsure` records whose time falls in the window or
+    is not known, and loads (not failed) with no time."""
     counted: dict[tuple, int] = {}
     for harness, name, skill_dir in conn.execute(
             "SELECT l.harness, l.name, l.dir FROM loads l JOIN files f ON f.id = l.file_id"
-            " WHERE l.via = 'unsure' AND l.won = 1 AND f.excluded IS NULL"
-            " AND (l.at IS NULL OR (l.at >= ? AND l.at < ?))", (lo, hi)):
+            " WHERE l.won = 1 AND f.excluded IS NULL AND ("
+            " (l.via = 'unsure' AND (l.at IS NULL OR (l.at >= ? AND l.at < ?)))"
+            " OR (l.via != 'unsure' AND l.at IS NULL AND (l.ok IS NULL OR l.ok != 0)))",
+            (lo, hi)):
         key = (harness, name, spell_dir(skill_dir))
         counted[key] = counted.get(key, 0) + 1
     return [entry(UNSURE, harness=h, name=n, skill_dir=d, count=c)
