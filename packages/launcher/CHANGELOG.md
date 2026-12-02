@@ -2,6 +2,19 @@
 
 ## 0.1.5 (unreleased)
 
+- A session can be launched on another machine of machines' record: `moxi launcher run
+  --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
+  launcher serve`), which launches it as one typed there, headless or in a slot, and
+  `--request-id ID` asks again without starting it twice. `show`, `log` and `signins` take
+  `--machine NAME`, and `log --all-machines` lists every machine's launches together, each
+  run read on the machine it runs on. machines is the new `machines` extra.
+- `moxi launcher signins` reads whether each harness is installed and signed in with its
+  own status command (`[catalog.signin]`); a launch from another machine reads it before
+  writing anything, refuses a harness that is missing or signed out there, and on macOS
+  starts a harness whose sign-in sits in the login keychain in the desktop session.
+- A launch or sign-in read asked from another machine also looks for the harness in the
+  folders its installers use (`[catalog.search]`), after `PATH`.
+
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

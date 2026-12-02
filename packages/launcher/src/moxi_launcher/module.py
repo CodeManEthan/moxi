@@ -80,6 +80,10 @@ OPTIONAL = {
     "loadout": "Loadout's project placements: the doctor reads project_folders to say "
                "when that setting still points at a folder a person-only harness reads. "
                "Without it the doctor still warns about the stale placement but gives no repair.",
+    "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
+                "handed to the launcher on that recorded machine over ssh, and log "
+                "--all-machines lists every machine's launches together. Without it "
+                "--machine and --all-machines are refused.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the
