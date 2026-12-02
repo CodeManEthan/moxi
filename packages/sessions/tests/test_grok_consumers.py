@@ -32,7 +32,7 @@ def test_catalog_lists_and_facts_include_grok(tmp_path):
     assert row["harness"] == GROK and row["session"] == session.session_id
     facts = lists.name_sessions(cat, [(GROK, session.session_id)])
     assert list(facts["sessions"][0].values()) == [
-        GROK, session.session_id, None, "/work/grok", 1793354400.0]
+        GROK, session.session_id, "live", None, "/work/grok", 1793354400.0]
 
 
 def test_resume_uses_the_session_work_dir():

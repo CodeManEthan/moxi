@@ -1605,7 +1605,8 @@ the job:
   missing (a fork needs its context warning), in another repository, or when a row it
   would launch differs from the base's (its own `--model`, `--effort`, `--add-dir`,
   preset and the like; brief, folder, hand-off, posture, warning, budget and name are the
-  job's own and may differ);
+  job's own and may differ). The entry's `usage_account` counts as such a row: a base
+  built under one account is not forked under another;
 - forks an eligible base: the run is the job's own request, with its own request id,
   bound, hand-off file, warning and settle, and records `fork_of` and its own
   `session_id`. A fork the launcher refuses (`reuse-mismatch`,

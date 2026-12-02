@@ -112,7 +112,6 @@ doc = "Read Claude Desktop's local Cowork sessions where Desktop keeps them."
 read = "use"
 label = "Claude Desktop Cowork sessions"
 line = "Read Claude Desktop's local Cowork sessions; off by default."
-common = true
 
 [cowork.desktop_dirs]
 type = "list"

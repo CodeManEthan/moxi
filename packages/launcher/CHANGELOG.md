@@ -6,6 +6,8 @@
   account home, stamp the account id, use it for room checks, and bracket each run with
   usage's passive job observation. Launcher config refuses the usage state-home locator
   in either relaunch environment list, and the doctor reports usage-store agreement.
+  A fork base compares its entry's usage account with its rows, so a base built under one
+  account is not forked under another.
 - A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
   refused `not-yet`: a later firing hands the running child its brief through turns as
   its next turn, carrying the firing's invocation when the child reports to its parent,
