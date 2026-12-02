@@ -65,7 +65,7 @@ def test_the_skill_holds_judgment_and_leaves_the_commands_to_next():
     assert "```" not in body
     asking = section(body, "Asking the user")
     flags = {*re.findall(r"--[a-z][a-z-]*", body.replace(asking, ""))}
-    assert flags == {"--help"}
+    assert flags == {"--help", "--work"}
 
 
 def test_asking_the_user_names_the_options_that_record_and_close_a_question():
@@ -79,7 +79,7 @@ def test_asking_the_user_names_the_options_that_record_and_close_a_question():
 def test_the_skill_covers_each_call_a_tool_cannot_check():
     _, body = front_and_body(skill_text())
     headings = re.findall(r"^## (.+)$", body, re.M)
-    assert headings == ["The brake on design passes", "Which tier does what",
+    assert headings == ["The brake on design passes", "Where routing comes from",
                         "Is a decision major?", "Cutting slices", "Writing a ruling",
                         "Writing a question", "Asking the user", "What a re-check reads"]
 

@@ -1,6 +1,6 @@
 ---
 name: moxi-rounds
-description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, which model tier does which step, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
+description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
 ---
 
 # Rounds
@@ -38,15 +38,14 @@ more findings into it gives the next pass more to find. Stop. Write the rule the
 must follow in a sentence or two, rewrite the section from it and fold. Then close the
 thread, or accept its risk, pointing to where you wrote why.
 
-## Which tier does what
+## Where routing comes from
 
 A flow names a tier for each step, and the `models` setting maps each tier to a model.
 
-- Use the strongest tier where the work is open-ended and a miss is costly: writing the
-  design, building, and the one full pass of each verification.
-- A re-check reads a bounded diff against a stated rule, so a lighter tier does it well.
-  So does the drift re-check at finish, and the retrospective, which reads numbers and
-  reports.
+The `models` setting maps each tier to a model per harness (`moxi rounds next` prints the
+one a step takes; `moxi config rounds path` names the file). A queued job says its `--work`
+kind, and the launcher's rotation config (`presets.toml`, the `[rotation.*]` entries and the
+work each accepts) decides which harness and lane run it.
 
 Write the model that ran in a report's `model`; one below its step's tier is
 flagged and counted, not refused.
