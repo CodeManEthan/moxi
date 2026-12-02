@@ -361,17 +361,18 @@ to stop rings, set comms' `ring_chat` to false.
 
 memory's `connector` extra also serves `recall`, a chat's subconscious, which is not a
 read tool. While memory's `subconscious.chat.enabled` is on (it is off by default), each
-call with words starts a headless Claude Code agent on your machine, through the
-launcher, that reads your notes folders and a first search of memory's index for those
-words, and spends tokens on your Claude account doing it: at most $0.50 and
-`subconscious.max_tools` plus one turns a launch, and at most four running at once.
-Each agent is fenced to read only: Read, Grep and Glob (and the web tools, only where
-its brief allows them), no MCP server, no shell, no permission prompt, and none of
-your own settings, hooks or plugins (Moxi's own guards from turns still load), and a probe on the machine checks the fence before the first
-recall after each change of `claude`; memory's README, "The fence", says what no flag
-turns off. What it hands back are pieces of the agents' own text, which a later call
-returns. Off, the tool is still listed and only collects; `tools.withheld` or leaving
-memory's extra uninstalled takes it away.
+call with words starts an agent on your machine that spends tokens on your account: the
+launcher's `chat-recall` child preset, which memory ships, launched headless through the
+launcher with the chat's words and context as its context. It reads your notes folders
+and searches memory's index and past sessions for those words. Its tool list, its run
+limits, its hold cap and how many run at once are memory's and the preset's settings,
+not this doc's: memory's README ("In a chat" and "Settings") says what they are, and
+`moxi launcher presets show child.chat-recall` shows the preset as it resolves on your
+machine. turns enforces the tool list and the run limits inside the agent's
+session, and checks its report before the tool hands any of it back. What it hands back
+are pieces of the agents' own text, which a later call returns. Off, the tool is still
+listed and only collects; `tools.withheld` or leaving memory's extra uninstalled takes it
+away.
 
 Each piece, its words, each note and the whole text part go through the same chat
 redaction and path cut as `search_memory` (below). When the sessions installed can't cut
@@ -570,7 +571,7 @@ files handoffs into your notes with `handoff`. A person who talks
 you into reading out a code does gain reach: they can read your notes and transcripts,
 redacted, until the grant lapses 30 days after its last refresh or you revoke it. With
 memory's `recall` installed and on, the grant also starts agents on your machine that
-read those files and spend your tokens, within the fence and budget above. Use a code
+read those files and spend your tokens, within the chat-recall preset's limits above. Use a code
 only for a sign-in you started yourself.
 
 ## The call log
