@@ -372,7 +372,7 @@ group = "Queue"
 [queue.notify_default]
 type = "string"
 default = ""
-doc = "The comms name told about a queued job added with no --notify: its failure, a cut-off, a missing dependency, its chain's end and a long stall."
+doc = "The comms name told about a queued job added with no --notify: its end, a cut-off, a missing dependency and a long stall."
 read = "use"
 needs = "comms"
 label = "Tell this agent about queued jobs"
