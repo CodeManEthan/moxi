@@ -8626,5 +8626,19 @@ comms	packages/comms/tests/test_page_notices.py	("104", "delta", None, None, "20
 comms	packages/comms/tests/test_page_notices.py	("105", "resolved", None, None, "2027-01-19T08:00:00Z", "delivered",	keep	delivered	delivered
 comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	refused	refused
 comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	delivered	delivered
+sessions	packages/sessions/src/moxi_sessions/cli.py	label = row["name"] or row["folder"] or "-"	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/cowork.py	given_home = effective_env.get("HOME")	keep	HOME	HOME
+sessions	packages/sessions/src/moxi_sessions/lists.py	holds. A folder is asked for without the slashes at its end, as the `folder` filter	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	wheres = [_local_work_dir(_work_dir(row.get("folder")), row.get("held_in") or LIVE, checked)	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	row["resume"] = (resume(entry.harness, entry.session, row["folder"])	keep	folder	folder
+sessions	packages/sessions/tests/test_cowork_roots.py	dirs = api.session_dirs()["folders"]	keep	folders	folders
+sessions	packages/sessions/tests/test_cowork_roots.py	dir_paths = [d["folder"] for d in dirs]	keep	folder	folder
+sessions	packages/sessions/tests/test_cowork_roots.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
+sessions	packages/sessions/tests/test_cowork_roots.py	linux = cowork.desktop_dirs({"HOME": "/home/alex"}, system="linux")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_cowork_roots.py	linux_xdg = cowork.desktop_dirs({"HOME": "/home/alex", "XDG_CONFIG_HOME": "/xdg"},	keep	HOME	HOME
+sessions	packages/sessions/tests/test_cowork_roots.py	mac = cowork.desktop_dirs({"HOME": "/Users/alex"}, system="darwin")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_session_facts.py	"folder": work_dir, "started": started}	keep	folder	folder
+sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in ("harness", "session", "held_in", "name", "folder", "started")}	keep	folder	folder
+memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME

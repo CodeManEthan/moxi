@@ -46,7 +46,8 @@ launched.
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
-                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--json]
+                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--no-reuse]
+                      [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -944,7 +945,7 @@ def _child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
     try:
-        invocation = firing.fire_one(args.name)
+        invocation = firing.fire_one(args.name, prompt=args.text or "")
     except ValueError as exc:
         print(f"{prog} child: {exc}", file=sys.stderr)
         return codes.ERROR
@@ -1118,7 +1119,7 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
             declaration=args.declaration, command=args.command, argv=command_argv,
-            caller_cwd=os.getcwd())
+            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd())
         return _said(queue.add(asked), args)
     if args.action == "tick":
         from . import tick
@@ -1344,6 +1345,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                          "session, now: it launches as its preset says and "
                                          "reports as it says.")
     child.add_argument("name", help="the child preset's name")
+    child.add_argument("text", nargs="?", default="", metavar="TEXT",
+                       help="what the child is fired for, which its brief takes as the "
+                            "prompt (a topic to recall, say)")
     end_child = verbs.add_parser("end-child", help="internal: end a child session",
                                  description="Internal: revoke a child launch's granted "
                                              "sender and exit its session.")
@@ -1620,6 +1624,9 @@ def _queue_parsers(verbs) -> None:
                      "settings, then lay the flags given over them")
     add.add_argument("--declaration", metavar="ID",
                      help="the mark moxi launcher declare gave; its first run uses it")
+    add.add_argument("--no-reuse", action="store_true",
+                     help="launch every run fresh: never fork a fork base, hold for one or "
+                          "count toward building one")
     add.add_argument("--json", action="store_true", help="print one JSON object")
     add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
                      help="the command and its arguments after --")

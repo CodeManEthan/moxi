@@ -10,8 +10,8 @@ itself. The child is the saved preset `name` (its `from` taken in) under
 reports to its caller passes the check only here (`child-no-caller` everywhere else). For
 such a child `[defaults.child.NAME]` is this layer alone: it turns the child on for no
 launch, so a user changes a shipped caller's child there without restating it.
-With no `parent`, a fork, and a child that reports to a parent, are refused
-(`child-no-parent`); a child that reports to a parent is refused with a parent too
+With no `parent`, a fork, a child that lives with its parent and a child that reports
+to a parent are refused (`child-no-parent`); a child that reports to a parent is refused with a parent too
 (`child-key`), since its report goes to the caller that launched it or nowhere. A
 subagent route is refused (`child-key`): it runs inside a parent's own process.
 
@@ -138,6 +138,10 @@ def resolve(name: str, *, parent_row: store.LaunchRow | None,
         raise _refuse("child-no-parent", name, f"child.{name} forks its parent, and "
                       "this launch has no parent session",
                       "launch it with a parent, or set start = \"fresh\"")
+    if settings["lifetime"] == firing.WITH_PARENT and parent_row is None:
+        raise _refuse("child-no-parent", name, f"child.{name} lives with its parent, "
+                      "and this launch has no parent session",
+                      "launch it with a parent, or set lifetime = \"until-report\"")
     return child, harness
 
 
