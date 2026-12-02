@@ -37,7 +37,11 @@ table changed is taken up at the next tick, and what `timers` and `doctor` list 
 the watcher runs. Each refusal gets one log line when it first appears, not one per tick.
 One input is not re-read: a module's `TIMERS` target already imported in the watcher's
 process keeps the tables it had when imported, as the rest of the watcher's code does, so
-an upgrade that changes them is read when the watcher restarts.
+an upgrade that changes them is read when the watcher restarts. The entry points are read
+through `moxi.modules.extensions`, which reads every installed distribution's metadata, so
+a tick reads them again only when an install could have changed them: when `sys.path`, the
+metadata directories on it or their modification times differ from the last read's, and
+at least every five minutes.
 
 **How it fires.** At each tick the watcher hands the timer the clock records it wrote. For
 each live session whose record has a last request and a lifetime, the timer compares the
@@ -117,6 +121,7 @@ from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
 
+from moxi import modules as _modules
 from moxi import proc as _proc
 from moxi.files import atomic_write
 from moxi.paths import Layout, script
@@ -325,34 +330,94 @@ def from_config(entries) -> list[Subscription | Refusal]:
     return [check(raw, source=CONFIG, resolve=resolve_config_argv0) for raw in entries]
 
 
-def _console_scripts(ep) -> list[str]:
-    dist = getattr(ep, "dist", None)
-    if dist is None:
+def _console_scripts(distribution: str) -> list[str]:
+    """The console scripts of distribution `distribution`, as `importlib.metadata` reads
+    them: the first distribution of that name on `sys.path`, which is the one
+    `moxi.modules.extensions` reads. An empty list when it can't be read."""
+    try:
+        dist = metadata.distribution(distribution)
+        return [s.name for s in dist.entry_points if s.group == "console_scripts"]
+    except Exception:  # noqa: BLE001 -- a distribution that can't be read declares none
         return []
-    return [s.name for s in dist.entry_points if s.group == "console_scripts"]
 
 
-def from_modules(entry_points: Iterable | None = None,
-                 find: Callable[[str], Path] | None = None) -> list[Subscription | Refusal]:
-    """Every subscription the installed modules declare, each checked. An entry point that
-    does not load, or holds no `TIMERS` tuple, is one refusal named by the entry point."""
-    if entry_points is None:
-        entry_points = metadata.entry_points(group=GROUP)
-    out: list[Subscription | Refusal] = []
-    for ep in sorted(entry_points, key=lambda entry: (entry.name, entry.value)):
-        source = f"module {ep.name}"
+#: How long after a change the install state is not trusted to show the next one: a file
+#: system's clock may give two changes this close the same modification time.
+_SETTLE_S = 5.0
+#: How long a read of `GROUP` is kept at most, whatever the install state.
+_KEEP_S = 300.0
+#: The last read of `GROUP`: the install state it was read at, when, and the entries.
+_read: tuple[tuple, int, list[_modules.Extension]] | None = None
+
+
+def _install_state() -> tuple[tuple, int]:
+    """What installing, upgrading or removing a distribution changes: `sys.path`, the
+    metadata directories (`*.dist-info`, `*.egg-info`) in each directory on it and their
+    modification times, and the modification time of an entry that is not a directory.
+    Returns that state and the newest modification time in it."""
+    state: list[tuple] = []
+    newest = 0
+    for entry in sys.path:
+        where = entry or "."
         try:
-            target = ep.load()
+            with os.scandir(where) as listing:
+                found = [(child.name, child.path) for child in listing
+                         if child.name.endswith((".dist-info", ".egg-info"))]
+            stamps = tuple(sorted((name, os.stat(path).st_mtime_ns) for name, path in found))
+            newest = max([newest, *(stamp for _, stamp in stamps)])
+        except OSError:
+            try:
+                stamps = os.stat(where).st_mtime_ns
+                newest = max(newest, stamps)
+            except OSError:
+                stamps = None
+        state.append((entry, stamps))
+    return tuple(state), newest
+
+
+def _group() -> list[_modules.Extension]:
+    """`moxi.modules.extensions(GROUP)`, read again when the install state has changed
+    since the last read, when the last read was within `_SETTLE_S` of a change, or when
+    it is `_KEEP_S` old. Reading the group reads every distribution's metadata, which
+    costs far more than a watcher's tick should; the install state is a directory
+    listing and a stat per distribution."""
+    global _read
+    state, newest = _install_state()
+    now = time.time_ns()
+    if _read is not None and _read[0] == state and now - _read[1] < _KEEP_S * 1e9:
+        return _read[2]
+    entries = _modules.extensions(GROUP)
+    _read = (state, now, entries) if now - newest >= _SETTLE_S * 1e9 else None
+    return entries
+
+
+def from_modules(entries: Iterable | None = None,
+                 find: Callable[[str], Path] | None = None, *,
+                 scripts: Callable[[str], Iterable[str]] | None = None
+                 ) -> list[Subscription | Refusal]:
+    """Every subscription the installed modules declare, each checked. `entries` are the
+    group's `moxi.modules.Extension`s, read by default; `scripts` gives a distribution's
+    console scripts, read from its metadata by default. An entry that does not load, or
+    holds no `TIMERS` tuple, is one refusal named by the entry."""
+    if entries is None:
+        entries = _group()
+    scripts = scripts or _console_scripts
+    out: list[Subscription | Refusal] = []
+    for entry in sorted(entries, key=lambda e: (e.name, e.target)):
+        source = f"module {entry.name}"
+        try:
+            target = entry.load()
         except Exception as exc:  # noqa: BLE001 -- any plugin load failure becomes a refusal
-            out.append(Refusal(None, source, f"entry point {ep.value} does not load "
-                                             f"({type(exc).__name__}: {exc})"))
+            cause = exc.__cause__ if isinstance(exc, _modules.ExtensionError) else exc
+            out.append(Refusal(None, source, f"entry point {entry.target} does not load "
+                                             f"({type(cause).__name__}: {cause})"))
             continue
         timers = getattr(target, ATTRIBUTE, None)
         if not isinstance(timers, (tuple, list)):
-            out.append(Refusal(None, source, f"entry point {ep.value} holds no {ATTRIBUTE} "
-                                             "tuple"))
+            out.append(Refusal(None, source, f"entry point {entry.target} holds no "
+                                             f"{ATTRIBUTE} tuple"))
             continue
-        resolve = module_argv0_resolver(_console_scripts(ep), find)
+        resolve = module_argv0_resolver(scripts(entry.distribution), find)
         out.extend(check(raw, source=source, resolve=resolve) for raw in timers)
     return out
 
