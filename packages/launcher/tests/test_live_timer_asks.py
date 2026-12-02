@@ -54,12 +54,13 @@ from pathlib import Path
 
 import launcher_fake_turns as fake_turns
 import pytest
+from moxi import modules
 from moxi_dev.testing import wait_for
-from moxi_sessions.api import testing
 
 from moxi_launcher import cachetimers, job
 
 pytestmark = pytest.mark.live
+pytest.importorskip("moxi_sessions.api", reason="sessions is not installed")
 
 WINDOWS = sys.platform == "win32"
 #: The watcher's tick, in seconds, for the test's home.
@@ -158,6 +159,7 @@ class Home:
         """Write both transcripts so each cache expires `after_expiry` seconds before now
         (after it, when negative); return the newest request's time."""
         last = time.time() - HOUR - after_expiry
+        testing = modules.load("sessions", interface=2).api.testing
         for session in self.sessions:
             t = testing.ClaudeTranscript(self.projects, session_id=session, project="live",
                                          start=last - 1)
