@@ -233,13 +233,26 @@ from . import (durations, lint, machine_text, naming, pronouns, refs, release, r
                ruff_check, scope, stamp, tags, temp)
 from .scope import SCOPE_ENV, WORKERS_ENV
 from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
-                      LEAVE_OUT_ENV, PARENT_PID_ENV, STACKS_AT_ENV, STACKS_ENV, TIERS_ENV,
-                      TIMED_ENV)
+                      LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
+                      STACKS_ENV, TIERS_ENV, TIMED_ENV)
 
 PYTHON = "3.12"
 ENV_DIR = Path(".moxi-dev") / f"env-{PYTHON}"
 LINT_DIR = Path(".moxi-dev") / "lint"
 RUN_DIR = Path(".moxi-dev") / "run"       # this run's changed paths and suites' durations
+SYNC_ARGS = (
+    "uv",
+    "sync",
+    "--locked",
+    "--all-packages",
+    "--all-extras",
+    "--all-groups",
+    "--python",
+    PYTHON,
+)
+#: Extra pytest distribution arguments used by every suite. The check-speed build owns
+#: non-empty values; keeping the seam here makes settings and pre-check parts agree.
+DIST_ARGS: tuple[str, ...] = ()
 #: Seconds one package's test run may take before the check ends it, in place of
 #: `SUITE_BOUND_S`.
 SUITE_BOUND_ENV = "MOXI_TEST_SUITE_BOUND_S"
@@ -568,9 +581,61 @@ def _base_env(env: Mapping[str, str]) -> dict[str, str]:
 #: than the package's own configuration says; the kit's selection and durations
 #: variables are the check's own to set, and the memory scope's marker names the
 #: check's own scope.
-SUITE_DROPPED_ENV = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "PYTEST_ADDOPTS", TIERS_ENV,
-                     CHANGED_ENV, FINDING_ENV, DURATIONS_ENV, TIMED_ENV, LEAVE_OUT_ENV,
-                     SCOPE_ENV)
+SUITE_DROPPED_ENV = tuple(dict.fromkeys((
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "PYTEST_ADDOPTS",
+    *SELECTION_ENV,
+    DURATIONS_ENV,
+    SCOPE_ENV,
+)))
+
+STATIC_STEPS = (
+    "tags",
+    "refs",
+    "names",
+    "ruff",
+    "renames",
+    "release",
+    "pronouns",
+    "machine",
+)
+
+
+@dataclass(frozen=True)
+class SuiteCommand:
+    """One package suite's command, directory and complete environment."""
+
+    argv: tuple[str, ...]
+    cwd: Path
+    env: Mapping[str, str]
+
+
+def sync_suite_env(root: Path, env: Mapping[str, str], run: Run
+                   ) -> tuple[Path, dict[str, str]] | None:
+    """Sync the check environment and return its venv and suite environment."""
+    base_env = _base_env(env)
+    venv = root / ENV_DIR
+    if run(SYNC_ARGS, root, {**base_env, "UV_PROJECT_ENVIRONMENT": str(venv)}) != 0:
+        return None
+    suite_env = {key: value for key, value in base_env.items()
+                 if key not in SUITE_DROPPED_ENV}
+    suite_env.update({"VIRTUAL_ENV": str(venv),
+                      "PATH": os.pathsep.join(filter(None, [str(venv_bin(venv)),
+                                                            base_env.get("PATH")]))})
+    return venv, suite_env
+
+
+def suite_command(package: Package, venv: Path, workers: Sequence[str],
+                  suite_env: Mapping[str, str], *, browser_args: Sequence[str],
+                  browser_env: Mapping[str, str], durations_file: Path,
+                  selection_env: Mapping[str, str], stacks_env: Mapping[str, str]
+                  ) -> SuiteCommand:
+    """Build a suite exactly as the check and pre-check run it."""
+    python = str(venv_program(venv, "python"))
+    env = {**suite_env, **selection_env, **browser_env, TIMED_ENV: "hold",
+           DURATIONS_ENV: str(durations_file), **stacks_env}
+    return SuiteCommand(argv=(python, "-m", "pytest", *workers, *DIST_ARGS, *browser_args),
+                        cwd=package.path, env=env)
 
 #: pytest's exit code when it ran no test.
 NO_TESTS = 5
@@ -894,18 +959,11 @@ class _Steps:
             return ok
         if not _web(root, env, run, result):
             return False
-        venv = root / ENV_DIR
-        synced = run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
-                      "--all-groups", "--python", PYTHON],
-                     root, {**env, "UV_PROJECT_ENVIRONMENT": str(venv)}) == 0
-        result.sync = "pass" if synced else "fail"
-        if not synced:
+        prepared = sync_suite_env(root, env, run)
+        result.sync = "pass" if prepared is not None else "fail"
+        if prepared is None:
             return False
-        suite_env = {key: value for key, value in env.items()
-                     if key not in SUITE_DROPPED_ENV}
-        suite_env = {**suite_env, "VIRTUAL_ENV": str(venv),
-                     "PATH": os.pathsep.join(filter(None, [str(venv_bin(venv)),
-                                                           env.get("PATH")]))}
+        venv, suite_env = prepared
         result.lint = []
         for package in chosen:
             ok = self.lint(package, venv, suite_env) and ok
@@ -919,14 +977,26 @@ class _Steps:
         """The tag, comment-reference, naming, Ruff, renames, release, pronoun and
         machine-text steps over the whole tree, each run even when one before it failed;
         True when all passed."""
-        ok = self.tags()
-        ok = self.references() and ok
-        ok = self.names() and ok
-        ok = self.ruff() and ok
-        ok = self.renames() and ok
-        ok = self.release() and ok
-        ok = self.pronouns() and ok
-        return self.machine() and ok
+        ok = True
+        for name in STATIC_STEPS:
+            ok = self.static_step(name) and ok
+        return ok
+
+    def static_step(self, name: str) -> bool:
+        """Run one name in `STATIC_STEPS`; True when it passed."""
+        methods = {
+            "machine": self.machine,
+            "names": self.names,
+            "pronouns": self.pronouns,
+            "refs": self.references,
+            "release": self.release,
+            "renames": self.renames,
+            "ruff": self.ruff,
+            "tags": self.tags,
+        }
+        if name not in methods:
+            raise CheckError(f"unknown static step {name!r}")
+        return methods[name]()
 
     def selection_env(self, work: Path) -> dict[str, str]:
         """The kit's variables for what the suites run besides the plain run."""
@@ -956,7 +1026,6 @@ class _Steps:
         # inherit them. The suite's own arm keeps a set already published.
         if (published := publish_real_places()) is not None:
             env[REAL_PLACES_ENV] = published
-        python = str(venv_program(venv, "python"))
         ok, ran = True, False
         # Each package's (passed, tests); passed None: it ran nothing.
         runs: dict[str, tuple[bool | None, dict | None]] = {}
@@ -969,11 +1038,17 @@ class _Steps:
             shutil.rmtree(stacks_dir, ignore_errors=True)
             began = time.monotonic()
             args, extra = browsers.get(package.dir, ((), {}))
+            command = suite_command(
+                package, venv, self.workers, suite_env,
+                browser_args=args,
+                browser_env=extra,
+                durations_file=where,
+                selection_env=env,
+                stacks_env=self.stacks_env(stacks_dir),
+            )
             code: int | None
             try:
-                code = run([python, "-m", "pytest", *self.workers, *args], package.path,
-                           {**env, **extra, TIMED_ENV: "hold", DURATIONS_ENV: str(where),
-                            **self.stacks_env(stacks_dir)},
+                code = run(command.argv, command.cwd, command.env,
                            timeout_s=self.suite_bound_s)
             except subprocess.TimeoutExpired:
                 code = None

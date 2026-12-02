@@ -2,6 +2,16 @@
 
 ## 0.1.2 (unreleased)
 
+- Added stateless `moxi-dev precheck show`, `run` and `settings` commands. They expose
+  the check's static, stamp, lint and touched-package test work as short memory-capped
+  parts, with power-of-two test shards, bounded runs and detached completion for work
+  that cannot split. The commands write only worktree-local logs and run state; callers
+  hand parts back on standard input, and no pass record or cache is kept by moxi-dev.
+- The pytest kit accepts `MOXI_TEST_SHARD=k/n`, partitions collected node ids by a
+  stable SHA-256 residue, and records the shard and selected count with durations.
+  `moxi-dev check` clears it and every other selection variable inherited from its
+  caller, so its package suites remain whole.
+
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
   remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture

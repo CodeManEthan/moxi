@@ -138,6 +138,9 @@ CORE_ENV_READERS = frozenset({"moxi.paths", "moxi.config", "moxi.log", "moxi.pro
 #: which the core reads where check 5 applies.
 CORE_INTERNAL_ENV = frozenset({"MOXI_CORE_LOCK_FD", "MOXI_REAL_PLACES", "MOXI_STARTED_BY",
                                "MOXI_TEST_RUN_PID"})
+#: Plumbing variables the contributor command reads. moxi-dev has no module
+#: announcement in which to declare `INTERNAL_ENV`.
+DEV_INTERNAL_ENV = frozenset({"MOXI_ROUNDS_PRECHECK_RUN"})
 #: What a segment's closure may not import (top-level package names), besides turns.
 SEGMENT_IMPORTS = frozenset({"subprocess", "socket", "multiprocessing", "ctypes", "http",
                              "urllib"})
@@ -1002,6 +1005,8 @@ class _Repo:
         exact = {k for k in internal if not k.endswith("_")}
         if self.core:
             exact |= CORE_INTERNAL_ENV
+        if self.dev:
+            exact |= DEV_INTERNAL_ENV
         prefixes = tuple(k for k in internal if k.endswith("_"))
         if self.dev:
             prefixes += (TEST_PREFIX_ENV,)
