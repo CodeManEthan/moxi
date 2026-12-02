@@ -1147,7 +1147,8 @@ def test_a_fork_child_goes_to_the_first_place_of_its_target_list_that_runs_here(
     assert start.calls[0][1]["target"] == place
 
 
-def test_a_headless_child_is_ended_through_its_process_tree(conn, monkeypatch):
+def test_a_headless_child_that_never_claimed_its_endpoint_is_ended_at_once(conn,
+                                                                           monkeypatch):
     from moxi_launcher import exits
 
     row = store.insert(conn, request_id="h1", by="someone", harness="claude",
@@ -1160,3 +1161,42 @@ def test_a_headless_child_is_ended_through_its_process_tree(conn, monkeypatch):
     monkeypatch.setattr(exits, "exit_session", lambda *a, **kw: pytest.fail("exited"))
     assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms()) == "exited"
     assert ended == ["h1"]
+
+
+def _headless(conn, stuck):
+    row, process = stuck("h1")
+    conn.execute("UPDATE launches SET target = 'headless' WHERE request_id = 'h1'")
+    conn.commit()
+    return store.get(conn, "h1"), process
+
+
+def test_a_headless_child_still_in_its_turn_is_forced_out_once_its_grace_is_over(
+        conn, stuck):
+    row, process = _headless(conn, stuck)
+    clock = Clock()
+    assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms(),
+                            exit_session=lambda *a, **kw: pytest.fail("exited"),
+                            grace_s=15.0, clock=clock, sleep=clock.sleep) == "forced"
+    assert clock.now == 15.0 and _ended(process)
+    [ended] = store.exits_log(conn)
+    assert ended.request_id == "h1" and ended.verdict == "exited"
+
+
+def test_a_headless_child_that_ends_within_its_grace_is_left_to_end(conn, monkeypatch,
+                                                                     stuck):
+    from moxi_launcher import exits
+
+    row, process = _headless(conn, stuck)
+    monkeypatch.setattr(exits, "end_process_tree", lambda *a, **kw: pytest.fail("forced"))
+    clock = Clock()
+
+    def sleep(seconds):
+        clock.sleep(seconds)
+        if clock.now >= 2 * firing.HELD_STEP_S:
+            process.terminate()
+            _ended(process)
+
+    assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms(),
+                            exit_session=lambda *a, **kw: pytest.fail("exited"),
+                            grace_s=15.0, clock=clock, sleep=sleep) == "exited"
+    assert clock.now == 2 * firing.HELD_STEP_S

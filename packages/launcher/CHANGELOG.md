@@ -18,7 +18,9 @@
   keys `launch_child` launches it with.
 - A child preset's `headless` target is built: a session child runs in the first place
   of its `target` list that can run here, so `["slot", "headless"]` is a slot where slots
-  run and headless elsewhere. A headless child is ended through its process tree.
+  run and headless elsewhere. A headless child that claimed its turns endpoint gets
+  `child.end_grace_s` to end on its own before its process tree is ended; one that never
+  claimed it is ended through its process tree at once.
 - The launcher ends a process tree with the core's `moxi.proc.end_tree`; its own copy is
   gone.
 - Interface 4's headless resume and end are removed: `continue_headless`, `run_log`,

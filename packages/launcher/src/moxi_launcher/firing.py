@@ -45,12 +45,14 @@ row named has passed.
 
 **Ending a child** (`end_child`) is one path, whatever noticed the end: the child's
 granted sender is revoked (comms' `revoke_grant`, when comms offers it), then the
-launcher's `exit_session` ends the session without waiting for its turn to become quiet;
-a headless child's process tree is ended with the core's tree ender.
+launcher's `exit_session` ends the session without waiting for its turn to become quiet.
 A launch already ended is left as it is. Revoking first frees the child's name for a
 newer firing even while the earlier child's turn still runs. A child whose exit is held,
 because its turn still runs, gets the `child.end_grace_s` setting's grace: its exit is
-asked again within it, and once it is over its recorded process tree is ended. The
+asked again within it, and once it is over its recorded process tree is ended with the
+core's tree ender. A headless child has no terminal to exit: one that claimed its turns
+endpoint gets the same grace to end on its own, and one that never claimed it is ended
+through its process tree at once. The
 sweep for children whose parent's endpoint crashed (`end_orphaned_children`) starts one
 detached end per child, so the grace holds up no caller.
 """
@@ -292,23 +294,26 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
               clock: Callable[[], float] = time.monotonic,
               sleep: Callable[[float], None] = time.sleep) -> str:
     """End the child launch `row`: revoke its granted sender, then exit its session
-    without waiting for its turn to become quiet. A headless child, which has no
-    terminal to exit, and a child that has not claimed a turns endpoint are ended
-    through their recorded process tree (`moxi.proc.end_tree`) at once; one of the
-    latter with no process to end is asked to exit all the same.
+    without waiting for its turn to become quiet. A child that has not claimed a turns
+    endpoint is ended through its recorded process tree (`moxi.proc.end_tree`) at once;
+    one in a slot with no process to end is asked to exit all the same.
 
-    A child whose exit is held (its turn still runs) is asked again every `HELD_STEP_S`
-    within a grace of `grace_s` seconds (the `child.end_grace_s` setting when None); a
-    child whose exit was taken but whose process still runs is waited for within the
-    same grace. A child still running when the grace is over has its recorded process
-    tree ended (`forced`). Returns the exit's outcome, or why nothing was exited
-    (`not-launched`, `not-live`, ...). Never raises."""
-    from . import exits, target
+    A grace of `grace_s` seconds (the `child.end_grace_s` setting when None) bounds the
+    rest. A headless child that claimed its endpoint has no terminal to exit: it is left
+    to end on its own, asked whether it still runs every `HELD_STEP_S`. A slot child
+    whose exit is held (its turn still runs) is asked again every `HELD_STEP_S`; one
+    whose exit was taken but whose process still runs is waited for. A child still
+    running when the grace is over has its recorded process tree ended (`forced`).
+    Returns the exit's outcome (`exited` for a headless child that ended within its
+    grace), or why nothing was exited (`not-launched`, `not-live`, ...). Never raises."""
+    from . import exits, live, target
     from .catalog import Refused
 
     revoke_grant(row, turns=turns, comms=comms)
     if row.target == "headless":
-        return _end_tree(row)
+        if not row.endpoint:
+            return _end_tree(row)
+        return _left_to_end(row, grace_s=grace_s, clock=clock, sleep=sleep)
     try:
         with contextlib.closing(store.connect(create=False)) as conn:
             known = store.session_ids(conn, row.request_id)
@@ -338,8 +343,6 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
             return "failed"
         return str((getattr(result, "data", None) or {}).get("outcome") or "exited")
 
-    from . import live
-
     deadline = clock() + (end_grace_s() if grace_s is None else max(0.0, grace_s))
     outcome = ask()
     while outcome != "exited" and live.alive(row):
@@ -353,6 +356,26 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
         if outcome in ASK_AGAIN:
             outcome = ask()
     return outcome
+
+
+def _left_to_end(row: store.LaunchRow, *, grace_s: float | None,
+                 clock: Callable[[], float],
+                 sleep: Callable[[float], None]) -> str:
+    """Wait up to the grace for the headless child launch `row` to end on its own, then
+    end its recorded process tree (`forced`). Returns `exited` when it ended within the
+    grace."""
+    from . import live
+
+    deadline = clock() + (end_grace_s() if grace_s is None else max(0.0, grace_s))
+    while live.alive(row):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            log.info("firing.end-grace-over launch=%s target=headless: ending its process "
+                     "tree", row.request_id)
+            forced = _end_tree(row)
+            return FORCED if forced == "exited" else forced
+        sleep(min(HELD_STEP_S, remaining))
+    return "exited"
 
 
 def end_grace_s() -> float:
