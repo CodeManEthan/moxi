@@ -6,6 +6,29 @@
   "notes", "directories", "memory", "machines", "fleet"]`. The directories module's line
   (such as the session's media folder) follows notes'. A user without directories
   installed sees no change, since a module not installed is skipped.
+- Claude's runner labels a fork in the agent list with the name its request gives, and
+  with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
+  names none, where it said `subconscious`. The runner is 0.3.12.
+- A reporting child that lives with its parent takes each later brief as a turn of its
+  own: `deliver` takes `invocation`, the endpoint puts the duty line ahead of the text,
+  and the child's report duty moves to that invocation when its turn starts, with a
+  fresh check and tries. An earlier invocation still open then ends `failed`.
+
+- A reporting child is told that its report is checked when it stops: the duty line says
+  so, and `moxi turns report` answers `report held: the check runs when you stop. Stop
+  now.` in place of `held for check`, which children read as a failure and resent.
+- A Claude Code run nobody attends runs the full endpoint (`moxi-turns-endpoint
+  --headless`) in place of the guards-only one: its listeners, its Stop, a reporting
+  child's check and callers all reach it, and only question mode stays out. The runner
+  is 0.3.11. `--guards-only` is still taken and runs the same way. In a `claude -p` run a
+  reporting child's duty line goes with its first prompt, since its start context comes
+  too late.
+- A child's report may go to its caller (`MOXI_TURNS_REPORT`'s target `caller`, no parent
+  needed): the child's endpoint keeps the invocation's end in turns' state folder before
+  its stop passes, and `turns.kept_report(invocation, session_id=...)` reads it.
+- A child's report placed into a held prompt just as the hold's wait ran out no longer
+  goes missing: the invocation's end and the placement are one step, so the hold sees
+  both or neither.
 - Claude's runner is 0.3.10 so installing this release replaces the 0.3.9 cache with
   the runner that enforces launch run limits.
 - Every time turns shows follows the core time zone and clock settings: the panel's

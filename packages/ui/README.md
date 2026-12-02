@@ -124,7 +124,10 @@ the right end, with any act of line one after it; under them a leading phrase, a
 what was last said and the row's acts;
 and an opened state for content under the row. `/m/ui/client.js` defines it, so a page
 places it with attributes and bundles nothing. It draws nothing for an attribute that is
-unset, and a row opens by its lines only when it carries `toggles`.
+unset, and a row opens by its lines only when it carries `toggles`. Every row but the last
+in its parent draws a 1 px `--moxi-border` bottom divider; leave a hidden row out of the
+list rather than hiding it with `hidden`, so the last shown row draws no divider beside
+the list's own bottom edge.
 [docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/row.md)
 has every attribute, the slots and the `moxi-row-toggle` event.
 
@@ -226,15 +229,18 @@ closes.
 
 - **A tab.** Its children are its label, as text or elements. `key` is opaque and comes
   back in the events. `label`, when set, is its accessible name in place of its text.
-  `selected` (a flag) draws it in the text colour at weight 600 over the accent's
-  underline. `closable` (a flag) adds a close button named `Close <name>`; a closable tab
+  Each tab is edged on its top, left and right in 1 px `--moxi-border`.
+  `selected` (a flag) draws it in the text colour at weight 600 with the accent bar and
+  fills it with `--moxi-bg` over the strip's bottom line, so it stands open onto its view.
+  `closable` (a flag) adds a close button named `Close <name>`; a closable tab
   is at most `--moxi-tab-max` (220px) wide, its label cut with an ellipsis, and shrinks to
   `--moxi-tab-min` (96px) before the strip scrolls. A gap is drawn before the first
   closable tab that follows one that isn't. A tab with `hidden` is not drawn, and a child
   that is no tab and has no slot is not drawn either.
 - **The strip.** `label` is the tab list's accessible name. The `action` slot sits just
   after the tabs and the `end` slot at the right end; neither scrolls. The strip is
-  `--moxi-tabs-height` (40px) tall, over a line in `--moxi-border`.
+  `--moxi-tabs-height` (40px) tall; its bottom line in `--moxi-border` runs under every
+  tab but the selected one.
 - **Events.** A click on a tab, or Enter or Space on it, sends `moxi-tab-select`; a click
   on its close button, or Delete on a closable tab, sends `moxi-tab-close`. Each bubbles
   and crosses shadow roots, with `{key}` (null for a tab with none). A key held down or
@@ -601,13 +607,23 @@ is declared, and the runner's rules.
 beside it. Its `ui_*` fixtures start a real shell over the installed modules
 (`ui_shell`), open signed-in browser contexts (`ui_page`), and run the contract check
 (`ui_component_check`) and the 360 px width check (`ui_width_check`) on a module's own
-components. The browser fixtures need the `testing` extra and a browser:
+components, and the clipped-text check (`ui_clip_check`) on its page. The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
 docstring lists every fixture.
 
 A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
 places no module's component, so a test shell starts a module's page server only when a
 test opens something of that module; a test that reads Home opens `/m/ui/` itself.
+
+The clipped-text check reads the page at 1280, 1440, 1920 and 390 px, each with the
+shell's band of pages hidden, shown, hidden again and shown again, and fails on each text
+or control the layout cuts off: part or all of it outside a box that clips it (a box
+that scrolls sideways included, since what is past its shown edge is out of sight),
+past the page's edge, or under a layer placed `absolute` that paints over it. It tells a
+deliberate overlay apart by what it is, never by what it covers: a layer placed `fixed`,
+a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or alert
+role may cover the page. An ellipsis or line clamp that hides a quarter of its text or
+less passes (`ellipsis_share`).
 
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with

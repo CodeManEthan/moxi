@@ -10,6 +10,13 @@
   command (`moxi doctor` included). A stdout that writes surrogates back as bytes (a
   Windows pipe, a C locale) still does, a handler set through `PYTHONIOENCODING` is kept,
   and a caller passing `argv` in process keeps its streams.
+- `moxi.proc.end_tree(identity)` ends the process a `ProcId` names and every
+  descendant on every system, TERM first, then KILL after a grace, and signals nothing
+  when the pid no longer names that process. `spawn`'s own end of a watched child that
+  could not be watched uses it.
+- `paths.windows_dirs(env)` is public: the user's roaming and local application data
+  folders on Windows, as the core's own roots place them, for a module that looks for
+  another program's folders there.
 - The write guard lets a run write into its own checkout and that checkout's environment
   wherever the checkout sits: a run started from a checkout under a module's cache, state
   or data folder writes its bytecode, caches and build files there, as it would anywhere

@@ -2,13 +2,32 @@
 
 ## 0.2.11 (unreleased)
 
+- Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
+  `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
+  listings, list/opened/facts/connector rows and `read --json` headers, no resume command
+  off `live`, local-only folder lists for non-live roots, `session_of(harness, root,
+  path)`, and `find`/`sources` reading a handed-in root by its kind (interface 8).
+- Claude Desktop local Cowork session pickup (`cowork.enabled`, default false, asked at
+  install; `cowork.desktop_dirs` override; per-system Desktop folder discovery checked on
+  Linux): reads each `local_*` session from its Claude Code transcript where present, else
+  from its `audit.jsonl` stream-json log (including inline subagents by
+  `parent_tool_use_id`), without opening metadata, `outputs` or `uploads`. Adds the
+  `cowork` doctor row, Cowork root counts in `moxi sessions root`, Cowork marks and
+  no-Resume handling on the sessions page, and text-only Cowork coverage in the
+  transcript-read guard with per-harness refusal flags.
+- A new `skill_load` record names the skill mechanisms Claude Code, Codex and OpenCode
+  record, with each harness's stable id, folder, outcome, turn and agent. Reads return it
+  only when `kinds` names it. Interface 8 adds `SkillLoad` and
+  `SKILL_LOAD_VERSION`; the version starts at 1 so a caller that stores loads can reread
+  old transcripts when the mapping changes.
 - The page server's new `/api/shells` read gives a Claude Code or Codex session's
   background shells, including those started by its subagents or spawned threads: the
   command, start and end, status, exit code and last 4 KiB of output. It reads each
   harness's own records incrementally. An ended Claude Code shell's tail is copied on the
   first read into private `shell-tails.jsonl`, capped at 4 MB with one older generation;
   Codex keeps its tail in the rollout. The module declares that store, doctor reports its
-  size, and the retention note names it. OpenCode answers with no entries.
+  size, and the retention note names it. OpenCode answers with no entries. A Cowork
+  session read from its `audit.jsonl` gives its shells and its inline subagents' shells.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
