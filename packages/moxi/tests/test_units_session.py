@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import time
 
 import pytest
 
@@ -88,10 +89,27 @@ def test_ended_jobs_are_booted_out_and_removed_at_the_next_start(mac, tmp_path):
     running = units.start_in_session("b", ["x"], env={}, cwd=str(tmp_path),
                                      output=str(tmp_path / "b.log"))
     mac.loaded[first.label] = None
+    _written_ago(first.plist, _session.START_GRACE_S + 1)
+    _written_ago(running.plist, _session.START_GRACE_S + 1)
     units.start_in_session("c", ["x"], env={}, cwd=str(tmp_path),
                            output=str(tmp_path / "c.log"))
     assert ("bootout", f"{DOMAIN}/{first.label}") in mac.calls
     assert not first.plist.exists() and running.plist.exists()
+
+
+def test_a_job_not_yet_spawned_is_left_at_the_next_start(mac, tmp_path):
+    waiting = units.start_in_session("a", ["x"], env={}, cwd=str(tmp_path),
+                                     output=str(tmp_path / "a.log"))
+    mac.loaded[waiting.label] = None
+    units.start_in_session("b", ["x"], env={}, cwd=str(tmp_path),
+                           output=str(tmp_path / "b.log"))
+    assert ("bootout", f"{DOMAIN}/{waiting.label}") not in mac.calls
+    assert waiting.plist.exists()
+
+
+def _written_ago(path, seconds):
+    then = time.time() - seconds
+    os.utime(path, (then, then))
 
 
 def test_a_refused_bootstrap_raises_with_the_supervisors_words(mac, tmp_path):

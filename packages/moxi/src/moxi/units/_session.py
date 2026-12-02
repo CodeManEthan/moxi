@@ -10,8 +10,9 @@ EnvironmentVariables `env`, WorkingDirectory `cwd`, StandardOutPath and
 StandardErrorPath `output`, RunAtLoad, no KeepAlive, and AbandonProcessGroup, so what the
 job starts outlives it; then it is bootstrapped into `gui/<uid>`, which runs it at once.
 Before that, each job of the folder whose run has ended (its label not loaded, or loaded
-with no pid) is booted out and its plist removed, and a job already loaded under the
-same label is booted out. `has_session()` says whether the user's desktop session
+with no pid, and its plist written at least `START_GRACE_S` ago, so a job another start
+has just bootstrapped and launchd hasn't spawned yet is left alone) is booted out and its
+plist removed, and a job already loaded under the same label is booted out. `has_session()` says whether the user's desktop session
 exists: `launchctl print gui/<uid>` answers.
 
 Both go through the fence's launchd verbs (`bootstrap`, `bootout`, `print`) and run only
@@ -23,6 +24,7 @@ words. Both errors are `OSError`s, as a process that can't be started is.
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +36,9 @@ SESSION = "session"
 #: A job's name: letters, digits, `.`, `_` and `-`, as a launchd label part.
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _HEAD = "<!-- moxi session job -->"
+#: How long after its plist is written a job with no pid is taken as not yet spawned,
+#: rather than ended, in seconds.
+START_GRACE_S = 120.0
 
 
 class SessionUnavailable(OSError):
@@ -122,18 +127,27 @@ def start_in_session(name: str, argv: Sequence[str], *, env: Mapping[str, str],
 
 def _sweep(impl, fence, job_dir: Path, *, also: str) -> None:
     """Boot out each job of `job_dir` whose run has ended, and the one labelled `also`,
-    and remove their plists."""
+    and remove their plists. A job with no pid whose plist is younger than
+    `START_GRACE_S` is left: launchd may not have spawned it yet."""
     read = impl._services(fence)
     services = read if isinstance(read, dict) else {}
     for plist in sorted(job_dir.glob("*.plist")):
         job = plist.name[:-len(".plist")]
         pid = services.get(job, (None, None))[0]
-        if job != also and pid is not None:
+        if job != also and (pid is not None or _younger_than(plist, START_GRACE_S)):
             continue
         if job in services:
             fence.run("bootout", impl.target(job))
         plist.unlink(missing_ok=True)
 
 
-__all__ = ["JOBS", "SessionJob", "SessionStartFailed", "SessionUnavailable",
+def _younger_than(plist: Path, seconds: float) -> bool:
+    try:
+        written = plist.stat().st_mtime
+    except OSError:
+        return False
+    return time.time() - written < seconds
+
+
+__all__ = ["JOBS", "START_GRACE_S", "SessionJob", "SessionStartFailed", "SessionUnavailable",
            "has_session", "jobs_dir", "label", "start_in_session"]
