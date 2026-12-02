@@ -529,7 +529,11 @@ def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(t
         assert path == stacks_dir / f"gw3-{child.pid}.txt"
         wait_for(lambda: "most recent call first" in path.read_text(), testing.PROC_WAIT_S,
                  what="the armed process to write its stacks")
-        assert 'File "<string>", line 6 in <module>' in path.read_text()
+        text = path.read_text()
+        assert 'File "<string>", line 6 in <module>' in text
+        # Written by a Python thread holding the GIL, not faulthandler's own timer thread,
+        # whose read of running frames crashes CPython 3.12: that one has no current thread.
+        assert "Current thread" in text and "in _write_stacks" in text
         assert child.poll() is None
     finally:
         child.kill()
