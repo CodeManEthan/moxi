@@ -78,7 +78,11 @@ _HOLD_SERVERS = """(() => {
 # still waiting on a read has it out (`heldServers.reads`), or shows a card's `Reading…`
 # line (`data-line=reading`), a part marked `data-state=loading`, or a line of its own
 # that reads `Reading…` or `Reading the …`: one that later swaps in its answer would move
-# boxes the servers list never touched.
+# boxes the servers list never touched. A block still being placed leaves its card's host
+# empty, and the cards after it aren't drawn yet: the view places them one at a time, each
+# once the one before is placed. The card's `Reading…` line doesn't show it, as a card in a
+# row of taller ones has height and drops the line, and a script import isn't a fetch; the
+# page root's `data-reading` mark counts every placing and every read the blocks send.
 _BOXES = """(() => {
   const walk = (visit) => {
     const go = (root) => {
@@ -106,9 +110,14 @@ _BOXES = """(() => {
     const out = [];
     const reads = window.heldServers?.reads ?? 0;
     if (reads) out.push(`${reads} read(s) out`);
+    const root = document.getElementById("moxi-panel") ?? document.documentElement;
+    const marked = root.getAttribute("data-reading");
+    if (marked) out.push(`page root reading ${marked}`);
     walk((el) => {
       const own = el.children.length === 0 ? el.textContent.trim() : "";
-      if (el.matches("[data-line='reading'], [data-state='loading'], [aria-busy='true']")
+      if (el.matches("section.card[data-block] > div:empty")) {
+        out.push(`${el.parentElement.dataset.block} not placed`);
+      } else if (el.matches("[data-line='reading'], [data-state='loading'], [aria-busy='true']")
           || /^Reading\\b.*…$/.test(own)) {
         out.push(`${el.tagName.toLowerCase()} ${el.textContent.trim().slice(0, 40)}`);
       }
