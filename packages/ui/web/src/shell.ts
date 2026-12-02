@@ -2,12 +2,13 @@
 // the band of pages and the panel for the URL. The band lies under the top line and moves
 // the page down. Wider than a phone it is shown until the person hides it with the top
 // line's page name, and the browser keeps that choice; at a phone's width it starts hidden
-// on every page, the name opens it and a pick hides it again. For `/m/<module>/<route>` it places
-// `<moxi-<module>-page route="<route>">`. Moving between panels is `history.pushState`;
-// the push stream and the top line stay. Everything is built with DOM calls and text
-// nodes, never HTML strings. On the phone it hides Settings, which only the desk
-// reaches, and its signed-out notice links to the gateway's sign-in page. Every move off
-// the panel runs through the gate (`hold-model.ts`), so a page that holds is asked first.
+// on every page, the name opens it and a pick hides it again. For `/m/<module>/<route>`
+// it places `<moxi-<module>-page route="<route>">`. Moving between panels is
+// `history.pushState`; the push stream and the top line stay. Everything is built with DOM
+// calls and text nodes, never HTML strings. On the phone it hides Settings, which only the
+// desk reaches, and its signed-out notice links to the gateway's sign-in page. Every move
+// off the panel runs through the gate (`hold-model.ts`), so a page that holds is asked
+// first.
 //
 // For `/w/<module>/<route>` it places the same page in the window form, which a pop-out
 // opens: the top line is Moxi, then one line naming the page and the item it reads (the
