@@ -500,21 +500,21 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, ui_con
 #: stages, and one round whose where it is holds four codes, its questions and builds in
 #: three states. Each round's stages, the last one not yet commissioned.
 BUSY_BOARD = {
-    "volunteer-check-in/check-in-template": {"B2": "template-check-in-pages", "B3": "template-reminders",
-                                             "B4": "template-kit"},
-    "kestrel/harness-entries-and-slots": {"B1": "harness-entry-kinds", "B2": "harness-entry-rows",
-                                          "B3": "harness-entry-pickers", "B4": "harness-entry-tabs",
-                                          "B5": "harness-entry-slot-screen-layout",
-                                          "B6": "harness-entry-docs"},
-    "kestrel/comms-headless-claude": {"B1": "comms-headless-start", "B2": "comms-headless-reads",
-                                      "B4": "comms-every-os-core-parts-now", "B5": "comms-headless-docs"},
-    "osprey/publishing-release-jobs": {"B2": "publishing-release-notes", "B3": "publishing-tags",
-                                       "B5": "publishing-release-full-jobs-all", "B6": "publishing-docs"},
-    "kestrel/subconscious-preset": {"B1": "preset-reads", "B2": "tool-limits", "B3": "preset-writes",
-                                    "B4": "headless-turns"},
+    "gardeners-plant-up/plant-up-schedule": {"B2": "schedule-plant-up-pages", "B3": "schedule-reminders",
+                                             "B4": "schedule-kit"},
+    "kestrel/lantern-ledgers-and-shelf": {"B1": "lantern-ledge-kinds", "B2": "lantern-ledge-rows",
+                                          "B3": "lantern-ledge-pickers", "B4": "lantern-ledge-tabs",
+                                          "B5": "lantern-ledge-list-screen-layout",
+                                          "B6": "lantern-ledge-docs"},
+    "kestrel/relay-unlisted-candle": {"B1": "relay-unlisted-start", "B2": "relay-unlisted-reads",
+                                      "B4": "relay-every-os-core-parts-now", "B5": "relay-unlisted-docs"},
+    "osprey/patrolling-release-jobs": {"B2": "patrolling-release-notes", "B3": "patrolling-tags",
+                                       "B5": "patrolling-release-full-jobs-all", "B6": "patrolling-docs"},
+    "kestrel/subterranean-parcel": {"B1": "parcel-reads", "B2": "gate-limits", "B3": "parcel-writes",
+                                    "B4": "unlisted-turns"},
 }
 #: The round whose where it is holds four codes.
-FOUR_CODES = "kestrel/subconscious-preset"
+FOUR_CODES = "kestrel/subterranean-parcel"
 
 
 def seed_busy_board(own):
@@ -522,11 +522,11 @@ def seed_busy_board(own):
     with page_kit.under(own):
         home = page_kit.shell_home(own)
         roots = {project: page_kit.add_project(project, home / f"{project}-notes")
-                 for project in ("kestrel", "osprey", "volunteer-check-in")}
+                 for project in ("kestrel", "osprey", "gardeners-plant-up")}
         # The four-code round's B2 in git, so its check runs at its branch's tip.
         page_kit.git(roots["kestrel"], "init", "-q", "-b", "main")
         base = page_kit.commit(roots["kestrel"], "README")
-        page_kit.git(roots["kestrel"], "switch", "-q", "-c", "tool-limits")
+        page_kit.git(roots["kestrel"], "switch", "-q", "-c", "gate-limits")
         tip = page_kit.commit(roots["kestrel"], "work")
         page_kit.git(roots["kestrel"], "switch", "-q", "main")
         for name, stages in BUSY_BOARD.items():
@@ -543,13 +543,13 @@ def seed_busy_board(own):
                                 branch=branch, base=base if in_git else page_kit.BASE,
                                 target="main", builder="builder-1", build="0123456789abcdef",
                                 worktree="/w/" + stage)
-        four = home / "kestrel-notes" / "rounds" / "subconscious-preset"
-        for question in ("Which tools does the preset keep?", "Does a turn end at the limit?"):
+        four = home / "kestrel-notes" / "rounds" / "subterranean-parcel"
+        for question in ("Which gates does the parcel keep?", "Does a turn end at the limit?"):
             asking.ask(FOUR_CODES, question, by="scout", origin=page_kit.PTR)
         page_kit.append(four, "verdict.recorded", kind="build", verdict="fold-first", stage="B1",
                         head=page_kit.TIP, by="checker", model="m", report="report-1.md",
                         findings=[{"id": "F1", "severity": "major", "state": "open",
-                                   "text": "The preset reads the wrong file."}])
+                                   "text": "The parcel reads the wrong file."}])
         page_kit.append(four, "check.ran", stage="B2", step="check", commit=tip,
                         argv=["false"], exit_code=1, duration_s=2.5, output="/scratch/check-2.log")
 
