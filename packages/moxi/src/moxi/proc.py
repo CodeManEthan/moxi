@@ -7,8 +7,9 @@
   have everything the run started ended on every end, not only a timeout.
 - `Handle` names one process by a system handle taken on it, so a reused pid can
   never stand in for it: it waits on the process, says whether it has ended, and ends it.
-- `tie` ties a child the caller started itself to the caller's life, with the same
-  watchdog (POSIX) or kill-on-close job (Windows) `spawn(lifeline="watch")` uses.
+- `tie` starts a child with whatever `Popen` options the caller needs and ties it to
+  the caller's life, with the same watchdog (POSIX) or kill-on-close job (Windows)
+  `spawn(lifeline="watch")` uses; on Windows the child is in the job before it runs.
 - `spawn` starts a long-lived child that cannot outlive its parent: it holds a lifeline,
   a pipe the parent keeps open, and the child ends when the parent goes. With
   `detached=True` it starts a child that is meant to outlive it, logging to a file.
@@ -431,37 +432,61 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
     raise ValueError(f"lifeline must be one of {', '.join(LIFELINES)}, not {kind!r}")
 
 
-def tie(proc: subprocess.Popen):
-    """Tie a child the caller started itself to this process's life, and return its lifeline.
+def tie(args, /, **options) -> subprocess.Popen:
+    """Start `args` with `options` and tie the child to this process's life.
 
-    `proc` is a `Popen` the caller started with any options; its process group and
-    session are never changed. The returned object has `close()`, as a `spawn`
-    lifeline does: closing it, or this process ending by any death, ends the child.
+    `args` and `options` are what `subprocess.Popen` takes, used as given (on Windows
+    with one flag added, below): the child's process group, session, console,
+    environment and pipes are the caller's choice and are never changed. The `Popen`
+    is returned once the child is tied; it carries the lifeline as `lifeline`, an
+    object with `close()`, as `spawn`'s child does. Closing it, or this process ending
+    by any death, ends the child and its descendants. Keep the lifeline for as long as
+    the child may run.
 
     POSIX: the watchdog `spawn(lifeline="watch")` starts watches the child and its
-    descendants by pid and start time; on the lifeline's end it sends SIGTERM to
-    them all and SIGKILL two seconds later to what is left. Windows: the child is
-    put in a kill-on-close Job Object, and `close()` or this process's death ends
-    the job's processes. Keep the returned lifeline (it is also `proc.lifeline`)
-    for as long as the child may run.
+    descendants by pid and start time; on the lifeline's end it sends SIGTERM to them
+    all and SIGKILL two seconds later to what is left. The `Popen` also carries the
+    watchdog as `watchdog`. A watchdog that fails to start has the child and its
+    descendants killed and `OSError` raised.
+
+    Windows: the child is started suspended (`CREATE_SUSPENDED` is added to the
+    caller's `creationflags`), put in a kill-on-close Job Object and only then let
+    run, so it and every process it starts are in the job from its first instruction,
+    a launcher's real program included. The lifeline is the `Job`: `close()` or this
+    process's death ends the job's processes. When the child can't be put in the job
+    or let run, it is ended and the error raised.
     """
     if _WINDOWS:
         from . import _win
 
+        flags = options.pop("creationflags", 0) | _win.CREATE_SUSPENDED
         job = _win.Job(kill_on_close=True)
         try:
-            job.assign(proc.pid)
+            proc = subprocess.Popen(args, creationflags=flags, **options)
         except BaseException:
             job.close()
             raise
+        try:
+            job.assign(proc.pid)
+            _win.resume_process(proc.pid)
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            job.close()
+            raise
         proc.lifeline = job
-        return job
-    watchdog = _start_watchdog(proc)
-    threading.Thread(target=watchdog.wait, name=f"moxi-watchdog-{watchdog.pid}",
-                     daemon=True).start()
+        return proc
+    proc = subprocess.Popen(args, **options)
+    try:
+        watchdog = _start_watchdog(proc)
+    except BaseException:
+        _kill_tree(proc)
+        raise
     proc.lifeline = watchdog.stdin
     proc.watchdog = watchdog
-    return watchdog.stdin
+    threading.Thread(target=watchdog.wait, name=f"moxi-watchdog-{watchdog.pid}",
+                     daemon=True).start()
+    return proc
 
 
 class Handle:

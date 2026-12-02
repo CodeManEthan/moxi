@@ -192,3 +192,22 @@ def test_a_watched_child_on_windows_ends_when_its_lifeline_closes():
     time.sleep(0.2)
     child.lifeline.close()
     child.wait(timeout=30)
+
+
+@WINDOWS
+def test_a_process_started_suspended_runs_only_once_resumed(tmp_path):
+    marker = tmp_path / "ran"
+    code = f"open({str(marker)!r}, 'w').close()"
+    child = subprocess.Popen([sys.executable, "-c", code],
+                             creationflags=_win.CREATE_SUSPENDED)
+    try:
+        time.sleep(1.0)
+        assert not marker.exists()
+        assert child.poll() is None
+        _win.resume_process(child.pid)
+        assert child.wait(timeout=30) == 0
+        assert marker.exists()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()

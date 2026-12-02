@@ -537,39 +537,121 @@ def test_the_watchdog_leaves_when_the_child_ends_by_itself(tmp_path):
 TIE_MIDDLE = """
     import subprocess, sys, time
     from moxi import proc
-    child = subprocess.Popen([sys.executable, sys.argv[1]], stdout=subprocess.PIPE)
-    lifeline = proc.tie(child)
+    child = proc.tie([sys.executable, sys.argv[1]], stdout=subprocess.PIPE)
     word, grandchild = child.stdout.readline().split()
     print(child.pid, int(grandchild), flush=True)
     time.sleep(60)
 """
 
 
-@POSIX
 def test_tie_close_ends_a_child_and_its_grandchild(tmp_path):
-    child = subprocess.Popen([PY, script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE)
-    lifeline = proc.tie(child)
+    # On Windows the test's interpreter is usually a launcher that starts the real one
+    # at once, so the grandchild here is two or three processes down.
+    child = proc.tie([PY, script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE)
     word, pid = child.stdout.readline().split()
     grandchild = proc.identity(int(pid))
-    lifeline.close()
-    assert child.wait(timeout=30) == -15
+    child.lifeline.close()
+    code = child.wait(timeout=30)
+    if sys.platform != "win32":
+        assert code == -15
     assert gone(grandchild)
     child.stdout.close()
 
 
 @POSIX
 def test_tie_leaves_a_child_in_its_own_session_and_group(tmp_path):
-    child = subprocess.Popen([PY, script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE,
-                             start_new_session=True)
-    lifeline = proc.tie(child)
+    child = proc.tie([PY, script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE,
+                     start_new_session=True)
     assert os.getsid(child.pid) == child.pid
     assert os.getpgid(child.pid) == child.pid
     word, pid = child.stdout.readline().split()
     grandchild = proc.identity(int(pid))
-    lifeline.close()
+    child.lifeline.close()
     child.wait(timeout=30)
     assert gone(grandchild)
     child.stdout.close()
+
+
+def test_tie_returns_its_started_child_with_the_options_given(tmp_path):
+    code = ("import os, sys; print(os.environ['ONLY'], os.getcwd(), flush=True); "
+            "sys.stdin.read()")
+    child = proc.tie([PY, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     env=child_env(ONLY="given"), cwd=tmp_path, text=True)
+    assert isinstance(child, subprocess.Popen)
+    only, cwd = child.stdout.readline().split()
+    assert (only, Path(cwd).resolve()) == ("given", tmp_path.resolve())
+    child.stdin.close()
+    child.wait(timeout=30)
+    child.stdout.close()
+    child.lifeline.close()
+
+
+class _FakeWindowsChild:
+    def __init__(self, events, args, **options):
+        self.pid = 4242
+        self.args = args
+        self.options = options
+        self.events = events
+        events.append(("start", args, options.get("creationflags")))
+
+    def kill(self):
+        self.events.append(("kill", self.pid))
+
+    def wait(self, timeout=None):
+        self.events.append(("wait", self.pid))
+        return 1
+
+
+def _fake_windows(monkeypatch, *, resume_fails=False):
+    from moxi import _win
+
+    events = []
+
+    class FakeJob:
+        def __init__(self, *, kill_on_close=False, breakaway=False):
+            events.append(("job", kill_on_close))
+
+        def assign(self, pid):
+            events.append(("assign", pid))
+
+        def close(self):
+            events.append(("close job",))
+
+    def resume_process(pid):
+        events.append(("resume", pid))
+        if resume_fails:
+            raise PermissionError("resuming refused")
+
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+    monkeypatch.setattr(_win, "Job", FakeJob)
+    monkeypatch.setattr(_win, "resume_process", resume_process)
+    monkeypatch.setattr(proc.subprocess, "Popen",
+                        lambda args, **options: _FakeWindowsChild(events, args, **options))
+    return events, FakeJob
+
+
+def test_tie_on_windows_starts_the_child_suspended_and_lets_it_run_once_in_its_job(
+        monkeypatch):
+    from moxi import _win
+
+    events, fake_job = _fake_windows(monkeypatch)
+    group = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0x200
+    child = proc.tie(["server", "--port", "0"], creationflags=group, cwd="somewhere")
+    assert events == [
+        ("job", True),
+        ("start", ["server", "--port", "0"], group | _win.CREATE_SUSPENDED),
+        ("assign", 4242),
+        ("resume", 4242),
+    ]
+    assert child.options["cwd"] == "somewhere"
+    assert isinstance(child.lifeline, fake_job)
+
+
+def test_tie_on_windows_ends_a_child_it_could_not_let_run(monkeypatch):
+    events, _ = _fake_windows(monkeypatch, resume_fails=True)
+    with pytest.raises(PermissionError):
+        proc.tie(["server"])
+    assert events[-3:] == [("kill", 4242), ("wait", 4242), ("close job",)]
 
 
 def test_tie_ends_its_child_when_the_caller_is_killed(tmp_path):
@@ -687,14 +769,6 @@ def test_handle_taken_after_fork_on_macos_waits_on_the_process():
         if child.poll() is None:
             child.kill()
             child.wait()
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
-def test_tie_on_windows_ends_its_child_on_close():
-    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
-    lifeline = proc.tie(child)
-    lifeline.close()
-    child.wait(timeout=30)
 
 
 @pytest.mark.parametrize("ended_meanwhile", [True, False])

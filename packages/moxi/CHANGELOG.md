@@ -7,11 +7,13 @@
   or other permission bit may be set; on Windows the owner must be this user's SID
   or this token's default owner and every granting entry of the effective access
   list must name this user, inherited entries counted.
-- New `moxi.proc.tie(proc)`: tie a child the caller started itself, with any options,
-  to the caller's life. It returns a lifeline with `close()`, as `spawn` returns:
-  closing it or the caller ending ends the child and, on POSIX, the descendants the
-  watchdog has seen (SIGTERM, then SIGKILL two seconds later), without changing the
-  child's group or session; on Windows the child is in a kill-on-close Job Object.
+- New `moxi.proc.tie(args, **options)`: start a child with whatever `Popen` options
+  the caller needs, tied to the caller's life. It returns the `Popen`, whose
+  `lifeline` has `close()`, as `spawn`'s child does: closing it or the caller ending
+  ends the child and, on POSIX, the descendants the watchdog has seen (SIGTERM, then
+  SIGKILL two seconds later), without changing the child's group or session. On
+  Windows the child starts suspended and runs only once it is in a kill-on-close Job
+  Object, so what it starts, a launcher's real program included, is in the job too.
 - New `moxi.proc.Handle`: a handle on one process that a reused pid cannot stand in
   for. `Handle.open(pid, started)` takes the system handle first (a pidfd on Linux,
   a kqueue watching for the exit on macOS, a process handle on Windows), then checks

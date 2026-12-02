@@ -22,6 +22,7 @@ calls it needs when first called, so importing this module costs nothing anywher
   the process holding it dies.
 - `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
   and `close_handle(handle)` open, wait on, end and close one process's handle.
+- `resume_process(pid)` lets a process started with `CREATE_SUSPENDED` run.
 """
 
 from __future__ import annotations
@@ -60,6 +61,11 @@ _INFINITE = 0xFFFFFFFF
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800
+_TH32CS_SNAPTHREAD = 0x00000004
+_THREAD_SUSPEND_RESUME = 0x0002
+_RESUME_FAILED = 0xFFFFFFFF
+#: The process-creation flag that starts a process with its main thread suspended.
+CREATE_SUSPENDED = 0x00000004
 
 _api = None
 
@@ -120,6 +126,11 @@ def _bind():
                     ("PeakProcessMemoryUsed", ctypes.c_size_t),
                     ("PeakJobMemoryUsed", ctypes.c_size_t)]
 
+    class THREADENTRY32(ctypes.Structure):  # noqa: N801 -- Win32 structure name
+        _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD), ("th32ThreadID", w.DWORD),
+                    ("th32OwnerProcessID", w.DWORD), ("tpBasePri", w.LONG),
+                    ("tpDeltaPri", w.LONG), ("dwFlags", w.DWORD)]
+
     class Api:
         pass
 
@@ -130,6 +141,7 @@ def _bind():
     api.ACL = ACL
     api.ACE_HEADER = ACE_HEADER
     api.JOBOBJECT_EXTENDED_LIMIT_INFORMATION = JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    api.THREADENTRY32 = THREADENTRY32
     api.GetCurrentProcess = bind(kernel32, "GetCurrentProcess", w.HANDLE)
     api.CloseHandle = bind(kernel32, "CloseHandle", w.BOOL, w.HANDLE)
     api.LocalFree = bind(kernel32, "LocalFree", void_pointer, void_pointer)
@@ -147,6 +159,14 @@ def _bind():
                                         w.HANDLE, w.HANDLE)
     api.TerminateJobObject = bind(kernel32, "TerminateJobObject", w.BOOL, w.HANDLE,
                                   w.UINT)
+    api.CreateToolhelp32Snapshot = bind(kernel32, "CreateToolhelp32Snapshot", w.HANDLE,
+                                        w.DWORD, w.DWORD)
+    api.Thread32First = bind(kernel32, "Thread32First", w.BOOL, w.HANDLE,
+                             ctypes.POINTER(THREADENTRY32))
+    api.Thread32Next = bind(kernel32, "Thread32Next", w.BOOL, w.HANDLE,
+                            ctypes.POINTER(THREADENTRY32))
+    api.OpenThread = bind(kernel32, "OpenThread", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+    api.ResumeThread = bind(kernel32, "ResumeThread", w.DWORD, w.HANDLE)
     api.OpenProcessToken = bind(advapi32, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD,
                                 ctypes.POINTER(w.HANDLE))
     api.GetTokenInformation = bind(advapi32, "GetTokenInformation", w.BOOL, w.HANDLE,
@@ -630,6 +650,42 @@ def terminate_process(handle: int) -> None:
 def close_handle(handle: int) -> None:
     """Close `handle`."""
     _bind().CloseHandle(handle)
+
+
+def resume_process(pid: int) -> None:
+    """Let a process started with `CREATE_SUSPENDED` run: resume each of its threads.
+
+    A process started suspended has one thread, its main thread, until it runs. Raises
+    `OSError` when the system's thread list can't be read, a thread can't be resumed,
+    or the process has no thread.
+    """
+    api = _bind()
+    ctypes = api.ctypes
+    snapshot = api.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
+    if snapshot is None or snapshot == ctypes.c_void_p(-1).value:
+        raise _error("CreateToolhelp32Snapshot")
+    resumed = 0
+    try:
+        entry = api.THREADENTRY32()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = api.Thread32First(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.th32OwnerProcessID == pid:
+                thread = api.OpenThread(_THREAD_SUSPEND_RESUME, False,  # noqa: FBT003 -- Win32 API arguments are positional
+                                        entry.th32ThreadID)
+                if not thread:
+                    raise _error(f"opening thread {entry.th32ThreadID} of process {pid}")
+                try:
+                    if api.ResumeThread(thread) == _RESUME_FAILED:
+                        raise _error(f"resuming thread {entry.th32ThreadID} of process {pid}")
+                finally:
+                    api.CloseHandle(thread)
+                resumed += 1
+            more = api.Thread32Next(snapshot, ctypes.byref(entry))
+    finally:
+        api.CloseHandle(snapshot)
+    if not resumed:
+        raise OSError(f"process {pid} has no thread to resume")
 
 
 # -- Job Objects --------------------------------------------------------------------------
